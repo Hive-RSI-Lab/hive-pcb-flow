@@ -1,0 +1,99 @@
+id: smaj33a-surge
+block: protect
+title: "SMAJ33A clamp under 8/20 surge, 85 C"
+doc: "TI SLVA930"
+url: https://www.ti.com/lit/pdf/slva930
+schematic: "Fig 9 and the TPS7A4901EVM schematic"
+plot: "p7 Fig 10"
+qualifies: >-
+  Application report: the board was hit with a surge generator and the clamp
+  voltage and current were captured on an oscilloscope.
+group: find
+spec:
+  line: line
+  protected: {node: line, vmax: 100, c: 5e-12}
+  clamps:
+    - {ref: D1, nodes: [line, gnd], vbr_min: 36.7, vbr_max: 40.6, it: 1e-3, vc: 53.3, ipp: 7.5, vrwm: 33}
+  parts:
+    - {ref: C1, kind: C, nodes: [line, gnd], value: 1e-6}
+  esd: null
+  v_work: 24
+  temps: [85]
+notes:
+  - >-
+    vc and ipp are the data sheet's only pair, 53.3 V at 7.5 A, which is given
+    for the long 10/1000 us pulse: what a designer copies in.
+  - >-
+    The plot does not state its test level, so the clamp voltage is predicted
+    at five currents and interpolated at the current the reader reports.
+rows:
+  - key: v_5a
+    kind: v_clamp
+    with: {surge: {kv: 0.255, z: 42}}
+    metric: surge_vline_max
+    defn: >-
+      only if the plotted pulse current is near 5 A: the highest voltage
+      across the clamp, V; otherwise give the plot's own current and voltage
+      pair
+  - key: v_10a
+    kind: v_clamp
+    with: {surge: {kv: 0.475, z: 42}}
+    metric: surge_vline_max
+    defn: >-
+      only if the plotted pulse current is near 10 A: the highest voltage
+      across the clamp, V; otherwise give the plot's own current and voltage
+      pair
+  - key: v_15a
+    kind: v_clamp
+    with: {surge: {kv: 0.7, z: 42}}
+    metric: surge_vline_max
+    defn: >-
+      only if the plotted pulse current is near 15 A: the highest voltage
+      across the clamp, V; otherwise give the plot's own current and voltage
+      pair
+  - key: v_20a
+    kind: v_clamp
+    with: {surge: {kv: 0.92, z: 42}}
+    metric: surge_vline_max
+    defn: >-
+      only if the plotted pulse current is near 20 A: the highest voltage
+      across the clamp, V; otherwise give the plot's own current and voltage
+      pair
+  - key: v_24a
+    kind: v_clamp
+    with: {surge: {kv: 1.1, z: 42}}
+    metric: surge_vline_max
+    defn: >-
+      only if the plotted pulse current is near 24 A: the highest voltage
+      across the clamp, V; otherwise give the plot's own current and voltage
+      pair
+  - key: i_5a
+    kind: i_surge
+    with: {surge: {kv: 0.255, z: 42}}
+    metric: surge_d1_ipk
+    defn: >-
+      the clamp's peak current that goes with it, A
+  - key: i_10a
+    kind: i_surge
+    with: {surge: {kv: 0.475, z: 42}}
+    metric: surge_d1_ipk
+    defn: >-
+      the clamp's peak current that goes with it, A
+  - key: i_15a
+    kind: i_surge
+    with: {surge: {kv: 0.7, z: 42}}
+    metric: surge_d1_ipk
+    defn: >-
+      the clamp's peak current that goes with it, A
+  - key: i_20a
+    kind: i_surge
+    with: {surge: {kv: 0.92, z: 42}}
+    metric: surge_d1_ipk
+    defn: >-
+      the clamp's peak current that goes with it, A
+  - key: i_24a
+    kind: i_surge
+    with: {surge: {kv: 1.1, z: 42}}
+    metric: surge_d1_ipk
+    defn: >-
+      the clamp's peak current that goes with it, A

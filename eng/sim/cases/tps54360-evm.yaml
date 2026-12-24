@@ -1,0 +1,77 @@
+id: tps54360-evm
+block: regulator
+title: "TPS54360 buck, 12 V to 5 V, 3.5 A"
+doc: "TI SLVU769B, TPS54360EVM-182"
+url: https://www.ti.com/lit/pdf/slvu769
+schematic: "p15, parts p16"
+plot: "p7 Fig 7 (load step), Fig 8 (loop)"
+qualifies: >-
+  Vendor evaluation-module guide whose test-results chapter shows this board
+  on the bench (oscilloscope and loop-analyzer plots); full schematic and
+  parts list in the same guide.
+group: find
+spec:
+  topology: buck
+  vin: 12
+  vout: 5.004
+  iout: 3.5
+  vref: 0.8
+  rtop: 53.6e3
+  rbot: 10.2e3
+  l: 8.2e-6
+  dcr: 0.0253
+  cout: 69.8e-6
+  fsw: 597e3
+  gm: 350e-6
+  ro_ea: 28.6e6
+  rc: 13.0e3
+  cc: 6.8e-9
+  chf: 39e-12
+  ri: 0.08333
+  ilim: 5.5
+  tss: 2.2e-3
+  cin: 4.4e-6
+notes:
+  - >-
+    cout is the fitted ceramics after DC bias by the repo's own curve
+    (scripts/lib/mlcc.py bias_fraction, typical, 25 C): 2 x 47 uF 10 V 1210 at
+    5 V, 0.742 left.
+  - >-
+    Error amplifier, COMP to switch current (12 A/V), current limit and soft
+    start are the data sheet's typical values; fsw from RT 162k by its
+    equation.
+  - >-
+    esr, slew when the guide does not state it, and every other key not given
+    here are the block's own defaults: what a designer gets.
+rows:
+  - key: fc
+    kind: loop_fc
+    metric: loop_fc_hz
+    defn: >-
+      0 dB crossover frequency of the measured loop gain, Hz
+  - key: pm
+    kind: loop_pm
+    metric: loop_pm_deg
+    defn: >-
+      phase margin at that crossover, degrees
+  - key: gm
+    kind: loop_gm
+    metric: loop_gm_db
+    defn: >-
+      gain margin where the phase margin reaches zero, dB
+  - key: dip
+    kind: step_dv
+    with: {iout: 2.625, i_lo: 0.875, slew: 1e5}
+    metric: step_dip
+    scale: 5.004
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V
+  - key: ovs
+    kind: step_dv
+    with: {iout: 2.625, i_lo: 0.875, slew: 1e5}
+    metric: step_ovs
+    scale: 5.004
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its full-load
+      level, V

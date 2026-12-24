@@ -1,0 +1,52 @@
+id: opa320-tia
+block: stage
+title: "OPA320 photodiode amplifier"
+doc: "TI TIDU535"
+url: https://www.ti.com/lit/pdf/tidu535
+schematic: "p19, parts p20; test source Fig 14"
+plot: "p15 (gain against frequency)"
+qualifies: >-
+  TI Precision Design with a 'verification and measured performance'
+  chapter: the board was built and measured on an analyzer; schematic and
+  parts list in the guide.
+group: find
+spec:
+  in: src
+  out: vo
+  parts:
+    - {ref: R5T, kind: R, nodes: [src, inn], value: 453e3}
+    - {ref: C4T, kind: C, nodes: [inn, gnd], value: 10e-12, dielectric: C0G}
+    - {ref: CIN, kind: C, nodes: [inn, gnd], value: 9e-12, dielectric: C0G}
+    - {ref: R1, kind: R, nodes: [inn, u1o], value: 53.6e3}
+    - {ref: C1, kind: C, nodes: [inn, u1o], value: 2.7e-12, dielectric: C0G}
+    - {ref: R4, kind: R, nodes: [u1o, vo], value: 49.9}
+    - {ref: RL, kind: R, nodes: [vo, gnd], value: 1e6}
+  opamps:
+    - {ref: U1, inp: gnd, inn: inn, out: u1o, gbw_hz: 20e6, ro_ohm: 90, en: 7e-9, in: 0.6e-15}
+  f_start: 100
+  points: [{f: 1e3, name: g1k}]
+notes:
+  - >-
+    CIN is the op-amp's own input capacitance (5 pF differential + 4 pF common
+    mode, data sheet); the block has no key for it, so it is a part.
+  - >-
+    The source is the guide's 453 kohm resistor with 10 pF at the summing
+    node. The guide does not say what the analyzer's input loads the output
+    with; 1 Mohm assumed.
+rows:
+  - key: f_hi
+    kind: corner
+    metric: ac_f_hi_hz
+    defn: >-
+      -3 dB frequency relative to the low-frequency gain, Hz
+  - key: peak
+    kind: peaking
+    metric: ac_peak_db
+    defn: >-
+      highest gain above the low-frequency gain, dB (0 if none)
+  - key: g_1k
+    kind: gain
+    metric: g_g1k
+    defn: >-
+      gain at 1 kHz as output volts over analyzer source volts, dB (leave
+      empty if the axis is in other units, and say which)

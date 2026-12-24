@@ -30,7 +30,10 @@ A case file:
     rows: - key                    short name of the number
             kind                   a kind in allowed.yaml
             metric                 key in the bench's nominal results
+            with                   optional spec keys that differ for this
+                                   number (its own load, input or surge)
             scale                  optional factor on the metric (default 1)
+            defn                   what exactly to read off the plot
             blind                  predicted before the plot was read
             meas, read             the measured value and how well the plot
                                    can be read (+-)
@@ -77,7 +80,7 @@ def load_case(cid: str) -> dict:
     case = yaml.safe_load(case_path(cid).read_text("utf-8"))
     case["spec"] = _num(case["spec"])
     for row in case["rows"]:
-        for k in ("blind", "meas", "read", "scale"):
+        for k in ("blind", "meas", "read", "scale", "with"):
             if k in row:
                 row[k] = _num(row[k])
     return case
@@ -93,15 +96,21 @@ def predict(case: dict, solver=None, workers: int = 2) -> dict:
     from eng import sim
     from eng.sim import blocks
     from eng.sim.bench import run_bench
-    p = {"temps": [25], **case["spec"], "tolerance": {"analysis": None}}
-    res = run_bench(blocks.bench(case["block"], p),
-                    solver=solver or sim.get("ngspice"), workers=workers)
-    if res["status"] == "error":
-        raise RuntimeError(f"{case['id']}: {res.get('error')}")
-    nom = res["nominal"]
-    return {r["key"]: (None if nom.get(r["metric"]) is None
-                       else nom[r["metric"]] * r.get("scale", 1))
-            for r in case["rows"]}
+    solver, runs, out = solver or sim.get("ngspice"), {}, {}
+    for r in case["rows"]:
+        over = r.get("with") or {}
+        k = repr(sorted(over.items()))
+        if k not in runs:
+            p = {"temps": [25], **case["spec"], **over,
+                 "tolerance": {"analysis": None}}
+            res = run_bench(blocks.bench(case["block"], p), solver=solver,
+                            workers=workers)
+            if res["status"] == "error":
+                raise RuntimeError(f"{case['id']}: {res.get('error')}")
+            runs[k] = res["nominal"]
+        v = runs[k].get(r["metric"])
+        out[r["key"]] = None if v is None else v * r.get("scale", 1)
+    return out
 
 
 def error(kind: str, sim_v, meas, rules: dict | None = None):

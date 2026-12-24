@@ -1,0 +1,56 @@
+id: opa172-electret
+block: stage
+title: "OPA172 electret microphone preamplifier"
+doc: "TI TIDU765"
+url: https://www.ti.com/lit/pdf/tidu765
+schematic: "p21, parts p22; set-up p16"
+plot: "p17 Fig 16 (gain against frequency)"
+qualifies: >-
+  TI Precision Design with a 'verification and measured performance'
+  chapter: the board was built and measured on an analyzer; schematic and
+  parts list in the guide.
+group: hold
+spec:
+  in: src
+  out: vo
+  ac_ground: [vcc]
+  parts:
+    - {ref: RS, kind: R, nodes: [src, mic], value: 124.73e3}
+    - {ref: R1, kind: R, nodes: [vcc, mic], value: 13.7e3}
+    - {ref: C3, kind: C, nodes: [mic, c3e], value: 2.2e-6}
+    - {ref: C3E, kind: R, nodes: [c3e, inn], value: 5.9}
+    - {ref: R2, kind: R, nodes: [inn, u1o], value: 75.0e3}
+    - {ref: C2, kind: C, nodes: [inn, u1o], value: 10e-12, dielectric: C0G}
+    - {ref: CIN, kind: C, nodes: [inn, gnd], value: 4e-12, dielectric: C0G}
+    - {ref: R3, kind: R, nodes: [vcc, vb], value: 100e3}
+    - {ref: R5, kind: R, nodes: [vb, gnd], value: 100e3}
+    - {ref: C6, kind: C, nodes: [vb, gnd], value: 2.2e-6}
+    - {ref: R4, kind: R, nodes: [u1o, o1], value: 49.9}
+    - {ref: C5, kind: C, nodes: [o1, vo], value: 2.2e-6}
+    - {ref: R6, kind: R, nodes: [vo, gnd], value: 100e3}
+    - {ref: RL, kind: R, nodes: [vo, gnd], value: 100e3}
+  opamps:
+    - {ref: U1, inp: vb, inn: inn, out: u1o, gbw_hz: 10e6, ro_ohm: 60, en: 7e-9, in: 1.6e-15}
+  f_ref: 1e3
+  points: [{f: 20, name: g20}, {f: 1e3, name: g1k}, {f: 20e3, name: g20k}]
+notes:
+  - >-
+    Source resistor and generator impedance (124.71 kohm + 20 ohm) and the
+    analyzer's 100 kohm input are the guide's own.
+rows:
+  - key: g_1k
+    kind: gain
+    metric: g_g1k
+    defn: >-
+      gain at 1 kHz, output volts over generator volts, dB (generator 1.008
+      Vrms if the axis is a level)
+  - key: g_20
+    kind: gain
+    metric: g_g20
+    defn: >-
+      the same at 20 Hz, dB
+  - key: g_20k
+    kind: gain
+    metric: g_g20k
+    defn: >-
+      the same at 20 kHz, dB

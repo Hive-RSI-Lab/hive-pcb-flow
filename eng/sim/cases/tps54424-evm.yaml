@@ -1,0 +1,80 @@
+id: tps54424-evm
+block: regulator
+title: "TPS54424 buck, 12 V to 1.8 V, 4 A"
+doc: "TI SLVUB56A, TPS54424EVM-779"
+url: https://www.ti.com/lit/pdf/slvub56
+schematic: "p13, parts p13-14"
+plot: "p6 Fig 2-6 (load step), Fig 2-7 (loop); start-up plot"
+qualifies: >-
+  Vendor evaluation-module guide whose test-results chapter shows this board
+  on the bench (oscilloscope and loop-analyzer plots); full schematic and
+  parts list in the same guide.
+group: find
+spec:
+  topology: buck
+  vin: 12
+  vout: 1.802
+  iout: 2
+  vref: 0.6
+  rtop: 12.1e3
+  rbot: 6.04e3
+  l: 1.8e-6
+  dcr: 0.021
+  cout: 89.2e-6
+  fsw: 701e3
+  gm: 1100e-6
+  ro_ea: 9.09e6
+  rc: 3.48e3
+  cc: 8.2e-9
+  chf: 68e-12
+  ri: 0.05882
+  ilim: 6.8
+  tss: 0.984e-3
+  cin: 20e-6
+notes:
+  - >-
+    cout is the fitted ceramics after DC bias by the repo's own curve
+    (scripts/lib/mlcc.py bias_fraction, typical, 25 C): 100 uF 6.3 V 1210 at
+    1.8 V, 0.892 left.
+  - >-
+    tss = 8.2 nF x 0.6 V / 5 uA.
+  - >-
+    esr, slew when the guide does not state it, and every other key not given
+    here are the block's own defaults: what a designer gets.
+rows:
+  - key: fc
+    kind: loop_fc
+    metric: loop_fc_hz
+    defn: >-
+      0 dB crossover frequency of the measured loop gain, Hz
+  - key: pm
+    kind: loop_pm
+    metric: loop_pm_deg
+    defn: >-
+      phase margin at that crossover, degrees
+  - key: gm
+    kind: loop_gm
+    metric: loop_gm_db
+    defn: >-
+      gain margin where the phase margin reaches zero, dB
+  - key: dip
+    kind: step_dv
+    with: {iout: 3, i_lo: 1, slew: 1e6}
+    metric: step_dip
+    scale: 1.802
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V
+  - key: ovs
+    kind: step_dv
+    with: {iout: 3, i_lo: 1, slew: 1e6}
+    metric: step_ovs
+    scale: 1.802
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its full-load
+      level, V
+  - key: t_ss
+    kind: t_start
+    metric: t_start
+    defn: >-
+      start-up: from the output starting to rise to 90 % of its final value, s
