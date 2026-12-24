@@ -252,13 +252,14 @@ class Sym:
 
     inward = False  # both pins of a two-pin part say their wire leaves inward
 
+    text_dx: float | None = None  # where a drawing left room for its name: right of its middle
+
     def __init__(self, raw, form_text, libs_pins, libs_geo):
         self.text = form_text
         self.ref = "?"
         self.turn_pin = None  # a staircase pull-up's pin: its wire turns a cell out
         self.stair_rows: set = set()  # its pins a staircase row runs along: no name off them
         self.value = ""
-        self.text_dx: float | None = None  # where a drawing left room for its name: right of its middle
         for p in sr._kids(raw, "property"):
             k = str(sr._tok(p[1]))
             if k == "Reference":
