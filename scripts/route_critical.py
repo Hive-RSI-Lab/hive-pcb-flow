@@ -64,6 +64,8 @@ KRT facts this adapter encodes (all machine-verified against KRT 0.19.0):
     their project file).
   * DP/DM suffixes ARE in KRT's pair detector (net_queries.extract_diff_pair_base
     rule r'^(.*?)D([PMN])$'), verified live on /USB_DP + /USB_DM.
+    Names it cannot pair (CANH/CANL) end in that pair's critical_route_failed
+    with reason pair-not-detected; the other pairs still route (#2090).
   * KRT 0.19.0 limitation + workaround: a 2-terminal pair where one net has an
     extra stub pad (USB pull-up R, series tap) MISPAIRS its route terminals
     (connectivity.get_net_endpoints Case 3 makes the stub pad a "source" and
@@ -1614,6 +1616,12 @@ def run_krt(krt_dir: Path, script: str, staged: Path, out: Path,
         if cp.returncode == 0 and out.is_file() \
                 and "nothing to route" in (cp.stdout or ""):
             return {"already_routed": True, "successful": 0, "failed": 0}
+        # A pair whose names KRT cannot pair up (CANH/CANL): it says so and
+        # writes nothing. That is this pair's failure ("pair-not-detected"),
+        # not the end of the run for the pairs after it (#2090).
+        if script == "route_diff.py" \
+                and "No differential pairs found" in (cp.stdout or ""):
+            return {"pair_reports": [], "routed_diff_pairs": []}
         tail = ((cp.stdout or "") + "\n" + (cp.stderr or "")).strip()[-600:]
         raise CheckError(f"KRT {script} produced no JSON_SUMMARY "
                          f"(rc={cp.returncode}): {tail}")
@@ -1967,6 +1975,11 @@ def route_diff_item(ctx: dict, spec: dict) -> tuple[dict | None, dict | None]:
                 "left them): escape them first") if bare else ""
         if last_reason == "fanout-self-overlap":
             hint += pair_pinch(bg, p, n, floors["clearance"])
+        if last_reason == "pair-not-detected":
+            hint += ("; KRT pairs nets by the end of their names (_P/_N, "
+                     "P/N, DP/DM, +/-) and does not pair these two: rename "
+                     "them (CAN_P/CAN_N), or lay both with route_edit.py "
+                     "route_group")
         return None, violation(
             SCRIPT, "error", None, None, p, [],
             f"critical diff pair {p}/{n} failed to route as a coupled pair "
