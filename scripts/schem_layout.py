@@ -7310,8 +7310,11 @@ def _block_titles(sheet: Sheet) -> list[tuple[str, list[Sym]]]:
             j.at, j.new_at, j.mirror = at, new_at, mirror
         drawn = drawn or mon is not None
         for name, own in mon.groups if mon else []:
-            if not any(own == had for _t, had in out):       # named already
-                out.append((name, own))
+            if any(own == had for _t, had in out):       # named already
+                continue
+            # the same name on fewer of its parts gives way
+            out = [(t, had) for t, had in out if t != name or not {s.key() for s in had} <= {s.key() for s in own}]
+            out.append((name, own))
     if drawn:
         return out
     mon = _layout_bridge(sheet, sorted((s for s in parts if not passive_like(s)), key=lambda s: _ref_key(s.ref)))
