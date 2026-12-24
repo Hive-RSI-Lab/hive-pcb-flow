@@ -3729,7 +3729,7 @@ def _pinned(names: str) -> list:
     return [tuple(t.split(":")) if t != "." else None for t in names.split()]
 
 
-def _front_board(tmp_path: Path, change: dict | None = None) -> Path:
+def _front_board(tmp_path: Path, change: dict | None = None, power: tuple = ()) -> Path:
     """A guarded current input, a voltage input, a guard relay with its two
     test pieces, and the converter both feed: electrometer's analog sheet."""
     amp = ("1:+IN 2:GRD 3:IC 4:V-", "8:-IN 7:GRD 6:OUT 5:V+")
@@ -3737,7 +3737,8 @@ def _front_board(tmp_path: Path, change: dict | None = None) -> Path:
     boxes = {"AMP": amp, "RLY": relay, "PLAIN": ("1:IN 2:BIAS", "."),
              "RING": ("1:IN 2:GUARD 3:BIAS", "."), "JACK": (".", "1:SIG"),
              "ADC": ("1:SCLK 2:CS 3:VSS 4:AIN2", "7:VDD 6:AIN0 5:AIN1"),
-             "ADC2": ("1:SCLK 2:CS 3:VSS", "7:VDD 6:AIN0 5:AIN1 4:AIN2")}
+             "ADC2": ("1:SCLK 2:CS 3:VSS", "7:VDD 6:AIN0 5:AIN1 4:AIN2"),
+             "ADC3": ("1:SCLK 2:CS 3:VSS 4:AIN2", "8:DGND 7:VDD 6:AIN0 5:AIN1")}
     (tmp_path / "front.kicad_sym").write_text(
         "(kicad_symbol_lib (version 20241209) (generator test)\n"
         + "\n".join(_box(n, *map(_pinned, side)) for n, side in boxes.items()) + ")\n",
@@ -3775,6 +3776,9 @@ def _front_board(tmp_path: Path, change: dict | None = None) -> Path:
         s.wire_pins(ref, {str(k + 1): n for k, n in enumerate(nets) if n})
     s.power_flag("+12V", (50.8, 215.9), sym="power:+12V")
     s.power_flag("GND", (76.2, 215.9), sym="power:GND")
+    for i, name in enumerate(power):
+        s.power_flag(name, (101.6 + 25.4 * i, 215.9),
+                     sym="power:GND" if "GND" in name else "power:+12V")
     return s.save(tmp_path, readable=False)
 
 
@@ -3802,6 +3806,41 @@ def test_a_guarded_front_end_is_drawn_in_signal_order(tmp_path):
             "Voltage input", "Input zero check", "Voltage buffer", "Converter"} <= set(got), got
     import schem_lint as sl_
     assert len(sl_.gap_wires(sheet, sl_._segs(sheet))) <= 1
+
+
+@pytest.mark.parametrize("both", [False, True])   # the converter on both grounds
+def test_a_front_ends_supply_capacitors_stand_under_its_converter(tmp_path, both):
+    """electrometer's -2V5A capacitors stood across the page from the converter
+    and amplifiers they serve, and R218, its ground link, alone beside them."""
+    c = "Device:C"
+    path = _front_board(tmp_path, {
+        "U3": ("front:ADC3" if both else "front:ADC", "ADC",
+               ["SCLK", "CS", "GND_S", "AIN2", "AIN1", "AIN0", "+5V", *["GND"] * both]),
+        "C20": (c, "100n", ["+5V", "GND"]), "C21": (c, "1u", ["+5V", "GND"]),
+        "C22": (c, "100n", ["+12V", "GND"]), "C23": (c, "1u", ["+12V", "GND"]),
+        "R20": (R, "0R", ["GND_S", "GND"])}, power=("+5V", "GND_S"))
+    before = sl.netlist(path)
+    path.write_text(sl.redraw(sl.Sheet(path), crossless=True)[0], encoding="utf-8")
+    assert sl.netlist(path) == before
+    sheet = sl.Sheet(path)
+    at = {s.ref: s.at for s in sheet.syms}
+    adc = next(s for s in sheet.syms if s.ref == "U3").body_box()
+    rows = (("C22", "C23"), ("C20", "C21"), ("R20",))
+    for row in rows:
+        assert len({at[r][1] for r in row}) == 1, row
+        assert all(at[r][1] > adc[3] and adc[0] - 10 < at[r][0] < adc[2] + 40 for r in row), row
+    assert len({at[row[0]][1] for row in rows}) == 3
+    got = {name: sorted(s.ref for s in own) for name, own in sl._block_titles(sheet)}
+    assert got["Supply capacitors"] == ["C20", "C21", "C22", "C23"]
+    assert got["Ground link"] == ["R20"]
+    # the pass that brings a small supply group beside a mark of its own leaves them
+    assert sl._lift_feet(path, path, before) == 0
+    assert {s.ref: s.at for s in sl.Sheet(path).syms if s.ref in ("C20", "C22", "R20")} \
+        == {r: at[r] for r in ("C20", "C22", "R20")}
+    # its heading stands over the first row: over the second it named that alone
+    assert "Supply capacitors" in sl._title_blocks(path, path, before)
+    spot = re.search(r'\(text "Supply capacitors".*?\(at \S+ (\S+) ', path.read_text(encoding="utf-8"))
+    assert adc[3] < float(spot[1]) < at["C22"][1]
 
 
 def test_asking_for_a_front_ends_titles_moves_nothing(tmp_path):
