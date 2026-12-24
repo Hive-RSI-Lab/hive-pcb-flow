@@ -14,7 +14,7 @@ gitignored 3dshapes are gone, gets them back.
 Footprints load in KiCad 10 despite the legacy format (LEARNINGS 2026-07-22
 [easyeda2kicad]); --verify-load confirms it with `kicad-cli fp export svg`.
 
-A raw pull is NOT fabricable as delivered, so four repairs run by default before
+A raw pull is NOT fabricable as delivered, so five repairs run by default before
 the pull is reported (all idempotent, all text surgery):
   model fit       EasyEDA's 3D model off its own footprint (the TYPE-C-31-M-12
                   USB-C 2.15 mm off and turned, the FPC-05F-20PH20 0.45 mm
@@ -26,6 +26,11 @@ the pull is reported (all idempotent, all text surgery):
                   STEP and the enclosure fitted to it show the part where it
                   is. A model no slide or turn fits is left and listed in
                   model_fit.left                        -> --no-model-fit to skip
+  STEP refit      a STEP that stands elsewhere than the .wrl the footprint
+                  names (a TO-252 5.1 mm off, 1210s sunk 1.25 mm): the STEP
+                  export swaps it in for the .wrl, so it is moved onto it
+                  (step_refit.py). Another body, or an assembly, is left and
+                  listed in step_refit.left             -> --no-step-refit to skip
   fpfix           silk artifacts on pad copper, outlines under the silk-to-copper
                   bar, plated locating pegs (zero annular ring), legend text
                   hidden under the body, courtyards drawn inside their own pads
@@ -116,6 +121,7 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 import check_model_fit  # noqa: E402
+import step_refit  # noqa: E402
 import fplib  # noqa: E402
 import fpfix  # noqa: E402
 import pullfix  # noqa: E402
@@ -913,6 +919,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-model-fit", action="store_true",
                     help="leave each footprint's 3D model where EasyEDA put "
                          "it, even off its pads (NOT advised)")
+    ap.add_argument("--no-step-refit", action="store_true",
+                    help="leave a STEP that stands elsewhere than its .wrl")
     ap.add_argument("--no-refdes-norm", action="store_true",
                     help="skip the refdes-offset normalisation")
     ap.add_argument("--no-pin-types", action="store_true",
@@ -992,10 +1000,12 @@ def main(argv: list[str] | None = None) -> int:
 
         pulled_fps = sorted({fp["name"] for r in results
                              for fp in r.get("footprints", [])})
-        autofix = refdes = model_fit = None
+        autofix = refdes = model_fit = step_fit = None
         if pulled_fps and pretty.is_dir():
             if not args.no_model_fit:
                 model_fit = _model_fit(pretty, pulled_fps, dry_run=False)
+            if not args.no_step_refit:
+                step_fit = step_refit.refit_lib(pretty, pulled_fps)
             if not args.no_autofix:
                 autofix = _autofix(pretty, pulled_fps, dry_run=False)
             if not args.no_refdes_norm:
@@ -1045,6 +1055,7 @@ def main(argv: list[str] | None = None) -> int:
             "symbol_dedup": dedup,
             "registered": registered,
             "model_fit": model_fit,
+            "step_refit": step_fit,
             "autofix": autofix,
             "refdes_norm": refdes,
             "pin_types": pin_types,

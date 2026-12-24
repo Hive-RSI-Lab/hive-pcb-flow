@@ -32,10 +32,18 @@ reference/self-observation.md says what is worth adding and what it costs.
                 series resistor: ESP32-S3 names them GPIO19/20) - how a
                 first flash and a provisioning script reach it (warning
                 no_console when the board has an MCU and neither)
+  indicators    every LED on the board (an LED refdes, value, footprint or
+                parts.json category) and what lights it: `power` (a rail to
+                ground), `gpio` (an MCU or expander pin), `status` (another
+                IC's pin or a transistor), `cable` (a net named LED that a
+                GPIO drives out through a connector: a panel's LED) or
+                `unlit` (an end that reaches none of them). A board with a
+                rail, an IC and no LED that lights: warning no_indicator
+                (#1625)
 
 Facts: `rails`, `status_pins`, `mcus` (ICs with eight or more GPIO-named
 pins that are not I/O expanders), `expanders`,
-`console`, and a `summary` of the counts. A board with no MCU cannot watch
+`console`, `indicators`, and a `summary` of the counts. A board with no MCU cannot watch
 itself; its rails are judged by test points alone, and it says so.
 
 Heuristics, stated: pin roles come from the symbol's pin names (the same
@@ -43,7 +51,10 @@ names sim_board reads). An MCU's IO/GPIO/Pxn pin counts as able to read a
 rail, though not every GPIO of every MCU has an ADC behind it (ESP32: ADC1
 only while Wi-Fi runs) - the review checks each path's pin against the
 datasheet. A regulator's own FB/VSENSE pin regulates, it does not report,
-so it never counts.
+so it never counts. An LED is followed through at most two series parts
+(resistor, bead, inductor, jumper) on each side; LEDs inside a jack, a
+display or a plug-in module are not seen, and a lighting LED on a transistor
+counts as `status`: read the list, not only the count.
 
 CLI:
   check_observability.py --workspace boards/<b> [--out reports/observability.json]
@@ -86,6 +97,19 @@ BRIDGE_RE = re.compile(r"^(CH34\d|CH9102|CP210\d|FT23\d|FT2232|PL2303)", re.I)
 USB_FN = re.compile(r"^(USB_?)?D[+-]$|^(USB_?)?D[PM]$|^USB_?D[PN]$")
 TP_FP = re.compile(r"TestPoint|Test_Point|\bTP\b", re.I)
 MCU_MIN_GPIO = 8
+# "LED red", "Green LED 0805", "LED0603-RD", "LED_SMD:LED_0603_1608Metric",
+# "WS2812B"; not "LEDA"
+LED_TEXT = re.compile(r"(?<![A-Z0-9])LED(?![A-Z])|light.emitting|WS281\d"
+                      r"|SK68\d\d", re.I)
+LED_DATA_FN = re.compile(r"^(DIN|DI|SDI|DATA_?IN|CIN|CI|CKI)$")
+LED_REF = re.compile(r"(^|_)(LED|DS|LD)\d*$", re.I)
+# a value or footprint that says LED on one of these is a part FOR an LED (a
+# resistor "1k (power LED)", a driver, a header, a test point)
+NOT_LED_KINDS = {"R", "RN", "RV", "C", "L", "FB", "U", "IC", "Q", "J", "P", "CN",
+                 "CON", "X", "Y", "TP", "SW", "S", "JP", "SB", "SJ", "F", "K",
+                 "H", "MH", "FID", "NT", "PS", "VR", "A", "M", "MOD", "BT", "T"}
+CONN_KINDS = ("J", "P", "CN", "CON", "X")
+SERIES_KINDS = ("R", "FB", "L", "JP", "SB", "SJ")
 
 
 def _index(board: dict) -> dict[str, list[tuple[dict, str, list[str]]]]:
@@ -223,6 +247,90 @@ def _usb_reached(board: dict, idx: dict, mcus: set[str],
             if c["ref"] in mcus}
 
 
+def _is_led(c: dict, parts: dict) -> bool:
+    if LED_REF.search(c["ref"]):
+        return True
+    row = parts.get(c["ref"]) or {}
+    return c["kind"] not in NOT_LED_KINDS and any(
+        LED_TEXT.search(t) for t in (c["value"], c["footprint"],
+                                     row.get("category") or "") if t)
+
+
+def _led_end(net: str, led: str, idx: dict, fed: set[str], grounds: set[str],
+             gpio: set[str]) -> dict[str, str]:
+    """What one LED net reaches through at most two series parts: {rail |
+    ground | gpio | ic | transistor: the net or pin}."""
+    out: dict[str, str] = {}
+    seen, frontier = {net}, [net]
+    for depth in range(3):
+        nxt = []
+        for n in frontier:
+            if n in grounds or n in fed:
+                out.setdefault("ground" if n in grounds else "rail", n)
+                continue
+            for c, pin, fns in idx.get(n, []):
+                if c["ref"] == led:
+                    continue
+                at = f"{c['ref']}.{pin}"
+                if _is_ic(c):
+                    g = c["ref"] in gpio and any(GPIO_FN.match(f) for f in fns)
+                    out.setdefault("gpio" if g else "ic", at)
+                elif c["kind"] == "Q":
+                    out.setdefault("transistor", at)
+                elif c["kind"] in SERIES_KINDS and depth < 2:
+                    o = _two_pin_other(c, n)
+                    if o and o not in seen:
+                        seen.add(o)
+                        nxt.append(o)
+        frontier = nxt
+    return out
+
+
+def led_view(c: dict, idx: dict, fed: set[str], grounds: set[str],
+             gpio: set[str]) -> dict:
+    """One LED and what lights it (module docstring, `indicators`). An LED
+    with a data pin (WS2812) is lit by whatever drives that pin."""
+    nets = sorted({p["net"] for p in c["pins"].values()})
+    data = {p["net"] for p in c["pins"].values()
+            if any(LED_DATA_FN.match(f) for f in p["fn"])}
+    ends = {n: _led_end(n, c["ref"], idx, fed, grounds, gpio) for n in nets}
+    asked = [ends[n] for n in (data or nets)]
+    at = {k: e[k] for e in asked for k in e}
+    if len(nets) < 2 or sum(bool(e) for e in ends.values()) < 2:
+        by = "unlit"
+    elif "gpio" in at:
+        by = "gpio"
+    elif "ic" in at or "transistor" in at:
+        by = "status"
+    elif not data and any("rail" in a and "ground" in b for i, a in
+                          enumerate(asked) for j, b in enumerate(asked)
+                          if i != j):
+        by = "power"
+    else:
+        by = "unlit"
+    drive = {"gpio": at.get("gpio"), "power": at.get("rail"),
+             "status": at.get("ic") or at.get("transistor")}.get(by)
+    return {"ref": c["ref"], "value": c["value"], "lit_by": by, "from": drive}
+
+
+def cable_leds(idx: dict, fed: set[str], grounds: set[str],
+               gpio: set[str]) -> list[dict]:
+    """A net named LED on a connector that a GPIO drives: the LED sits on
+    the panel or keypad at the other end."""
+    out = []
+    for n in sorted(idx):
+        j = next((c for c, _p, _f in idx[n] if c["kind"] in CONN_KINDS), None)
+        if j is None or n in fed or n in grounds or \
+                not re.search(r"(?<![A-Z])LED(?![A-Z])",
+                              n.rsplit("/", 1)[-1], re.I):
+            continue
+        at = _led_end(n, j["ref"], idx, fed, grounds, gpio).get("gpio")
+        if at:
+            out.append({"ref": j["ref"], "value": n, "lit_by": "cable",
+                        "from": at})
+    return out
+
+
 def analyze(board: dict, parts: dict, rails: dict,
             nc_pins: list[tuple[str, str, str]]) -> dict:
     idx = _index(board)
@@ -257,8 +365,17 @@ def analyze(board: dict, parts: dict, rails: dict,
                      for p in c["pins"].values()
                      if any(USB_FN.match(f) for f in p["fn"])}
                     | _usb_reached(board, idx, set(mcus), grounds))
+    # a supply net whose voltage nobody stated still lights an LED
+    fed = set(live) | {n for n, nodes in idx.items() if n not in grounds and any(
+        _is_ic(c) and any(sim_board.POWER_FN.match(f) for f in fns)
+        for c, _p, fns in nodes)}
+    leds = [led_view(c, idx, fed, grounds, set(many)) for c in
+            sorted(board["comps"].values(),
+                   key=lambda c: sim_board._natural(c["ref"]))
+            if _is_led(c, parts)] + cable_leds(idx, fed, grounds, set(many))
     return {"rails": rv, "status_pins": st, "mcus": mcus,
-            "expanders": expanders,
+            "expanders": expanders, "indicators": leds,
+            "has_ic": any(_is_ic(c) for c in board["comps"].values()),
             "console": {"usb_uart": bridges, "native_usb": native}}
 
 
@@ -288,6 +405,21 @@ def findings(res: dict) -> list[dict]:
             "an MCU with no USB-UART bridge and no USB D+/D- on its pins: "
             "first flash and Wi-Fi provisioning need a header and an adapter",
             SOURCE))
+    leds = res["indicators"]
+    if res["rails"] and res["has_ic"] and \
+            not any(i["lit_by"] != "unlit" for i in leds):
+        vios.append(checklib.violation(
+            "no_indicator", "warning", None, None, None,
+            [i["ref"] for i in leds],
+            ("no LED on the board" if not leds else
+             "no LED on the board lights: "
+             + ", ".join(i["ref"] for i in leds) + " reach no rail and "
+             "ground, GPIO or IC output")
+            + ": a unit that is dead, unpowered or hung looks the same as a "
+            "working one - an LED and a resistor from the main rail to ground"
+            + (", and one on a spare GPIO" if mcu else "")
+            + ", or say why it stays dark (battery life, light leaks, an LED "
+            "in the jack or on a plug-in module)", SOURCE))
     return vios
 
 
@@ -299,6 +431,7 @@ def summary(res: dict) -> dict:
         return out
     return {"rails": count(res["rails"], "status"),
             "status_pins": count(res["status_pins"], "status"),
+            "indicators": count(res["indicators"], "lit_by"),
             "has_mcu": bool(res["mcus"])}
 
 

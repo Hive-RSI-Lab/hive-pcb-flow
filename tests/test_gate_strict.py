@@ -974,20 +974,23 @@ def test_verify_all_strict_with_declared_na_passes(tmp_path, monkeypatch,
     # also warns that +3V3/+5V aren't declared in this constraints file
     # (#877), and that its STM32F103 has no 4.7 uF of its own at VDD_3
     # (#1616). Without KiCad there is no netlist to export, so check_straps
-    # says it couldn't judge blinky2's STM32F103 (no_netlist, #885).
+    # says it couldn't judge blinky2's STM32F103 (no_netlist, #885); with
+    # one, it warns that NRST reaches only its 100 nF (#1633).
     # check_ldo_esr warns that the AMS1117's +3V3 output has only ceramic
     # caps where its datasheet asks for 22 uF tantalum (#356).
     # check_mate_pins warns that its bare 1x02 power header J1 and 1x04 SWD
     # header J2 take a plug one pin over or turned round onto a rail and
-    # ground, or GND onto SWCLK (#1590): 4 warnings. Nothing else.
+    # ground, or GND onto SWCLK (#1590): 4 warnings. check_mounting
+    # warns that C5 and C6, both 0805 ceramics, sit under 5 mm from the board
+    # edge (#1644). Nothing else.
     assert summary["status"] in ("pass", "violations")
     audit = 0 if no_models else 3
-    straps = 1 if no_models else 0
+    straps = 1
     assert summary["counts"]["by_severity"] == {
-        "warning": 3 + 4 + audit + straps}
+        "warning": 3 + 4 + 2 + audit + straps}
     assert {k for k, v in summary["counts"]["by_check"].items() if v} \
-        == {"check_connector_fit", "check_ldo_esr", "check_mate_pins"} | ({"netlist_audit"} if audit else set()) \
-        | ({"check_straps"} if straps else set())
+        == {"check_connector_fit", "check_ldo_esr", "check_mate_pins", "check_mounting"} | ({"netlist_audit"} if audit else set()) \
+        | {"check_straps"}
     cov = summary["coverage"]
     board_only = ["check_diffpair", "check_silk", "check_courtyard", "check_route_style",
                   "check_connector_fit", "check_ep_paste",
@@ -1002,7 +1005,7 @@ def test_verify_all_strict_with_declared_na_passes(tmp_path, monkeypatch,
                   "check_via_stubs", "check_isolation",
                   "check_kelvin", "check_keepout", "check_transformer",
                   "check_stackup", "check_body_clash", "check_current",
-                  "check_thermal", "check_net_tie", "check_pinouts",
+                  "check_thermal", "check_net_tie", "check_pin_caps", "check_pinouts",
                   "check_mounting", "mlcc_dcbias", "check_rail_budget", "check_backfeed",
                   "check_calcs", "check_fw", "check_dru_probe",
                   "netlist_audit", "fp_verify"]

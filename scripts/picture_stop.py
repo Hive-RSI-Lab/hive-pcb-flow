@@ -1,9 +1,12 @@
-"""picture_stop.py - pictures the person can mark, for the two points where a board waits for them.
+"""picture_stop.py - pictures the person can mark, and at placement the scores that let routing start.
 
 One concern: checkpoint 3 (placement, before routing) and checkpoint 4
-(routing, before an order) wait for the person (lib/stoplib.py), and a person
-answers about a picture, not about a gate report. This draws the board as it is
-now, front and back, plainly enough to point at:
+(routing, before an order), whose rules are in lib/stoplib.py. At 3 the tools
+decide: this runs place_judge.py on the board, and routing starts when every
+score passes, without waiting for the person, who looks when they have time. 4
+waits for their answer. A person answers about a picture, not about a gate
+report, so this draws the board as it is now, front and back, plainly enough to
+point at:
 
   * a grid named in the margin (A, B, C... across, 1, 2, 3... down) with the
     same names on both sides, so "C4 looks weird" is a complete answer;
@@ -14,22 +17,28 @@ now, front and back, plainly enough to point at:
     have gone (route_quality.py's cost), and the ones cut into the most short
     pieces.
 
-What it numbers is where to start looking, not a verdict; it has no pass or
-fail. The message ends with the picture set's number, which the answer is
+At checkpoint 4 the message also says how far the board is: plainly at the top,
+and in routed.py's own words at the end. A board whose checks have not all
+passed on this version is never called finished.
+
+What it numbers is where to start looking, not a verdict; the scores are the
+verdict, and they are place_judge.py's. The message ends with the picture set's number, which the answer is
 recorded with: `state.py human --checkpoint 3|4 --shown NUMBER`. The same board
 gives the same number; a board that has changed gives another.
 
 Writes, under <workspace>/log/stops/<checkpoint>/: front.png, back.png,
 3d-*.png when kicad-cli is there to render them, message.md (what to send with
 the pictures) and packet.json (the board they show, which the answer is bound
-to). Making a new packet does not touch a recorded answer.
+to); at checkpoint 3 also judge.json (the scores in full) and map.png (where
+the wiring is dense and where it runs hot). Making a new packet does not touch a recorded answer.
 
 With --pcb and --out instead of --workspace it draws any board into any folder
 and writes no packet: for a look outside a run.
 
 CLI: --workspace WS --checkpoint 3|4 [--no-3d]
      --pcb board.kicad_pcb --out DIR --checkpoint 3|4 [--no-3d]
-     exit 0 made / 2 error.
+     exit 0 made, whatever the scores say (read `judge` in the report) /
+     2 error.
 """
 from __future__ import annotations
 
@@ -49,6 +58,7 @@ sys.path.insert(0, str(SCRIPTS / "lib"))
 import checklib  # noqa: E402
 import geom  # noqa: E402
 import route_quality as rq  # noqa: E402
+import routed  # noqa: E402
 import stoplib  # noqa: E402
 
 SCRIPT = "picture_stop"
@@ -75,6 +85,16 @@ PART = (92, 104, 122)
 INK = (30, 34, 42)
 MARKS = [(208, 32, 48), (20, 98, 200), (0, 130, 84), (150, 50, 170),
          (200, 96, 0), (0, 124, 140)]
+
+
+SCORES = {                  # place_judge.py's names, for the person
+    "legal": "every part fits where it is",
+    "wiring": "room for the wiring",
+    "escape": "room for the wires to get out from under the chips",
+    "fast": "the fast signals stay short and don't tangle",
+    "power": "wide enough paths for the power",
+    "heat": "nothing runs too hot",
+}
 
 
 def _font(size: int):
@@ -410,8 +430,23 @@ KEY = {
          "on that side, thin where it runs on another layer."}
 
 
+def routing(pcb: Path) -> dict:
+    """{routed, line}: routed.py's answer. One it can't give is not a yes, and
+    does not cost the pictures."""
+    try:
+        got = routed.status(pcb)
+        return {"routed": got["routed"], "line": got["line"]}
+    except Exception as exc:  # noqa: BLE001 - said in the message
+        return {"routed": False, "line": "NOT ROUTED: the record of the checks "
+                f"could not be read ({type(exc).__name__}: {exc})"}
+
+
 def message(cp: str, bg, cells, marks, changed, earlier, number: str,
-            solid: bool = False) -> str:
+            solid: bool = False, route: dict | None = None,
+            judge: dict | None = None) -> str:
+    """`route` is routing()'s answer, for checkpoint 4; without one the board is
+    not called finished. `judge` is judge()'s, for checkpoint 3."""
+    done = bool(route and route["routed"])
     out = []
     if cp == "3":
         out += ["The parts are placed. " + (
@@ -420,14 +455,24 @@ def message(cp: str, bg, cells, marks, changed, earlier, number: str,
                     if bg.tracks_of() else
                     "Nothing is wired yet, so moving things is still cheap."),
                 "",
-                "**Does anything look out of place?** Circle it, or name the "
-                "square (like \"C4 is cramped\"). If it looks right, say so "
-                "and routing starts."]
+                ("The tools passed it on every score below, so routing goes "
+                 "ahead without waiting for you."
+                 if judge and judge["verdict"] == "pass" else
+                 "The tools have not passed it yet, so routing waits until "
+                 "that is fixed. There is nothing for you to do.")
+                + " Look whenever you like: if something seems out of place, "
+                "circle it or name the square (like \"C4 is cramped\")."]
+        out += score_lines(judge) if judge else []
     else:
-        out += ["The board is wired. Nothing has been ordered.", "",
+        out += [("The board is wired and has passed its checks."
+                 if done else
+                 "The wiring is drawn but not finished: not every check has "
+                 "passed on this version, so some of it may still change.")
+                + " Nothing has been ordered.", "",
                 "**Does any of the wiring look wrong to you?** Circle it, or "
                 "name the square (like \"C4 is a mess\"). If it looks right, "
-                "say so and this layout can go on to an order."]
+                "say so and this layout can go on to an order"
+                + ("." if done else " once the checks pass.")]
     out += ["", "The squares have the same names on both pictures. The back is "
             "drawn as you'd see it with the board turned over. " + KEY[cp]
             + (" The 3D pictures leave out any part that has no 3D model."
@@ -449,6 +494,8 @@ def message(cp: str, bg, cells, marks, changed, earlier, number: str,
                 r.get("status"), "still open")
             became = f" ({r['became']})" if r.get("became") else ""
             out.append(f"- \"{r.get('text')}\": {did}{became}")
+    if route:
+        out += ["", f"The checks' own record: {route['line']}"]
     out += ["", f"Picture set {number}."]
     return "\n".join(out) + "\n"
 
@@ -466,10 +513,43 @@ def unfilled(bg) -> list[str]:
 VIEWS = ("top", "bottom")    # the 3D pictures
 
 
+def judge(ws: Path, pcb: Path, out: Path) -> dict:
+    """Score the placement with place_judge.py; writes judge.json and map.png
+    into `out` and returns what the packet keeps."""
+    import place_judge as pj
+    inputs = stoplib.judge_inputs(ws, pcb)
+    hashes = stoplib.input_hashes(inputs)
+    for name in ("judge.json", "map.png"):
+        (out / name).unlink(missing_ok=True)
+    judges, facts, maps = pj.judge_board(pcb, inputs["constraints"],
+                                         inputs["decoupling"])
+    verdict = pj.overall(judges)
+    (out / "judge.json").write_text(json.dumps(
+        {"verdict": verdict, "judges": judges, "facts": facts}, indent=1,
+        default=str) + "\n", encoding="utf-8")
+    pj.draw(out / "map.png", *maps, pj.WIRING_LIMIT)
+    return {"verdict": verdict, "inputs": hashes,
+            "scores": {k: j["verdict"] for k, j in judges.items()},
+            "conditions": [c for j in judges.values()
+                           for c in j.get("conditions") or []]}
+
+
+def score_lines(judge: dict) -> list[str]:
+    """The scores in plain words, for the person."""
+    says = {"pass": "good", "fail": "**not good enough**"}
+    out = ["", "What the tools checked:", ""]
+    out += [f"- {SCORES[k]}: {says.get(v, '**could not be worked out**')}"
+            for k, v in judge["scores"].items()]
+    if judge["conditions"]:
+        out += ["", "The heat score only holds with "
+                + "; ".join(judge["conditions"]) + "."]
+    return out
+
+
 def make(pcb: Path, cp: str, out: Path, *, render: bool = True,
-         changed=(), earlier=()) -> dict:
+         changed=(), earlier=(), judge: dict | None = None) -> dict:
     """Draw `pcb` into `out`; returns {"id", "snapshot", "pictures",
-    "message", "marks", "warnings"}."""
+    "message", "marks", "warnings", "routing"} (routing: None at checkpoint 3)."""
     if cp not in stoplib.STOPS:
         raise checklib.CheckError(
             f"checkpoint must be one of {', '.join(stoplib.STOPS)}")
@@ -517,11 +597,13 @@ def make(pcb: Path, cp: str, out: Path, *, render: bool = True,
         shutil.rmtree(tmp, ignore_errors=True)
     snap = stoplib.snapshot(bg, cp)
     number = stoplib.set_id(snap, cp)
+    route = routing(pcb) if cp == "4" else None
     text = message(cp, bg, cells, marks, list(changed), list(earlier), number,
-                   any(p.name.startswith("3d-") for p in pics))
+                   any(p.name.startswith("3d-") for p in pics), route, judge)
     (out / "message.md").write_text(text, encoding="utf-8")
     return {"id": number, "snapshot": snap, "pictures": pics,
-            "message": text, "marks": marks, "warnings": warnings}
+            "message": text, "marks": marks, "warnings": warnings,
+            "routing": route}
 
 
 def run(argv=None):
@@ -534,7 +616,7 @@ def run(argv=None):
     ap.add_argument("--no-3d", action="store_true",
                     help="skip kicad-cli's 3D pictures")
     a = ap.parse_args(argv)
-    cp = a.checkpoint
+    cp, scored = a.checkpoint, None
     if bool(a.workspace) == bool(a.pcb) or bool(a.pcb) != bool(a.out):
         raise checklib.CheckError("give --workspace, or --pcb with --out")
     if a.pcb:
@@ -559,13 +641,16 @@ def run(argv=None):
         # the old packet goes first: a run that stops half way must not leave
         # its new pictures beside the old board's record
         (out / "packet.json").unlink(missing_ok=True)
+        out.mkdir(parents=True, exist_ok=True)
+        scored = judge(ws, pcb, out) if stoplib.STOPS[cp].get("judged") else None
         got = make(pcb, cp, out, render=not a.no_3d, changed=changed,
-                   earlier=earlier)
+                   earlier=earlier, judge=scored)
         rel = [p.relative_to(ws).as_posix() for p in got["pictures"]]
         packet = {"checkpoint": cp, "id": got["id"],
                   "made": datetime.now(timezone.utc).isoformat(
                       timespec="seconds"),
                   "snapshot": got["snapshot"],
+                  **({"judge": scored} if scored else {}),
                   "pictures": [
                       {"path": r, "sha256": hashlib.sha256(
                           (ws / r).read_bytes()).hexdigest()} for r in rel]}
@@ -575,6 +660,7 @@ def run(argv=None):
                            pictures=rel,
                            message=str(out / "message.md"),
                            numbered=len(got["marks"]),
+                           routing=got["routing"], judge=scored,
                            warnings=got["warnings"]), None
 
 

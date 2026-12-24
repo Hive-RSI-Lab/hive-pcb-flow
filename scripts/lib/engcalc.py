@@ -68,13 +68,15 @@ from eng.units import _SI, _VAL, parse_value  # noqa: E402,F401
 _PKG_TOKEN = re.compile(r"^[CRL]?(?:01005|0201|0402|0603|0805|1206|1210|1812|"
                         r"2010|2512)$", re.I)
 _BARE_NUM = re.compile(r"^\d+(?:\.\d+)?$")
+_MILLI_R = re.compile(r"^(\d+(?:\.\d+)?)mR$")
 
 
 def part_value(text, kind: str | None = None) -> float | None:
     """A two-pin part's value in base units, reading the forms a BOM writes
     beyond parse_value's: a package code before the value ("0805,C0.1",
-    "0603 100n"), the kind letter before a capacitor's number ("C0.1"), and
-    a bare number on a capacitor in uF ("0.1" = 100 nF, "10" = 10 uF).
+    "0603 100n"), the kind letter before a capacitor's number ("C0.1"), a
+    bare number on a capacitor in uF ("0.1" = 100 nF, "10" = 10 uF), and a
+    shunt's milliohms written "3mR".
     kind is "C", "R" or "L" (None: parse_value's reading). None when no
     value can be read, so a caller can say not judged, not off-value."""
     if text is None:
@@ -90,6 +92,8 @@ def part_value(text, kind: str | None = None) -> float | None:
             tok = tok[1:]
         if _BARE_NUM.match(tok):
             return float(tok) * 1e-6
+    if kind == "R" and (m := _MILLI_R.match(tok)):
+        return float(m.group(1)) * 1e-3
     return parse_value(tok)
 
 

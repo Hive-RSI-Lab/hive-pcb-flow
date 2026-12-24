@@ -57,6 +57,9 @@ Contract:
       [--start-report r.json] [--trace t.jsonl] [--measure-only]
   exit 0 = nothing left unconnected and DRC clean; 1 = some remain or other
   violations (board updated with what was kept); 2 = error (board untouched).
+  facts.stalled (also on stderr): the last runs of this board ended with
+  about the same open count: change the placement instead of running again
+  (lib/routeruns.py; the counts are in route_runs.jsonl beside the board).
 
 finish_staged() is the importable form route_auto calls on its staged board.
 
@@ -105,6 +108,7 @@ import hdilib  # noqa: E402
 import kc  # noqa: E402
 from necklib import NECK_REACH_MM, board_necks  # noqa: E402,F401  (#937)
 import routelib  # noqa: E402
+import routeruns  # noqa: E402
 import teardroplib as tdl  # noqa: E402
 from checklib import CheckError  # noqa: E402
 
@@ -192,13 +196,13 @@ class Rules:
         return self.bans.via_kinds(net) if self.bans else set()
 
     def width(self, net: str) -> float:
-        w = max(self.net_width.get(net, 0.0) + 0.001, self.min_width)
+        w = max(self.net_width.get(net, 0.0), self.min_width)
         return math.ceil(w * 1000 - 1e-6) / 1000
 
     def width_floor(self, net: str) -> float:
         """The narrowest width DRC passes for the net (the pro floor or the
         net's .kicad_dru rule)."""
-        w = max(self.net_width.get(net, 0.0), self.track_floor) + 0.001
+        w = max(self.net_width.get(net, 0.0), self.track_floor)
         return min(self.width(net), math.ceil(w * 1000 - 1e-6) / 1000)
 
     def clr(self, a: str | None, b: str | None) -> float:
@@ -1819,7 +1823,7 @@ def astar(gr: Grid, target, via_cost: float = 15.0,
     lib = None if gr.span_moves else _load_astar()
     if lib:
         found, prev = _astar_c(lib, gr, target, via_cost, max_nodes, deadline, search_weight)
-        return _walk_back(gr, found, prev)
+        return unbend(gr, _walk_back(gr, found, prev))
     # flat per-node arrays: a whole-board grid has ~10M nodes, and dicts of
     # that size cost several GB. A via drop into B's plane (n < 0) is rare,
     # and stays in a dict.
@@ -1917,7 +1921,7 @@ def astar(gr: Grid, target, via_cost: float = 15.0,
                 if ng < drop_dist.get(n2, INF):
                     drop_dist[n2] = ng
                     heapq.heappush(pq, (ng, ng, n2))
-    return _walk_back(gr, found, prev)
+    return unbend(gr, _walk_back(gr, found, prev))
 
 
 def _walk_back(gr: Grid, found, prev):
@@ -1946,6 +1950,127 @@ def _walk_back(gr: Grid, found, prev):
         n = p
     path.reverse()
     return path
+
+
+def _dogleg(a, b, diag_first: bool) -> list:
+    """The cells after a up to b along one diagonal and one straight piece."""
+    di, dj = b[0] - a[0], b[1] - a[1]
+    si, sj = (di > 0) - (di < 0), (dj > 0) - (dj < 0)
+    m = min(abs(di), abs(dj))
+    rest = max(abs(di), abs(dj)) - m
+    flat = (si, 0) if abs(di) > abs(dj) else (0, sj)
+    steps = [(si, sj)] * m + [flat] * rest if diag_first \
+        else [flat] * rest + [(si, sj)] * m
+    out, (i, j) = [], a[:2]
+    for x, y in steps:
+        i, j = i + x, j + y
+        out.append((i, j, a[2]))
+    return out
+
+
+def _walk_cost(gr: Grid, start, cells: list, limit: float = INF) -> float:
+    """What astar would charge to walk cells from start on one layer, INF
+    where it may not go or once it passes limit. Same moves, corner rule and
+    costs as the search."""
+    k, nx = start[2], gr.nx
+    blk, cost = gr.blk[k], gr.cost[k]
+    total, (i, j) = 0.0, start[:2]
+    for ii, jj, _ in cells:
+        if not (0 <= ii < nx and 0 <= jj < gr.ny):
+            return INF
+        c2 = jj * nx + ii
+        if blk[c2]:
+            return INF
+        both = ii != i and jj != j
+        if both and blk[j * nx + ii] and blk[jj * nx + i]:
+            return INF
+        total += (math.sqrt(2) if both else 1.0) * cost[c2]
+        if total > limit:
+            return INF
+        i, j = ii, jj
+    return total
+
+
+def _corners(run: list) -> list[int]:
+    """Indexes in run where it changes direction, both ends included."""
+    out = [0]
+    for n in range(1, len(run) - 1):
+        (a, b), (c, d), (e, f) = (q[:2] for q in run[n - 1:n + 2])
+        if (c - a, d - b) != (e - c, f - d):
+            out.append(n)
+    return out + [len(run) - 1]
+
+
+def unbend(gr: Grid, path):
+    """path with each layer run's staircases redrawn as one diagonal and one
+    straight piece, where that is no dearer (k4710).
+
+    A search step costs the same whether or not it turns, so among the many
+    cheapest paths the search returns whichever its heap reaches first, and
+    that is often a staircase of one-cell steps. Each step becomes a track of
+    its own on the board. This keeps the cost and drops the corners: a
+    stretch is replaced only along cells the search could have used, for no
+    more than the search paid. Ends and layer changes stay where they were.
+    A stretch that touches a neck cell is left alone, and none is moved onto
+    one: the track there would be laid thinner (#924)."""
+    if not path:
+        return path
+    out: list = []
+    n = 0
+    while n < len(path):
+        m = n
+        while m + 1 < len(path) and path[m + 1][2] == path[n][2] \
+                and path[m + 1][:2] != path[m][:2]:
+            m += 1
+        run = path[n:m + 1]
+        out += run if path[n][2] == -1 else _unbend_run(gr, run)
+        n = m + 1
+    return out
+
+
+UNBEND_SPAN = 48    # corners one replacement may reach over: bounds the time
+
+
+def _unbend_run(gr: Grid, run: list) -> list:
+    k, nx = run[0][2], gr.nx
+
+    def necked(q):
+        return bool(gr.neck) and (k, q[1] * nx + q[0]) in gr.neck
+
+    while True:
+        at = _corners(run)
+        paid, necks = [0.0], [int(necked(run[0]))]    # running totals
+        for n in range(1, len(run)):
+            paid.append(paid[-1] + _walk_cost(gr, run[n - 1], run[n:n + 1]))
+            necks.append(necks[-1] + necked(run[n]))
+        out, s = [run[0]], 0
+        while s < len(at) - 1:
+            a, hit, e = at[s], None, min(len(at) - 1, s + UNBEND_SPAN)
+            while hit is None and e > s + 2:          # the longest first
+                b = at[e]
+                if necks[b] - necks[a] + necked(run[a]) == 0:
+                    for diag_first in (True, False):
+                        new = _dogleg(run[a], run[b], diag_first)
+                        if any(map(necked, new)) or _walk_cost(
+                                gr, run[a], new,
+                                paid[b] - paid[a] + 1e-6) == INF:
+                            continue
+                        if hit is None or _bends(out, new, run[b + 1:b + 2]) \
+                                < _bends(out, hit, run[b + 1:b + 2]):
+                            hit = new
+                e -= 0 if hit else 1
+            if hit is None:
+                e = s + 1
+                hit = run[a + 1:at[e] + 1]
+            out += hit
+            s = e
+        if len(_corners(out)) >= len(at):
+            return run
+        run = out
+
+
+def _bends(before: list, new: list, after: list) -> int:
+    return len(_corners(before[-2:] + new + after))
 
 
 def merge_close_vias(path: list, min_cells: float, can_move=None) -> list:
@@ -3385,12 +3510,33 @@ def run(argv: list[str] | None = None):
         routelib.swap_in(staged, pcb)
     left = unconnected_pairs(final)
     status = "pass" if final["counts"]["total"] == 0 else "violations"
+    runs = note_run(pcb, final, args)
+    if runs.get("stalled"):
+        print(f"route_finish: {runs['stalled']}", file=sys.stderr, flush=True)
     payload = {"script": "route_finish", "status": status, "board": str(pcb),
                "counts": final["counts"],
                "violations": final["violations"],
-               "facts": {**facts, "unconnected_left": len(left),
+               "facts": {**facts, **runs, "unconnected_left": len(left),
                          "work_dir": str(work)}}
     return payload, args.out_report
+
+
+def note_run(pcb: Path, drc: dict, args) -> dict:
+    """Keep a whole run's end count beside the board, and say when the runs
+    have stalled (lib/routeruns.py). A run cut short (--max-conns,
+    --plan-seconds, a dry run, a route_close chunk), one told to leave
+    connections out, and one aimed at less than half of what is open say
+    nothing about the next run, and a count at DRC's cap is no count."""
+    by_net = unconnected_by_net(drc)
+    left = sum(by_net.values())
+    nets = set(args.nets.split(",")) if args.nets else set(by_net)
+    if (args.dry_run or args.max_conns is not None
+            or args.plan_seconds is not None or args.skip_conns is not None
+            or left >= DRC_UNCONNECTED_CAP
+            or 2 * sum(by_net.get(n, 0) for n in nets) < left):
+        return {}
+    return routeruns.note_run(pcb, routeruns.board_id(pcb), left,
+                              "route_finish")
 
 
 def pair_nets(pcb) -> set:

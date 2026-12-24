@@ -32,7 +32,21 @@ on the rail it has no current for, load regulation. So a shortfall is an
 error whatever is missing, and a margin with something missing is a warning
 that says what, never a pass.
 
+Then each part's reset or undervoltage threshold against its rail (#1628). A
+3.3 V supervisor whose threshold can sit at 3.15 V never releases reset on a
+rail that can sit at 3.13 V, and most boards still start on the bench. The
+threshold's highest value is constraints.json rail_budget.loads.<ref>.
+reset_max_v, else the part's datasheet record (parts/<key>.json, or the
+library's): its `uvlo` field, else an abs_max row in volts that names a BOR,
+brown-out, reset or UVLO threshold in plain numbers. A gate driver's lockout
+is check_ratings' (driver_uvlo_margin), not judged twice. The rail's lowest
+is the lower of constraints voltages[].min and the budget's own (source low
+limit less the drops it knows); with neither, the nominal.
+
 Findings:
+  reset_threshold_in_range
+                       error: a part's reset or undervoltage threshold can
+                       sit at or above the lowest voltage its rail can have
   rail_budget_short    error: the load pin gets less than its minimum
   rail_budget_unknown  warning: the margin is positive but rests on a
                        missing current, DCR, copper or source limit
@@ -44,7 +58,7 @@ Findings:
   source_limits.yaml goes to not_judged instead.
 
 CLI: --pcb board.kicad_pcb [--constraints c.json] [--table rail_budget.yaml]
-     [--out report.json]; exit 0 pass / 1 violations / 2 error (SPEC 6).
+     [--parts DIR (default <ws>/parts)] [--out report.json]; exit 0 pass / 1 violations / 2 error (SPEC 6).
 """
 from __future__ import annotations
 
@@ -61,7 +75,9 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "lib"))
 import checklib  # noqa: E402
 import geom  # noqa: E402
-from check_ratings import is_ground, load_parts_on_board, volts_from_name  # noqa: E402
+from check_ratings import (is_gate_driver, is_ground, key_by_mpn,  # noqa: E402
+                           load_extraction, load_parts_on_board,
+                           volts_from_name)
 
 SCRIPT = "check_rail_budget"
 SOURCE = SCRIPT
@@ -132,6 +148,171 @@ def _low_limit(row: dict | None, given: dict, nominal: float | None):
     return None, f"{row['mpn']} row has no tolerance"
 
 
+_THRESHOLD = re.compile(r"\b(?:BOR|brown[- ]?out|reset|UVLO|"
+                        r"under[- ]?voltage[- ]lock-?out)\b", re.I)
+# "V(IN), V(UVLO) input voltage" is what the pins stand, not a threshold
+_THRESHOLD_WORD = re.compile(r"thresh|\bBOR\b|\blevel|\bpoint\b|"
+                             r"(?:reset|brown[- ]?out|lock-?out|UVLO) "
+                             r"voltage\b", re.I)
+# a limit on the pin, a logic level or a time, not where the part resets
+_NOT_THRESHOLD = re.compile(r"absolute|\brating|recommended|pin voltage|"
+                            r"\binput (?:high|low)|\boutput|\blogic|"
+                            r"\bdelay|\btime|\bpulse", re.I)
+_CHOICE = re.compile(r"\blevel \d|\blevels\b|option|select|programm|"
+                     r"configur|\bBOR ?\d|\bBORLEV", re.I)
+_RESET_PIN = re.compile(r"^~?\{?n?(?:RE?SE?T|MR)N?\}?$", re.I)
+
+
+def threshold_max(row: dict) -> float | None:
+    """The highest volts an abs_max row gives for a reset, brown-out or
+    undervoltage threshold; None when the row is anything else, or gives it
+    as a share of another voltage ("0.75 x VDD")."""
+    param = str(row.get("param") or "")
+    if not (_THRESHOLD.search(param) and _THRESHOLD_WORD.search(param)) \
+            or _NOT_THRESHOLD.search(param):
+        return None
+    if re.search(r"hysteresis", param, re.I) and "/" not in param:
+        return None
+    scale = {"V": 1.0, "MV": 1e-3}.get(str(row.get("unit") or "").upper())
+    if scale is None:
+        return None
+    text = re.sub(r"(?i)\b(?:to|min|typ|max|nom)\b|\bV\b", " ",
+                  str(row.get("value")))
+    if not re.fullmatch(r"[\d.\s/,;()\-\u2013]+", text):
+        return None
+    vals = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", text)]
+    return max(vals) * scale if vals else None
+
+
+def _supply_pins(part: dict, ext: dict, param: str) -> list[str]:
+    """The supply pads an abs_max row's threshold watches: the power pins
+    its text names, else every power pin when they share one net. A row on
+    a pin that is no supply (EN/UVLO behind a divider) watches none."""
+    rows = [r for r in ext.get("pinout") or [] if isinstance(r, dict)]
+    words = {w.upper() for w in re.findall(r"[A-Za-z][\w+.]*", param)}
+    named = [r for r in rows
+             if (nm := str(r.get("name") or "").upper())
+             and not _RESET_PIN.match(nm)
+             and (nm in words or nm in param.upper().split())]
+    power = [str(r.get("pin")) for r in named if r.get("type") == "power_in"]
+    if not power:
+        if any(r.get("type") in ("input", "analog") for r in named):
+            return []
+        power = [str(r.get("pin")) for r in rows
+                 if r.get("type") == "power_in"]
+        if len({part["pads"].get(n) for n in power} - {None}) != 1:
+            return []
+    return [n for n in power if n in part["pads"]]
+
+
+def thresholds(parts: list[dict], c_load: dict, parts_dir: Path):
+    """([{ref, net, pins, max_v, source}], not_judged notes)."""
+    pj = parts_dir / "parts.json"
+    bom = checklib.load_json(pj, "parts.json").get("parts", []) \
+        if pj.is_file() else []
+    lines = {str(p.get("lcsc") or "").strip(): p for p in bom
+             if p.get("lcsc")}
+    key_by_mpn(parts, bom, parts_dir, lines)
+    out, notes = [], []
+    for part in parts:
+        ref, given = part["ref"], c_load.get(part["ref"]) or {}
+        ext = load_extraction(parts_dir, part["lcsc"]) if part["lcsc"] \
+            else None
+        ext = ext if isinstance(ext, dict) else {}
+        found = []
+        if _num(given, "reset_max_v") is not None:
+            pins = _pins(part, None, given["pins"]) if given.get("pins") \
+                else _supply_pins(part, ext, "")
+            found.append((_num(given, "reset_max_v"), pins,
+                          f"constraints rail_budget.loads.{ref}"))
+            if not pins:
+                notes.append(f"{ref}: reset_max_v is given but not which pin "
+                             "it watches (give rail_budget.loads."
+                             f"{ref}.pins)")
+        elif is_gate_driver(part, ext, lines.get(part["lcsc"])):
+            continue
+        elif ext.get("uvlo"):
+            for e in ext["uvlo"]:
+                names = {str(x).upper() for x in e.get("pins") or []}
+                pins = [str(r.get("pin")) for r in ext.get("pinout") or []
+                        if {str(r.get("pin")).upper(),
+                            str(r.get("name")).upper()} & names]
+                if _num(e, "rising_max_v") is not None and not e.get("ref"):
+                    found.append((_num(e, "rising_max_v"),
+                                  [n for n in pins if n in part["pads"]],
+                                  e.get("source") or f"{part['lcsc']} record: "
+                                  "uvlo"))
+        else:
+            for row in ext.get("abs_max") or []:
+                v = threshold_max(row) if isinstance(row, dict) else None
+                if v is None:
+                    continue
+                param = str(row["param"])
+                pins = _supply_pins(part, ext, param)
+                if pins and _CHOICE.search(param):
+                    notes.append(f"{ref}: its {param!r} is one of several "
+                                 "settings (give rail_budget.loads."
+                                 f"{ref}.reset_max_v for the one in use)")
+                    continue
+                found.append((v, pins, f"{part['lcsc']} record: {param}"))
+        for v, pins, src in found:
+            for net in sorted({part["pads"][n] for n in pins}):
+                if is_ground(net):
+                    continue
+                out.append({"ref": ref, "net": net, "max_v": v, "source": src,
+                            "pins": [n for n in pins
+                                     if part["pads"][n] == net]})
+    return out, notes
+
+
+def viols_for_resets(viols, rows, cons, rail_low) -> list[dict]:
+    """One finding per part and net whose threshold reaches the rail's
+    lowest voltage. RAIL_LOW: {net: (volts, how)} from the budget walk."""
+    stated = {e["net"]: e for e in (cons or {}).get("voltages") or []
+              if isinstance(e, dict) and e.get("net")}
+    worst: dict[tuple, dict] = {}
+    for r in rows:
+        key = (r["ref"], r["net"])
+        if key not in worst or r["max_v"] > worst[key]["max_v"]:
+            worst[key] = r
+    seen = []
+    for (ref, net), r in sorted(worst.items()):
+        lows = []
+        if _num(stated.get(net), "min") is not None:
+            lows.append((_num(stated[net], "min"),
+                         "constraints voltages[].min"))
+        if net in rail_low:
+            lows.append(rail_low[net])
+        basis = "low"
+        if not lows:
+            nom = _num(stated.get(net), "voltage")
+            nom = volts_from_name(net) if nom is None else nom
+            basis = "nominal"
+            if nom is not None and nom > 0:
+                lows.append((nom, "its nominal, no low limit is known"))
+        rec = {"ref": ref, "pins": r["pins"], "net": net,
+               "reset_max_v": checklib.rnd(r["max_v"], 4),
+               "source": r["source"], "basis": basis}
+        seen.append(rec)
+        if not lows:
+            rec["status"] = "unknown"
+            continue
+        low, how = min(lows)
+        rec["rail_low_v"] = checklib.rnd(low, 4)
+        rec["status"] = "in_range" if r["max_v"] >= low else "ok"
+        if r["max_v"] < low:
+            continue
+        viols.append(checklib.violation(
+            SCRIPT, "error", None, None, net, [ref],
+            f"{ref}.{','.join(r['pins'])} on {net} can hold itself in reset "
+            f"or shut down: its threshold can sit at {r['max_v']:.4g} V "
+            f"({r['source']}) and the rail can be as low as {low:.4g} V "
+            f"({how})", SOURCE, kind="reset_threshold_in_range",
+            reset_max_v=rec["reset_max_v"], rail_low_v=rec["rail_low_v"],
+            basis=basis))
+    return seen
+
+
 class Copper:
     """check_irdrop's solver over the board, loaded once."""
 
@@ -175,7 +356,8 @@ class Copper:
 
 
 def check(pcb: Path, cons: dict | None, table: dict | None = None,
-          currents: list[dict] | None = None):
+          currents: list[dict] | None = None,
+          parts_dir: Path | None = None):
     """(violations, seen facts, not_judged notes)."""
     table = table if table is not None else load_table()
     currents = currents if currents is not None else load_currents()
@@ -194,6 +376,7 @@ def check(pcb: Path, cons: dict | None, table: dict | None = None,
     not_judged: list[str] = []
     budgets: list[dict] = []
     copper = None
+    rail_low: dict[str, tuple[float, str]] = {}
 
     def load_spec(part: dict, net: str):
         ref = part["ref"]
@@ -292,6 +475,19 @@ def check(pcb: Path, cons: dict | None, table: dict | None = None,
                 return amps, miss
 
             through(nodes[0])
+            if low is not None and all(r.get("verified") is True
+                                       for r in src_rows):
+                for node in nodes:
+                    drop, n = 0.0, node
+                    while n["parent"] is not None:
+                        drop += (_num(c_ser.get(n["via"]) or {},
+                                      "dcr_max_ohm") or 0.0) * n["amps"]
+                        n = n["parent"]
+                    at = (low - drop, f"{src['ref']}'s low limit" + (
+                        f" less {drop * 1e3:.0f} mV of series parts"
+                        if drop else ""))
+                    rail_low[node["net"]] = min(
+                        at, rail_low.get(node["net"], at))
             if not any(ld["vmin"] is not None for n in nodes
                        for ld in n["loads"]):
                 continue
@@ -313,8 +509,12 @@ def check(pcb: Path, cons: dict | None, table: dict | None = None,
                     loads_seen += 1
                     viols_for_load(viols, not_judged, budgets, src, root_net,
                                    low, why_low, src_rows, node, ld, c_ser)
+    rows, notes = thresholds(
+        parts, c_load, parts_dir or Path(pcb).resolve().parent.parent / "parts")
+    not_judged += notes
     seen = {"sources": sources_seen, "loads": loads_seen,
-            "budgets": budgets}
+            "budgets": budgets,
+            "resets": viols_for_resets(viols, rows, cons, rail_low)}
     return viols, seen, not_judged
 
 
@@ -428,6 +628,7 @@ def run(argv=None):
     ap.add_argument("--constraints")
     ap.add_argument("--table", default=str(TABLE),
                     help="the source/load table (reference/rail_budget.yaml)")
+    ap.add_argument("--parts", help="parts dir (default <ws>/parts)")
     ap.add_argument("--out", help="write the JSON report here")
     args = ap.parse_args(argv)
     pcb = Path(args.pcb)
@@ -436,12 +637,14 @@ def run(argv=None):
     cons = None
     if args.constraints:
         cons = json.loads(Path(args.constraints).read_text(encoding="utf-8"))
-    viols, seen, not_judged = check(pcb, cons, load_table(Path(args.table)))
+    viols, seen, not_judged = check(
+        pcb, cons, load_table(Path(args.table)),
+        parts_dir=Path(args.parts) if args.parts else None)
     return checklib.report(
         SCRIPT, pcb, viols, checked=[seen],
-        nothing_to_judge=None if seen["loads"] else
+        nothing_to_judge=None if seen["loads"] or seen["resets"] else
         "no load with a minimum supply on a rail from a source with a "
-        "low-limit record",
+        "low-limit record, and no part with a reset threshold on record",
         not_judged=not_judged), args.out
 
 

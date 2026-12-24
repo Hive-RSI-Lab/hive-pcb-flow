@@ -127,3 +127,11 @@ def test_every_row_package_has_a_cited_theta():
             assert isinstance(pkg["exposed_pad"], bool), row["match"]
         if row.get("packages"):
             assert row["tj_max_c"] and row["cite"], row["match"]
+
+
+@pytest.mark.parametrize("value", ["TPA3116D2DADR", "TAS5825MRHBR",
+                                   "MAX98357AETE+T", "PAM8403DR"])
+def test_a_class_d_amplifier_is_seen(tmp_path, value):
+    """#1659: a class-D amp with no cited row was not named at all."""
+    p = _run(_board(tmp_path, _htssop(value=value)))
+    assert any("U5" in n and value in n for n in p["not_judged"]), p
