@@ -483,6 +483,18 @@ def test_no_family_tvs_is_allowed_more_than_its_sheet_rates():
         assert 0.7 * amps < lim <= 1.03 * amps, (name, lim, amps)
 
 
+def test_the_5_v_tvs_rows_catch_every_spelling_and_no_other_voltage():
+    table = sim_blocks.surgelib.load_clamp_table()
+    for name, amps in (("SMAJ5.0A", 174), ("SMAJ5A", 174), ("SMAJ5CA", 174),
+                       ("SMAJ5.0CA-13-F", 174), ("SMBJ5.0A", 275),
+                       ("SMBJ5A", 275), ("SMBJ5.0CA-TR", 275)):
+        assert sim_blocks.surgelib.find_clamp(
+            [name], table, None)["ipp_a"] == amps, name
+    for name in ("SMAJ51A", "SMAJ58CA", "SMBJ51A", "SMBJ54A"):
+        assert sim_blocks.surgelib.find_clamp(
+            [name], table, None)["vrwm"] > 50, name
+
+
 def test_a_reversed_tvs_is_a_finding_and_a_bidirectional_one_is_not(tmp_path):
     """D1's anode is on +12V: a positive line forward-biases it, so it is a
     finding read off the netlist. D2 has the same pins but is bidirectional
