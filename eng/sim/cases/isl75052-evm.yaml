@@ -4,7 +4,7 @@ title: "ISL75052SEH LDO, 13.2 V to 10 V and 4 V, 1.6 A"
 doc: "Renesas AN1850 Rev.2, ISL75052SEHEVAL1Z"
 url: https://www.renesas.com/en/document/mat/isl75052seheval1z-evaluation-board-manual
 schematic: "p5 Fig 3, parts p6-7"
-plot: "p12 Fig 15 and 16 (load steps)"
+plot: "data sheet FN8456 Rev.8.03, p13 Fig 17 and p12 Fig 16 (load steps)"
 qualifies: >-
   Vendor evaluation-board manual with full schematic and parts list; its
   typical-performance pages show load steps of the part. The reader confirms
@@ -41,11 +41,22 @@ notes:
   - >-
     esr, slew when the guide does not state it, and every other key not given
     here are the block's own defaults: what a designer gets.
+  - >-
+    The manual's Figures 15 and 16 print no volts scale. The data sheet
+    (FN8456 Rev.8.03, p12) prints the same two captures, trace for trace, at
+    20 mV a division, but captions them 4.0 V to 2.5 V where the manual says
+    13.2 V to 10 V and 4 V. One of the two is wrong. So the 10 V rows are read
+    from the data sheet's own 13.2 V to 10 V capture (p13 Fig 17, 50 mV a
+    division, 0 to 1.59 A read) and the 4 V rows from Figure 16 at the data
+    sheet's scale, whichever of the two output voltages it was taken at.
+    Decided after the prediction, before the model was changed.
 rows:
   - key: dip_10v
     kind: step_dv
     metric: step_dip
     blind: 0.00386
+    meas: 0.053
+    read: 0.002
     scale: 10.08
     defn: >-
       load rises: how far the ripple-averaged output falls below its full-load
@@ -54,6 +65,8 @@ rows:
     kind: step_dv
     metric: step_ovs
     blind: 0.00387
+    meas: 0.045
+    read: 0.002
     scale: 10.08
     defn: >-
       load falls: how far the ripple-averaged output rises above its light-load
@@ -63,6 +76,8 @@ rows:
     with: {vout: 4.06, rbot: 2.74e3, i_lo: 0.15}
     metric: step_dip
     blind: 0.003572
+    meas: 0.0193
+    read: 0.001
     scale: 4.06
     defn: >-
       load rises: how far the ripple-averaged output falls below its full-load
@@ -72,6 +87,8 @@ rows:
     with: {vout: 4.06, rbot: 2.74e3, i_lo: 0.15}
     metric: step_ovs
     blind: 0.003558
+    meas: 0.0262
+    read: 0.001
     scale: 4.06
     defn: >-
       load falls: how far the ripple-averaged output rises above its light-load

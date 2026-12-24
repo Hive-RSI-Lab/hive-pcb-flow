@@ -42,11 +42,17 @@ notes:
   - >-
     esr, slew when the guide does not state it, and every other key not given
     here are the block's own defaults: what a designer gets.
+  - >-
+    The reader saw 0 to 2.85 A (47 uF) and 0 to 2.81 A (220 uF); the
+    prediction was made for 3 A. The data sheet (p10 Fig 15 and 16) prints the
+    same captures with the same scale.
 rows:
   - key: dip_220u
     kind: step_dv
     metric: step_dip
     blind: 0.005647
+    meas: 0.067
+    read: 0.004
     scale: 2.508
     defn: >-
       load rises: how far the ripple-averaged output falls below its full-load
@@ -55,6 +61,8 @@ rows:
     kind: step_dv
     metric: step_ovs
     blind: 0.00565
+    meas: 0.045
+    read: 0.004
     scale: 2.508
     defn: >-
       load falls: how far the ripple-averaged output rises above its light-load
@@ -64,6 +72,8 @@ rows:
     with: {cout: 47e-6, esr: 0.035}
     metric: step_dip
     blind: 0.025576
+    meas: 0.087
+    read: 0.004
     scale: 2.508
     defn: >-
       load rises: how far the ripple-averaged output falls below its full-load
@@ -73,6 +83,8 @@ rows:
     with: {cout: 47e-6, esr: 0.035}
     metric: step_ovs
     blind: 0.024594
+    meas: 0.065
+    read: 0.004
     scale: 2.508
     defn: >-
       load falls: how far the ripple-averaged output rises above its light-load

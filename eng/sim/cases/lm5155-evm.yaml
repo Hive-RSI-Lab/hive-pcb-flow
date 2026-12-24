@@ -59,18 +59,24 @@ rows:
     kind: loop_fc
     metric: loop_fc_hz
     blind: 2946.1
+    meas: 2040
+    read: 50
     defn: >-
       0 dB crossover frequency of the measured loop gain, Hz
   - key: pm_6v
     kind: loop_pm
     metric: loop_pm_deg
     blind: 67.403
+    meas: 65
+    read: 1.5
     defn: >-
       phase margin at that crossover, degrees
   - key: gm_6v
     kind: loop_gm
     metric: loop_gm_db
     blind: 14.443
+    meas: 13.4
+    read: 0.4
     defn: >-
       gain margin where the phase margin reaches zero, dB
   - key: dip_6v
@@ -78,6 +84,8 @@ rows:
     with: {i_lo: 1.0}
     metric: step_dip
     blind: 0.19847
+    meas: 0.228
+    read: 0.005
     scale: 24.5
     defn: >-
       load rises: how far the ripple-averaged output falls below its full-load
@@ -87,6 +95,8 @@ rows:
     with: {i_lo: 1.0}
     metric: step_ovs
     blind: 0.20182
+    meas: 0.218
+    read: 0.005
     scale: 24.5
     defn: >-
       load falls: how far the ripple-averaged output rises above its light-load
@@ -96,6 +106,8 @@ rows:
     with: {vin: 18, q_sample: 0.389, cin: 142e-6}
     metric: loop_fc_hz
     blind: 8938.9
+    meas: 9720
+    read: 200
     defn: >-
       0 dB crossover frequency of the measured loop gain, Hz
   - key: pm_18v
@@ -103,6 +115,8 @@ rows:
     with: {vin: 18, q_sample: 0.389, cin: 142e-6}
     metric: loop_pm_deg
     blind: 76.479
+    meas: 75
+    read: 1.5
     defn: >-
       phase margin at that crossover, degrees
   - key: gm_18v
@@ -110,6 +124,8 @@ rows:
     with: {vin: 18, q_sample: 0.389, cin: 142e-6}
     metric: loop_gm_db
     blind: 22.123
+    meas: 20.4
+    read: 0.4
     defn: >-
       gain margin where the phase margin reaches zero, dB
   - key: dip_18v
@@ -117,6 +133,8 @@ rows:
     with: {vin: 18, q_sample: 0.389, cin: 142e-6, i_lo: 1.0}
     metric: step_dip
     blind: 0.07142
+    meas: 0.075
+    read: 0.005
     scale: 24.5
     defn: >-
       load rises: how far the ripple-averaged output falls below its full-load
@@ -126,6 +144,8 @@ rows:
     with: {vin: 18, q_sample: 0.389, cin: 142e-6, i_lo: 1.0}
     metric: step_ovs
     blind: 0.07303
+    meas: 0.07
+    read: 0.005
     scale: 24.5
     defn: >-
       load falls: how far the ripple-averaged output rises above its light-load
