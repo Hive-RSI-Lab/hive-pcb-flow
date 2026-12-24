@@ -237,7 +237,11 @@ def bench(p: dict) -> dict:
     params["tstep2"] = params["tstep"] + thold
     params["tstop"] = params["tstep2"] + thold
     params["tmax"] = thold / 400
-    params["fmin"] = fc_est / 1e3
+    # Start under the error amp's own pole. Above it, that pole and the
+    # load's already turn T by up to 180 deg, and post.py cannot tell that
+    # from positive feedback: the margins came back empty.
+    params["fmin"] = fc_est / 1e3 if top == "ldo" else min(
+        fc_est / 1e3, 1 / (60 * math.pi * params["ro_ea"] * (cc + chf)))
     params["fmax"] = p.get("fsw", 30 * fc_est) / 2 if top != "ldo" \
         else 30 * fc_est
     tol = dict(p.get("tol") or {})

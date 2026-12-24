@@ -43,23 +43,28 @@ notes:
   - >-
     esr, slew when the guide does not state it, and every other key not given
     here are the block's own defaults: what a designer gets.
+  - >-
+    fc, pm and gm: the first run gave no value (the AC sweep began above the
+    low poles). They were predicted after that fix to the sweep, before any
+    plot was read. A gm still null means the model's phase does not reach
+    zero below half the switching frequency.
 rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
-    blind: null
+    blind: 19881
     defn: >-
       0 dB crossover frequency of the measured loop gain, Hz
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
-    blind: null
+    blind: 79.47
     defn: >-
       phase margin at that crossover, degrees
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
-    blind: null
+    blind: 22.47
     defn: >-
       gain margin where the phase margin reaches zero, dB
   - key: dip

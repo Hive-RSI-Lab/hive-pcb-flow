@@ -498,3 +498,17 @@ def test_esd_array_rail_supply_cannot_sink_the_charge():
     assert "run_errors" not in out, out.get("run_errors")
     assert not any("_5v_vend" in m["measure"] for m in out["checks"])
     assert any("no caps" in a for a in out["assumed"]), out["assumed"]
+
+
+def test_a_loop_whose_low_poles_sit_under_fc_still_reads_its_margins():
+    # TPS54331EVM-232: amp pole 18 Hz, load pole beside it. A sweep from
+    # fc/1000 = 57 Hz began at -138 deg and no margin was reported.
+    r = run("regulator", {
+        "topology": "buck", "vin": 15, "vout": 3.319, "iout": 1.5,
+        "vref": 0.8, "rtop": 10.2e3, "rbot": 3.24e3, "l": 6.8e-6,
+        "cout": 64.1e-6, "fsw": 570e3, "gm": 92e-6, "ro_ea": 8.7e6,
+        "rc": 29.4e3, "cc": 1e-9, "chf": 47e-12, "ri": 0.08333,
+        "ilim": 5.8, "temps": [25]})
+    n = r["nominal"]
+    assert 10e3 < n["loop_fc_hz"] < 40e3
+    assert 45 < n["loop_pm_deg"] < 90

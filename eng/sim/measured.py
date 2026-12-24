@@ -16,6 +16,7 @@ scores them.
 
     python -m eng.sim.measured predict ID...     print predictions
     python -m eng.sim.measured freeze ID...      write them as `blind` (once)
+    python -m eng.sim.measured accept ID...      write today's error as `err`
     python -m eng.sim.measured table [--write]   rerun everything, make table
 
 A case file:
@@ -37,6 +38,7 @@ A case file:
             blind                  predicted before the plot was read
             meas, read             the measured value and how well the plot
                                    can be read (+-)
+            err                    the error the engine is held to (`accept`)
             cause                  why it missed, when it did
 """
 from __future__ import annotations
@@ -80,7 +82,7 @@ def load_case(cid: str) -> dict:
     case = yaml.safe_load(case_path(cid).read_text("utf-8"))
     case["spec"] = _num(case["spec"])
     for row in case["rows"]:
-        for k in ("blind", "meas", "read", "scale", "with"):
+        for k in ("blind", "meas", "read", "err", "scale", "with"):
             if k in row:
                 row[k] = _num(row[k])
     return case
@@ -188,6 +190,24 @@ def markdown(rows: list[dict]) -> str:
     return "\n".join(L) + "\n"
 
 
+def _write(cid: str, field: str, values: dict) -> None:
+    """Set one field of each row, in place, leaving the file's comments."""
+    out, key, cols = [], None, {}
+    for line in case_path(cid).read_text("utf-8").splitlines():
+        s = line.strip().lstrip("- ")
+        if s.startswith("key:"):
+            key = s.split(":", 1)[1].split("#")[0].strip()
+        if key in values and s.startswith(f"{field}:"):
+            continue
+        out.append(line)
+        if key in values and s.startswith("metric:"):
+            cols[key] = len(out), " " * line.index("metric:")
+    for key, (i, pad) in sorted(cols.items(), key=lambda kv: -kv[1][0]):
+        v = values[key]
+        out.insert(i, f"{pad}{field}: {'null' if v is None else f'{v:.5g}'}")
+    case_path(cid).write_text("\n".join(out) + "\n", "utf-8")
+
+
 def freeze(cid: str) -> dict:
     """Write the prediction into the case as `blind`. Refuses a case that
     already has a blind or a measured value: a prediction is made once."""
@@ -195,23 +215,25 @@ def freeze(cid: str) -> dict:
     if any(r.get("blind") is not None or r.get("meas") is not None
            for r in case["rows"]):
         raise SystemExit(f"{cid}: already predicted or read; not blind")
-    got, out, key = predict(case), [], None
-    for line in case_path(cid).read_text("utf-8").splitlines():
-        out.append(line)
-        s = line.strip().lstrip("- ")
-        if s.startswith("key:"):
-            key = s.split(":", 1)[1].split("#")[0].strip()
-        if s.startswith("metric:"):
-            pad = " " * line.index("metric:")
-            v = got[key]
-            out.append(f"{pad}blind: {'null' if v is None else f'{v:.5g}'}")
-    case_path(cid).write_text("\n".join(out) + "\n", "utf-8")
+    got = predict(case)
+    _write(cid, "blind", got)
+    return got
+
+
+def accept(cid: str) -> dict:
+    """Record today's error of every measured row as `err`, the level
+    eng/tests/test_sim_measured.py holds later changes to."""
+    case, rules = load_case(cid), allowed()
+    now = predict(case)
+    got = {r["key"]: error(r["kind"], now[r["key"]], r["meas"], rules)
+           for r in case["rows"] if r.get("meas") is not None}
+    _write(cid, "err", got)
     return got
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", choices=("predict", "freeze", "table"))
+    ap.add_argument("cmd", choices=("predict", "freeze", "accept", "table"))
     ap.add_argument("ids", nargs="*")
     ap.add_argument("--write", action="store_true")
     a = ap.parse_args(argv)
@@ -226,7 +248,8 @@ def main(argv=None) -> int:
             TABLE.write_text(head + "<!-- table -->\n" + text, "utf-8")
         return 0
     for cid in a.ids:
-        got = freeze(cid) if a.cmd == "freeze" else predict(load_case(cid))
+        got = (freeze(cid) if a.cmd == "freeze" else accept(cid)
+               if a.cmd == "accept" else predict(load_case(cid)))
         print(cid, {k: v if v is None else float(f"{v:.5g}")
                     for k, v in got.items()})
     return 0
