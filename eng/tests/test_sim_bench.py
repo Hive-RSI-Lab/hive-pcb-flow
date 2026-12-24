@@ -89,6 +89,38 @@ def test_a_pass_inside_the_models_own_error_is_marked_thin():
     assert check(min=5.2, want={"min": 7}) == ("finding", None)
 
 
+@pytest.mark.parametrize("bound, reads, flips", [
+    # vout is 4.95 to 5.05. A pass turns over toward its bound ...
+    ({"max": 6}, "low", True), ({"max": 6}, "high", False),
+    ({"min": 4}, "low", False), ({"min": 4}, "high", True),
+    ({"max": 6}, "either", True), ({"min": 4}, "either", True),
+    # ... and a finding turns over back inside it
+    ({"max": 4}, "low", False), ({"max": 4}, "high", True),
+    ({"min": 6}, "low", True), ({"min": 6}, "high", False)])
+def test_a_missing_input_warns_and_names_the_verdict_it_could_change(
+        bound, reads, flips):
+    gap = {"input": "edge", "taken": "1 us", "effects": {"vout": reads}}
+    s = spec(bounds=[{"measure": "vout", **bound}])
+    plain = B.run_bench(s, solver=Fake(divider), workers=1)
+    r = B.run_bench({**s, "missing": [gap]}, solver=Fake(divider), workers=1)
+    assert "missing_inputs" not in plain and plain["warnings"] == []
+    assert (r["status"], r["checks"]) == (plain["status"], plain["checks"])
+    assert len(r["warnings"]) == 1
+    assert "edge not given, 1 us taken" in r["warnings"][0]
+    assert ("It decides" in r["warnings"][0]) is flips
+    assert bool(r["missing_inputs"][0]["flips"]) is flips
+
+
+def test_a_missing_input_off_the_bounds_is_silent_and_a_typo_is_refused():
+    gap = {"input": "edge", "taken": "1 us", "effects": {"vout": "low"}}
+    r = B.run_bench(spec(bounds=[], missing=[gap]), solver=Fake(divider),
+                    workers=1)
+    assert r["warnings"] == [] and "missing_inputs" not in r
+    for bad in ({"nope": "low"}, {"vout": "lower"}):
+        with pytest.raises(ValueError, match="missing input"):
+            B.validate(spec(missing=[{**gap, "effects": bad}]))
+
+
 def test_no_bounds_is_reported_not_pass():
     r = B.run_bench(spec(bounds=[]), solver=Fake(divider), workers=1)
     assert r["status"] == "reported" and r["checks"] == []
@@ -628,6 +660,23 @@ def test_a_report_bound_passes_or_is_reported_never_a_finding():
     assert r["reported_checks"][0]["reported"]
     r = ends(divider)  # vhi lost
     assert r["status"] == "finding" and "reported_checks" not in r
+
+
+def test_a_no_pass_bound_is_reported_when_met_and_a_finding_when_not():
+    """The other way round from "report": the model is known to be wrong
+    here, so its good number proves nothing and its bad one still counts."""
+    def run(limit):
+        return B.run_bench(spec(bounds=[
+            {"measure": "vout", "max": limit, "no_pass": "not proven",
+             "want": {"max": 5.02}}]), solver=Fake(divider), workers=1)
+    r = run("vin")
+    assert r["status"] == "reported" and r["checks"] == []
+    c, = r["reported_checks"]
+    assert c["ok"] is None and c["reported"] and "thin" not in c
+    assert c["note"] == "reported, not judged: not proven"
+    r = run("0.1*vin")
+    assert r["status"] == "finding" and "reported_checks" not in r
+    assert r["checks"][0]["ok"] is False
 
 
 def test_ends_with_an_unknown_measure_is_a_spec_error():

@@ -23,10 +23,16 @@ reads the board), run side by side through eng.sim.bench, and land in
      when judged at both ends of a range, eng.sim.bench],
      "reported"?: [checks judged at both ends of a range the board leaves
      open (a pin's ESD r_on) that pass at one end and fail at the other:
-     not findings; the note names the end that failed],
+     not findings; the note names the end that failed. Also a boost's
+     phase margin over its floor: the model's boost loop missed its
+     measurement, so it is never a pass],
      "thin"?: [checks that pass, but by less than the model's own error on
      measured boards (eng/sim/MEASURED.md): not findings; "want" is the
      value that covers it],
+     "undecided"?: [checks whose verdict turns on an input the board does
+     not state (a load's edge, an LDO's loop bandwidth, a converter's
+     enable delay): "input", the default "taken", "ok" with it and its
+     "margin"; pin the input, then rerun],
      "blocks": [eng.sim.bench results, without decks],
      "skipped": [{"kind", "ref", "why", "finding"?}] (finding: true, e.g. a
      reversed TVS, is also in findings), "models": [vendor model lookups],
@@ -1085,6 +1091,7 @@ def run(a) -> tuple[dict, str | None]:
     ws = Path(a.workspace) if a.workspace else inp["net"].parent.parent
     deck_dir = ws / "reports" / "sim_blocks"
     blocks, findings, reported, thin = [], [], [], []
+    undecided = []
     for res in results:
         decks = res.pop("decks", None) or {}
         res.pop("runs", None)
@@ -1113,6 +1120,10 @@ def run(a) -> tuple[dict, str | None]:
                              **{k: ch.get(k) for k in
                                 ("measure", "nom", "min", "max", "lo_bound",
                                  "hi_bound", "why")}, "want": ch["thin"]})
+        for gap in res.get("missing_inputs") or []:
+            undecided += [{"block": res["id"], "kind": res["kind"],
+                           "input": gap["input"], "taken": gap["taken"], **f}
+                          for f in gap["flips"]]
         for ch in res.get("reported_checks") or []:
             # the bound falls inside the range of what the design leaves
             # open (eng.sim.bench "ends"): neither a pass nor a finding
@@ -1151,6 +1162,7 @@ def run(a) -> tuple[dict, str | None]:
            "workers": a.workers, "findings": findings,
            **({"reported": reported} if reported else {}),
            **({"thin": thin} if thin else {}),
+           **({"undecided": undecided} if undecided else {}),
            "blocks": blocks,
            "skipped": skipped, "models": models,
            "note": "a finding is a margin for the design agent to weigh, "

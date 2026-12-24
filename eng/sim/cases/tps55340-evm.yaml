@@ -49,10 +49,14 @@ rows:
     metric: loop_fc_hz
     err: 0.57389
     cause: >-
-      Cause not found. The board's phase falls much later than the data
-      sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
-      deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. No fix was made
-      from this board.
+      Not the averaging: the same circuit stepped cycle by cycle misses the
+      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.7 deg, 5.6
+      dB at 5 V). The plot fits a loop with about half the gain, but this
+      board's own load steps fit the full gain: at half they come out about
+      40 to 60 % too deep. The two measurements disagree with each other
+      about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz,
+      66.5 deg) disagrees with its own plot. Which is right is not known,
+      so no fix was made and a boost's phase margin never counts as a pass.
     meas: 11640
     read: 300
     blind: 18320
@@ -63,10 +67,14 @@ rows:
     metric: loop_pm_deg
     err: -47.136
     cause: >-
-      Cause not found. The board's phase falls much later than the data
-      sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
-      deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. No fix was made
-      from this board.
+      Not the averaging: the same circuit stepped cycle by cycle misses the
+      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.7 deg, 5.6
+      dB at 5 V). The plot fits a loop with about half the gain, but this
+      board's own load steps fit the full gain: at half they come out about
+      40 to 60 % too deep. The two measurements disagree with each other
+      about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz,
+      66.5 deg) disagrees with its own plot. Which is right is not known,
+      so no fix was made and a boost's phase margin never counts as a pass.
     meas: 74.5
     read: 1.5
     blind: 27.364
@@ -77,10 +85,14 @@ rows:
     metric: loop_gm_db
     err: -5.7823
     cause: >-
-      Cause not found. The board's phase falls much later than the data
-      sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
-      deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. No fix was made
-      from this board.
+      Not the averaging: the same circuit stepped cycle by cycle misses the
+      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.7 deg, 5.6
+      dB at 5 V). The plot fits a loop with about half the gain, but this
+      board's own load steps fit the full gain: at half they come out about
+      40 to 60 % too deep. The two measurements disagree with each other
+      about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz,
+      66.5 deg) disagrees with its own plot. Which is right is not known,
+      so no fix was made and a boost's phase margin never counts as a pass.
     meas: 11.7
     read: 0.5
     blind: 5.9176
@@ -92,10 +104,14 @@ rows:
     metric: loop_fc_hz
     err: 1.2006
     cause: >-
-      Cause not found. The board's phase falls much later than the data
-      sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
-      deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. No fix was made
-      from this board.
+      Not the averaging: the same circuit stepped cycle by cycle misses the
+      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.7 deg, 5.6
+      dB at 5 V). The plot fits a loop with about half the gain, but this
+      board's own load steps fit the full gain: at half they come out about
+      40 to 60 % too deep. The two measurements disagree with each other
+      about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz,
+      66.5 deg) disagrees with its own plot. Which is right is not known,
+      so no fix was made and a boost's phase margin never counts as a pass.
     meas: 3805
     read: 100
     blind: 8373.3
@@ -107,10 +123,14 @@ rows:
     metric: loop_pm_deg
     err: -47.43
     cause: >-
-      Cause not found. The board's phase falls much later than the data
-      sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
-      deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. No fix was made
-      from this board.
+      Not the averaging: the same circuit stepped cycle by cycle misses the
+      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.7 deg, 5.6
+      dB at 5 V). The plot fits a loop with about half the gain, but this
+      board's own load steps fit the full gain: at half they come out about
+      40 to 60 % too deep. The two measurements disagree with each other
+      about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz,
+      66.5 deg) disagrees with its own plot. Which is right is not known,
+      so no fix was made and a boost's phase margin never counts as a pass.
     meas: 77.8
     read: 1.5
     blind: 30.371
@@ -122,10 +142,14 @@ rows:
     metric: loop_gm_db
     err: -8.6248
     cause: >-
-      Cause not found. The board's phase falls much later than the data
-      sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
-      deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. No fix was made
-      from this board.
+      Not the averaging: the same circuit stepped cycle by cycle misses the
+      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.7 deg, 5.6
+      dB at 5 V). The plot fits a loop with about half the gain, but this
+      board's own load steps fit the full gain: at half they come out about
+      40 to 60 % too deep. The two measurements disagree with each other
+      about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz,
+      66.5 deg) disagrees with its own plot. Which is right is not known,
+      so no fix was made and a boost's phase margin never counts as a pass.
     meas: 14.4
     read: 0.5
     blind: 5.7753
