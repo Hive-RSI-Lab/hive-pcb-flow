@@ -439,6 +439,77 @@ def test_refine_keeps_the_arrangement_and_lands_clear(tmp_path_factory):
         assert c[0]["hpwl_mm"] <= f["hpwl_input_mm"] + 1e-6
 
 
+def _ball_field_board(factory, name, u_angle=0, cap_at=(20, 27)):
+    # an 8 x 8 ball field; every ball's net reaches a header, so each deep
+    # ball needs its own via. C1 (back side) is pulled to the middle of the
+    # field, where its pads cover all via sites of a ball
+    pads, hdr = "", ""
+    for r in range(8):
+        for c in range(8):
+            n = f"{'ABCDEFGH'[r]}{c + 1}"
+            pads += _pad(n, (c - 3.5) * 0.8, (r - 3.5) * 0.8, f"S{n}",
+                         size=0.4)
+            hdr += _pad(str(r * 8 + c + 1), 0, (r * 8 + c) * 0.3, f"S{n}",
+                        size=0.2)
+    body = _fp("U1", 20, 15, u_angle, locked=True, pads=pads,
+               cy=(-3.6, -3.6, 3.6, 3.6))
+    body += _fp("J1", 38, 3, locked=True, pads=hdr, cy=(-0.2, -0.2, 0.2, 20))
+    body += _fp("C1", *cap_at, layer="B.Cu",
+                pads=_pad("1", -0.8, 0, "SD4", size=1.4, layers='"B.Cu"')
+                + _pad("2", 0.8, 0, "SE5", size=1.4, layers='"B.Cu"'),
+                cy=(-1.6, -0.8, 1.6, 0.8))
+    return _pcb(factory, name, body)
+
+
+@pytest.mark.parametrize("u_angle", [0, 90])
+def test_refine_leaves_every_ball_a_via(tmp_path_factory, monkeypatch,
+                                        u_angle):
+    import place_edit
+    import place_metrics
+
+    def faults(name):
+        pcb = _ball_field_board(tmp_path_factory, name, u_angle)
+        assert place_metrics.under_ball(pcb)[0] == []
+        cands, facts, _m = _run_anneal(
+            pcb, {"placement": {}}, {}, seed=2, refine_mm=4.0,
+            moves_per_cluster=200, candidates=1, allow_flip=False)
+        assert cands[0]["hpwl_mm"] < facts["hpwl_input_mm"] - 1.0
+        place_edit.apply_ops(pcb, cands[0]["ops"])
+        return place_metrics.under_ball(pcb)[0]
+
+    assert faults("ballguard") == []
+    # the same run without the guard does break balls, so the test bites
+    monkeypatch.setattr(place_anneal.BallGuard, "allows", lambda s, c: True)
+    assert faults("noballguard")
+
+
+def test_ball_guard_agrees_with_the_gate_wherever_the_part_is(
+        tmp_path_factory):
+    # the guard's own geometry against the judge's, over turns and spots,
+    # with the ball part turned too
+    import place_edit
+    import place_metrics
+    seen = set()
+    for k, (ua, x, y, ang) in enumerate([
+            (0, 20, 15, 0), (90, 20.4, 14.6, 90), (180, 21, 15.8, 0),
+            (0, 17.6, 15, 90), (90, 20, 18.2, 0), (0, 25, 15, 0)]):
+        pcb = _ball_field_board(tmp_path_factory, f"agree{k}", ua)
+        eng, model = _engine(pcb, {"placement": {}}, {})
+        guard = place_anneal.BallGuard(eng)
+        cid = next(b.cid for b in eng.bodies if "C1" in b.refs)
+        eng.set_state(cid, (x, y), ang, "back")
+        ok = guard.allows([cid])
+        place_anneal._apply_state(model, eng.bodies, eng.centers, eng.angles,
+                                  eng.sides)
+        c1 = model.footprints["C1"]
+        place_edit.apply_ops(pcb, [{
+            "op": "place", "ref": "C1", "x": c1.pos[0], "y": c1.pos[1],
+            "deg": c1.angle % 360.0, "side": c1.side}])
+        assert ok == (place_metrics.under_ball(pcb)[0] == []), (ua, x, y)
+        seen.add(ok)
+    assert seen == {True, False}
+
+
 def test_board_file_untouched_by_anneal(tmp_path_factory):
     pcb = _scatter_board(tmp_path_factory, "untouched")
     raw = pcb.read_bytes()

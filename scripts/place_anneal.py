@@ -63,7 +63,8 @@ reported but never steers the search.
 
 --refine-mm D keeps the arrangement it is given: no heating, no epochs, only
 moves of up to D mm (plus swaps, turns and flips) that lower the cost and land
-clear of every other part. Use it on a placement that is already good;
+clear of every other part and leave each ball of a BGA a place for its via.
+Use it on a placement that is already good;
 place_improve.py runs it from several seeds and keeps a result only when
 place_judge.py scores it better.
 
@@ -1117,12 +1118,127 @@ class Params:
     refine_mm: float | None = None   # keep the arrangement, only step downhill
 
 
+class BallGuard:
+    """Refine's last check: a moved part may not take a ball's last via site.
+
+    A pad on the far side of a ball field over every via site of a ball of
+    another net leaves that ball no way down (the gate's pad_under_ball,
+    #994). Nothing in the cost sees it, and it is no overlap: on a 676-ball
+    FPGA card four refine tries each cut the crossings 6-8 % and each broke
+    2 to 7 balls this way. The sites and the rule are the seeder's
+    (place_seed._BallVias). A part already on a last site may move off it,
+    never onto another."""
+
+    def __init__(self, engine: Engine):
+        self.e = engine
+        fps = engine.model.footprints
+        self.home = {ref: b.cid for b in engine.bodies for ref in b.refs}
+        self.fields = []                       # [(ref, vias)]
+        for ref in sorted(fps):
+            if place_seed.is_area_array(fps[ref]):
+                vias = place_seed._BallVias(engine.model, fps[ref])
+                if vias.tree is not None:
+                    self.fields.append((ref, vias))
+        # cid (None: parts no cluster holds, which never move) ->
+        # [(ref, side, through, net, pad box)], in the cluster's input frame
+        self.pads: dict = {}
+        self.cover: list[dict] = []
+        if not self.fields:
+            return
+        for b in engine.bodies:
+            self.pads[b.cid] = [
+                row for ref in b.refs
+                for row in self._rows(fps[ref], *self._offset(b, ref))]
+        self.pads[None] = [
+            row for ref, fp in fps.items() if ref not in self.home
+            for row in self._rows(fp, fp.center_abs(), fp.angle)]
+        self.cover = [{cid: self._covers(f, cid) for cid in self.pads}
+                      for f in self.fields]
+
+    def _offset(self, b: Body, ref: str):
+        """(center, angle) of `ref` from its cluster's center, input side."""
+        if ref not in b.slots:
+            return (0.0, 0.0), 0.0             # the anchor
+        ac = self.e.model.footprints[b.cluster.anchor].center_local()
+        slot, rel = b.slots[ref]
+        return (slot[0] - ac[0], slot[1] - ac[1]), rel
+
+    @staticmethod
+    def _rows(fp, at, rel) -> list:
+        return [(fp.ref, fp.side, q.through, net, poly) for q, (net, poly)
+                in zip(fp.pads, place_seed._BallVias.pads(fp, at, rel))]
+
+    def _pose(self, cid):
+        """(center, angle, flipped since the input) of a cluster now."""
+        if cid is None:
+            return (0.0, 0.0), 0.0, False
+        e = self.e
+        return (e.centers[cid], e.angles[cid],
+                e.sides[cid] != e.bodies[cid].side0)
+
+    def _covers(self, field, cid) -> dict[int, set]:
+        """The via sites of `field` under the pads of `cid`, as both stand
+        in the engine now."""
+        ref, vias = field
+        fp = self.e.model.footprints[ref]
+        cc = fp.center_local()
+        home = self.home.get(ref)
+        if home is None:
+            pc, pa, pflip = fp.center_abs(), fp.angle, False
+            pside = fp.side
+        else:
+            b = self.e.bodies[home]
+            hc, ha, pflip = self._pose(home)
+            (ox, oy), rel = self._offset(b, ref)
+            if pflip:
+                oy, rel = -oy, -rel
+            dx, dy = placelib._rot(ox, oy, -ha)
+            pc, pa = (hc[0] + dx, hc[1] + dy), ha + rel
+            pside = self.e.sides[home]
+        c, a, flip = self._pose(cid)
+        out = []
+        for oref, side, through, net, poly in self.pads[cid]:
+            if oref == ref or not (
+                    through or (_other(side) if flip else side) != pside):
+                continue
+            if flip:
+                poly = affinity.scale(poly, 1.0, -1.0, origin=(0, 0))
+            poly = affinity.translate(
+                affinity.rotate(poly, -a, origin=(0, 0)),
+                c[0] - pc[0], c[1] - pc[1])
+            poly = affinity.rotate(poly, pa, origin=(0, 0))
+            if pflip:
+                poly = affinity.scale(poly, 1.0, -1.0, origin=(0, 0))
+            out.append((net, affinity.translate(poly, cc[0], cc[1])))
+        return vias.covers(out)
+
+    def allows(self, cids) -> bool:
+        """The engine has just moved `cids`: may they stay? Remembers the
+        new cover when they may, so call it last."""
+        moved = set(cids)
+        fresh = []
+        for f, cover in zip(self.fields, self.cover):
+            whole = self.home.get(f[0], -1) in moved  # the ball part moved
+            new = {cid: self._covers(f, cid)
+                   for cid in (self.pads if whole else moved)}
+            now = {**cover, **new}
+            for i in {i for hit in new.values() for i in hit}:
+                taken = set().union(*(h[i] for h in now.values() if i in h))
+                if not f[1].free[i] - taken:
+                    return False
+            fresh.append(now)
+        self.cover = fresh
+        return True
+
+
 class Annealer:
     def __init__(self, engine: Engine, params: Params, route_probe=None):
         self.e = engine
         self.p = params
         self.rng = random.Random(params.seed)
         self.route_probe = route_probe
+        self.guard = BallGuard(engine) if params.refine_mm is not None \
+            else None
         self.free = [b.cid for b in engine.bodies if b.kind == "free"]
         self.edge = [b.cid for b in engine.bodies if b.kind == "edge"]
         self.flippable = [b.cid for b in engine.bodies if b.flippable] \
@@ -1250,7 +1366,8 @@ class Annealer:
             # collision, so a moved cluster must land clear of everything
             if delta < -1e-9 and all(
                     _spot_legal(e, cid, e.centers[cid], e.angles[cid])
-                    for cid, _c, _a, _s in moves):
+                    for cid, _c, _a, _s in moves) \
+                    and self.guard.allows(m[0] for m in moves):
                 return True, delta
         elif delta <= 0 or (self.t > 0 and delta / self.t < 700
                           and self.rng.random() < math.exp(-delta / self.t)):
