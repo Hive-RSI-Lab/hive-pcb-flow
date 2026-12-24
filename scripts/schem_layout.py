@@ -4787,6 +4787,8 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
               "name_hits": _name_hits(dr, sheet)}
     if mon is not None and mon.tucked:
         report["tucked"] = mon.tucked
+    if isinstance(mon, _Power):
+        report["power_path"] = True
     return text, report, dr.power_i
 
 
@@ -10005,7 +10007,7 @@ def _redraw_sheet(path: Path, top: Path, before, base: int, site: bool) -> tuple
     if diff:
         raise LayoutError(f"netlist changed: {len(diff)} nets, first: {diff[:3]}")
     rep = {"status": "redrawn", **rep}
-    if site and rep.get("labelled_nets"):
+    if site and (rep.get("labelled_nets") or rep.get("power_path")):
         # the site's copy only: the block layout ties a chain that
         # crosses blocks by labels alone (pd-trigger's HV divider
         # D2-R6-R7-Q1 was four islands named ZBIAS, HV_B, FB_B);

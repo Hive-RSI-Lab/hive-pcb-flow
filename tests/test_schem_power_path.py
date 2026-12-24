@@ -164,3 +164,16 @@ def test_the_bootstrap_cap_stands_over_the_chip_and_the_lamp_stays_out(tmp_path)
 ])
 def test_a_path_that_is_not_whole_is_left_alone(tmp_path, change):
     assert _power_of(_buck(tmp_path, change)) is None
+
+
+def test_the_clean_up_runs_though_no_name_is_left(tmp_path, monkeypatch):
+    """The passes that set the page and the ground marks ran only where a name
+    stood in for a wire; the path leaves none, so they never ran on it."""
+    ran = []
+    monkeypatch.setattr(sl, "_site_wire_redrawn", lambda *a: ran.append(a[3]))
+    src = tmp_path / "src"
+    src.mkdir()
+    path = _buck(src)
+    rep, _ = sl._redraw_sheet(path, path, sl.netlist(path), 9000, True)
+    assert rep["power_path"] and not rep["labelled_nets"]
+    assert len(ran) == 1
