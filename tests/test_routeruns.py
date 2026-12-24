@@ -106,14 +106,17 @@ def test_a_run_out_of_budget_in_its_first_round_is_not_counted(tmp_path):
                          and f["run_counts"] == [])
 
 
-def test_a_run_stopped_by_a_job_limit_is_counted(tmp_path):
-    """Two of the real runs ended this way, after their first round."""
-    world = {**{c: "fail" for c in _ids(5)}, "z:x": "ok", "term_at": 3}
+@pytest.mark.parametrize("at, counted", [(3, []), (4, [5])])
+def test_a_run_stopped_by_a_job_limit_counts_after_a_round(
+        tmp_path, at, counted):
+    """Chunk 1 measures, 2 and 3 are the first round and 4 the second."""
+    world = {**{c: "fail" for c in _ids(5)}, "z:x": "ok", "term_at": at}
     pcb = trc._setup(tmp_path, world, tracks=_parts())
     p, f = trc._run(tmp_path, pcb, chunk_conns=500, check=False)
     assert p.returncode == 128 + 15 and f is None
-    runs = (pcb.parent / "route_runs.jsonl").read_text().splitlines()
-    assert [json.loads(x)["open"] for x in runs] == [5]
+    kept = pcb.parent / "route_runs.jsonl"
+    runs = kept.read_text().splitlines() if kept.exists() else []
+    assert [json.loads(x)["open"] for x in runs] == counted
 
 
 def test_runs_on_a_few_nets_each_are_not_counted(tmp_path):
