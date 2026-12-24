@@ -335,7 +335,7 @@ def test_live_freerouting_neckdown_passes_the_neck_rule(tmp_path, snap,
         payload, _ = route_auto.run([
             "--pcb", str(pcb), "--work-dir", str(tmp_path / "work"),
             "--max-rungs", "1", "--timeout-s", "300",
-            "--no-krt-finish", "--no-maze-finish"])
+            "--no-krt-finish", "--no-maze-finish", "--no-planes"])
     except Exception as e:  # noqa: BLE001
         if any(k in str(e) for k in ("wxEntryStart", "X Display")):
             pytest.skip("route_swig couldn't start wx on this machine's Xvfb")

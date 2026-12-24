@@ -105,7 +105,10 @@ rules as routing constraints; cite the record id when you apply one.
    `constraints.json` `power` a `"source"`, the part its current comes in at,
    and gate again. The part in the message is a guess: check it against the
    schematic before you copy it.
-3. `scripts/route_auto.py --pcb <board>` - refill -> DSN export (with the
+3. `scripts/route_auto.py --pcb <board>` - refill -> the planes check (exit 2
+   when a plane from step 0 isn't poured: it names the net, the layer and the
+   `planes_gen.py` command; a board without planes says `"planes": []`;
+   `--no-planes` goes ahead on purpose) -> DSN export (with the
    board's hole rules: vias kept min_hole_to_hole apart, NPTH holes kept
    out by their hole/edge clearance, a keepout band along every board edge
    as wide as min_copper_edge_clearance, and each net's DRU inner-layer
@@ -133,6 +136,9 @@ rules as routing constraints; cite the record id when you apply one.
    same options, not a loop of your own: chunks that each save, every open
    connection tried each round, resume by rerunning, diff pairs protected.
    Read `facts.stop_reason`, `facts.still_failing` and `facts.next`.
+   When `facts.stalled` is set (route_finish says it too), the last runs of
+   this board ended with about the same open count: don't start another. Go to
+   "When nets remain unrouted" and ask for a placement change there.
    Traps found in use: `--protect-board start` can undo good routes after
    you hand-edit copper, so point it at the placed board file instead.
    route_finish keeps a pass only while the TOTAL unconnected count drops
@@ -274,6 +280,12 @@ rules as routing constraints; cite the record id when you apply one.
    passed on this version of the file. Copy its `line` into your output.
 
 ## When nets remain unrouted
+- P7 ends at drc_routed with 0 unconnected, or at a blocker you name
+  (the nets, what was tried, the request sent back). There is no time
+  window: don't stop routing to finish a run sooner, and don't call a board
+  with opens done. A stall is a reason to change approach - route_close,
+  route_group on the failing set, a placement_adjust_request, another layer
+  or via strategy - not to stop. Report progress as you go instead.
 - route_auto already ladders retries. If its facts carry
   `placement_adjust_request` {nets, refs, region, reason, suggestions}, DO
   NOT wing it: return it to the orchestrator verbatim - the P7->P6 backward

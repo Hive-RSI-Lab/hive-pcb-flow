@@ -70,11 +70,18 @@ Contract:
       [--timeout-s S] [--work-dir DIR] [--out-report r.json] [--tries N]
       [--probe [--probe-passes N]] [--no-krt-finish] [--no-maze-finish]
       [--keep-escapes] [--keep-stubs] [--finish-s S]
+      [--constraints c.json] [--no-planes]
   Freerouting runs single-threaded and sequential, so one board file routes
   the same way every time; a rebuilt board (fresh uuids, another DSN order)
   may not. --tries N also routes N-1 shuffled-order DSNs at the best rung,
   imports each on its own copy, keeps the one DRC grades best and reports
   the spread (facts tries, graded, variance).
+  Planes come first (#2102): a board whose planned planes (constraints
+  planes, else planes_gen's defaults) aren't poured is refused before the
+  DSN export, exit 2, with the net, the layer and the planes_gen command.
+  Unpoured, the router draws every ground and power pad as a track and the
+  boundary band and via costs come out wrong. --no-planes routes it anyway;
+  planes: [] says the board has none.
   exit 0 = 100% routed AND DRC clean; 1 = incomplete or violations
   (board still updated - the fix loop owns the remainder); 2 = error
   (original board untouched).
@@ -943,6 +950,64 @@ def _err_counts(report: dict) -> dict[str, int]:
     return out
 
 
+def _outline_meets(zone, want) -> bool:
+    from shapely.geometry import Polygon  # noqa: PLC0415
+    return Polygon(zone.outline).buffer(0).intersects(want)
+
+
+def _planes_missing(bg, constraints: dict | None) -> tuple[list[dict], dict]:
+    """-> (the planned planes with no fill, facts). The plan is planes_gen's
+    own (#2102). A plan written in constraints is held to its net, layer and
+    region. The defaults are only a guess at what the designer wanted, so a
+    default plane also counts as there when its net is poured on another
+    layer, or when another net's pour already has its layer."""
+    import planes_gen  # noqa: PLC0415 (it pulls in shapely's plan code)
+    written = isinstance((constraints or {}).get("planes"), list)
+    if written and not constraints["planes"]:
+        return [], {"plan": "none", "planned": 0}
+    try:
+        plan, meta = planes_gen.build_plan(bg, constraints)
+    except CheckError as e:
+        if written:
+            raise CheckError(f"constraints planes can't be planned: {e}. Fix "
+                             "the entry and run scripts/planes_gen.py, or "
+                             "pass --no-planes to route without planes")
+        return [], {"plan": "defaults", "planned": 0, "note": str(e)}
+    # a teardrop is a zone too, but no pour
+    pours = [z for z in bg.zones_of() if not z.teardrop]
+    eps = planes_gen.FILL_EPS_MM2
+    filled = {(z.net, la) for z in pours for la in z.fills
+              if z.fill_on(la).area > eps}
+    missing = []
+    for z in plan:
+        net, layer, want = z["net"], z["layer"], planes_gen._shape(z)
+        own = [p for p in pours if p.net == net
+               and (layer in p.layers or layer in p.fills)]
+        if sum(p.fill_on(layer).intersection(want).area for p in own) > eps:
+            continue
+        if meta["source"] == "defaults" and any(
+                n == net or la == layer for n, la in filled):
+            continue
+        drawn = any(len(p.outline) > 2 and _outline_meets(p, want)
+                    for p in own)
+        missing.append({"net": net, "layer": layer, "zone": drawn})
+    return missing, {"plan": meta["source"], "planned": len(plan)}
+
+
+def _planes_error(missing: list[dict], plan: str, pcb: Path) -> CheckError:
+    rows = "; ".join(
+        f"{m['net']} on {m['layer']} "
+        + ("has a zone that needs a fill (it filled to nothing)"
+           if m["zone"] else "has no zone") for m in missing)
+    by = "constraints planes" if plan == "constraints" else \
+        "planes_gen's defaults, this board has no planes list in constraints"
+    return CheckError(
+        f"planned planes aren't poured: {rows} (plan: {by}). Pour them "
+        f"first: scripts/planes_gen.py --pcb {pcb}. A board that has no "
+        'planes says so with "planes": [] in constraints.json; --no-planes '
+        "routes this one without them")
+
+
 def _oom_error(facts: dict, what: str, work: Path) -> CheckError:
     heap = facts.get("heap_mb")
     cap = f"its {heap} MB heap" if heap else "Java's default heap"
@@ -1628,6 +1693,12 @@ def run(argv: list[str] | None = None):
                     help="let the KRT finish route nets a filled zone "
                          "carries (default: left to the maze finish's "
                          "vias and to stitch_vias)")
+    ap.add_argument("--constraints", default=None,
+                    help="constraints.json with the planes plan (default: "
+                         "next to the board)")
+    ap.add_argument("--no-planes", action="store_true",
+                    help="route although the planned planes aren't poured "
+                         "(#2102)")
     args = ap.parse_args(argv)
     global OFFER_SPANS
     OFFER_SPANS = args.offer_spans
@@ -1660,6 +1731,15 @@ def run(argv: list[str] | None = None):
     if has_zones:
         kc.run_drc(cli, staged, refill=True, save_board=True)
     bg = geom.BoardGeom.from_file(staged)
+    planes = {"plan": "skipped (--no-planes)"}
+    if not args.no_planes:
+        cpath = Path(args.constraints) if args.constraints \
+            else pcb.parent / "constraints.json"
+        cons = checklib.load_json(cpath, "constraints") \
+            if args.constraints or cpath.is_file() else {}
+        missing, planes = _planes_missing(bg, cons)
+        if missing:
+            raise _planes_error(missing, planes["plan"], pcb)
     routable = _routable_nets(bg)
     tracks_before = len(bg.tracks_of())
     pre = _preexisting(bg)
@@ -2042,6 +2122,7 @@ def run(argv: list[str] | None = None):
             "routable_nets": len(routable),
             "unrouted_nets": unrouted_nets,
             "needs_hdi": needs_hdi,
+            "planes": planes,
             "tracks_before": tracks_before, "tracks_after": tracks_after,
             "ses_items_added": (imported["tracks_after"]
                                 - imported["tracks_before"])

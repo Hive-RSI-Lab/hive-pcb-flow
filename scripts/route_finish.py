@@ -57,6 +57,9 @@ Contract:
       [--start-report r.json] [--trace t.jsonl] [--measure-only]
   exit 0 = nothing left unconnected and DRC clean; 1 = some remain or other
   violations (board updated with what was kept); 2 = error (board untouched).
+  facts.stalled (also on stderr): the last runs of this board ended with
+  about the same open count: change the placement instead of running again
+  (lib/routeruns.py; the counts are in route_runs.jsonl beside the board).
 
 finish_staged() is the importable form route_auto calls on its staged board.
 
@@ -105,6 +108,7 @@ import hdilib  # noqa: E402
 import kc  # noqa: E402
 from necklib import NECK_REACH_MM, board_necks  # noqa: E402,F401  (#937)
 import routelib  # noqa: E402
+import routeruns  # noqa: E402
 import teardroplib as tdl  # noqa: E402
 from checklib import CheckError  # noqa: E402
 
@@ -3511,12 +3515,33 @@ def run(argv: list[str] | None = None):
         routelib.swap_in(staged, pcb)
     left = unconnected_pairs(final)
     status = "pass" if final["counts"]["total"] == 0 else "violations"
+    runs = note_run(pcb, final, args)
+    if runs.get("stalled"):
+        print(f"route_finish: {runs['stalled']}", file=sys.stderr, flush=True)
     payload = {"script": "route_finish", "status": status, "board": str(pcb),
                "counts": final["counts"],
                "violations": final["violations"],
-               "facts": {**facts, "unconnected_left": len(left),
+               "facts": {**facts, **runs, "unconnected_left": len(left),
                          "work_dir": str(work)}}
     return payload, args.out_report
+
+
+def note_run(pcb: Path, drc: dict, args) -> dict:
+    """Keep a whole run's end count beside the board, and say when the runs
+    have stalled (lib/routeruns.py). A run cut short (--max-conns,
+    --plan-seconds, a dry run, a route_close chunk), one told to leave
+    connections out, and one aimed at less than half of what is open say
+    nothing about the next run, and a count at DRC's cap is no count."""
+    by_net = unconnected_by_net(drc)
+    left = sum(by_net.values())
+    nets = set(args.nets.split(",")) if args.nets else set(by_net)
+    if (args.dry_run or args.max_conns is not None
+            or args.plan_seconds is not None or args.skip_conns is not None
+            or left >= DRC_UNCONNECTED_CAP
+            or 2 * sum(by_net.get(n, 0) for n in nets) < left):
+        return {}
+    return routeruns.note_run(pcb, routeruns.board_id(pcb), left,
+                              "route_finish")
 
 
 def pair_nets(pcb) -> set:

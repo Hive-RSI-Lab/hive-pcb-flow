@@ -77,6 +77,7 @@ def _export_job(tmp_path, monkeypatch, in2, spec):
     monkeypatch.setattr(routelib, "run_worker", worker)
     with pytest.raises(_Stop):
         route_auto.run(["--pcb", str(pcb), "--power-layers", spec,
+                        "--no-planes",
                         "--work-dir", str(tmp_path / f"w-{in2}-{spec}")])
     (job,) = [j for j in jobs if j["verb"] == "export_dsn"]
     return job
@@ -166,6 +167,7 @@ def test_live_dsn_export_types_in2_as_the_list_says(tmp_path, monkeypatch,
     monkeypatch.setattr(route_auto, "_dsn_net_rules", stop)
     with pytest.raises(_Stop):
         route_auto.run(["--pcb", str(pcb), "--power-layers", spec,
+                        "--no-planes",
                         "--work-dir", str(work)])
     types = _dsn_types(work / "b.dsn")
     assert types["In1.Cu"] == "power"
