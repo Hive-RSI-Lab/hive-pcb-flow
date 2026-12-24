@@ -460,6 +460,48 @@ def test_maze_finish_retries_without_rip_when_a_rip_split_a_net():
         assert calls == [True] and "retry_no_rip_board" not in f
 
 
+def test_the_no_rip_retry_goes_on_from_the_joins_laid_again():
+    """finish_staged laid the joins that ripped nothing again: the retry
+    still runs, on top of them. When it adds nothing the first try's facts
+    (kept, with its DRC) stand."""
+    back = {"tried": 371, "laid": 370, "kept": True}
+    first = {"kept": True, "unconnected_before": 461, "unconnected_after": 91,
+             "rip_split_undone": {"/B": [0, 1]}, "rip_joins_back": back,
+             "drc": {"n": 1}}
+    more = {"kept": True, "unconnected_before": 91, "unconnected_after": 60}
+    f = route_auto._maze_no_rip_retry(lambda rip: dict(first if rip else more))
+    assert f["unconnected_after"] == 60 and f["rip_joins_back"] == back
+    assert f["retry_no_rip_board"]["unconnected_after"] == 91
+    none = {"kept": False, "unconnected_after": 91}
+    f = route_auto._maze_no_rip_retry(lambda rip: dict(first if rip else none))
+    assert f["kept"] and f["drc"] == {"n": 1}
+    assert f["retry_no_rip_board"] == {"added": 0, "unconnected_after": 91}
+
+
+def test_every_maze_round_starts_from_the_board_the_last_one_left():
+    """The retry after joins were laid again must read that board's DRC: with
+    the first DRC it would route the joins it already has a second time."""
+    def drc(n):
+        return {"n": n, "violations": [
+            {"source": "unconnected", "net": f"/N{i}", "items": [{}, {}]}
+            for i in range(n)]}
+    out = [{"kept": True, "drc": drc(5), "rip_split_undone": {"/B": [0, 1]},
+            "rip_joins_back": {"kept": True}},
+           {"kept": True, "drc": drc(2), "passes": [{"connections": [
+               {"status": "failed", "rip_over_budget": 5}]}]},
+           {"kept": False}]
+    seen = []
+
+    def finish(start, rip_board, rip_nets):
+        seen.append((start["n"], rip_board, rip_nets))
+        return out[len(seen) - 1]
+    facts, now = route_auto._maze_rounds(finish, drc(9))
+    assert seen == [(9, True, 4), (5, False, 4),
+                    (2, True, route_auto.WIDE_RIP_NETS)]
+    assert now["n"] == 2 and "drc" not in facts
+    assert facts["wide_rip"]["kept"] is False
+
+
 @pytest.mark.smoke
 def test_dedup_copper_removes_exact_echoes(tmp_path):
     """S14 (#27): FR's SES echoes pre-session copper back through import as

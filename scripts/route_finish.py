@@ -41,7 +41,8 @@ time, on a fine grid (default 0.1 mm) with 8-way moves and through vias:
   that ripped board copper may hold provisionally, and the run must then
   beat the board as it was before it. A ripped net must also end in no more
   pieces (DRC unconnected items) than before its rip, or the run goes back
-  to the board before its first rip (#939). Stubs the rips leave hanging are
+  to the board before its first rip (#939), and that pass's joins that
+  ripped nothing are laid on it again (rip_joins_back). Stubs the rips leave hanging are
   swept (route_cleanup's dangling pass). Everything runs on a staged copy.
 - --rip-errors (route_auto passes it) first takes out the tracks and vias DRC
   names in a short, clearance, crossing, hole or width error, and routes
@@ -2903,8 +2904,6 @@ def neck_jobs(pcb: Path, bg: geom.BoardGeom, rules: Rules,
 def _one_pass(cli, staged, drc, opts, *, parity, refill, log):
     """Plan, apply, DRC, take out connections DRC names in an error.
     Returns (jobs, drc_after or None when nothing was applied)."""
-    import route_edit
-
     bg = geom.BoardGeom.from_file(staged)
     rules = board_rules(staged, bg, min_width=opts["min_width"],
                         margin=opts["clearance_margin"],
@@ -2928,13 +2927,28 @@ def _one_pass(cli, staged, drc, opts, *, parity, refill, log):
                             if j["status"] == "failed")
     # a join at the net's width can end too wide for a via's drop (#1320)
     neck_jobs(staged, bg, rules, jobs, rip)
+    after = _apply_jobs(cli, staged, jobs, rip, opts, parity=parity,
+                        refill=refill)
+    if after is not None and opts["skip"] is not None:
+        opts["skip"].update(conn_key(j["net"], j["a"], j["b"]) for j in jobs
+                            if j["status"] == "rolled_back")
+    return jobs, after, rules, lays
+
+
+def _apply_jobs(cli, staged, jobs, rip, opts, *, parity, refill):
+    """Lay the routed jobs' ops on the staged board and take off the copper
+    in rip (uuids), DRC, and take out the connections DRC names in an error
+    (their status becomes rolled_back). Returns the DRC after, or None when
+    no job had anything to lay."""
+    import route_edit
+
     all_ops, op_conn = [], []
     for c, j in enumerate(jobs):
         if j["status"] == "routed":
             all_ops += j["ops"]
             op_conn += [c] * len(j["ops"])
     if not all_ops:
-        return jobs, None, rules, lays
+        return None
     res = route_edit.apply_ops(staged, all_ops + [
         {"op": "remove", "uuid": u} for u in rip])
     uuid_conn: dict[str, int] = {}
@@ -2965,10 +2979,7 @@ def _one_pass(cli, staged, drc, opts, *, parity, refill, log):
         if refill:
             kc.run_drc(cli, staged, refill=True, save_board=True)
         after = kc.run_drc(cli, staged, parity=parity, all_track_errors=True)
-    if opts["skip"] is not None:
-        opts["skip"].update(conn_key(j["net"], j["a"], j["b"]) for j in jobs
-                            if j["status"] == "rolled_back")
-    return jobs, after, rules, lays
+    return after
 
 
 def finish_staged(cli: Path, staged: Path, drc: dict, *, nets=None,
@@ -3041,6 +3052,7 @@ def finish_staged(cli: Path, staged: Path, drc: dict, *, nets=None,
     # board copper, and each ripped net's unconnected count before its rip
     rip_file = staged.with_name("preripnets_maze_" + staged.name)
     rip_start = None    # (drc, kept_any) at rip_file
+    rip_jobs: list = []  # that pass's jobs, with their ops
     rip_base: dict[str, int] = {}
     ripped = []
     if rip_errors:
@@ -3116,6 +3128,7 @@ def finish_staged(cli: Path, staged: Path, drc: dict, *, nets=None,
                 if rip_start is None:
                     shutil.copy2(backup, rip_file)
                     rip_start = (cur, kept_any)
+                    rip_jobs = jobs
                 was = unconnected_by_net(cur)
                 for j in jobs:
                     for net in j.get("ripped_nets", []):
@@ -3158,6 +3171,10 @@ def finish_staged(cli: Path, staged: Path, drc: dict, *, nets=None,
             cur, kept_any, touched = _island_guard(
                 staged, rip_file, rip_start, rip_base, cur, kept_any,
                 touched, facts)
+            if facts.get("rip_split_undone"):
+                cur, kept_any = _joins_back(cli, staged, rip_jobs, cur,
+                                            kept_any, opts, facts,
+                                            parity=parity, refill=refill)
     finally:
         backup.unlink(missing_ok=True)
         ckpt_file.unlink(missing_ok=True)
@@ -3213,6 +3230,45 @@ def _island_guard(staged, rip_file, rip_start, rip_base, cur, kept_any,
     shutil.copy2(rip_file, staged)
     facts["rip_split_undone"] = split
     return start_drc, start_kept, set()
+
+
+def _joins_back(cli, staged, jobs, cur, kept_any, opts, facts, *, parity,
+                refill):
+    """The island guard undoes the whole pass that ripped, and with it every
+    join that ripped nothing: a 10-layer board lost 371 joins of 461 to four
+    split nets, and the time for a second try was up. Those joins are known,
+    so they are laid again on the board the guard went back to, without the
+    ripping ones: no search, one DRC (up to four when it names some of them,
+    which had used the room a ripped track left). Kept only if fewer items
+    stay unconnected and no error type grows. facts["rip_joins_back"] has
+    the counts. Returns (drc, kept_any)."""
+    import shutil
+
+    again = [j for j in jobs if j["status"] == "routed" and j.get("ops")
+             and not j.get("rip_uuids")]
+    if not again:
+        return cur, kept_any
+    spare = staged.with_name("prejoins_maze_" + staged.name)
+    shutil.copy2(staged, spare)
+    note = facts["rip_joins_back"] = {"tried": len(again), "kept": False}
+    try:
+        after = _apply_jobs(cli, staged, again, [], opts, parity=parity,
+                            refill=refill)
+        b_un, a_un = (sum(unconnected_by_net(d).values())
+                      for d in (cur, after))
+        b_err, a_err = err_counts(cur), err_counts(after)
+        note.update(laid=sum(j["status"] == "routed" for j in again),
+                    unconnected_before=b_un, unconnected_after=a_un,
+                    grew={k: [b_err.get(k, 0), v] for k, v in a_err.items()
+                          if v > b_err.get(k, 0)})
+        note["kept"] = a_un < b_un and not note["grew"]
+    except CheckError as exc:
+        note["error"] = str(exc)[:300]
+    finally:
+        if not note["kept"]:
+            shutil.copy2(spare, staged)
+        spare.unlink(missing_ok=True)
+    return (after, True) if note["kept"] else (cur, kept_any)
 
 
 def _sweep_dangling(cli, staged, nets, cur, *, parity, refill, facts):
