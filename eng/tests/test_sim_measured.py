@@ -84,3 +84,18 @@ def test_no_further_from_the_measurement_than_recorded(cid):
         room = abs(r["err"]) + 0.1 * RULES[r["kind"]]["max"]
         assert e is not None and abs(e) <= room, \
             (r["key"], now[r["key"]], r["meas"], f"error was {r['err']}")
+
+
+@pytest.mark.skipif(not UP, reason="ngspice library not found "
+                    "(set ENG_NGSPICE_LIB)")
+@pytest.mark.parametrize("cid, name", [
+    ("tps54331-evm", "slew"), ("tps7a47-evm", "ugf"),
+    ("lm3881-seq", "enable delay of v1v1, v1v325")])
+def test_the_misses_an_input_explains_come_with_its_warning(cid, name):
+    from eng.sim import blocks
+    from eng.sim.bench import run_bench
+    c = CASES[cid]
+    r = run_bench(blocks.bench(c["block"], {
+        "temps": [25], **c["spec"], "tolerance": {"analysis": None}}),
+        workers=2)
+    assert any(w.startswith(f"{name} not given") for w in r["warnings"])

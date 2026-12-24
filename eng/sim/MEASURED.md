@@ -15,12 +15,12 @@ after the fixes. Cases marked hold were not used to make a fix.
 | Buck crossover | the real one was 1.3 to 2.1 times higher on four of four | keep 2.5 times the predicted crossover under fsw/5 |
 | Buck phase margin | two within 5 deg, two read about 20 deg too high | ask for 70 deg predicted to get 45 |
 | Buck gain margin | 8 to 10 dB too high on the two that could be scored; no value on the other two. The boards have lag the model has no input for (next section) | don't rely on it |
-| Buck load-step dip | within 20 % on three of four when the load edge is known; 80 % too deep on the fourth, whose real step was slower than its text says | 30 %, and enter the real edge |
+| Buck load-step dip | within 20 % on three of four when the load edge is known; 80 % too deep on the fourth, whose real step was slower than its text says | 30 %, and enter the real edge (`slew`; the report warns when it is left out) |
 | Boost loop | crossover up to 2.2 times too high, phase margin 47 deg too low, cause not found | don't use it, measure the loop |
 | Boost load-step dip | within 10 % on one, about 4 times too deep on the other | too deep is the safe side, but don't size from it |
-| LDO load-step dip | under half the real one, on one part, with the generic 300 kHz loop. The dip goes as 1/`ugf`: 29 mV at 100 kHz, 9 at 300, 4 at 600, against 20 measured | enter the part's `ugf`; then take 2.5 to 3 times the dip |
+| LDO load-step dip | under half the real one, on one part, with the generic 300 kHz loop. The dip goes as 1/`ugf`: 29 mV at 100 kHz, 9 at 300, 4 at 600, against 20 measured | enter the part's `ugf` (the report warns when it is left out); then take 2.5 to 3 times the dip |
 | Soft-start time | within 11 % | 25 % |
-| Sequencer gap | within 14 %, but it leaves out a converter's own turn-on delay when the spec doesn't give it (60 % short on one gap) | 25 %, and enter each converter's delay |
+| Sequencer gap | within 14 %, but it leaves out a converter's own turn-on delay when the spec doesn't give it (60 % short on one gap) | 25 %, and enter each converter's delay (`en.delay`; the report warns when it is left out) |
 | Filter and op-amp gain | within 0.1 dB | 0.3 dB |
 | Filter corner | within 10 % | 10 % plus the parts' tolerance |
 | Op-amp noise, 0.1 to 10 Hz | 8 % low with the sheet's 1/f figure (`en_lf_pp`), 69 % low without it | 20 %, and enter the figure |

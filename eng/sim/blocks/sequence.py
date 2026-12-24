@@ -29,9 +29,10 @@ p keys (SI units; * = required):
                   "th" (volts at that node: the pin threshold times the
                   divider ratio; default 0.7 of the input's level as a
                   UVLO), "th_tol" (0.05), "rc" (an RC delay on the pin, s),
-                  "delay" (a fixed internal delay, s)}, "dropout" (0.1),
+                  "delay" (enable to first switching, s; 0 with a warning)}, "dropout" (0.1),
                   "cout" (10 uF), "iout" (load at vout; 0 = none), "eff"
-                  (0.9), "pg_th" (0.9), "pg_delay" (0)}]
+                  (0.9), "pg_th" (0.9), "pg_delay" (rising;
+                  0 with a warning)}]
     order       [[a, b] or [a, b, gap_min]]: rail a is at its pg_th level
                 before rail b reaches 10 % (gap_min s, default 0)
     dv_max      [[a, b, volts]]: v(a) - v(b) stays at or under volts all
@@ -64,6 +65,69 @@ def _ramp(name: str, gate: str, tau: str, top: float = 1.0) -> list[str]:
     return [f"B{name} 0 {name} I={{({gate})/{tau}*min(1,max(0,"
             f"({top}-v({name}))*50))}}",
             f"C{name} {name} 0 1", f"R{name} {name} 0 1e12"]
+
+
+def _waits(k: str, rails: dict, known: set) -> tuple[set, set]:
+    """The delays rail k's start waits for, as ("en" | "pg", rail): those
+    its enable chain adds, and those that only reach it through the rail it
+    is fed from (which count when that rail comes up last)."""
+    sure, maybe, todo, done = set(), set(), [(k, True)], set()
+    while todo:
+        x, direct = todo.pop()
+        if (x, direct) in done:
+            continue
+        done.add((x, direct))
+        (sure if direct else maybe).add(("en", x))
+        r = rails[x]
+        src = str((r.get("en") or {}).get("node") or r.get("input") or "")
+        if src.upper().startswith("PG:"):
+            (sure if direct else maybe).add(("pg", ident(src[3:])))
+            src = src[3:]
+        if ident(src) in known:
+            todo.append((ident(src), direct))
+        if ident(str(r.get("input") or "")) in known:
+            todo.append((ident(r["input"]), False))
+    return sure, maybe - sure
+
+
+def _missing_delays(p: dict, by: dict) -> list[dict]:
+    """bench "missing" entries: the enable and power-good delays left out.
+    A delay moves its own rail and every rail after it, so a gap reads low
+    when only its later rail waits longer, high when only its first does."""
+    waits = {k: _waits(k, by, set(by)) for k in by}
+    out = []
+    for kind, what, gone in (
+            ("en", "enable delay", {k for k, r in by.items() if
+                                    (r.get("en") or {}).get("delay") is None}),
+            ("pg", "pg_delay", {k for k, r in by.items()
+                                if r.get("pg_delay") is None})):
+        if not gone:
+            continue
+        lost = {(kind, k) for k in gone}
+
+        def moved(a, b):
+            (sa, ma), (sb, mb) = waits[a], waits[b]
+            sa, sb, ma, mb = (s & lost for s in (sa, sb, ma, mb))
+            if ma - sb != mb - sa and (ma or mb):
+                return "either"
+            if sa == sb:
+                return None
+            return "low" if sa < sb else "high" if sb < sa else "either"
+        eff = {"t_all": "low"}
+        for name, pairs in (("gap", p.get("order")), ("dv", p.get("dv_max"))):
+            for pair in pairs or []:
+                a, b = ident(pair[0]), ident(pair[1])
+                eff[f"{name}_{a}_{b}"] = moved(a, b)
+        if len(by) > 1 and any(lost & (s | m) for s, m in waits.values()):
+            eff["iin_pk"] = "either"
+        names = ", ".join(str(r["name"]) for k, r in by.items() if k in gone)
+        out.append({
+            "input": f"{what} of {names}", "taken": "0 s",
+            "say": "from enable to the first switching, on the data sheet or "
+                   "a scope" if kind == "en" else
+                   "power good's rising delay, not the falling one",
+            "effects": {m: v for m, v in eff.items() if v}})
+    return out
 
 
 def bench(p: dict) -> dict:
@@ -218,4 +282,5 @@ def bench(p: dict) -> dict:
         "params": params, "tol": tol, "tc": {}, "temps": p.get("temps"),
         "tolerance": p.get("tolerance", {"analysis": "wca"}),
         "bounds": bounds, "models": [], "assumed": dd.assumed,
+        "missing": _missing_delays(p, by),
     }

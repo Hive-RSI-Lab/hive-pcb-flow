@@ -122,6 +122,24 @@ def test_thin_lists_the_passes_the_models_error_could_undo(report):
 
 
 @needs_ngspice
+def test_undecided_lists_the_verdicts_a_missing_input_could_change(report):
+    _, rep, _ = report
+    want = {(b["id"], g["input"], f["measure"]) for b in rep["blocks"]
+            for g in b.get("missing_inputs") or [] for f in g["flips"]}
+    got = {(u["block"], u["input"], u["measure"])
+           for u in rep.get("undecided", [])}
+    assert got == want
+    # a board doesn't state the load's edge, so every regulator says so; its
+    # sequence has no required order here, so no limit a delay could break
+    for b in rep["blocks"]:
+        named = " ".join(g["input"] for g in b.get("missing_inputs") or [])
+        if b["kind"] == "regulator":
+            assert "slew" in named, b["id"]
+        if b["kind"] == "sequence":
+            assert not named, b["id"]
+
+
+@needs_ngspice
 def test_a_failed_margin_is_a_finding_not_a_veto(report):
     rc, rep, _ = report
     assert rc == 0

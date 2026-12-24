@@ -68,6 +68,14 @@ Spec (every key but id and analyses optional):
                 that passes its bound but not this gets "thin": the value
     models      [{"ref", "mpn", "source": "vendor"|"generic", ...}]
     assumed     ["what was not read from the design", ...]
+    missing     [{"input", "taken", "effects": {measure: "low"|"high"|
+                "either"}, "say"?, "inverse"?}]: an input the design did
+                not give whose default moves a measure. "effects" says how
+                the measure reads against the real one with the default
+                "taken"; "inverse" is the default's value when the measure
+                goes as about one over it. Each one that touches a bound's
+                measure is a warning, and lands in result
+                "missing_inputs" with the checks it could turn over
 
 Post steps (Python on returned vectors, each adds one measure):
     {"loop": {"ret": "v(out)", "inj": "v(inj)"}, "name": "loop"}
@@ -93,6 +101,13 @@ Result:
      (the worse, the failed or the lost one), "each": both ends' "nom",
      "min", "max", "margin", "ok"; an end whose measure did not come back
      makes the check a finding, as a lost measure is),
+     "missing_inputs"?: [{"input", "taken", "effects", "say"?, "flips":
+     [{"measure", "ok", "margin", "holds_above"|"passes_above"?}]}] (spec "missing";
+     "flips" are the checks whose verdict the real value could change: a
+     pass the default flatters, a finding it makes worse. Status and
+     checks are as computed with the default; "holds_above" and
+     "passes_above": about the value of an "inverse" input at which the
+     verdict changes),
      "reported_checks"?: [checks whose ends straddled their bound, or
      that failed a "report" bound ("reported": true); a result with
      one, and no finding or unjudged check, is "reported"],
@@ -247,6 +262,11 @@ def validate(spec: dict) -> None:
         if b.get("ends") is not None and not b["ends"].get("measure"):
             raise ValueError(f"{spec['id']}: bound on {b['measure']!r} has "
                              "ends with no measure")
+    for e in spec.get("missing") or []:
+        for m, v in e["effects"].items():
+            if m.lower() not in seen or v not in ("low", "high", "either"):
+                raise ValueError(f"{spec['id']}: missing input "
+                                 f"{e['input']!r}: bad effect {m!r}: {v!r}")
     for g in spec.get("op_guard") or []:
         lo, hi = g.get("min"), g.get("max")
         if not g.get("vector") or not all(
@@ -645,6 +665,61 @@ class _Runner:
         return out
 
 
+def _flip(c: dict, reads: str, inverse=None) -> dict | None:
+    """The check c as a verdict that a missing input could change, or None.
+    reads: how its measure reads against the real one, "low", "high" or
+    "either". A pass turns over when the real value lies toward the bound,
+    a finding when it lies back inside it."""
+    lo, hi, ok = c.get("lo_bound"), c.get("hi_bound"), c.get("ok")
+    if ok is None or c.get("nom") is None or c.get("margin") is None:
+        return None
+    over = hi is not None and (ok or c["max"] > hi)
+    under = lo is not None and (ok or c["min"] < lo)
+    # the real value is higher when the measure reads low
+    up, down = reads in ("low", "either"), reads in ("high", "either")
+    if not ((over and up) or (under and down) if ok else
+            (over and down) or (under and up)):
+        return None
+    out = {"measure": c["measure"], "ok": ok, "margin": c["margin"]}
+    if inverse and hi and c["max"] > 0 and lo is None:
+        out["holds_above" if ok else "passes_above"] = \
+            inverse * c["max"] / hi
+    return out
+
+
+def _missing_inputs(spec: dict, checks: list, others: list
+                    ) -> tuple[list[dict], list[str]]:
+    """The spec's "missing" entries that touch a bound's measure, each with
+    the verdicts it could change, and one warning per entry."""
+    out, warn = [], []
+    seen = {c["measure"] for c in [*checks, *others]}
+    for e in spec.get("missing") or []:
+        eff = {m.lower(): v for m, v in e["effects"].items()
+               if m.lower() in seen}
+        if not eff:
+            continue
+        flips = [f for c in checks if c["measure"] in eff for f in
+                 [_flip(c, eff[c["measure"]], e.get("inverse"))] if f]
+        out.append({**{k: e[k] for k in ("input", "taken", "say")
+                       if e.get(k)}, "effects": eff, "flips": flips})
+        said = []
+        for f in flips:
+            lim = f.get("holds_above", f.get("passes_above"))
+            said.append(
+                f"{f['measure']} {'passes' if f['ok'] else 'fails'} by "
+                f"{abs(f['margin']):.3g} and could "
+                f"{'fail' if f['ok'] else 'pass'}"
+                + (f" ({'holds' if f['ok'] else 'passes'} above about "
+                   f"{lim:.2g})" if lim else ""))
+        warn.append(
+            f"{e['input']} not given, {e['taken']} taken"
+            + (f": {e['say']}" if e.get("say") else "") + ". "
+            + ("It decides: " + "; ".join(said) if said else
+               "No verdict here turns on it, but "
+               + ", ".join(eff) + " will differ"))
+    return out, warn
+
+
 def _check(b: dict, row: dict, env: dict, missing: int) -> dict:
     lo, hi = expr(b.get("min"), env), expr(b.get("max"), env)
     c = {"measure": b["measure"].lower(), "nom": row.get("nom"),
@@ -902,6 +977,10 @@ def run_bench(spec: dict, *, solver=None, workers: int | None = None,
             f"op_guard not checked at {run.op_unchecked} run(s) (its "
             "operating point run failed or had no such vector)",
             *out.get("warnings", [])][:8]
+    gaps, warn = _missing_inputs(spec, checks, straddled)
+    if gaps:
+        out["missing_inputs"] = gaps
+        out["warnings"] = [*warn, *out["warnings"]][:8]
     if run.errors and not nominal:
         out.update(status="error", error="; ".join(sorted(set(
             run.errors)))[:800])

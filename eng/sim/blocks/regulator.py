@@ -16,7 +16,10 @@ p keys (SI units; * = required):
     topology*   "buck" | "boost" | "ldo"
     vin*        input volts; vin_min / vin_max vary it (default +-0)
     vout*       the rail's target; vout_tol its allowed error (0.03)
-    iout*       full load A; i_lo the step's low end (0.1 iout)
+    iout*       full load A; i_lo the step's low end (0.1 iout); slew the
+                step's edge, A/s (1e6)
+    ugf         LDO: the loop's unity-gain frequency, Hz (300e3, generic:
+                the step's dip goes as about 1/ugf)
     vref        feedback reference (0.8, assumed for a fixed-output part);
                 vref_tol; rtop / rbot the divider (from vout/vref when
                 absent: a fixed part's internal divider); r_tol (0.01)
@@ -57,6 +60,9 @@ Q_SAMPLE = 0.45
 # What eng/sim/MEASURED.md asks for on top of a pass, said beside the check;
 # WANT_* is where a pass counts as thin.
 WANT_BUCK_PM, WANT_LDO_DIP = 70, 2.5
+# tr * 2 pi fc up to this: the edge is an instant to the loop. A faster one
+# dips under 5 % more on a buck, a boost and an LDO; at 3 it is up to 18 %.
+FAST_EDGE = 1.2
 _MARGIN = {
     ("buck", "loop_pm_deg"): "; read up to 20 deg high on measured boards: "
                              "want 70",
@@ -267,6 +273,24 @@ def bench(p: dict) -> dict:
         models[0]["duty_nom"] = round(duty, 4)
     ten = params["vin_ramp"] * min(1, params["uvlo"] / vin) + \
         params["en_delay"]
+    missing = []
+    if p.get("slew") is None:
+        # an edge much faster than the loop is as deep as a dip gets
+        fast = params["tr"] * 2 * math.pi * fc_est < FAST_EDGE
+        say = ("a real edge can only be slower next to this loop, and dips "
+               "less" if fast else "a slower edge dips less, a faster one "
+               "more")
+        missing.append({
+            "input": "slew", "taken": "1 A/us",
+            "say": f"the load step's edge; {say}",
+            "effects": dict.fromkeys(("step_dip", "step_ovs"),
+                                     "high" if fast else "either")})
+    if top == "ldo" and p.get("ugf") is None:
+        missing.append({
+            "input": "ugf", "taken": "300 kHz", "inverse": 300e3,
+            "say": "the LDO's loop bandwidth, Hz; the dip goes as about "
+                   "1/ugf",
+            "effects": dict.fromkeys(("step_dip", "step_ovs"), "either")})
     thold = max(40 / fc_est, 20 * params["tr"])
     params["thold"] = thold
     params["tstep"] = ten + 1.5 * params["tss"] + thold
@@ -353,4 +377,5 @@ def bench(p: dict) -> dict:
         "params": params, "tol": tol,
         "tolerance": p.get("tolerance", {"analysis": "wca"}),
         "bounds": bounds, "models": models, "assumed": d.assumed,
+        "missing": missing,
     }
