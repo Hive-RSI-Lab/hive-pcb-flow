@@ -559,6 +559,20 @@ track or a tidier version of the same path doesn't (the thresholds are in
 pictures behind it is refused. At H4 with nobody to ask (a bench or a dry run), use
 `--status skipped --note "<why>"`: it lets the run on and stays in the history.
 
+### Pictures between the stops
+
+The person likes watching a board grow (2026-12-23: "good behaviour and would
+be nice to be encourage for future boards snd engineering work"). So post one
+picture as each step lands: schematic, placement, the pairs, the escape, power,
+the rest of the routing, each simulation. These are not stops: nobody answers
+them and nothing waits.
+
+- `picture_stop.py --pcb B --out DIR` draws the whole board. When the step is
+  one area, crop to it and show each layer that matters side by side.
+- With it, in plain words: what was done, what to look at in the picture, what
+  was checked with its number, and what is NOT checked yet.
+- If a later check changes something they have seen, say so in the next post.
+
 A recipe's `human_hold` is the ceremony dial for edits outside a full run:
 0 proceed silently, 1 record a decision line, 2 summarize at the next
 checkpoint, 3 the person sees it before an order.
