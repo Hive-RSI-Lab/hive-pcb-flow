@@ -1498,6 +1498,69 @@ def test_a_bank_that_would_run_past_the_wrap_starts_a_new_row(tmp_path, n, rows)
     assert max(xs) - min(xs) < 120.0
 
 
+def test_a_bank_of_parts_with_backward_pin_angles_keeps_its_rails_apart(tmp_path):
+    """mains-psu C3: the vendor symbol has both pin angles half a turn out, so
+    the bank stood it upside down and drew the rail and the ground along one
+    row. It is drawn as the same bank with right angles is, and one backward
+    pin alone changes nothing."""
+    good = _two_banks(tmp_path, 2)
+    src = good.read_text(encoding="utf-8")
+    at = src.index('(symbol "Device:C"')
+    end = src.index('(symbol "', src.index('(symbol "C_1_1"', at) + 5)
+    cut = src[at:end]
+    up, down = "(at 0 3.81 270)", "(at 0 -3.81 90)"
+    assert cut.count(up) == cut.count(down) == 1
+    one = cut.replace(up, "(at 0 3.81 90)")
+    both = one.replace(down, "(at 0 -3.81 270)")
+
+    def drawn(name, lib):
+        path = tmp_path / name
+        path.write_text(src[:at] + lib + src[end:], encoding="utf-8")
+        sheet = sl.Sheet(path)
+        assert {s.inward for s in sheet.syms if s.ref.startswith("C")} == {lib is both}
+        assert not any(s.inward for s in sheet.syms if not s.ref.startswith("C"))
+        if lib is one:
+            return None
+        text, _report, _ = sl.redraw(sheet)     # its self-check refuses a short
+        out = tmp_path / ("out-" + name)
+        out.write_text(text, encoding="utf-8")
+        return {s.ref: s.at for s in sl.Sheet(out).syms if not s.is_power}
+
+    drawn("one.kicad_sch", one)
+    assert drawn("both.kicad_sch", both) == drawn("right.kicad_sch", cut)
+
+
+@pytest.mark.parametrize("site", [True, False])
+def test_the_site_copy_turns_backward_pin_lines_to_the_part(tmp_path, site):
+    """mains-psu C3 again: its pin lines ran away from the body, so the drawn
+    capacitor stood in a gap as if it were not connected. In the site's copy
+    each line runs from its wire to the plate; the wire ends and the nets stay.
+    A run on the board itself leaves its symbol as the library drew it."""
+    top = _two_banks(tmp_path, 2)
+    src = top.read_text(encoding="utf-8")
+    at = src.index('(symbol "Device:C"')
+    end = src.index('(symbol "', src.index('(symbol "C_1_1"', at) + 5)
+    lib = src[at:end].replace("(at 0 3.81 270)", "(at 0 3.81 90)") \
+                     .replace("(at 0 -3.81 90)", "(at 0 -3.81 270)")
+    top.write_text(src[:at] + lib + src[end:], encoding="utf-8")
+    before = sl.netlist(top)
+    report, code = sl.run(top, tmp_path / "site" if site else None)
+    assert code == 0
+    out = tmp_path / "site" / top.name if site else top
+    caps = [s for s in sl.Sheet(out).syms if s.ref.startswith("C")]
+    assert caps and {s.inward for s in caps} == {not site}
+    turned = report.get("pins_turned", {}).get(top.name, [])
+    assert sorted(turned) == (sorted(s.ref for s in caps) if site else [])
+    for s in caps:
+        plates = sl.sr.lib_shape(s.geo)
+        assert sorted((p.lx, p.ly) for p in s.pins) == [(0, -3.81), (0, 3.81)]
+        near = [min(g.distance(line) for g in plates) for line in s.geo["pins"]]
+        assert all(d < 0.05 for d in near) if site else all(d > 1 for d in near)
+    assert not sl.diff_netlists(before, sl.netlist(out))
+    if site:
+        assert "(at 0 3.81 90)" in top.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("width", [25.4, 50.8, 76.2])
 def test_root_labels_turn_before_the_page_is_fitted(tmp_path, width):
     """esp32c3-node's root: fitted first, the drawing went on an A5 with
