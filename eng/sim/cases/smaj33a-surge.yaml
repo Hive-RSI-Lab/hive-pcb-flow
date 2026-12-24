@@ -13,7 +13,7 @@ spec:
   line: line
   protected: {node: line, vmax: 100, c: 5e-12}
   clamps:
-    - {ref: D1, nodes: [line, gnd], vbr_min: 36.7, vbr_max: 40.6, it: 1e-3, vc: 53.3, ipp: 7.5, vrwm: 33}
+    - {ref: D1, nodes: [line, gnd], vbr_min: 36.7, vbr_max: 40.6, it: 1e-3, vc: 53.3, ipp: 7.5, ipp_wave: "10/1000", vrwm: 33}
   parts:
     - {ref: C1, kind: C, nodes: [line, gnd], value: 1e-6}
   esd: null
@@ -22,7 +22,8 @@ spec:
 notes:
   - >-
     vc and ipp are the data sheet's only pair, 53.3 V at 7.5 A, which is given
-    for the long 10/1000 us pulse: what a designer copies in.
+    for the long 10/1000 us pulse: what a designer copies in. The blind run took the pair as an 8/20 one;
+    ipp_wave was added after the plot was read, with the block's new key.
   - >-
     The plot does not state its test level, so the clamp voltage is predicted
     at five currents and interpolated at the current the reader reports.
@@ -37,6 +38,11 @@ rows:
     kind: v_clamp
     with: {surge: {kv: 0.3784, z: 42}}
     metric: surge_vline_max
+    cause: >-
+      Model: the sheet rates the clamp voltage for a 10/1000 us pulse, and
+      the block read it as an 8/20 us one. ipp_wave now says which. The
+      conversion comes from Vishay's SM6T table of 18 types, not from this
+      case.
     meas: 42.16
     read: 0.4
     blind: 50.59

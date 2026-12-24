@@ -36,6 +36,12 @@ rows:
   - key: dip
     kind: step_dv
     metric: step_dip
+    cause: >-
+      Model: the LDO's error amp had a flat gain, so the rail sagged and
+      stayed there, and no dip was left. It now has an integrator. What
+      remains is the generic 300 kHz loop bandwidth, as the sheet gives
+      none, and the plot does not state its input voltage or output
+      capacitor.
     meas: 0.0198
     read: 0.0012
     blind: 0
@@ -46,6 +52,12 @@ rows:
   - key: ovs
     kind: step_dv
     metric: step_ovs
+    cause: >-
+      Model: the LDO's error amp had a flat gain, so the rail sagged and
+      stayed there, and no dip was left. It now has an integrator. What
+      remains is the generic 300 kHz loop bandwidth, as the sheet gives
+      none, and the plot does not state its input voltage or output
+      capacitor.
     meas: 0.0217
     read: 0.0015
     blind: 0

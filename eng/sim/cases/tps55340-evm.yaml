@@ -47,6 +47,11 @@ rows:
   - key: fc_12v
     kind: loop_fc
     metric: loop_fc_hz
+    cause: >-
+      Cause not found. The board's phase falls much later than the data
+      sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
+      deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. No fix was made
+      from this board.
     meas: 11640
     read: 300
     blind: 18320
@@ -55,6 +60,11 @@ rows:
   - key: pm_12v
     kind: loop_pm
     metric: loop_pm_deg
+    cause: >-
+      Cause not found. The board's phase falls much later than the data
+      sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
+      deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. No fix was made
+      from this board.
     meas: 74.5
     read: 1.5
     blind: 27.364
@@ -63,6 +73,11 @@ rows:
   - key: gm_12v
     kind: loop_gm
     metric: loop_gm_db
+    cause: >-
+      Cause not found. The board's phase falls much later than the data
+      sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
+      deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. No fix was made
+      from this board.
     meas: 11.7
     read: 0.5
     blind: 5.9176
@@ -72,6 +87,11 @@ rows:
     kind: loop_fc
     with: {vin: 5, iout: 0.8, q_sample: 0.0415}
     metric: loop_fc_hz
+    cause: >-
+      Cause not found. The board's phase falls much later than the data
+      sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
+      deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. No fix was made
+      from this board.
     meas: 3805
     read: 100
     blind: 8373.3
@@ -81,6 +101,11 @@ rows:
     kind: loop_pm
     with: {vin: 5, iout: 0.8, q_sample: 0.0415}
     metric: loop_pm_deg
+    cause: >-
+      Cause not found. The board's phase falls much later than the data
+      sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
+      deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. No fix was made
+      from this board.
     meas: 77.8
     read: 1.5
     blind: 30.371
@@ -90,6 +115,11 @@ rows:
     kind: loop_gm
     with: {vin: 5, iout: 0.8, q_sample: 0.0415}
     metric: loop_gm_db
+    cause: >-
+      Cause not found. The board's phase falls much later than the data
+      sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6
+      deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. No fix was made
+      from this board.
     meas: 14.4
     read: 0.5
     blind: 5.7753

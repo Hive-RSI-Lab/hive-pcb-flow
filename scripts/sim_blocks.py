@@ -808,7 +808,12 @@ def find_protect(bd: Board, skipped: list) -> list[dict]:
                                    "(surge_clamps.yaml or the family rule)"})
             continue
         c = {"ref": e["ref"], "nodes": [line, "0"], "vbr": cl["vbr"],
-             "vc": cl["vc"], "ipp": cl["ipp_a"], "bidir": bidir}
+             "vc": cl["vc"], "bidir": bidir}
+        # the family rule's vc belongs to its 10/1000 us current; paired with
+        # the scaled 8/20 one it halves the dynamic resistance
+        c.update({"ipp": cl["ipp_1000_a"], "ipp_wave": "10/1000"}
+                 if cl.get("ipp_1000_a") else
+                 {"ipp": cl["ipp_a"], "ipp_wave": "8/20"})
         if cl.get("vrwm"):
             c["vrwm"] = float(cl["vrwm"])
         found.append((e["ref"], line, [c], [f"{e['ref']} ratings from "
@@ -834,7 +839,8 @@ def find_protect(bd: Board, skipped: list) -> list[dict]:
                 continue
             c = {"ref": f"{ref}_{re.sub(r'[^A-Za-z0-9]', '', n)[-8:]}",
                  "nodes": [n, "0"], "vbr": cl["vbr"], "vc": cl["vc"],
-                 "ipp": cl["ipp_a"], "bidir": False, "kind": "array",
+                 "ipp": cl["ipp_a"], "ipp_wave": "8/20", "bidir": False,
+                 "kind": "array",
                  "rail": rail["node"] if rail else None}
             if rail:
                 c["v_work"] = rail["v"]

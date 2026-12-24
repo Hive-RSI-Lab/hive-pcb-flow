@@ -60,6 +60,7 @@ fixes or generalises the tools the run used.
 | `eng/sim/blocks/sequence` | power | a timed dependency graph of threshold-gated sources | test_sim_blocks_ngspice.py | Sequencing testbench: rails that enable each other, from the input ramp. |
 | `eng/sim/blocks/stage` | analog | a linear R, C, L and op-amp network, driven and read at nodes | test_sim_blocks_ngspice.py | Stage testbench: an op-amp stage or passive filter, small signal. |
 | `eng/sim/deck` | analog, power, safety | rendering a solver input from a template and a parameter point | test_sim_deck_post.py | SPICE deck text: numbers, parameters, temperature, the measure check. |
+| `eng/sim/measured` | - (inferred) | validation of a numerical model against published measurements | test_sim_measured.py | The simulator against circuits somebody really measured. |
 | `eng/sim/models` | analog, power, safety | resolving a named artefact via a pinned index to a verified copy | test_sim_models.py | Vendor simulation models: an index, a fetch, a cache, a safety check. |
 | `eng/sim/ngspice` | analog, power, safety | a circuit solver behind the eng.sim Solver interface | test_sim_blocks_ngspice.py | ngspice backend: the shared library through ctypes, one killable worker process per batch of decks. |
 | `eng/sim/post` | analog, power | measurements on sampled responses (loop margins, settling, rms) | test_sim_deck_post.py | Post-processing of solver vectors: loop margins, settling, band rms. |
@@ -184,7 +185,7 @@ fixes or generalises the tools the run used.
 | `lib/engcalc` | - (inferred) | closed-form engineering relations | test_engcalc_rf.py, test_capmap.py +3 | deterministic engineering calculations (no engine, no board). |
 | `lib/impedance` | signal-integrity (inferred) | transmission line field solution (2D cross-section) | test_impedance.py, test_board_setup.py +7 | controlled-impedance geometry (SPEC P5; V12, V18). |
 | `lib/isotables` | requirements, safety (inferred) | spacing tables by working voltage (IPC-2221 / IEC 60664-1) | test_check_isolation.py, test_isolation_rules.py | IEC 60664-1 / IEC 62368-1 spacing requirements for check_isolation (#353). |
-| `lib/mlcc` | parts, thermal (inferred) | capacitance vs DC bias of class-II dielectrics | test_check_ratings.py, test_power_paths.py +1 | effective capacitance of a ceramic capacitor at DC bias and temperature, and what kind of capacitor a board part is. |
+| `lib/mlcc` | parts, thermal (inferred) | capacitance vs DC bias of class-II dielectrics | test_check_ratings.py, test_power_paths.py +2 | effective capacitance of a ceramic capacitor at DC bias and temperature, and what kind of capacitor a board part is. |
 | `lib/netconn` | layout | copper connectivity graph | test_netlist_compare.py, test_pairlaunch.py +1 | per-net copper connectivity graph (tracks + vias + pads + zones). |
 | `lib/pdnlib` | power, signal-integrity (inferred) | target impedance of a power distribution network | test_pdn_target.py | lumped PDN impedance chain and target-impedance mask (#490). |
 | `lib/pdsource` | power, signal-integrity (inferred) | circuit simulation (SPICE) of a power-entry transient | test_power_paths.py | a USB PD source as SPICE, and the scenarios a sink's power path meets from one. |
@@ -313,6 +314,7 @@ shared engine; a family of one is a parent with a single case.
 - **total cost of ownership (unit price plus fixed per-order costs** (1): `check_parts_cost`
 - **transmission line field solution (2D cross-section)** (1): `lib/impedance`
 - **type II compensator placed symmetrically about crossover (k factor)** (1): `eng.calcs:comp_type2`
+- **validation of a numerical model against published measurements** (1): `eng/sim/measured`
 - **voltage budget along a supply path (drops and tolerances)** (1): `check_rail_budget`
 - **voltage divider at a regulated reference node** (1): `eng.calcs:fb`
 - **voltage divider with a resistance that follows the Beta law** (1): `eng.calcs:ntc`

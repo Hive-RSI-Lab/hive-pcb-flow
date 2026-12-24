@@ -187,6 +187,27 @@ def markdown(rows: list[dict]) -> str:
                 for i, c in enumerate(cell)]
         L.append(f"| {k} | {max(d[k]['n'] for d in (b, n) if k in d)} | "
                  + " | ".join(cell) + " |")
+    def inside(col):
+        return sum(r.get(col) is not None and abs(r[col]) <= r["max"]
+                   for r in rows if r["meas"] is not None)
+    n_rows = sum(r["meas"] is not None for r in rows)
+    L[:0] = [f"{inside('err_now')} of {n_rows} numbers are inside their "
+             f"allowed error now; {inside('err_blind')} were when predicted "
+             "blind.", ""]
+    return "\n".join(L) + "\n"
+
+
+def causes(cases: list[dict]) -> str:
+    """Why each number that missed when predicted blind did so."""
+    L = ["## Why the misses", ""]
+    for c in cases:
+        by: dict = {}
+        for r in c["rows"]:
+            if r.get("cause") and r.get("meas") is not None:
+                by.setdefault(" ".join(r["cause"].split()), []).append(
+                    r["key"])
+        L += [f"- **{c['id']}** {', '.join(ks)}: {t}"
+              for t, ks in by.items()]
     return "\n".join(L) + "\n"
 
 
@@ -240,7 +261,7 @@ def main(argv=None) -> int:
     if a.cmd == "table":
         cases = load_cases()
         rows = compare(cases, {c["id"]: predict(c) for c in cases})
-        text = markdown(rows)
+        text = markdown(rows) + "\n" + causes(cases)
         print(text)
         if a.write:
             old = TABLE.read_text("utf-8") if TABLE.exists() else ""

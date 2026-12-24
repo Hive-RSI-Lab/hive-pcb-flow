@@ -67,6 +67,9 @@ rows:
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
+    cause: >-
+      Cause not found. The lower sampling Q
+      (now 0.45, was 1.0) did not close it.
     meas: 14.15
     read: 0.5
     blind: 23.325
@@ -76,6 +79,12 @@ rows:
     kind: step_dv
     with: {iout: 2.25, i_lo: 0.75}
     metric: step_dip
+    cause: >-
+      Input: the block steps the load at its default 1 A/us. The plot's
+      load has an RC-like edge of about 90 us and goes from 0.5 to 2.45 A.
+      With that edge and those currents the block gives 0.085 V and 0.085
+      V, 7 % under the plot. The model is not at fault; the default edge
+      is harsher than this board's test.
     meas: 0.091
     read: 0.004
     blind: 0.15642
@@ -87,6 +96,12 @@ rows:
     kind: step_dv
     with: {iout: 2.25, i_lo: 0.75}
     metric: step_ovs
+    cause: >-
+      Input: the block steps the load at its default 1 A/us. The plot's
+      load has an RC-like edge of about 90 us and goes from 0.5 to 2.45 A.
+      With that edge and those currents the block gives 0.085 V and 0.085
+      V, 7 % under the plot. The model is not at fault; the default edge
+      is harsher than this board's test.
     meas: 0.092
     read: 0.004
     blind: 0.15639

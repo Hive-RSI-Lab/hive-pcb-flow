@@ -68,6 +68,9 @@ rows:
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
+    cause: >-
+      Cause not found; the same direction as the TPS54331 board. The lower
+      sampling Q made this one worse.
     meas: 16.3
     read: 0.5
     blind: 22.47

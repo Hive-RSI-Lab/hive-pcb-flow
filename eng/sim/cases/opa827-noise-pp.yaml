@@ -32,10 +32,10 @@ spec:
     - {ref: R6, kind: R, nodes: [c, vo], value: 825e3}
     - {ref: C6, kind: C, nodes: [n7, vo], value: 7.5e-9}
   opamps:
-    - {ref: U1, inp: src, inn: n1, out: o1, gbw_hz: 22e6, en: 4e-9, in: 2.2e-15}
-    - {ref: UA, inp: p4, inn: n4, out: o4, gbw_hz: 22e6, en: 4e-9, in: 2.2e-15}
-    - {ref: UB, inp: gnd, inn: n6, out: o6, gbw_hz: 22e6, en: 4e-9, in: 2.2e-15}
-    - {ref: UC, inp: gnd, inn: n7, out: vo, gbw_hz: 22e6, en: 4e-9, in: 2.2e-15}
+    - {ref: U1, inp: src, inn: n1, out: o1, gbw_hz: 22e6, en: 4e-9, en_lf_pp: 250e-9, in: 2.2e-15}
+    - {ref: UA, inp: p4, inn: n4, out: o4, gbw_hz: 22e6, en: 4e-9, en_lf_pp: 250e-9, in: 2.2e-15}
+    - {ref: UB, inp: gnd, inn: n6, out: o6, gbw_hz: 22e6, en: 4e-9, en_lf_pp: 250e-9, in: 2.2e-15}
+    - {ref: UC, inp: gnd, inn: n7, out: vo, gbw_hz: 22e6, en: 4e-9, en_lf_pp: 250e-9, in: 2.2e-15}
   f_ref: 1
   f_start: 0.01
   f_stop: 1e4
@@ -45,11 +45,17 @@ notes:
     under test is taken to be an OPA827; if the plots show another part the
     case is dropped.
   - >-
-    The noise is the data sheet's flat en: the block has no 1/f term.
+    The blind run had only the data sheet's flat en, as the block had no 1/f
+    term. en_lf_pp, the sheet's 250 nV p-p from 0.1 to 10 Hz, was added after
+    the plot was read, with the block's new key for it.
 rows:
   - key: vn_pp
     kind: noise
     metric: noise_rms
+    cause: >-
+      Model: the op-amp had only its flat noise. The block now takes the
+      sheet's 0.1 to 10 Hz peak-to-peak noise as en_lf_pp, and says so
+      when it is missing.
     meas: 0.027
     read: 0.001
     blind: 0.0083495

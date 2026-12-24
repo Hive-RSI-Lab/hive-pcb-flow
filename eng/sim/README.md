@@ -52,5 +52,9 @@ corner that set it, not a veto. Every default a block fills in is listed in
   `stage.py` biases the source there, or the output sits at a rail and the
   gain reads wrong.
 
+**How far off it is:** [MEASURED.md](MEASURED.md) compares it with fifteen
+published, measured circuits and says how much margin to keep. The cases are
+in `cases/`; `measured.py` runs them.
+
 Tests: `eng/tests/test_sim_*.py` run on a fake solver, and on ngspice where
 the library is found (`ENG_NGSPICE_LIB`).

@@ -50,6 +50,11 @@ rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
+    cause: >-
+      The board crosses over higher than the output capacitance we derate
+      to allows. The dip, which follows the same mid-band gain, agrees
+      within 20 %, so the gm, Rc and current gain look right. No factor
+      was added: one made from these boards would be a fit.
     meas: 79000
     read: 1500
     blind: 39092
@@ -58,6 +63,10 @@ rows:
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
+    cause: >-
+      Model: the block took a sampling Q of 1.0. The default is now 0.45,
+      made from the three find bucks. The rest
+      is read at half the board's crossover, where less lag has built up.
     meas: 49.5
     read: 1.5
     blind: 77.677
@@ -66,6 +75,10 @@ rows:
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
+    cause: >-
+      The block's phase does not reach -180 deg below fsw/2, where its
+      sweep ends, so it reads no gain margin. The averaged model has less
+      phase lag up there than the board. Cause not found.
     meas: 14.15
     read: 0.5
     blind: null

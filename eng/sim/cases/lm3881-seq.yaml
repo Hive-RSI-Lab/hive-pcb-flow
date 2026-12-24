@@ -27,9 +27,10 @@ notes:
     are compared, so the enable threshold (2.9 V at the input, not checked
     against the data sheet) does not matter.
   - >-
-    Soft start 900 us and power-good delay 40 us from the TLV6256x data
-    sheets; the converters' enable-to-first-switching delay was not found, so
-    it is 0.
+    Soft start 900 us from the TLV6256x data sheets. Their 40 us power-good
+    delay was used for the 3.3 V rail, but the sheets give it for a falling
+    output only (seen after the comparison). The converters'
+    enable-to-first-switching delay was not found, so it is 0.
 rows:
   - key: gap_1v8_1v35
     kind: t_gap
@@ -50,6 +51,11 @@ rows:
   - key: gap_3v3_1v1
     kind: t_gap
     metric: gap_v3v3_v1v1
+    cause: >-
+      Input: the converter's power-good and enable delays. The sheets give
+      a 40 us delay for a falling output only, and nothing for the rising
+      one or from enable to the first switching. The block took 40 us and
+      0; the plot is 0.21 ms longer.
     meas: 0.00035
     read: 0.0001
     blind: 0.0001386

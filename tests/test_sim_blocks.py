@@ -429,6 +429,29 @@ def test_a_voltage_reference_is_not_a_regulator(tmp_path):
     assert regs == [], regs
 
 
+def test_a_family_tvs_carries_the_pulse_its_vc_is_rated_at(tmp_path):
+    """surgelib's family Vc is at the 10/1000 us current. Pairing it with the
+    8/20 estimate, about four times larger, halved the clamp's resistance and
+    read a clamp voltage below the real one."""
+    b = [
+        ("J1", "Barrel_Jack", "BarrelJack", {"1": ("+24V", ""),
+                                            "2": ("GND", "")}),
+        ("D1", "SMAJ33A", "D_SMA", {"1": ("+24V", "K"), "2": ("GND", "A")}),
+    ]
+    net = write_net(tmp_path / "t.net", b)
+    board = sim_blocks.sb.load_board(net)
+    parts = sim_blocks.sb.load_parts(None, board, [])
+    rails = sim_blocks.sb.resolve_rails(board, parts, None, None, {})
+    skipped: list = []
+    out = sim_blocks.find_protect(
+        sim_blocks.Board(board, parts, None, rails), skipped)
+    c = [c for o in out for c in o["p"]["clamps"] if c["ref"] == "D1"]
+    assert c, skipped
+    # 400 W over 53.3 V
+    assert c[0]["ipp_wave"] == "10/1000"
+    assert c[0]["ipp"] == pytest.approx(7.5, abs=0.2)
+
+
 def test_a_reversed_tvs_is_a_finding_and_a_bidirectional_one_is_not(tmp_path):
     """D1's anode is on +12V: a positive line forward-biases it, so it is a
     finding read off the netlist. D2 has the same pins but is bidirectional
