@@ -1,4 +1,4 @@
-"""A buck converter stepped cycle by cycle, to check the averaged model.
+"""A buck or boost stepped cycle by cycle, to check the averaged model.
 
 Parent: validation of a numerical model against a finer one
 Domains: power
@@ -12,11 +12,14 @@ two is the averaged model's own error and what is left against a measured
 board is not.
 
     loop_gain(specs, esr)     [(f, T)] per spec, T complex
+    load_step(specs, esr)     [{dip, ovs}] per spec, volts
     margins(f, T)             {fc, pm, gm}; None where the sweep has none
     at_crossover(f, T, fc)    T scaled so that it crosses 0 dB at fc
 
     python -m eng.sim.switched     the measured bucks of cases/: board,
                                    switched, averaged (about 10 s)
+    python -m eng.sim.switched boost   the same for the two boosts, with
+                                   their load steps (about 20 s)
 
 The last row of a board, "at its fc", is the switched circuit with its gain
 raised to the crossover the board really had. What still separates it from the
@@ -25,11 +28,12 @@ measured row is phase lag, not gain.
 Not modelled: comparator and driver delay, minimum on-time, the error amp's
 own bandwidth, switch resistance. The slope ramp is the one that gives the
 sampling Q asked for (Ridley 1991), since data sheets rarely state it, so both
-models share that input and neither tests it.
+models share that input and neither tests it. A boost's diode has no drop.
 """
 from __future__ import annotations
 
 import math
+import sys
 
 import numpy as np
 
@@ -38,61 +42,127 @@ import numpy as np
 ESR_ONE = 4e-3
 BOARDS = {"tps54331-evm": 2, "tps54360-evm": 2, "tps54424-evm": 1,
           "tps54620-evm": 2}
+BOOSTS = {"tps55340-evm": 3, "lm3478-boost": 3}
+DCR = 0.03            # the block's own default
+
+
+class _Cell:
+    """The power stage and its type II compensation, one column per run,
+    stepped together. start: each column's load current at t = 0."""
+
+    def __init__(self, specs, esr, n: int, q, steps: int, start=None):
+        from eng.sim.blocks.regulator import Q_SAMPLE
+
+        def col(vals):
+            return np.repeat(np.array(vals, float), n)
+
+        def key(k):
+            return col([s[k] for s in specs])
+        self.boost = col([s["topology"] == "boost" for s in specs]) > 0
+        self.vin, self.vout, self.iout = key("vin"), key("vout"), key("iout")
+        self.l, self.cout, self.gm = key("l"), key("cout"), key("gm")
+        self.ro, self.rc, self.cc = key("ro_ea"), key("rc"), key("cc")
+        self.chf, self.ri, self.vref = key("chf"), key("ri"), key("vref")
+        self.fsw, self.re = key("fsw"), col(esr)
+        self.dcr = col([s.get("dcr", DCR) for s in specs])
+        q = col([q or s.get("q_sample") or Q_SAMPLE for s in specs])
+        self.beta, self.steps = self.vref / self.vout, steps
+        self.dt = 1 / self.fsw / steps
+        load = self.iout if start is None else col(start)
+        # inductor current, the slope it is sensed with, and the duty
+        mid = np.where(self.boost, load * self.vout / self.vin, load)
+        drop = self.dcr * mid
+        duty = np.where(self.boost, 1 - (self.vin - drop) / self.vout,
+                        self.vout / self.vin)
+        rise = np.where(self.boost, self.vin - drop,
+                        self.vin - self.vout) / self.l
+        self.ramp = np.maximum(0, ((1 / (math.pi * q) + 0.5) / (1 - duty)
+                                   - 1) * rise * self.ri)
+        half = rise * duty / self.fsw / 2
+        self.il, self.vc = mid - half, self.vout.copy()
+        self.comp = (mid + half) * self.ri + self.ramp * duty / self.fsw
+        self.cz = self.comp.copy()
+        self.feed = np.ones(len(mid))  # share of the step L feeds the output
+
+    def vo(self, load):
+        return self.vc + self.re * (self.feed * self.il - load)
+
+    def step(self, j: int, vo, fb, load) -> None:
+        """Step j of a cycle: vo is the output, fb what the divider sees."""
+        if j == 0:
+            self.on = np.ones(len(vo), bool)
+        dt, il, comp = self.dt, self.il, self.comp
+        up = il + dt * (self.vin - np.where(self.boost, 0, vo)
+                        - self.dcr * il) / self.l
+        e0 = il * self.ri + self.ramp * j * dt - comp
+        e1 = up * self.ri + self.ramp * (j + 1) * dt - comp
+        trip = e1 >= 0
+        # the part of this step the switch is still on
+        x = self.on * np.where(trip, np.clip(
+            -e0 / np.where(e1 == e0, 1, e1 - e0), 0, 1), 1.0)
+        self.on &= ~trip
+        iz = (comp - self.cz) / self.rc
+        self.feed = np.where(self.boost, 1 - x, 1.0)
+        drive = np.where(self.boost, self.vin, x * self.vin)
+        il = il + dt * (drive - self.feed * vo - self.dcr * il) / self.l
+        # a boost's diode does not conduct backwards
+        self.il = np.where(self.boost, np.maximum(il, 0), il)
+        self.vc = self.vc + dt * (self.feed * self.il - load) / self.cout
+        self.comp = comp + dt * (self.gm * (self.vref - fb * self.beta)
+                                 - comp / self.ro - iz) / self.chf
+        self.cz = self.cz + dt * iz / self.cc
 
 
 def loop_gain(specs: list[dict], esr: list[float], q: float | None = None,
               points: int = 20, steps: int = 200, settle: int = 250,
-              cycles: int = 1500, amp: float = 7e-4) -> list:
-    """Every board and tone is one column, so all step together."""
-    from eng.sim.blocks.regulator import Q_SAMPLE
-    q = q or Q_SAMPLE
-
-    def col(vals):
-        return np.repeat(np.array(vals, float), points)
-
-    def key(k):
-        return col([s[k] for s in specs])
-    vin, vout, iout, l = key("vin"), key("vout"), key("iout"), key("l")
-    cout, dcr, gm, ro = key("cout"), key("dcr"), key("gm"), key("ro_ea")
-    rc, cc, chf, ri = key("rc"), key("cc"), key("chf"), key("ri")
-    vref, fsw, re = key("vref"), key("fsw"), col(esr)
-    beta, duty, dt = vref / vout, vout / vin, 1 / fsw / steps
-    # Tones sit on the window's own grid (whole periods), 0.02 to 0.48 fsw.
-    f = np.tile(np.geomspace(0.02, 0.48, points), len(specs))
-    f = np.round(f * cycles) / cycles * fsw
+              cycles: int = 1500, amp: float = 7e-4,
+              low: float = 0.02) -> list:
+    """Every board and tone is one column, so all step together. q: the
+    sampling Q for all of them, else each spec's own q_sample."""
+    c = _Cell(specs, esr, points, q, steps)
+    # Tones sit on the window's own grid (whole periods), low to 0.48 fsw.
+    f = np.tile(np.geomspace(low, 0.48, points), len(specs))
+    f = np.round(f * cycles) / cycles * c.fsw
     w = 2 * np.pi * f
-    ramp = np.maximum(0, ((1 / (math.pi * q) + 0.5) / (1 - duty) - 1)
-                      * (vin - vout) / l * ri)
-    half = (vin - vout) * duty / fsw / 2 / l
-    il, vc = iout - half, vout.copy()
-    comp = (iout + half) * ri + ramp * duty / fsw
-    cz = comp.copy()
     a, b = np.zeros(len(f), complex), np.zeros(len(f), complex)
     for k in range(settle + cycles):
-        on = np.ones(len(f), bool)
         for j in range(steps):
-            t = (k * steps + j) * dt
-            vo = vc + re * (il - iout)
-            fb = vo + amp * vout * np.sin(w * t)
-            up = il + dt * (vin - vo - dcr * il) / l
-            e0 = il * ri + ramp * j * dt - comp
-            e1 = up * ri + ramp * (j + 1) * dt - comp
-            trip = e1 >= 0
-            # the part of this step the switch is still on
-            x = on * np.where(trip, np.clip(
-                -e0 / np.where(e1 == e0, 1, e1 - e0), 0, 1), 1.0)
-            on &= ~trip
-            iz = (comp - cz) / rc
-            il = il + dt * (x * vin - vo - dcr * il) / l
-            vc = vc + dt * (il - iout) / cout
-            comp = comp + dt * (gm * (vref - fb * beta) - comp / ro - iz) / chf
-            cz = cz + dt * iz / cc
+            t = (k * steps + j) * c.dt
+            vo = c.vo(c.iout)
+            fb = vo + amp * c.vout * np.sin(w * t)
+            c.step(j, vo, fb, c.iout)
             if k >= settle:
                 e = np.exp(-1j * w * t)
                 a += vo * e
                 b += fb * e
     f, tt = f.reshape(-1, points), (-a / b).reshape(-1, points)
     return list(zip(f, tt))
+
+
+def load_step(specs: list[dict], esr: list[float], steps: int = 60,
+              settle: int = 1200, hold: int = 1500) -> list[dict]:
+    """Each spec's load from i_lo to iout and back, at its slew (A/s):
+    [{dip, ovs}] in volts, both from the full-load level, on the output
+    averaged over each cycle (no ripple), as the block reads them."""
+    lo = np.array([s["i_lo"] for s in specs], float)
+    c = _Cell(specs, esr, 1, None, steps, start=lo)
+    slew = np.array([s.get("slew", 1e6) for s in specs], float)
+    mean = np.zeros((settle + 2 * hold, len(specs)))
+    for k in range(len(mean)):
+        for j in range(steps):
+            t = (k * steps + j) * c.dt
+            on = np.minimum(slew * np.maximum(0, t - settle / c.fsw),
+                            c.iout - lo)
+            off = np.minimum(slew * np.maximum(
+                0, t - (settle + hold) / c.fsw), c.iout - lo)
+            load = lo + on - off
+            vo = c.vo(load)
+            c.step(j, vo, vo, load)
+            mean[k] += vo / steps
+    full = mean[settle + hold - hold // 4:settle + hold].mean(axis=0)
+    return [{"dip": float(d), "ovs": float(o)} for d, o in zip(
+        full - mean[settle:settle + hold].min(axis=0),
+        mean[settle + hold:].max(axis=0) - full)]
 
 
 def margins(f, t) -> dict:
@@ -117,7 +187,36 @@ def at_crossover(f, t, fc: float):
     return t / np.exp(np.interp(np.log(fc), np.log(f), np.log(np.abs(t))))
 
 
-def main() -> int:
+def boosts() -> int:
+    """Both boosts: every measured number, beside the two circuits."""
+    from eng.sim import measured
+    todo = []  # (board, row, spec with the row's own changes)
+    for cid in BOOSTS:
+        c = measured.load_case(cid)
+        c["spec"]["esr"] = ESR_ONE / BOOSTS[cid]
+        got = measured.predict(c)
+        for r in c["rows"]:
+            todo.append((cid, r, {**c["spec"], **r.get("with", {})},
+                         got[r["key"]]))
+    print(f"{'board':14}{'number':9}{'measured':>10}{'switched':>10}"
+          f"{'averaged':>10}")
+    for keys, run in ((("fc", "pm", "gm"), lambda s, e: [
+            margins(*x) for x in loop_gain(s, e, points=24, steps=150,
+                                           settle=900, low=0.003)]),
+                      (("dip", "ovs"), load_step)):
+        rows = [t for t in todo if t[1]["key"].split("_")[0] in keys]
+        ref = run([t[2] for t in rows], [t[2]["esr"] for t in rows])
+        for (cid, r, _, avg), m in zip(rows, ref):
+            v = [r["meas"], m[r["key"].split("_")[0]], avg]
+            print(f"{cid:14}{r['key']:9}" + "".join(
+                f"{'none' if x is None else format(x, '.4g'):>10}"
+                for x in v))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    if (sys.argv[1:] if argv is None else argv) == ["boost"]:
+        return boosts()
     from eng.sim import measured
     cases = [measured.load_case(c) for c in BOARDS]
     esr = [ESR_ONE / n for n in BOARDS.values()]

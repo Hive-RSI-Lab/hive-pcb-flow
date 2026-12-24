@@ -662,6 +662,23 @@ def test_a_report_bound_passes_or_is_reported_never_a_finding():
     assert r["status"] == "finding" and "reported_checks" not in r
 
 
+def test_a_no_pass_bound_is_reported_when_met_and_a_finding_when_not():
+    """The other way round from "report": the model is known to be wrong
+    here, so its good number proves nothing and its bad one still counts."""
+    def run(limit):
+        return B.run_bench(spec(bounds=[
+            {"measure": "vout", "max": limit, "no_pass": "not proven",
+             "want": {"max": 5.02}}]), solver=Fake(divider), workers=1)
+    r = run("vin")
+    assert r["status"] == "reported" and r["checks"] == []
+    c, = r["reported_checks"]
+    assert c["ok"] is None and c["reported"] and "thin" not in c
+    assert c["note"] == "reported, not judged: not proven"
+    r = run("0.1*vin")
+    assert r["status"] == "finding" and "reported_checks" not in r
+    assert r["checks"][0]["ok"] is False
+
+
 def test_ends_with_an_unknown_measure_is_a_spec_error():
     s = spec(bounds=[{"measure": "vout", "min": 1,
                       "ends": {"measure": "nope"}}])

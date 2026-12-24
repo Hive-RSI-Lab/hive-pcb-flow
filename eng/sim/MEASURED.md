@@ -16,7 +16,7 @@ after the fixes. Cases marked hold were not used to make a fix.
 | Buck phase margin | two within 5 deg, two read about 20 deg too high | ask for 70 deg predicted to get 45 |
 | Buck gain margin | 8 to 10 dB too high on the two that could be scored; no value on the other two. The boards have lag the model has no input for (next section) | don't rely on it |
 | Buck load-step dip | within 20 % on three of four when the load edge is known; 80 % too deep on the fourth, whose real step was slower than its text says | 30 %, and enter the real edge (`slew`; the report warns when it is left out) |
-| Boost loop | crossover up to 2.2 times too high, phase margin 47 deg too low, cause not found | don't use it, measure the loop |
+| Boost loop | crossover up to 2.2 times too high, phase margin 47 deg too low; not the averaging (see the boost section) | measure the loop. A report never passes a boost's phase margin; one under the floor is still a finding |
 | Boost load-step dip | within 10 % on one, about 4 times too deep on the other | too deep is the safe side, but don't size from it |
 | LDO load-step dip | under half the real one, on one part, with the generic 300 kHz loop. The dip goes as 1/`ugf`: 29 mV at 100 kHz, 9 at 300, 4 at 600, against 20 measured | enter the part's `ugf` (the report warns when it is left out); then take 2.5 to 3 times the dip |
 | Soft-start time | within 11 % | 25 % |
@@ -53,6 +53,26 @@ would all add lag; we have not told them apart. Both circuits assume the same
 ramp, so this comparison does not test it. No delay was added to the model: one
 read off these boards would be a fit.
 
+## Boost loop: the model or the boards?
+
+`python -m eng.sim.switched boost` does the same for the two boosts, load steps
+included.
+
+| Board | Number | Measured | Stepped cycle by cycle | Averaged |
+|---|---|---|---|---|
+| TPS55340, 12 V in | crossover, phase, gain margin | 11.6 kHz, 74.5 deg, 11.7 dB | 20.0 kHz, 26.6 deg, 5.5 dB | 18.3 kHz, 27.1 deg, 5.8 dB |
+| TPS55340, 12 V in | step dip, overshoot | 0.59, 0.57 V | 0.49, 0.49 V | 0.54, 0.55 V |
+| TPS55340, 5 V in | crossover, phase, gain margin | 3.8 kHz, 77.8 deg, 14.4 dB | 8.9 kHz, 30.7 deg, 5.6 dB | 8.4 kHz, 30.3 deg, 5.7 dB |
+| TPS55340, 5 V in | step dip, overshoot | 0.79, 0.74 V | 0.74, 0.70 V | 0.73, 0.72 V |
+| LM3478 | step dip, overshoot | 0.085, 0.078 V | 0.33, 0.35 V | 0.33, 0.35 V |
+
+The averaging is not the cause: both circuits miss together. On the TPS55340
+the loop plot fits half the model's gain, while the load steps on the same board
+fit the full gain, so its two measurements disagree and we can't tell which is
+right. The LM3478 misses the other way: its real loop is stiffer than the model.
+No one correction fits both, so none was made. Until a boost loop is measured
+that settles it, its phase margin can fail a board but never pass one.
+
 ## Checking a change
 
 `python -m eng.sim.measured table` reruns every case and prints the tables
@@ -63,7 +83,8 @@ After a change that brings numbers closer, run
 a larger one unless you add `--worse`. A report says the buck,
 boost and LDO margins above beside the check, and `sim_blocks.json` lists under
 `thin` a buck phase margin or LDO dip that passes without them; the limits
-themselves (45 deg, 5 %) are not raised. The default sampling Q of 0.45 is a fit to three of these
+themselves (45 deg, 5 %) are not raised. A boost's phase margin over the floor
+goes under `reported`, not judged. The default sampling Q of 0.45 is a fit to three of these
 bucks, so their phase margins are not a test of it; the tps54620 is. Never
 change `blind` or widen `allowed.yaml`. The plots were read by eye; each
 number's reading error is in its case file, with the link to the source.
@@ -142,7 +163,7 @@ number's reading error is in its case file, with the link to the source.
 
 ## Why the misses
 
-- **lm3478-boost** dip, ovs: Cause not found. The sheet's error amp gm spread (365 to 1265 uS) is too small to explain it, and the sheet does not state the gain from COMP to the current sense. The plotted spike is 1 to 3 pixels wide, so the reading is weak as well.
+- **lm3478-boost** dip, ovs: Not the averaging: the same circuit stepped cycle by cycle gives the same step (0.332 V dip, 0.346 V overshoot). The error amp's gm spread (365 to 1265 uS) is too small to explain it. A current sense gain four times higher from COMP would (0.10 V), but the sheet does not state that gain, so this is a guess. The guide states no load edge either, and the plotted spike is 1 to 3 pixels wide.
 - **lm3881-seq** gap_3v3_1v1: Input: the converter's power-good and enable delays. The sheets give a 40 us delay for a falling output only, and nothing for the rising one or from enable to the first switching. The block took 40 us and 0; the plot is 0.21 ms longer.
 - **opa827-noise-pp** vn_pp: Model: the op-amp had only its flat noise. The block now takes the sheet's 0.1 to 10 Hz peak-to-peak noise as en_lf_pp, and says so when it is missing.
 - **smaj33a-surge** v_8a4: Model: the sheet rates the clamp voltage for a 10/1000 us pulse, and the block read it as an 8/20 us one. ipp_wave now says which. The conversion comes from 44 types on Vishay's SM6T and ST's SMAJ sheets, not from this case.
@@ -155,5 +176,5 @@ number's reading error is in its case file, with the link to the source.
 - **tps54620-evm** fc: The board crosses over higher than the output capacitance we derate to allows. The dip, which follows the same mid-band gain, agrees within 20 %, so the gm, Rc and current gain look right. No factor was added: one made from these boards would be a fit.
 - **tps54620-evm** pm: Model: the block took a sampling Q of 1.0. The default is now 0.45, made from the three find bucks. This board was held back from that fix, and its error fell from 29 to 20 deg.
 - **tps54620-evm** gm: Not the averaging: the same circuit stepped cycle by cycle (eng.sim.switched) has no gain margin below fsw/2 either, even with its gain raised to the board's crossover. The board has more phase lag than either circuit, about that of a 170 ns delay. The plot's phase also flattens near zero from 250 to 310 kHz, so the reading is loose.
-- **tps55340-evm** fc_12v, pm_12v, gm_12v, fc_5v, pm_5v, gm_5v: Cause not found. The board's phase falls much later than the data sheet's own sampling Q gives, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. No fix was made from this board.
+- **tps55340-evm** fc_12v, pm_12v, gm_12v, fc_5v, pm_5v, gm_5v: Not the averaging: the same circuit stepped cycle by cycle misses the same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.7 deg, 5.6 dB at 5 V). The plot fits a loop with about half the gain, but this board's own load steps fit the full gain: at half they come out about 40 to 60 % too deep. The two measurements disagree with each other about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. Which is right is not known, so no fix was made and a boost's phase margin never counts as a pass.
 - **tps7a47-evm** dip, ovs: Model: the LDO's error amp had a flat gain, so the rail sagged and stayed there, and no dip was left. It now has an integrator. What remains is the generic 300 kHz loop bandwidth, as the sheet gives none, and the plot does not state its input voltage or output capacitor.

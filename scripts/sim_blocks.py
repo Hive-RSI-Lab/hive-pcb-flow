@@ -23,7 +23,9 @@ reads the board), run side by side through eng.sim.bench, and land in
      when judged at both ends of a range, eng.sim.bench],
      "reported"?: [checks judged at both ends of a range the board leaves
      open (a pin's ESD r_on) that pass at one end and fail at the other:
-     not findings; the note names the end that failed],
+     not findings; the note names the end that failed. Also a boost's
+     phase margin over its floor: the model's boost loop missed its
+     measurement, so it is never a pass],
      "thin"?: [checks that pass, but by less than the model's own error on
      measured boards (eng/sim/MEASURED.md): not findings; "want" is the
      value that covers it],

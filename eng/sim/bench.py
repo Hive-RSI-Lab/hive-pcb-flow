@@ -62,7 +62,11 @@ Spec (every key but id and analyses optional):
                 a bound that can pass but never be a finding: failed, it
                 is reported, not judged, with that why and how far over
                 its bound it is in its note (a measure lost at nominal
-                is still a finding). "want": {"min"|"max": number or
+                is still a finding). "no_pass": "why" is the other way
+                round, for a number the model is known to get wrong: the
+                bound can be a finding but never a pass, and a value
+                inside it is reported, not judged, with that why.
+                "want": {"min"|"max": number or
                 expression} is the tighter value that covers the model's
                 own error against measured boards (MEASURED.md): a check
                 that passes its bound but not this gets "thin": the value
@@ -109,7 +113,8 @@ Result:
      "passes_above": about the value of an "inverse" input at which the
      verdict changes),
      "reported_checks"?: [checks whose ends straddled their bound, or
-     that failed a "report" bound ("reported": true); a result with
+     that failed a "report" bound or met a "no_pass" one ("reported":
+     true); a result with
      one, and no finding or unjudged check, is "reported"],
      "nominal": {measure: value}, "spread": eng.tolerance rows,
      "top3", "models", "assumed", "warnings", "runs", "elapsed_s",
@@ -947,6 +952,10 @@ def run_bench(spec: dict, *, solver=None, workers: int | None = None,
             c.update(ok=None, reported=True, note=(
                 f"reported, not judged: {b['report']}{_how_far(c)}"
                 + (f" ({c['note']})" if c.get("note") else "")))
+        if b.get("no_pass") and c["ok"]:
+            c.update(ok=None, reported=True, note=(
+                f"reported, not judged: {b['no_pass']}"))
+            c.pop("thin", None)
         if c.get("straddle") or c.get("reported"):
             straddled.append(c)
             continue
@@ -988,7 +997,7 @@ def run_bench(spec: dict, *, solver=None, workers: int | None = None,
         if run.errors:
             out["run_errors"] = sorted(set(run.errors))[:8]
         # nothing judged is not a pass: the measures are there to read
-        # a straddled bound is not a pass either: it is reported
+        # a straddled or "no_pass" bound is not a pass either: it is reported
         out["status"] = ("finding" if any(c["ok"] is False for c in checks)
                          else "unjudged" if any(c["ok"] is None
                                                 for c in checks)

@@ -66,8 +66,8 @@ FAST_EDGE = 1.2
 _MARGIN = {
     ("buck", "loop_pm_deg"): "; read up to 20 deg high on measured boards: "
                              "want 70",
-    ("boost", "loop_pm_deg"): "; the boost loop missed its measurement: "
-                              "measure it",
+    ("boost", "loop_pm_deg"): "; the boost loop missed its measurement by "
+                              "47 deg: measure it",
     ("ldo", "step_dip"): "; read half the real dip on the one measured part: "
                          "want 2.5 to 3 times under",
     ("ldo", "step_ovs"): "; read under half the real one on the one measured "
@@ -347,6 +347,10 @@ def bench(p: dict) -> dict:
             b["want"] = {"max": dv / WANT_LDO_DIP}
         elif top == "buck" and b["measure"] == "loop_pm_deg":
             b["want"] = {"min": WANT_BUCK_PM}
+        elif top == "boost" and b["measure"] == "loop_pm_deg":
+            b["no_pass"] = ("the model's boost loop is not proven (47 deg "
+                            "and 2.2 times in crossover off on the one "
+                            "measured board): measure the loop")
     if p.get("isat"):
         bounds.append({"measure": "il_pk", "max": p["isat"],
                        "why": "inductor peak under its saturation current"})
