@@ -135,6 +135,27 @@ def _norm_sexpr_no_uuid(path: Path) -> bytes:
     return b"".join(out)
 
 
+def child_sheets(path: Path) -> list[Path]:
+    """The schematic files below `path` that exist, in the order
+    _norm_sexpr_no_uuid hashes them."""
+    path = Path(path)
+    out, seen, queue = [], {path.resolve()}, [path]
+    while queue:
+        sheet = queue.pop(0)
+        try:
+            body = _bytes_sexpr_no_uuid(sheet.read_bytes()).decode("utf-8")
+        except UnicodeDecodeError:      # hashed as raw bytes, no sheets read
+            continue
+        for rel in _SHEET_FILE.findall(body):
+            child = (sheet.parent / rel).resolve()
+            if child not in seen:
+                seen.add(child)
+                if child.is_file():
+                    out.append(child)
+                    queue.append(child)
+    return out
+
+
 def _norm_json_canonical(path: Path) -> bytes:
     doc = json.loads(_text(path.read_bytes()))
     return json.dumps(doc, sort_keys=True, ensure_ascii=True,
@@ -195,6 +216,63 @@ NORMALIZERS = {
     "dir_text": _norm_dir_text,
     "gerber_design": _norm_gerber_design,
 }
+
+
+# ---------------------------------------------------------------------------
+# past forms: how a normalizer read a file before it was changed
+# ---------------------------------------------------------------------------
+# Changing what a normalizer returns makes every hash recorded before it stop
+# matching, on boards nobody touched. Move the old form here in the same
+# change, so attest can say the checker moved and not the board
+# (attestcause.py; tests/test_attest.py pins each form's output). Used to
+# explain a refusal only: a hash that matches a past form is still refused.
+def _past_sexpr_one_file(path: Path) -> bytes:
+    return _bytes_sexpr_no_uuid(path.read_bytes())
+
+
+def _past_netlist_no_pin_names(path: Path) -> bytes:
+    canon = json.loads(_norm_netlist_canonical(path))
+    canon["nets"] = {name: sorted(node[:3] for node in nodes)
+                     for name, nodes in canon["nets"].items()}
+    return json.dumps(canon, sort_keys=True, ensure_ascii=True,
+                      separators=(",", ":")).encode("utf-8")
+
+
+# until: when it was the form; now: what the change was; missed: what the old
+# form left out, so what a record in it can't speak for
+PAST_FORMS = {
+    "sexpr_no_uuid": (
+        {"fn": _past_sexpr_one_file, "until": "until 2026-12-21",
+         "now": "a schematic's hash takes in its child sheets now",
+         "missed": "child sheets"},),
+    "netlist_canonical": (
+        {"fn": _past_netlist_no_pin_names, "until": "until 2026-12-21",
+         "now": "a netlist's hash takes in the pin names now",
+         "missed": "the record's hash left out the pin names"},),
+}
+
+
+def past_form(path: Path, recorded: str) -> dict | None:
+    """The PAST_FORMS row in which `path` as it is now gives `recorded`, or
+    None. A normalizer the record names and its kind no longer uses, and the
+    raw-bytes fallback, count as past forms too."""
+    norm, _, digest = str(recorded).partition(":")
+    if norm == "raw" and path.is_file():
+        if hashlib.sha256(path.read_bytes()).hexdigest() == digest:
+            return {"until": "when the record was made (raw bytes)",
+                    "now": "it reads the file's content now"}
+        return None
+    for form in PAST_FORMS.get(norm, ()):
+        try:
+            if hashlib.sha256(form["fn"](path)).hexdigest() == digest:
+                return form
+        except Exception:  # noqa: BLE001 - unreadable in that form: no match
+            continue
+    if norm in NORMALIZERS and hash_artifact(path, norm) == recorded:
+        return {"until": f"when the record was made ({norm})",
+                "now": "this input is hashed another way now"}
+    return None
+
 
 # Suffix -> normalizer for artifacts registered under non-standard names
 # (the registry accepts any name; hashing still wants the right churn model).

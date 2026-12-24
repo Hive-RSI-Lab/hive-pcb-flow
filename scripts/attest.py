@@ -19,7 +19,12 @@ Subcommands:
                every miss at once. When a valid attestation already exists
                the build is a no-op (immutability); --force reissues.
   verify       Re-verify the recorded attestation against the current tree
-               and state. Read-only. Exit 0 valid / 1 invalid.
+               and state. Read-only. Exit 0 valid / 1 invalid. A refusal
+               carries `cause` (lib/attestcause.py): `verdict` board, checker,
+               both, cannot_tell or neither, a `summary` in words, the board
+               files that differ from the record by path, what changed in the
+               checker, and what the record can't speak for. It explains; it
+               never changes the answer.
   build and verify both name, in `stale_reports`, every stamped report
   under reports/ that no longer matches the current board, its constraints
   or the checkers (a warning: it changes no exit code).
@@ -48,6 +53,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import attestcause  # noqa: E402
 import checklib  # noqa: E402
 import releaselib  # noqa: E402
 
@@ -73,6 +79,18 @@ def _notes(ws: Path) -> dict:
     them before the release package ships."""
     stale = releaselib.stale_reports(ws)
     return {**_ledger_notes(ws), **({"stale_reports": stale} if stale else {})}
+
+
+def _cause(ws: Path, problems: list[str]) -> dict:
+    """Why the refusal; a fault in the explaining is said, and the refusal
+    stands as it is."""
+    try:
+        return attestcause.explain(ws, releaselib.load_attestation(ws),
+                                   problems)
+    except Exception as exc:  # noqa: BLE001
+        return {"verdict": "cannot_tell",
+                "summary": "The cause couldn't be worked out: "
+                           f"{type(exc).__name__}: {exc}"}
 
 
 def run(argv=None) -> tuple[dict, str | None, int]:
@@ -144,6 +162,8 @@ def run(argv=None) -> tuple[dict, str | None, int]:
     if args.cmd == "verify":
         v = releaselib.verify(ws)
         result.update(status="pass" if v["valid"] else "violations", **v,
+                      **({} if v["valid"]
+                         else {"cause": _cause(ws, v["problems"])}),
                       **_notes(ws))
         return result, args.out, 0 if v["valid"] else 1
 

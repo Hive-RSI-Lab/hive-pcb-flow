@@ -51,7 +51,10 @@ attestation confers order-ready, and ordering consumes ONLY that attestation.
    never route around it. The attestation is immutable and self-sealed; ANY
    bound-input change invalidates it (`attest.py verify` re-checks, and
    reads the ledger fresh: stock gone stale takes order-ready away until
-   `stock_check.py` asks again). A build whose attestation still verifies
+   `stock_check.py` asks again). A refusal carries `cause`: whether the
+   board's files changed (named by path), the checker did, or both, and what
+   the record can't speak for. It is there to read, not a way past the
+   refusal: either way the board is released again. A build whose attestation still verifies
    answers `action: unchanged` and keeps the old file, so its `git_head` is
    the commit it was first built on; the result gives that and `head` (the
    commit now) and a `note` when they differ. When the release must name its
