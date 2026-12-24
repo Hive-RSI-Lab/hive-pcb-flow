@@ -889,27 +889,59 @@ def _plugin_dirs(root: Path) -> list[Path]:
             if any(d.glob("libs3d_plugin_*"))]
 
 
+# Where a footprint's model path says KiCad's own library is (KiCad 10 reads
+# the older names too).
+MODEL_VARS = tuple(f"KICAD{n}_3DMODEL_DIR" for n in ("", *range(5, 12)))
+
+
+def stock_model_dirs(cli: Path | None = None) -> list[Path]:
+    """KiCad's own 3D model folders on this machine: beside `cli` (default:
+    the pinned HWDE_KICAD_CLI), the system's KiCad, then each KiCad install
+    found (env.kicad_installs, an AppDir under the shared tools folder among
+    them)."""
+    sub = Path("share") / "kicad" / "3dmodels"
+    out = []
+    try:
+        at = cli or env.skill_env("KICAD_CLI")[0]
+        if at:
+            out += [r / sub for r in Path(at).resolve().parents]
+        out.append(_SYS_ROOT / "usr" / sub)
+        out += [r / sub for r in env.kicad_installs()]
+    except Exception:  # noqa: BLE001 - a lookup that fails finds nothing
+        pass
+    return [d for d in out if d.is_dir()]
+
+
 def render_env(cli: Path) -> tuple[dict | None, str]:
-    """Environment under which `pcb render` finds its 3D model loaders.
+    """Environment under which `pcb render` finds its 3D model loaders and
+    KiCad's own models.
 
     Returns (env, error): env None = inherit ours. A KiCad unpacked into a
     user prefix (debs extracted without root) keeps its loaders under
     <prefix>/usr/lib/.../kicad/plugins/3d, which kicad-cli only searches when
-    APPDIR=<prefix> (its AppImage path) - so set it. error is non-empty when
-    no loaders exist anywhere: the render would show a bare board."""
+    APPDIR=<prefix> (its AppImage path) - so set it. KiCad finds its own
+    models through APPDIR as well, but nothing that reads the board beside it
+    does (model_audit, the ray tracer), so each ${KICAD<n>_3DMODEL_DIR} nobody
+    set is pointed at the folder that has them.
+    error is non-empty when no loaders exist anywhere: the render would show a
+    bare board."""
     if sys.platform != "linux":
         return None, ""  # Windows/macOS load plugins beside the executable
+    add: dict[str, str] = {}
     appdir = os.environ.get("APPDIR")
-    if appdir and _plugin_dirs(Path(appdir)):
-        return None, ""
-    if _plugin_dirs(_SYS_ROOT):
-        return None, ""
-    for anc in [*Path(cli).absolute().parents, *Path(cli).resolve().parents]:
-        if anc != anc.parent and _plugin_dirs(anc):
-            return dict(os.environ, APPDIR=str(anc)), ""
-    return None, (f"no KiCad 3D model loaders (libs3d_plugin_*) under any "
-                  f"{'|'.join(_SYS_PLUGIN_GLOBS)} for {cli} - a render would "
-                  f"show a bare board with no parts")
+    if not (appdir and _plugin_dirs(Path(appdir))) and not _plugin_dirs(_SYS_ROOT):
+        prefix = next((a for a in [*Path(cli).absolute().parents,
+                                   *Path(cli).resolve().parents]
+                       if a != a.parent and _plugin_dirs(a)), None)
+        if prefix is None:
+            return None, (f"no KiCad 3D model loaders (libs3d_plugin_*) under any "
+                          f"{'|'.join(_SYS_PLUGIN_GLOBS)} for {cli} - a render would "
+                          f"show a bare board with no parts")
+        add["APPDIR"] = str(prefix)
+    stock = stock_model_dirs(cli)
+    if stock and stock[0] != _SYS_ROOT / "usr" / "share" / "kicad" / "3dmodels":
+        add.update({v: str(stock[0]) for v in MODEL_VARS if v not in os.environ})
+    return (dict(os.environ, **add) if add else None), ""
 
 
 _MODEL_RE = re.compile(r'\(model\s+"((?:[^"\\]|\\.)*)"')

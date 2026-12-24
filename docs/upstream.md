@@ -367,6 +367,12 @@ What moved where:
   lists are there to compare. A search the shop refuses is no longer cached as
   "no such part" (`tests/test_silent_pass.py`, `tests/test_parts_enrich.py`,
   `tests/test_intake.py`).
+- `kc.render_env` points each unset `KICAD<n>_3DMODEL_DIR` at KiCad's own
+  models beside the kicad-cli in use. With KiCad unpacked into a folder,
+  KiCad drew its stock parts, but `render.py` looked for them in
+  `/usr/share/kicad` only: `models_missing` listed them, and the edge views
+  wrote "no 3D model in this picture" across pin headers that were in it
+  (`tests/test_kc_gate.py`).
 
 `requirements.lock`, `LICENSE` and `NOTICE` came from upstream's repo root,
 and so did `docs/failure-modes.yaml` (`bench --scorecard-corpus` maps
