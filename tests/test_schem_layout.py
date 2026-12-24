@@ -3120,6 +3120,21 @@ def test_blocks_are_titled_by_what_the_nets_and_main_parts_settle(tmp_path):
     assert _titles(_pd_sheet(tmp_path)) == PD_TITLES
 
 
+def test_a_switch_on_boot_pins_alone_is_a_boot_switch(tmp_path):
+    """network-switch's BOOT button sets nothing but how the MCU starts, and
+    read "Configuration switch"; one other setting on the switch keeps that."""
+    path = _pd_sheet(tmp_path)
+    text = path.read_text(encoding="utf-8")
+    for names, title in ((("CFG1", "CFG2", "CFG3"), "Boot switch"),
+                         (("CFG1", "CFG2"), "Configuration switch")):
+        new = text
+        for name in names:
+            new = new.replace(f'"{name}"', f'"BOOT{name[-1]}"')
+        path.write_text(new, encoding="utf-8")
+        got = _titles(path)
+        assert got.get(title) == ["SW1"] and len(got) == len(PD_TITLES), got
+
+
 @pytest.mark.parametrize("old, new, gone", [
     # an unknown controller: nothing says the port takes power, so no way in or out
     ("CH224K", "XY1234", {"USB-C power in", "Power out", "Fused power out", "USB PD controller"}),

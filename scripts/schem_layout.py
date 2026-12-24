@@ -3796,7 +3796,9 @@ def _block_titles(sheet: Sheet) -> list[tuple[str, list[Sym]]]:
         if sig and all(any(is_ic(x) and _SETS.match(p.name) for x, p in on[n.id])
                        and all(x is s or is_r(x) or (is_ic(x) and _SETS.match(p.name))
                                for x, p in on[n.id]) for n in sig):
-            out.append(("Configuration switch", [s]))
+            pins = [p.name for n in sig for x, p in on[n.id] if is_ic(x)]
+            boot = all(re.match(r"BOOT", name, re.I) for name in pins)
+            out.append(("Boot switch" if boot else "Configuration switch", [s]))
     out += _led_titles(parts, on, of, nets, far, is_r, is_led, says)
     return out
 
