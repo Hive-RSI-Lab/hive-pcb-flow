@@ -89,6 +89,8 @@ Post steps (Python on returned vectors, each adds one measure):
     {"value": {"vector": "onoise_total"}, "name": "noise_rms"}
     {"band": {"vector": "v(out)", "f_ref": expr?, "drop_db": 3},
      "name": "ac"}  -> ac_gain_db, ac_f_lo_hz, ac_f_hi_hz, ac_peak_db
+    {"ripple": "buck"|"boost", "name": "ripple"}  peak to peak over vout,
+        from the params vin, vout, iout, l, fsw, cout, esr
     {"expr": "vmax/vout - 1", "name": "overshoot"}  over measures + params
 
 Result:
@@ -339,6 +341,12 @@ def _post(an: dict, res: dict, env: dict) -> dict:
                     for k in ("gain_db", "f_lo_hz", "f_hi_hz", "peak_db"):
                         if m[k] is not None:
                             out[f"{name}_{k}"] = m[k]
+            elif "ripple" in p:
+                v = post_mod.ripple_pp(p["ripple"], *[env[k] for k in (
+                    "vin", "vout", "iout", "l", "fsw", "cout", "esr")],
+                    env.get("cfast", 0.0), env.get("esr_fast", 0.0))
+                if v is not None:
+                    out[name] = v / env["vout"]
             elif "value" in p:
                 v = vec.get(p["value"]["vector"].lower())
                 if v:

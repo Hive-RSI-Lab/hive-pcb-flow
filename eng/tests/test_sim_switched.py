@@ -4,7 +4,7 @@ import pytest
 pytest.importorskip("numpy")
 
 from eng import sim  # noqa: E402
-from eng.sim import bench, blocks, measured, switched  # noqa: E402
+from eng.sim import bench, blocks, measured, post, switched  # noqa: E402
 
 needs_ngspice = pytest.mark.skipif(not sim.get("ngspice").available(),
                                    reason="ngspice not installed")
@@ -53,3 +53,16 @@ def test_a_boosts_phase_margin_is_never_a_pass():
     assert ok is None and status != "pass"
     assert pm("tps55340-evm", 60) == ("finding", False)
     assert pm("tps54331-evm", 5)[1] is True
+
+
+def test_the_ripple_agrees_with_the_switched_circuit():
+    todo = [("tps54331-evm", {"iout": 3}, 2), ("tps54360-evm", {}, 2),
+            ("tps54424-evm", {"iout": 4}, 1), ("tps54620-evm", {}, 2),
+            ("tps55340-evm", {}, 3), ("lm3478-boost", {}, 3)]
+    specs = [{**measured.load_case(c)["spec"], **w} for c, w, _ in todo]
+    esr = [switched.ESR_ONE / n for *_, n in todo]
+    for (cid, *_), s, e, ref in zip(todo, specs, esr,
+                                    switched.ripple(specs, esr)):
+        got = post.ripple_pp(*[s[k] for k in (
+            "topology", "vin", "vout", "iout", "l", "fsw", "cout")], e)
+        assert got == pytest.approx(ref, rel=0.05), cid

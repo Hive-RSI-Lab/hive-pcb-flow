@@ -8,7 +8,8 @@ loop gain and driven by large steps for its transient. The switching
 regulators use the averaged peak-current-mode model (Ridley 1991): the
 inductor current follows the control voltage through the sampling double
 pole at fsw/2, so the model is exact below about fsw/3 and says nothing about
-ripple or subharmonics. The LDO is an output-pole-compensated error amp and
+subharmonics; the output ripple is worked out beside it, from the inductor
+current and the output capacitors. The LDO is an output-pole-compensated error amp and
 pass element. Both run in milliseconds per point, so the bench can sweep
 tolerances.
 
@@ -46,7 +47,8 @@ Measures: vout_ss (light load), vout_hi (full load), load_reg, vout_su_max,
 t_start, il_pk, iin_pk, vout_dip / step_dip (the step's undershoot below
 the full-load level it settles to, a fraction of vout), vout_ovs / step_ovs
 (the release's overshoot above the light-load level), ts_step (settling to
-1% after the step), loop_fc_hz, loop_pm_deg, loop_gm_db. Step bounds are
+1% after the step), ripple (switchers, continuous conduction: peak to peak
+at iout, a fraction of vout, without switching spikes), loop_fc_hz, loop_pm_deg, loop_gm_db. Step bounds are
 deltas, so load regulation and reference error are not counted twice.
 """
 from __future__ import annotations
@@ -462,6 +464,8 @@ def bench(p: dict) -> dict:
         {"settle": {"vector": "v(out)", "final": "vout_hi",
                     "band": f"{band}*vout", "t0": "tstep",
                     "t1": "tstep2"}, "name": "ts_step"}]
+    if top != "ldo":
+        post_tran.append({"ripple": top, "name": "ripple"})
     return {
         "id": p.get("id", f"{p.get('ref', 'U?')}:regulator"),
         "kind": "regulator",
