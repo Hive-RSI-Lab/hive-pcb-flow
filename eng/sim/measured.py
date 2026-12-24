@@ -17,6 +17,7 @@ scores them.
     python -m eng.sim.measured predict ID...     print predictions
     python -m eng.sim.measured freeze ID...      write them as `blind` (once)
     python -m eng.sim.measured accept ID...      write today's error as `err`
+                                                 (--worse: even if larger)
     python -m eng.sim.measured table [--write]   rerun everything, make table
 
 A case file:
@@ -241,13 +242,23 @@ def freeze(cid: str) -> dict:
     return got
 
 
-def accept(cid: str) -> dict:
+def accept(cid: str, worse: bool = False) -> dict:
     """Record today's error of every measured row as `err`, the level
-    eng/tests/test_sim_measured.py holds later changes to."""
+    eng/tests/test_sim_measured.py holds later changes to. Refuses to loosen
+    that level (a larger error, or no value where there was one) unless
+    `worse` says so."""
     case, rules = load_case(cid), allowed()
     now = predict(case)
     got = {r["key"]: error(r["kind"], now[r["key"]], r["meas"], rules)
            for r in case["rows"] if r.get("meas") is not None}
+    lost = [f"{r['key']} {r['err']:.3g} -> {got[r['key']]}"
+            for r in case["rows"] if r.get("err") is not None
+            and r["key"] in got and (got[r["key"]] is None or
+            abs(got[r["key"]]) > abs(r["err"]) * 1.001 + 1e-6)]
+    if lost and not worse:
+        raise SystemExit(f"{cid}: further from the measurement than recorded "
+                         f"({'; '.join(lost)}). Fix the engine, or pass "
+                         "--worse and say why in the case")
     _write(cid, "err", got)
     return got
 
@@ -257,6 +268,8 @@ def main(argv=None) -> int:
     ap.add_argument("cmd", choices=("predict", "freeze", "accept", "table"))
     ap.add_argument("ids", nargs="*")
     ap.add_argument("--write", action="store_true")
+    ap.add_argument("--worse", action="store_true",
+                    help="let accept record a larger error")
     a = ap.parse_args(argv)
     if a.cmd == "table":
         cases = load_cases()
@@ -269,7 +282,7 @@ def main(argv=None) -> int:
             TABLE.write_text(head + "<!-- table -->\n" + text, "utf-8")
         return 0
     for cid in a.ids:
-        got = (freeze(cid) if a.cmd == "freeze" else accept(cid)
+        got = (freeze(cid) if a.cmd == "freeze" else accept(cid, a.worse)
                if a.cmd == "accept" else predict(load_case(cid)))
         print(cid, {k: v if v is None else float(f"{v:.5g}")
                     for k, v in got.items()})

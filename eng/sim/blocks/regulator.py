@@ -47,12 +47,26 @@ import math
 from eng.sim.blocks._common import Defaults, tol_entry
 
 
-# Ridley's sampling Q when the slope compensation is not known. Three buck
-# evaluation boards with a measured Bode plot (eng/sim/cases, group "find")
-# lag as a Q of 0.41, 0.45 and 0.53 would; compensation equal to the
-# inductor's own downslope would give 2/pi. 1.0 read 7 to 28 deg too much
-# phase margin on them.
+# Ridley's sampling Q when the slope compensation is not known. This is a fit:
+# three buck evaluation boards with a measured Bode plot (eng/sim/cases, group
+# "find") lag as a Q of 0.41, 0.45 and 0.53 would, and it is the middle one.
+# Compensation equal to the inductor's own downslope would give 2/pi. 1.0 read
+# 7 to 28 deg too much phase margin on them. No boost was used, and it does
+# not explain why the crossover reads low.
 Q_SAMPLE = 0.45
+# What eng/sim/MEASURED.md asks for on top of a pass, said beside the check;
+# WANT_* is where a pass counts as thin.
+WANT_BUCK_PM, WANT_LDO_DIP = 70, 2.5
+_MARGIN = {
+    ("buck", "loop_pm_deg"): "; read up to 20 deg high on measured boards: "
+                             "want 70",
+    ("boost", "loop_pm_deg"): "; the boost loop missed its measurement: "
+                              "measure it",
+    ("ldo", "step_dip"): "; read half the real dip on the one measured part: "
+                         "want 2.5 to 3 times under",
+    ("ldo", "step_ovs"): "; read under half the real one on the one measured "
+                         "part: want 2.5 to 3 times under",
+}
 
 
 def _design_comp(top, d, vin, vout, vref, iout, l, cout, fsw, gm, ri):
@@ -209,7 +223,8 @@ def bench(p: dict) -> dict:
                "model": "averaged peak current mode" if top != "ldo"
                else "output-pole LDO"}]
     if top == "ldo":
-        ugf = d.get("ugf", 300e3, "LDO loop unity gain, generic")
+        ugf = d.get("ugf", 300e3, "LDO loop unity gain, generic: the dip "
+                                 "goes as 1/ugf, enter the part's")
         beta = vref / vout
         a0gm = 2 * math.pi * ugf * cout / beta
         rea = 1e6
@@ -235,7 +250,8 @@ def bench(p: dict) -> dict:
             rc, cc, chf, fc_est = _design_comp(top, d, vin, vout, vref, iout,
                                                l, cout, fsw, gm, ri)
         q = d.get("q_sample", Q_SAMPLE,
-                  "sampling Q, slope compensation unknown")
+                  "sampling Q, slope compensation unknown"
+                  + ("" if top == "buck" else ", fitted on bucks only"))
         wn = math.pi * fsw
         cf = 1e-9
         lf = 1 / (wn * wn * cf)
@@ -301,6 +317,12 @@ def bench(p: dict) -> dict:
          "why": "phase margin"},
         {"measure": "t_start", "min": 0, "why": "the rail comes up"},
     ]
+    for b in bounds:
+        b["why"] += _MARGIN.get((top, b["measure"]), "")
+        if top == "ldo" and b["measure"] in ("step_dip", "step_ovs"):
+            b["want"] = {"max": dv / WANT_LDO_DIP}
+        elif top == "buck" and b["measure"] == "loop_pm_deg":
+            b["want"] = {"min": WANT_BUCK_PM}
     if p.get("isat"):
         bounds.append({"measure": "il_pk", "max": p["isat"],
                        "why": "inductor peak under its saturation current"})

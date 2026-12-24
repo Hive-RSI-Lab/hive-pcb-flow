@@ -578,7 +578,7 @@ def _clamp(**k):
 
 def test_a_10_1000_rating_is_converted_to_the_8_20_surge():
     """Vc at the long pulse's current reads a hotter junction than an 8/20
-    surge makes: the same numbers clamp lower, and may carry 5 x the
+    surge makes: the same numbers clamp lower, and may carry 4 x the
     current. The breakdown under it does not move."""
     long = run("protect", _clamp(ipp_wave="10/1000"))["nominal"]
     short = run("protect", _clamp(ipp_wave="8/20"))["nominal"]
@@ -592,7 +592,7 @@ def test_a_10_1000_rating_is_converted_to_the_8_20_surge():
                    if x["measure"].startswith("surge_d1_ipk")]
     b8, m8 = cap(ipp_wave="8/20")
     b10, m10 = cap(ipp_wave="10/1000")
-    assert m8[0] == pytest.approx(7.5) and m10[0] == pytest.approx(37.5)
+    assert m8[0] == pytest.approx(7.5) and m10[0] == pytest.approx(30)
     assert not any("ipp_wave" in a for a in b8["assumed"] + b10["assumed"])
     assert any("ipp_wave" in a for a in cap()[0]["assumed"])
     with pytest.raises(ValueError, match="ipp_wave"):

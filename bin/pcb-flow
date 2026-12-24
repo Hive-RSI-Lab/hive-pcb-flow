@@ -334,6 +334,7 @@ env)
 		out("HWDE_JAVA", lambda: (env.find_java() or (None,))[0])
 		out("HWDE_KRT_DIR", env.find_krt)
 		out("HWDE_NGSPICE_DLL", env.find_ngspice_dll)
+		out("ENG_NGSPICE_LIB", env.find_ngspice_dll)  # eng/ reads this name
 		def symbols():
 		    env.export_kicad_symbol_dir()
 		    return os.environ.get("KICAD_SYMBOL_DIR")
@@ -365,6 +366,12 @@ test | test-slow | test-em | test-smoke)
 	shift
 	export HWDE_BIN="$here/bin/pcb-flow" HWDE_STATE="$state"
 	export HWDE_NO_FSYNC=1
+	# eng/ reads its own name for the ngspice library; without it every test
+	# that simulates skips.
+	if [ -z "${ENG_NGSPICE_LIB:-}" ]; then
+		ENG_NGSPICE_LIB=$("$py" -c 'import sys; sys.path.insert(0, sys.argv[1]); import env; print(env.find_ngspice_dll() or "")' "$here/scripts/lib" 2>/dev/null) || ENG_NGSPICE_LIB=
+		if [ -n "$ENG_NGSPICE_LIB" ]; then export ENG_NGSPICE_LIB; else unset ENG_NGSPICE_LIB; fi
+	fi
 	# OpenBLAS busy-waits under load: a run stalled for over 45 min with it (#498).
 	export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"
 	base=${TMPDIR:-/tmp}

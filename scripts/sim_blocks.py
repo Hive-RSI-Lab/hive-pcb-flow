@@ -24,6 +24,9 @@ reads the board), run side by side through eng.sim.bench, and land in
      "reported"?: [checks judged at both ends of a range the board leaves
      open (a pin's ESD r_on) that pass at one end and fail at the other:
      not findings; the note names the end that failed],
+     "thin"?: [checks that pass, but by less than the model's own error on
+     measured boards (eng/sim/MEASURED.md): not findings; "want" is the
+     value that covers it],
      "blocks": [eng.sim.bench results, without decks],
      "skipped": [{"kind", "ref", "why", "finding"?}] (finding: true, e.g. a
      reversed TVS, is also in findings), "models": [vendor model lookups],
@@ -1081,7 +1084,7 @@ def run(a) -> tuple[dict, str | None]:
                                     workers=a.workers, timeout=a.timeout)
     ws = Path(a.workspace) if a.workspace else inp["net"].parent.parent
     deck_dir = ws / "reports" / "sim_blocks"
-    blocks, findings, reported = [], [], []
+    blocks, findings, reported, thin = [], [], [], []
     for res in results:
         decks = res.pop("decks", None) or {}
         res.pop("runs", None)
@@ -1105,6 +1108,11 @@ def run(a) -> tuple[dict, str | None]:
                                  # judged at both ends of a range: which
                                  **({"ends": ch["ends"]} if ch.get("ends")
                                     else {})})
+            elif ch.get("thin") is not None:
+                thin.append({"block": res["id"], "kind": res["kind"],
+                             **{k: ch.get(k) for k in
+                                ("measure", "nom", "min", "max", "lo_bound",
+                                 "hi_bound", "why")}, "want": ch["thin"]})
         for ch in res.get("reported_checks") or []:
             # the bound falls inside the range of what the design leaves
             # open (eng.sim.bench "ends"): neither a pass nor a finding
@@ -1142,6 +1150,7 @@ def run(a) -> tuple[dict, str | None]:
            "elapsed_s": round(time.time() - t0, 2),
            "workers": a.workers, "findings": findings,
            **({"reported": reported} if reported else {}),
+           **({"thin": thin} if thin else {}),
            "blocks": blocks,
            "skipped": skipped, "models": models,
            "note": "a finding is a margin for the design agent to weigh, "

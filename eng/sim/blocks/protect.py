@@ -337,12 +337,16 @@ def steer_vf(i: float, rs: float = _STEER_RS) -> float:
     return _VT_25 * math.log(i / _STEER_IS) + i * rs
 
 
-# Vishay's SM6T sheet rates 18 types at both 10/1000 and 8/20 us. The long
-# pulse heats the junction and raises its breakdown, so the same silicon
-# reads a higher dynamic resistance there: 8/20 over 10/1000 is 0.31 to 0.47,
-# median 0.42. The rated current is 5.1 to 5.25 times higher at 8/20.
-RD_8_20 = 0.42
-IPP_8_20 = 5.0
+# Two sheets rate their types at both 10/1000 and 8/20 us: Vishay's SM6T
+# (600 W, 18 types) and ST's SMAJ (400 W, 26 types). The long pulse heats the
+# junction and raises its breakdown, so the same silicon reads a higher
+# dynamic resistance there. 8/20 over 10/1000 is 0.31 to 0.47 on SM6T, and on
+# SMAJ mostly 0.44 to 0.57 with a median of 0.50: 0.50 is the safe side of the
+# first and the middle of the second. The rated current is 5.1 to 5.25 times
+# higher at 8/20 on SM6T and only 4.0 to 4.7 times on SMAJ: a limit takes the
+# lowest.
+RD_8_20 = 0.5
+IPP_8_20 = 4.0
 
 
 def _ipp_wave(c) -> str:
@@ -751,7 +755,10 @@ def bench(p: dict) -> dict:
                                    IPP_8_20 if _ipp_wave(c) == "10/1000"
                                    else 1),
                                "why": f"{c['ref']} 8/20 current under its "
-                                      "rated ipp"})
+                                      "rated ipp" + (
+                                   f" ({IPP_8_20:g} x its 10/1000 one)"
+                                   if _ipp_wave(c) == "10/1000"
+                                   else "")})
     for c, info in infos:
         r = info["r"]
         if c.get("esd_kv") is not None and esd:

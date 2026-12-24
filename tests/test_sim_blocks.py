@@ -110,6 +110,18 @@ def test_values_the_network_fixes(report):
 
 
 @needs_ngspice
+def test_thin_lists_the_passes_the_models_error_could_undo(report):
+    _, rep, _ = report
+    passed = {(b["id"], c["measure"]): c for b in rep["blocks"]
+              for c in b.get("checks") or [] if c["ok"]}
+    want = {k for k, c in passed.items() if c.get("thin") is not None}
+    assert {(t["block"], t["measure"]) for t in rep.get("thin", [])} == want
+    for (b, m), c in passed.items():
+        if m == "loop_pm_deg" and b == "reg:U1:+5V":  # the buck
+            assert ((b, m) in want) == (c["min"] < 70), c
+
+
+@needs_ngspice
 def test_a_failed_margin_is_a_finding_not_a_veto(report):
     rc, rep, _ = report
     assert rc == 0
@@ -450,6 +462,25 @@ def test_a_family_tvs_carries_the_pulse_its_vc_is_rated_at(tmp_path):
     # 400 W over 53.3 V
     assert c[0]["ipp_wave"] == "10/1000"
     assert c[0]["ipp"] == pytest.approx(7.5, abs=0.2)
+
+
+# ST SMAJ datasheet, table 2: standoff V, 8/20 us Ipp A
+ST_SMAJ = {5.0: 174, 6.0: 170, 6.5: 160, 8.5: 124, 10: 106, 12: 91, 13: 85,
+           15: 71, 18: 59, 20: 54, 24: 46, 26: 43, 28: 39, 30: 36, 33: 33,
+           40: 27, 43: 25, 48: 23, 58: 19, 70: 16, 85: 13, 100: 11, 130: 9,
+           154: 7, 170: 6.5, 188: 6}
+
+
+def test_no_family_tvs_is_allowed_more_than_its_sheet_rates():
+    """The 8/20 limit the protect block sets, for every type ST rates."""
+    from eng.sim.blocks.protect import IPP_8_20
+    table = sim_blocks.surgelib.load_clamp_table()
+    for v, amps in ST_SMAJ.items():
+        name = f"SMAJ{v:.1f}A" if v < 10 else f"SMAJ{v:g}A"
+        cl = sim_blocks.surgelib.find_clamp([name], table, None)
+        lim = IPP_8_20 * cl["ipp_1000_a"] if cl.get("ipp_1000_a") \
+            else cl["ipp_a"]
+        assert 0.7 * amps < lim <= 1.03 * amps, (name, lim, amps)
 
 
 def test_a_reversed_tvs_is_a_finding_and_a_bidirectional_one_is_not(tmp_path):
