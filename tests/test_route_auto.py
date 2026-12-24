@@ -428,6 +428,60 @@ def test_route_auto_every_rung_timed_out_is_not_judged(
         [{"timed_out": False, "ses_written": False}])
 
 
+def test_a_session_cut_off_in_its_first_pass_is_kept_when_it_helps(
+        seeded_poured_blinky, fr_tools, tmp_path, monkeypatch):
+    """A 10-layer FPGA board never ended pass 1 in 80 min. Freerouting saved
+    its session at the job timeout, the log held no unrouted count, and
+    route_auto dropped the 71 joins in it. Planted: a real session whose
+    count is taken out of the facts. Quiet twin: the same session emptied of
+    its wires joins nothing, so the board stays as it came."""
+    real = routelib.run_freerouting
+    strip = []
+
+    def cut_off(java, jar, dsn, ses, **k):
+        facts = real(java, jar, dsn, ses, **k)
+        assert facts["ses_written"]
+        if strip:
+            text = ses.read_text(encoding="utf-8")
+            at = text.index("(network_out")
+            end = routelib._sexp_end(text, at)
+            ses.write_text(text[:at] + "(network_out)" + text[end:],
+                           encoding="utf-8")
+        return {**facts, "unrouted": None, "passes": [],
+                "started_unrouted": None, "final_score": None,
+                "session_completed": False}
+
+    monkeypatch.setattr(routelib, "run_freerouting", cut_off)
+    args = ["--max-rungs", "1", "--no-krt-finish", "--no-maze-finish"]
+    pcb = _copy_board(seeded_poured_blinky, tmp_path / "cut")
+    payload, _ = route_auto.run(
+        ["--pcb", str(pcb), "--work-dir", str(tmp_path / "w1"), *args])
+    (u,) = payload["facts"]["unfinished_sessions"]
+    assert u["kept"] and u["open_after"] < u["open_before"]
+    assert payload["facts"]["best_rung"] == 1
+    assert payload["facts"]["tracks_after"] > payload["facts"]["tracks_before"]
+
+    strip.append(True)
+    pcb = _copy_board(seeded_poured_blinky, tmp_path / "empty")
+    before = pcb.read_bytes()
+    with pytest.raises(CheckError, match="cut off mid-pass"):
+        route_auto.run(
+            ["--pcb", str(pcb), "--work-dir", str(tmp_path / "w2"), *args])
+    assert pcb.read_bytes() == before
+
+
+def test_a_cut_off_session_ranks_behind_every_counted_one():
+    rank = route_auto._rung_rank
+    assert rank({"ses_written": False, "unrouted": 3}) is None
+    cut = rank({"ses_written": True, "unrouted": None})
+    assert rank({"ses_written": True, "unrouted": 400}) < cut
+    drc = {"violations": [
+        {"source": "unconnected", "severity": "error", "check": "u"},
+        {"source": "drc", "severity": "error", "check": "clearance"},
+        {"source": "drc", "severity": "warning", "check": "silk"}]}
+    assert route_auto._open_and_errors(drc) == (1, 1)
+
+
 def test_maze_finish_retries_without_rip_when_a_rip_split_a_net():
     """The U1 dog-bone regression (a03cb, 2026-11-15): on the escaped
     6-layer bench the maze finish ripped /A4_1, left it split, and the

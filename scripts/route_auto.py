@@ -1301,6 +1301,26 @@ def _restore_fixed(pristine: Path, trial: Path, fixed: dict) -> list[dict]:
     return route_finish.describe_copper(before, back)
 
 
+def _rung_rank(facts: dict) -> tuple | None:
+    """Sort key of a rung that wrote a session, or None when it wrote none.
+    A session saved at the job timeout before pass 1 ended has no unrouted
+    count in the log. It still holds what the pass had joined, so it ranks
+    behind every counted session instead of being dropped."""
+    if not facts.get("ses_written"):
+        return None
+    left = facts.get("unrouted")
+    return (math.inf if left is None else left,
+            -(facts.get("final_score") or 0.0))
+
+
+def _open_and_errors(drc: dict) -> tuple[int, int]:
+    """Open connections, and the errors that aren't one, of a DRC report."""
+    errors = {k: n for k, n in _err_counts(drc).items()
+              if not k.startswith("unconnected:")}
+    return (sum(v.get("source") == "unconnected" for v in drc["violations"]),
+            sum(errors.values()))
+
+
 def _all_timed_out(rungs: list[dict]) -> bool:
     """Every rung that ran was killed at the time limit (hard or stall)
     before Freerouting wrote its session."""
@@ -1832,11 +1852,10 @@ def run(argv: list[str] | None = None):
             if not candidates:
                 raise _oom_error(facts, f"rung {i}", work)
             break
-        if facts.get("ses_written") and facts.get("unrouted") is not None:
-            candidates.append(((facts["unrouted"],
-                                -(facts.get("final_score") or 0.0)), i, ses,
-                               facts))
-            if facts["unrouted"] == 0:
+        rank = _rung_rank(facts)
+        if rank is not None:
+            candidates.append((rank, i, ses, facts))
+            if facts.get("unrouted") == 0:
                 break
         if facts.get("timed_out") and not facts.get("passes"):
             # The DSN wedges Freerouting's reader (S11-verified: KRT guide
@@ -1877,10 +1896,9 @@ def run(argv: list[str] | None = None):
             if facts.get("oom"):
                 tries[-1]["oom"] = True
                 break
-            if facts.get("ses_written") and facts.get("unrouted") is not None:
-                candidates.append(((facts["unrouted"],
-                                    -(facts.get("final_score") or 0.0)),
-                                   f"try{t}", tses, facts))
+            rank = _rung_rank(facts)
+            if rank is not None:
+                candidates.append((rank, f"try{t}", tses, facts))
 
     sch = work / (pcb.stem + ".kicad_sch")
     imported = None
@@ -1896,8 +1914,16 @@ def run(argv: list[str] | None = None):
     shutil.copy2(staged, pristine)
     uuids_before = {t.uuid for t in bg.tracks_of() if t.uuid}
     graded = []
+    unfinished: list[dict] = []
+    start_grade = None
     for key, i, ses, facts in sorted(candidates, key=lambda c: c[0]):
         _ses_restore(ses, grown)
+        mid_pass = facts.get("unrouted") is None
+        if mid_pass and start_grade is None:
+            # `staged` is still the board as given: nothing imported yet,
+            # or put back below, or the tries import into their own copies
+            start_grade = _open_and_errors(kc.run_drc(
+                cli, staged, parity=sch.is_file(), all_track_errors=True))
         trial = staged
         if args.tries > 1:
             # its own dir, same file name: DRC and refill read the board's
@@ -1946,9 +1972,29 @@ def run(argv: list[str] | None = None):
         # 4e. what is still under its width floor goes before the rung is
         # graded; the finishes relay it at the rule width (#1646)
         dd["sub_floor_stripped"] = len(_strip_sub_floor(trial, uuids_before))
+        # 4f. nothing counted a session cut off mid-pass, and that pass may
+        # have ripped more than it joined: DRC decides against the board as
+        # given.
+        if mid_pass:
+            if has_zones:
+                kc.run_drc(cli, trial, refill=True, save_board=True)
+            d = kc.run_drc(cli, trial, parity=sch.is_file(),
+                           all_track_errors=True)
+            now = _open_and_errors(d)
+            kept = now[0] < start_grade[0] and now[1] <= start_grade[1]
+            unfinished.append({
+                "candidate": i, "kept": kept,
+                "open_before": start_grade[0], "open_after": now[0],
+                "errors_before": start_grade[1], "errors_after": now[1]})
+            if not kept:
+                if trial == staged:
+                    shutil.copy2(pristine, staged)
+                continue
         if args.tries <= 1:
             imported, dedup_facts = imp, dd
             best_i, best_facts, fr_ok = i, facts, True
+            if mid_pass:
+                drc = d
             break
         # 5. (per candidate) refill + DRC
         if has_zones:
@@ -1971,6 +2017,12 @@ def run(argv: list[str] | None = None):
         if _all_timed_out(rungs):
             return _timeout_report(pcb, rungs, args.timeout_s, work,
                                    "the KRT fallback is off"), args.out_report
+        if unfinished:
+            raise CheckError("every Freerouting session was cut off mid-pass "
+                             "and none left the board better than it came "
+                             f"({unfinished}), and the KRT fallback is "
+                             f"unavailable; raise --timeout-s; see {work} "
+                             "logs (board untouched)")
         raise CheckError("no Freerouting rung produced an importable session "
                          f"and the KRT fallback is unavailable; see {work} "
                          "logs (board untouched)")
@@ -2153,6 +2205,7 @@ def run(argv: list[str] | None = None):
             if imported else 0,
             "best_rung": best_i, "rungs": rungs,
             "tries": tries, "graded": graded,
+            **({"unfinished_sessions": unfinished} if unfinished else {}),
             "variance": _variance(graded) if graded else None,
             "fr_completion": routelib.completion_fraction(best_facts)
             if fr_ok else None,
