@@ -3140,7 +3140,8 @@ def _pin_named(s: Sym, rx: str) -> list[Pin]:
                             .replace("~", "").strip().upper())]
 
 
-_FRONT_ROWS = ("Supply capacitors", "Ground link")   # what _Front.supplies titles
+# what _Front.supplies titles, from the converter down
+_FRONT_ROWS = re.compile(r"Converter \S+ supply|Supply capacitors|Ground link")
 _HUMIDITY = re.compile(r"\bSHT[34]\d", re.I)          # parts that are humidity sensors
 
 
@@ -3424,12 +3425,16 @@ class _Front(_Monitor):
         self.wire(g, gr, (gr[0] + S, gr[1]))
         self.drop(g, (gr[0] + S, gr[1]), (1, 0))
         self.name(g, (xn + S, yg))
+        past = self.apart(conv, C)
         r, p, far = f["gr"]
-        end = self.put(r, p, (-1, 0), (xg + 2 * S, yg))
-        self.wire(g, (xg, yg), (xg + 2 * S, yg))
-        self.port(far, end, 1)
-        for q in conv.visible_pins():        # and its name at the converter
-            if self.net(conv, q) is far:
+        reads = [q for q in conv.visible_pins() if self.net(conv, q) is far]
+        if len(reads) == 1 and conv.pin_out(reads[0], self.at) == (1, 0):
+            self.read_guard(conv, C, reads[0], f["gr"], g, past)
+        else:
+            end = self.put(r, p, (-1, 0), (xg + 2 * S, yg))
+            self.wire(g, (xg, yg), (xg + 2 * S, yg))
+            self.port(far, end, 1)
+            for q in reads:                  # and its name at the converter
                 d = conv.pin_out(q, self.at)
                 e = (round(C[q.num][0] + d[0] * S, 4), C[q.num][1])
                 self.wire(far, C[q.num], e)
@@ -3515,14 +3520,93 @@ class _Front(_Monitor):
             ("Current input", [f["ja"][3], f["ja"][0]]),
             ("Calibration current", [f["cal"][0], f["calt"][0], *(s for s, _ in f["calt"][3])]),
             ("Current to voltage", [chip, *(t[0] for t in f["fb"]), f["fa"][0], f["fa"][2]]),
-            ("Leakage test pieces", [plain, f["ut"][0], *(s for s, _ in f["ut"][3])]),
-            ("Guard switch", [k["sym"], ring, f["gt"][0], *(s for s, _ in f["gt"][3])]),
+            # each test piece apart from what biases it: one title for both
+            # stood over the bias parts, and the guarded piece had none
+            ("Leak test", [plain]),
+            ("Leak test bias", [f["ut"][0], *(s for s, _ in f["ut"][3])]),
+            ("Guard test", [ring]),
+            ("Guard switch", [k["sym"]]),
+            ("Guard test bias", [f["gt"][0], *(s for s, _ in f["gt"][3])]),
+            ("Guard reading", [f["gr"][0]]),
             ("Voltage input", [f["jv"][3], f["jv"][0], f["cin"][0]]),
             ("Input zero check", [zs, f["zt"][0], *(s for s, _ in f["zt"][3])]),
             ("Voltage buffer", [b["sym"], f["fv"][0], f["fv"][2]]),
             ("Converter", [conv, *self.pull_up(conv, C)]),
         ]
-        self.supplies(conv, xa, round(max(e[1] for e in C.values()) + 9 * S, 4))
+        self.own_cap(conv, C)
+        # clear of the buffer's wire, which climbs a stub left of the pins: the
+        # ground link's name stood against it
+        self.supplies(conv, round(xa + 2 * S, 4),
+                      round(max(e[1] for e in C.values()) + 9 * S, 4))
+
+    def read_guard(self, conv: Sym, tips: dict, q: Pin, gr: tuple, guard: Net,
+                   past: float) -> None:
+        """The resistor the guard is read through, on the row of the converter
+        pin that reads it, past the names of the other pins there. By the
+        amplifier electrometer's R211 was joined to the converter by name
+        alone, the width of the page away."""
+        r, _p, far = gr
+        x0, y = tips[q.num]
+        names = [text_w(n.name()) for o in conv.visible_pins()
+                 if o is not q and conv.pin_out(o, self.at) == (1, 0)
+                 and (n := self.net(conv, o)) is not None]
+        x = round(x0 + math.ceil((max(names, default=0.0) + 4 * STUB) / STUB) * STUB, 4)
+        x = max(x, round(x0 + math.ceil((past - x0) / STUB + 2) * STUB, 4))
+        near = next(k for k in r.visible_pins() if self.net(r, k) is far)
+        end = self.put(r, near, (-1, 0), (x, y))
+        self.wire(far, (x0, y), (x, y))
+        self.name(far, (round(x0 + STUB, 4), y))
+        self.port(guard, end, 1)
+
+    def apart(self, conv: Sym, tips: dict) -> float:
+        """A ground that ends on a name, on the row next to a supply's symbol:
+        the name goes out past the symbol, which is wider than a row is high.
+        electrometer's GND_S read as part of the -2V5A over it. How far out
+        the names carried so reach; the converter's edge if there are none."""
+        side = [(q, n) for q in conv.visible_pins() if conv.pin_out(q, self.at) == (1, 0)
+                and (n := self.net(conv, q)) is not None and n.rail]
+        signs = [tips[q.num][1] for q, n in side if _first_name(n)[0] == "power"]
+        out = conv.body_box(self.at)[2]
+        for q, n in side:
+            x0, y = tips[q.num]
+            if _first_name(n)[0] == "power" or all(abs(y - at) >= 2 * STUB for at in signs):
+                continue
+            # the symbol stands a stub out, as long as `drop` makes room for
+            e = (round(x0 + math.ceil((STUB + 13.97) / STUB) * STUB, 4), y)
+            self.wire(n, (x0, y), e)
+            self.drop(n, e, (1, 0))
+            self.done.add((conv.key(), q.num))
+            out = max(out, e[0] + text_w(n.name()))
+        return out
+
+    def own_cap(self, conv: Sym, tips: dict) -> None:
+        """The converter's own capacitor off a supply it shares, wired to that
+        supply's pin on the side the signals come in: the wire goes out past
+        the names there and up, and the capacitor hangs from its top, over the
+        signal's row. Where it does not fit so, `supplies` stands it below."""
+        S = STUB
+        mine = [(n, c) for (n, c), s in self.shared(conv).items() if s is conv]
+        if len(mine) != 1:
+            return
+        rail = next(n for n in self.sheet.nets if n.id == mine[0][0])
+        cap = next(s for s in self.sheet.syms if s.key() == mine[0][1])
+        side = [(q, n) for q in conv.visible_pins() if conv.pin_out(q, self.at) == (-1, 0)
+                and (n := self.net(conv, q)) is not None]
+        pins = [q for q, n in side if n is rail]
+        if len(pins) != 1 or rail.low or cap.key() in self.used:
+            return
+        x0, y = tips[pins[0].num]
+        words = [text_w(n.name()) for q, n in side if tips[q.num][1] < y]
+        x = round(x0 - math.ceil((max(words, default=0.0) + 3 * S) / S) * S, 4)
+        top = round(y - 6 * S, 4)
+        self.wire(rail, (x0, y), (x, y), (x, top))
+        self.hang(rail, cap, next(k for k in cap.visible_pins() if self.net(cap, k) is rail),
+                  round(x - 4 * S, 4), top, top)
+        self.wire(rail, (x, top), (round(x - 4 * S, 4), top))
+        self.wire(rail, (x, top), (x, round(top - S, 4)))
+        self.drop(rail, (x, round(top - S, 4)), (0, -1))
+        self.done.add((conv.key(), pins[0].num))
+        self.groups.append((f"Converter {conv.ref} supply", [cap]))
 
     def pull_up(self, conv: Sym, tips: dict) -> list:
         """The one resistor that holds a converter pin at a supply, stood up
@@ -3530,6 +3614,8 @@ class _Front(_Monitor):
         electrometer's R213 stood in the sensor's column, a page away from the
         chip select it holds. Two would cross each other's wires: left alone."""
         side = [q for q in conv.visible_pins() if conv.pin_out(q, self.at) == (1, 0)]
+        box = conv.body_box(conv.new_at)
+        self.pull, self.over = box[2], box[1]      # what stands over it keeps clear of these
         got = []
         for q in side:
             n = self.net(conv, q)
@@ -3547,6 +3633,7 @@ class _Front(_Monitor):
         x = snap_up(x0 + max(over, default=0.0) + 4 * STUB)
         x = round(x0 + math.ceil((x - x0) / STUB) * STUB, 4)
         top = self.put(s, p, (0, 1), (x, round(y - STUB, 4)))
+        self.pull = x
         self.wire(n, (x, y), (x, round(y - STUB, 4)))
         e = (top[0], round(top[1] - STUB, 4))
         self.wire(up, top, e)
@@ -3574,9 +3661,11 @@ class _Front(_Monitor):
         return got
 
     def supplies(self, conv: Sym, x: float, y: float) -> None:
-        """Under the converter, a row for each supply that only the front end
-        uses, and its own capacitor off one it shares. Then the 0 ohm link between the converter's ground
-        and the board's. Left to the packing, electrometer's -2V5A row stood
+        """Under the converter, its own capacitor off a supply it shares, by a
+        title of its own: among the amplifiers' rows electrometer's C222 did
+        not say which chip it serves. Then a row for each supply that only the
+        front end uses, and the 0 ohm link between the converter's ground and
+        the board's. Left to the packing, electrometer's -2V5A row stood
         across the page from what it serves, and the link alone beside it."""
         sheet = self.sheet
         ours = set(self.used)
@@ -3586,6 +3675,7 @@ class _Front(_Monitor):
         read = {n.id for q in conv.visible_pins() if (n := self.net(conv, q)) is not None}
         shared = self.shared(conv)
         rows: dict = defaultdict(list)
+        own: dict = defaultdict(list)
         links = []
         for s in sorted((s for s in sheet.syms if passive_like(s) and not s.is_power
                          and s.key() not in ours), key=lambda s: _ref_key(s.ref)):
@@ -3600,20 +3690,64 @@ class _Front(_Monitor):
             elif s.ref[:1].upper() == "C" and n.ground != m.ground:
                 if n.ground:
                     p, q, n, m = q, p, m, n
-                if n.id in fed or shared.get((n.id, s.key())) is conv:    # the lower of the two at the bottom
-                    rows[n.low, n.name(), m.id].append((s, q, p, m, n) if n.low else (s, p, q, n, m))
-        caps = [rows[k] for k in sorted(rows)]
-        for row in caps + [[t] for t in links]:
+                mine = shared.get((n.id, s.key())) is conv
+                if n.id in fed or mine:    # the lower of the two at the bottom
+                    (own if mine else rows)[n.low, n.name(), m.id].append(
+                        (s, q, p, m, n) if n.low else (s, p, q, n, m))
+        first, caps = ([d[k] for k in sorted(d)] for d in (own, rows))
+        for row in first + caps + [[t] for t in links]:
             _lay_bank(self.b, [t[:3] for t in row], *row[0][3:], x, y)
             self.used |= {t[0].key() for t in row}
             y = snap_up(max(_local_pin(s, q, s.new_at)[1] for s, _p, q, *_ in row) + 8 * STUB)
-        if caps:
-            self.groups.append((_FRONT_ROWS[0], [t[0] for row in caps for t in row]))
-        if links:
-            self.groups.append((_FRONT_ROWS[1], [t[0] for t in links]))
-        for (_n, c), s in shared.items():        # drawn by the packing, with its capacitor
+        for name, got in zip((f"Converter {conv.ref} supply", "Supply capacitors", "Ground link"),
+                             (first, caps, [links])):
+            if any(got):
+                self.groups.append((name, [t[0] for row in got for t in row]))
+        for (n, c), s in shared.items():
             if s is not conv and _HUMIDITY.search(s.value):
-                self.groups.append(("Humidity sensor", [s, *(t for t in sheet.syms if t.key() == c)]))
+                cap = next(t for t in sheet.syms if t.key() == c)
+                self.sensor(conv, s, cap, next(m for m in sheet.nets if m.id == n))
+                self.groups.append(("Humidity sensor", [s, cap]))
+
+    def sensor(self, conv: Sym, s: Sym, cap: Sym, rail: Net) -> None:
+        """A small sensor over the converter with its capacitor wired across
+        its two supply pins, the supply's row on top: by names alone nothing
+        said electrometer's C223 is U204's. Only where those two pins stand
+        next to each other on the right and nothing else there is wired; else
+        it is left to the packing."""
+        S = STUB
+        wired = [(q, n) for q in s.visible_pins() if (n := self.net(s, q)) is not None]
+        ups = [q for q, n in wired if n is rail]
+        low = [(q, n) for q, n in wired if n.ground]
+        rest = [q for q, n in wired if n is not rail and not n.ground]
+        top = next(q for q in cap.visible_pins() if self.net(cap, q) is rail)
+        gnd = _other(self.sheet, cap, top)[1]
+        was = s.mirror
+        for s.mirror in (None, "x"):       # the supply over the ground
+            if len(ups) == len(low) == 1 and low[0][1] is gnd \
+                    and all(s.pin_out(q, self.at) == (1, 0) for q in (ups[0], low[0][0])) \
+                    and all(s.pin_out(q, self.at) == (-1, 0) for q in rest):
+                a, b = (_local_pin(s, q, self.at) for q in (ups[0], low[0][0]))
+                if a[0] == b[0] and round(b[1] - a[1], 4) == S:
+                    break
+        else:
+            s.mirror = was
+            return
+        # its feet clear of the converter, its capacitor short of the pull-up,
+        # on the grid: an outline need not be, and the wires are
+        x = round(-snap_up(6 * S - self.pull), 4)
+        y = round(-snap_up(4 * S + _span(cap) - self.over), 4)
+        x0 = round(x - 5 * S, 4)
+        tips = self.set(s, ups[0], (x0, y))
+        self.done |= {(s.key(), ups[0].num), (s.key(), low[0][0].num)}
+        end = self.put(cap, top, (0, -1), (x, y))
+        self.wire(rail, (x0, y), (x, y))
+        self.wire(rail, (x, y), (x, round(y - S, 4)))
+        self.drop(rail, (x, round(y - S, 4)), (0, -1))
+        xg = round(x0 + 2 * S, 4)
+        self.wire(gnd, tips[low[0][0].num], (xg, tips[low[0][0].num][1]), (xg, end[1]), end)
+        self.wire(gnd, (xg, end[1]), (xg, round(end[1] + S, 4)))
+        self.drop(gnd, (xg, round(end[1] + S, 4)), (0, 1))
 
 
 def _layout_front(sheet: Sheet, chip: Sym) -> _Front | None:
@@ -5239,7 +5373,7 @@ def _title_blocks(path: Path, top: Path, before) -> list[str]:
         mine = [b for s, b in bodies if id(s) in ids]
         others = [b for s, b in bodies if id(s) not in ids]
         spot = None
-        if name in _FRONT_ROWS:       # over the first row: over a lower one it named that alone
+        if _FRONT_ROWS.fullmatch(name):       # over the first row: over a lower one it named that alone
             y = min(b[1] for b in mine)
             first = [b for b in mine if b[1] < y + STUB]
             spot = _title_spot(name, first, others + [b for b in mine if b[1] >= y + STUB],
@@ -7647,7 +7781,8 @@ def _lift_feet(path: Path, top: Path, before) -> int:
     # supply flags (pd-trigger's VDD PWR_FLAG on a lone label at the foot)
     # and a front end's supply rows stay under its converter, in their order
     # (electrometer's -2V5A row left the +2V5A one and its title behind)
-    rows = {s.ref for name, own in _block_titles(Sheet(path)) if name in _FRONT_ROWS for s in own}
+    rows = {s.ref for name, own in _block_titles(Sheet(path)) if _FRONT_ROWS.fullmatch(name)
+            for s in own}
     order = sorted((k for k, (ms, named) in enumerate(marks)
                     if ms and not named and len(groups[k][1]) < GATHER_SHARE * total
                     and not any(f'(property "Reference" "{ref}"' in text[a:b]
