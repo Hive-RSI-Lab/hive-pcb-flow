@@ -29,11 +29,14 @@ import queue
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from pathlib import Path
 
 import env
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for kc
 
 # render.py's view -> degrees above the board, degrees round from its front
 # edge: the side of the board kc.render_png shows under that name
