@@ -2790,6 +2790,7 @@ def test_a_pulled_tail_is_kept_only_when_the_netlist_holds(tmp_path, monkeypatch
     assert sl._pull_tails(path, path, before) == []
     assert path.read_text(encoding="utf-8") == src
     monkeypatch.setattr(sl, "_pull_texts", lambda p, c: [renamed, src + "\n"])
+    assert sl._pull_tails(path, path, before, keep=["R1"]) == []     # set there on purpose
     assert sl._pull_tails(path, path, before) == ["R1"]
     assert sl.netlist(path) == before
 
@@ -3599,6 +3600,111 @@ def test_a_diode_and_a_cap_with_an_arrow_each_are_tied_and_one_arrow_stays(tmp_p
     path.write_text(new, encoding="utf-8")
     assert sl.netlist(path) == before
     assert 1 <= new.count('(lib_id "power:+12V")') < n
+
+
+_CC24 = "Connector_Generic:Conn_02x12_Counter_Clockwise"      # 1-12 down the left, 24-13 the right
+
+
+def _cell_monitor(tmp_path: Path, change: dict | None = None) -> Path:
+    """A three-cell monitor: filters, shunt filter, supply, regulator, switch."""
+    c = "Device:C"
+    parts = {
+        "U1": (_CC24, "MON", ["VC3", "VC2", "VC1", "VC0", "GND", "SP", "SN", "WK", "NC1", "NC2",
+                              "NC3", "NC4", "SDA", "SCL", "SHUT", "GND", "GND", "GND", "GND",
+                              "GND", "GND", "GND", "REG", "VBAT"]),
+        "R1": (R, "20", ["CELL3", "VC3"]), "R2": (R, "20", ["CELL2", "VC2"]),
+        "R3": (R, "20", ["CELL1", "VC1"]), "R4": (R, "20", ["CELL0", "VC0"]),
+        "C1": (c, "220n", ["VC3", "VC2"]), "C2": (c, "220n", ["VC2", "VC1"]),
+        "C3": (c, "220n", ["VC1", "VC0"]),
+        "R5": (R, "100", ["SHP", "SP"]), "R6": (R, "100", ["SHN", "SN"]),
+        "C4": (c, "100n", ["SP", "SN"]),
+        "R7": (R, "100", ["VIN", "VBAT"]), "C5": (c, "1u", ["VBAT", "GND"]),
+        "C6": (c, "2.2u", ["REG", "GND"]), "R8": (R, "100k", ["SHUT", "GND"]),
+        "Q1": ("Transistor_FET:Q_NMOS_GSD", "2N7002", ["WAKE", "GND", "WK"]),
+        "R9": (R, "100k", ["WAKE", "GND"]),
+        "J1": ("Connector_Generic:Conn_01x10", "OUT",
+               ["CELL3", "CELL2", "CELL1", "CELL0", "SHP", "SHN", "VIN", "SPARE", "SDA", "SCL"]),
+        **(change or {})}
+    return _parts_board(tmp_path, parts)
+
+
+def _monitor_of(path: Path):
+    sheet = sl.Sheet(path)
+    return sheet, sl._layout_monitor(sheet, next(s for s in sheet.syms if s.ref == "U1"))
+
+
+def test_a_cell_monitor_is_drawn_with_a_wired_row_per_cell(tmp_path):
+    """bms-4s's AFE had its four cell filters in a bank of capacitors away
+    from the pins, every net joined by name alone."""
+    path = _cell_monitor(tmp_path)
+    before = sl.netlist(path)
+    text, _rep, _base = sl.redraw(sl.Sheet(path), crossless=True)
+    path.write_text(text, encoding="utf-8")
+    assert sl.netlist(path) == before
+    sheet = sl.Sheet(path)
+    at = {s.ref: s.at for s in sheet.syms}
+    rows = [at[f"R{k}"][1] for k in (1, 2, 3, 4)]
+    assert rows == sorted(rows) and len({at[f"R{k}"][0] for k in (1, 2, 3, 4)}) == 1
+    for k in (1, 2, 3):                 # each capacitor stands between its two rows
+        assert rows[k - 1] < at[f"C{k}"][1] < rows[k]
+        assert at[f"R{k}"][0] < at[f"C{k}"][0] < at["U1"][0]
+    for name in ("VC3", "VC2", "VC1", "VC0"):       # one drawing, so one name at most
+        assert len(re.findall(rf'label "{name}"', text)) <= 1, name
+    got = {name: sorted(s.ref for s in own) for name, own in sl._block_titles(sheet)}
+    assert got["Cell filter"] == ["C1", "C2", "C3", "R1", "R2", "R3", "R4"]
+    assert got["Current-sense filter"] == ["C4", "R5", "R6"]
+    assert got["Wake switch"] == ["Q1", "R9"]
+
+
+def test_asking_for_titles_moves_nothing(tmp_path):
+    sheet = sl.Sheet(_cell_monitor(tmp_path))
+    was = [(s.ref, s.new_at, s.mirror, s.body_box()) for s in sheet.syms]
+    sl._block_titles(sheet)
+    assert was == [(s.ref, s.new_at, s.mirror, s.body_box()) for s in sheet.syms]
+
+
+@pytest.mark.parametrize("change", [
+    {"C7": ("Device:C", "1n", ["VC2", "GND"])},             # a cap out of the ladder
+    {"R10": (R, "1M", ["VC1", "SDA"])},                     # a second way in to a cell pin
+    {"C3": ("Device:C", "220n", ["VC1", "GND"])},           # two filters are no string
+])
+def test_a_near_miss_of_a_cell_filter_is_laid_out_as_before(tmp_path, change):
+    path = _cell_monitor(tmp_path, change)
+    assert _monitor_of(path)[1] is None
+    before = sl.netlist(path)
+    path.write_text(sl.redraw(sl.Sheet(path), crossless=True)[0], encoding="utf-8")
+    assert sl.netlist(path) == before
+
+
+def test_a_name_along_a_wire_moves_with_its_block(tmp_path):
+    sheet, mon = _monitor_of(_cell_monitor(tmp_path))
+    net = next(n for n in sheet.nets if n.name() == "VC2")
+    b, out = sl.Block("a"), sl.Block("b")
+    b.ops.append(("name", net, (0.0, 0.0), None))
+    sl._put_block(out, b, 2.54, 5.08)
+    assert mon and out.ops == [("name", net, (2.54, 5.08), None)]
+
+
+def test_the_last_pins_capacitor_stands_at_that_pin(tmp_path):
+    """U301's C310 was drawn at the far end of the thermistor rows, then pulled
+    in under the chip with its ground's name on its own wire."""
+    path = _cell_monitor(tmp_path, {
+        "U1": (_CC24, "MON", ["VC3", "VC2", "VC1", "VC0", "GND", "SP", "SN", "WK", "NC1", "NC2",
+                              "NC3", "REG18", "SDA", "SCL", "SHUT", "GND", "GND", "GND", "GND",
+                              "GND", "GND", "GND", "REG", "VBAT"]),
+        "C8": ("Device:C", "2.2u", ["REG18", "GND"])})
+    before = sl.netlist(path)
+    sheet, mon = _monitor_of(path)
+    assert mon.tucked == ["C8"]
+    text, rep, _base = sl.redraw(sheet, crossless=True)
+    path.write_text(text, encoding="utf-8")
+    assert sl.netlist(path) == before and rep["tucked"] == ["C8"]
+    at = {s.ref: s.at for s in sl.Sheet(path).syms}
+    assert at["Q1"][0] < at["C8"][0] < at["U1"][0]      # the switch's run passes outside it
+    # no filter row or column in line with a pin's own wire
+    import schem_lint as sl_
+    sheet = sl.Sheet(path)
+    assert not sl_.gap_wires(sheet, sl_._segs(sheet))
 
 
 @pytest.mark.parametrize("name,ground", [
