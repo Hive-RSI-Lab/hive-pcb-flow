@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import math
+import random
 import shutil
 import sys
 from pathlib import Path
@@ -323,6 +324,55 @@ def test_plane_net_left_out_of_congestion(tmp_path_factory):
     assert eng2.plane_nets == [] and eng2.cong_nets == ["GND", "S"]
 
 
+def test_planned_plane_counts_before_it_is_drawn(tmp_path_factory):
+    # no zones exist until routing: the pour in constraints planes[] is
+    # what says this net leaves by via
+    body = _fp("R1", 10, 20, pads=_pad("1", 0, 0, "GND"))
+    body += _fp("R2", 50, 20, pads=_pad("1", 0, 0, "GND"))
+    body += _fp("R3", 10, 30, pads=_pad("1", 0, 0, "S"))
+    body += _fp("R4", 50, 30, pads=_pad("1", 0, 0, "S"))
+    pcb = _pcb(tmp_path_factory, "planned", body)
+    pcb.write_text(pcb.read_text(encoding="utf-8").replace(
+        '(2 "B.Cu" signal)', '(4 "In1.Cu" power) (2 "B.Cu" signal)'),
+        encoding="utf-8")
+    for planes, want in (([], []),
+                         ([{"net": "GND", "layer": "In1.Cu"}], ["GND"]),
+                         ([{"net": "GND", "layer": "B.Cu"}], []),
+                         ([{"net": "OTHER", "layer": "In1.Cu"}], [])):
+        eng, _m = _engine(pcb, {"placement": {}, "planes": planes}, {})
+        assert eng.plane_nets == want
+
+
+def test_cross_counts_match_the_plain_predicate(tmp_path_factory):
+    # the array version against _seg_cross, pair by pair, before and after
+    # moves; parts on a coarse grid give shared ends and lines in line too
+    rng = random.Random(4)
+    nets = [f"N{i}" for i in range(9)]
+    body = "".join(
+        _fp(f"R{k}", 5 + 5 * rng.randrange(11), 5 + 5 * rng.randrange(7),
+            pads=_pad("1", 0, 0, rng.choice(nets))
+            + _pad("2", 1, 0, rng.choice(nets))) for k in range(40))
+    eng, _m = _engine(_pcb(tmp_path_factory, "crossings", body),
+                      {"placement": {}}, {})
+
+    def check():
+        total = 0
+        for i, a in enumerate(eng.mst_nets):
+            for b in eng.mst_nets[i + 1:]:
+                want = sum(_seg_cross(*s, *u) for s in eng.segs[a]
+                           for u in eng.segs[b])
+                assert eng.cross.get((a, b), 0) == want
+                total += want
+        return total
+
+    assert check() > 20
+    for _ in range(25):
+        cid = rng.randrange(len(eng.bodies))
+        eng.set_state(cid, (5.0 * rng.randrange(1, 11),
+                            5.0 * rng.randrange(1, 7)), 0.0)
+    check()
+
+
 def test_power_plane_net_still_crosses(tmp_path_factory):
     # usb-buck: +3V3 owns an inner zone, so it leaves the demand, but a
     # power net still counts in the crossings (it crashed with KeyError)
@@ -359,6 +409,34 @@ def test_anneal_improves_and_stays_legal(tmp_path_factory):
     assert best["legal"], best["violations"]
     assert best["hpwl_mm"] < before
     assert facts["hpwl_input_mm"] == pytest.approx(before, abs=0.01)
+
+
+def test_refine_keeps_the_arrangement_and_lands_clear(tmp_path_factory):
+    # R1 belongs beside U1, and the pull is strong enough to buy an overlap
+    # when overlap is only priced; refine has to stop next to it instead
+    body = _fp("U1", 30, 20, locked=True, cy=(-3, -3, 3, 3),
+               pads="".join(_pad(str(i), 0, 0, f"N{i}") for i in range(8)))
+    body += _fp("R1", 37, 20, pads="".join(
+        _pad(str(i), 0, 0, f"N{i}") for i in range(8)))
+    body += _fp("R2", 10, 35, pads=_pad("1", 0, 0, "X"))
+    body += _fp("R3", 14, 35, pads=_pad("1", 0, 0, "X"))
+    pcb = _pcb(tmp_path_factory, "refine", body)
+    con = {"placement": {}}
+    cands, facts, model = _run_anneal(
+        pcb, con, {}, refine_mm=3.0, moves_per_cluster=60, candidates=1,
+        allow_flip=False)
+    best = cands[0]
+    assert best["legal"] and not best["repaired"]
+    assert facts["epochs"] == 0
+    assert best["hpwl_mm"] < facts["hpwl_input_mm"] - 1.0
+    x = model.footprints["R1"].pos[0]
+    assert abs(x - 30) >= 4.0 - 0.01 or abs(
+        model.footprints["R1"].pos[1] - 20) >= 4.0 - 0.01
+    # downhill only: never worse than what came in, whatever the seed
+    for seed in (2, 3):
+        c, f, _ = _run_anneal(pcb, con, {}, seed=seed, refine_mm=0.5,
+                              moves_per_cluster=5, candidates=1)
+        assert c[0]["hpwl_mm"] <= f["hpwl_input_mm"] + 1e-6
 
 
 def test_board_file_untouched_by_anneal(tmp_path_factory):

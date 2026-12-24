@@ -1037,22 +1037,25 @@ def _mst_edges(pts: list[tuple[float, float]]):
     n = len(pts)
     if n < 2:
         return []
-    in_tree = [False] * n
-    best = [(math.inf, -1)] * n
-    in_tree[0] = True
-    for j in range(1, n):
-        best[j] = (math.dist(pts[0], pts[j]), 0)
-    edges = []
-    for _ in range(n - 1):
-        j = min((j for j in range(n) if not in_tree[j]),
-                key=lambda j: (best[j][0], j))
-        edges.append((pts[best[j][1]], pts[j]))
-        in_tree[j] = True
-        for k in range(n):
-            if not in_tree[k]:
-                d = math.dist(pts[j], pts[k])
-                if d < best[k][0]:
-                    best[k] = (d, j)
+    dist, inf = math.dist, math.inf
+    # One pass both relaxes the distances and finds the next nearest point.
+    # `left` stays in index order, so a tie goes to the lowest index.
+    left = list(range(1, n))
+    best, via = [inf] * n, [0] * n
+    edges, j = [], 0
+    while left:
+        pj, near, nxt = pts[j], inf, -1
+        for k in left:
+            d = dist(pj, pts[k])
+            if d < best[k]:
+                best[k], via[k] = d, j
+            else:
+                d = best[k]
+            if d < near or nxt < 0:
+                near, nxt = d, k
+        edges.append((pts[via[nxt]], pts[nxt]))
+        left.remove(nxt)
+        j = nxt
     return edges
 
 

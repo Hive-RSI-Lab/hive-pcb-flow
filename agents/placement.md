@@ -132,6 +132,11 @@ room to each supply's load) and heat.
   schematic edit, so report it.
 - `conditions` are things the pass rests on, such as the case fans' airflow.
   Copy each into SUMMARY and the test plan: someone has to measure it.
+- Once it passes, let the tool look for something better before you route:
+  `scripts/place_improve.py kicad/<board>.kicad_pcb --constraints
+  architecture/constraints.json --decoupling kicad/decoupling.json --apply
+  --out .pi/tmp/improve.json`. It never trades a pass away, and "nothing
+  better found" is a fine answer. Run the `place` gate again after it.
 
 ## Gate (run it yourself before returning)
 `scripts/gate.py --gate place kicad/<board>.kicad_pcb` - exit 0 required;
