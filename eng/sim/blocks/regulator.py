@@ -64,8 +64,8 @@ from eng.sim.blocks._common import Defaults, tol_entry
 # not explain why the crossover reads low.
 Q_SAMPLE = 0.45
 # What eng/sim/MEASURED.md asks for on top of a pass, said beside the check;
-# WANT_* is where a pass counts as thin.
-WANT_BUCK_PM, WANT_LDO_DIP, WANT_LDO_DIP_NO_UGF = 70, 2.5, 4
+# WANT_BUCK_PM is where a pass counts as thin.
+WANT_BUCK_PM = 70
 _OWN_LOOP = ("the bench designed this compensation (rc and cc not given), so "
              "the margin is its own design's, not the board's: give rc, cc, "
              "chf and gm from the sheet and the schematic, or measure the "
@@ -75,17 +75,14 @@ _ESR_SETS = ("step_dip", "step_ovs", "loop_pm_deg")
 # tr * 2 pi fc up to this: the edge is an instant to the loop. A faster one
 # dips under 5 % more on a buck, a boost and an LDO; at 3 it is up to 18 %.
 FAST_EDGE = 1.2
+_LDO_STEP = "; the LDO's step missed its measurement: measure it"
 _MARGIN = {
     ("buck", "loop_pm_deg"): "; read up to 20 deg high on measured boards: "
                              "want 70",
     ("boost", "loop_pm_deg"): "; the boost loop missed its measurement by "
                               "47 deg on one of two boards: measure it",
-    ("ldo", "step_dip"): "; read 0.3 to 0.9 of the real dip on three measured "
-                         "parts: want 2.5 times under with the part's ugf, "
-                         "4 without",
-    ("ldo", "step_ovs"): "; read 0.4 to 0.7 of the real one on three measured "
-                         "parts: want 2.5 times under with the part's ugf, "
-                         "4 without",
+    ("ldo", "step_dip"): _LDO_STEP,
+    ("ldo", "step_ovs"): _LDO_STEP,
 }
 
 
@@ -431,8 +428,9 @@ def bench(p: dict) -> dict:
     for b in bounds:
         b["why"] += _MARGIN.get((top, b["measure"]), "")
         if top == "ldo" and b["measure"] in ("step_dip", "step_ovs"):
-            b["want"] = {"max": dv / (WANT_LDO_DIP if p.get("ugf")
-                                      else WANT_LDO_DIP_NO_UGF)}
+            b["no_pass"] = ("the model's LDO load step is not proven (it read "
+                            "up to 21 times too small on four measured "
+                            "boards): measure the step")
         elif top == "buck" and b["measure"] == "loop_pm_deg":
             b["want"] = {"min": WANT_BUCK_PM}
         elif top == "boost" and b["measure"] == "loop_pm_deg":

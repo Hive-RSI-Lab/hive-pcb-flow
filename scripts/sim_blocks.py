@@ -25,7 +25,8 @@ reads the board), run side by side through eng.sim.bench, and land in
      open (a pin's ESD r_on) that pass at one end and fail at the other:
      not findings; the note names the end that failed. Also a boost's
      phase margin over its floor: the model's boost loop missed its
-     measurement, so it is never a pass. And any switcher's phase margin,
+     measurement, so it is never a pass; an LDO's load step under its
+     limit the same. And any switcher's phase margin,
      over or under: the netlist does not say which parts are the loop's
      network or the amp's gm, so the bench designed its own],
      "thin"?: [checks that pass, but by less than the model's own error on

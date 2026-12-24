@@ -9,7 +9,7 @@ through the full-run recipe's P0-P4 with a fresh agent, and prints per brief:
   calc_share      share of R/L/C/F values a design-ledger calc backs (0 when
                   there is a netlist but no design ledger; null when the run
                   left no workspace or no netlist, so nothing was measured)
-  sim_blocks      blocks simulated: distinct ids that ran (pass or finding)
+  sim_blocks      blocks simulated: distinct ids that ran and judged something
                   both in the agent's reports/sim_blocks.json and in a re-run
                   of the checkout's sim_blocks here (--no-fetch, sandboxed),
                   out of coverage.blocks; null with no such report or no
@@ -639,11 +639,15 @@ def calc_share(ws: Path, flow: Path | None = None, sb: list[str] | None = None) 
 
 
 def _ran_blocks(path: Path) -> tuple[set, int | None]:
-    """The ids of the blocks that ran (status pass or finding) in a
-    pcb-flow/sim-blocks/1 report, and its coverage.blocks."""
+    """The ids of the blocks that ran and judged something in a
+    pcb-flow/sim-blocks/1 report, and its coverage.blocks. A "reported"
+    block counts when it has judged checks too: an LDO's load step is only
+    ever reported or a finding, beside a voltage that is judged."""
     doc = json.loads(path.read_text())
     ran = {b.get("id") for b in doc.get("blocks") or []
-           if isinstance(b, dict) and b.get("status") in ("pass", "finding")}
+           if isinstance(b, dict) and (
+               b.get("status") in ("pass", "finding")
+               or b.get("status") == "reported" and b.get("checks"))}
     return ran, (doc.get("coverage") or {}).get("blocks")
 
 
@@ -653,7 +657,7 @@ def sim_blocks(ws: Path, flow: Path, sb: list[str] | None = None) -> dict:
                      if p.with_suffix(".bounds.json").is_file()) if sims.is_dir() else []
     out = {"blocks": None, "benches": len(benches), "pass": None}
     # eng/sim's per-workspace report (pcb-flow/sim-blocks/1): a block ran
-    # when its status is pass or finding; coverage.blocks is the denominator.
+    # when it judged something (_ran_blocks); coverage.blocks is the denominator.
     # The agent's workspace wrote it, so the count is only what both it and
     # a re-run here from the same netlist say ran (`claimed` is its own).
     rep = ws / "reports/sim_blocks.json"

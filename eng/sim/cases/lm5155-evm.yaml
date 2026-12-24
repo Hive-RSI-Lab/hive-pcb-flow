@@ -60,11 +60,15 @@ rows:
     metric: loop_fc_hz
     err: 0.44417
     cause: >-
-      Not settled. The crossover fits 0.7 of the model's gain, this
-      board's own load steps fit 0.85 to 0.9 of it, and at 18 V in
-      the crossover is 8 % low instead. The plot's gain falls steeply
-      there and has a kink just past the crossover, at about 2.2 kHz.
-      No factor was added.
+      Most likely the lab's input supply, not the model. The measured
+      gain has a narrow notch at 2.2 kHz, where it crosses zero: 1.9 dB deep
+      at 6 V in, 0.6 at 9 V, 0.4 at 12 V, none at 18 V. Away from it,
+      with typical diode and FET losses put in, the model is within about
+      1.5 dB from 400 Hz to 30 kHz; those losses move the crossover by only
+      5 %. A resonance in the supply, fitted to the 6 V notch alone (1 mF,
+      4.5 uH, 0.22 ohm), gives the other three depths within 0.25 dB and a 6 V crossover of
+      2.23 kHz. The guide does not describe the supply, so nothing was
+      added and the number stays a miss.
     blind: 2946.1
     meas: 2040
     read: 50

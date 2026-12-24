@@ -596,3 +596,15 @@ def test_agent_env_keeps_the_hives_model_alias_pins(tmp_path, monkeypatch):
                 ("ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL")]
     assert "GH_TOKEN" not in env
     assert env["CLAUDE_CONFIG_DIR"] == str(tmp_path / "login")
+
+
+def test_a_block_with_a_reported_check_still_ran(tmp_path):
+    """An LDO's load step is never a pass, so its block is "reported"; its
+    voltage was judged. One with nothing judged does not count."""
+    rep = tmp_path / "r.json"
+    rep.write_text(json.dumps({"coverage": {"blocks": 4}, "blocks": [
+        {"id": "a", "status": "pass"},
+        {"id": "b", "status": "reported", "checks": [{"ok": True}]},
+        {"id": "c", "status": "reported", "checks": []},
+        {"id": "d", "status": "error"}]}))
+    assert db._ran_blocks(rep) == ({"a", "b"}, 4)

@@ -85,6 +85,11 @@ def test_every_kind_found_and_run(report):
     ids = {b["id"]: b for b in rep["blocks"]}
     assert set(ids) == {"reg:U1:+5V", "reg:U2:+3V3", "stage:U3:/AOUT",
                         "prot:D1:+12V", "seq:+12V"}
+    # the LDO's load step under its limit is reported, never a pass
+    ldo = ids.pop("reg:U2:+3V3")
+    assert ldo["status"] == "reported"
+    assert {c["measure"] for c in ldo["reported_checks"]} == {
+        "step_dip", "step_ovs"}
     assert all(b["status"] in ("pass", "finding") for b in ids.values())
     assert rep["coverage"] == {"blocks": 5, "simulated": 5, "judged": 5,
                                "skipped": 0, "ratio": 1.0}
