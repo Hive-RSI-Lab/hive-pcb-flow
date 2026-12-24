@@ -17,8 +17,8 @@ reads the board), run side by side through eng.sim.bench, and land in
      is a finding with "unjudged": true)
      "coverage": {"blocks", "simulated", "judged", "skipped", "ratio"},
      (a block that ran with nothing to judge, or with a bound that
-     straddled its range and no finding, is "reported": simulated, not
-     judged; ratio is simulated / blocks)
+     straddled its range and no finding, is "reported"; it counts as
+     judged when its other bounds passed; ratio is simulated / blocks)
      "findings": [failed checks, with the block and its margin; "ends"
      when judged at both ends of a range, eng.sim.bench],
      "reported"?: [checks judged at both ends of a range the board leaves
@@ -1069,6 +1069,15 @@ def collect(bd: Board, store: ModelStore) -> tuple[list, list, list]:
     return specs, skipped, models
 
 
+def _judged(res: dict) -> bool:
+    """Whether a block's bench judged a bound. "reported" covers two cases:
+    every bound was reported (nothing judged), or some were and the rest
+    passed, as a buck's voltage and dip do beside a loop margin that is
+    only reported."""
+    return res.get("status") in ("pass", "finding") or (
+        res.get("status") == "reported" and bool(res.get("checks")))
+
+
 def run(a) -> tuple[dict, str | None]:
     t0 = time.time()
     inp = sb.resolve_inputs(a)
@@ -1143,7 +1152,7 @@ def run(a) -> tuple[dict, str | None]:
                              "measure": None, "why": s_["why"]})
     done = sum(1 for r in blocks if r.get("status") in
                ("pass", "finding", "unjudged", "reported"))
-    judged = sum(1 for r in blocks if r.get("status") in ("pass", "finding"))
+    judged = sum(1 for r in blocks if _judged(r))
     if blocks and not judged and not findings:
         # benches ran, none judged a bound: nothing passed either
         findings.append({"block": None, "kind": None, "measure": None,
