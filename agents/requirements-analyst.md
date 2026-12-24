@@ -30,7 +30,10 @@ given paths, write outputs, end with the output contract. Keep output ASCII.
    user or a drawing gives numbers, copy them exactly: the size cap as W x H,
    and each hole's x, y, drill and which corner they are measured from. They
    go into constraints `mechanical.outline_max_mm` and
-   `mechanical.mounting_holes`, which check_mounting holds the board to. Under a
+   `mechanical.mounting_holes`, which check_mounting holds the board to.
+   check_brief reads this file against the finished board: write each demand
+   as one sentence with its number (`4 x M3 corner holes`, `four MAX31856`),
+   and mark a wish `ASSUMED`, `SOFT` or `RELAXABLE`. Under a
    binding whose geometry is an OUTPUT (`canonical`, `bounded`), any dimension
    here is a PREFERENCE: write it `RELAXABLE (<binding>)` or say `no HARD cap`
    - unmarked, it binds at P5 and placement optimizes to fit it, which is

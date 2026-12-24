@@ -449,7 +449,9 @@ Consumers per key (script -> phase):
   // Optional: withstand_v_rms / peak_v (Table F.7a), min_clearance_mm /
   // min_creepage_mm (the board's own floor over the tables), inner_min_mm (same
   // inner layer, as solid insulation), solid_min_mm (through the laminate),
-  // column general | printed_wiring. parts: the ONLY parts allowed pins in
+  // column general | printed_wiring, grade_why (a functional barrier over 50 V
+  // rms, 60 V DC or 70.7 V peak is an error without one: say in three words or
+  // more why no one needs protecting). parts: the ONLY parts allowed pins in
   // both domains, each with the ratings that must cover the barrier. floating:
   // nets known to be in no domain (globs); their copper still counts as
   // shortening the path. Mask earns no credit.

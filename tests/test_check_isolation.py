@@ -692,3 +692,57 @@ def test_domain_without_copper_needs_no_pair(tmp_path):
     c = {"isolation": {"domains": doms, "barriers": [BARRIER]}}
     viols, _ = ci.check(board(tmp_path, pads_8mm()), c)
     assert "iso_pair_undeclared" not in kinds(viols)
+
+
+def test_functional_barrier_at_mains_needs_a_reason(tmp_path):
+    pcb = board(tmp_path, pads_8mm())
+    low = {"grade": "functional"}
+    hit = [v for v in ci.check(pcb, iso(barrier=low))[0]
+           if v["kind"] == "iso_grade_low"]
+    assert len(hit) == 1 and hit[0]["severity"] == "error"
+    for ok in ({**low, "grade_why": "both sides are sealed in"},
+               {**low, "working_v_rms": 50}, {"grade": "basic"},
+               {**low, "working_v_rms": 60, "peak_v": 60}):
+        assert "iso_grade_low" not in kinds(ci.check(pcb, iso(barrier=ok))[0])
+    for bad in ({**low, "grade_why": "TBD"},
+                {**low, "working_v_rms": 48, "peak_v": 400}):
+        assert "iso_grade_low" in kinds(ci.check(pcb, iso(barrier=bad))[0])
+
+
+@pytest.mark.parametrize("barrier, hit", [
+    ({"working_v_rms": 750}, True),     # 7.5 mm: 6.7 % to spare
+    ({"working_v_rms": 700}, False),    # 7.0 mm: 14 %
+    ({"min_creepage_mm": 7.9}, False),  # the board's own floor is margin
+])
+def test_thin_margin_is_a_warning(tmp_path, barrier, hit):
+    """8.000 mm apart."""
+    viols, _ = ci.check(board(tmp_path, pads_8mm()), iso(barrier=barrier))
+    thin = [v for v in viols if v["kind"] == "iso_thin_margin"]
+    assert [v["severity"] for v in thin] == (["warning"] if hit else [])
+
+
+def test_near_samples_are_the_boundary_in_reach():
+    """The points a direct path may start from: every one in reach, none beyond."""
+    src = ci.Polygon([(0, 0), (10, 0), (10, 10), (0, 10)], [[(4, 4), (6, 4), (6, 6), (4, 6)]])
+    dst = ci.Polygon([(12, 0), (14, 0), (14, 10), (12, 10)])
+    pts, ds = ci._near_samples(src, dst, 7.0)
+    assert ds.min() == 2 and ds.max() <= 7
+    assert {(10.0, 0.0), (10.0, 10.0), (6.0, 4.0), (6.0, 6.0)} <= {tuple(p) for p in pts}
+    assert pts[:, 0].min() >= 5 - 1e-9
+    assert not len(ci._near_samples(src, dst, 1.0)[0])
+
+
+def test_a_clear_gap_past_metres_of_slotted_edge_is_found(tmp_path):
+    """Five long pairs 3 mm apart with slots between, and one bare pair 5 mm
+    apart: thousands of nearer points are blocked before the one that counts."""
+    body = ""
+    for y in range(0, 70, 14):
+        body += (zone("GND_A", 0, y, 280, y + 4) + zone("GND_B", 0, y + 7, 280, y + 11)
+                 + slot(-3, y + 5, 283, y + 6) + slot(-3, y + 12, 283, y + 13))
+    body += zone("GND_A", 20, 90, 40, 100) + zone("GND_B", 20, 105, 40, 115)
+    pcb = board(tmp_path, body)
+    pcb.write_text(pcb.read_text(encoding="utf-8").replace(
+        "(start -50 -50) (end 50 50)", "(start -40 -40) (end 320 150)"), encoding="utf-8")
+    viols, facts = ci.check(pcb, iso(barrier={"min_creepage_mm": 6.0, "working_v_rms": 50}))
+    assert facts_layer(facts)["creepage_mm"] == pytest.approx(5.0, abs=0.01)
+    assert "iso_creepage" in kinds(viols)

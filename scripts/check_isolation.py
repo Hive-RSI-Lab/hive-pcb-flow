@@ -61,6 +61,12 @@ Findings:
   iso_touching        error    copper of the two domains touches (both nets named)
   iso_clearance       error    outer-layer air gap under the requirement
   iso_creepage        error    outer-layer surface path under the requirement
+  iso_thin_margin     warning  a basic, supplementary or reinforced outer gap
+                               that is over the tables' answer by less than
+                               MARGIN_FRAC: the worst pair per barrier and layer
+  iso_grade_low       error    a barrier graded functional above FUNCTIONAL_V
+                               with no reason in `grade_why`: functional insulation
+                               protects no one from shock
   iso_inner           error/w  inner-layer gap under the rule above
   iso_solid           error/w  through-laminate distance under the rule above
   iso_floating_bridge error    copper in no domain whose two gaps add to less
@@ -113,6 +119,10 @@ SOURCE = SCRIPT
 EPS = 1e-6
 SAMPLE_MM = 0.1        # boundary sampling for legs the nearest point can't take
 MAX_SAMPLES = 4000
+MARGIN_FRAC = 0.10      # a gap this close over its requirement is worth a look
+FUNCTIONAL_V = 50.0     # V rms: over the usual 50 V AC touch limit, a barrier
+                        # that is only functional has to say why
+FUNCTIONAL_DC_V = 60.0  # the same for DC: peak_v given, and no higher than rms
 BARRIER_KEYS = ("name", "between", "standard", "grade", "working_v_rms",
                 "pollution_degree", "material_group", "altitude_m")
 
@@ -251,24 +261,49 @@ def creepage_path(a, b, surf: Surface) -> tuple[float | None, list]:
         limit *= 2.0
 
 
+def _near_samples(src, dst, limit: float) -> tuple[np.ndarray, np.ndarray]:
+    """(points on `src`'s boundary within `limit` of `dst`, their distances).
+    Asks each segment how far off it is. Growing `dst` by `limit` to clip with
+    took a minute and over a gigabyte on a poured board."""
+    segs = []
+    for ring in shapely.get_parts(shapely.boundary(src)):
+        xy = shapely.get_coordinates(ring)
+        segs.append(np.stack([xy[:-1], xy[1:]], axis=1))
+    if not segs:
+        return np.empty((0, 2)), np.empty(0)
+    lines = shapely.linestrings(np.concatenate(segs))
+    shapely.prepare(dst)
+    lines = lines[shapely.dwithin(dst, lines, limit)]
+    if len(lines):      # of a long edge, only the part in reach sets the step
+        cut = max(1.0, float(shapely.length(lines).sum()) / MAX_SAMPLES)
+        xy, of = shapely.get_coordinates(shapely.segmentize(lines, cut),
+                                         return_index=True)
+        same = of[:-1] == of[1:]
+        lines = shapely.linestrings(np.stack([xy[:-1][same], xy[1:][same]], axis=1))
+        lines = lines[shapely.dwithin(dst, lines, limit)]
+    if not len(lines):
+        return np.empty((0, 2)), np.empty(0)
+    step = max(SAMPLE_MM, float(shapely.length(lines).sum()) / MAX_SAMPLES)
+    pts = np.unique(shapely.get_coordinates(shapely.segmentize(lines, step)), axis=0)
+    ds = shapely.distance(dst, shapely.points(pts))
+    near = ds <= limit
+    return pts[near], ds[near]
+
+
 def _direct(a, b, surf: Surface, limit: float):
     """A straight path that isn't the global nearest pair (that one is blocked,
     another pair sees each other). Sampled on both boundaries."""
     best: tuple = (None, [])
     for src, dst in ((a, b), (b, a)):
-        pts = _boundary_samples(src, dst.buffer(limit, quad_segs=4))
-        if not len(pts):
-            continue
-        feet = shapely.get_coordinates(
-            shapely.shortest_line(shapely.points(pts), dst))[1::2]
-        ds = np.hypot(*(pts - feet).T)
-        for i in np.argsort(ds)[:MAX_SAMPLES]:
+        pts, ds = _near_samples(src, dst, limit)
+        for i in np.argsort(ds):        # all: the nearest may all be blocked
             d = float(ds[i])
             if best[0] is not None and d >= best[0]:
                 break
-            p, q = tuple(pts[i]), tuple(feet[i])
-            if surf.clear(p, q):
-                best = (d, [p, q])
+            p = tuple(pts[i])
+            foot = nearest_points(dst, Point(p))[0]
+            if surf.clear(p, (foot.x, foot.y)):
+                best = (d, [p, (foot.x, foot.y)])
                 break
     return best
 
@@ -414,8 +449,13 @@ def _layer_pass(bg, layer, keys, b, req, netmap, surf, viols, report):
     kb = list(side_b)
     tree = STRtree([side_b[k] for k in kb])
     worst: dict = {}
+    thin: list = []
+    # the margin is over the tables: a board's own floor is margin already
+    table = isotables.requirement({k: v for k, v in b.items() if k not in
+                                   ("min_clearance_mm", "min_creepage_mm")})
+    look = limit if b["grade"] == "functional" else limit * (1 + MARGIN_FRAC)
     for ka, ga in side_a.items():
-        for j in tree.query(ga, predicate="dwithin", distance=limit + EPS):
+        for j in tree.query(ga, predicate="dwithin", distance=look + EPS):
             kbb = kb[int(j)]
             if ka[1] is not None and ka[1] == kbb[1]:
                 continue    # a part's own pins: the part's finding, not a gap
@@ -470,6 +510,21 @@ def _layer_pass(bg, layer, keys, b, req, netmap, surf, viols, report):
                 required_mm=checklib.rnd(r["mm"]), creepage_mm=checklib.rnd(length),
                 path=[[checklib.rnd(x), checklib.rnd(y)] for x, y in path],
                 **common, **ex))
+        elif b["grade"] != "functional":
+            for what, got, need in (("clearance", d, table["clearance"]["mm"]),
+                                    ("creepage", length, table["creepage"]["mm"])):
+                if got is not None and need <= got + EPS < need * (1 + MARGIN_FRAC):
+                    thin.append((got / need, what, got, need, na, nb, where, refs))
+    if thin:
+        _, what, got, need, na, nb, where, refs = min(thin, key=lambda t: t[0])
+        viols.append(violation(
+            SCRIPT, "warning", where, layer, na, refs,
+            f"{na} to {nb} on {layer}: {got:.3f} mm {what}, only "
+            f"{got - need:.3f} mm over the {need:.3f} mm barrier {b['name']} "
+            "needs. It passes; a wider gap or a slot leaves room for etch, "
+            "placement and dirt", SOURCE, kind="iso_thin_margin",
+            other_net=nb, barrier=b["name"], measure=what,
+            spacing_mm=checklib.rnd(got), required_mm=checklib.rnd(need)))
 
     # the layer's reading, for the report, on copper outside the spanning parts'
     # own pads (with those in, a 2 mm pin pitch would hide an 8 mm barrier)
@@ -760,6 +815,22 @@ def check(pcb: Path, cons: dict | None,
             raise CheckError(f"barrier {b['name']!r}: {exc}") from exc
 
     viols: list[dict] = []
+    for b in barriers:
+        volts, peak = float(b["working_v_rms"]), float(b.get("peak_v") or 0)
+        dc = 0 < peak <= volts * 1.05
+        over = volts > FUNCTIONAL_DC_V if dc else (
+            volts > FUNCTIONAL_V or peak > FUNCTIONAL_V * 2 ** 0.5)
+        if b["grade"] == "functional" and over \
+                and len(str(b.get("grade_why") or "").split()) < 3:
+            viols.append(violation(
+                SCRIPT, "error", None, None, None, [],
+                f"barrier {b['name']} ({'/'.join(b['between'])}) is graded "
+                f"functional at {volts:g} V rms"
+                + (f", {peak:g} V peak" if peak else "")
+                + ", which protects no one from shock: grade it basic or "
+                "reinforced, or say in grade_why why no one needs protecting "
+                "(both sides are mains, say)", SOURCE, kind="iso_grade_low", barrier=b["name"],
+                working_v_rms=volts))
     rated = iso.get("parts") or {}
     span = spanning_parts(bg, netmap)
     refs_on_board = {p.ref for p in bg.pads_of()}

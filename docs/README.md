@@ -756,6 +756,29 @@ board's outer edge or a mounting hole (`mlcc_flex_zone`): the board bends there
 and the part cracks. A slot between the part and the edge clears it, and so does
 a soft-termination capacitor, named in its value or in parts.json.
 
+`check_brief` (verify suite, #1706) reads the words of requirements.md and of
+the design notes, and compares them with the finished board. It fails
+when a corner the brief wants a mounting hole in has none (`brief_hole_missing`), when
+the board has fewer of a named part or a channel than asked (`brief_part_count`, with
+the channel parts in `reference/brief_counts.yaml`), when the outline or layer count is
+not what section 5 allows (`brief_fact_off`), and when the notes give a count of bottom
+parts or of open connections that the board doesn't have (`notes_count_off`). Two
+temperatures for one trip point are a warning (`notes_two_values`). Only a
+plain demand can fail a board, a sentence made of words the check knows ("four MAX31856
+converters", "4 x M3 corner holes"). A target, an option, a range or a sentence about
+something else (the enclosure, spares) is listed when the board doesn't match it. So is
+a plain one with an unknown word above it (a heading, the line that leads its list in,
+the item it is nested under, its table's head) or after a sentence about another thing
+("The enclosure is a Hammond 1455. Size 120 x 80 mm."), and
+a line on holes, size, layers or a counted part in a form the check can't read.
+Every HARD, must, shall or required line of the file is in `not_judged` with what was
+judged in it: the verify reviewer reads those against the board.
+
+`check_isolation` also fails a barrier above 50 V rms (60 V DC) graded `functional`
+with no reason of three words or more in `grade_why` (`iso_grade_low`), because that grade protects no one from shock, and warns
+when a gap has under 10 % to spare over the tables (`iso_thin_margin`); a gap drawn to
+the board's own larger floor is no thin margin.
+
 `lib_pull` runs the same fit on every footprint it pulls
 (`check_model_fit.fit_footprint`) and writes the fitted `(offset)`,
 `(rotate)` and `(scale)` into the library's `(model ...)`, so a model

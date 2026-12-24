@@ -89,6 +89,7 @@ fixes or generalises the tools the run used.
 | `check_backfeed` | power (inferred) | diode-clamp conduction between power domains (rail state analysis) | test_check_backfeed.py, test_check_reset_drive.py +2 | a powered domain driving current into a domain that can be off (#394, power-domain back-feed). |
 | `check_body_clash` | mechanical | 3D solid intersection | test_body_clash.py, test_checks_s5.py +2 | the parts' 3D bodies fit together on the board (P8 verify suite, #608). |
 | `check_bom_sync` | manufacturing, parts | cross-artifact consistency (one fact, many files) | test_check_bom_sync.py, test_errata_corpus.py +1 | DNP, BOM, CPL and board attributes agree (P8/P9). |
+| `check_brief` | mechanical, requirements | cross-artifact consistency (one fact, many files) | test_check_brief.py, test_nothing_to_judge.py | the finished board against its own brief and its own notes (P8 verify; hive-pcb-flow #1706). |
 | `check_calcs` | - (inferred) | eng/ledger.py (the design ledger rerun) over a KiCad netlist. | test_check_calcs.py, test_design_bench.py +3 | the board's design ledger (design/calcs.yaml) still backs every chosen value (the calc gate, D3). |
 | `check_cap_load` | analog | op-amp stability with a capacitive load (loop phase margin) | test_check_cap_load.py, test_constraints_consumer_keys.py +5 | an op-amp output driving a cable or a big capacitor keeps its phase margin, or has the build-out resistor that gives it back (P8 verify... |
 | `check_connector_fit` | mechanical, parts (inferred) | part geometry against its datasheet drawing | test_body_clash.py, test_checks_s5.py +4 | does each part's metal go where its drawing says? |
@@ -209,6 +210,7 @@ shared engine; a family of one is a parent with a single case.
 - **full-wave field solution (FDTD / FEM)** (5): `lib/emantenna`, `lib/emboard`, `lib/empalace`, `lib/emsolve`, `lib/emvia`
 - **requirement completeness lint** (4): `check_requirements`, `constraints_lint`, `netlist_audit`, `sim_due`
 - **3D solid intersection** (3): `check_body_clash`, `check_mating`, `check_model_fit`
+- **cross-artifact consistency (one fact, many files)** (3): `check_bom_sync`, `check_brief`, `check_fp_attr`
 - **impedance matching network (Smith chart / ABCD)** (3): `check_rf_match`, `lib/rfmatch`, `rf_synth`
 - **solder volume and wetting area (stencil aperture rules)** (3): `check_ep_paste`, `check_paste`, `check_wicking`
 - **spacing tables by working voltage (IPC-2221 / IEC 60664-1)** (3): `check_creepage`, `check_isolation`, `lib/isotables`
@@ -219,7 +221,6 @@ shared engine; a family of one is a parent with a single case.
 - **circuit simulation (SPICE) of a power-entry transient** (2): `lib/pdsource`, `sim_inrush`
 - **copper connectivity graph** (2): `lib/copperpath`, `lib/netconn`
 - **coupled transmission lines (odd/even mode)** (2): `check_diffpair`, `lib/coupledline`
-- **cross-artifact consistency (one fact, many files)** (2): `check_bom_sync`, `check_fp_attr`
 - **fabrication capability limits (minimum feature rules)** (2): `dfm_check`, `lib/castellation`
 - **first-order linear system (one time constant)** (2): `eng.calcs:antialias`, `eng.calcs:rc`
 - **interface contract checking on a connection graph** (2): `eng/contracts`, `lib/pin_contracts`
