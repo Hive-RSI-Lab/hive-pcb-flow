@@ -2624,6 +2624,7 @@ class _Monitor:
         self.used: set = set()
         self.drawn: set = set()
         self.done: set = set()       # the chip's supply pins wired here
+        self.named: set = set()      # nets whose pins here carry their names
         self.pins: dict = defaultdict(list)   # net id -> [(side, x, y)]
         self.edge = {-1: 0.0, 1: 0.0}
         self.odd = False
@@ -4739,12 +4740,314 @@ class _Boost(_Power):
             self.drawn |= {n1.id, n2.id}
 
 
+class _Share(_Boost):
+    """A battery node's supply with load sharing as one wired path. On the top
+    line, left to right: the USB connector, the diode, the rail that diode and
+    battery share, the regulator, its output. Under it the charger, the
+    battery's own line and the battery, with the pass transistor standing
+    between the two lines where it joins them.
+
+    `find` gives up on any pin whose shape isn't known here."""
+
+    def hung(self, n: Net, but=()) -> list:
+        """Every single part from the input to ground: the clamp and the
+        bleeder belong to the path as the capacitor does."""
+        if n is self.feed:
+            return [leg for leg in self.legs(n, but) if len(leg) == 1]
+        return super().hung(n, but)
+
+    def pinned(self, n: Net) -> bool:
+        """Its test points, if any, can be joined by a name on its wire."""
+        return not self.lone(n) or (bool(n.locals) and len(n.names()) == 1)
+
+    def settle(self, n: Net) -> None:
+        """This net is drawn, all but its test points: those carry its name."""
+        lone = {s.key() for s, _p in self.lone(n)}
+        if lone:
+            self.named.add(n.id)
+            self.done |= {(s.key(), p.num) for s, p in n.pins if s.key() not in lone}
+        else:
+            self.drawn.add(n.id)
+
+    def inlet(self, n: Net) -> dict | None:
+        """The connector that brings the input in, all its supply and signal
+        pins down one side: resistors to ground on some, names on the rest."""
+        got = []
+        for s in {s.key(): s for s, _p in n.pins}.values():
+            if not _CONNECTOR.match(s.ref) or s.mirror or s.at[2]:
+                continue
+            pins = [(p, self.net(s, p), s.pin_out(p, self.at)) for p in s.visible_pins()
+                    if not self.spare(s, p)]
+            live = [t for t in pins if not (t[1].ground or t[1].low)]
+            at = {p.num: _local_pin(s, p, self.at) for p, _n, _d in pins}
+            side = live[0][2]
+            if not side[0] or any(d != side or (m.rail and m is not n) for _p, m, d in live):
+                continue
+            own = [p for p, m, _d in live if m is n]
+            top = min(own, key=lambda p: at[p.num][1])
+            legs, names = [], []
+            for p, m, _d in live:
+                if m is n:
+                    continue
+                leg = self.legs(m)
+                if len(leg) == 1 and self.whole(m, {s, leg[0][0][0]}) and len(m.pins) == 2:
+                    legs.append({"pin": p, "net": m, "y": round(at[p.num][1] - at[top.num][1], 4),
+                                 "ups": [], "legs": leg})
+                else:
+                    names.append((p, m))
+            if any(at[p.num][1] < at[top.num][1] for p, _m, _d in live) or len(live) == len(own):
+                continue
+            got.append({"part": s, "pin": top, "legs": legs, "names": names})
+        return got[0] if len(got) == 1 else None
+
+    def charger(self, n_in: Net, n_bat: Net) -> dict | None:
+        """The part between input and battery, drawn half a turn round so that
+        both are its top row: the resistor that sets its current is under the
+        input, its lamp's pin under the battery."""
+        half, got = (0.0, 0.0, 180.0), []
+        for u in {s.key(): s for s, _p in n_bat.pins}.values():
+            if passive_like(u) or _CONNECTOR.match(u.ref) or q_pins(u) or u.mirror or u.at[2]:
+                continue
+            pins = [(p, self.net(u, p), u.pin_out(p, half)[0]) for p in u.visible_pins()
+                    if not self.spare(u, p)]
+            at = {p.num: _local_pin(u, p, half) for p, _n, _d in pins}
+            f: dict = {"part": u, "lows": []}
+            for p, n, d in sorted(pins, key=lambda t: at[t[0].num][1]):
+                legs = self.legs(n)
+                ups = self.lamps(n, n_in)
+                if n is n_in and d < 0:
+                    k, v = "in", p
+                elif n is n_bat and d > 0:
+                    k, v = "bat", p
+                elif (n.ground or n.low) and d > 0:
+                    f["lows"].append(p)
+                    continue
+                elif d < 0 and not n.rail and len(legs) == 1 and len(legs[0]) == 1 \
+                        and self.whole(n, {u, legs[0][0][0]}) and self.pinned(n):
+                    k, v = "prog", {"pin": p, "net": n, "leg": legs[0]}
+                elif d > 0 and not n.rail and len(ups) == 1 and len(ups[0]) == 2 \
+                        and self.whole(n, {u, ups[0][1][0]}) and self.pinned(n):
+                    k, v = "stat", {"pin": p, "net": n, "chain": ups[0]}
+                else:
+                    break
+                if k in f:
+                    break
+                f[k] = v
+            else:
+                if {"in", "bat", "prog", "stat"} <= set(f):
+                    y = [at[p.num][1] for p in (f["in"], f["bat"], f["prog"]["pin"], f["stat"]["pin"])]
+                    if y[0] == y[1] < min(y[2:]) and all(y[1] < at[p.num][1] < y[3] for p in f["lows"]):
+                        got.append(f)
+        return got[0] if len(got) == 1 else None
+
+    def sense(self, n_bat: Net) -> dict | None:
+        """The divider that measures the battery: one part from it to a net,
+        the rest from there to ground."""
+        got = []
+        for s, p in n_bat.pins:
+            if not passive_like(s) or s.ref[:1].upper() != "R":
+                continue
+            _q, n = _other(self.sheet, s, p)
+            if n is None or n.rail or n.ground or n.low:
+                continue
+            legs = self.legs(n)
+            if 1 <= len(legs) <= 2 and all(len(g) == 1 for g in legs) and n.names() \
+                    and self.whole(n, {s, *(g[0][0] for g in legs)}):
+                got.append({"net": n, "up": (s, p), "legs": legs})
+        return got[0] if len(got) == 1 else None
+
+    def find(self) -> dict | None:
+        chip, sheet = self.chip, self.sheet
+        self.feed = None
+        at = {p.num: _local_pin(chip, p, self.at) for p in chip.visible_pins()}
+        pins = [(p, self.net(chip, p), chip.pin_out(p, self.at)) for p in chip.visible_pins()
+                if not self.spare(chip, p)]
+        rails = [(p, n, d) for p, n, d in pins if n.rail and not n.ground and not n.low]
+        lows = [(p, d) for p, n, d in pins if n.ground or n.low]
+        vout = [(p, n) for p, n, d in rails if d == (1, 0)]
+        vin = sorted((p for p, _n, d in rails if d == (-1, 0)), key=lambda p: at[p.num][1])
+        if len(rails) + len(lows) != len(pins) or len(vout) != 1 or not 1 <= len(vin) <= 2 or not lows \
+                or len(rails) != 1 + len(vin) or len({self.net(chip, p).id for p in vin}) != 1 \
+                or at[vin[0].num][1] != at[vout[0][0].num][1] \
+                or any(d == (-1, 0) and at[p.num][1] < at[vin[0].num][1] for p, d in lows):
+            return None
+        n_sys, n_out = self.net(chip, vin[0]), vout[0][1]
+        if n_sys is n_out:
+            return None
+        # the diode from the input, the transistor from the battery
+        dio = [(s, *_other(sheet, s, p), p) for s, p in n_sys.pins
+               if passive_like(s) and s.ref[:1].upper() == "D"]
+        dio = [t for t in dio if t[2] is not None and t[2].rail and not (t[2].ground or t[2].low)]
+        fets = [(s, q_pins(s)) for s, _p in n_sys.pins if q_pins(s)]
+        if len(dio) != 1 or len(fets) != 1 or dio[0][3].name.strip().upper() not in ("K", "-", "C") \
+                or not (dio[0][0].pins and n_out is not dio[0][2]):
+            return None
+        d, dp, n_in, _dk = dio[0]
+        q, roles = fets[0]
+        if q.mirror or any(len(roles[k]) != 1 for k in ("ctl", "drn", "src")):
+            return None
+        ctl, drn, src = (roles[k][0] for k in ("ctl", "drn", "src"))
+        n_bat = self.net(q, drn)
+        if self.net(q, src) is not n_sys or self.net(q, ctl) is not n_in or n_bat is None or not n_bat.rail \
+                or n_bat.ground or n_bat.low or n_bat in (n_in, n_sys, n_out) \
+                or [q.pin_out(p, self.at) for p in (ctl, drn, src)] != [(-1, 0), (0, -1), (0, 1)]:
+            return None
+        inlet, ch, cell = self.inlet(n_in), self.charger(n_in, n_bat), self.jack(n_bat)
+        if inlet is None or ch is None or cell is None or cell["data"] or cell["part"] is inlet["part"]:
+            return None
+        self.feed = n_in
+        self.line = [chip, inlet["part"], ch["part"], cell["part"], q]
+        return {"vin": vin, "vout": vout[0][0], "lows": lows, "in": n_in, "sys": n_sys, "bat": n_bat,
+                "out": n_out, "d": (d, dp), "q": (q, ctl, drn, src), "inlet": inlet, "ch": ch,
+                "cell": cell, "sense": self.sense(n_bat)}
+
+    def draw(self, f: dict) -> None:
+        S, chip, ch = STUB, self.chip, f["ch"]
+        n_in, n_sys, n_bat, n_out = (f[k] for k in ("in", "sys", "bat", "out"))
+        # the way in, its resistors to ground clear of the names beside them
+        j, jp = f["inlet"]["part"], f["inlet"]["pin"]
+        j.mirror = "y" if j.pin_out(jp, self.at)[0] < 0 else None
+        J = self.set(j, jp, (0.0, 0.0))
+        self.done.add((j.key(), jp.num))
+        names = f["inlet"]["names"]
+        gap = snap_up(max(text_w(n.name()) for n in [n_in, *(n for _p, n in names)]) + 4 * S, S)
+        for p, n in names:                       # each on its own pin, not looped past the others
+            e = (round(J[p.num][0] + S, 4), J[p.num][1])
+            self.wire(n, J[p.num], e)
+            self.drop(n, e, (1, 0))
+            self.named.add(n.id)
+            self.done.add((j.key(), p.num))
+        cols, _d = self.reach(1, f["inlet"]["legs"])
+        cols = [(e, leg, round(d - 3 * S + gap, 4)) for e, leg, d in cols]
+        self.serve(1, cols, 0.0, 0.0, 0.0, n_in)
+        self.done |= {(j.key(), e["pin"].num) for e, _l, _d in cols}
+        lamp = ch["stat"]["chain"]
+        x = max([gap, *(d + self.pitch(leg) for _e, leg, d in cols)])
+        xb = snap_up(x + max(self.wide(t[0]) for t in lamp), S)
+        self.wire(n_in, (0.0, 0.0), (xb, 0.0))
+        right = self.rail_row(n_in, xb, 0.0)
+        # the charger on the line under it, half a turn round
+        q, ctl, drn, src = f["q"]
+        yq = 5 * S
+        y1 = snap_up(max(self.under(n_in), yq + 5 * S), S)
+        u, prog, stat = ch["part"], ch["prog"], ch["stat"]
+        r, rp, _n = prog["leg"][0]
+        lx, ly = _local_pin(u, ch["in"], (0.0, 0.0, 180.0))
+        tip = snap_up(xb + 2 * S + self.wide(r) + S, S)
+        at = (round(tip - lx, 4), round(y1 - ly, 4), 180.0)
+        self.b.place(u, at)
+        self.used.add(u.key())
+        P = {p.num: _local_pin(u, p, at) for p in u.visible_pins()}
+        self.wire(n_in, (xb, 0.0), (xb, y1), P[ch["in"].num])
+        a = P[prog["pin"].num]
+        xr = round(xb + 2 * S, 4)
+        self.wire(prog["net"], a, (xr, a[1]))
+        self.name(prog["net"], (round(xr + 2 * S, 4), a[1]))
+        low = self.leg(prog["leg"], xr, a[1], round(a[1] + S, 4))
+        # its lamp, from the input down and back under the charger
+        xl = round(xb - max(self.wide(t[0]) for t in lamp), 4)
+        self.wire(n_in, (xb, y1), (xl, y1))
+        foot = self.chain(lamp, n_in, xl, y1, round(y1 + S, 4))
+        a = P[stat["pin"].num]
+        y = snap_up(max(foot[1], low + 2 * S) + S, S)
+        xs = round(a[0] + S, 4)
+        self.wire(stat["net"], foot, (xl, y), (xs, y), (xs, a[1]), a)
+        self.name(stat["net"], (round(xl + S, 4), y))
+        self.settle(prog["net"])
+        self.settle(stat["net"])
+        self.done |= {(u.key(), p.num) for p in (ch["in"], ch["bat"], prog["pin"], stat["pin"])}
+        # the battery's line
+        b = P[ch["bat"].num]
+        x0 = round(b[0] + 5 * S, 4)              # past the ground pin's own mark
+        x = self.rail_row(n_bat, x0, y1)
+        self.wire(n_bat, b, (x0, y1))
+        sen, end = f["sense"], x
+        if sen:
+            up, upin = sen["up"]
+            n = sen["net"]
+            self.wire(n_bat, (x, y1), (x, round(y1 + S, 4)))
+            foot = self.put(up, upin, (0, -1), (x, round(y1 + S, 4)))
+            node = round(foot[1] + S, 4)
+            self.wire(n, foot, (x, node))
+            xc = x
+            for i, g in enumerate(sorted(sen["legs"], key=lambda g: g[0][0].ref[:1].upper() == "C")):
+                if i:
+                    self.wire(n, (xc, node), (x, node))
+                self.leg(g, x, node, round(node + S, 4))
+                xc, x = x, round(x + self.pitch(g), 4)
+            e = (round(xc + 2 * S, 4), node)
+            self.wire(n, (xc, node), e)
+            self.drop(n, e, (1, 0))
+            self.settle(n)
+            end = round(end + self.wide(up), 4)
+        # the transistor between the lines, the diode before it on the upper one
+        d, dp = f["d"]
+        span = _span(d)
+        xq = snap_up(max(end + S, right + span + 3 * S), S)
+        q.mirror = "x"
+        dx, dy = _local_pin(q, src, self.at)
+        gx, gy = _local_pin(q, ctl, self.at)
+        Q = self.set(q, src, (xq, round(yq + dy, 4)))
+        self.wire(n_sys, (xq, 0.0), Q[src.num])
+        self.wire(n_bat, Q[drn.num], (xq, y1))
+        self.wire(n_bat, (end if sen else x, y1), (xq, y1))
+        if sen:
+            self.wire(n_bat, (round(end - self.wide(up), 4), y1), (end, y1))
+        xd = round(xq - S - span, 4)
+        xg = round(min(xd - S, Q[ctl.num][0] - S), 4)
+        self.wire(n_in, (right, 0.0), (xg, 0.0), (xd, 0.0))
+        self.wire(n_in, (xg, 0.0), (xg, Q[ctl.num][1]), Q[ctl.num])
+        e = self.put(d, dp, (-1, 0), (xd, 0.0))
+        self.wire(n_sys, e, (xq, 0.0))
+        self.done |= {(q.key(), p.num) for p in (ctl, drn, src)}
+        # the battery at the end of its line
+        j2, bp = f["cell"]["part"], f["cell"]["pin"]
+        j2.mirror = "y" if j2.pin_out(bp, self.at)[0] > 0 else None
+        C = self.set(j2, bp, (round(xq + 5 * S, 4), y1))
+        self.wire(n_bat, (xq, y1), C[bp.num])
+        self.done.add((j2.key(), bp.num))
+        for p in f["cell"]["lows"]:
+            if j2.pin_out(p, self.at) == (-1, 0) and C[p.num][1] > y1:
+                self.down(j2, p, C[p.num], -1)
+        # the shared rail and the regulator, its enable tied round its ground mark
+        x = self.rail_row(n_sys, xq, 0.0)
+        side = any(d == (-1, 0) for _p, d in f["lows"])
+        gap = snap_up(text_w("GND") + 4 * S, S) if side and len(f["vin"]) > 1 else 2 * S
+        P = self.set(chip, f["vin"][0], (round(x + gap, 4), 0.0))
+        self.wire(n_sys, (x, 0.0), P[f["vin"][0].num])
+        for p in f["vin"][1:]:
+            self.wire(n_sys, (x, 0.0), (x, P[p.num][1]), P[p.num])
+        self.done |= {(chip.key(), p.num) for p in (*f["vin"], f["vout"])}
+        v = P[f["vout"].num]
+        x = max(self.bank(n_out, self.hung(n_out, but=self.line), v[0], 0.0), round(v[0] + 3 * S, 4))
+        self.wire(n_out, v, (x, 0.0), (x, -S))
+        self.drop(n_out, (x, -S), (0, -1))
+        self.groups = [("USB-C power in" if "TYPE-C" in j.value.upper() or "USB" in j.value.upper()
+                        else "Power in", [j]),
+                       ("Battery charger", [u]), ("Charge lamp", [t[0] for t in lamp if t[0].ref[:1].upper() == "D"]),
+                       ("Battery", [j2]), ("USB or battery", [d, q]), ("Regulator", [chip])]
+        if sen:
+            self.groups.append(("Battery voltage sense", [t[0][0] for t in sen["legs"]]))
+        # a part with every pin on the connector's signals, its supply or ground can only clamp them
+        data = {m.id for _p, m in names}
+        for s in self.sheet.syms:
+            on = [self.net(s, p) for p in s.visible_pins()]
+            if s.is_power or s is j or passive_like(s) or _CONNECTOR.match(s.ref) or None in on:
+                continue
+            if len({n.id for n in on if n.id in data}) > 1 \
+                    and all(n.id in data or n is n_in or n.ground or n.low for n in on):
+                self.groups.append(("Surge protection", [s]))
+        flags = [s for s in self.sheet.syms if s.is_flag]
+        if flags:
+            self.groups.append(("Supply flags for the rule check", flags))
+
+
 def _layout_power(sheet: Sheet, chip: Sym) -> _Power | None:
     """A converter and its main power path as one block; None if any part of
     the shape is missing."""
     if chip.mirror or chip.at[2]:
         return None
-    for kind in (_Power, _Boost):
+    for kind in (_Power, _Boost, _Share):
         m = kind(sheet, chip)
         f = m.find()
         if f is not None:
@@ -5191,6 +5494,10 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
     islands_to_route = []
     for n in signals:
         if not n.pins:
+            continue
+        if mon is not None and n.id in mon.named:
+            wired["labelled"].append(n.name())
+            _stub_labels(dr, n, [(s, p) for s, p in n.pins if (s.key(), p.num) not in mon.done])
             continue
         blocks_on = {owner.get(s.key()) for s, _p in n.pins}
         if len(n.pins) >= 2 and not (len(n.pins) > MAX_LABEL_PINS and len(blocks_on) > 1):
@@ -6204,7 +6511,7 @@ def _block_titles(sheet: Sheet) -> list[tuple[str, list[Sym]]]:
     holes = [s for s in parts if "mountinghole" in s.lib_id.lower() and len(s.pins) <= 1]
     if len(holes) >= 2:
         out.append(("Mounting holes", holes))
-    was = [(s, s.new_at, s.mirror) for s in sheet.syms]
+    was = [(s, s.at, s.new_at, s.mirror) for s in sheet.syms]
     for s in parts:
         mon = _layout_monitor(sheet, s) or _layout_front(sheet, s)
         if mon is None:
@@ -6212,8 +6519,13 @@ def _block_titles(sheet: Sheet) -> list[tuple[str, list[Sym]]]:
                 if _CONNECTOR.match(j.ref):
                     j.mirror = None
             mon = _layout_power(sheet, s)
-        for j, at, mirror in was:    # only asked what it is, not to move it
-            j.new_at, j.mirror = at, mirror
+        if mon is None:
+            for j in parts:          # and a shared supply its charger and transistor
+                if not passive_like(j):
+                    j.at, j.mirror = (*j.at[:2], 0.0), None
+            mon = _layout_power(sheet, s)
+        for j, at, new_at, mirror in was:    # only asked what it is, not to move it
+            j.at, j.new_at, j.mirror = at, new_at, mirror
         for name, own in mon.groups if mon else []:
             if not any(own == had for _t, had in out):       # named already
                 out.append((name, own))
