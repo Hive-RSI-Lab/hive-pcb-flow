@@ -1139,7 +1139,8 @@ def sequence_spec(bd: Board, regs: list[dict], skipped: list):
                       r["p"]["vout"], "input": src["out"] if src else root,
                       "en": en,
                       "cout": r["p"]["cout"] + r["p"].get("cfast", 0),
-                      "iout": r["p"]["iout"]})
+                      "iout": r["p"]["iout"],
+                      "linear": r["p"].get("topology") == "ldo"})
     for r in regs:
         if r not in chain:
             skipped.append({"kind": "sequence", "ref": r["ref"],
