@@ -1,4 +1,4 @@
-## 2026-12-24 - One capacitor's spacing rule was held against the whole board
+## 2026-12-24 [routing][checks] One capacitor's spacing rule was held against the whole board
 
 Lesson: a design rule with a condition is asked for the two items at hand,
 never folded into the board's floor. Folding it in looks safe, because it can
