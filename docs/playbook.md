@@ -28,11 +28,12 @@ will be built, a cost or feature trade the brief did not settle, and the order
 itself (H5: quote, pay). H1 and H2 are reports you write at those points, not
 stops: present them, go on, and rework if an answer comes back no.
 
-**Two looks do wait.** H3 (the parts are placed, nothing is routed) and H4 (the
-routing is done, nothing is ordered) are picture stops: the person sees the
-board and answers before routing starts, and again before an order. See
-"Picture stops" below. Waiting holds only those two steps; do everything that
-doesn't depend on the answer meanwhile.
+**Two points hold the board.** At H3 (the parts are placed, nothing is routed)
+the tools decide: routing starts when `place_judge.py` passes every score, and
+the person looks when they have time. Never ask them to judge a layout. H4 (the
+routing is done, nothing is ordered) still waits for their answer before an
+order; do everything that doesn't depend on it meanwhile. See "Picture stops"
+below.
 
 ## Front door - route the task first
 
@@ -135,6 +136,11 @@ H2 are reports, H3 and H4 wait for the person's look, H5 (pay) is the person's. 
 before moving on - run them when they can run, and before release they must
 pass (the attestation checks that, the phase does not).
 
+Call a board routed only when `scripts/routed.py --pcb <board>` says so:
+`drc_routed` and `verify` have both passed, in full, on this version of the
+file. No open connections is not enough. Quote its `line` with any picture or
+report of the routing.
+
 Machine gates (defined in `reference/gates.yaml`, run via
 `scripts/gate.py --gate <name> <input> --workspace <ws>`):
 
@@ -148,7 +154,7 @@ Machine gates (defined in `reference/gates.yaml`, run via
 | verify | P8 | .kicad_pcb | 8-check suite, error-severity = 0 |
 | sim | P8 | kicad/sims | every bench inside its bounds sidecar |
 | dfm | P9 | .kicad_pcb | exported-gerber DFM, error-severity = 0 |
-| verify_release / dfm_release | P10 | .kicad_pcb | strict: every applicable check must RUN; durable waivers only, each matching a finding |
+| verify_release / dfm_release | P10 | .kicad_pcb | strict: every applicable check must RUN; durable waivers only, each matching a finding. Before running it, `scripts/waiver_bind.py --report reports/verify_release.json --expires <date>` writes the `artifact`, `checker_version` and `expires` it wants on the signed entries, and names those that need a new approval |
 
 Tools that are not gates, run from P4 on (every exported netlist) and
 weighed like any other report:
@@ -158,6 +164,9 @@ weighed like any other report:
   `sim_solve validate`; `sim_solve line` checks a microstrip's Z0 full-wave
   against impedance.py; `sim_solve board` gives the S-parameters of a
   board region (all layers, vias, lumped parts) as a Touchstone file.
+  `--pair I,J` reads two coupled feeds as one pair (even/odd modes):
+  give it for every differential pair's ports, or each feed is fitted
+  as its own line and the mixed-mode S is wrong.
   docs/solvers.md.
 - `scripts/sparam.py check F.sNp` / `fit F.sNp --out F.cir [--verify]`:
   IEEE P370 passivity/reciprocity/causality of an EM or VNA S-parameter
@@ -237,7 +246,9 @@ weighed like any other report:
   (`[{"net", "from", "to", "current_a"}]`), each net's budget, and a USB PD
   input's contract (`pd_source`, or 3 A derived when a PD sink IC is on the
   board). Write budgets at the real current - a 0.5 A budget on a 5 A VBUS
-  passes every piece check_current judges. A cut at a layer change is
+  passes every piece check_current judges. It also warns (`input_unfused`)
+  where a power input or a battery reaches a load with no fuse, PTC, eFuse or
+  current-limited switch in series. A cut at a layer change is
   fixed with `scripts/zone_patch.py --pcb <pcb> --net <net> --region
   x0,y0,x1,y1 --vias N`: a solid PATCH_<net> zone over the pad with N vias
   down to the plane.
@@ -270,6 +281,13 @@ weighed like any other report:
   and the vias a layer change needs, so the architect's figure is the one
   the layout is judged by (copper-model parts in still air; a rating,
   datasheet theta, slug or heatsink entry replaces it).
+- What check_thermal reads off the layout at P8, beyond the rise: a
+  heatsink's `side` and `rect` (bare copper with the mask open under one on
+  the far side, and holes that surround the part), `min_vias_in_pad`, a
+  `min_vias` whose net has copper on no other layer, a `min_vias: 0` that
+  hides a needed via array, parts that pass alone and fail on the copper
+  they share, and a part over 60 C on the bench with no HOT legend within
+  10 mm (`reference/constraints_schema.md`, `thermal`).
 - RF boards' link budget goes through the same command:
   `eng_calc cascade --stage name:gain_db:nf_db[:oip3_dbm] ... [--bw --snr]`
   (Friis NF, gain, Te, IIP3, each stage's share of the noise, and the
@@ -287,7 +305,10 @@ weighed like any other report:
   the band before and after snapping, and an ngspice tolerance Monte Carlo
   with yield (`lib/rfmatch.py`, `lib/tolerance.py`). On the board,
   `check_rf_match` (P8) judges the populated network against constraints
-  `rf_match` (the antenna's zin or s1p and the band): RL >= 10 dB.
+  `rf_match` (the antenna's zin or s1p and the band): RL >= 10 dB. A power
+  stage declares `z_target` with `z_tol_ohm` (an error when the populated
+  network misses it) and `c_shunt` (a warning when the switch node's Coss,
+  capacitors and copper leave the band).
 
 Sidecars (`constraints.json`, `decoupling.json`, `parts.json`, schematic)
 resolve from the board's own directory - keep them beside the board from P5
@@ -344,8 +365,8 @@ scaled by you to the board - not a gate; record how far you took it
   board can measure about itself for cents (rail dividers into spare ADC
   pins, status pins to GPIO, output loopback taps, a console), and the
   test API firmware offers. `scripts/check_observability.py --workspace
-  <ws>` lists each rail as self / test_point / blind and each PG/FAULT/INT
-  as watched or not; weigh it at P4 and P8.
+  <ws>` lists each rail as self / test_point / blind, each PG/FAULT/INT as
+  watched or not, and what lights each LED; weigh it at P4 and P8.
 - **Doubt it** (from P4 on, again after every change): `reference/doubt.md`
   - `scripts/doubt.py ask` puts the library's questions to the board, the
   agent (`agents/doubter.md`) adds its own, each with a check script, and
@@ -414,8 +435,9 @@ On gate fail (exit 1, result JSON has `failing` with coordinates):
 8. Gate passes -> `--commit`, close the loop, proceed.
 
 Special cases:
-- `cleanup_regression` (route_cleanup exit 1): restore the snapshot and
-  continue WITHOUT cleanup - optional by design (see Known limits).
+- `cleanup_regression` (route_cleanup exit 1): no cleanup it tried left DRC
+  as good as before, so the board is as it was. Continue WITHOUT
+  cleanup - optional by design (see Known limits).
 - A fixer reporting `requires_pipeline_rewind` (schematic/library change
   needed after P5): stop the loop, present the tradeoff. Since T8 this is
   usually `add-part`/`swap-part`/`remove-part`, which preserve placement and
@@ -480,25 +502,41 @@ Digest + artifact, never raw logs. Message shape:
   quote table) as paths.
 - The specific question(s), each with a recommended answer - or "none: going
   on" when nothing in it is the person's.
-Then carry on (H3 and H4 hold routing and the order, below). Record an answer
+Then carry on (H3's scores hold routing and H4's answer the order, below). Record an answer
 when one comes: `state.py human --checkpoint <n> --status approved|rejected
 [--note ...]`; a rejection loops the phase with the person's notes as new
 constraints (and a rejected H4 vetoes release).
 
 ## Picture stops (H3 and H4)
 
-The checks say whether a board is legal; a person sees at once that it looks
-wrong. So twice they get pictures and the run waits for the answer:
+The gates say whether a board is legal, which is less than good. So a board has
+to be good at two points, and the person gets pictures at both:
 
-| Stop | When | What waits |
-|---|---|---|
-| H3 | gate `place` passed, no routing yet | `state.py set-phase` into P7 or later |
-| H4 | gate `drc_routed` passed; as early as that, not after P9 | the order (`task_router.py`, `order_submit.py`) |
+| Stop | When | What opens it | What waits |
+|---|---|---|---|
+| H3 | gate `place` passed, no routing yet | every score of `place_judge.py` passes | `state.py set-phase` into P7 or later |
+| H4 | gate `drc_routed` passed; as early as that, not after P9 | the person's answer | the order (`task_router.py`, `order_submit.py`) |
+
+**At H3 nobody waits for the person** (they said on 2026-12-23 that they have
+no time to judge a layout and will look afterwards). `picture_stop.py` runs the
+judge, writes `judge.json` and `map.png` beside the pictures, and puts the
+scores in the message. Send it and go on to routing if they pass. If one fails,
+fix the placement; if one is `unjudged`, state what it needs in
+`constraints.json` (`placement.judge`, `thermal`; `reference/constraints_schema.md`)
+with its real source. Never write a number in just to make a score pass. Any
+edit to the board or its constraints means judging again. What the scores mean
+is in `agents/placement.md`, stage 4.
+
+The person can still say no, at any time. Their no outranks the scores: routing
+is held until each mark is closed with what it became, the board has changed,
+and the new one passes. If routing had started, go back to placement.
 
 1. `picture_stop.py --workspace <ws> --checkpoint 3|4` draws the front, the
    back and 3D views with a lettered grid and numbered spots worth a look, and
    writes `log/stops/<n>/message.md`, which ends with the picture set's number.
-   Send the pictures and that message as they are: plain words, no gate names.
+   Send the pictures and that message as they are: plain words, no gate names,
+   except at H4, where it quotes `routed.py`'s line near the end. If that says
+   NOT ROUTED, never call the board routed when you send it.
    Fix any `warnings` it prints (an unfilled pour) first. (`--pcb B --out DIR` draws any board without
    recording a stop.)
 2. Record what they said, one `--mark` per thing they pointed at, in their
@@ -506,19 +544,19 @@ wrong. So twice they get pictures and the run waits for the answer:
    --shown <picture set number> --note "<their answer>"
    --mark "C4: why is this so far from the chip"`. The number is the one on the
    pictures they answered; an approval of an older set is refused. Only the person's own answer
-   is an answer; never record one for them.
-3. Each mark opens an issue. Fix it, then close it with what it became:
+   is an answer; never record one for them, at H3 either: the scores open it without one.
+3. Each mark opens an issue, and a no without a mark opens one from its note. Fix it, then close it with what it became:
    `state.py issue --id <id> --status fixed --became "<the check, rule or
    constraint that catches it next time>"`, or why it can't be one. Open marks
    hold the release.
 
-The answer belongs to the board in the pictures. Moving, turning, adding or
+An answer belongs to the board in the pictures. Moving, turning, adding or
 removing a part, a changed outline or cutout, a new route, layer change or via,
 a much wider or narrower track, new zigzags or stubs on the same path, or a
 reshaped pour asks for a new look. A nudge under a millimetre, a slightly wider
 track or a tidier version of the same path doesn't (the thresholds are in
 `scripts/lib/stoplib.py`). An approval with no
-pictures behind it is refused. With nobody to ask (a bench or a dry run), use
+pictures behind it is refused. At H4 with nobody to ask (a bench or a dry run), use
 `--status skipped --note "<why>"`: it lets the run on and stays in the history.
 
 A recipe's `human_hold` is the ceremony dial for edits outside a full run:

@@ -58,7 +58,8 @@ def test_no_data_at_all(tmp_path):
     assert [r["jobs"] for r in est["rows"]] == [0, 0, 0]
     assert est["total_typical"] is None and est["steps_without_data"] == ["P0", "P1", "P4"]
     out = ue.table(est)
-    assert out.count("no data yet") == 3 and "$" not in out
+    # a new owner reads one sentence, not a table of empty steps
+    assert out == ue.FIRST_JOB and "|" not in out and "\n" not in out and "$" not in out
 
 
 def test_recipe_steps_and_plan_models():

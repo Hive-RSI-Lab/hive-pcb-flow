@@ -3,8 +3,8 @@
 The whole pipeline is one recipe. Its steps are the phases; its gates are the gate table in docs/playbook.md; the fix loop, the
 checkpoint format and the spawn template are shared with every other verb and stay there. Every gate step is ONE form - `gate.py
 --gate <g> <input> --workspace <ws> --out reports/gate-<g>.json` - run on every attempt, pass and fail: `--workspace` RECORDS the
-result. `set-phase` past a gate with no recorded result warns; H1 and H2 are reports - write, carry on. H3 and H4 wait for the
-person's look (playbook, "Picture stops").
+result. `set-phase` past a gate with no recorded result warns; H1 and H2 are reports - write, carry on. H3 waits for
+the placement's scores and H4 for the person's look (playbook, "Picture stops").
 
 Phase digest: after each phase write 5-10 lines to `log/P<n>-digest.md` and `state.py set-phase`.
 Spawn only what the design's domains need (an RF board gets an RF researcher and RF review emphasis;
@@ -59,7 +59,7 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
   **P3 exit = coverage** (`--phase P3`, at `--screen`, beside P4's start): per IC, thin/empty
   `layout_notes` = gap; mapper + auto-research in BACKGROUND (never P4); re-cover before P5.
 - **P4 Schematic**: one `schematic-block` per sheet from `architecture/sheets.md` (parallel where independent; the root-sheet
-  agent stitches, runs ERC and `netlist_audit`). Gate `erc`, then at once `review_pack.py` (~1 s; wait), and as it exits a fresh `schematic-reviewer` (BACKGROUND) reading
+  agent stitches, runs ERC and `netlist_audit`; the lead reruns `check_requirements`, whose brief-against-design rules need the netlist). Gate `erc`, then at once `review_pack.py` (~1 s; wait), and as it exits a fresh `schematic-reviewer` (BACKGROUND) reading
   `reports/review-pack/INDEX.md`, BESIDE the sim legs and gate `sim_due` (after the P2 join and any CHANGED sheet), never behind a sim fix loop. Errors -> fix loop; warnings
   -> waivers in `reports/erc-waivers.md` or P5/P6 notes (never a part swap or re-review). Each warning on `sim-analyst`'s GATE line is fixed, or waived with a reason AND its
   bench bound + requirement aligned: no open sim warning reaches P5. A part a sim finding changes: once the full reviewer has RETURNED, rerun `review_pack.py`, then a fresh
@@ -69,12 +69,15 @@ it). Spawns go BACKGROUND while research is open (playbook "Wall time").
   the board; generous `--outline auto` at a geometry-OUTPUT binding (a fixed WxH is noted unearned).
 - **P6 Placement**: spawn `placement` (seed -> anneal -> select/repair, <= 8 edit iterations). Gate `place` (approved residuals:
   `reports/place-waivers.json`). At a geometry-OUTPUT binding placement targets the canonical layout, not the outline: after the
-  gate, `board_edit --outline fit --margin M` (+ `planes_gen` if it grew) earns the size. **H3** (waits):
-  `picture_stop.py --checkpoint 3`, send it, record the answer (`state.py human --shown <set>`); `set-phase P7` refuses without one. Silk/refdes collisions are scripted fixes
+  gate, `board_edit --outline fit --margin M` (+ `planes_gen` if it grew) earns the size. **H3**:
+  `picture_stop.py --checkpoint 3` scores it (`place_judge.py`); fix what fails, state what is `unjudged`, send the pictures and go on without waiting for an answer; `set-phase P7` refuses until every score passes. Silk/refdes collisions are scripted fixes
   (`silk_place`, `move_text`); agents verify with a full kicad-cli DRC - never trust one checker.
 - **P7 Routing**: spawn `router` (chain order is board-class dependent - its prompt carries the verified 2L/4L orders). Gate
   `power_route` once the power nets are laid, before `route_auto`, then `drc_routed` at the end. A `placement_adjust_request` takes the SANCTIONED backward edge: snapshot, re-spawn `placement` scoped to the
-  request's refs/region, re-run P7 (`freerouting_retries` guards the loop). Dead end: `state.py cross-spawn`. When the gate
+  request's refs/region, re-run P7 (`freerouting_retries` guards the loop). A `next_seed` in the router's OPEN (opens with no one cause) goes before the request that came with it: snapshot the routed board as
+  `routed-s<N>`, re-spawn `placement` for its "Next seed" step, route again with the same options, and keep the board with fewer unconnected
+  (then fewer DRC errors; a route that died loses; `state.py restore --workspace <ws> --label routed-s<N>` brings the first back). Same guard. Do this before any
+  change of placement strategy or stackup; if the new seed wins, its placement is scored at H3 again. Dead end: `state.py cross-spawn`. When the gate
   passes, send **H4**'s pictures (`picture_stop.py --checkpoint 4`) and start P8 while they look.
 - **P8 Verification**: run the `verify` gate (all 8 checks), then `verify-reviewer` (fresh context) with the summary
   (`reports/checks/summary.json`) + renders. Triage: script-check errors -> fix loop; reviewer errors -> fix loop or a waiver;

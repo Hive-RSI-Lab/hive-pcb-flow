@@ -96,7 +96,11 @@ page covers how an agent runs it inside the Hive.
   --out boards/<name>/reports/sim_board.json`: ngspice over the board's own
   passives and discretes (KiCad 10's bundled libngspice, found by this
   wrapper), with the hand calcs a reviewer would do and a `known_unknowns`
-  list. A review answers each known unknown from a datasheet or states the
+  list. It also errors on a gate driven past its FET's Vgs rating, crystal
+  caps that miss the rated load by over 10 %, and an op-amp or analog switch
+  whose signal leaves the range its supply allows (#1642). Give the signal
+  levels at the connectors in constraints (`line_inputs`, `input_drive`,
+  `interface_levels`), or the last two have nothing to judge. A review answers each known unknown from a datasheet or states the
   margin it rests on; `pcb-flow eng_calc <calc> ...` gives the numbers a written
   margin cites.
 - Every board with a power input also gets its power paths checked:
@@ -105,7 +109,9 @@ page covers how an agent runs it inside the Hive.
   with firmware off, turn-on SOA as a peak junction temperature, hard
   reset), `pcb-flow check_power_path` (in the verify suite: the current each
   pad-track-via chain carries, against the budget, `power_paths` and the
-  PD contract) and `pcb-flow mlcc_dcbias --workspace boards/<name>` (ceramics
+  PD contract; and any power input or battery that reaches a load with no
+  fuse, PTC, eFuse or current-limited switch in series) and
+  `pcb-flow mlcc_dcbias --workspace boards/<name>` (ceramics
   at their DC bias). Put the PD contract in constraints.json as
   `"pd_source": {"contract_v": .., "contract_a": ..}` and the real current
   of each high-current run in `power_paths`; `pcb-flow soa_check` gives a FET's
@@ -145,7 +151,10 @@ page covers how an agent runs it inside the Hive.
   PSRAM) and the ones only the board side can see: the ESP32's supply
   budgeted under the radio's peak current in `constraints.json`, an
   input-only GPIO 34-39 nothing drives or pulls, and an I2C line with no
-  pull-up. Its `targets[].needs` are what
+  pull-up. For any STM32, ESP32 or nRF it also reads which external clock the
+  firmware (`firmware/<board>/`) or constraints `mcu_clocks` turns on, and
+  errors when no crystal or oscillator reaches that pin (#1643).
+  Its `targets[].needs` are what
   a netlist can't settle (antenna keep-out, address straps); weigh each.
   Exit 0 pass, 1 problems, 2 when an ESP32 board's fw (one with
   `constraints`) isn't found: it looks at `--fw`, `$HWDE_FW`, then the fw
@@ -200,15 +209,16 @@ a warning. `doc_check` in its payload lists each one with its file and line.
 ## Checkpoints are reports, except two looks at the board
 
 pcb-flow's checks are tools you run, not a stage machine: `set-phase` warns
-instead of refusing (except into routing before H3 is answered, below), the fix-loop and cross-stage budgets count past zero
+instead of refusing (except into routing before H3's scores pass, below), the fix-loop and cross-stage budgets count past zero
 (`over: true`), `board_init` notes a fixed outline instead of refusing it, and
 release (`attest.py`) needs the gates passed, not the person's sign-off. Going
 past a default is your judgment; record why with `pcb-flow state decision`.
 
 H1 (architecture) and H2 (schematic) are reports you write and keep going. H3
-(parts placed, before routing) and H4 (routed, before an order) wait: the person
-gets pictures from `pcb-flow picture_stop`, and routing or the order starts when
-they have answered (docs/playbook.md, "Picture stops"). Beyond those, bring the
+(parts placed, before routing) waits for the tools: `pcb-flow picture_stop` runs
+`place_judge.py`, routing starts when every score passes, and the person looks
+at the pictures when they have time. H4 (routed, before an order) waits for
+their answer (docs/playbook.md, "Picture stops"). Beyond those, bring the
 person only what is theirs: waiving an error-severity finding on a board that
 will be built, a cost or feature trade the brief didn't settle, and the order
 itself (H5, money). That goes as a short
@@ -284,7 +294,8 @@ designs." Take it as far as each board needs, and record how far:
 - Design the board to see itself (`reference/self-observation.md`): rail
   dividers into spare ADC pins, status pins to GPIO, output loopback taps, a
   USB console. `bin/pcb-flow check_observability --workspace <ws>` lists each
-  rail as self / test_point / blind and each PG/FAULT/INT as watched or not.
+  rail as self / test_point / blind, each PG/FAULT/INT as watched or not, and
+  each LED with what lights it (no_indicator: a board with none).
 - Before the order, a first-spin review (`reference/first-spin.md`): one
   `domain-reviewer` per domain, every margin a number, contingencies on the
   board, every blocker and major answered. `bin/pcb-flow first_spin --workspace
@@ -415,6 +426,23 @@ every board:
   `set_pins`) for each solder jumper on it, and warns when bridging one with
   the default resistor still fitted, or taking the default off with none
   bridged, gives a value the datasheet has no setting for.
+  And it warns when nobody could get at the pin that enters an MCU's
+  bootloader (`boot_entry_unreachable`) or its reset (`reset_unreachable`):
+  no switch, jumper, connector pin, test point, or USB-UART DTR/RTS circuit
+  on the net or one resistor or diode away. A reachable debug port stands in
+  for the boot pin, not for reset. Which pins those are is each family's
+  `way_in` line in the same file; a family without one isn't judged.
+  `check_pinouts` looks at the debug header itself: on a 10-pin Cortex or
+  TC2030 SWD header, a supply pin that is open (`debug_vtref_open`) or on a
+  rail at other volts than the MCU's (`debug_vtref_rail`) is an error,
+  because the probe takes its signal level from that pin.
+  Two more tables in that file hold what a chip assumes before anything has
+  written its registers. `pd_straps`: a TPS25750 or TPS25751's two ADCIN
+  dividers are decoded to the mode they pick, and a pair the datasheet
+  doesn't list, or a mode it gives for another board (one with no EEPROM, or
+  with a host that runs the charger), is a warning. `sense_reset`: a BQ257xx
+  charger whose sense resistor isn't the value it assumes from power-on is a
+  warning; if firmware writes the bit first, say so in a waiver.
 - `check_reset_drive` builds beside it with the same resolver: every FET
   gate, BJT base and part enable (EN, ON, SHDN, SDZ...) an MCU pin reaches,
   directly or through one resistor, must sit at its off level at power-on
@@ -457,6 +485,12 @@ the net is a transmission line, and:
   (USB 90, 100BASE-TX 100), missed is `si_impedance_target`;
 - the net goes through `check_return_path`'s corridor and return-via tests
   with its own rise time (findings keep that check's kinds).
+
+Whatever the net's length, a branch that leaves its longest pad-to-pad path
+and dead-ends more than t_rise / 6 away is `si_stub_long`, unless it ends in
+a terminating resistor. A class-D amplifier's outputs are also held against
+its own audio inputs: more than 1% of the input's peak signal coupled in is
+`classd_aggressor` (`lib/classd.py`; `si.classd_input_v` sets the signal).
 
 Every fast net is also an aggressor: each near-parallel neighbour on its layer
 is solved as a coupled pair (`impedance.coupling`: Bogatin's kb and kf from
@@ -563,6 +597,41 @@ target's parts and copper sitting exactly where the source's land (1.0 = an
 exact stamp). KiCad 10's own Repeat Layout needs the GUI, so pcb-flow does the
 transform itself.
 
+## A gate driver's supply and its lockout
+
+A gate driver holds its outputs off until its supply passes the undervoltage
+lockout, and the threshold has a spread. `check_ratings` (#1629) takes the
+highest rising threshold and warns `driver_uvlo_margin` when the lowest supply
+is under 1.10 times it. The threshold comes from the extraction's `uvlo` field
+(`{pins, rising_max_v, source}`), the supply from constraints `voltages[].min`,
+else a `rail_budget` source's `vout_min_v`, else the rail's nominal, and then
+the message says no minimum was stated. Fact `driver_uvlo` lists every supply
+judged; a driver that could not be judged is named in `not_judged` with what
+to add.
+
+## A part that holds itself in reset
+
+A supervisor or a brown-out reset lets go once its rail passes a threshold, and
+both have a spread. `check_rail_budget` (#1628) takes the threshold's highest
+value and raises `reset_threshold_in_range`, an error, when the rail's lowest
+voltage does not pass it. The threshold is `rail_budget.loads.<ref>.reset_max_v`,
+else the part's extraction (`uvlo`, or a threshold row in volts). The rail's
+lowest is constraints `voltages[].min` or the source's low limit less the drops
+the budget knows, whichever is lower, else the nominal. A part with several
+selectable levels is named in `not_judged` until `reset_max_v` says which one
+is set; a gate driver's lockout stays with `driver_uvlo_margin`.
+
+## A braking motor and its supply
+
+A motor that slows down is a generator, and a supply that can't take current
+back leaves the bus capacitors to hold what it returns. Declare the motor in
+`surge.regen` and `check_surge` (#1634) works out where the bus goes, V =
+sqrt(V0^2 + 2E/C), and holds it against the lowest limit on that net: a surge
+clamp's standoff, an IC pin's absolute maximum, a capacitor's rated voltage or
+a FET's Vdss. Over one is `regen_bus_overvoltage` (error), with the
+capacitance that would hold it. A board with a motor and no `surge.regen` is
+not judged, and nothing warns that it is missing.
+
 ## Amplifier input capacitors and the DC-detect fault
 
 `check_amp_input` (#1612) finds a class-D amplifier with a row in
@@ -608,9 +677,18 @@ pin and a ground via at its ground pad. It also prints an L·dI/dt estimate
 of the overshoot for each line, and for each connector-to-clamp stretch what
 runs beside it in a corridor (same or adjacent layer): the volts the strike
 couples in (M·dI/dt, Grover's partial mutual, by images over a ground plane)
-against the victim pins' abs max (`--parts`, `esd.victim_abs_max_v`). The
+against the victim pins' abs max (`--parts`, `esd.victim_abs_max_v`). A
+capacitor to ground right at each of the victim's pins is counted
+(`terminated`): the pin is held to the most a lossless L-C can ring to, so
+a line it keeps under its limit is not reported. The
 corridor's width is a judgement derived from those volts (`esd.corridor_mm`,
-`esd.corridor_v`). `constraints.json` `esd.internal`, `esd.exempt_nets`,
+`esd.corridor_v`). A pin header or small JST counts as internal by its
+footprint, but one of up to 10 pins with signal pins straight on an IC and
+no clamp gets one warning (`esd_header_unclamped`) until `esd.internal` says
+it stays inside a housing; programming headers are left out. The pin beside
+those signals that is a regulator's bare output is `check_backfeed`'s
+(`regulator_output_on_connector`: a host may drive it from its own supply;
+`backfeed.load_only` clears it). `constraints.json` `esd.internal`, `esd.exempt_nets`,
 `esd.clamps` and `esd.level_kv` tune the rest. Each clamp is also rated
 from its datasheet row in `reference/esd_clamps.yaml`: its capacitance
 against the interface's per-line budget (USB full and high speed,
@@ -654,12 +732,33 @@ limits declared, no height is judged. Parts with no model are listed in
 `not_judged`: a board with few models is hardly judged, so read that list. The
 visual half is `agents/mech-reviewer.md` with `render.py --views mech`.
 
+`check_mounting` (verify suite, #1088, #1593, #1644) asks how the board is held and
+whether it fits its case. It warns when a board big enough to need screws has no
+place for one (`no_mounting_holes`), and when copper on a net other than ground
+or the hole's own lies under a screw's head or washer (`copper_under_washer`): a
+washer is one drill diameter in radius unless a `placement.keepouts` rect that
+names the hole says otherwise. State the case in constraints and it is compared
+too: `mechanical.outline_max_mm` (`outline_over_cap`, a warning) and
+`mechanical.mounting_holes` (`mounting_pattern_mismatch`, an error). Neither is
+judged when it isn't declared. On a board of any size it also warns about each
+ceramic capacitor of 0805 or longer, and each BGA, with a pad under 5 mm from the
+board's outer edge or a mounting hole (`mlcc_flex_zone`): the board bends there
+and the part cracks. A slot between the part and the edge clears it, and so does
+a soft-termination capacitor, named in its value or in parts.json.
+
 `lib_pull` runs the same fit on every footprint it pulls
 (`check_model_fit.fit_footprint`) and writes the fitted `(offset)`,
 `(rotate)` and `(scale)` into the library's `(model ...)`, so a model
 EasyEDA misplaced is fixed before any board takes the footprint (the
 pull's `model_fit` report; `--no-model-fit` skips it). A model no
 placement fits is left as it was and listed in `model_fit.left`.
+
+Footprints name the `.wrl`, but the STEP export draws the `.step` of the same
+name, and EasyEDA's two files often have different origins (31 of 59 parts on
+three boards, a TO-252 by 5.1 mm). `lib_pull` moves such a STEP onto its
+`.wrl` (`step_refit.py`; report `step_refit`, `--no-step-refit` skips it), and
+`check_model_fit` warns on a board that names one (`model_step_off`). For a
+library pulled earlier, run `step_refit.py --lib lib/<name>.pretty`.
 
 The hit: EasyEDA's TYPE-C-31-M-12 model, as `lib_pull` fetches it for
 lite-main J1, sits 2.2 mm off its footprint. Its shell legs and pegs miss
@@ -752,6 +851,21 @@ with that copper or without it.
   layer of a drawing of the footprint's that spans the pieces: the bridge,
   moved off copper. A group with fewer than two of its pads on the board
   isn't judged.
+- `check_net_tie` also judges any copper a footprint draws beside its pads,
+  net tie or not (`etched_copper_no_net`, #1645). KiCad gives a drawing no
+  net, and one written into the file changes nothing. A piece that joins
+  pads of two or more nets is an error, unless one net-tie group holds all
+  of those pads. A piece on one net's pads is a warning (DRC reports it
+  against its own pad), and so is a floating one, which DRC passes. Copper
+  inside a pad's own shape is the pad's: draw a tab, a heatsink or an
+  antenna as a custom pad. Logos, with no pads, aren't judged.
+- `net_tie_gap` (the same check, an error) is a slot inside one piece of a
+  net tie's copper, such as between two turns of a printed coil, narrower
+  than the fab's clearance for the board's layer count and copper weight.
+  The fab can leave it closed, which shorts the turn. DRC and the gerber
+  clearance check compare separate pieces, so neither measures it. Edges
+  count as a slot when the way between them along the outline is over 3
+  times that clearance. The fault is in the footprint: widen the slot there.
 - A fab's E-test knows a net by its IPC-D-356 name, and kicad-cli names the
   nets of a tie apart, so the tester reads the tie's copper as a short and
   fails a good board. `fab_export` gives the nets of each tie one name where
@@ -773,7 +887,36 @@ deleted them. Both boot pins were left floating with every gate green.
 Update the footprint from its library to put the bridge back. A jumper
 meant to be open takes an Open variant, which has no `net_tie_pad_groups`.
 Planted fault `net-tie-open`: blinky2 gains a jumper strapping /BOOT0 to GND
-with its bridge on F.SilkS.
+with its bridge on F.SilkS. `etched-copper-no-net` is the same jumper with
+its bridge on copper and no `net_tie_pad_groups`, and `net-tie-gap` a printed
+hairpin with a 0.10 mm slot on a 2-layer board, where the fab needs 0.127 mm.
+
+## A chip's own capacitors
+
+`check_pin_caps` (verify suite) finds, by pin name in the board's netlist, the
+pins that need a capacitor close by, and measures pad to pad to the nearest one
+on the net. `check_decoupling` judges only the pairs in `decoupling.json`; this
+check works without the pair being listed. Kind `pin_cap_far`, with a `role`:
+
+- `supply`: VCC, INTVCC, VREG, VCAP, DVDD, BST or BOOT where the net joins only
+  that chip, capacitors and test points, so the chip makes the supply itself.
+  A warning past 5 mm, an error past 10 mm. A bootstrap pin counts only when
+  its capacitor's other end isn't ground, so an MCU's BOOT0 is left alone.
+- `timing`: COFF, CT, SS, TIMER on a net of passives. A warning past 8 mm.
+- `filter`: AIN, ADC, INA+ and IN+ with a capacitor to ground. A warning past
+  7.5 mm. A port pin with several functions is listed in `not_judged`.
+
+A pair with its own `max_dist_mm` in `decoupling.json` is judged there instead.
+Planted fault `bst-cap-far`: usbbuck4's bootstrap capacitor moved past the
+inductor (issues #2124, #1624).
+
+Kind `pin_cap_return` (a warning) is about where a driver's supply capacitor
+returns to. An LM3409's VCC capacitor goes to VIN, but with a FET of more than
+30 nC of gate charge it goes to CSN, or the gate current trips the peak
+current comparator. The parts, pins, limits and pages are rows in
+`reference/cap_returns.yaml`, and the FET's gate charge comes from its
+datasheet record or its parts.json row (`--parts`). A FET with neither is
+listed in `not_judged`. Planted fault `vcc-cap-return` (issue #2126).
 
 ## A USB device's PHY
 
@@ -804,6 +947,13 @@ built on it):
   pull-up ECN, 7.1.5.1). A Blue Pill's 10 k fails, and so does a pull-up to
   VBUS. An extra pull-up beside a PHY's own is a warning, and a pull-up on
   D- is an error.
+- the connector's D+ on the PHY's D+ pin and D- on its D- pin. Crossed is
+  an error `usb_dp_dm_swapped`: the board powers up and the host never sees
+  it. The pin's line comes from its name (UD+, USB_DP, USBDM_DN1) or, for a
+  pin named for its port, from the row's `dp_pin`/`dm_pin` (PA12 and PA11 on
+  an STM32, IO20 and IO19 on an ESP32-S3). A part that can swap the pair
+  itself (Microchip's USB251xB hubs, register FAh) has a `pair_swap` in its
+  row and gets a warning. Fault `usb-pair-swapped` (issue #1636).
 - on USB-C (a connector with CC pins), both D+ pins (and both D-) joined,
   and on a sink each CC pin's total Rd 5.1 k +/-20%, internal Rd included
   (Type-C R2.5 Table 4-28). That catches a bare receptacle with none, and a
@@ -889,6 +1039,9 @@ then routes what is still unconnected. It is a grid maze router that works
 at the board's own rules: it joins pads, stubs and cut-off pour pieces (with
 a via into the plane), and frees a walled-in pad by ripping the fewest
 signal nets in the way. It never rips pour nets or nets with a width rule.
+Each route it finds is straightened before it is drawn: a staircase of
+one-cell steps becomes one diagonal and one straight piece where the search
+could have gone that way for no more cost.
 Run it alone on any routed board (`pcb-flow route_finish --pcb ... --dry-run`
 first). Its `failed` connections have no path at the rules, which makes
 them a placement or topology finding, unless the reason names `--max-nodes`:
@@ -907,7 +1060,12 @@ protected copper (`constraints.json` diff pairs by default), and stops when a
 round closes nothing. Before it stops it routes the failing connections and
 the open ones near them together (`route_edit`'s `route_group`), and keeps
 that only if fewer stay open (`facts.grouped`). Its `facts` give the count left, the failing connections
-and nets, and what to try next, so there is no chunk log to read. Each chunk
+and nets, and what to try next, so there is no chunk log to read. Both scripts
+also keep what each run of a board ended with in `route_runs.jsonl` beside it.
+When two runs in a row end within 10% of the one before, `facts.stalled` says
+another run won't help: change the placement, or the nets and loops that cross
+there. The count goes on in a copy in the folder next to it and when some parts
+moved, and leaves out runs that tried only part of what is open. Each chunk
 goes through `--runner` (`heavy --quick` where `heavy` exists, else run
 directly).
 

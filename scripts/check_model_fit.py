@@ -81,6 +81,14 @@ Findings, one per footprint per kind, kind:
                      footprint's LCSC field. A part whose row states no
                      such height is not judged (counted in facts), nor is a
                      model already found floating or in the board.
+  model_step_off     warning (#1657), one per model file: the board names a
+                     .wrl and the .step of the same name beside it, which
+                     the STEP export swaps in, stands MIN_SHIFT_MM or more
+                     elsewhere, is turned, or is another body, so the
+                     enclosure is fitted to a part that isn't there.
+                     step_refit.py moves it. KiCad's own library is not
+                     judged; a pair that can't be compared is in facts
+                     step_not_judged.
   model_case_mismatch
                      warning (#1592): the model's file name names one chip
                      case (0402, or 1005Metric read as 0402) and the
@@ -1012,6 +1020,41 @@ def judge_part(row: dict, mesh, offset, scale, rotate, back, path: str
 
 # ------------------------------------------------------------ the check
 
+def step_twins(named: dict[Path, list], facts: dict) -> list[dict]:
+    """model_step_off for each .wrl the board names whose .step stands
+    elsewhere (step_refit.compare)."""
+    import step_refit
+    stock = [d.resolve() for d in stock_dirs()] if named else []
+    out = []
+    for f, (path, pos, layer, refs) in named.items():
+        step = step_refit.twin(f)
+        if step is None or any(d in f.resolve().parents for d in stock):
+            continue
+        try:
+            got = step_refit.compare(f, step)
+        except (OSError, ValueError, KeyError) as exc:
+            facts.setdefault("step_not_judged", {})[step.name] = \
+                f"{type(exc).__name__}: {exc}"
+            continue
+        facts["steps_checked"] = facts.get("steps_checked", 0) + 1
+        if got["state"] == "ok" or (got["state"] == "off" and not got["turn"]
+                                    and got["off_mm"] < MIN_SHIFT_MM):
+            continue
+        fix = "run step_refit.py --lib on the footprint library" \
+            if got["state"] == "off" else \
+            "put the right STEP beside the .wrl, standing where it does"
+        refs = sorted(set(refs))
+        some = ", ".join(refs[:6]) + (f" and {len(refs) - 6} more"
+                                      if len(refs) > 6 else "")
+        out.append(checklib.violation(
+            SCRIPT, "warning", pos, layer, None, refs,
+            f"{some}: {step.name}, which the STEP export draws in place of "
+            f"the .wrl: {got['msg']}. Fix: {fix}", SOURCE,
+            kind="model_step_off", model_path=path, fix=fix,
+            **{k: got[k] for k in ("off_mm", "shift_mm", "turn") if k in got}))
+    return out
+
+
 def check(pcb: Path, constraints: dict | None = None,
           parts: dict[str, dict] | None = None) -> tuple[list[dict], dict]:
     resolve = resolver(pcb)
@@ -1023,6 +1066,7 @@ def check(pcb: Path, constraints: dict | None = None,
     cache: dict = {}
     board = _Board(pcb)
     viols = []
+    named: dict[Path, list] = {}   # .wrl file -> [path, pos, layer, refs]
     for ref, pos, angle, back, pads, models in footprints(pcb):
         for path, offset, scale, rotate, hidden in models:
             facts["models"] += 1
@@ -1034,6 +1078,9 @@ def check(pcb: Path, constraints: dict | None = None,
                 if path not in facts["missing"]:
                     facts["missing"].append(path)
                 continue
+            if f.suffix.lower() == ".wrl":
+                named.setdefault(f, [path, pos, "B.Cu" if back else "F.Cu",
+                                     []])[3].append(ref)
             key = (str(f), offset, scale, rotate, back,
                    tuple((n, t, p.wkt) for n, t, p in pads))
             if key not in cache:
@@ -1099,6 +1146,7 @@ def check(pcb: Path, constraints: dict | None = None,
                     None, [ref], f"{ref}: 3D model {name}: {h['msg']}. "
                     f"Fix: {fix}", SOURCE, kind=h["kind"], model_path=path,
                     fix=fix, **extra))
+    viols += step_twins(named, facts)
     for ref in pending:
         facts.setdefault("mount_heights_not_judged", {})[ref] = \
             "no shown, readable 3D model for this part on the board"

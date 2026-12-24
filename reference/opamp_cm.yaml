@@ -9,6 +9,12 @@
 # source: where the number came from. `verified: false` means typed from
 # memory of the datasheet, not re-read: the finding says so, and the review
 # that relies on it reads the datasheet once and flips it (with the date).
+#
+# vout: how far the output swings, for sim_board's opamp_headroom (#1642):
+# rows of {rl_ohm, lo, hi}, the guaranteed output at that load as offsets
+# from V- and V+, like vcm. Several loads give several rows: a stage is held
+# to the largest rl_ohm its load is not lighter than. A part whose datasheet
+# gives no output limit has no vout and is held to its supply pins only.
 parts:
   - match: '^LMV(331|393|339)'
     kind: comparator
@@ -22,6 +28,8 @@ parts:
     kind: opamp
     vcm: [0.5, -2.0]
     source: TI SBOS855E (OPA1677/OPA1678/OPA1679, rev Dec 2022) 6.5 VCM (V-)+0.5 to (V+)-2
+    vout:
+      - {rl_ohm: 2000, lo: 0.8, hi: -0.8}
     verified: 2026-10-30
   - match: '^(LM|LMC|KA|TL)?(393|339|2903|2901|139|239|293)'
     kind: comparator
@@ -31,35 +39,70 @@ parts:
   - match: '^(LM|KA|HA17)?(358|324|2904|2902|321|158|258|124)([^0-9]|$)'
     kind: opamp
     vcm: [0.0, -1.5]
-    source: TI SLOS068 (LM358/LM2904) VICR 0 to VCC-1.5 at 25 C (VCC-2 over temperature)
-    verified: false
+    source: >-
+      TI SLOS068AB (LM358/LM2904, rev Oct 2024) VCM V- to (V+)-1.5 at 25 C,
+      (V+)-2 over temperature; VOH VCC-1.5 at VS 5 V and RL 2 kohm (3 to 4 V
+      under the rail at VS 30 V), VOL 20 mV with the load to V-
+    vout:
+      - {rl_ohm: 2000, lo: 0.02, hi: -1.5}
+    verified: 2026-12-23
   - match: '^TL0[78][1-4]'
     kind: opamp
     vcm: [4.0, -4.0]
-    source: TI SLOS080 (TL07x) VICR min +-11 V at +-15 V
-    verified: false
+    source: >-
+      TI SLOS080W (TL07xC, rev Jul 2025) VCM min +-11 V and VOM min +-12 V at
+      RL 10 kohm, +-10 V at RL 2 kohm, all at +-15 V; the TL07xH goes further
+    vout:
+      - {rl_ohm: 10000, lo: 3.0, hi: -3.0}
+      - {rl_ohm: 2000, lo: 5.0, hi: -5.0}
+    verified: 2026-12-23
   - match: '^(NE|SA|SE)?553[24]'
     kind: opamp
     vcm: [3.0, -3.0]
-    source: TI SLOS075 (NE5532) VICR min +-12 V at +-15 V
-    verified: false
+    source: TI SLOS075K (NE5532, rev Dec 2025) VICR min +-12 V at +-15 V; no output swing limit given
+    verified: 2026-12-23
   - match: '^OPA[0-9]?134'
     kind: opamp
-    vcm: [2.5, -2.5]
-    source: TI SBOS057 (OPA134/2134/4134) VCM (V-)+2.5 to (V+)-2.5
-    verified: false
+    vcm: [2.5, -3.5]
+    source: TI SBOS058B (OPA134/2134, rev Nov 2024) VCM (V-)+2.5 to (V+)-3.5
+    vout:
+      - {rl_ohm: 10000, lo: 0.5, hi: -1.2}
+      - {rl_ohm: 2000, lo: 1.2, hi: -1.5}
+    verified: 2026-12-23
   - match: '^OPA161[12]'
     kind: opamp
-    vcm: [1.5, -1.5]
-    source: TI SBOS450 (OPA1611/OPA1612) VCM (V-)+1.5 to (V+)-1.5
-    verified: false
+    vcm: [2.0, -2.0]
+    source: TI SBOS450C (OPA1611/OPA1612, rev Aug 2014) VCM (V-)+2 to (V+)-2
+    vout:
+      - {rl_ohm: 10000, lo: 0.2, hi: -0.2}
+      - {rl_ohm: 2000, lo: 0.6, hi: -0.6}
+    verified: 2026-12-23
+  - match: '^OPA[24]?171'
+    kind: opamp
+    vcm: [-0.1, -2.0]
+    source: TI SBOS516H (OPA171/2171/4171, rev Jun 2024) VCM (V-)-0.1 to (V+)-2
+    vout:
+      - {rl_ohm: 10000, lo: 0.35, hi: -0.35}
+    verified: 2026-12-23
+  - match: '^OPA2?333'
+    kind: opamp
+    vcm: [-0.1, 0.1]
+    source: TI SBOS351E (OPA333/2333, rev Dec 2015) VCM (V-)-0.1 to (V+)+0.1
+    vout:
+      - {rl_ohm: 10000, lo: 0.05, hi: -0.05}
+    verified: 2026-12-23
   - match: '^MCP600[1-4]'
     kind: opamp
     vcm: [-0.3, 0.3]
     source: Microchip DS20001733 (MCP6001/2/4) VCMR VSS-0.3 to VDD+0.3
-    verified: false
+    vout:
+      - {rl_ohm: 10000, lo: 0.025, hi: -0.025}
+    verified: 2026-12-23
   - match: '^TLV900[1-4]'
     kind: opamp
     vcm: [-0.1, 0.1]
     source: TI SBOS833 (TLV900x) VCM (V-)-0.1 to (V+)+0.1
-    verified: false
+    vout:
+      - {rl_ohm: 10000, lo: 0.02, hi: -0.02}
+      - {rl_ohm: 2000, lo: 0.055, hi: -0.055}
+    verified: 2026-12-23

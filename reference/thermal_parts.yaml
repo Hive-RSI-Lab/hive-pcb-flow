@@ -882,3 +882,7 @@ families:
   - {match: '^XL[0-9]{4}', what: buck converter}
   - {match: '^A4988|^TMC2[0-9]{3}', what: stepper driver}
   - {match: '^L298|^L293', what: bridge driver}
+  - {match: '^TPA3[0-9]{3}', what: class-D audio amplifier}
+  - {match: '^TAS5[0-9]{3}', what: class-D audio amplifier}
+  - {match: '^MAX98[0-9]{3}', what: class-D audio amplifier}
+  - {match: '^PAM8[0-9]{3}', what: class-D audio amplifier}

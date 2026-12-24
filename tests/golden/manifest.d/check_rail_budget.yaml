@@ -12,3 +12,14 @@ mutants:
     expect:
       kind: rail_budget_short
       ref: U1
+  reset-threshold-over-rail:
+    board: blinky2
+    script: mutations/reset_threshold_over_rail.py
+    check: check_rail_budget
+    defect: >-
+      SIDECAR fault + board edit: U1 is extracted as an MCU whose brown-out
+      reset can release as high as 3.25 V, on a +3V3 that its AMS1117 can hold
+      as low as 3.201 V; each part is inside its own datasheet (#1628)
+    expect:
+      kind: reset_threshold_in_range
+      ref: U1

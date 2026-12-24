@@ -67,6 +67,17 @@ Per net in constraints.json["high_speed"]:
     entry's t_rise_ns (a periodic line, not a uniform one), no stackup or
     field solver, and a net with no target.
 
+ 9. Ground copper off the signal corridors (#1631, lib/groundlegs.py has the
+    limits and what is left alone): power_loop_no_plane, the ground on the
+    layer next to an inductor, a transformer or a declared hot loop covers
+    under 90% of its courtyard (error; warning on a 2-layer board, where the
+    other side also carries tracks); plane_edge_near, a fast net runs over
+    3 mm within 20 dielectric heights of its ground plane's outer edge
+    (warning); stitch_pitch_sparse, ground pour on two layers with an area
+    farther than lambda/20 from a via joining them (warning). Fast nets are
+    the entries below and check_si's transmission lines. These run with no
+    high_speed entry too, and their facts are in "ground".
+
 Unavoidable single-item plane punctures are EXCISED from the deficit before
 judging it: the annular clearance void around any single via (the signal's
 own transition via, and lone other-net vias whose antipad merely nicks the
@@ -88,6 +99,8 @@ constraints.json["high_speed"] entries:
      "t_rise_ns": 1.0,               # optional -> r = c/(f_knee*20)
      "return_via_radius_mm": 2.0,    # optional explicit r (wins over t_rise)
      "z0_ohm": 50, "z0_tol_pct": 10} # optional, judged over a hatch only
+constraints.json["power"] entries, optional:
+    {"net": "/SW", "switch_node": {"hot_loop": ["C1", "U1"]}}  # rule 9
 """
 from __future__ import annotations
 
@@ -105,6 +118,7 @@ from shapely.ops import linemerge, unary_union
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import checklib  # noqa: E402
 import geom  # noqa: E402
+import groundlegs  # noqa: E402
 import impedance  # noqa: E402
 from checklib import CheckError, violation  # noqa: E402
 
@@ -683,10 +697,15 @@ def run(argv=None):
         checked.append(facts)
 
     not_judged = [why for f in checked for why in f.pop("not_judged", [])]
+    vs, ground, left_out = groundlegs.judge(bg, args.pcb, cons)
+    violations.extend(vs)
+    not_judged.extend(left_out)
+    judged = checked or any(ground.values())
     payload = checklib.report(
-        SCRIPT, args.pcb, violations, checked=checked,
-        nothing_to_judge=None if checked else
-        "no high_speed entries in constraints", not_judged=not_judged)
+        SCRIPT, args.pcb, violations, checked=checked, ground=ground,
+        nothing_to_judge=None if judged else
+        "no high_speed entries in constraints, and no inductor or fast net on "
+        "the board", not_judged=not_judged)
     return payload, args.out
 
 

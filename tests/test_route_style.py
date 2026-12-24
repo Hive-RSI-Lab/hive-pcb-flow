@@ -1,20 +1,26 @@
 """check_route_style + the fixed review render set (competitive-research item 9).
 
 The owner's routing rule (2026-10-08) - straight and 45-degree traces, no
-needless arcs - scored from the .kicad_pcb: arcs and off-angle segments are
-ERRORS (waivable per net), needless jogs stay warnings:
+needless arcs - scored from the .kicad_pcb: curves and off-angle segments are
+ERRORS (waivable per net); jogs, chopped-up traces and odd widths are warnings
+one at a time and errors in number (2026-12-21); rounded corners pass:
 
   - the golden blinky2 is clean (score 1.0), the frozen bb_adc fixture board
     scores exactly 4 off-angle segments + 2 jogs      -> test_frozen_*
   - each style is caught on its own synthetic board, and its look-alike that
     must NOT be caught sits on the same board         -> test_arc_*, test_angle_*,
-                                                        test_jog_*
+                                                        test_jog_*, test_split_*
+  - rounded corners and tuning bumps pass, curves do not -> test_corner_*,
+                                                        test_curve_*
+  - small features fail in number, per net and per board -> test_few_*,
+                                                        test_board_*
   - verify_all runs it on the board alone; the off-angle errors fail it, a
     per-net waiver on every erroring net passes it  -> test_verify_all_*
   - render.py --views review is the fixed set top,bottom,iso -> test_review_*
 """
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
 
@@ -62,14 +68,16 @@ def _hits(payload, style):
 def test_frozen_golden_is_clean():
     p = _score(BLINKY)
     assert p["status"] == "pass"
-    assert p["style"] == {"segments": 79, "arcs": 0, "off_angle": 0, "jogs": 0,
-                          "flagged": 0, "score": 1.0}
+    assert p["style"] == {"segments": 79, "arcs": 0, "corners": 0,
+                          "off_angle": 0, "jogs": 0, "splits": 0,
+                          "width_steps": 0, "flagged": 0, "score": 1.0}
 
 
 def test_frozen_bb_adc_scores_exactly():
     p = _score(BB_ADC)
-    assert p["style"] == {"segments": 73, "arcs": 0, "off_angle": 4, "jogs": 2,
-                          "flagged": 6, "score": 0.918}
+    assert p["style"] == {"segments": 73, "arcs": 0, "corners": 0,
+                          "off_angle": 4, "jogs": 2, "splits": 0,
+                          "width_steps": 0, "flagged": 6, "score": 0.918}
     assert {(v["style"], v["severity"]) for v in p["violations"]} == {
         ("angle", "error"), ("jog", "warning")}
     assert {v["kind"] for v in p["violations"]} == {"route_style"}
@@ -120,6 +128,188 @@ def test_jog_flagged_real_sidestep_and_via_joint_kept(tmp_path):
     p = _score(_board(tmp_path, small + wide + at_via + split))
     assert [it["uuid"] for it in _hits(p, "jog")] == ["j2"]
     assert p["style"]["jogs"] == 1
+    # the run chopped in three is a finding of its own, at its two joints
+    assert sorted(it["pos"] for it in _hits(p, "split")) == [
+        [205.0, 270.0], [207.0, 270.0]]
+
+
+def _arc(a, mid, b, w=0.25, uid="arc"):
+    return (f'\t(arc (start {a[0]} {a[1]}) (mid {mid[0]} {mid[1]})'
+            f' (end {b[0]} {b[1]}) (width {w}) (layer "B.Cu") (net "+5V")'
+            f' (uuid "{uid}"))\n')
+
+
+R2 = 2 ** -0.5
+
+
+def _corner(x, y, r, uid="arc", **kw):
+    """A quarter circle from (x, y), heading +x, to (x + r, y + r), heading
+    +y, with a straight 5 mm trace tangent on both ends."""
+    return (_seg((x - 5, y), (x, y), uid=uid + "in", **kw)
+            + _arc((x, y), (x + r * R2, y + r * (1 - R2)), (x + r, y + r),
+                   uid=uid, **kw)
+            + _seg((x + r, y + r), (x + r, y + r + 5), uid=uid + "out", **kw))
+
+
+def test_corner_rounded_passes(tmp_path):
+    p = _score(_board(tmp_path, _corner(210, 200, 1.0)))
+    assert p["status"] == "pass", p["violations"]
+    assert (p["style"]["arcs"], p["style"]["corners"]) == (1, 1)
+
+
+def test_curve_wide_kinked_loose_or_chained_flagged(tmp_path):
+    wide = _corner(210, 200, 6.0, uid="wide")                 # r 6 > 2.5 mm
+    kink = (_seg((205, 219), (210, 220), uid="kin")           # not tangent
+            + _arc((210, 220), (210 + R2, 221 - R2), (211, 221), uid="kink")
+            + _seg((211, 221), (211, 226), uid="kout"))
+    loose = (_seg((205, 230), (210, 230), uid="lin")
+             + _arc((210, 230), (210 + R2, 231 - R2), (211, 231), uid="loose"))
+    # an S-wave of three half circles: the trace itself runs on curves
+    wave = (_seg((205, 240), (205, 245), uid="win")
+            + _arc((205, 245), (206, 246), (207, 245), uid="wave1")
+            + _arc((207, 245), (208, 244), (209, 245), uid="wave2")
+            + _arc((209, 245), (210, 246), (211, 245), uid="wave3")
+            + _seg((211, 245), (211, 240), uid="wout"))
+    p = _score(_board(tmp_path, wide + kink + loose + wave))
+    assert sorted(it["uuid"] for it in _hits(p, "arc")) == [
+        "kink", "loose", "wave1", "wave2", "wave3", "wide"]
+    assert p["style"]["corners"] == 0
+    assert {v["severity"] for v in p["violations"]
+            if v["style"] == "arc"} == {"error"}
+
+
+def test_corner_tuning_bumps_pass(tmp_path):
+    # length matching: a square-cornered 45-degree bump (up, along, down to
+    # the same line) and a rounded U
+    bump = (_seg((200, 300), (205, 300), uid="b1")
+            + _seg((205, 300), (205.24, 300.24), uid="b2")
+            + _seg((205.24, 300.24), (206, 300.24), uid="b3")
+            + _seg((206, 300.24), (206.24, 300), uid="b4")
+            + _seg((206.24, 300), (211, 300), uid="b5"))
+    # 0.24 is lower than its 0.25 mm track, so the same shape is two jogs;
+    # on a 0.2 mm track it stands clear and is tuning
+    p = _score(_board(tmp_path, bump))
+    assert p["style"]["jogs"] == 2
+    p = _score(_board(tmp_path, bump.replace("(width 0.25)", "(width 0.2)")))
+    assert p["style"]["jogs"] == 0
+    u = (_seg((200, 310), (200, 305), uid="u1")
+         + _arc((200, 305), (201, 304), (202, 305), uid="u2")
+         + _seg((202, 305), (202, 310), uid="u3"))
+    p = _score(_board(tmp_path, u))
+    assert (p["status"], p["style"]["corners"]) == ("pass", 1)
+
+
+def _round(pts, r, uid, w=0.25):
+    """A trace along `pts` with every corner rounded to radius r."""
+    out, at = "", pts[0]
+    for n, (p, c, q) in enumerate(zip(pts, pts[1:], pts[2:])):
+        d1, d2 = math.dist(p, c), math.dist(c, q)
+        u1 = ((c[0] - p[0]) / d1, (c[1] - p[1]) / d1)
+        u2 = ((q[0] - c[0]) / d2, (q[1] - c[1]) / d2)
+        turn = math.acos(u1[0] * u2[0] + u1[1] * u2[1])
+        cut = r * math.tan(turn / 2)
+        a = (c[0] - cut * u1[0], c[1] - cut * u1[1])
+        b = (c[0] + cut * u2[0], c[1] + cut * u2[1])
+        inward = (u2[0] - u1[0], u2[1] - u1[1])
+        off = (r / math.cos(turn / 2) - r) / math.hypot(*inward)
+        mid = (c[0] + off * inward[0], c[1] + off * inward[1])
+        a, b, mid = (tuple(round(v, 6) for v in p) for p in (a, b, mid))
+        if math.dist(at, a) > 1e-4:
+            out += _seg(at, a, w, f"{uid}s{n}")
+        out += _arc(a, mid, b, w, f"{uid}a{n}")
+        at = b
+    return out + _seg(at, pts[-1], w, f"{uid}end")
+
+
+def test_jog_with_rounded_corners_is_still_a_jog(tmp_path):
+    def step(y, side):
+        return [(200, y), (205, y), (205 + side, y + side), (212, y + side)]
+
+    small = _round(step(200, 0.2), 0.1, "small")
+    # the two arcs meet with no straight between them
+    r = 0.2 / (2 * (1 - math.cos(math.pi / 4)))
+    touching = _round(step(210, 0.2), r, "touch")
+    p = _score(_board(tmp_path, small + touching))
+    assert sorted(it["msg"] for it in _hits(p, "jog")) == [
+        "sidestep 0.200 mm"] * 2
+    assert _hits(p, "arc") == [] and _hits(p, "split") == []
+    # a sidestep that clears something, and a rounded tuning bump, are not
+    real = _round(step(220, 1.0), 0.3, "real")
+    bump = _round([(200, 230), (205, 230), (205.6, 230.6), (207, 230.6),
+                   (207.6, 230), (212, 230)], 0.2, "bump")
+    low = _round([(200, 240), (205, 240), (205.24, 240.24), (207, 240.24),
+                  (207.24, 240), (212, 240)], 0.1, "low", w=0.2)
+    p = _score(_board(tmp_path, real + bump + low))
+    assert p["status"] == "pass" and not p["violations"], p["violations"]
+
+
+def test_corner_ending_on_a_via_passes_whatever_else_leaves_it(tmp_path):
+    copper = (_seg((205, 200), (210, 200), uid="in")
+              + _arc((210, 200), (210 + R2, 201 - R2), (211, 201), uid="on_via")
+              + _seg((211, 201), (215, 201), uid="away"))
+    via = ('\t(via (at 211 201) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu")'
+           ' (net "+5V") (uuid "v"))\n')
+    assert [it["uuid"] for it in _hits(_score(_board(tmp_path, copper)),
+                                       "arc")] == ["on_via"]
+    assert _hits(_score(_board(tmp_path, copper + via)), "arc") == []
+
+
+def test_corner_radius_at_the_limit_passes(tmp_path):
+    # ten widths, read back from points a board file rounds to a nanometre
+    turn = math.radians(10)
+    at = (round(210 + 3 * math.sin(turn), 6),
+          round(200 + 3 * (1 - math.cos(turn)), 6))
+    mid = (round(210 + 3 * math.sin(turn / 2), 6),
+           round(200 + 3 * (1 - math.cos(turn / 2)), 6))
+    end = (at[0] + 5 * math.cos(turn), at[1] + 5 * math.sin(turn))
+    p = _score(_board(tmp_path, _seg((205, 200), (210, 200), 0.3, "in")
+                      + _arc((210, 200), mid, at, 0.3, "limit")
+                      + _seg(at, end, 0.3, "out")))
+    assert _hits(p, "arc") == []
+
+
+def _stairs(n, y, x=200.0, w=0.25, net="+5V"):
+    """A trace with n 0.1 mm sidesteps, all the same way."""
+    out = ""
+    for i in range(n):
+        out += (_seg((x, y), (x + 2, y), w, f"{net}{y}r{i}")
+                + _seg((x + 2, y), (x + 2.1, y + 0.1), w, f"{net}{y}j{i}"))
+        x, y = round(x + 2.1, 4), round(y + 0.1, 4)
+    out += _seg((x, y), (x + 2, y), w, f"{net}{y}end")
+    return out.replace('"+5V"', f'"{net}"')
+
+
+def test_few_jogs_warn_and_more_fail(tmp_path):
+    p = _score(_board(tmp_path, _stairs(2, 200)))
+    assert [(v["style"], v["severity"]) for v in p["violations"]] == [
+        ("jog", "warning")]
+    p = _score(_board(tmp_path, _stairs(3, 200)))
+    assert [(v["style"], v["severity"]) for v in p["violations"]] == [
+        ("jog", "error")]
+
+
+def test_split_and_width_remnant_flagged_neckdown_kept(tmp_path):
+    rem = (_seg((200, 200), (205, 200), 0.2, "r1")
+           + _seg((205, 200), (210, 200), 0.201, "r2"))
+    neck = (_seg((200, 205), (205, 205), 0.5, "n1")
+            + _seg((205, 205), (210, 205), 0.25, "n2"))
+    bend = (_seg((200, 210), (205, 210), uid="b1")
+            + _seg((205, 210), (208, 213), uid="b2"))
+    tee = (_seg((200, 220), (205, 220), uid="t1")
+           + _seg((205, 220), (210, 220), uid="t2")
+           + _seg((205, 220), (205, 225), uid="t3"))
+    p = _score(_board(tmp_path, rem + neck + bend + tee))
+    assert (p["style"]["width_steps"], p["style"]["splits"]) == (1, 0)
+    assert _hits(p, "width")[0]["pos"] == [205.0, 200.0]
+
+
+def test_board_fails_on_a_few_everywhere(tmp_path):
+    # two jogs a net never pass FEW, but six such nets are the same board
+    nets = "".join(_stairs(2, 200 + 5 * i, net=f"N{i}") for i in range(6))
+    p = _score(_board(tmp_path, nets))
+    err = [v for v in p["violations"] if v["severity"] == "error"]
+    assert [v["style"] for v in err] == ["board"]
+    assert "12 needless" in err[0]["msg"] and err[0]["net"] is None
 
 
 def test_verify_all_fails_it_on_off_angle_until_waived_per_net(tmp_path):

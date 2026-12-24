@@ -39,6 +39,11 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
    non-plated holes -> the name without `_Pad_Via`; square corners ->
    `--corner-radius 0`. Report `mounting_holes`, `mounting_hole_net` and
    `corner_radius` from the JSON.
+   - When it gives numbers (a size cap, hole positions), check that
+   constraints `mechanical.outline_max_mm` and `mechanical.mounting_holes`
+   carry the same ones: check_mounting compares the board with those, and
+   judges neither when they are missing. The default corner holes seldom land
+   on a drawing's pattern, so run it once the holes are placed.
    - A re-run keeps the existing board's outline origin (`--origin keep`,
    the default; the JSON's `outline_origin` and `origin_source`), so
    coordinates written against the last run (constraints `planes` regions,

@@ -3,7 +3,8 @@ to silkscreen, a net-tie footprint's bridge included, and DRC can't see the
 pads come apart (each pad keeps its own net; footprint graphics aren't
 connectivity). krt_launch now holds net-tie footprints out of that move, and
 check_net_tie fails a net-tie group whose pads the footprint's own copper
-leaves in more than one piece."""
+leaves in more than one piece. It also judges copper a footprint draws with
+no net, and slots inside a net tie's copper the fab can close (#1645)."""
 from __future__ import annotations
 
 import json
@@ -28,7 +29,8 @@ from _boards import stock_footprints  # noqa: E402
 
 LAUNCH = SCRIPTS / "lib" / "krt_launch.py"
 GOLD = ROOT / "tests" / "golden" / "blinky2" / "blinky2.kicad_pcb"
-MUT = ROOT / "tests" / "golden" / "mutants" / "net-tie-open" / "blinky2.kicad_pcb"
+MUTANTS = ROOT / "tests" / "golden" / "mutants"
+MUT = MUTANTS / "net-tie-open" / "blinky2.kicad_pcb"
 # the mutant's bridge, on silk (its uuid makes the anchor unique)
 MUT_BRIDGE = '(layer "F.SilkS")\n\t\t\t(uuid "4e71e000-0000-4000-8000-000000000004")'
 
@@ -333,7 +335,9 @@ def test_real_krt_mover_keeps_net_tie_bridges(tmp_path):
     viols = check_net_tie.check(bare / "b.kicad_pcb")[0]
     assert [(v["refs"], v["layer"], v["moved_to"]) for v in viols] == [
         (["JP1"], "F.Cu", "F.SilkS"), (["JP2"], "B.Cu", "B.SilkS")]
-    assert check_net_tie.check(kept / "b.kicad_pcb")[0] == []
+    # JP3 joins two nets and declares no net tie: its own finding (#1645)
+    (v,) = check_net_tie.check(kept / "b.kicad_pcb")[0]
+    assert v["kind"] == "etched_copper_no_net" and v["refs"] == ["JP3"]
 
 
 def _embed(lib, mod_text, back):
@@ -381,7 +385,7 @@ def test_stock_net_tie_footprints_pass_and_keep_their_copper(tmp_path):
 
 def test_mutant_bridge_on_silk_is_caught():
     viols, seen, not_judged = check_net_tie.check(MUT)
-    assert seen == {"net_ties": 1, "groups": 1} and not_judged == []
+    assert seen == {"net_ties": 1, "groups": 1, "drawn": 0} and not_judged == []
     (v,) = viols
     assert v["kind"] == "net_tie_open" and v["severity"] == "error"
     assert v["source"] == "check_net_tie" and v["refs"] == ["JP1"]
@@ -451,11 +455,216 @@ def test_arc_in_the_bridge_outline_counts(tmp_path):
 
 def test_group_short_of_two_pads_is_not_judged(tmp_path):
     p = tmp_path / "missing.kicad_pcb"
-    p.write_text(board(jumper(groups=("1, 4",))), encoding="utf-8")
+    p.write_text(board(jumper(groups=("1, 4",), bridges={})), encoding="utf-8")
     payload, _ = check_net_tie.run(["--pcb", str(p)])
     assert payload["status"] == "pass" and payload["violations"] == []
     assert payload["not_judged"] == ["JP1 group 1, 4: 1 of its pads on the board"]
     assert "nothing_to_judge" in payload
+
+
+# ------------------------------------------- copper with no net (#1645)
+
+def art(uid, x0, x1, y0=-0.3, y1=0.3, layer="F.Cu"):
+    """A filled copper rectangle, footprint coordinates."""
+    return (f'(fp_poly (pts (xy {x0} {y0}) (xy {x1} {y0}) (xy {x1} {y1}) '
+            f'(xy {x0} {y1})) (stroke (width 0) (type solid)) (fill yes) '
+            f'(layer "{layer}") (uuid "{uid}"))')
+
+
+def _no_net(tmp_path, name, *items):
+    return [v for v in _judge(tmp_path, name, *items)[0]
+            if v["kind"] == "etched_copper_no_net"]
+
+
+def test_mutant_undeclared_bridge_is_caught():
+    viols, seen, not_judged = check_net_tie.check(MUTANTS / "etched-copper-no-net"
+                                                  / "blinky2.kicad_pcb")
+    assert seen == {"net_ties": 0, "groups": 0, "drawn": 1} and not_judged == []
+    (v,) = viols
+    assert v["kind"] == "etched_copper_no_net" and v["severity"] == "error"
+    assert v["refs"] == ["JP1"] and v["layer"] == "F.Cu" and v["net"] is None
+    assert v["pads"] == ["1", "2"] and v["nets"] == ["/BOOT0", "GND"]
+    assert v["layers"] == ["F.Cu"] and v["area_mm2"] == pytest.approx(0.3)
+    assert list(v["pos"]) == pytest.approx([143.35, 134.0])
+    assert 'net_tie_pad_groups "1, 2"' in v["msg"]
+
+
+def test_drawn_copper_on_one_net_or_none_warns(tmp_path):
+    (v,) = _no_net(tmp_path, "one", jumper(groups=None, bridges={}, extra=[
+        art("tab", -3, -1.5)]))
+    assert (v["severity"], v["pads"], v["net"]) == ("warning", ["1"], "GND")
+    (v,) = _no_net(tmp_path, "float", jumper(groups=None, bridges={}, extra=[
+        art("strip", 3, 5)]))
+    assert (v["severity"], v["pads"], v["nets"], v["net"]) == ("warning", [], [], None)
+    assert v["area_mm2"] == pytest.approx(1.2) and "floats" in v["msg"]
+
+
+def test_drawn_copper_that_belongs_to_a_pad_is_quiet(tmp_path):
+    # inside the pad's own copper; on a side no pad is on it is not
+    inside = jumper(groups=None, bridges={}, extra=[art("in", -1.6, -1.0)])
+    assert _judge(tmp_path, "inside", inside)[0] == []
+    (v,) = _no_net(tmp_path, "far", jumper(groups=None, bridges={}, extra=[
+        art("far", -1.6, -1.0, layer="B.Cu")]))
+    assert v["layer"] == "B.Cu" and v["pads"] == []
+    # a custom pad's shape is the pad
+    custom = jumper(groups=None, bridges={}).replace(
+        '(pad "1" smd rect', '(pad "1" smd custom').replace(
+        '(net "GND")', '(net "GND") (options (clearance outline) (anchor rect)) '
+        '(primitives (gr_poly (pts (xy -3 -0.3) (xy 0 -0.3) (xy 0 0.3) '
+        '(xy -3 0.3)) (width 0) (fill yes)))')
+    viols, seen, _ = _judge(tmp_path, "custom", custom)
+    assert viols == [] and seen["drawn"] == 0
+
+
+def test_footprints_without_a_netted_pad_are_not_judged(tmp_path):
+    bare = jumper(groups=None).replace('(net "GND")', "").replace(
+        '(net "/BOOT0")', "").replace('(net "+3V3")', "")
+    viols, seen, _ = _judge(tmp_path, "bare", bare, LOGO, ART)
+    assert viols == [] and seen["drawn"] == 0
+
+
+def test_a_chain_of_drawings_is_one_piece(tmp_path):
+    # pad 1 out to the left, up, over the top and down on to pad 3
+    chain = [art("a", -2.5, -1.5), art("b", -2.5, -2.0, -2, -0.3),
+             art("c", -2.5, 2.5, -2.4, -2), art("d", 2.0, 2.5, -2, 0.3),
+             art("e", 1.5, 2.0)]
+    (v,) = _no_net(tmp_path, "chain", jumper(groups=None, bridges={}, extra=chain))
+    assert v["severity"] == "error" and v["nets"] == ["+3V3", "GND"]
+    # cut one link: a warning on each half
+    cut = _no_net(tmp_path, "cut", jumper(groups=None, bridges={},
+                                          extra=chain[:2] + chain[3:]))
+    assert [(v["severity"], v["nets"]) for v in cut] == [
+        ("warning", ["GND"]), ("warning", ["+3V3"])]
+
+
+def test_a_plated_pad_carries_a_piece_to_the_other_side(tmp_path):
+    # pad 2 plated: 1-2 on the front, 2-3 on the back, pad 3 plated too
+    jp = jumper(groups=None, bridges={"12": "F.Cu", "23": "B.Cu"})
+    for n in ("2", "3"):
+        jp = re.sub(rf'\(pad "{n}" smd rect (.*?)\(layers [^)]*\)',
+                    rf'(pad "{n}" thru_hole rect \1(drill 0.5) (layers "*.Cu")', jp)
+    (v,) = _no_net(tmp_path, "tht", jp)
+    assert v["pads"] == ["1", "2", "3"] and v["layers"] == ["F.Cu", "B.Cu"]
+    npth = jp.replace('(pad "2" thru_hole', '(pad "2" np_thru_hole')
+    assert len(_no_net(tmp_path, "npth", npth)) == 2
+
+
+def test_a_net_tie_covers_only_its_own_group(tmp_path):
+    both = {"12": "F.Cu", "23": "F.Cu"}
+    assert _judge(tmp_path, "own", jumper())[0] == []
+    (v,) = _no_net(tmp_path, "past", jumper(bridges=both))
+    assert v["severity"] == "error" and v["pads"] == ["1", "2", "3"]
+    # two groups don't add up to one tie of three pads
+    (v,) = _no_net(tmp_path, "two", jumper(groups=("1, 2", "2, 3"), bridges=both))
+    assert v["pads"] == ["1", "2", "3"]
+
+
+def test_an_open_tie_is_reported_once(tmp_path):
+    # the bridge drawn short of both pads: open, and floating because of it
+    jp = jumper(bridges={}, extra=[art("short", -0.7, -0.6)])
+    (v,) = _judge(tmp_path, "open", jp)[0]
+    assert v["kind"] == "net_tie_open"
+    # another footprint's floating copper still counts
+    kinds = [v["kind"] for v in _judge(
+        tmp_path, "both", jp, jumper("JP2", groups=None, bridges={}, at="70 40",
+                                     extra=[art("strip", 3, 5)]))[0]]
+    assert kinds == ["net_tie_open", "etched_copper_no_net"]
+
+
+# ----------------------------------------------- slots in a net tie (#1645)
+
+def hairpin(gap, layer="F.Cu", **kw):
+    """A net tie of two 0.5 mm legs `gap` mm apart, joined at the right."""
+    g = gap / 2
+    legs = (f'(fp_poly (pts (xy -2 {-g - 0.5}) (xy 2 {-g - 0.5}) (xy 2 {g + 0.5}) '
+            f'(xy -2 {g + 0.5}) (xy -2 {g}) (xy 1.5 {g}) (xy 1.5 {-g}) (xy -2 {-g})) '
+            f'(stroke (width 0) (type solid)) (fill yes) (layer "{layer}") '
+            f'(uuid "L-legs"))')
+    pads = "\n".join(
+        f'    (pad "{n}" smd rect (at -1.8 {y}) (size 0.4 0.4) (layers "{layer}") '
+        f'(net "{net}") (uuid "L-p{n}"))'
+        for n, y, net in (("1", -g - 0.25, "GND"), ("2", g + 0.25, "/BOOT0")))
+    return jumper("L1", pads=(), bridges={}, extra=[legs, pads.strip()], **kw)
+
+
+def _gaps(tmp_path, name, *items):
+    return [v for v in _judge(tmp_path, name, *items)[0]
+            if v["kind"] == "net_tie_gap"]
+
+
+def _stackup(oz, layers=("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")):
+    rows = [f'(layer "{ln}" (type "copper") (thickness {0.035 * oz}))'
+            + ("" if ln == layers[-1] else
+               f' (layer "dielectric {i}" (type "core") (thickness 0.4) '
+               f'(material "FR4") (epsilon_r 4.4))')
+            for i, ln in enumerate(layers, 1)]
+    return "  (setup (stackup " + " ".join(rows) + "))\n"
+
+
+def test_mutant_fine_slot_is_caught():
+    viols, _, not_judged = check_net_tie.check(MUTANTS / "net-tie-gap"
+                                               / "blinky2.kicad_pcb")
+    (v,) = viols
+    assert v["kind"] == "net_tie_gap" and v["severity"] == "error"
+    assert v["refs"] == ["L1"] and v["layer"] == "F.Cu" and not_judged == []
+    assert v["gap_mm"] == pytest.approx(0.1) and v["min_mm"] == 0.127
+    assert v["profile"] == "2layer_1oz" and v["length_mm"] == pytest.approx(3, abs=0.2)
+    assert v["pos"][1] == pytest.approx(134.0, abs=0.01)
+
+
+def test_slot_is_measured_against_the_boards_own_clearance(tmp_path):
+    # 4 layers, 1 oz: 0.1016 mm
+    (v,) = _gaps(tmp_path, "fine", hairpin(0.09))
+    assert (v["gap_mm"], v["min_mm"], v["profile"]) == (0.09, 0.1016, "4layer_1oz")
+    assert _judge(tmp_path, "at", hairpin(0.1016))[0] == []
+    assert _judge(tmp_path, "wide", hairpin(0.12))[0] == []
+    # 2 oz outside: 0.15 mm there, 0.1016 mm on an inner layer
+    (v,) = _gaps(tmp_path, "oz2", _stackup(2), hairpin(0.12))
+    assert v["min_mm"] == 0.15 and v["profile"] == "4layer_2oz"
+    assert _gaps(tmp_path, "in2", _stackup(2), hairpin(0.12, layer="In1.Cu")) == []
+    (v,) = _gaps(tmp_path, "back", hairpin(0.09, layer="B.Cu"))
+    assert v["layer"] == "B.Cu"
+
+
+def test_corners_necks_and_separate_pieces_are_no_slot(tmp_path):
+    # a 0.05 mm neck is copper between its edges; a 0.08 mm notch is short
+    neck = art("neck", -0.9, -0.4, -0.025, 0.025)
+    assert _gaps(tmp_path, "neck", jumper(bridges={}, extra=[neck])) == []
+    notch = ('(fp_poly (pts (xy -0.9 -0.3) (xy -0.69 -0.3) (xy -0.69 -0.22) '
+             '(xy -0.61 -0.22) (xy -0.61 -0.3) (xy -0.4 -0.3) (xy -0.4 0.3) '
+             '(xy -0.9 0.3)) (stroke (width 0) (type solid)) (fill yes) '
+             '(layer "F.Cu") (uuid "notch"))')
+    assert _gaps(tmp_path, "notch", jumper(bridges={}, extra=[notch])) == []
+    # pad 3 0.05 mm off the bridged pair: two conductors, dfm_clearance's
+    pads = PADS[:2] + (("3", 1.05, "+3V3"),)
+    assert _gaps(tmp_path, "apart", jumper(pads=pads)) == []
+
+
+def test_slot_closed_at_both_ends_and_two_slots(tmp_path):
+    # a bridge in two bars: the slot between them is a hole in the copper
+    bars = [art("up", -0.9, -0.4, -0.3, -0.04), art("dn", -0.9, -0.4, 0.04, 0.3)]
+    (v,) = _gaps(tmp_path, "hole", jumper(bridges={}, extra=bars))
+    assert v["gap_mm"] == pytest.approx(0.08)
+    assert v["pos"] == pytest.approx([49.35, 40.0], abs=0.35)
+    # three bars, two slots 0.3 mm apart: one finding each
+    bars = [art("up", -0.9, -0.4, -0.5, -0.19), art("mid", -0.9, -0.4, -0.11, 0.19),
+            art("dn", -0.9, -0.4, 0.26, 0.5)]
+    two = _gaps(tmp_path, "two", jumper(bridges={}, extra=bars))
+    assert [v["gap_mm"] for v in two] == [pytest.approx(0.07), pytest.approx(0.08)]
+
+
+def test_slots_only_in_net_ties(tmp_path):
+    assert _gaps(tmp_path, "plain", hairpin(0.09, groups=None)) == []
+
+
+def test_a_board_the_fab_table_lacks_is_not_judged(tmp_path, monkeypatch):
+    def none(*a, **k):
+        raise check_net_tie.fabfloors.FabFloorError("no row for 3 layers")
+    monkeypatch.setattr(check_net_tie.fabfloors, "profile", none)
+    viols, _, not_judged = _judge(tmp_path, "odd", hairpin(0.05))
+    assert viols == []
+    assert not_judged == ["net_tie_gap: no fab clearance for this board: "
+                          "no row for 3 layers"]
 
 
 def test_cli_contract(tmp_path):
