@@ -4048,6 +4048,29 @@ class _Power(_Front):
             right = round(right + self.pitch(leg), 4)
         return right
 
+    def reservoir(self, n: Net, caps: list, x: float, y: float, limit: float) -> None:
+        """The supply's capacitors in rows, each up to a limit across."""
+        S, i = STUB, 0
+        while i < len(caps):
+            cx, ends, xs = round(snap_up(x, S) + S, 4), [], []
+            while i < len(caps) and (not xs or cx + self.wide(caps[i][0][0]) <= limit):
+                s, p, _n = caps[i][0]
+                self.wire(n, (cx, y), (cx, round(y + S, 4)))
+                ends.append(self.put(s, p, (0, -1), (cx, round(y + S, 4))))
+                xs.append(cx)
+                cx = round(cx + self.wide(s), 4)
+                i += 1
+            low = _other(self.sheet, *caps[i - 1][0][:2])[1]
+            foot = round(max(e[1] for e in ends) + S, 4)
+            for e in ends:
+                self.wire(low, e, (e[0], foot))
+            self.wire(low, (xs[0], foot), (xs[-1], foot))
+            self.drop(low, (xs[-1], foot), (0, 1))
+            self.wire(n, (xs[0], y), (xs[-1], y))
+            self.wire(n, (xs[0], y), (xs[0], round(y - S, 4)))
+            self.drop(n, (xs[0], round(y - S, 4)), (0, -1))
+            y = round(foot + 8 * S, 4)
+
     def reach(self, side: int, entries: list) -> tuple[list, float]:
         """How far from the chip each pin's parts stand, the lowest pin's
         nearest; the divider beyond them all. (columns, how far that is)"""
@@ -5368,28 +5391,335 @@ class _Bridge(_Power):
         self.settle(foot, pr["mine"])
         return g[1] + 3 * S
 
-    def reservoir(self, n: Net, caps: list, x: float, y: float, limit: float) -> None:
-        """The supply's capacitors in rows under the bridges, as wide as they are."""
-        S, i = STUB, 0
-        while i < len(caps):
-            cx, ends, xs = round(snap_up(x, S) + S, 4), [], []
-            while i < len(caps) and (not xs or cx + self.wide(caps[i][0][0]) <= limit):
-                s, p, _n = caps[i][0]
-                self.wire(n, (cx, y), (cx, round(y + S, 4)))
-                ends.append(self.put(s, p, (0, -1), (cx, round(y + S, 4))))
-                xs.append(cx)
-                cx = round(cx + self.wide(s), 4)
-                i += 1
-            low = _other(self.sheet, *caps[i - 1][0][:2])[1]
-            foot = round(max(e[1] for e in ends) + S, 4)
-            for e in ends:
-                self.wire(low, e, (e[0], foot))
-            self.wire(low, (xs[0], foot), (xs[-1], foot))
-            self.drop(low, (xs[-1], foot), (0, 1))
-            self.wire(n, (xs[0], y), (xs[-1], y))
-            self.wire(n, (xs[0], y), (xs[0], round(y - S, 4)))
-            self.drop(n, (xs[0], round(y - S, 4)), (0, -1))
-            y = round(foot + 8 * S, 4)
+
+class _ClassD(_Power):
+    """A class-D amplifier with bridged speakers, drawn as its datasheet does:
+    the line input on the left, the chip, then each output straight through its
+    inductor to the speaker's connector on the right. A bootstrap capacitor
+    stands on the output it lifts, the filter hangs under the speaker's wire.
+
+    The chip's pins are closer together than the rows, so its wires fan out:
+    those going up turn off in pin order from the chip outwards, those going
+    down in the opposite order, and none crosses another."""
+
+    MARKS = 6      # stubs kept free beside the chip for its supply pins' marks
+
+    # -- finding
+    def exact(self, n: Net, parts) -> bool:
+        """These parts are all there is on a net, and it stays on this sheet."""
+        return {s.key() for s, _p in n.pins} == {s.key() for s in parts} and not (n.hiers or n.globals)
+
+    def rows_of(self, side: int) -> list | None:
+        """The chip's nets on one side, top to bottom: [(net, its pins)]."""
+        got: list = []
+        pins = [p for p in self.chip.visible_pins() if self.chip.pin_out(p, self.at)[0] == side]
+        for p in sorted(pins, key=lambda p: _local_pin(self.chip, p, self.at)[1]):
+            n = self.net(self.chip, p)
+            if n is None:
+                continue
+            if got and got[-1][0] is n:
+                got[-1][1].append(p)
+            else:
+                got.append((n, [p]))
+        for n, own in got:
+            if not n.rail and sum(s is self.chip for s, _p in n.pins) != len(own):
+                return None            # on two places of the chip
+        return got
+
+    def served(self, n: Net) -> dict | None:
+        """The one part of a pin on the input side, by where it leads."""
+        rest = [(s, p) for s, p in n.pins if s is not self.chip]
+        if len(rest) != 1 or not passive_like(rest[0][0]) or not self.exact(n, {self.chip, rest[0][0]}):
+            return None
+        s, p = rest[0]
+        far = _other(self.sheet, s, p)[1]
+        if far is None:
+            return None
+        row = {"net": n, "part": s, "pin": p, "far": far}
+        if far.ground or far.low:
+            return {**row, "kind": "low"}
+        if far.rail:
+            return {**row, "kind": "up"} if s.ref[:1].upper() == "R" else None
+        jacks = [(j, q) for j, q in far.pins if _CONNECTOR.match(j.ref)]
+        if s.ref[:1].upper() != "C" or len(jacks) != 1 or not self.exact(far, {s, jacks[0][0]}) \
+                or len(far.pins) != 2:
+            return None
+        return {**row, "kind": "in", "jack": jacks[0]}
+
+    def outlet(self, i: int, sigs: list) -> dict | None:
+        """One output: its bootstrap capacitor, its inductor, its filter, its plug."""
+        n, pins = sigs[i]
+        boot = coil = None
+        for s, p in n.pins:
+            if s is self.chip:
+                continue
+            q, far = _other(self.sheet, s, p) if passive_like(s) else (None, None)
+            kind = s.ref[:1].upper()
+            if far is None or far.rail or far.ground or far.low:
+                return None
+            if kind == "C" and boot is None:
+                k = next((k for k in (i - 1, i + 1) if 0 <= k < len(sigs) and sigs[k][0] is far), None)
+                if k is None or not self.exact(far, {self.chip, s}):
+                    return None
+                boot = {"part": s, "pin": p, "net": far, "pins": sigs[k][1], "up": k < i, "at": k}
+            elif kind == "L" and coil is None:
+                coil = {"part": s, "pin": p, "net": far}
+            else:
+                return None
+        if boot is None or coil is None or not self.exact(n, {self.chip, boot["part"], coil["part"]}):
+            return None
+        m = coil["net"]
+        legs = sorted(self.legs(m), key=len)
+        plugs = [(s, p) for s, p in m.pins if _CONNECTOR.match(s.ref)]
+        if len(plugs) != 1 or not self.exact(m, {coil["part"], plugs[0][0], *(leg[0][0] for leg in legs)}):
+            return None
+        return {"net": n, "pins": pins, "boot": boot, "coil": coil, "out": m, "legs": legs, "plug": plugs[0], "at": i}
+
+    def find(self) -> dict | None:
+        if self.odd:
+            return None
+        right, left = self.rows_of(1), self.rows_of(-1)
+        if right is None or left is None:
+            return None
+        # the outputs, two and two to a plug
+        sigs = [r for r in right if not r[0].rail]
+        outs = [self.outlet(i, sigs) for i, (n, _p) in enumerate(sigs)
+                if any(s.ref[:1].upper() == "L" for s, _q in n.pins)]
+        if len(outs) < 2 or len(outs) % 2 or None in outs \
+                or {i for o in outs for i in (o["at"], o["boot"]["at"])} != set(range(len(sigs))):
+            return None
+        pairs = list(zip(outs[::2], outs[1::2]))
+        for a, b in pairs:
+            j, pins = a["plug"][0], a["plug"][0].visible_pins()
+            if b["plug"][0] is not j or len(pins) != 2 or j.mirror or j.at[2] \
+                    or any(j.pin_out(p, self.at) != (-1, 0) for p in pins) \
+                    or _local_pin(j, a["plug"][1], self.at)[1] >= _local_pin(j, b["plug"][1], self.at)[1]:
+                return None
+        if len({a["plug"][0].key() for a, _b in pairs}) != len(pairs):
+            return None
+        # what serves the other side
+        rows = []
+        for n, pins in left:
+            if n.ground or n.low:
+                continue
+            got = self.served(n)
+            if got is None:
+                if n.rail:
+                    continue           # a supply from elsewhere: its mark
+                return None
+            rows.append({**got, "pins": pins})
+        ins = [r for r in rows if r["kind"] == "in"]
+        if not 1 <= len(ins) <= 2 or len({r["part"].key() for r in rows}) != len(rows):
+            return None
+        j = ins[0]["jack"][0]
+        ys = [_local_pin(j, r["jack"][1], self.at)[1] for r in ins]
+        own = {q.num for r in ins for q in (r["jack"][1],)}
+        if any(r["jack"][0] is not j for r in ins) or ys != sorted(set(ys)) or j.mirror or j.at[2] \
+                or len({j.pin_out(q, self.at) for q in j.visible_pins()}) != 1 \
+                or not j.pin_out(j.visible_pins()[0], self.at)[0]:
+            return None
+        for q in j.visible_pins():
+            m = self.net(j, q)
+            if q.num not in own and (m is None or not (m.ground or m.low)):
+                return None
+        return {"pairs": pairs, "rows": rows, "ins": ins, "jack": j, "feed": self.feed_in(right)}
+
+    def feed_in(self, right: list) -> dict | None:
+        """The plug that brings the output stage's supply, and what stands on it."""
+        ups = {n.id: n for n, _p in right if n.rail and not (n.ground or n.low)}
+        if len(ups) != 1:
+            return None
+        n = next(iter(ups.values()))
+        jacks = [(s, p) for s, p in n.pins if _CONNECTOR.match(s.ref) and len(s.visible_pins()) == 2
+                 and not s.mirror and not s.at[2] and s.pin_out(p, self.at)[0] and _to_low(self.sheet, s, p)]
+        if len(jacks) != 1:
+            return None
+        self.line = [self.chip, jacks[0][0]]
+        legs = [leg for leg in self.hung(n) if len(leg) == 1]
+        if not legs:
+            return None
+        legs.sort(key=lambda g: g[0][0].ref[:1].upper() != "D")      # the clamp first, by the plug
+        return {"net": n, "plug": jacks[0], "legs": legs}
+
+    # -- drawing
+    def runs(self, side: int, rows: list) -> tuple[list, float]:
+        """Wires from the chip's pins to rows further apart, rows [(net, pins, y)]:
+        [(net, points)], and the x where every row runs free."""
+        S, edge = STUB, self.edge[side]
+        ups, downs, out = [], [], []
+        for n, pins, y in rows:
+            ys = [_local_pin(self.chip, p, self.at)[1] for p in pins]
+            j = round(edge + side * S, 4)
+            for v in ys[:-1] if y > ys[0] else ys[1:]:
+                out.append((n, [(edge, v), (j, v)]))
+            if len(ys) > 1:
+                out.append((n, [(j, ys[0]), (j, ys[-1])]))
+            v = ys[-1] if y > ys[0] else ys[0]
+            (ups if y <= v else downs).append((v, y, n))
+        ups.sort(key=lambda t: t[0])
+        downs.sort(key=lambda t: -t[0])
+        end = round(edge + side * (self.MARKS + max(len(ups), len(downs))) * S, 4)
+        for way in (ups, downs):
+            for k, (v, y, n) in enumerate(way):
+                x = round(edge + side * (self.MARKS + k) * S, 4)
+                out.append((n, [(edge, v), (x, v), (x, y), (end, y)]))
+        return out, end
+
+    def nudge(self, side: int, rows: list) -> float:
+        """How far to move the rows, all together, so that none starts in line
+        with the end of another net's pin wire: the eye reads the two as one.
+        Half a step always clears the pins, at the cost of a small jog."""
+        S = STUB
+        for d in (0.0, S, -S, 2 * S, -2 * S, 3 * S, -3 * S):
+            flat = [(n, a[1], min(a[0], b[0]), max(a[0], b[0]))
+                    for n, pts in self.runs(side, [(n, p, round(y + d, 4)) for n, p, y in rows])[0]
+                    for a, b in zip(pts, pts[1:]) if a[1] == b[1] and a[0] != b[0]]
+            if not any(a[0] is not b[0] and a[1] == b[1] and max(a[2], b[2]) - min(a[3], b[3]) < 3 * S - 0.01
+                       for i, a in enumerate(flat) for b in flat[i + 1:]):
+                return d
+        return S / 2
+
+    def fan(self, side: int, rows: list) -> float:
+        """Draw those wires; the x where every row runs free."""
+        out, end = self.runs(side, rows)
+        for n, pts in out:
+            self.wire(n, *pts)
+        self.done |= {(self.chip.key(), p.num) for _n, pins, _y in rows for p in pins}
+        return end
+
+    def deep(self, legs: list) -> float:
+        """How far under its row the longest leg reaches, its ground mark too."""
+        return max([(len(g) + 1) * STUB + sum(_span(t[0]) for t in g) for g in legs], default=0.0) + 3 * STUB
+
+    def draw(self, f: dict) -> None:
+        S, chip = STUB, self.chip
+        self.b.place(chip, self.at)
+        self.used.add(chip.key())
+        self.outputs(f["pairs"])
+        self.inputs(f)
+        self.groups = [("Class-D amplifier", [chip]),
+                       ("Line input", [f["jack"], *(r["part"] for r in f["ins"])])]
+        for i, (a, b) in enumerate(f["pairs"]):
+            mine = [t["part"] for o in (a, b) for t in (o["boot"], o["coil"])]
+            mine += [t[0] for o in (a, b) for leg in o["legs"] for t in leg] + [a["plug"][0]]
+            self.groups.append((_speaker_name(a["out"].name(), b["out"].name(), i, len(f["pairs"])), mine))
+        if f["feed"]:
+            self.feed_row(f["feed"], self.b.box[0], self.b.box[2], snap(self.b.box[1] - 14 * S, S))
+
+    def outputs(self, pairs: list) -> None:
+        S, outs = STUB, [o for pr in pairs for o in pr]
+        # each row clears the filter of the one above it, and both bootstraps between
+        ys = [0.0]
+        for a, b in zip(outs, outs[1:]):
+            boots = [_span(o["boot"]["part"]) for o, up in ((a, False), (b, True)) if o["boot"]["up"] is up]
+            ys.append(round(ys[-1] + snap_up(max(self.deep(a["legs"]), sum(boots) + 2 * S), S), 4))
+        mid = snap(ys[-1] / 2, S)
+        for o, y in zip(outs, ys):
+            o["y"] = round(y - mid, 4)
+        rows = []
+        for o in outs:
+            bt = o["boot"]
+            bt["y"] = round(o["y"] + (-1 if bt["up"] else 1) * _span(bt["part"]), 4)
+            rows += [(o["net"], o["pins"], o["y"]), (bt["net"], bt["pins"], bt["y"])]
+        d = self.nudge(1, rows)
+        for o in outs:
+            o["y"], o["boot"]["y"] = round(o["y"] + d, 4), round(o["boot"]["y"] + d, 4)
+        x0 = self.fan(1, [(n, p, round(y + d, 4)) for n, p, y in rows])
+        xb = round(x0 + snap_up(max(text_w(n.name()) for n, _p, _y in rows), S) + 2 * S, 4)
+        xl = round(xb + max(self.wide(o["boot"]["part"]) for o in outs), 4)
+        for o in outs:
+            y, bt, coil, m = o["y"], o["boot"], o["coil"], o["out"]
+            self.put(bt["part"], bt["pin"], (0, 1 if bt["up"] else -1), (xb, y))
+            self.wire(bt["net"], (x0, bt["y"]), (xb, bt["y"]))
+            self.wire(o["net"], (x0, y), (xb, y), (xl, y))
+            self.name(bt["net"], (round(x0 + S, 4), bt["y"]))
+            self.name(o["net"], (round(x0 + S, 4), y))
+            self.drawn |= {o["net"].id, bt["net"].id}
+            o["x"] = self.put(coil["part"], coil["pin"], (-1, 0), (xl, y))[0]
+            self.name(m, (round(o["x"] + S, 4), y))
+        xc = round(max(o["x"] + snap_up(text_w(o["out"].name()), S) for o in outs) + 2 * S, 4)
+        xe = xc
+        for o in outs:
+            x = xc
+            for leg in o["legs"]:
+                self.leg(leg, x, o["y"], round(o["y"] + S, 4))
+                x = round(x + self.pitch(leg), 4)
+            xe = max(xe, x)
+        for a, b in pairs:
+            j, p = a["plug"]
+            q = b["plug"][1]
+            lift = (_local_pin(j, q, self.at)[1] - _local_pin(j, p, self.at)[1]) / 2
+            tips = self.set(j, p, (round(xe + 2 * S, 4), snap((a["y"] + b["y"]) / 2 - lift, S)))
+            for o, pin in ((a, p), (b, q)):
+                self.wire(o["out"], (o["x"], o["y"]), (xe, o["y"]), (xe, tips[pin.num][1]), tips[pin.num])
+                self.drawn.add(o["out"].id)
+
+    def inputs(self, f: dict) -> None:
+        S, rows = STUB, f["rows"]
+        y = 0.0
+        for i, r in enumerate(rows):
+            y = round(y + (0 if not i else 6 * S if r["kind"] == "up" else 4 * S), 4)
+            r["y"] = y
+        mid = snap(y / 2, S)
+        for r in rows:
+            r["y"] = round(r["y"] - mid, 4)
+        d = self.nudge(-1, [(r["net"], r["pins"], r["y"]) for r in rows])
+        for r in rows:
+            r["y"] = round(r["y"] + d, 4)
+        x0 = self.fan(-1, [(r["net"], r["pins"], r["y"]) for r in rows])
+        xp = round(x0 - snap_up(max(text_w(r["net"].name()) for r in rows), S) - S, 4)
+        ends = []
+        for r in rows:
+            n, y, far = r["net"], r["y"], r["far"]
+            self.wire(n, (x0, y), (xp, y))
+            self.name(n, (round(xp + S, 4), y))
+            self.drawn.add(n.id) if not n.rail else None
+            e = r["end"] = self.put(r["part"], r["pin"], (1, 0), (xp, y))
+            ends.append(e[0])
+            if r["kind"] == "low":
+                self.port(far, e, -1)
+            elif r["kind"] == "up":
+                up = (round(e[0] - S, 4), y)
+                self.wire(far, e, up)
+                self.drop(far, up, (0, -1))
+        # the plug, its pins between the rows they feed
+        j, ins = f["jack"], f["ins"]
+        xv = round(min(ends) - 2 * S - snap_up(max(text_w(r["far"].name()) for r in ins), S), 4)
+        j.mirror = "y" if j.pin_out(ins[0]["jack"][1], self.at)[0] < 0 else None
+        ly = [_local_pin(j, r["jack"][1], self.at)[1] for r in ins]
+        top = snap((ins[0]["y"] + ins[-1]["y"]) / 2 - (ly[-1] - ly[0]) / 2, S)
+        tips = self.set(j, ins[0]["jack"][1], (round(xv - (self.MARKS + 1) * S, 4), top))
+        for r in ins:
+            tip = tips[r["jack"][1].num]
+            self.wire(r["far"], r["end"], (xv, r["y"]), (xv, tip[1]), tip)
+            self.name(r["far"], (round(xv + S, 4), r["y"]))
+            self.drawn.add(r["far"].id)
+
+    def feed_row(self, w: dict, x: float, right: float, y: float) -> None:
+        """The supply's plug and everything across it, in a row over the amplifier."""
+        S, n, (j, p) = STUB, w["net"], w["plug"]
+        j.mirror = "y" if j.pin_out(p, self.at)[0] < 0 else None
+        x = snap_up(x - j.body_box(self.at)[0], S)
+        tips = self.set(j, p, (x, y))
+        self.ground(j, p, tips, 1)
+        self.done.add((j.key(), p.num))
+        first = round(x + 4 * S, 4)
+        self.wire(n, (x, y), (round(snap_up(first, S) + S, 4), y))
+        self.reservoir(n, w["legs"], first, y, max(right, first + self.wide(w["legs"][0][0][0])))
+        clamps = [g[0][0] for g in w["legs"] if g[0][0].ref[:1].upper() != "C"]
+        caps = [g[0][0] for g in w["legs"] if g[0][0].ref[:1].upper() == "C"]
+        self.groups.append(("Power in", [j, *clamps]))
+        if caps:
+            self.groups.append(("Supply capacitors", caps))
+
+
+def _speaker_name(a: str, b: str, i: int, many: int) -> str:
+    """A bridged output's heading, from what its two nets' names share."""
+    stem = re.split(r"[_\W]+", os.path.commonprefix([a, b]).upper().split("/")[-1].strip("_"))[-1]
+    for side, word in (("R", "Right speaker"), ("L", "Left speaker")):
+        if stem in (side, "OUT" + side, "SPK" + side, word.split()[0].upper()):
+            return word
+    return "Speaker" if many == 1 else f"Speaker {i + 1}"
 
 
 def _phase_name(net: str, i: int) -> str:
@@ -5417,7 +5747,7 @@ def _layout_power(sheet: Sheet, chip: Sym) -> _Power | None:
     the shape is missing."""
     if chip.mirror or chip.at[2]:
         return None
-    for kind in (_Power, _Boost, _Share):
+    for kind in (_Power, _Boost, _Share, _ClassD):
         m = kind(sheet, chip)
         f = m.find()
         if f is not None:
@@ -7018,8 +7348,11 @@ def _block_titles(sheet: Sheet) -> list[tuple[str, list[Sym]]]:
             j.at, j.new_at, j.mirror = at, new_at, mirror
         drawn = drawn or mon is not None
         for name, own in mon.groups if mon else []:
-            if not any(own == had for _t, had in out):       # named already
-                out.append((name, own))
+            if any(own == had for _t, had in out):       # named already
+                continue
+            # the same name on fewer of its parts gives way
+            out = [(t, had) for t, had in out if t != name or not {s.key() for s in had} <= {s.key() for s in own}]
+            out.append((name, own))
     if drawn:
         return out
     mon = _layout_bridge(sheet, sorted((s for s in parts if not passive_like(s)), key=lambda s: _ref_key(s.ref)))
