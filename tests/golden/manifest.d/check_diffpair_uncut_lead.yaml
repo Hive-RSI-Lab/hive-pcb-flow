@@ -1,0 +1,14 @@
+# Seeded fault for check_diffpair's diffpair_uncut_lead (found on
+# boards/optics-traffic's SFP+ and QSFP+ pairs, 2026-12-24).
+mutants:
+  diffpair-uncut-lead:
+    board: usbbuck4
+    script: mutations/diffpair_uncut_lead.py
+    check: check_diffpair
+    defect: >-
+      ROUTING fault: the USB pair is drawn 0.8 mm wide over a cut in In1's
+      GND, and at each end the wide wires run 1 mm past the cut, back over
+      In1; the run is 86 ohm, the ends at most 67, and DRC passes
+    expect:
+      kind: diffpair_uncut_lead
+      pair: [/USB_DP, /USB_DM]
