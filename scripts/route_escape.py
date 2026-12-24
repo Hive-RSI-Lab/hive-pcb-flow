@@ -897,7 +897,7 @@ def reescape_moving_one(ctx: dict, p: dict, group: list[str],
             for i, (how, arg) in enumerate(reescape_tries(p, clashed)):
                 staged.write_bytes(bare)
                 escape_try(ctx, p, group, how, arg,
-                           f"mv{i}.{group[0].strip('/')}")
+                           f"mv{i}.{file_tag(group[0])}")
                 if _escaped_here(staged, old_uuids, ref, group) != set(group):
                     continue
                 why = why if why.startswith("new DRC") else \
@@ -908,7 +908,7 @@ def reescape_moving_one(ctx: dict, p: dict, group: list[str],
                         break
                     staged.write_bytes(half)
                     escape_try(ctx, p, [nb], nhow, narg,
-                               f"nb{i}{j}.{nb.strip('/')}")
+                               f"nb{i}{j}.{file_tag(nb)}")
                     if _escaped_here(staged, old_uuids, ref,
                                      group + [nb]) != set(group + [nb]):
                         continue
@@ -925,6 +925,11 @@ def reescape_moving_one(ctx: dict, p: dict, group: list[str],
         staged.write_bytes(saved)
         _keep_sidecars(staged, ctx["pristine"])
     return cur, {}, tried
+
+
+def file_tag(net: str) -> str:
+    """The net name as part of a file name: a net on a sheet has slashes."""
+    return re.sub(r"[^\w.+-]", "_", net.strip("/"))
 
 
 def reescape_cut(ctx: dict, plans: list[dict], rounds: list[dict],
@@ -964,7 +969,7 @@ def reescape_cut(ctx: dict, plans: list[dict], rounds: list[dict],
                 rip_balls(staged, old_uuids, ref, group)
                 try:
                     escape_try(ctx, p, group, how, arg,
-                               f"re{i}.{net.strip('/')}")
+                               f"re{i}.{file_tag(net)}")
                     ok = _escaped_here(staged, old_uuids, ref, group) \
                         == set(group)
                     if ok:

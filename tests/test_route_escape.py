@@ -1595,6 +1595,14 @@ def test_move_one_neighbour_frees_the_spot_for_a_cut_ball(tmp_path,
         "/S0_0", "/S0_1"}
 
 
+def test_a_net_on_a_sheet_gives_a_file_name_not_a_folder():
+    """/fpga/CLK_P made the re-escape write to a folder that isn't there,
+    and the whole escape stopped with FileNotFoundError."""
+    assert re_.file_tag("/fpga/CLK_P") == "fpga_CLK_P"
+    assert re_.file_tag("/S0_0") == "S0_0"
+    assert "/" not in re_.file_tag("/a/b/NET{slash}C")
+
+
 def test_move_one_quiet_twin_keeps_the_neighbour_when_it_would_be_lost(
         tmp_path, monkeypatch):
     """Quiet twin: A1 has no other spot, so moving it would trade its ball
