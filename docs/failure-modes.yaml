@@ -3546,11 +3546,11 @@ modes:
   shows: 'NFC card rev A: wrong outline, thickness, layers, coil'
   catch: brief fields mapped to board facts
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_brief
+    rule: brief_fact_off, brief_part_count
+    level: L2
   target_level: L2
-  gap: none
+  gap: outline, layer count and part counts only; thickness and coil go to the reviewer in not_judged
   hit_on:
   - PCB-0022-A
   sources:
@@ -3561,8 +3561,8 @@ modes:
   shows: 48x30 over ceiling; holes 13.05 vs 11.4 mm; owner CLI size lost
   catch: brief facts vs board facts
   coverage:
-    script: check_mounting
-    rule: outline_over_cap, mounting_pattern_mismatch (declared only)
+    script: check_mounting; check_brief
+    rule: outline_over_cap, mounting_pattern_mismatch (declared only); brief_hole_missing, brief_fact_off
     level: L2
   target_level: L2
   gap: connector positions are not compared (T#312 open)
@@ -4170,17 +4170,17 @@ backlog:
   - MECH-09
   - MECH-16
   files:
-  - scripts/check_brief_trace.py
-  - tests/test_check_brief_trace.py
-  - tests/golden/mutations/brief_trace.py
-  - tests/golden/mutants/brief_trace/**
-  - scripts/checks.d/brief_trace.yaml
-  - tests/golden/manifest.d/brief_trace.yaml
-  - tests/golden/brief/**
+  - scripts/check_brief.py
+  - reference/brief_counts.yaml
+  - tests/test_check_brief.py
+  - tests/golden/mutations/brief_*.py
+  - tests/golden/mutants/brief-*/**
+  - scripts/checks.d/check_brief.yaml
+  - tests/golden/manifest.d/check_brief.yaml
   eval:
     board: blinky2
-    mutation: change the outline in requirements.md from 40x30 to 44x34
-    expect_rule: brief_outline_mismatch
+    mutation: the outline in requirements.md is 54x44 and the board is 50x40
+    expect_rule: brief_fact_off
   size: L
   depends_on:
   - wire-registry

@@ -1,0 +1,35 @@
+# What check_brief.py counts on a board for a number the brief gives.
+#
+# words     the brief's name for the thing ("4 type-K thermocouple inputs").
+# parts     value, part number or footprint pattern -> how many each one
+#           serves. A part whose number depends on how it is wired (an
+#           LTC2983 reads 1 to 9 thermocouples) is 0: a board that carries one
+#           is not judged for that row, and says so.
+# A row is judged only on a board that has at least one of its parts, so a
+# channel built another way (an op-amp thermocouple input) is listed as not
+# judged and never as missing.
+counts:
+  - name: thermocouple input
+    words: '(?:type[\s-]?[KJTNESRB]\b\W{0,3})?(?:thermocouples?|TCs?)\b|type[\s-]?[KJTNESRB]\b'
+    parts:
+      '^MAX3185[56]': 1
+      '^MAX6675': 1
+      '^MCP960[01]': 1
+      '^AD849[4567]': 1
+      '^AD59[45]': 1
+      '^LTC298[346]': 0
+      '^(ADS1118|ADS112[04]|ADS124|ADS114|AD7124|AD719|MCP342|MAX1125)': 0
+  - name: RTD input
+    words: '(?:PT\s?1000?|RTDs?)\b'
+    parts:
+      '^MAX31865': 1
+      '^LTC298[346]': 0
+      '^(ADS112[04]|ADS124|ADS114|AD7124|AD719|MAX1125)': 0
+  - name: USB-C connector
+    words: 'USB[\s-]?(?:type[\s-]?)?C\s+(?:ports?|connectors?|receptacles?|sockets?|jacks?)\b'
+    parts:
+      'USB_?C_Receptacle|USB-?C.*(?:16P|24P|6P)|TYPE-?C-?31': 1
+  - name: RJ45 jack
+    words: 'RJ-?45\s*(?:ports?|connectors?|jacks?|sockets?)?'
+    parts:
+      '^RJ-?45': 1

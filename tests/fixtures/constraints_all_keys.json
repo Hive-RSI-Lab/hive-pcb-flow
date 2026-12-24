@@ -284,7 +284,8 @@
                 "B": {"nets": ["/ISO_*"]}},
     "barriers": [
       {"name": "main", "between": ["A", "B"], "standard": "iec62368-1",
-       "grade": "reinforced", "working_v_rms": 250, "peak_v": 354,
+       "grade": "reinforced", "grade_why": "user can touch side B",
+       "working_v_rms": 250, "peak_v": 354,
        "pollution_degree": 2, "material_group": "IIIa", "altitude_m": 2000,
        "column": "general", "impulse_v": 2500, "withstand_v_rms": 3000,
        "min_clearance_mm": 4, "min_creepage_mm": 5, "inner_min_mm": 0.4,

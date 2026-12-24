@@ -692,3 +692,23 @@ def test_domain_without_copper_needs_no_pair(tmp_path):
     c = {"isolation": {"domains": doms, "barriers": [BARRIER]}}
     viols, _ = ci.check(board(tmp_path, pads_8mm()), c)
     assert "iso_pair_undeclared" not in kinds(viols)
+
+
+def test_functional_barrier_at_mains_needs_a_reason(tmp_path):
+    pcb = board(tmp_path, pads_8mm())
+    low = {"grade": "functional"}
+    hit = [v for v in ci.check(pcb, iso(barrier=low))[0]
+           if v["kind"] == "iso_grade_low"]
+    assert len(hit) == 1 and hit[0]["severity"] == "error"
+    for ok in ({**low, "grade_why": "both sides are sealed in"},
+               {**low, "working_v_rms": 50}, {"grade": "basic"}):
+        assert "iso_grade_low" not in kinds(ci.check(pcb, iso(barrier=ok))[0])
+
+
+@pytest.mark.parametrize("floor, hit", [(7.7, True), (7.0, False)])
+def test_thin_margin_is_a_warning(tmp_path, floor, hit):
+    """8.000 mm apart: 3.9 % over 7.7 mm, 14 % over 7.0 mm."""
+    viols, _ = ci.check(board(tmp_path, pads_8mm()),
+                        iso(barrier={"min_creepage_mm": floor}))
+    thin = [v for v in viols if v["kind"] == "iso_thin_margin"]
+    assert [v["severity"] for v in thin] == (["warning"] if hit else [])

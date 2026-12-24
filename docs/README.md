@@ -746,6 +746,21 @@ board's outer edge or a mounting hole (`mlcc_flex_zone`): the board bends there
 and the part cracks. A slot between the part and the edge clears it, and so does
 a soft-termination capacitor, named in its value or in parts.json.
 
+`check_brief` (verify suite, #1706) reads the words of requirements.md (sections 1,
+2 and 5) and of the design notes, and compares them with the finished board. It fails
+when a corner the brief wants a mounting hole in has none (`brief_hole_missing`), when
+the board has fewer of a named part or a channel than asked (`brief_part_count`, with
+the channel parts in `reference/brief_counts.yaml`), when the outline or layer count is
+not what section 5 allows (`brief_fact_off`), and when the notes give a count of bottom
+parts or of open connections that the board doesn't have (`notes_count_off`). Two
+temperatures for one trip point are a warning (`notes_two_values`). A target, an
+assumption or an option is not a demand. Every HARD line it can't check is in
+`not_judged`: the verify reviewer reads those against the board.
+
+`check_isolation` also fails a barrier above 50 V rms graded `functional` with no
+`grade_why` (`iso_grade_low`), because that grade protects no one from shock, and warns
+when a gap passes with under 10 % to spare (`iso_thin_margin`).
+
 `lib_pull` runs the same fit on every footprint it pulls
 (`check_model_fit.fit_footprint`) and writes the fitted `(offset)`,
 `(rotate)` and `(scale)` into the library's `(model ...)`, so a model
