@@ -52,7 +52,7 @@ corner that set it, not a veto. Every default a block fills in is listed in
   `stage.py` biases the source there, or the output sits at a rail and the
   gain reads wrong.
 
-**How far off it is:** [MEASURED.md](MEASURED.md) compares it with fifteen
+**How far off it is:** [MEASURED.md](MEASURED.md) compares it with nineteen
 published, measured circuits and says how much margin to keep. The cases are
 in `cases/`; `measured.py` runs them.
 
