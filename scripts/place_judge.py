@@ -82,6 +82,7 @@ WINDOW_MM = 5.0      # a crowded spot narrower than this can be routed around
 # proven impossible, only not seen there.
 WIRING_LIMIT = 0.65
 WIRING_LIMIT_TWO = 1.00
+WIRING_NEXT_TWO = 0.81    # over this only one sold board shows it can be done
 # a net this wide (track + clearance) is laid as a shape on one layer, and the
 # power judge looks for its room; charged as a track it filled its own spot
 SHAPE_MM = 1.0
@@ -258,6 +259,9 @@ def judge_wiring(model, lines, pitch, poured, signal_layers, limit):
     why = (f"the fullest {WINDOW_MM:g} mm window needs {top:.0%} of its track "
            f"area; {limit:.0%} is known to route on {len(set(signal_layers))} "
            "signal layers (see WIRING_LIMIT)")
+    if limit == WIRING_LIMIT_TWO and WIRING_NEXT_TWO < top <= limit:
+        why += (f"; over {WIRING_NEXT_TWO:.0%} only one sold two-layer board, "
+                "the HackRF One, shows it can be done")
     return result("pass" if top <= limit else "fail", float(top), limit,
                   "of the track area", why, "calibrated", worst,
                   windows_over=over,
@@ -569,10 +573,14 @@ def judge_heat(model, constraints, cfg):
 def no_width_needed(bg, constraints: dict) -> dict | None:
     """The pass for a board whose every declared supply fits an ordinary
     track (under MIN_NEED_MM) even at the whole rail's current, or None.
-    Without a declared current there is nothing to say it of."""
+    The thinnest layer that carries tracks counts: inner copper is often half
+    as thick. Without a declared current there is nothing to say it of."""
     import check_current
     import power_corridor
-    cu = float(bg.stackup.copper_thickness[bg.copper_layers[0]])
+    judge = (constraints.get("placement") or {}).get("judge") or {}
+    layer = min(judge.get("signal_layers") or bg.copper_layers,
+                key=lambda n: bg.stackup.copper_thickness[n])
+    cu = float(bg.stackup.copper_thickness[layer])
     entries = [*(constraints.get("power") or []),
                *(constraints.get("power_paths") or [])]
     if not entries or any(not e.get("current_a") for e in entries):
@@ -584,8 +592,8 @@ def no_width_needed(bg, constraints: dict) -> dict | None:
         return None
     return result("pass", 0, 0, "supply paths too narrow",
                   f"no declared supply needs a {power_corridor.MIN_NEED_MM:g} "
-                  f"mm path: the widest, {net}, needs {need:.2f} mm at its "
-                  "whole current", "calculated")
+                  f"mm path: the widest, {net}, needs {need:.2f} mm on "
+                  f"{layer} at its whole current", "calculated")
 
 
 def judge_metrics(pcb, cpath, dpath, bg, constraints):

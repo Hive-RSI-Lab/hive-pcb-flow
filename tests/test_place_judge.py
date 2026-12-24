@@ -16,6 +16,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 sys.path.insert(0, str(REPO / "scripts" / "lib"))
 sys.path.insert(0, str(REPO / "tests"))
 
+import check_current  # noqa: E402
 import placelib  # noqa: E402
 import place_judge as pj  # noqa: E402
 from checklib import CheckError  # noqa: E402
@@ -90,6 +91,18 @@ def test_two_signal_layers_have_their_own_limit(tmp_path):
     assert asked["verdict"] == "fail" and asked["limit"] == 0.5
 
 
+def test_a_pass_only_one_sold_board_backs_says_so(tmp_path):
+    def why(gap):
+        w = _judges(_board(tmp_path, _bus(40, gap),
+                           {"signal_layers": TWO}))["wiring"]
+        assert w["verdict"] == "pass"
+        return w["value"], w["why"]
+    thin, words = why(0.22)
+    assert thin > pj.WIRING_NEXT_TWO and "only one sold" in words
+    safe, words = why(0.4)
+    assert safe < pj.WIRING_NEXT_TWO and "only one sold" not in words
+
+
 def test_a_board_without_an_outline_says_so(tmp_path):
     from shapely.geometry import Polygon
     model = placelib.PlaceModel(
@@ -159,6 +172,19 @@ def test_power_fails_a_supply_with_no_room_between_the_parts(tmp_path):
     p = _judges(wall(tmp_path, 2.0, name="tight"))["power"]
     assert p["verdict"] == "fail" and p["value"] == 1
     assert p["worst"][0]["net"] == "VBUS" and p["worst"][0]["value"] > 1
+
+
+def test_power_counts_the_thinnest_layer_with_tracks():
+    from types import SimpleNamespace as NS
+    bg = NS(copper_layers=["F.Cu", "In1.Cu", "B.Cu"], stackup=NS(
+        copper_thickness={"F.Cu": 0.035, "In1.Cu": 0.0175, "B.Cu": 0.035}))
+    cons = {"power": [{"net": "+5V", "current_a": 1.5}]}
+    need = check_current.required_width_mm(1.5, 10, 0.035)
+    assert need < 1 < 2 * need
+    assert pj.no_width_needed(bg, cons) is None     # an inner layer may carry it
+    cons["placement"] = {"judge": {"signal_layers": TWO}}
+    ok = pj.no_width_needed(bg, cons)
+    assert ok["verdict"] == "pass" and f"{need:.2f} mm" in ok["why"]
 
 
 def test_power_with_an_end_off_the_board_or_no_path_is_unjudged(tmp_path):
