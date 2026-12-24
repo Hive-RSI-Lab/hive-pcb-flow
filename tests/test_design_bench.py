@@ -579,6 +579,8 @@ def test_time_breakdown_lists_the_roles_spawned(tmp_path):
 def test_agent_env_keeps_the_hives_model_alias_pins(tmp_path, monkeypatch):
     # The Hive's alias routing reaches the bench's claude and its helpers;
     # other ANTHROPIC_ names and secrets stay out.
+    for k in [k for k in os.environ if k.startswith("ANTHROPIC_")]:
+        monkeypatch.delenv(k)   # the pins of the agent running the tests
     monkeypatch.setenv("ANTHROPIC_DEFAULT_FABLE_MODEL", "claude-opus-5-5")
     monkeypatch.setenv("ANTHROPIC_DEFAULT_OPUS_MODEL", "claude-opus-5-5")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "secret")

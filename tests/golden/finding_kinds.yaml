@@ -94,6 +94,7 @@ check_creepage:
     - hv_net_unruled
 
 check_current:
+  modules: [scripts/lib/plane_region.py]
   no_fault:
     - entry_wire_undersized
     - etch_derated_track
@@ -214,6 +215,7 @@ check_fp_package:
     - passive_case_limit
 
 check_fw:
+  modules: [scripts/lib/mcu_clocks.py]
   no_fault:
     - fw_classic_bt
 
@@ -308,7 +310,7 @@ check_pdn:
     - pdn_value_unread
 
 check_pinouts:
-  modules: [scripts/mate_needs.py]
+  modules: [scripts/mate_needs.py, scripts/lib/debug_vtref.py]
   no_fault:
     - pinout_unresolved
 
@@ -340,6 +342,7 @@ check_reset_drive:
     - gate_on_at_reset
 
 check_return_path:
+  modules: [scripts/lib/groundlegs.py]
   no_fault:
     - hatch_impedance
     - missing_stitch_cap
@@ -375,6 +378,7 @@ check_stackup:
     - thickness_quote_differs
 
 check_straps:
+  modules: [scripts/lib/power_on.py, scripts/lib/way_in.py]
   no_fault:
     - enable_rc
     - fet_on_at_reset
@@ -409,6 +413,7 @@ check_testpoints:
     - tp_rail_no_access
 
 check_thermal:
+  modules: [scripts/lib/thermal_load.py]
   no_fault:
     - thermal_constraint
     - thermal_enclosure

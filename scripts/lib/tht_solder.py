@@ -3,10 +3,16 @@
 Four things a fab package leaves unsaid, each found by a review and not by a
 check (#1602). All are warnings.
 
-  dfm_tht_unowned       the papers call the PCBA order economic / SMT-only, a
-                        part classed smt_placed or tht has plated through-hole
-                        pads, and neither its class nor a note says who
-                        solders them.
+  dfm_tht_unowned       the papers call the assembly SMT-only, a part classed
+                        smt_placed or tht has plated through-hole pads, and
+                        neither its class nor a note says who solders them.
+                        "Economic" alone doesn't count: JLC solders
+                        through-hole parts on both its PCBA tiers
+                        (jlcpcb.com/capabilities/pcb-assembly-capabilities,
+                        read 2026-12-23). Nor does a smt_placed part with SMD
+                        pads of its own (a USB socket with shell legs): JLC
+                        lists those as SMT-process parts. Whether it fills the
+                        legs isn't checked here.
   dfm_hand_part_unsourced  a hand_install or select_on_test part with no LCSC
                         number and no distributor + part number, in parts.json
                         or a DigiKey/Mouser footprint field: nobody can order
@@ -18,21 +24,25 @@ check (#1602). All are warnings.
                         choice and is left alone.
   dfm_tht_heavy_pour    the same joint on a hand or THT soldered part (class
                         tht, hand_install, select_on_test), the pad's own
-                        setting counting too, where the pour piece it joins is
-                        over HEAVY_POUR_MM2: the iron heats the plane, not the
-                        joint. Said instead of dfm_tht_solid_pour, not twice.
+                        setting counting too: the plane draws off the iron's
+                        heat. Said instead of dfm_tht_solid_pour, not twice.
+
+Both pour kinds need the pour piece the pad joins to be over HEAVY_POUR_MM2.
 
 Papers read: requirements.md (beside the board or up to two folders above, as
 check_fw finds it), and the .md and .txt files in the fab folder. A line that
-denies a thing ("no hand-soldered parts") doesn't state it. The order's tier
-is only judged when a line names it; not_judged says when none does.
+denies a thing ("no hand-soldered parts") doesn't state it.
 
 A note for a part is parts.json's `assembly_notes` / `refdes_notes`, or a fab
 note line with its ref and a soldering word. One that speaks of preheat or a
 solid joint also settles the two pour warnings: check_current asks for solid
 or wide spokes on pads carrying amps, so a solid pad can be right.
 
-HEAVY_POUR_MM2 is the review's starting figure, not a measured one.
+HEAVY_POUR_MM2 was the review's starting figure. On 23 saved boards every
+joined piece was 22 mm2 or 150 mm2 and up, so any limit between gives the same
+findings. A rough heat model (350 C iron, 3 s, 1 oz) has 100 mm2 draw off half
+or more of what an endless plane does, and 22 mm2 under a fifth. Neither is a
+measurement on a real joint.
 
 dfm_check.py runs it as the `tht_solder` family.
 """
@@ -65,15 +75,11 @@ SOLDERED = ("tht", "hand_install", "select_on_test")
 BENCH = ("hand_install", "select_on_test")
 FITTED = MACHINE + BENCH
 
-# "economy PCBA", "JLC economic assembly", "assembly: SMT-only". The word has
-# to sit by an assembly word: "economic class" is also JLC's bare-board tier.
+# "assembly: SMT-only", "SMD-only PCBA": the word has to sit by an assembly word
 _ASSY = r"(?:pcba|assembl\w*|smt\s+service)"
-_TIER = re.compile(
-    rf"\becono(?:my|mic)\b[^.;|]{{0,20}}\b{_ASSY}|"
-    rf"\b{_ASSY}\b[^.;|]{{0,20}}\becono(?:my|mic)\b|"
+_SMT_ONLY = re.compile(
     rf"\b{_ASSY}\b[^.;|]{{0,30}}\b(?:smt|smd)[- ]only\b|"
     rf"\b(?:smt|smd)[- ]only\b[^.;|]{{0,30}}\b{_ASSY}", re.I)
-_STANDARD = re.compile(rf"\bstandard\b[^.;|]{{0,20}}\b{_ASSY}", re.I)
 _HAND = re.compile(r"\b(?:hand|wave|bench|manual(?:ly)?)[- ]?"
                    r"(?:solder|assembl)\w*|\bsolder(?:ed|ing)?\s+by\s+hand\b",
                    re.I)
@@ -94,7 +100,7 @@ def _said(text: str, pat: re.Pattern) -> str | None:
     for line in text.splitlines():
         for part in _CLAUSE.split(line):
             m = pat.search(part)
-            if m and not _NOT.search(part[:m.start()]):
+            if m and not _NOT.search(part[:m.end()]):
                 return line.strip()
     return None
 
@@ -225,13 +231,10 @@ def parts_of(pcb: Path, bg, parts: Path | None
 
 
 def check(bg, classes: dict[str, str], records: list[dict] | None,
-          docs: dict[str, str], economic: bool = True
-          ) -> tuple[list[dict], dict]:
+          docs: dict[str, str]) -> tuple[list[dict], dict]:
     """-> (violations, facts). `classes`: ref -> assembly class (bom_cpl's).
     `records`: parts.json's lines (bom_cpl.load_parts_records, refs bound), or
-    None without a parts.json. `economic`: False when the order can't be
-    economic whatever the papers say (another fab, a castellated or two-sided
-    board)."""
+    None without a parts.json."""
     import bom_cpl
     import ledgerlib
 
@@ -248,25 +251,21 @@ def check(bg, classes: dict[str, str], records: list[dict] | None,
             [ref], msg, SOURCE, kind=kind, **extra))
 
     # 1. through-hole parts nobody is named to solder
-    tier = _find(docs, _TIER) if economic else None
-    leads = [r for r in sorted(pads, key=key) if classes.get(r) in MACHINE]
-    if tier:
-        for ref in leads:
-            if _BY.search(notes.get(ref, "")):
+    smt_only = _find(docs, _SMT_ONLY)
+    if smt_only:
+        mixed = {p.ref for p in bg.pads_of() if p.kind == "smd"
+                 and classes.get(p.ref) == "smt_placed"}
+        for ref in sorted(set(pads) - mixed, key=key):
+            if classes.get(ref) not in MACHINE or _BY.search(notes.get(ref, "")):
                 continue
             n = len(pads[ref])
             add(KIND_OWNER, ref,
                 f"{ref} is classed {classes[ref]} and has {n} plated "
-                f"through-hole pad{'s' if n > 1 else ''}, but {tier[0]} makes "
-                f"the assembly economic or SMT-only (\"{tier[1]}\") and no "
+                f"through-hole pad{'s' if n > 1 else ''}, but {smt_only[0]} "
+                f"makes the assembly SMT-only (\"{smt_only[1]}\") and no "
                 "note says who solders it. Class it hand_install, give it an "
                 "assembly note, or order an assembly that solders "
                 "through-hole parts", pads[ref][0])
-    elif economic and leads and not _find(docs, _STANDARD):
-        left.append("tht_solder: no paper names the PCBA tier, so who solders "
-                    "the through-hole parts wasn't judged: "
-                    + ", ".join(leads[:12])
-                    + (f" and {len(leads) - 12} more" if len(leads) > 12 else ""))
 
     # 2. parts fitted at the bench that nobody can order
     bench = [r for r in sorted(classes, key=key) if classes[r] in BENCH
@@ -295,9 +294,9 @@ def check(bg, classes: dict[str, str], records: list[dict] | None,
         cls = classes.get(ref)
         if cls not in FITTED or _HEAT.search(notes.get(ref, "")):
             continue
-        joints = _solid_joints(bg, pads[ref])
-        heavy = [j for j in joints if j["area"] > HEAVY_POUR_MM2] \
-            if cls in SOLDERED else []
+        joints = [j for j in _solid_joints(bg, pads[ref])
+                  if j["area"] > HEAVY_POUR_MM2]
+        heavy = joints if cls in SOLDERED else []
         light = [j for j in joints if not j["own"]] if hand else []
         use = heavy or light
         if not use:
@@ -310,20 +309,23 @@ def check(bg, classes: dict[str, str], records: list[dict] | None,
         where = (f"{ref} pad{'s' if len(names) > 1 else ''} " + " and ".join(
             f"{', '.join(sorted(ps, key=key))} ({net})"
             for net, ps in sorted(nets.items())))
-        fix = ("Use thermal spokes wide enough for the pad's current, or note "
-               "the part for preheat")
+        fix = ("Use thermal spokes wide enough for the pad's current, or say "
+               "in its assembly_notes or the fab notes that it is solid on "
+               "purpose or needs preheat")
         kind, msg = (
             (KIND_HEAVY, f"{where} joined solid, one to {big['area']:.0f} "
              f"mm2 of copper on {big['layer']} (over {HEAVY_POUR_MM2:g}) and "
-             f"soldered by hand or wave ({cls}): the plane takes the heat and "
-             f"the joint stays cold. {fix}") if heavy else
+             f"soldered by hand or wave ({cls}): the plane draws off the heat, "
+             f"so the joint is slow to wet and may not fill. {fix}")
+            if heavy else
             (KIND_SOLID, f"{where} joined solid by its zone (connect_pads "
-             f"yes) on {big['layer']}, and {hand[0]} allows hand or wave "
+             f"yes) to {big['area']:.0f} mm2 on {big['layer']}, "
+             f"and {hand[0]} allows hand or wave "
              f"soldering (\"{hand[1]}\"). {fix}"))
         add(kind, ref, msg, big["pad"], pads=names, layers=sorted(
             {j["layer"] for j in use}), copper_mm2=checklib.rnd(big["area"]))
     facts = {"through_hole_refs": len(pads),
-             "tier": tier[1] if tier else None,
+             "smt_only": smt_only[1] if smt_only else None,
              "hand_solder": hand[1] if hand else None}
     if left:
         facts["not_judged"] = left

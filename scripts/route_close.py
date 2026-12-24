@@ -56,6 +56,9 @@ Contract:
   violations (board updated with what was kept); 2 = error.
   facts.stop_reason: closed | no_progress | budget | chunks_dying;
   facts.next says what to do about it.
+  facts.run_counts: the open count each run of this board ended with
+  (route_runs.jsonl beside it, lib/routeruns.py); facts.stalled is set when two
+  in a row ended within 10% of the one before: change the placement, don't rerun.
 """
 from __future__ import annotations
 
@@ -77,6 +80,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
 import checklib  # noqa: E402
+import routeruns  # noqa: E402
 from checklib import CheckError  # noqa: E402
 
 REPO = SCRIPTS.parent
@@ -277,6 +281,8 @@ class Closer:
         self.allowed = set(filter(None, (args.allow_nets or "").split(",")))
         self.scope = (set(args.nets.split(",")) if args.nets else None)
         self.report: dict = {}
+        self.board: dict = {}
+        self.runs: dict = {}
 
     # ---------------------------------------------------- state on disk
 
@@ -334,6 +340,7 @@ class Closer:
                 "ripping": args.rip_board == "always", "last_failed": {},
                 "unroutable": 0}
             shutil.copy2(self.pcb, self.dir / "start.kicad_pcb")
+        self.board = routeruns.board_id(self.pcb)
         self.setup_protection()
 
     def setup_protection(self) -> None:
@@ -873,6 +880,22 @@ class Closer:
 
     # ---------------------------------------------------- the answer
 
+    def note_run(self, reason: str) -> None:
+        """Keep this run's end count, if the run says something about the
+        board: every connection had its try (a round ended), most of what is
+        open was in scope, and DRC could count it."""
+        import route_finish as rf
+
+        left = left_of(self.report)
+        by_net = open_by_net(self.report)
+        tried = sum(by_net[n] for n in self.todo_nets())
+        if (self.runs or reason == "closed" or left >= rf.DRC_UNCONNECTED_CAP
+                or 2 * tried < left
+                or not (reason == "no_progress" or self.st["round"] > 1)):
+            return
+        self.runs = routeruns.note_run(self.pcb, self.board, left,
+                                       "route_close")
+
     def next_step(self, reason: str, left_nets: list[str], prot: dict) -> str:
         if reason == "closed":
             if not left_nets and not prot:
@@ -880,6 +903,9 @@ class Closer:
             return ("Everything route_close may route is closed. Left: the"
                     " protected nets in facts.protected_open, for the pair"
                     " router; or --allow-nets if a stub is all they need.")
+        if self.runs.get("stalled") and reason != "chunks_dying":
+            return (self.runs["stalled"] + " facts.still_failing names the"
+                    " connections with no path.")
         if reason == "budget":
             return "Out of budget, with progress saved: run the same command" \
                    " again to carry on."
@@ -928,7 +954,11 @@ class Closer:
             "rip_board": self.st["ripping"],
             "state_dir": str(self.dir),
             "start_board": str(self.dir / "start.kicad_pcb"),
+            "run_counts": self.runs.get("run_counts", []),
+            "stalled": self.runs.get("stalled"),
             "next": self.next_step(reason, left_nets, prot)}
+        if "run_counts_error" in self.runs:
+            facts["run_counts_error"] = self.runs["run_counts_error"]
         if reason == "chunks_dying":
             facts["died_why"] = self.st.get("died_why", "")
         total = report["counts"].get("total", -1)
@@ -989,12 +1019,15 @@ def run(argv: list[str] | None = None):
 
     def on_term(signum, _frame):
         closer.kill_chunk()
+        if closer.report and closer.st:
+            closer.note_run("killed")
         sys.exit(128 + signum)
 
     signal.signal(signal.SIGTERM, on_term)
     closer.setup()
     reason = closer.run_all()
     closer.save()
+    closer.note_run(reason)
     payload = closer.payload(reason)
     f = payload["facts"]
     closer.say(f"stopped: {reason}. {f['unconnected_start']} -> "

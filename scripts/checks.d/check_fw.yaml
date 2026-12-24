@@ -1,9 +1,12 @@
 # check_fw: the ESP32 module against the open firmware requirements.md names
 # (cspot / Spotify Connect and squeezelite-esp32 / AirPlay need PSRAM, an
 # A2DP sink needs Bluetooth Classic), #1569. Run with --pcb it never runs
-# hive-fw; nothing to judge when the requirements name none of them.
+# hive-fw; nothing to judge when the requirements name none of them. It also
+# judges the clocks (#1643): firmware or constraints mcu_clocks that select an
+# external one the board doesn't carry (clock_source_absent).
 name: check_fw
 needs: []
 args: []
 optional:
   netlist: [--netlist, "{netlist}"]
+  constraints: [--constraints, "{constraints}"]

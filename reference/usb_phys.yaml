@@ -38,7 +38,12 @@ usb_bus:
 # Device PHYs. match: a regex on the part's value. series_r: none | required
 # | optional, with ohm for required/optional. dp_pullup: internal | external.
 # pins (optional): the PHY's own pin names this row covers (a part with a
-# second port of another kind).
+# second port of another kind). dp_pin / dm_pin (optional): the D+ and D- pins
+# of a part whose pin names don't say so (PA12, GPIO19), for
+# usb_dp_dm_swapped; the STM32 pairs are the USB_DP/USB_DM alternate functions
+# in KiCad 10's MCU_ST_STM32* symbols, which come from ST's own pin data.
+# pair_swap (optional): how the part can swap D+ and D- itself, so a crossed
+# pair there is a warning to confirm, not an error.
 phys:
   - name: WCH CH340 (all variants)
     match: '^CH340'
@@ -55,6 +60,8 @@ phys:
   - name: STM32F102/F103, F302/F303, F373 (USB FS device, no embedded pull-up)
     match: '^STM32F(10[23]|30[23]|373)'
     series_r: none
+    dp_pin: '^PA12$'
+    dm_pin: '^PA11$'
     dp_pullup: external
     source: >-
       ST AN4879 Rev 5 (May 2022), Table 3: embedded pull-up on USB_DP "-"
@@ -67,6 +74,8 @@ phys:
   - name: STM32 with embedded D+ pull-up (F0 USB lines, F105/107, F2, F4, F7, L0, L1, L4, L4+, H743/753/750)
     match: '^STM32(F0[47]|F10[57]|F2|F4|F7|L0|L1|L4|H7(43|53|50))'
     series_r: none
+    dp_pin: '^P(A12|B15)$'          # OTG_FS (or USB) and OTG_HS
+    dm_pin: '^P(A11|B14)$'
     dp_pullup: internal
     source: >-
       ST AN4879 Rev 5 (May 2022), Table 3: "Embedded pull-up resistor on
@@ -104,6 +113,8 @@ phys:
     match: 'ESP32-C3'
     series_r: optional
     ohm: 22
+    dp_pin: '^(GP)?IO19$'
+    dm_pin: '^(GP)?IO18$'
     dp_pullup: internal
     source: >-
       Espressif ESP Hardware Design Guidelines, ESP32-C3 schematic checklist
@@ -115,6 +126,8 @@ phys:
     match: 'ESP32-S3'
     series_r: optional
     ohm: 22
+    dp_pin: '^(GP)?IO20$'
+    dm_pin: '^(GP)?IO19$'
     dp_pullup: internal
     source: >-
       Espressif ESP Hardware Design Guidelines, ESP32-S3 schematic checklist
@@ -125,6 +138,10 @@ phys:
   - name: Microchip USB2512B/USB2513B/USB2514B hub (upstream and downstream ports)
     match: '^USB251[234]B'
     series_r: none
+    pair_swap: >-
+      the hub can swap a port's D+ and D- itself: register FAh, Port Swap
+      (PRTSP), written over SMBus or from its EEPROM and 00 (no swap) by
+      default (DS00001692C, section 5.1.29)
     dp_pullup: internal
     source: >-
       Microchip USB251xB/xBi data sheet DS00001692C, section 1.0: every

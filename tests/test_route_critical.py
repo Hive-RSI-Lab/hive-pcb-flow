@@ -621,6 +621,35 @@ def test_parse_dru_rules_names_a_floor_it_cannot_read(
     assert value in err
 
 
+def test_dru_net_floors_skip_part_scoped_keep_away(tmp_path):
+    """rules_gen's switch-node keep-away holds the node 15 mm from one part
+    (B.memberOfFootprint); read as the net's clearance floor it held the
+    node 15 mm from everything and KRT could not route it."""
+    dru = tmp_path / "b.kicad_dru"
+    dru.write_text("""(version 1)
+(rule "aiee_sw_away_power_BST_SW_U303"
+\t(constraint clearance (min 15mm))
+\t(condition "A.NetName == '/power/BST_SW' && B.memberOfFootprint('U303')")
+)
+(rule "aiee_sw_clear"
+\t(constraint clearance (min 0.3mm))
+\t(condition "A.NetName == '/power/BST_SW'")
+)
+(rule "part_or_net"
+\t(constraint clearance (min 2mm))
+\t(condition "A.NetName == 'HV' || B.memberOfFootprint('J1')")
+)
+""", encoding="utf-8")
+    assert rc.dru_net_floors(dru, "clearance") == {
+        "/power/BST_SW": pytest.approx(0.3), "HV": pytest.approx(2.0)}
+    pro = tmp_path / "b.kicad_pro"
+    pro.write_text(json.dumps({"net_settings": {
+        "classes": [{"name": "Default", "clearance": 0.15}]}}),
+        encoding="utf-8")
+    m = rc.build_net_clearances(pro, dru, {"/power/BST_SW", "GND"})
+    assert m.get("/power/BST_SW", 0.0) < 1.0
+
+
 def test_dru_net_floors_empty_when_kicad_drops_the_file(
         tmp_path, monkeypatch, capsys):
     """#1273: a net floor from a file KiCad drops is no floor at all."""
@@ -1701,3 +1730,30 @@ def test_sense_mark_names_agree_with_rules_gen():
     """rules_gen's sense-width rule finds route_critical's marks by name."""
     import rules_gen
     assert rc.SENSE_MARK == rules_gen.SENSE_MARK
+
+
+def test_switch_node_routes_alone_on_its_layer():
+    """A switch node with switch_node.layer is routed alone on that one
+    layer (no vias, as aiee_sw_layer/aiee_sw_novia demand); the other power
+    nets keep both outer layers. coil-driver BST_SW took B.Cu and vias and
+    was ripped for items_not_allowed when routed with the rest."""
+    specs = rc.power_specs({"power": [
+        {"net": "VBUS", "current_a": 2.5},
+        {"net": "+3V3", "current_a": 0.3},
+        {"net": "SW", "current_a": 1.4, "min_width_mm": 0.5,
+         "switch_node": {"ref": "U1", "layer": "F.Cu"}},
+        {"net": "SW2", "current_a": 1.0, "switch_node": True}]})
+    by = {s["net"]: s for s in specs}
+    assert by["SW"]["switch_layer"] == "F.Cu"
+    assert by["SW2"]["switch_layer"] is None and by["SW2"]["switch_node"]
+    groups = rc.power_groups(specs, ["F.Cu", "B.Cu"], ["1", "2"])
+    got = [([s["net"] for s in g], x, ly, c) for g, x, ly, c in groups]
+    assert got[0] == (["SW"], ["--no-power-tap-neckdown"], ["F.Cu"], ["1"])
+    rest = {n for g, _x, ly, _c in got[1:] for n in g}
+    assert rest == {"VBUS", "+3V3", "SW2"}
+    assert all(ly == ["F.Cu", "B.Cu"] for _g, _x, ly, _c in got[1:])
+    # a layer that is not outer is not honoured here (the caller warns)
+    odd = rc.power_specs({"power": [{"net": "SW", "current_a": 1.0,
+                                     "switch_node": {"layer": "In1.Cu"}}]})
+    assert rc.power_groups(odd, ["F.Cu", "B.Cu"], ["1", "2"])[0][2] \
+        == ["F.Cu", "B.Cu"]

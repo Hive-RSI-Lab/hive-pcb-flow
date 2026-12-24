@@ -25,6 +25,77 @@ mutants:
     expect:
       kind: pinout_mismatch
       ref: J97
+  pinout-barrel-switch-contact:
+    board: usbbuck4
+    script: mutations/pinout_barrel_switch_contact.py
+    check: check_pinouts
+    defect: >-
+      NETLIST fault: a barrel jack J92 with the supply on its switch contact
+      and the sleeve unwired; the switch opens as the plug goes in, so the
+      board never gets power, and ERC sees nothing
+    expect:
+      kind: jack_contact_open
+      severity: error
+      ref: J92
+  pinout-barrel-over-current:
+    board: usbbuck4
+    script: mutations/pinout_barrel_over_current.py
+    check: check_pinouts
+    defect: >-
+      NETLIST and SIDECAR fault: 0.6 A asked of J92, a correctly wired
+      DC-005-20A barrel jack its maker rates 0.5 A ("20A" is a 2.0 mm pin)
+    expect:
+      kind: connector_over_current
+      severity: error
+      ref: J92
+      net: /JACK_IN
+  pinout-ground-return:
+    board: usbbuck4
+    script: mutations/pinout_ground_return.py
+    check: check_pinouts
+    defect: >-
+      NETLIST and SIDECAR fault: supply plug J91, 5 A a contact, brings in
+      3 A at 12 V and 3 A at 5 V and has one ground contact for both, 6 A
+    expect:
+      kind: connector_over_current
+      severity: error
+      ref: J91
+      net: GND
+  pinout-barrel-switch-shorts:
+    board: usbbuck4
+    script: mutations/pinout_barrel_switch_shorts.py
+    check: check_pinouts
+    defect: >-
+      NETLIST fault: barrel jack J92's switch contact wired to the supply with
+      the centre pin; with no plug in, the jack shorts the supply to ground
+    expect:
+      kind: jack_contacts_joined
+      severity: error
+      ref: J92
+      net: /JACK_IN
+  pinout-barrel-unread:
+    board: usbbuck4
+    script: mutations/pinout_barrel_unread.py
+    check: check_pinouts
+    defect: >-
+      NETLIST fault: barrel jack J94 has no recorded drawing, so nothing says
+      which pin its supply is on and its wiring isn't checked
+    expect:
+      kind: pinout_unknown
+      severity: warning
+      ref: J94
+  pinout-connector-unrated:
+    board: usbbuck4
+    script: mutations/pinout_connector_unrated.py
+    check: check_pinouts
+    defect: >-
+      NETLIST and SIDECAR fault: 2 A asked of the two-pin supply plug J93,
+      with no contact rating on file to judge it by
+    expect:
+      kind: connector_unrated
+      severity: warning
+      ref: J93
+      net: /JACK_IN
   pinout-cable-supply-volts:
     board: usbbuck4
     script: mutations/pinout_cable_supply_volts.py
@@ -91,3 +162,26 @@ mutants:
     expect:
       kind: pulsed_load_no_bulk
       ref: J93
+  debug-vtref-open:
+    board: usbbuck4
+    script: mutations/debug_vtref_open.py
+    check: check_pinouts
+    defect: >-
+      NETLIST fault: a TC2030 debug connector J96 reaches an STM32's SWDIO
+      and SWCLK with its supply pin left open (#1626); ERC sees a passive
+      pin marked unconnected
+    expect:
+      kind: debug_vtref_open
+      ref: J96
+  debug-vtref-rail:
+    board: usbbuck4
+    script: mutations/debug_vtref_rail.py
+    check: check_pinouts
+    defect: >-
+      NETLIST fault: a TC2030 debug connector J96 on a 3.3 V STM32's SWD
+      pins takes its supply pin from +5V (#1626); ERC sees a passive pin on
+      a rail
+    expect:
+      kind: debug_vtref_rail
+      ref: J96
+      net: +5V

@@ -1,5 +1,6 @@
 # check_usb_phy: a USB device's D+/D- carry what its own PHY wants (series
-# resistors only where the vendor says, the D+ pull-up where the PHY has none)
+# resistors only where the vendor says, the D+ pull-up where the PHY has none),
+# D+ and D- reach the PHY's own D+ and D- pins (issue #1636),
 # and a USB-C sink's CC pins see one 5.1 k Rd each (issue #315). Reads the
 # board's own <board>.net beside it (or the one verify_all exports from its
 # schematic) and reference/usb_phys.yaml.

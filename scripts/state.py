@@ -85,8 +85,9 @@ opens a `person_mark` issue, closed only with `issue --became` saying which
 rule, check or lesson the mark turned into, or why it is a one-off.
 
 `set-phase` records where the run is. It refuses one thing: entering P7 or
-later from P6 or earlier while the person's answer to stop 3 is missing or is
-about a different placement (exit 2; the message says what to run). Entering a step that
+later from P6 or earlier until the placement passes every score of
+scripts/place_judge.py (picture_stop.py runs it) or the person has approved it
+(exit 2; the message says what to run). Entering a step that
 needs a Hive connector (reference/step-connectors.json: the JLCPCB sign-in at
 P10's quote, a reach channel and the fab's mail once the board is out) adds
 `connectors_needed` to its result; that is when the run asks for them.
@@ -422,7 +423,8 @@ class State:
                           <= PHASES.index(phase)):
             stop = stoplib.standing(self.path.parent, self.data, "3")
             if not stop["ok"]:
-                raise CheckError(f"{phase} waits for the person: {stop['why']}")
+                raise CheckError(f"{phase} waits for the placement: "
+                                 f"{stop['why']}")
         if advancing:
             missing, failed = self.gate_coverage(phase)
             if missing:
@@ -484,10 +486,30 @@ class State:
                         f"current {kinds[0]} ({rel}) - the result describes "
                         "a different or stale artifact; re-run the gate "
                         "against the current file")
+        inputs = self._hash_gate_inputs(gate)
+        # the hashes gate.py took before the tool started, all kinds: the
+        # digest above covers the first one only, and is stamped at the end
+        before = result.get("input_hashes") or {}
+        moved = sorted(k for k, v in before.items() if inputs.get(k) != v)
+        if moved:
+            raise CheckError(
+                f"{', '.join(moved)} changed while the gate was running - "
+                "the result describes the files as they were; run it again")
         entry = {"ts": now(), "status": status,
                  "failing_count": result.get("failing_count", 0),
                  "total": (result.get("counts") or {}).get("total", 0),
-                 "inputs": self._hash_gate_inputs(gate)}
+                 "inputs": inputs}
+        # a verify that skipped a check still passes; the record must say so
+        # (routed.py reads it). Absent = the run reported no coverage at all.
+        cov = result.get("coverage")
+        if isinstance(cov, dict):
+            entry["not_run"] = sorted(cov.get("skipped_error") or {})
+            # checks that ran but left something out, or found nothing to do
+            entry["partly_judged"] = {
+                n: len(w) for n, w in sorted(
+                    (cov.get("not_judged") or {}).items())}
+            entry["nothing_to_judge"] = sorted(cov.get("nothing_to_judge")
+                                               or {})
         g = self.data["gates"].setdefault(
             gate, {"phase": phase or result.get("phase"), "status": None,
                    "attempts": 0, "last": None, "history": []})
@@ -752,6 +774,9 @@ class State:
         if status not in ("approved", "rejected", "skipped"):
             raise CheckError("human status must be approved|rejected|skipped")
         marks = [m.strip() for m in marks or [] if m.strip()]
+        if (checkpoint in stoplib.STOPS and status == "rejected"
+                and not marks and (note or "").strip()):
+            marks = [note.strip()]      # a no always leaves something to close
         bound = {}
         if checkpoint in stoplib.STOPS:
             try:

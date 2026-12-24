@@ -93,7 +93,9 @@ POS_TOL_MM = 0.01
 # is accepted only while the file is absent (the state it was attested in);
 # once the file exists the board must be re-attested. place_waivers:
 # 2026-10-05, when the place gate began applying reports/place-waivers.json.
-LATE_KINDS = frozenset({"place_waivers"})
+# parts_dir, power_tree: 2026-12-21, when verify's freshness began to cover
+# parts/ and architecture/power_tree.md.
+LATE_KINDS = frozenset({"place_waivers", "parts_dir", "power_tree"})
 # Gates added to the owed set after attestations were already being sealed.
 # An attestation that predates one does not bind it, and that is accepted
 # only while state.json records no result for it (the state it was attested
@@ -325,6 +327,58 @@ def durable_problems(waivers: list[dict], report: dict) -> list[str]:
     for i, w in enumerate(waivers or []):
         problems.extend(durable_waiver_problems(w, report, i))
     return problems
+
+
+def bind_waivers(waivers: list, report: dict, expires: str,
+                 rebind=()) -> dict:
+    """Write DURABLE_FIELDS on the signed entries that match a finding of
+    `report` (waiver_bind.py, #2114). Returns {waivers, bound, already,
+    skipped}; the list given is not changed. An entry keeps any field it has,
+    so one whose fields no longer hold is skipped, unless its index is in
+    `rebind`: then all three are written anew. Nothing else in an entry
+    changes, and an unsigned one is never bound, named or not."""
+    exp = _parse_expiry(expires)
+    if exp is None or exp <= _utcnow():
+        raise CheckError(f"expires {expires!r} must be a date in the future "
+                         "(YYYY-MM-DD)")
+    values = dict(zip(DURABLE_FIELDS, (
+        report.get("input_digest"), report.get("checker_version"), expires)))
+    if not all(values.values()):
+        raise CheckError("report carries no input_digest or checker_version")
+    odd = sorted(set(rebind) - set(range(len(waivers))))
+    if odd:
+        raise CheckError(f"no waiver at index {', '.join(map(str, odd))}: the "
+                         f"file has {len(waivers)}, counted from 0")
+    unmatched = _import_script("gate").unmatched_waiver
+    out, bound, already, skipped = [], [], [], []
+    for i, w in enumerate(waivers):
+        out.append(w)
+        why = waiver_shape_problem(w)
+        if why is None:
+            keep = {} if i in rebind else {k: w[k] for k in DURABLE_FIELDS
+                                           if k in w}
+            new = {**w, **values, **keep}
+            stale = waiver_validity(new, report, i)
+            dead = unmatched(i, w, report.get("violations") or [])
+            if stale:
+                why = "; ".join(stale) + " (after a new approval: --rebind " \
+                    f"{i})"
+            elif dead:
+                why = dead["problem"].split("] ", 1)[-1]
+        named = w if isinstance(w, dict) else {}
+        entry = {"index": i, **{k: named.get(k) for k in
+                                ("check", "kind", "net", "refs", "approved")}}
+        if why:
+            label = " ".join(f"{k}={named[k]}" for k in ("check", "kind", "net")
+                             if named.get(k))
+            skipped.append({**entry, "problem": f"waiver {i} [{label}] {why}"})
+        elif new == w:
+            already.append(i)
+        else:
+            out[i] = new
+            bound.append(entry)
+    return {"waivers": out, "bound": bound, "already": already,
+            "skipped": skipped}
 
 
 def _ws_rel(path: Path, ws: Path) -> str:
@@ -721,10 +775,14 @@ def build(ws: Path,
         verdict = fresh["gates"].get(g) or {}
         if not verdict.get("fresh"):
             why = []
-            if verdict.get("hash_valid") is None:
+            if verdict.get("unrecorded_inputs"):
+                why.append("not recorded by that run: "
+                           + ", ".join(verdict["unrecorded_inputs"])
+                           + " - re-run the gate")
+            elif verdict.get("hash_valid") is None:
                 why.append("no recorded input hashes (pre-v2 record - "
                            "re-run the gate)")
-            elif verdict.get("changed_inputs"):
+            if verdict.get("changed_inputs"):
                 why.append("inputs changed: "
                            + ", ".join(verdict["changed_inputs"]))
             if verdict.get("stale_marks"):

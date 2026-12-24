@@ -65,6 +65,17 @@ machine.
   The tree's `liblapack.so.3`/`libblas.so.3` are absolute symlinks into
   `/etc/alternatives` (the host's, which need GLIBC_2.43), so the library
   path names `usr/lib/x86_64-linux-gnu/openblas-pthread` first.
+- **Front program.** A machine can put its own program before a tool, for
+  example one that runs openEMS on a graphics card. Name it in
+  `~/.config/hwde/solver-fronts.json` (or the file `HWDE_SOLVER_FRONTS` names;
+  set that empty to switch fronts off for one run):
+  `{"openems": "/path/to/program"}`. `solvers.run` then starts
+  `program ARGS` in the tool's place, in the same folder and environment, with
+  the tree's own command in `HWDE_SOLVER_STOCK` (a JSON argv, to fall back on)
+  and the time limit in `HWDE_SOLVER_TIMEOUT` (seconds). It must write the
+  same files and printout. A version check and `mpi_command` go to the tree's
+  tool. `sim_solve probe` names the fronts in use. The trust rule holds for a
+  front too: run `sim_solve validate` and `pcb-flow test-em` through it first.
 - **MPI.** Xyce and Palace are Open MPI programs. `OPAL_PREFIX=$T/usr` and
   `OMPI_MCA_ess_singleton_isolated=1` let them start as a single rank
   without spawning `orted`. hwloc warns that `/sys` is missing (the
