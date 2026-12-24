@@ -209,15 +209,16 @@ a warning. `doc_check` in its payload lists each one with its file and line.
 ## Checkpoints are reports, except two looks at the board
 
 pcb-flow's checks are tools you run, not a stage machine: `set-phase` warns
-instead of refusing (except into routing before H3 is answered, below), the fix-loop and cross-stage budgets count past zero
+instead of refusing (except into routing before H3's scores pass, below), the fix-loop and cross-stage budgets count past zero
 (`over: true`), `board_init` notes a fixed outline instead of refusing it, and
 release (`attest.py`) needs the gates passed, not the person's sign-off. Going
 past a default is your judgment; record why with `pcb-flow state decision`.
 
 H1 (architecture) and H2 (schematic) are reports you write and keep going. H3
-(parts placed, before routing) and H4 (routed, before an order) wait: the person
-gets pictures from `pcb-flow picture_stop`, and routing or the order starts when
-they have answered (docs/playbook.md, "Picture stops"). Beyond those, bring the
+(parts placed, before routing) waits for the tools: `pcb-flow picture_stop` runs
+`place_judge.py`, routing starts when every score passes, and the person looks
+at the pictures when they have time. H4 (routed, before an order) waits for
+their answer (docs/playbook.md, "Picture stops"). Beyond those, bring the
 person only what is theirs: waiving an error-severity finding on a board that
 will be built, a cost or feature trade the brief didn't settle, and the order
 itself (H5, money). That goes as a short

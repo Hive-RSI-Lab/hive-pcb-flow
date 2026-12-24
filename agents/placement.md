@@ -184,4 +184,4 @@ FILES: <board + anneal reports + renders>
 GATE: place: <pass/fail + violation count>; hpwl <seed -> final mm>;
   route probe <completion or "not run">
 SUMMARY: <up to 10 lines: candidate chosen + why, manual edits made + why>
-OPEN: <ergonomic calls for the person's look at the placement (H3), or "none">
+OPEN: <what the placement judge left unjudged and the source it needs, or "none">

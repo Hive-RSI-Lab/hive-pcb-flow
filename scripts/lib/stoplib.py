@@ -1,15 +1,26 @@
-"""stoplib.py - the two points where a board waits for the person.
+"""stoplib.py - the two points where a board has to be good before it goes on.
 
 The person asked (2026-12-21) to be more involved because finished layouts
-looked weird to them. So human checkpoints 3 and 4 are stops, not reports:
+looked weird to them, and then (2026-12-23) said they have no time to judge a
+layout: the tools have to be certain of it, and they look afterwards.
 
   3  placement   after the place gate, before routing. state.py set-phase
-                 refuses P7 and later from P6 and earlier without an answer.
+                 refuses P7 and later from P6 and earlier until place_judge.py
+                 passes every score on the board as it is, or the person has
+                 approved it. Nobody waits for the person.
   4  routing     after the drc_routed gate, before an order. order_submit.py
-                 calls the package not_order_ready without an answer.
+                 calls the package not_order_ready without their answer.
 
-picture_stop.py makes the pictures (log/stops/<n>/), `state.py human` records
-the answer, and this module decides whether an answer still stands.
+picture_stop.py makes the pictures (log/stops/<n>/) and at stop 3 runs the
+judge, `state.py human` records an answer, and this module decides what stands.
+
+The scores are about one exact board, one constraints file and one decoupling
+file: the packet carries their hashes, and any edit means judging again. A
+score that could not be worked out ("unjudged") is not a pass.
+
+The person's no outranks the scores. It holds until every mark they made is
+closed with what it became, the board has changed from the one they turned
+down, and the new one was judged after their answer and passes.
 
 An answer is about the board that was in the pictures. The packet carries a
 snapshot of it (where each part sits; for 4 also the tracks, vias and pours),
@@ -40,12 +51,13 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from datetime import datetime
 from pathlib import Path
 
 import statelib
 
 STOPS = {
-    "3": {"name": "placement", "phase": "P6",
+    "3": {"name": "placement", "phase": "P6", "judged": True,
           "asks": "before the board is routed"},
     "4": {"name": "routing", "phase": "P8",
           "asks": "before the board is ordered"},
@@ -344,14 +356,14 @@ def bind_answer(ws: Path, data: dict, cp: str, status: str,
     packet = load_packet(ws, cp)
     if packet is None:
         if status == "rejected":
-            return {}
+            return {"shown": shown} if shown else {}
         raise ValueError(
             f"no pictures on record for the {name} stop, so nothing shows "
             "what was approved: run scripts/picture_stop.py --workspace "
             f"{ws} --checkpoint {cp}, show them, then record the answer")
     if shown != packet["id"]:
-        if status == "rejected":
-            return {}               # their no stands, whichever set it was on
+        if status == "rejected":    # their no stands, whichever set it was on
+            return {"shown": shown or packet["id"]}
         raise ValueError(
             f"--shown {shown or '(missing)'}: say which pictures they "
             "answered, by the picture set number at the end of the message "
@@ -372,6 +384,76 @@ def bind_answer(ws: Path, data: dict, cp: str, status: str,
     return {"shown": packet["id"], "answer_sha256": _sha(out)}
 
 
+def judge_inputs(ws: Path, pcb: Path) -> dict:
+    """{"constraints", "decoupling"}: the files the placement is judged with,
+    beside the board or in the workspace's architecture/, or None."""
+    out = {}
+    for key in ("constraints", "decoupling"):
+        out[key] = next(
+            (p for d in (Path(pcb).parent, Path(ws) / "architecture")
+             if (p := d / f"{key}.json").is_file()), None)
+    return out
+
+
+def input_hashes(inputs: dict) -> dict:
+    return {k: _sha(p) if p else None for k, p in inputs.items()}
+
+
+def judged(ws: Path, data: dict, cp: str) -> dict:
+    """{"ok", "why"}: did the tools pass the board as it is now?"""
+    s = STOPS[cp]
+    again = (f"run scripts/picture_stop.py --workspace {ws} --checkpoint {cp}")
+    packet = load_packet(ws, cp)
+    judge = (packet or {}).get("judge")
+    if not isinstance(judge, dict):
+        return {"ok": False, "why": f"the {s['name']} has not been judged: "
+                f"{again}"}
+    try:
+        same = set_id(_current(ws, data, cp), cp) == packet["id"] \
+            and judge.get("inputs") == input_hashes(
+                judge_inputs(ws, board_path(ws, data)))
+    except Exception as exc:  # noqa: BLE001 - an unread board has not passed
+        return {"ok": False, "why": f"could not compare the board with the "
+                f"one judged ({type(exc).__name__}: {exc})"}
+    if not same:
+        return {"ok": False, "why": f"the board or its constraints changed "
+                f"since the {s['name']} was judged: {again}"}
+    if judge.get("verdict") != "pass":
+        bad = [f"{k} {v}" for k, v in (judge.get("scores") or {}).items()
+               if v != "pass"]
+        return {"ok": False, "why": f"the {s['name']} does not pass its scores "
+                f"({', '.join(bad) or judge.get('verdict')}; see "
+                f"{stop_dir(ws, cp) / 'judge.json'}): fix that, then {again}"}
+    return {"ok": True, "why": "every placement score passed; the person "
+            "looks at it afterwards", "made": packet.get("made"),
+            "id": packet["id"]}
+
+
+def _after_a_no(ws: Path, data: dict, cp: str, rec: dict) -> str | None:
+    """What still holds the person's no in place, or None."""
+    open_marks = [str(i.get("id")) for i in data.get("open_issues") or []
+                  if MARK_KIND in (i.get("kinds") or [])
+                  and i.get("checkpoint") == cp
+                  and i.get("status") not in ("fixed", "waived")]
+    if open_marks:
+        return f"their marks are still open (issue {', '.join(open_marks)})"
+    got = judged(ws, data, cp)
+    if not got["ok"]:
+        return got["why"]
+    try:
+        # state.py writes local time with no zone; astimezone reads it so
+        late, said = (datetime.fromisoformat(t).astimezone()
+                      for t in (got["made"], rec["ts"]))
+        late = late >= said
+    except (KeyError, TypeError, ValueError):
+        late = False
+    if not late:
+        return "the board has not been judged since they said so"
+    if rec.get("shown") == got["id"]:
+        return "the board is still the one they turned down"
+    return None
+
+
 def last_answer(ws: Path, data: dict, cp: str) -> dict | None:
     """The snapshot behind the recorded answer, or None."""
     rec = (data.get("human") or {}).get(cp) or {}
@@ -385,8 +467,34 @@ def last_answer(ws: Path, data: dict, cp: str) -> dict | None:
 
 
 def standing(ws: Path, data: dict, cp: str) -> dict:
-    """{"ok", "why"}: does the person's answer to stop `cp` hold for the board
-    as it is now? Anything unreadable is a no."""
+    """{"ok", "why"}: may the board as it is now go past stop `cp`? Anything
+    unreadable is a no."""
+    asked = _answered(ws, data, cp)
+    how = asked.pop("how", None)
+    if not asked["ok"] and not STOPS[cp].get("judged"):
+        return {"ok": False, "why": asked["why"] + (f": {how}" if how else "")}
+    if asked["ok"]:
+        return asked
+    rec = (data.get("human") or {}).get(cp)
+    status = rec.get("status") if isinstance(rec, dict) else None
+    if status == "rejected":
+        held = _after_a_no(ws, data, cp, rec)
+        if held:
+            return {"ok": False, "why": f"the person turned the "
+                    f"{STOPS[cp]['name']} down ({rec.get('note') or 'no note'})"
+                    f": {held}"}
+        return {"ok": True, "why": "what the person turned down was changed, "
+                "and every score passed after it"}
+    if status not in (None, "approved", "skipped"):
+        return asked
+    got = judged(ws, data, cp)
+    if status == "approved" and not got["ok"]:
+        return {"ok": False, "why": f"{asked['why']}, and {got['why']}"}
+    return {"ok": got["ok"], "why": got["why"]}
+
+
+def _answered(ws: Path, data: dict, cp: str) -> dict:
+    """{"ok", "why"}: does the person's own answer hold for this board?"""
     s = STOPS[cp]
     how = (f"run scripts/picture_stop.py --workspace {ws} --checkpoint {cp}, "
            "show the person the pictures, and record what they say with "
@@ -394,7 +502,7 @@ def standing(ws: Path, data: dict, cp: str) -> dict:
     rec = (data.get("human") or {}).get(cp)
     if not isinstance(rec, dict):
         return {"ok": False, "why": f"the person has not seen the {s['name']} "
-                f"yet, and is asked {s['asks']}: {how}"}
+                f"yet, and is asked {s['asks']}", "how": how}
     if rec.get("status") == "rejected":
         return {"ok": False, "why": f"the person turned the {s['name']} down "
                 f"({rec.get('note') or 'no note'}): fix that, then {how}"}
@@ -402,14 +510,14 @@ def standing(ws: Path, data: dict, cp: str) -> dict:
         if (rec.get("note") or "").strip():
             return {"ok": True, "why": f"skipped: {rec['note']}"}
         return {"ok": False, "why": f"the {s['name']} stop was skipped with no "
-                f"word on who let it go: {how}"}
+                f"word on who let it go", "how": how}
     if rec.get("status") != "approved":
         return {"ok": False, "why": f"checkpoint {cp} reads "
-                f"{rec.get('status')!r}: {how}"}
+                f"{rec.get('status')!r}", "how": how}
     old = last_answer(ws, data, cp)
     if old is None:
         return {"ok": False, "why": f"the {s['name']} approval does not say "
-                f"which board it was for: {how}"}
+                f"which board it was for", "how": how}
     try:
         diff = changes(old, _current(ws, data, cp), cp)
     except Exception as exc:  # noqa: BLE001 - an unread board is not approved
@@ -417,5 +525,5 @@ def standing(ws: Path, data: dict, cp: str) -> dict:
                 f"one approved ({type(exc).__name__}: {exc})"}
     if diff:
         return {"ok": False, "why": f"the {s['name']} changed since the person "
-                f"approved it ({_few(diff)}): {how}"}
+                f"approved it ({_few(diff)})", "how": how}
     return {"ok": True, "why": f"approved {rec.get('ts')}"}

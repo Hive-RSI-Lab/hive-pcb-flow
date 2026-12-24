@@ -28,11 +28,12 @@ will be built, a cost or feature trade the brief did not settle, and the order
 itself (H5: quote, pay). H1 and H2 are reports you write at those points, not
 stops: present them, go on, and rework if an answer comes back no.
 
-**Two looks do wait.** H3 (the parts are placed, nothing is routed) and H4 (the
-routing is done, nothing is ordered) are picture stops: the person sees the
-board and answers before routing starts, and again before an order. See
-"Picture stops" below. Waiting holds only those two steps; do everything that
-doesn't depend on the answer meanwhile.
+**Two points hold the board.** At H3 (the parts are placed, nothing is routed)
+the tools decide: routing starts when `place_judge.py` passes every score, and
+the person looks when they have time. Never ask them to judge a layout. H4 (the
+routing is done, nothing is ordered) still waits for their answer before an
+order; do everything that doesn't depend on it meanwhile. See "Picture stops"
+below.
 
 ## Front door - route the task first
 
@@ -501,20 +502,34 @@ Digest + artifact, never raw logs. Message shape:
   quote table) as paths.
 - The specific question(s), each with a recommended answer - or "none: going
   on" when nothing in it is the person's.
-Then carry on (H3 and H4 hold routing and the order, below). Record an answer
+Then carry on (H3's scores hold routing and H4's answer the order, below). Record an answer
 when one comes: `state.py human --checkpoint <n> --status approved|rejected
 [--note ...]`; a rejection loops the phase with the person's notes as new
 constraints (and a rejected H4 vetoes release).
 
 ## Picture stops (H3 and H4)
 
-The checks say whether a board is legal; a person sees at once that it looks
-wrong. So twice they get pictures and the run waits for the answer:
+The gates say whether a board is legal, which is less than good. So a board has
+to be good at two points, and the person gets pictures at both:
 
-| Stop | When | What waits |
-|---|---|---|
-| H3 | gate `place` passed, no routing yet | `state.py set-phase` into P7 or later |
-| H4 | gate `drc_routed` passed; as early as that, not after P9 | the order (`task_router.py`, `order_submit.py`) |
+| Stop | When | What opens it | What waits |
+|---|---|---|---|
+| H3 | gate `place` passed, no routing yet | every score of `place_judge.py` passes | `state.py set-phase` into P7 or later |
+| H4 | gate `drc_routed` passed; as early as that, not after P9 | the person's answer | the order (`task_router.py`, `order_submit.py`) |
+
+**At H3 nobody waits for the person** (they said on 2026-12-23 that they have
+no time to judge a layout and will look afterwards). `picture_stop.py` runs the
+judge, writes `judge.json` and `map.png` beside the pictures, and puts the
+scores in the message. Send it and go on to routing if they pass. If one fails,
+fix the placement; if one is `unjudged`, state what it needs in
+`constraints.json` (`placement.judge`, `thermal`; `reference/constraints_schema.md`)
+with its real source. Never write a number in just to make a score pass. Any
+edit to the board or its constraints means judging again. What the scores mean
+is in `agents/placement.md`, stage 4.
+
+The person can still say no, at any time. Their no outranks the scores: routing
+is held until each mark is closed with what it became, the board has changed,
+and the new one passes. If routing had started, go back to placement.
 
 1. `picture_stop.py --workspace <ws> --checkpoint 3|4` draws the front, the
    back and 3D views with a lettered grid and numbered spots worth a look, and
@@ -529,19 +544,19 @@ wrong. So twice they get pictures and the run waits for the answer:
    --shown <picture set number> --note "<their answer>"
    --mark "C4: why is this so far from the chip"`. The number is the one on the
    pictures they answered; an approval of an older set is refused. Only the person's own answer
-   is an answer; never record one for them.
-3. Each mark opens an issue. Fix it, then close it with what it became:
+   is an answer; never record one for them, at H3 either: the scores open it without one.
+3. Each mark opens an issue, and a no without a mark opens one from its note. Fix it, then close it with what it became:
    `state.py issue --id <id> --status fixed --became "<the check, rule or
    constraint that catches it next time>"`, or why it can't be one. Open marks
    hold the release.
 
-The answer belongs to the board in the pictures. Moving, turning, adding or
+An answer belongs to the board in the pictures. Moving, turning, adding or
 removing a part, a changed outline or cutout, a new route, layer change or via,
 a much wider or narrower track, new zigzags or stubs on the same path, or a
 reshaped pour asks for a new look. A nudge under a millimetre, a slightly wider
 track or a tidier version of the same path doesn't (the thresholds are in
 `scripts/lib/stoplib.py`). An approval with no
-pictures behind it is refused. With nobody to ask (a bench or a dry run), use
+pictures behind it is refused. At H4 with nobody to ask (a bench or a dry run), use
 `--status skipped --note "<why>"`: it lets the run on and stays in the history.
 
 A recipe's `human_hold` is the ceremony dial for edits outside a full run:

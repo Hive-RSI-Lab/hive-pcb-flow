@@ -67,6 +67,10 @@ pcb-flow stands on other people's open-source tools: [KiCad](https://www.kicad.o
   minutes) while the machine is strained and other turns run one. A command
   already inside one (check-all's gates, a test that runs `bin/pcb-flow`), or a
   Hive without that op yet, runs bare (`tests/test_heavy.py`).
+- **Judge a placement**, `scripts/place_judge.py BOARD --constraints C`: six
+  scores with a limit each (legal, wiring room, the way out of dense packages,
+  fast links, supply current, part temperature), a pass or fail and what to
+  move. Routing starts when all pass (docs/playbook.md, "Picture stops").
 - **Score**, `bin/pcb-flow score`, higher is better: what this checkout's
   gates get wrong on boards held fixed. The hi-fi receiver's lite-main, core and ultra-front,
   pinned in `pinned/` at one hifi-receiver-2 commit, and hwde-led-test go
