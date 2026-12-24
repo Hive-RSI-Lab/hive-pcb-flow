@@ -18,7 +18,8 @@ and names what is missing; the board's verdict is then `unjudged`, never pass.
              them over two. With `swap_groups` it also looks for a lane order
              with fewer
   power      the widest copper path left between the parts against each
-             supply's current (place_metrics' corridors)
+             supply's current (place_metrics' corridors); a board whose every
+             declared supply fits an ordinary track passes
   heat       board and junction temperature with every declared part running
 
 Wiring: each net's minimum spanning tree, every branch spread over both its
@@ -553,7 +554,29 @@ def judge_heat(model, constraints, cfg):
 
 
 # ------------------------------------------------------- legality and power
-def judge_metrics(pcb, cpath, dpath):
+def no_width_needed(bg, constraints: dict) -> dict | None:
+    """The pass for a board whose every declared supply fits an ordinary
+    track (under MIN_NEED_MM) even at the whole rail's current, or None.
+    Without a declared current there is nothing to say it of."""
+    import check_current
+    import power_corridor
+    cu = float(bg.stackup.copper_thickness[bg.copper_layers[0]])
+    entries = [*(constraints.get("power") or []),
+               *(constraints.get("power_paths") or [])]
+    if not entries or any(not e.get("current_a") for e in entries):
+        return None
+    need, net = max((check_current.required_width_mm(
+        float(e["current_a"]), float(e.get("dt_c") or 10.0), cu),
+        str(e.get("net"))) for e in entries)
+    if need >= power_corridor.MIN_NEED_MM:
+        return None
+    return result("pass", 0, 0, "supply paths too narrow",
+                  f"no declared supply needs a {power_corridor.MIN_NEED_MM:g} "
+                  f"mm path: the widest, {net}, needs {need:.2f} mm at its "
+                  "whole current", "calculated")
+
+
+def judge_metrics(pcb, cpath, dpath, bg, constraints):
     import place_metrics
     violations, metrics = place_metrics.collect(pcb, cpath, dpath, 2.0)
     bad = [v for v in place_metrics.illegal(violations)
@@ -568,9 +591,9 @@ def judge_metrics(pcb, cpath, dpath):
             legal["verdict"] = "unjudged"
     paths = (metrics.get("power_corridors") or {}).get("paths") or []
     if not paths:
-        return legal, unjudged("no supply path in constraints.power is wide "
-                               "enough to need judging, or none is declared"
-                               ), metrics
+        return legal, no_width_needed(bg, constraints) or unjudged(
+            "no supply path with a known source and load was found: declare "
+            "each supply's current_a in constraints.power"), metrics
     rows = [{"net": p["net"], "from": p["from"], "to": p["to"],
              "need_mm": p["need_mm"], "room_mm": p.get("room_mm"),
              "value": checklib.rnd(p["need_mm"] / p["room_mm"], 3)
@@ -604,7 +627,8 @@ def judge_board(pcb: Path, cpath: Path | None, dpath: Path | None,
     lines = placelib.flight_lines(model)
     poured = poured_nets(model, constraints)
     pitch = pitches(pcb, list(lines))
-    legal, power, metrics = judge_metrics(pcb, cpath, dpath)
+    legal, power, metrics = judge_metrics(pcb, cpath, dpath, model.bg,
+                                          constraints)
     wiring, grid = judge_wiring(model, lines, pitch, poured, layers,
                                 wiring_limit)
     heat, tmap = judge_heat(model, constraints, cfg)

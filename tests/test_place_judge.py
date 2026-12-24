@@ -144,6 +144,22 @@ def test_power_with_an_end_off_the_board_or_no_path_is_unjudged(tmp_path):
     assert _judges(none)["power"]["verdict"] == "unjudged"
 
 
+def test_power_passes_when_every_declared_supply_fits_a_plain_track(tmp_path):
+    # the wall leaves 2 mm: a supply that asks for less than 1 mm fits, and
+    # nothing is assumed for one with no current or one that asks for more
+    from test_power_corridor import _board as wall
+
+    def power(name, *entries):
+        return _judges(wall(tmp_path, 2.0, name=name, constraints={
+            "power": list(entries)}))["power"]
+    small = {"net": "VBUS", "current_a": 0.5}
+    p = power("small", small)
+    assert (p["verdict"], p["value"]) == ("pass", 0) and "VBUS" in p["why"]
+    assert power("blank", small, {"net": "GND"})["verdict"] == "unjudged"
+    assert power("big", small, {"net": "NOWHERE", "current_a": 30})[
+        "verdict"] == "unjudged"
+
+
 # -------------------------------------------------------------------- fast
 def test_clashes_shares_crossing_pairs_over_two_layers():
     assert pj.clashes([], ["a", "b"]) == (0, {})
