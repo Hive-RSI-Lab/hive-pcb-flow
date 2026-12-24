@@ -3804,7 +3804,12 @@ def test_a_guarded_front_end_is_drawn_in_signal_order(tmp_path):
     assert at["U1"][1] < at["K1"][1] < at["U2"][1]
     assert next(s for s in sheet.syms if s.ref == "U3").mirror == "y"
     got = {name: sorted(s.ref for s in own) for name, own in sl._block_titles(sheet)}
-    assert {"Current input", "Current to voltage", "Leakage test pieces", "Guard switch",
+    # a test piece's title is its own, not shared with the parts that bias it
+    assert (got["Guarded test piece"], got["Guard switch"], got["Guard reading"]) \
+        == (["CP2"], ["K1"], ["R10"]), got
+    assert got["Leakage test piece"] == ["CP1"]
+    assert got["Test piece bias"] and got["Guarded piece bias"]
+    assert {"Current input", "Current to voltage",
             "Voltage input", "Input zero check", "Voltage buffer", "Converter"} <= set(got), got
     import schem_lint as sl_
     assert len(sl_.gap_wires(sheet, sl_._segs(sheet))) <= 1
@@ -3882,7 +3887,7 @@ def test_a_front_ends_pull_up_and_sensor_stand_with_what_they_serve(tmp_path):
     got = {name: sorted(s.ref for s in own) for name, own in sl._block_titles(sheet)}
     assert got["Converter"] == ["R20", "U3"]
     # (by a title of its own: with the amplifiers' it did not say whose it is)
-    assert got["Converter supply"] == ["C22"] and got["Humidity sensor"] == ["C23", "U4"]
+    assert got["Converter U3 supply"] == ["C22"] and got["Humidity sensor"] == ["C23", "U4"]
     assert "Supply capacitors" not in got
     assert 0 < part["C22"].at[1] - adc.body_box()[3] < 40
     assert sl._lift_feet(path, path, before) == 0
@@ -3906,8 +3911,8 @@ def test_a_front_ends_pull_up_and_sensor_stand_with_what_they_serve(tmp_path):
 
 
 @pytest.mark.parametrize("change, gone", [
-    ({"C23": ("Device:C", "1u", ["+5V", "GND"])}, "Converter supply"),      # whose is whose?
-    ({"C24": ("Device:C", "100n", ["+5V", "GND"])}, "Converter supply"),    # one too many
+    ({"C23": ("Device:C", "1u", ["+5V", "GND"])}, "Converter U3 supply"),      # whose is whose?
+    ({"C24": ("Device:C", "100n", ["+5V", "GND"])}, "Converter U3 supply"),    # one too many
     ({"U4": ("front:SENS", "TMP99", ["SDA", "SCL", "+5V", "GND"])}, "Humidity sensor"),
 ])
 def test_a_shared_supply_in_doubt_gets_no_title(tmp_path, change, gone):

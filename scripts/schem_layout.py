@@ -3141,7 +3141,7 @@ def _pin_named(s: Sym, rx: str) -> list[Pin]:
 
 
 # what _Front.supplies titles, from the converter down
-_FRONT_ROWS = ("Converter supply", "Supply capacitors", "Ground link")
+_FRONT_ROWS = re.compile(r"Converter \S+ supply|Supply capacitors|Ground link")
 _HUMIDITY = re.compile(r"\bSHT[34]\d", re.I)          # parts that are humidity sensors
 
 
@@ -3516,8 +3516,14 @@ class _Front(_Monitor):
             ("Current input", [f["ja"][3], f["ja"][0]]),
             ("Calibration current", [f["cal"][0], f["calt"][0], *(s for s, _ in f["calt"][3])]),
             ("Current to voltage", [chip, *(t[0] for t in f["fb"]), f["fa"][0], f["fa"][2]]),
-            ("Leakage test pieces", [plain, f["ut"][0], *(s for s, _ in f["ut"][3])]),
-            ("Guard switch", [k["sym"], ring, f["gt"][0], *(s for s, _ in f["gt"][3])]),
+            # each test piece apart from what biases it: one title for both
+            # stood over the bias parts, and the guarded piece had none
+            ("Leakage test piece", [plain]),
+            ("Test piece bias", [f["ut"][0], *(s for s, _ in f["ut"][3])]),
+            ("Guarded test piece", [ring]),
+            ("Guard switch", [k["sym"]]),
+            ("Guarded piece bias", [f["gt"][0], *(s for s, _ in f["gt"][3])]),
+            ("Guard reading", [f["gr"][0]]),
             ("Voltage input", [f["jv"][3], f["jv"][0], f["cin"][0]]),
             ("Input zero check", [zs, f["zt"][0], *(s for s, _ in f["zt"][3])]),
             ("Voltage buffer", [b["sym"], f["fv"][0], f["fv"][2]]),
@@ -3616,7 +3622,8 @@ class _Front(_Monitor):
             _lay_bank(self.b, [t[:3] for t in row], *row[0][3:], x, y)
             self.used |= {t[0].key() for t in row}
             y = snap_up(max(_local_pin(s, q, s.new_at)[1] for s, _p, q, *_ in row) + 8 * STUB)
-        for name, got in zip(_FRONT_ROWS, (first, caps, [links])):
+        for name, got in zip((f"Converter {conv.ref} supply", "Supply capacitors", "Ground link"),
+                             (first, caps, [links])):
             if any(got):
                 self.groups.append((name, [t[0] for row in got for t in row]))
         for (n, c), s in shared.items():
@@ -5289,7 +5296,7 @@ def _title_blocks(path: Path, top: Path, before) -> list[str]:
         mine = [b for s, b in bodies if id(s) in ids]
         others = [b for s, b in bodies if id(s) not in ids]
         spot = None
-        if name in _FRONT_ROWS:       # over the first row: over a lower one it named that alone
+        if _FRONT_ROWS.fullmatch(name):       # over the first row: over a lower one it named that alone
             y = min(b[1] for b in mine)
             first = [b for b in mine if b[1] < y + STUB]
             spot = _title_spot(name, first, others + [b for b in mine if b[1] >= y + STUB],
@@ -7697,7 +7704,8 @@ def _lift_feet(path: Path, top: Path, before) -> int:
     # supply flags (pd-trigger's VDD PWR_FLAG on a lone label at the foot)
     # and a front end's supply rows stay under its converter, in their order
     # (electrometer's -2V5A row left the +2V5A one and its title behind)
-    rows = {s.ref for name, own in _block_titles(Sheet(path)) if name in _FRONT_ROWS for s in own}
+    rows = {s.ref for name, own in _block_titles(Sheet(path)) if _FRONT_ROWS.fullmatch(name)
+            for s in own}
     order = sorted((k for k, (ms, named) in enumerate(marks)
                     if ms and not named and len(groups[k][1]) < GATHER_SHARE * total
                     and not any(f'(property "Reference" "{ref}"' in text[a:b]
