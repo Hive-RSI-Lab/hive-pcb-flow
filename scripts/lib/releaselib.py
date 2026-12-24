@@ -59,6 +59,7 @@ from pathlib import Path
 _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
+import attestcause  # noqa: E402
 import bringuplib  # noqa: E402
 import checklib  # noqa: E402
 import env  # noqa: E402
@@ -1006,6 +1007,10 @@ def build(ws: Path,
         "checker_version": checklib.CHECKER_VERSION,
         "inputs": inputs,
         "input_paths": input_paths,
+        # not checked by verify: they let a later refusal name the file that
+        # changed, or say it was the checker (attestcause.py)
+        "input_files": attestcause.input_files(ws, input_paths),
+        "checker_files": attestcause.checker_files(),
         "gates": gate_snap,
         "reports": reports_snap,
         "waivers": {
