@@ -8,10 +8,12 @@ with THT shell legs) are smd and must stay so.
 """
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 from pathlib import Path
 
+import pytest
 import sexpdata
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,10 +21,14 @@ SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
+import board_init  # noqa: E402
 import bom_cpl  # noqa: E402
 import check_fp_attr  # noqa: E402
+import env  # noqa: E402
 import fpattr  # noqa: E402
 import fpfix  # noqa: E402
+import kc  # noqa: E402
+import schlib  # noqa: E402
 import verify_all  # noqa: E402
 
 LITE = ROOT / "pinned" / "lite-main"
@@ -151,3 +157,59 @@ def test_check_fp_attr_is_clean_on_the_other_pinned_boards():
 
 def test_check_fp_attr_is_registered():
     assert "check_fp_attr" in [c["name"] for c in verify_all.load_checks()]
+
+
+# ------------------------------------------- test points from the generator
+TP_PAD = "TestPoint:TestPoint_Pad_D1.0mm"
+TP_LOOP = "TestPoint:TestPoint_Loop_D2.50mm_Drill1.0mm"
+
+
+def _tp_sheet(out: Path) -> "schlib.Sheet":
+    s = schlib.Sheet("tp", project=out)
+    s.add_component("Connector:TestPoint", "TP1", "3V3", (101.6, 101.6),
+                    footprint=TP_PAD)
+    s.add_component("Connector:TestPoint", "TP2", "GND", (127.0, 101.6),
+                    footprint=TP_PAD, in_bom=True)
+    s.add_component("Connector:TestPoint", "TP3", "GND", (152.4, 101.6),
+                    footprint=TP_LOOP)
+    s.add_component("Device:R", "R1", "1k", (177.8, 101.6),
+                    footprint="Resistor_SMD:R_0402_1005Metric")
+    return s
+
+
+def test_footprint_says_it_is_not_in_the_bom(tmp_path):
+    """#1580: a stock test-point pad declares exclude_from_bom under a
+    symbol that says (in_bom yes); the instance follows the footprint unless
+    the caller says otherwise."""
+    s = _tp_sheet(tmp_path)
+    got = {c.reference: c.in_bom for c in s.sch.components}
+    assert got == {"TP1": False, "TP2": True, "TP3": True, "R1": True}
+
+
+@pytest.mark.smoke
+def test_generated_test_points_pass_check_fp_attr(tmp_path):
+    """Schematic -> netlist -> board_init: the board keeps the footprint's
+    exclude_from_bom, so check_fp_attr and KiCad's parity check both pass."""
+    cli = env.find_kicad_cli()
+    if cli is None:
+        pytest.skip("no kicad-cli")
+    s = schlib.Sheet("tp", project=tmp_path)
+    s.add_component("Connector:TestPoint", "TP1", "3V3", (101.6, 101.6),
+                    footprint=TP_PAD)
+    s.add_component("Device:R", "R1", "1k", (127.0, 101.6),
+                    footprint="Resistor_SMD:R_0402_1005Metric")
+    s.wire_pin("TP1", "1", "SENSE")
+    s.wire_pin("R1", "1", "SENSE")
+    s.wire_pin("R1", "2", "OUT")
+    sch = s.save(tmp_path)
+    net = tmp_path / "tp.net"
+    assert kc.export_netlist(cli, sch, net)["status"] == "pass"
+    rep = tmp_path / "report.json"
+    rc = board_init.main([
+        "--netlist", str(net), "--name", "tp", "--out", str(tmp_path / "kicad"),
+        "--layers", "2", "--mounting-holes", "0", "--schematic", str(sch),
+        "--out-report", str(rep)])
+    r = json.loads(rep.read_text("utf-8"))
+    assert rc == 0 and r["self_check"]["parity_count"] == 0, r
+    viols, n = check_fp_attr.check(tmp_path / "kicad" / "tp.kicad_pcb")
+    assert viols == [] and n == 2, viols

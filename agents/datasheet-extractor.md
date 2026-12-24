@@ -84,6 +84,16 @@ venv python; JSON out, exit 0/1/2. Keep output ASCII.
   footprint to these - a missing post hole or an under-size hole for the
   leads (hifi-receiver-2 DFM-1) fails verify. A field the drawing does not
   give stays out and goes in OPEN.
+- Required parts and pin states: fill `pin_requirements` from the
+  external-components table and the application circuit (a part between
+  two of the IC's pins, its value; reference/pin_requirements.yaml's
+  header gives the fields). For strap, boot, mode, reset and enable pins,
+  draft the level each needs (pulled high, must not float, tied to a rail
+  no higher than ...) with `bin/hwde part_rows PART --pdf FILE`, check each
+  draft against the page, and list the rows for reference/pin_states.yaml
+  in OPEN. A pin the datasheet gives an internal pull goes in too (allow
+  `open`): a pin with a row is judged by that row alone, and without one
+  netlist_audit's name-based contracts flag it as floating.
 - Layout notes: transcribe the vendor's layout section as terse bullets
   (loop areas, Kelvin connections, keepouts, plane advice).
 - abs_max: supply, IO, temperature - the schematic reviewer and
@@ -93,6 +103,12 @@ venv python; JSON out, exit 0/1/2. Keep output ASCII.
   class the free text does not say, a pin pair), add `pin_ratings`
   entries: {pins, kind voltage|current, level abs_max|recommended,
   min/max (a number or "VDD+0.3"), ref (pair pin), source page}.
+- uvlo (gate drivers): one entry per undervoltage lockout, {pins,
+  rising_max_v, ref, source}. rising_max_v is the rising (turn-on)
+  threshold's max column, never the typical or the falling one; ref is the
+  pin it is measured from when that is not ground (HB's lockout: ref HS).
+  check_ratings holds the driver's lowest supply against it. No max in the
+  table: leave it out and say so in OPEN.
 
 ## Output contract (end your final message with exactly this block)
 FILES: parts/<lcsc>.json

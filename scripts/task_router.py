@@ -49,13 +49,14 @@ from checklib import CheckError, utf8_stdout  # noqa: E402
 import boardreg  # noqa: E402
 import env  # noqa: E402
 import statelib  # noqa: E402
+import stoplib  # noqa: E402
 
 TASKS = SKILL / "reference" / "tasks.yaml"
 GATES = SKILL / "reference" / "gates.yaml"
 
 STEP_KINDS = ("do", "gate", "agent", "human", "recipe", "note")
 PRECONDITIONS = ("workspace", "board_exists", "sch_exists", "netlist_exists",
-                 "no_open_issues")  # plus "gates_fresh:<gate>"
+                 "no_open_issues")  # plus "gates_fresh:<gate>", "picture_ok:<stop>"
 
 # Workspace slots. Every kicad/ artifact resolves through the invalidation map
 # (statelib.kind_path), so a workspace with a registry override plans against
@@ -144,6 +145,9 @@ def validate_registry(tasks: dict | None = None,
             if base == "gates_fresh":
                 if pc.split(":", 1)[1] not in gates:
                     problems.append(f"{where}: gates_fresh names unknown gate {pc!r}")
+            elif pc.startswith("picture_ok:"):
+                if pc.split(":", 1)[1] not in stoplib.STOPS:
+                    problems.append(f"{where}: picture_ok names unknown stop {pc!r}")
             elif pc not in PRECONDITIONS:
                 problems.append(f"{where}: unknown precondition {pc!r}")
 
@@ -497,6 +501,9 @@ def check_preconditions(spec: dict, ctx: dict, view: dict | None) -> list[dict]:
                 ok, detail = False, f"gate {arg} has not passed"
             else:
                 detail = f"gate {arg} passed and hash-fresh"
+        elif base == "picture_ok":
+            stop = stoplib.standing(Path(ctx["workspace"]), ctx["state"], arg)
+            ok, detail = stop["ok"], stop["why"]
         elif base == "no_open_issues":
             issues = (view or {}).get("open_issues") or []
             ok = not issues
@@ -627,8 +634,8 @@ def build_plan(verb: str, spec: dict, tasks: dict, text: str, args: dict,
 def _gate_step(gate: str, slots: dict) -> dict:
     """A gate step: its command plus whether its INPUT is actually there.
 
-    gate.py's input depends on the gate's tool (gates.yaml): erc reads the
-    schematic, sim reads the sims DIRECTORY, everything else the board. The
+    gate.py's input depends on the gate's tool (gates.yaml): erc and sim_due
+    read the schematic, sim reads the sims DIRECTORY, everything else the board. The
     invalidation map lists `sim` for every part-level edit class, but a board
     with no testbenches has no kicad/sims - and gate.py raises on a missing
     input rather than reporting a skip. So the plan says so up front instead of
@@ -642,7 +649,8 @@ def _gate_step(gate: str, slots: dict) -> dict:
     except (OSError, KeyError):
         spec = {}
     tool = spec.get("tool", "drc")
-    inp = {"erc": slots.get("sch"), "sim": slots.get("sims")}.get(
+    inp = {"erc": slots.get("sch"), "sim_due": slots.get("sch"),
+           "sim": slots.get("sims")}.get(
         tool, slots.get("pcb")) or "<board>"
     # --workspace is what RECORDS the result in state.json (U16): a gate step
     # that does not record leaves the run with reports on disk and no evidence

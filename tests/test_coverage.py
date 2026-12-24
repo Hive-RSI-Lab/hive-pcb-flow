@@ -304,6 +304,8 @@ def test_instance_level_envelope_optional_and_proven_needs_evidence(tmp_path):
     ({"kind": "checklist"}, "kind"),
     ({"requires": []}, "requires"),
     ({"requires": [{"class": "vibes", "min_level": "topology"}]}, "CLASSES"),
+    ({"requires": [{"class": knowledgelib.PART_CLASS,
+                    "min_level": "topology"}]}, "CHECKLIST_CLASSES"),
     ({"requires": [{"class": "emi", "min_level": "deep"}]}, "min_level"),
     ({"applies": {}}, "no slot can ever use"),
     ({"maturity": "approved", "approval": ...}, "approval block"),
@@ -663,6 +665,25 @@ def test_part_slot_layout_extraction_present_thin_missing(tmp_path, lib):
     assert g["mpn"] == "REG-B" and "thin" in g["reasons"][0]
 
 
+def test_a_part_gap_can_be_answered_with_the_class_it_names(tmp_path, lib):
+    """The class a part gap asks for lints, and a record holding it covers the
+    slot (it was not in CLASSES, so no answer to a part gap validated)."""
+    recs, cls = lib
+    parts = {"parts": [{"ref_prefix_hint": "U", "lcsc": "C3", "mpn": "REG-C",
+                        "block": "B3"}]}
+    ws = buck_ws(tmp_path, parts=parts)
+    payload, _ = cov(tmp_path, ws, (recs, cls))
+    g = next(g for g in payload["gaps"] if g["slot"] == "part:C3")
+    asked = [m["class"] for m in g["missing"]]
+    write_record(recs, "reg-c-layout", classes=asked, level="part",
+                 applies={"topologies": [], "packages": [], "interfaces": [],
+                          "parts": ["REG-C"]},
+                 envelope={"vin_v": {"max": 30}})
+    assert not [p for p in knowledgelib.validate(recs) if "unknown class" in p]
+    payload, _ = cov(tmp_path, ws, (recs, cls))
+    assert slot(payload, "part:C3")["verdict"] == "covered"
+
+
 def test_part_level_record_covers_a_part_without_extraction(tmp_path, lib):
     recs, cls = lib
     write_record(recs, "reg-c-layout", classes=["thermal-via"], level="part",
@@ -814,6 +835,41 @@ def test_full_run_plans_the_coverage_steps(tmp_path):
     first_gate = kinds.index("gate")
     assert all("coverage" not in (s.get("do") or "")
                for s in steps[first_gate:])
+
+
+def test_full_run_orders_the_snapshot_the_p2_join_and_the_p3_close():
+    """P3 starts on a snapshot while P2 research runs; the join reads it only
+    after that research is closed and re-covered; the P3 close waits for P4's
+    first gate and lands before placement."""
+    steps = task_router.load_tasks()["verbs"]["full-run"]["steps"]
+
+    def idx(pred) -> list[int]:
+        return [i for i, s in enumerate(steps) if pred(s)]
+
+    def do(s) -> str:
+        return s.get("do") or ""
+
+    snap = idx(lambda s: "knowledge.py --select" in do(s)
+               and "--out {log}/select-P3.json" in do(s) and "--since" not in do(s))
+    since = idx(lambda s: "knowledge.py --select" in do(s) and "--since" in do(s))
+    researchers = idx(lambda s: s.get("agent") == "researcher")
+    closes = idx(lambda s: "research.py close" in do(s))
+    cov_p2 = idx(lambda s: "knowledge.py --coverage" in do(s) and "--phase P2" in do(s))
+    cov_p3 = idx(lambda s: "knowledge.py --coverage" in do(s) and "--phase P3" in do(s))
+    recheck = idx(lambda s: s.get("agent") == "part-sourcer")
+    erc, place = idx(lambda s: s.get("gate") == "erc"), idx(lambda s: s.get("gate") == "place")
+    assert len(snap) == len(since) == len(cov_p3) == len(recheck) == 1
+    assert len(researchers) == len(closes) == len(cov_p2) == 2
+    assert len(erc) == len(place) == 1
+
+    assert snap[0] < researchers[0]                      # snapshot before P2 research
+    assert closes[0] < cov_p2[1] < since[0]              # close, re-cover, then --since
+    assert since[0] < recheck[0] < cov_p3[0]             # the re-check, then P3 coverage
+    assert erc[0] < closes[1] < place[0]                 # the P3 close sits erc..place
+    join = do(steps[since[0]])
+    assert "--phase P2" in join and "--out {log}/select-P3-join.json" in join
+    assert "RE-CHECK" in steps[recheck[0]]["why"]
+    assert "CHANGED" in steps[recheck[0]]["why"]
 
 
 def test_constraints_lint_accepts_operating_point(tmp_path):

@@ -35,7 +35,8 @@ Schema (version 2 - T7 freshness; v1 files upgrade via state_migrate.py):
                  stale_artifacts}],                   # edit-class ledger
       "spawns": [{ts, role, model, effort?, phase?, tokens?, cost_usd?,
                   note?, cross_stage?, issue?}],      # subagent ledger (XC-8)
-      "history": [{ts, event, ...detail}]
+      "history": [{ts, event, ...detail}]   # init/phase also carry agent,
+                                            # thread, utc (run_mark) in a Hive run
     }
     mark = {ts, edit_class, refs, human_hold} - stamped by `edit` from
     reference/invalidation.yaml, cleared by record-gate (gates) / re-register
@@ -60,8 +61,10 @@ CLI (spec 6 contract: argparse, JSON to stdout, exit 0 ok / 2 error):
              --brief TEXT [--kinds K ...] [--effort E] ...
     state.py mode --token "learning stage-placement:" [--stated 35x25] ...
     state.py decision --what W --why Y ...
-    state.py human --checkpoint 2 --status approved [--note N] ...
-    state.py issue --id 3 --status fixed [--agent fixer-1] [--bump-attempts] ...
+    state.py human --checkpoint 2 --status approved [--note N]
+             [--shown SET] [--mark M] ...
+    state.py issue --id 3 --status fixed [--agent fixer-1] [--bump-attempts]
+             [--became "check: ..."] ...
     state.py budget --path fix_loops.drc_routed [--consume] ...
     state.py log --event name [--data JSON] ...
     state.py bringup [--results bringup/results.json] [--msg M] ...
@@ -74,13 +77,25 @@ roles in CROSS_SPAWN_ROLES may be spawned. Past the stage's count it still
 spawns, with `over: true`, a `warning` and a `cross_spawn_over` event: the
 agent judges whether a third look upstream is worth it.
 
-`set-phase` records where the run is; it never refuses. Advancing past a gate
-phase whose gate has no recorded result (U16 - bb-buck reached P9 with six
+`human --checkpoint 3` (placement) and `4` (routing) are the person's stops
+(lib/stoplib.py): `--note` carries their words, `approved` needs the pictures
+scripts/picture_stop.py made of the board as it is and `--shown` with their set
+number, and each `--mark "C4: ..."`
+opens a `person_mark` issue, closed only with `issue --became` saying which
+rule, check or lesson the mark turned into, or why it is a one-off.
+
+`set-phase` records where the run is. It refuses one thing: entering P7 or
+later from P6 or earlier while the person's answer to stop 3 is missing or is
+about a different placement (exit 2; the message says what to run). Entering a step that
+needs a Hive connector (reference/step-connectors.json: the JLCPCB sign-in at
+P10's quote, a reach channel and the fab's mail once the board is out) adds
+`connectors_needed` to its result; that is when the run asks for them.
+Advancing past a gate phase whose gate has no recorded result (U16 - bb-buck reached P9 with six
 passing gate reports on disk and `gates: {}` in state) comes back as a
 `gate_coverage` warning and a `phase_ungated` history event naming the gates,
 so the gap is visible to whoever reads the run; what a release needs is the
 attestation's to say (attest.py), not the phase's. `--force` is accepted and
-changes nothing.
+changes nothing, the stop included.
 
 Budgets (`fix_loops`, `cross_stage_spawns`, `research`) are counters, not
 walls: `budget --consume` past zero goes on counting below it and reports
@@ -129,9 +144,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import checklib  # noqa: E402
 import modeslib  # noqa: E402
 import safelib  # noqa: E402
+import stoplib  # noqa: E402
 import bringuplib  # noqa: E402
 import statelib  # noqa: E402
 from checklib import CheckError  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bin"))
+import connectors  # noqa: E402  (stdlib: the step -> Hive connector table)
 
 SCRIPT = "state"
 VERSION = 2
@@ -140,8 +159,9 @@ EVENT_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")
 PHASES = ["P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10",
           "done"]
 # Machine-gate order along the pipeline (SPEC 3). The interim `drc` gate is a
-# tool, not a pipeline edge, so it is not listed. `sim` is conditional (a board
-# without testbenches does not owe it) - use applicable_gate_order().
+# tool, not a pipeline edge, so it is not listed. `sim_due` follows erc on
+# every board; `sim` is conditional (a board with testbenches owes it) -
+# use applicable_gate_order().
 GATE_ORDER = [("P4", "erc"), ("P6", "place"), ("P7", "drc_routed"),
               ("P8", "verify"), ("P9", "dfm")]
 # Human checkpoints (SPEC 7). 3 is optional-but-on-by-default.
@@ -185,12 +205,37 @@ def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S")
 
 
+def run_mark() -> dict:
+    """Which run set a phase, for bin/usage_estimate.py: the agent, its
+    thread and the UTC time, so a run's cost on that thread can be split over
+    the phases it worked. The thread comes from the environment, else from the
+    Hive's ~/run/<agent>.json (a sandboxed run sees that read-only). Empty
+    outside a Hive run."""
+    name = os.environ.get("H2_NAME") or os.environ.get("HIVE_NAME") or ""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", name):
+        return {}
+    thread = os.environ.get("H2_THREAD") or os.environ.get("HIVE_THREAD") or ""
+    if not thread:
+        try:
+            thread = str(json.loads((Path.home() / "run" / f"{name}.json")
+                                    .read_text(encoding="utf-8")).get("thread") or "")
+        except (OSError, ValueError, AttributeError):
+            thread = ""
+    mark = {"agent": name, "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    if thread:
+        mark["thread"] = thread
+    return mark
+
+
 def applicable_gate_order(ws: Path, board: str,
                           registry: dict | None = None,
                           imap: dict | None = None) -> list[tuple[str, str]]:
     """The gates THIS board owes, in pipeline order: GATE_ORDER plus
-    ("P8", "sim") when the workspace ships a testbench directory (a board
-    with testbenches must pass them; a board without does not owe the gate).
+    ("P4", "sim_due") after erc, always: every part due a simulation must be
+    named by a testbench (sim_due.py passes a purely digital board n/a), so
+    a run that skipped sim-analyst, or wrote one bench for one block, can't
+    skip the rest; and ("P8", "sim") when the workspace ships a testbench
+    directory (a board with testbenches must pass them).
 
     Single definition of the owed set: releaselib.required_gates derives the
     release list from here, set_phase gates advancement on it, and
@@ -205,6 +250,8 @@ def applicable_gate_order(ws: Path, board: str,
     order: list[tuple[str, str]] = []
     for ph, g in GATE_ORDER:
         order.append((ph, g))
+        if g == "erc":
+            order.append(("P4", "sim_due"))
         if g == "verify" and has_sims:
             order.append(("P8", "sim"))
     return order
@@ -280,7 +327,7 @@ class State:
             "budgets": json.loads(json.dumps(DEFAULT_BUDGETS)),
             "decisions": [], "edits": [], "spawns": [],
             "history": [{"ts": ts, "event": "init", "board": board,
-                         "phase": phase}],
+                         "phase": phase, **run_mark()}],
         }
         st = cls(path, data)
         st.save()
@@ -370,6 +417,12 @@ class State:
         warnings: list[dict] = []
         advancing = (prev in PHASES
                      and PHASES.index(phase) > PHASES.index(prev))
+        if advancing and (PHASES.index(prev)
+                          < PHASES.index(stoplib.ROUTING_PHASE)
+                          <= PHASES.index(phase)):
+            stop = stoplib.standing(self.path.parent, self.data, "3")
+            if not stop["ok"]:
+                raise CheckError(f"{phase} waits for the person: {stop['why']}")
         if advancing:
             missing, failed = self.gate_coverage(phase)
             if missing:
@@ -387,7 +440,7 @@ class State:
                     "msg": f"advanced to {phase} with {', '.join(failed)} "
                            "recorded FAIL - release needs a pass on record"})
         self.data["phase"] = phase
-        self._log("phase", phase=phase, prev=prev)
+        self._log("phase", phase=phase, prev=prev, **run_mark())
         if prev != phase and re.fullmatch(r"P\d+", prev or ""):
             digest = self.path.parent / "log" / f"{prev}-digest.md"
             if not digest.is_file():
@@ -431,10 +484,30 @@ class State:
                         f"current {kinds[0]} ({rel}) - the result describes "
                         "a different or stale artifact; re-run the gate "
                         "against the current file")
+        inputs = self._hash_gate_inputs(gate)
+        # the hashes gate.py took before the tool started, all kinds: the
+        # digest above covers the first one only, and is stamped at the end
+        before = result.get("input_hashes") or {}
+        moved = sorted(k for k, v in before.items() if inputs.get(k) != v)
+        if moved:
+            raise CheckError(
+                f"{', '.join(moved)} changed while the gate was running - "
+                "the result describes the files as they were; run it again")
         entry = {"ts": now(), "status": status,
                  "failing_count": result.get("failing_count", 0),
                  "total": (result.get("counts") or {}).get("total", 0),
-                 "inputs": self._hash_gate_inputs(gate)}
+                 "inputs": inputs}
+        # a verify that skipped a check still passes; the record must say so
+        # (routed.py reads it). Absent = the run reported no coverage at all.
+        cov = result.get("coverage")
+        if isinstance(cov, dict):
+            entry["not_run"] = sorted(cov.get("skipped_error") or {})
+            # checks that ran but left something out, or found nothing to do
+            entry["partly_judged"] = {
+                n: len(w) for n, w in sorted(
+                    (cov.get("not_judged") or {}).items())}
+            entry["nothing_to_judge"] = sorted(cov.get("nothing_to_judge")
+                                               or {})
         g = self.data["gates"].setdefault(
             gate, {"phase": phase or result.get("phase"), "status": None,
                    "attempts": 0, "last": None, "history": []})
@@ -688,15 +761,35 @@ class State:
         self._log("decision", what=what)
 
     def record_human(self, checkpoint: str, status: str,
-                     note: str | None = None) -> None:
+                     note: str | None = None,
+                     marks: list[str] | None = None,
+                     shown: str | None = None) -> list[dict]:
+        """Record the person's answer; returns the issues its marks opened.
+        Checkpoints 3 and 4 are stops: stoplib says what their answer needs."""
         if checkpoint not in CHECKPOINTS:
             raise CheckError(f"unknown checkpoint {checkpoint!r} "
                              f"(known: {', '.join(CHECKPOINTS)})")
         if status not in ("approved", "rejected", "skipped"):
             raise CheckError("human status must be approved|rejected|skipped")
+        marks = [m.strip() for m in marks or [] if m.strip()]
+        bound = {}
+        if checkpoint in stoplib.STOPS:
+            try:
+                bound = stoplib.bind_answer(self.path.parent, self.data,
+                                            checkpoint, status, note, shown)
+            except (ValueError, OSError) as exc:
+                raise CheckError(str(exc)) from exc
         self.data["human"][checkpoint] = {"status": status, "ts": now(),
-                                          "note": note}
-        self._log("human", checkpoint=checkpoint, status=status)
+                                          "note": note, **bound}
+        issues = [self.open_issue({
+            "gate": "picture", "phase": CHECKPOINTS[checkpoint],
+            "fixer": None, "net": None, "kinds": [stoplib.MARK_KIND],
+            "severity": "person", "count": 1, "checkpoint": checkpoint,
+            "text": m}) for m in marks]
+        self._log("human", checkpoint=checkpoint, status=status,
+                  **({"note": note} if note else {}),
+                  **({"marks": [i["id"] for i in issues]} if issues else {}))
+        return issues
 
     def open_issue(self, issue: dict) -> dict:
         iid = self.data["next_issue_id"]
@@ -709,16 +802,27 @@ class State:
         return rec
 
     def update_issue(self, iid: int, status: str | None = None,
-                     agent: str | None = None, bump: bool = False) -> dict:
+                     agent: str | None = None, bump: bool = False,
+                     became: str | None = None) -> dict:
         for rec in self.data["open_issues"]:
             if rec["id"] == iid:
+                became = (became or "").strip() or rec.get("became")
                 if status:
                     if status not in ("open", "fixing", "fixed", "escalated",
                                       "waived"):
                         raise CheckError(f"bad issue status {status!r}")
+                    if (status in ("fixed", "waived") and not became
+                            and stoplib.MARK_KIND in (rec.get("kinds") or [])):
+                        raise CheckError(
+                            f"issue {iid} is the person's mark "
+                            f"({rec.get('text')!r}): close it with --became "
+                            "naming the rule, check or lesson it turned into, "
+                            "or why it is a one-off")
                     rec["status"] = status
                     if status in ("fixed", "waived"):
                         rec["closed"] = now()
+                if became:
+                    rec["became"] = became
                 if agent:
                     rec["agent"] = agent
                 if bump:
@@ -889,6 +993,15 @@ class State:
                          PHASES.index(ph) and cp not in self.data["human"]]
         last = self.data["history"][-1] if self.data["history"] else None
         fresh = self.freshness()
+        # a stop is due once its board exists: 3 while the run is placing,
+        # 4 from the routing review on
+        at = PHASES.index(self.data["phase"])
+        due = ([] if at < PHASES.index("P6")
+               else ["3"] if at < PHASES.index(stoplib.ROUTING_PHASE)
+               else ["4"] if at >= PHASES.index("P8") else [])
+        waiting = [{"checkpoint": cp, "why": s["why"]} for cp in due
+                   for s in [stoplib.standing(self.path.parent, self.data, cp)]
+                   if not s["ok"]]
         # U5 (codex C1): phase is workflow position, never a release
         # certificate - resume surfaces the DERIVED disposition beside it so
         # a P10 phase can no longer read as "order-ready". Advisory here:
@@ -917,6 +1030,7 @@ class State:
             "gates_freshness_unknown": fresh["summary"]["unknown"],
             "human_hold_pending": fresh["summary"]["human_hold_pending"],
             "open_issues": open_issues, "pending_human": sorted(pending_human),
+            "stops_waiting": waiting,
             "budgets": self.data["budgets"],
             "artifacts": self.data["artifacts"], "last_event": last,
         }
@@ -968,8 +1082,8 @@ def run(argv=None):
     common(p)
     p.add_argument("--phase", required=True)
     p.add_argument("--force", action="store_true",
-                   help="accepted, changes nothing: set-phase never "
-                        "refuses; an owed gate with no result is a warning")
+                   help="accepted, changes nothing: an owed gate with no "
+                        "result is a warning, the person's stop 3 is not")
 
     p = sub.add_parser("record-gate")
     common(p)
@@ -1039,7 +1153,12 @@ def run(argv=None):
     common(p)
     p.add_argument("--checkpoint", required=True)
     p.add_argument("--status", required=True)
-    p.add_argument("--note")
+    p.add_argument("--note", help="the person's words (needed at 3 and 4)")
+    p.add_argument("--shown", help="the picture set they answered, from the "
+                                   "end of its message (an approval at 3 and "
+                                   "4 needs it)")
+    p.add_argument("--mark", action="append", default=[],
+                   help="one thing they marked on a picture; repeatable")
 
     p = sub.add_parser("issue")
     common(p)
@@ -1047,6 +1166,7 @@ def run(argv=None):
     p.add_argument("--status")
     p.add_argument("--agent")
     p.add_argument("--bump-attempts", action="store_true")
+    p.add_argument("--became", help="what a person's mark turned into")
 
     p = sub.add_parser("budget")
     common(p)
@@ -1147,8 +1267,16 @@ def _check_pin(st: "State", args) -> None:
 def _mutate(st: "State", args, result: dict):
 
     if args.cmd == "set-phase":
+        prev = st.data.get("phase")
         warnings = st.set_phase(args.phase, require_gates=not args.force)
         result["phase"] = args.phase
+        if prev != args.phase:
+            # G5c: the Hive connectors this step needs, as the run enters it
+            # and never before (reference/step-connectors.json). Re-setting
+            # the same phase lists nothing, so a resumed step asks nothing twice.
+            need = connectors.needed(args.phase)
+            if need:
+                result["connectors_needed"] = need
         if warnings:
             result["warnings"] = warnings
     elif args.cmd == "record-gate":
@@ -1183,11 +1311,15 @@ def _mutate(st: "State", args, result: dict):
         st.add_decision(args.what, args.why, args.phase)
         result.update(what=args.what)
     elif args.cmd == "human":
-        st.record_human(args.checkpoint, args.status, args.note)
+        issues = st.record_human(args.checkpoint, args.status, args.note,
+                                 args.mark, args.shown)
         result.update(checkpoint=args.checkpoint, status=args.status)
+        if issues:
+            result["issues"] = [{"id": i["id"], "text": i["text"]}
+                                for i in issues]
     elif args.cmd == "issue":
         rec = st.update_issue(args.id, args.status, args.agent,
-                              args.bump_attempts)
+                              args.bump_attempts, args.became)
         result.update(issue=rec)
     elif args.cmd == "budget":
         remaining = st.budget(args.bpath, args.consume)

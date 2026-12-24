@@ -1,7 +1,8 @@
 # Seeded signal-level faults for netlist_audit's class 14 and 15 rules
 # (lib/signal_domains.py). Each mutant ships a changed usbbuck4.net beside
 # the board and no schematic, so the audit reads the planted netlist; the
-# copper is untouched. Quiet twins: tests/test_signal_domains.py.
+# copper is untouched. Quiet twins: tests/test_signal_domains.py (the
+# supply-rating mutant's: tests/test_supply_ratings.py).
 mutants:
   reset-polarity-max810:
     board: usbbuck4
@@ -34,3 +35,14 @@ mutants:
     expect:
       kind: io_domain_underdrive
       ref: U95
+  supply-flash-on-vbus:
+    board: usbbuck4
+    script: mutations/supply_flash_on_vbus.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: a W25Q128JV SPI flash has its VCC on VBUS (5 V),
+      above the 4.6 V absolute maximum its datasheet gives, so it can fail
+      at power-up
+    expect:
+      kind: abs_max
+      ref: U91

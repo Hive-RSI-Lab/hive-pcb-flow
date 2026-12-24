@@ -12,15 +12,15 @@ reads this summary; cluster_violations.py groups its violations for fixers.
 Default (exploratory) mode: a check is SKIPPED (not failed) when an input it
 requires is absent - e.g. no constraints.json means the constraint-driven
 checks do not run. check_silk, check_diffpair, check_route_style and
-check_mating need only the board (check_route_style fails on arcs and
-off-45 segments, warns on jogs);
+check_mating need only the board (check_route_style fails on curved runs,
+off-45 segments and more than a couple of jogs or split pieces per net);
 check_ratings needs the workspace parts dir (--parts, default <ws>/parts
 beside the board's kicad/ dir).
 
 The netlist checks (check_straps, check_usb_phy, check_reset_drive,
-check_cap_load, check_transformer) read the board's own <stem>.net. A board
-that carries only its schematic (#885: a pinned foreign board holds kicad/
-and state.json) gets one exported once per run from <stem>.kicad_sch into
+check_cap_load, check_transformer, check_amp_input) read the board's own
+<stem>.net. A board that carries only its schematic (#885: a pinned foreign
+board holds kicad/ and state.json) gets one exported once per run from <stem>.kicad_sch into
 <reports dir>/netlist/ (never beside the board) and passed as --netlist;
 --netlist names one outright. With no kicad-cli, or an export that fails,
 the checks see no netlist and say so (no_netlist), and the summary's
@@ -59,7 +59,8 @@ Summary schema (stable - downstream consumers may rely on it):
                   "nothing_to_judge"{name: reason},
                   "not_judged"{name: [what]}},
      "violations": [ ...merged normalized violations, each keeps its "source"...],
-     "report_schema", "generated_at", "input", "input_digest"}
+     "report_schema", "generated_at", "input", "input_digest",
+     "constraints_digest"? (the governing constraints.json, when there is one)}
 
 coverage.failed = ran with error-severity findings; passed = ran without
 (warnings allowed - the verify gate fails on [error]). Skips land in
@@ -90,6 +91,11 @@ Edge connectors get the same at release even when others were judged (#911):
 each entry of check_mating's edge_unjudged (a J/P/CN part within a few mm of
 the outline that no family knows) becomes a check_mating error, kind
 mating_edge_unjudged, under --strict.
+
+So does a power net check_current ran out of time on (#2089: a tester's
+ground net was never judged, and the check still said pass): each name in its
+timed_out_nets becomes a check_current error, kind power_net_unjudged, under
+--strict.
 
 Exit: 0 all pass, 1 any violations, 2 any check errored (could not verify),
 a strict coverage failure, or a bad invocation.
@@ -321,6 +327,7 @@ def run_one(check: dict, inputs: dict, reports_dir: Path,
         "nothing_to_judge": payload.get("nothing_to_judge"),
         "not_judged": payload.get("not_judged"),
         "edge_unjudged": payload.get("edge_unjudged"),
+        "timed_out_nets": payload.get("timed_out_nets"),
     }
 
 
@@ -385,13 +392,67 @@ def board_netlist(pcb: Path, reports_dir: Path, given: str | None = None
     return out, {"source": "exported", "from": sch.name, "path": str(out)}
 
 
+_SHIFT_KEYS = ("rect", "region")
+
+
+def _declared_shift(arch, given, ws: Path) -> tuple[float, float] | None:
+    """(dx, dy) when `given` is `arch` with every rect/region ([x0, y0, x1,
+    y1]) moved by one (dx, dy) equal to board_init's outline_origin (to
+    1 um), and nothing else differs but keys starting with "_" (#1562).
+    That is the frame translation LEARNINGS.md tells the designer to apply
+    to the checks' copy; any other difference returns None (real drift)."""
+    if not isinstance(arch, dict):
+        return None
+    try:
+        init = json.loads((ws / "reports" / "board_init.json")
+                          .read_text(encoding="utf-8"))
+        ox, oy = (float(v) for v in init["outline_origin"])
+    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+        return None
+    tol = 1e-3
+    moved = [0]
+
+    def num(v) -> bool:
+        return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+    def same(x, y, key=None) -> bool:
+        if isinstance(x, dict) and isinstance(y, dict):
+            # walk items pairwise, no x[k]: a generic compare reads no named
+            # key, so the consumer-keys scan has nothing to list
+            xs, ys = ([(str(k), v) for k, v in d.items()
+                       if not str(k).startswith("_")] for d in (x, y))
+            xs.sort(key=lambda kv: kv[0])
+            ys.sort(key=lambda kv: kv[0])
+            if [k for k, _ in xs] != [k for k, _ in ys]:
+                return False
+            return all(same(u, v, k) for (k, u), (_, v) in zip(xs, ys))
+        if isinstance(x, list) and isinstance(y, list):
+            if len(x) != len(y):
+                return False
+            if (key in _SHIFT_KEYS and len(x) == 4
+                    and all(num(v) for v in x + y)):
+                ok = all(abs(b - a - d) <= tol
+                         for a, b, d in zip(x, y, (ox, oy, ox, oy)))
+                moved[0] += ok and x != y
+                return ok
+            return all(same(u, v) for u, v in zip(x, y))
+        return x == y
+
+    if not same(arch, given) or not moved[0]:
+        return None
+    return round(ox, 6), round(oy, 6)
+
+
 def constraints_drift(constraints_path: str | None) -> dict | None:
     """Twin-sidecar preflight (T6, ladder row 154): the pipeline keeps
     constraints.json in BOTH <ws>/architecture/ and <ws>/kicad/; checks run
     against the given (kicad/) copy. When the architecture twin exists and
     parses to a DIFFERENT object (formatting drift is fine), return a
     warning violation - the 61-vs-53-answers class becomes visible at H4.
-    Reconciliation is an owner decision; no winner is picked here."""
+    Reconciliation is an owner decision; no winner is picked here.
+    Exception (#1562): a declared frame shift - every rect/region moved by
+    board_init's outline_origin, nothing else changed but "_" keys - comes
+    back as an info note (severity "info") that does not touch status."""
     if not constraints_path:
         return None
     given = Path(constraints_path)
@@ -403,9 +464,20 @@ def constraints_drift(constraints_path: str | None) -> dict | None:
         b = json.loads(given.read_text(encoding="utf-8"))
         same = a == b
     except (OSError, json.JSONDecodeError) as exc:
-        same, a = False, f"unreadable twin: {exc}"
+        same, a, b = False, f"unreadable twin: {exc}", None
     if same:
         return None
+    shift = _declared_shift(a, b, given.resolve().parent.parent)
+    if shift is not None:
+        dx, dy = shift
+        return {
+            "severity": "info", "kind": "constraints_frame_shift",
+            "dx": dx, "dy": dy, "twin": str(twin).replace("\\", "/"),
+            "msg": (f"declared frame shift: {given.parent.name}/{given.name} "
+                    f"is architecture/constraints.json with every rect and "
+                    f"region moved by ({dx:g}, {dy:g}) mm, the board's "
+                    "outline_origin - expected, not drift"),
+        }
     return {
         "check": "verify_all", "severity": "warning", "pos": None,
         "layer": None, "net": None, "refs": [],
@@ -505,17 +577,34 @@ def edge_unjudged(r: dict, strict: bool) -> list[dict]:
     return out
 
 
+def power_unjudged(r: dict, strict: bool) -> list[dict]:
+    """Under strict, an error for each power net check_current's time budget
+    ran out on (#2089): nothing compared its copper with its current."""
+    if not strict or r["name"] != "check_current":
+        return []
+    return [checklib.violation(
+        "check_current", "error", None, None, net, [],
+        f"{net} was not judged: check_current ran out of time on it or "
+        "before it, so nothing compared its copper with its current - run "
+        "check_current on this board with --time-budget 0, or waive kind "
+        "power_net_unjudged for this net with how its copper was checked",
+        "check_current", kind="power_net_unjudged")
+        for net in r.get("timed_out_nets") or []]
+
+
 def merge(board, results: list[dict], na: dict | None = None,
           strict: bool = False) -> dict:
     all_v: list[dict] = []
     checks: dict[str, dict] = {}
     by_check: dict[str, int] = {}
     errored = False
-    # #911: check_mating's unjudged edge connectors are its own errors at
-    # release, so they count against it in coverage too
-    results = [{**r, "violations": r["violations"] + edge,
+    # #911, #2089: check_mating's unjudged edge connectors and check_current's
+    # unjudged nets are their own errors at release, so they count against
+    # them in coverage too
+    results = [{**r, "violations": r["violations"] + left,
                 "status": "violations" if r["status"] == "pass" else
-                r["status"]} if (edge := edge_unjudged(r, strict)) else r
+                r["status"]} if (left := edge_unjudged(r, strict)
+                                 + power_unjudged(r, strict)) else r
                for r in results]
     for r in results:
         for v in r["violations"]:
@@ -594,7 +683,9 @@ def run(argv=None):
     if netlist_note:
         summary["netlist"] = netlist_note
     drift = constraints_drift(args.constraints)
-    if drift is not None:
+    if drift is not None and drift["severity"] == "info":
+        summary["constraints_frame_shift"] = drift
+    elif drift is not None:
         summary["violations"].append(drift)
         counts = checklib.summarize(summary["violations"])
         prior = summary["counts"]["by_check"]

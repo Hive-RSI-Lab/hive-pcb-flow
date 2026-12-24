@@ -27,11 +27,17 @@ item description strings ("Pad 1 [GND] of D1 on F.Cu"). We parse them
 best-effort; `pos`, `check`, `severity`, `msg` are always exact.
 
 Subcommands: erc, drc (-> normalized report, exit 1 if any violations);
+drc-probe (raise every custom rule on a scratch copy, run DRC, and warn
+rule_cannot_fire for each rule with no hit - proof a clean DRC means it);
 gerbers, drill, pos, step, render, sch-pdf, netlist (-> export result, exit 2
 on failure; render also fails when kicad-cli has no 3D model loaders, and lists
 unresolved model paths in models_missing, rendering a relinked temp copy when
 the workspace lib holds a moved model - see render_env/model_audit/model_relink). All:
 JSON to stdout or --out FILE, exit 0/1/2, no interactivity (SPEC.md section 6). Tools resolve through lib/env.py (KiCad 10.0.3 pin).
+
+erc also errors on each symbol whose Footprint resolves to no footprint
+through the project's fp-lib-table or KiCad's stock libraries
+(footprint_link_unresolved, #1607), whatever the .kicad_pro severities say.
 
 Importable: gate.py and render.py call run_erc()/run_drc()/render_png() and the
 export_* helpers directly; the pure parsers (parse_drc_data, normalize_violation)
@@ -43,6 +49,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -244,7 +251,9 @@ def run_watched(cmd: list[str], *, stall_s: float | None, hard_s: float | None,
     stops making progress (no output and no CPU time for stall_s) or passes
     hard_s. On either, the whole process group is killed and
     subprocess.TimeoutExpired is raised (its `timeout` is the limit hit, and
-    `stalled` says which)."""
+    `stalled` says which). An exception that ends the wait (Ctrl-C, a SIGTERM
+    handler that raises) kills the group too: it runs in its own session, so
+    it would live on and still write its files after the caller gave up."""
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             env=env, cwd=cwd, start_new_session=True)
     out: list[bytes] = []
@@ -262,36 +271,43 @@ def run_watched(cmd: list[str], *, stall_s: float | None, hard_s: float | None,
             sink.append(chunk)
             last[0] = time.monotonic()
 
+    def kill():
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
+        proc.wait()
+
     pumps = [threading.Thread(target=pump, args=(proc.stdout, out), daemon=True),
              threading.Thread(target=pump, args=(proc.stderr, err), daemon=True)]
-    for t in pumps:
-        t.start()
-    start = time.monotonic()
-    ticks = _group_cpu_ticks(proc.pid)
     hit = None
-    while True:
-        try:
-            proc.wait(timeout=_POLL_S)
-            break
-        except subprocess.TimeoutExpired:
-            pass
-        now = time.monotonic()
-        t = _group_cpu_ticks(proc.pid)
-        if t is not None and ticks is not None and t > ticks:
-            last[0] = now
-        if t is not None:
-            ticks = t
-        if hard_s is not None and now - start > hard_s:
-            hit = ("hard", hard_s)
-        elif stall_s is not None and now - last[0] > stall_s:
-            hit = ("stall", stall_s)
-        if hit:
+    try:
+        for t in pumps:
+            t.start()
+        start = time.monotonic()
+        ticks = _group_cpu_ticks(proc.pid)
+        while True:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                proc.kill()
-            proc.wait()
-            break
+                proc.wait(timeout=_POLL_S)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            now = time.monotonic()
+            t = _group_cpu_ticks(proc.pid)
+            if t is not None and ticks is not None and t > ticks:
+                last[0] = now
+            if t is not None:
+                ticks = t
+            if hard_s is not None and now - start > hard_s:
+                hit = ("hard", hard_s)
+            elif stall_s is not None and now - last[0] > stall_s:
+                hit = ("stall", stall_s)
+            if hit:
+                kill()
+                break
+    except BaseException:
+        kill()
+        raise
     for t in pumps:
         t.join(5)
     proc.stdout.close()
@@ -334,9 +350,159 @@ def _run_json_report(cli: Path, section_args: list[str],
 
 # ---------------------------------------------------------------- reports
 
-def run_erc(cli: Path, sch: Path) -> dict:
+def _top_blocks(text: str, head: str) -> list[str]:
+    """Every `(head ...)` block that is a direct child of the file's root
+    node, as text. Quotes (with backslash escapes) are skipped, so a paren
+    inside a property value does not count."""
+    out, depth, start, i, n = [], 0, -1, 0, len(text)
+    tag = "(" + head
+    while i < n:
+        c = text[i]
+        if c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+        elif c == "(":
+            depth += 1
+            if depth == 2 and text.startswith(tag, i) \
+                    and text[i + len(tag):i + len(tag) + 1] in (" ", "\n", "\t", "\r"):
+                start = i
+        elif c == ")":
+            if depth == 2 and start >= 0:
+                out.append(text[start:i + 1])
+                start = -1
+            depth -= 1
+        i += 1
+    return out
+
+
+_SCH_PROP = re.compile(r'\(property\s+"((?:[^"\\]|\\.)*)"\s+"((?:[^"\\]|\\.)*)"')
+_SCH_ONBOARD_NO = re.compile(r"^\s*\(on_board\s+no\)", re.M)
+_FP_TABLE_ROW = re.compile(
+    r'\(lib\s+\(name\s+"?([^")\s]+)"?\)(?:.*?)\(uri\s+"?([^")\s]+)"?\)', re.S)
+_ENV_REF = re.compile(r"\$\{([A-Za-z0-9_]+)\}")
+
+
+def _sch_sheets(sch: Path) -> list[Path]:
+    """The root sheet and every sub-sheet file under it, each once."""
+    seen: list[Path] = []
+    todo = [Path(sch)]
+    while todo:
+        p = todo.pop(0).resolve()
+        if p in seen or not p.is_file():
+            continue
+        seen.append(p)
+        for blk in _top_blocks(p.read_text(encoding="utf-8", errors="replace"),
+                               "sheet"):
+            for key, val in _SCH_PROP.findall(blk):
+                if key in ("Sheetfile", "Sheet file"):
+                    todo.append(p.parent / val)
+    return seen
+
+
+def _stock_fp_root() -> Path | None:
+    """KiCad's stock footprint libraries: KICAD<N>_FOOTPRINT_DIR (highest
+    major first), else beside the stock symbol libraries."""
+    hits = sorted(((int(m.group(1) or -1), v) for k, v in os.environ.items()
+                   if v and (m := re.match(r"^KICAD(\d*)_FOOTPRINT_DIR$", k))),
+                  reverse=True)
+    for _, v in hits:
+        if Path(v).is_dir():
+            return Path(v)
+    sym = env.kicad_symbol_dir()
+    cand = sym.parent / "footprints" if sym is not None else None
+    return cand if cand is not None and cand.is_dir() else None
+
+
+def _fp_libs(project: Path, stock: Path | None) -> dict[str, str]:
+    """nickname -> library path from <project>/fp-lib-table, ${KIPRJMOD} read
+    as the project dir and ${KICAD<N>_FOOTPRINT_DIR} as the stock root when
+    the environment does not set it."""
+    table = project / "fp-lib-table"
+    try:
+        text = table.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+
+    def expand(m: re.Match) -> str:
+        var = m.group(1)
+        if var == "KIPRJMOD":
+            return str(project.resolve())
+        if os.environ.get(var):
+            return os.environ[var]
+        if re.fullmatch(r"KICAD\d*_FOOTPRINT_DIR", var) and stock is not None:
+            return str(stock)
+        return m.group(0)
+
+    return {nick: _ENV_REF.sub(expand, uri)
+            for nick, uri in _FP_TABLE_ROW.findall(text)}
+
+
+def footprint_link_rows(sch: Path, *, stock: Path | None = None) -> list[dict]:
+    """An ERC error row per placed symbol whose Footprint field resolves to no
+    footprint: the field names no library, its library is neither in the
+    project's fp-lib-table nor a stock KiCad library, or the library has no
+    such footprint (#1607). Projects this flow writes set KiCad's own
+    footprint_link_issues to ignore, so kicad-cli says nothing and the board
+    can carry a symbol that no footprint will follow. Symbols with no
+    footprint, power symbols (#refs) and on_board-no symbols are left out.
+    The project's fp-lib-table wins, then the stock libraries; a user's
+    global table is not read, since a board that needs it does not build on
+    another machine either."""
+    sch = Path(sch)
+    stock = stock if stock is not None else _stock_fp_root()
+    libs = _fp_libs(sch.parent, stock)
+    rows = []
+    for sheet in _sch_sheets(sch):
+        text = sheet.read_text(encoding="utf-8", errors="replace")
+        for blk in _top_blocks(text, "symbol"):
+            if _SCH_ONBOARD_NO.search(blk):
+                continue
+            props = dict(_SCH_PROP.findall(blk))
+            ref, fp = props.get("Reference", "?"), props.get("Footprint", "").strip()
+            if not fp or ref.startswith("#"):
+                continue
+            nick, _, name = fp.partition(":")
+            if not name:
+                why = "names no library (no Nick: before the footprint)"
+            else:
+                lib = libs.get(nick)
+                if lib is None and stock is not None \
+                        and (stock / f"{nick}.pretty").is_dir():
+                    lib = str(stock / f"{nick}.pretty")
+                if lib is None:
+                    why = (f"library {nick} is in neither the project's "
+                           "fp-lib-table nor KiCad's stock libraries")
+                elif not Path(lib).is_dir():
+                    why = f"library {nick} points at {lib}, which does not exist"
+                elif not (Path(lib) / f"{name}.kicad_mod").is_file():
+                    why = f"library {nick} has no footprint {name}"
+                else:
+                    continue
+            where = "" if sheet == sch.resolve() else f" (sheet {sheet.name})"
+            msg = f"{ref}{where}: Footprint {fp} resolves to no footprint: {why}"
+            rows.append({"check": "footprint_link_unresolved",
+                         "severity": "error", "pos": None, "layer": None,
+                         "net": None, "refs": [ref], "msg": msg,
+                         "source": "erc",
+                         "items": [{"msg": msg, "pos": None, "uuid": None}]})
+    return rows
+
+
+def run_erc(cli: Path, sch: Path, *, footprint_links: bool = True) -> dict:
+    """kicad-cli ERC on `sch`, plus a footprint_link_unresolved error per
+    symbol whose footprint does not resolve (#1607). footprint_links=False
+    leaves that out, for a frozen schematic copied without its libraries
+    (the bench's stage fixtures)."""
     data = _run_json_report(cli, ["sch", "erc"], sch)
     violations = parse_erc_data(data)
+    if footprint_links:
+        # KiCad's own footprint_link_issues, where a project leaves it on,
+        # already names these symbols
+        flagged = {r for v in violations
+                   if v["check"] == "footprint_link_issues" for r in v["refs"]}
+        violations[:0] = [r for r in footprint_link_rows(sch)
+                          if not set(r["refs"]) & flagged]
     return checklib.stamp({
         "script": "kc", "tool": "erc", "input": str(sch),
         "units": data.get("coordinate_units", "mm"),
@@ -350,9 +516,10 @@ def run_erc(cli: Path, sch: Path) -> dict:
 def dru_ignored_row(pcb: Path) -> dict | None:
     """A DRC error row for a board whose .kicad_dru KiCad drops whole: one
     value its rule parser rejects (0.5MM, 20mils, a bare 0.2 on a length)
-    is a parse error, and DRC then checks none of the file's rules while
-    kicad-cli reports nothing (#1273). None when the file is absent or
-    every value in it reads."""
+    is a parse error, as is a condition word it does not know (matches,
+    and, a single =), and DRC then checks none of the file's rules while
+    kicad-cli reports nothing (#1273, #1308). None when the file is absent
+    or every value and condition in it reads."""
     dru = Path(pcb).with_suffix(".kicad_dru")
     try:
         text = dru.read_text(encoding="utf-8")
@@ -362,7 +529,7 @@ def dru_ignored_row(pcb: Path) -> dict | None:
     if lib not in sys.path:
         sys.path.insert(0, lib)
     import routelib  # noqa: PLC0415 - lazy: only a board with a DRU pays
-    errs = routelib.dru_unit_errors(text)
+    errs = routelib.dru_parse_errors(text)
     if not errs:
         return None
     more = f" (and {len(errs) - 1} more)" if len(errs) > 1 else ""
@@ -372,6 +539,28 @@ def dru_ignored_row(pcb: Path) -> dict | None:
                     f"none of them: {errs[0]}{more}"),
             "source": "drc",
             "items": [{"msg": e, "pos": None, "uuid": None} for e in errs]}
+
+
+def dru_dead_rows(pcb: Path) -> list[dict]:
+    """A DRC warning row per custom rule that holds a one-item constraint
+    (track_width, via_diameter, hole_size ...) under a condition that needs
+    B.: KiCad checks it with no B item, so the rule never fires and DRC says
+    nothing (#1581 item 4; seen on KiCad 10.0.8). [] when the file is
+    absent or has no such rule."""
+    dru = Path(pcb).with_suffix(".kicad_dru")
+    try:
+        text = dru.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return []
+    lib = str(Path(__file__).resolve().parent / "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    import routelib  # noqa: PLC0415 - lazy: only a board with a DRU pays
+    return [{"check": "rule_never_matches", "severity": "warning",
+             "pos": None, "layer": None, "net": None, "refs": [],
+             "msg": f"{dru.name}: {why}", "source": "drc",
+             "items": [{"msg": why, "pos": None, "uuid": None}]}
+            for why in routelib.dru_dead_conditions(text)]
 
 
 def run_drc(cli: Path, pcb: Path, *, parity: bool = False,
@@ -391,6 +580,9 @@ def run_drc(cli: Path, pcb: Path, *, parity: bool = False,
     ignored = dru_ignored_row(pcb)
     if ignored:
         violations.insert(0, ignored)
+    else:
+        # a file KiCad drops whole has no rule left to judge one by one
+        violations[:0] = dru_dead_rows(pcb)
     return checklib.stamp({
         "script": "kc", "tool": "drc", "input": str(pcb),
         "units": data.get("coordinate_units", "mm"),
@@ -401,6 +593,170 @@ def run_drc(cli: Path, pcb: Path, *, parity: bool = False,
         "status": "pass" if not violations else "violations",
         "violations": violations,
     }, pcb)
+
+
+PROBE_MAX_RUNS = 8     # DRC runs drc-probe makes at most on one board
+PROBE_CAP_HINT = 199   # hits of one check that may mean KiCad stopped there
+PROBE_WIDE_GAP_MM = 25.0  # gap the last probe run adds to an unproven rule
+
+
+def summarize_checks(violations: list[dict]) -> dict:
+    """{check: rows} over the drc section of a normalized report."""
+    out: dict[str, int] = {}
+    for v in violations:
+        if v.get("source") == "drc":
+            out[v["check"]] = out.get(v["check"], 0) + 1
+    return out
+
+
+def probe_hits(probes: list[dict], violations: list[dict],
+               examples: int = 3) -> list[dict]:
+    """Each probed rule with the DRC rows that name it: KiCad writes the
+    deciding rule into the message ("rule 'X' min width ...", "X minimum
+    gap ..."). -> [{rule, constraint_kinds, from_mm, to_mm, hits, kinds,
+    examples}] in probe order, one per rule; kinds counts the item kinds
+    of each hit ("Track", "Pad+Track"), so a rule meant for tracks that
+    fires only on pads shows it."""
+    rules: dict[str, dict] = {}
+    for p in probes:
+        r = rules.setdefault(p["rule"], {
+            "rule": p["rule"], "constraint_kinds": [], "from_mm": {}, "to_mm": {},
+            "hits": 0, "kinds": {}, "examples": []})
+        r["constraint_kinds"].append(p["constraint"])
+        r["from_mm"][p["constraint"]] = p["from_mm"]
+        r["to_mm"][p["constraint"]] = p["to_mm"]
+    pats = {n: re.compile(r"(?<![\w.-])" + re.escape(n) + r"(?![\w.-])")
+            for n in rules}
+    for v in violations:
+        if v.get("source") != "drc":
+            continue
+        for name, pat in pats.items():
+            if not pat.search(v.get("msg") or ""):
+                continue
+            r = rules[name]
+            r["hits"] += 1
+            kind = "+".join(sorted({(i.get("msg") or "?").split(" ", 1)[0]
+                                    for i in v.get("items") or []})) or "?"
+            r["kinds"][kind] = r["kinds"].get(kind, 0) + 1
+            if len(r["examples"]) < examples:
+                r["examples"].append({"msg": v["msg"], "pos": v.get("pos"),
+                                      "check": v.get("check")})
+    return list(rules.values())
+
+
+def run_drc_probe(cli: Path, pcb: Path, *, gap_mm: float = 1.0,
+                  keep: Path | None = None) -> dict:
+    """Prove each named custom rule can fire (#2003): a rule KiCad never
+    applies passes DRC with zero violations, which proves nothing (a
+    clearance rule on A.Reference never sees a track). Copies the board,
+    its project and its .kicad_dru with every rule's min raised past the
+    real geometry (routelib.dru_raise) to a scratch folder, runs DRC there
+    and counts the hits that name each rule; while a check is near KiCad's
+    report cap, rules that fired go back to their real values and DRC runs
+    again on the rest. A gap rule still without a hit gets one more run
+    raised by PROBE_WIDE_GAP_MM: a rule between two nets that sit apart
+    (48 V to its return, 2 mm away) needs more than gap_mm to be reached.
+    A rule with no hit then gets a rule_cannot_fire warning: its condition
+    matched nothing it tests on this board, or a later rule overrides it.
+    The board is never touched;
+    keep names a folder to leave the scratch copy and raw report in."""
+    pcb = Path(pcb)
+    dru = pcb.with_suffix(".kicad_dru")
+    base = {"script": "kc", "tool": "drc-probe", "input": str(pcb),
+            "gap_mm": gap_mm, "rules": [], "skipped": []}
+    try:
+        text = dru.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        text = None
+    ignored = dru_ignored_row(pcb) if text is not None else None
+    if ignored:
+        return checklib.stamp({**base, "counts": summarize([ignored]),
+                               "status": "violations",
+                               "violations": [ignored]}, pcb)
+    lib = str(Path(__file__).resolve().parent / "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    import routelib  # noqa: PLC0415 - lazy: only a board with a DRU pays
+    raised = routelib.dru_raise(text or "", gap_mm)
+    base["skipped"] = raised["skipped"]
+    if not raised["probes"]:
+        why = (f"no {dru.name} beside the board" if text is None
+               else f"{dru.name} has no rule with a min to raise")
+        return checklib.stamp({**base, "nothing_to_judge": why,
+                               "counts": summarize([]), "status": "pass",
+                               "violations": []}, pcb)
+    rules = {r["rule"]: r for r in probe_hits(raised["probes"], [])}
+    left, runs, data, full = set(rules), [], {}, []
+    with tempfile.TemporaryDirectory(prefix="aiee_probe_") as td:
+        work = Path(keep) if keep else Path(td)
+        work.mkdir(parents=True, exist_ok=True)
+        for ext in (".kicad_pcb", ".kicad_pro", ".kicad_prl"):
+            src = pcb.with_suffix(ext)
+            if src.exists():
+                shutil.copy2(src, work / src.name)
+        # KiCad stops reporting a check after about 200 hits (track_width,
+        # via_diameter ... at 199 each on 10.0.6), so rules sharing a check
+        # can fill it and hide one that fires. Each rule that fired goes
+        # back to its real value and DRC runs again on the rest, until a
+        # run fires nothing new or no check is near the cap. Then the gap
+        # rules still unproven get one run at PROBE_WIDE_GAP_MM: a rule
+        # whose nets never come within gap_mm of each other is live, and
+        # only a rule a wide gap can't reach either is reported.
+        gap = gap_mm
+        while left and len(runs) < PROBE_MAX_RUNS:
+            step = routelib.dru_raise(text, gap, only=left)
+            for p in step["probes"]:
+                rules[p["rule"]]["to_mm"][p["constraint"]] = p["to_mm"]
+            (work / dru.name).write_text(step["text"], encoding="utf-8")
+            data = _run_json_report(cli, ["pcb", "drc"], work / pcb.name)
+            if keep:
+                n = len(runs) + 1
+                (work / f"drc-run{n}.json").write_text(
+                    json.dumps(data, indent=2), encoding="utf-8")
+                shutil.copy2(work / dru.name, work / f"run{n}.kicad_dru")
+            found = parse_drc_data(data)
+            got = [r for r in probe_hits(step["probes"], found) if r["hits"]]
+            for r in got:
+                rules[r["rule"]].update(hits=r["hits"], kinds=r["kinds"],
+                                        examples=r["examples"],
+                                        run=len(runs) + 1)
+            per = summarize_checks(found)
+            full = sorted(c for c, k in per.items() if k >= PROBE_CAP_HINT)
+            runs.append({"raised": len(left), "fired": len(got),
+                         "gap_mm": gap, "checks_at_cap": full})
+            left -= {r["rule"] for r in got}
+            if got and full:
+                continue
+            if gap < PROBE_WIDE_GAP_MM and any(
+                    c in routelib.DRU_PROBE_GAP_TYPES
+                    for n in left for c in rules[n]["constraint_kinds"]):
+                gap = PROBE_WIDE_GAP_MM
+                continue
+            break
+    rows = []
+    for r in rules.values():
+        if r["hits"]:
+            continue
+        raised_to = ", ".join(f"{c} min {r['to_mm'][c]} mm"
+                              for c in r["constraint_kinds"])
+        why = ("its condition matches nothing it tests here, or a later "
+               "rule overrides it, so a clean DRC says nothing about it")
+        if full and r["rule"] in left and len(runs) >= PROBE_MAX_RUNS:
+            why = (f"not proven: KiCad's report limit was still full ("
+                   f"{', '.join(full)}) after {len(runs)} runs")
+        rows.append({
+            "check": "rule_cannot_fire", "severity": "warning", "pos": None,
+            "layer": None, "net": None, "refs": [],
+            "msg": (f'{dru.name}: rule "{r["rule"]}" gave no DRC hit with '
+                    f"{raised_to} on a scratch copy: {why}"),
+            "source": "drc", "items": []})
+    return checklib.stamp({
+        **base, "kicad_version": data.get("kicad_version"),
+        "rules": list(rules.values()), "runs": runs,
+        "fired": sum(1 for r in rules.values() if r["hits"]),
+        "counts": summarize(rows),
+        "status": "pass" if not rows else "violations",
+        "violations": rows}, pcb)
 
 
 # ---------------------------------------------------------------- exports
@@ -694,15 +1050,71 @@ def model_relink(pcb: Path, env_vars: dict | None = None
             relinked[p] = str(hit)
     if not relinked:
         return None, {}
+    return _absolute_models(text, resolve, relinked), relinked
 
+
+def _absolute_models(text: str, resolve, new_of: dict[str, str]) -> str:
+    """Board text with every model path absolute: the file in `new_of` when it
+    names one, else the file the path resolves to. One that resolves to
+    nothing is left as written."""
     def sub(m: re.Match) -> str:
         p = m.group(1)
-        new = relinked.get(p) or os.path.normpath(resolve(p))
-        if p not in relinked and not resolve(p).is_file():
-            return m.group(0)  # still missing: leave it as written
+        new = new_of.get(p) or os.path.normpath(resolve(p))
+        if p not in new_of and not resolve(p).is_file():
+            return m.group(0)
         new = new.replace("\\", "\\\\").replace('"', '\\"')
         return m.group(0).replace(f'"{p}"', f'"{new}"', 1)
-    return _MODEL_RE.sub(sub, text), relinked
+    return _MODEL_RE.sub(sub, text)
+
+
+PALE = 0.6       # a material with every channel above this clips to white ...
+PALE_TO = 0.58   # ... so its brightest channel is drawn at this (about 200 of 255)
+_DIFFUSE_RE = re.compile(r"(diffuseColor\s+)([\d.eE+-]+)(\s+)([\d.eE+-]+)(\s+)([\d.eE+-]+)")
+
+
+def tone_pale(wrl: str) -> str:
+    """VRML text with near-white materials dimmed. LCSC paints metal shells
+    0.85 grey, which the renderer's lights clip to pure white: on a white page
+    a USB socket then reads as a hole in the board. Dimming the lights, the
+    ambient or the specular colour doesn't help; only the diffuse does."""
+    def sub(m: re.Match) -> str:
+        try:
+            v = [float(m.group(i)) for i in (2, 4, 6)]
+        except ValueError:
+            return m.group(0)
+        if min(v) <= PALE:
+            return m.group(0)
+        k = PALE_TO / max(v)
+        a, b, c = (f"{x * k:.4g}" for x in v)
+        return f"{m.group(1)}{a}{m.group(3)}{b}{m.group(5)}{c}"
+    return _DIFFUSE_RE.sub(sub, wrl)
+
+
+def model_tone(pcb: Path, text: str | None, env_vars: dict | None,
+               out_dir: Path) -> tuple[str | None, int]:
+    """Board text that renders its .wrl models through tone_pale, with the
+    toned copies in `out_dir`; the library files are never written. `text` is
+    model_relink's copy, or None for the board as saved. Returns (text, number
+    of models toned), the text as given when no model needs it."""
+    resolve = _model_resolver(pcb, env_vars)
+    board = text if text is not None else pcb.read_text(encoding="utf-8", errors="replace")
+    toned: dict[str, str] = {}
+    for p in dict.fromkeys(m.group(1) for m in _MODEL_RE.finditer(board)):
+        f = resolve(p)
+        if f.suffix.lower() != ".wrl" or not f.is_file():
+            continue
+        try:
+            wrl = f.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue                      # e.g. a gzipped .wrl: drawn as it is
+        dim = tone_pale(wrl)
+        if dim != wrl:
+            copy = out_dir / f"{len(toned)}_{f.name}"
+            copy.write_text(dim, encoding="utf-8")
+            toned[p] = str(copy.resolve())
+    if not toned:
+        return text, 0
+    return _absolute_models(board, resolve, toned), len(toned)
 
 
 def render_png(cli: Path, pcb: Path, out_file: Path, *, side: str = "top",
@@ -733,9 +1145,13 @@ def render_png(cli: Path, pcb: Path, out_file: Path, *, side: str = "top",
     with tempfile.TemporaryDirectory(dir=out_file.parent,
                                      prefix="_tmp_render_") as td:
         src = pcb
+        text, toned = model_tone(pcb, text, renv, Path(td))
         if text is not None:
             src = Path(td) / pcb.name
             src.write_text(text, encoding="utf-8")
+            pro = pcb.with_suffix(".kicad_pro")
+            if pro.is_file():             # the silkscreen's ${VARS} live there
+                shutil.copy(pro, src.with_suffix(".kicad_pro"))
         args.append(str(src))
         cp = run_cli(cli, args, env=renv)
     res = _export_result("render", pcb, cp, [out_file])
@@ -744,6 +1160,7 @@ def render_png(cli: Path, pcb: Path, out_file: Path, *, side: str = "top",
     res["models_missing"] = [m for m in model_audit(pcb, renv)["missing"]
                              if m not in relinked]
     res["models_relinked"] = sorted(relinked)
+    res["models_toned"] = toned
     return res
 
 
@@ -793,6 +1210,16 @@ def main(argv: list[str] | None = None) -> int:
     p_drc.add_argument("--save-board", action="store_true",
                        help="persist refilled zones (mutates the board; "
                             "requires --refill)")
+
+    p_prb = sub.add_parser(
+        "drc-probe", help="prove each custom DRC rule can fire: raise it "
+        "on a scratch copy, run DRC, flag rules with no hit")
+    add_common(p_prb)
+    p_prb.add_argument("--gap-mm", type=float, default=1.0,
+                       help="raise each gap rule's min by this much "
+                            "(default 1.0); size rules go up 10 mm")
+    p_prb.add_argument("--keep", help="leave the scratch copy and raw "
+                                      "DRC report in this folder")
 
     p_ger = sub.add_parser("gerbers", help="export gerbers to a directory")
     p_ger.add_argument("input")
@@ -855,6 +1282,11 @@ def main(argv: list[str] | None = None) -> int:
             r = run_drc(cli, inp, parity=args.parity,
                         all_track_errors=args.all_track_errors,
                         refill=args.refill, save_board=args.save_board)
+            _emit(r, args.out)
+            return _report_exit(r)
+        if args.cmd == "drc-probe":
+            r = run_drc_probe(cli, inp, gap_mm=args.gap_mm,
+                              keep=Path(args.keep) if args.keep else None)
             _emit(r, args.out)
             return _report_exit(r)
         if args.cmd == "gerbers":

@@ -23,6 +23,10 @@ legitimately carries only bulk capacitance, and flagging it would false-positive
 on real supplies (the corpus +5V / VBUS rails are exactly this). Plane-connection
 width is left to check_current (pour neckdown) - the same geometry, one owner.
 
+A power entry marked "switch_node" is skipped: a switch node carries no
+decoupling. A rail with no cap and no IC on it still errors, and the message
+names the way out for a net listed only for its current budget: "pdn": false.
+
 A ground/return net in the power list (there for its current budget) is
 skipped: caps decouple a rail TO it, so it cannot itself be undecoupled.
 
@@ -49,6 +53,9 @@ from check_ratings import is_ground  # noqa: E402  (one ground-name rule)
 SCRIPT = "check_pdn"
 BULK_MIN_F = 1e-6              # a bulk reservoir cap is >= 1 uF
 CERAMIC_MAX_F = 1e-6          # high-frequency ceramic decoupling is < 1 uF
+NO_IC_HINT = ("; no IC sits on it, so if it is in power[] only for its "
+              "current budget (a fused input node, a connector stub) mark "
+              "the entry \"pdn\": false")
 
 
 def rail_caps(rail: str, assocs: list[dict]) -> list[dict]:
@@ -77,6 +84,18 @@ def board_caps(bg: geom.BoardGeom, rail: str) -> list[dict]:
     return out
 
 
+def rail_ics(bg: geom.BoardGeom, rail: str) -> list[str]:
+    """The ICs (U/IC refs) with a pad on `rail`. A net in power[] with none
+    (a fused input node, a connector stub) is there for its current budget,
+    not because anything draws from it; a geometry stub without pads has
+    none to name."""
+    pads_of = getattr(bg, "pads_of", None)
+    if pads_of is None:
+        return []
+    return sorted({p.ref for p in pads_of(net=rail)
+                   if p.ref and re.match(r"^(U|IC)\d+$", p.ref)})
+
+
 def cap_farads(bg: geom.BoardGeom, assoc: dict) -> float | None:
     """The association's value, else the board's own for that footprint."""
     return check_decoupling.parse_farads(
@@ -97,13 +116,16 @@ def check_rail(bg: geom.BoardGeom, rail: str, current_a, assocs: list[dict]):
     on_board = rail in bg.nets
 
     violations: list[dict] = []
+    ics = rail_ics(bg, rail) if not caps else []
     if not caps:
         violations.append(violation(
             SCRIPT, "error", None, None, rail, [],
             f"power rail {rail}"
             f"{f' ({current_a} A)' if current_a is not None else ''} has no "
-            f"decoupling capacitors", SCRIPT, kind="pdn_undecoupled",
-            rail=rail, cap_count=0))
+            f"decoupling capacitors"
+            f"{'' if ics or not hasattr(bg, 'pads_of') else NO_IC_HINT}",
+            SCRIPT, kind="pdn_undecoupled", rail=rail, cap_count=0,
+            ics=ics))
     elif unread and not bulk:
         violations.append(violation(
             SCRIPT, "warning", None, None, rail, unread,
@@ -160,6 +182,13 @@ def run(argv=None):
         # return current is not a rail: decoupling is measured TO it, never on
         # it (scorecard 2026-09-29: bb-buck, sbuck-5v3a and bldc-motor-driver
         # each waived this same GND finding).
+        # A buck's switch node carries no decoupling by design: a cap on it
+        # shorts the switch every cycle (#1576; check_current, rules_gen and
+        # stitch_vias read the same key).
+        if entry.get("switch_node"):
+            checked.append({"rail": rail, "current_a": entry.get("current_a"),
+                            "skipped": "switch_node: never decoupled"})
+            continue
         if is_ground(rail):
             checked.append({"rail": rail, "current_a": entry.get("current_a"),
                             "skipped": "return net: decoupled to, not on"})

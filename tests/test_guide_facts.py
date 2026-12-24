@@ -14,6 +14,11 @@ Criteria -> tests:
     flag a `todo` asks for it  -> test_render_flag_rerenders_for_the_guide
   - reports/cost.json carried as `generation_cost`; absent -> `todo`
     naming gen_cost          -> test_generation_cost_reaches_the_guide
+  - the design's copper weight is an ordering fact (stackup.md Chosen, or
+    the attestation's bound weight, which wins); a stackup.md naming a
+    weight that does not derive, or an attestation it contradicts -> exit 1;
+    no stackup.md -> `todo` (#1606)
+                                     -> test_copper_weight_*
   - no workspace / unreadable state.json -> exit 2
                                      -> test_no_workspace_exit2,
                                         test_unreadable_state_exit2
@@ -60,7 +65,8 @@ def bom_row(designator="R1", comment="10k", footprint="0402", lcsc="C1000",
 
 def make_workspace(tmp_path: Path, name: str = "synth", board: str = "synth",
                    with_fab: bool = True, with_quote: bool = True,
-                   with_schematic: bool = True, with_cost: bool = True) -> Path:
+                   with_schematic: bool = True, with_cost: bool = True,
+                   with_stackup: bool = True) -> Path:
     """Synthetic workspace covering the state.json + kicad/ + fab/ facts
     guide_facts.collect reads, per the artifact_kinds paths in
     reference/invalidation.yaml (kicad/{board}.kicad_sch,
@@ -112,6 +118,12 @@ def make_workspace(tmp_path: Path, name: str = "synth", board: str = "synth",
         (ws / "reports").mkdir(exist_ok=True)
         (ws / "reports" / "cost.json").write_text(json.dumps(COST),
                                                   encoding="utf-8")
+
+    if with_stackup:
+        (ws / "architecture").mkdir()
+        (ws / "architecture" / "stackup.md").write_text(
+            "# Stackup\n\n## Chosen stackup\n\nJLC2313_1.6\n",
+            encoding="utf-8")
 
     return ws
 
@@ -337,3 +349,74 @@ def test_part_number_reaches_the_guide(tmp_path, capsys):
     assert payload["part_number"]["pn"] == "PCB-0001-B"
     assert payload["part_number"]["rev"] == "B"
     assert payload["part_number_reason"] is None
+
+
+def test_parts_json_where_lib_pull_writes_it(tmp_path, capsys):
+    """lib_pull and the pipeline write parts/parts.json, not kicad/: the
+    guide still reads the parts from there (#1579), and the quote todo
+    names that file."""
+    ws = make_workspace(tmp_path, with_quote=False)
+    (ws / "parts").mkdir()
+    (ws / "kicad" / "parts.json").rename(ws / "parts" / "parts.json")
+    code, payload = run_main(ws, tmp_path, capsys)
+    assert code == 0, payload
+    row = payload["bom"][0]
+    assert row["jlc_status"] == "basic"
+    assert row["unit_price"] == 0.01
+    assert payload["parts_cost_per_board"] == 0.01
+    quote = next(t for t in payload["todo"] if t["fact"] == "cost estimate")
+    assert "--parts parts/parts.json" in quote["cmd"]
+
+
+# ------------------------------------------------------------------ copper weight (#1606)
+
+def test_copper_weight_from_the_chosen_stackup(tmp_path, capsys):
+    ws = make_workspace(tmp_path)
+    code, payload = run_main(ws, tmp_path, capsys, name="one")
+    assert code == 0, payload
+    assert payload["copper"]["outer_oz"] == 1.0
+    assert "stackup.md" in payload["copper"]["source"]
+    (ws / "architecture" / "stackup.md").write_text(
+        "## 1. Chosen stackup\n\nJLC2313_1.6_2oz\n", encoding="utf-8")
+    code, payload = run_main(ws, tmp_path, capsys, name="two")
+    assert code == 0, payload
+    assert payload["copper"]["outer_oz"] == 2.0
+
+
+def test_copper_weight_named_but_not_derivable_is_an_error(tmp_path, capsys):
+    """stackup.md says 2 oz but its Chosen section names no stackup the
+    facts can read: a web order from the facts would go in at 1 oz."""
+    ws = make_workspace(tmp_path)
+    (ws / "architecture" / "stackup.md").write_text(
+        "# Stackup\n\nWe use 2 oz outer copper for the motor current.\n",
+        encoding="utf-8")
+    code, payload = run_main(ws, tmp_path, capsys)
+    assert code == 1
+    assert payload["status"] == "violations"
+    [m] = [x for x in payload["missing"] if x.startswith("copper weight")]
+    assert "2 oz" in m
+    assert payload["copper"]["outer_oz"] is None
+
+
+def test_copper_weight_attestation_wins_and_conflict_is_an_error(
+        tmp_path, capsys):
+    ws = make_workspace(tmp_path)
+    att = ws / "fab" / "attestation.json"
+    att.write_text(json.dumps({"manufacturing": {
+        "copper_weight_oz": 1.0}}), encoding="utf-8")
+    code, payload = run_main(ws, tmp_path, capsys, name="same")
+    assert code == 0, payload
+    assert payload["copper"]["source"] == "fab/attestation.json"
+    att.write_text(json.dumps({"manufacturing": {
+        "copper_weight_oz": 2.0}}), encoding="utf-8")
+    code, payload = run_main(ws, tmp_path, capsys, name="diff")
+    assert code == 1
+    assert any("attestation binds 2 oz" in x for x in payload["missing"])
+
+
+def test_copper_weight_without_stackup_is_todo(tmp_path, capsys):
+    ws = make_workspace(tmp_path, with_stackup=False)
+    code, payload = run_main(ws, tmp_path, capsys)
+    assert code == 0, payload
+    assert payload["copper"]["outer_oz"] is None
+    assert "copper weight" in {t["fact"] for t in payload["todo"]}

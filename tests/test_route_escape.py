@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -831,7 +832,7 @@ def test_live_escape_kept_when_a_far_thermal_starves(tmp_path, monkeypatch):
     msg = STARVED.replace("C1", "C9")
     real = re_.grade_and_rip
 
-    def starving(staged, old_uuids, before, bgas, drc):
+    def starving(staged, old_uuids, before, bgas, drc, **kw):
         def drc2():
             rep = drc()
             rep["violations"].append(
@@ -953,33 +954,144 @@ def _faulted_run(tmp_path, monkeypatch, text, uid):
     return b, rd
 
 
-def test_live_fault_via_on_a_neighbours_pad_is_ripped(tmp_path, monkeypatch):
+def test_live_fault_via_on_a_neighbours_pad_is_trimmed(tmp_path, monkeypatch):
     """A2's dog-bone (/S0_1) run the wrong way: its stub from A2 (18.8, 13)
     to a via dropped on A1's pad (/S0_0, at 18, 13). DRC's short names the
-    via's and the stub's net; that net is ripped and left for the routers,
-    and the rest of the field keeps its escape. (A lone via on a pad is
-    not this fault: KiCad gives it the pad's net on load.)"""
+    via and the stub by uuid: only they go (#trim), A2's ball is cut and
+    escaped again on its own, and A1's clean escape stays (the whole of
+    /S0_1 was ripped before). (A lone via on a pad is not this fault:
+    KiCad gives it the pad's net on load.)"""
     uid, sid = UID % 901, UID % 903
     stub = ('  (segment (start 18.8 13) (end 18 13) (width 0.1) '
             f'(layer "F.Cu") (net "/S0_1") (uuid "{sid}"))\n')
     b, rd = _faulted_run(tmp_path, monkeypatch,
                          _via(18, 13, "/S0_1", uid, 0.5) + stub, uid)
-    assert "/S0_1" in rd["nets"] and len(rd["nets"]) <= 3
-    assert "/S0_1" in b["ripped_by_drc"] and "/S0_1" in b["left_for_routers"]
-    assert b["kept_nets"] >= 33
+    assert rd["nets"] == ["/S0_1"] and rd["trimmed"] == {"/S0_1": 2}
+    assert rd["kept_beside"] == ["/S0_0"] and rd["fields"] == {}
+    assert rd["cut"] == {"/S0_1": {"U1": ["F.Cu"]}}
+    assert b["reescaped"] == {"/S0_1": "krt"}
+    assert not b["ripped_by_drc"] and not b["left_for_routers"]
+    assert b["kept_nets"] == 36
 
 
-def test_live_fault_track_between_two_pads_is_ripped(tmp_path, monkeypatch):
+def test_live_fault_via_on_a_neighbours_pad_left_when_no_try_fits(
+        tmp_path, monkeypatch):
+    """The same fault when no re-escape fits (no tries): the cut ball keeps
+    nothing and is left for the routers; A1 still keeps its escape."""
+    monkeypatch.setattr(re_, "reescape_tries", lambda p, clashed: [])
+    uid, sid = UID % 901, UID % 903
+    stub = ('  (segment (start 18.8 13) (end 18 13) (width 0.1) '
+            f'(layer "F.Cu") (net "/S0_1") (uuid "{sid}"))\n')
+    b, rd = _faulted_run(tmp_path, monkeypatch,
+                         _via(18, 13, "/S0_1", uid, 0.5) + stub, uid)
+    assert b["not_reescaped"] == ["/S0_1"] and "reescaped" not in b
+    assert b["ripped_by_drc"] == ["/S0_1"]
+    assert b["left_for_routers"] == ["/S0_1"]
+    assert b["kept_nets"] == 35
+
+
+def test_live_fault_on_a_pair_half_leaves_the_pair_whole(tmp_path,
+                                                         monkeypatch):
+    """a03cb's rule: a diff pair is never left half escaped. /S0_1 and
+    /S0_2 as a pair, the planted fault on /S0_1, and no re-escape fits:
+    /S0_2's clean escape goes too and the pair is one item."""
+    monkeypatch.setattr(re_, "escape_pairs",
+                        lambda *a: ([["/S0_1", "/S0_2"]], None))
+    monkeypatch.setattr(re_, "reescape_tries", lambda p, clashed: [])
+    uid, sid = UID % 901, UID % 903
+    stub = ('  (segment (start 18.8 13) (end 18 13) (width 0.1) '
+            f'(layer "F.Cu") (net "/S0_1") (uuid "{sid}"))\n')
+    b, rd = _faulted_run(tmp_path, monkeypatch,
+                         _via(18, 13, "/S0_1", uid, 0.5) + stub, uid)
+    assert b["pairs_left"] == [["/S0_1", "/S0_2"]]
+    assert b["ripped_by_drc"] == ["/S0_1", "/S0_2"]
+    assert {"/S0_1", "/S0_2"} <= set(b["left_for_routers"])
+    assert b["kept_nets"] == 34
+
+
+def test_live_fault_track_between_two_pads_is_trimmed(tmp_path, monkeypatch):
     """A 0.3 mm /S5_5 track run down between A1 and A2 (0.45 mm apart edge
     to edge): 0.075 mm a side, under the field's 0.0889 floor. DRC names
-    the track's net; it is ripped and the rest of the field kept."""
+    the track by uuid; it alone goes (it joins no ball, so no ball is cut)
+    and /S5_5's own escape is kept with the rest of the field."""
     uid = UID % 902
     seg = ('  (segment (start 18.4 11.8) (end 18.4 13.0) (width 0.3) '
            f'(layer "F.Cu") (net "/S5_5") (uuid "{uid}"))\n')
     b, rd = _faulted_run(tmp_path, monkeypatch, seg, uid)
-    assert "/S5_5" in rd["nets"] and len(rd["nets"]) <= 3
+    assert rd["nets"] == ["/S5_5"] and rd["trimmed"] == {"/S5_5": 1}
+    assert rd["cut"] == {} and rd["items_removed"] == 1
+    assert not b["ripped_by_drc"] and not b.get("reescaped")
+    assert b["kept_nets"] == 36
+
+
+def test_trim_off_rips_the_whole_net_as_before(tmp_path, monkeypatch):
+    """ESCAPE_TRIM off: the old rip, the whole net in its field."""
+    monkeypatch.setattr(re_, "ESCAPE_TRIM", False)
+    uid = UID % 902
+    seg = ('  (segment (start 18.4 11.8) (end 18.4 13.0) (width 0.3) '
+           f'(layer "F.Cu") (net "/S5_5") (uuid "{uid}"))\n')
+    b, rd = _faulted_run(tmp_path, monkeypatch, seg, uid)
+    assert "/S5_5" in rd["nets"] and "trimmed" not in rd
     assert "/S5_5" in b["ripped_by_drc"]
     assert b["kept_nets"] >= 33
+
+
+def _err(*items):
+    return {"check": "clearance", "severity": "error",
+            "items": [{"msg": f"Track [{n}] on F.Cu", "uuid": u}
+                      for n, u in items]}
+
+
+def test_new_error_items_takes_only_new_copper_of_grown_checks():
+    before = {"violations": [_err(("/A", "o1"), ("/B", "o2"))]}
+    after = {"violations": [
+        _err(("/A", "o1"), ("/B", "o2")),
+        _err(("/A", "n1"), ("/B", "o2")),
+        _err(("/C", "n2"), ("/B", "n3")),
+        {**_err(("/D", "n4")), "severity": "warning"}]}
+    got = re_.new_error_items(before, after, {"n1", "n2", "n3", "n4"})
+    assert got == [{"/A": {"n1"}}, {"/C": {"n2"}, "/B": {"n3"}}]
+    # the error naming only old copper is the whole-rip path's
+    assert re_.nets_in_unnamed_errors(
+        before, after, {"/A", "/B"}, {"n1", "n2", "n3"}) == {"/A", "/B"}
+    assert re_.nets_in_unnamed_errors(
+        {"violations": []}, {"violations": after["violations"][1:3]},
+        {"/A", "/B", "/C"}, {"n1", "n2", "n3"}) == set()
+
+
+def test_pick_culprits_is_a_greedy_cover_that_spares_pairs():
+    """linux-computer U100's 13 errors in small: /FLT in 9, /POR in 8,
+    /SDQS_N in 1 (with /FLT), /EN alone in 4. The cover is /FLT and /EN;
+    /POR and the pair half keep their copper."""
+    errs = ([{"/FLT": {f"f{i}"}, "/POR": {f"p{i}"}} for i in range(8)]
+            + [{"/FLT": {"f8"}, "/SDQS_N": {"s"}}]
+            + [{"/EN": {"v"}}] * 4)
+    got = re_.pick_culprits(errs, {"/SDQS_N", "/SDQS_P"})
+    assert got == {"/FLT": {f"f{i}" for i in range(9)}, "/EN": {"v"}}
+    # a tie goes to the net not in a pair, then by name
+    tie = [{"/P": {"a"}, "/Z": {"b"}}]
+    assert set(re_.pick_culprits(tie, {"/P"})) == {"/Z"}
+    assert set(re_.pick_culprits(tie)) == {"/P"}
+    assert re_.pick_culprits([]) == {}
+
+
+def test_reescape_tries_order_and_the_ball_layer_stays():
+    class B:
+        layer = "F.Cu"
+    ep = {"via_size": 0.5, "via_drill": 0.2,
+          "pad_via": {"via_diameter": 0.25, "via_drill": 0.15}}
+    p = {"bga": B, "ep": ep, "layers": ["F.Cu", "In1.Cu", "B.Cu"]}
+    assert re_.reescape_tries(p, ["In1.Cu"]) == [
+        ("krt without In1.Cu", ["F.Cu", "B.Cu"]),
+        ("krt", ["F.Cu", "In1.Cu", "B.Cu"]),
+        ("dog-bone", (0.5, 0.2)), ("dog-bone fine via", (0.25, 0.15))]
+    # a clash on the balls' own layer can't be escaped around
+    assert [h for h, _ in re_.reescape_tries(p, ["F.Cu"])] == [
+        "krt", "dog-bone", "dog-bone fine via"]
+    ep2 = {"via_size": 0.25, "via_drill": 0.15,
+           "fine_via": {"via_diameter": 0.25, "via_drill": 0.15}}
+    assert [h for h, _ in re_.reescape_tries({**p, "ep": ep2}, [])] == [
+        "krt", "dog-bone"]
 
 
 # ---- #325: via-in-pad follows the fab's price for filled, capped vias
@@ -1157,18 +1269,19 @@ def test_breakout_vias_only_under_the_ring_limit():
     assert [x.uuid for x in re_.breakout_vias(v)] == ["u1"]
 
 
-def test_live_fault_fine_via_outside_the_courtyard_is_ripped(tmp_path,
+def test_live_fault_fine_via_outside_the_courtyard_is_trimmed(tmp_path,
                                                              monkeypatch):
     """The planted fault: a 0.25/0.15 via of /S5_5 dropped outside U1's
     courtyard, where the board's 0.45 mm via floor holds. The fine rule
-    must not reach it: DRC names /S5_5, it is ripped, the field kept."""
+    must not reach it: DRC names the via by uuid, it alone goes (#trim),
+    and /S5_5 keeps its escape with the field."""
     uid = UID % 904
     pcb, f, b = _fine_run(tmp_path, monkeypatch,
                           _via(28, 15, "/S5_5", uid, 0.25, 0.15))
     (rd, *_) = f["drc_delta"]["rip_rounds"]
-    assert "/S5_5" in rd["nets"] and len(rd["nets"]) <= 3
+    assert rd["nets"] == ["/S5_5"] and rd["trimmed"] == {"/S5_5": 1}
     assert f["drc_delta"]["new"] == {}
-    assert "/S5_5" in b["ripped_by_drc"]
+    assert not b["ripped_by_drc"]
     bg = geom.BoardGeom.from_file(pcb)
     assert uid not in {v.uuid for v in bg.vias_of()}
     assert b["kept_nets"] >= 29
@@ -1293,6 +1406,19 @@ def test_gate_trade_one_for_one_is_not_made(tmp_path):
     assert set(pl["not_escaped"]) == {"/S2_2"}
 
 
+def test_gate_trade_one_ball_trades_a_gate_held_by_an_unescaped_net(tmp_path):
+    """#1824: a group of one whose gate ball is itself unescaped is free to
+    trade. The plan reads balls[0] only, so it lets the one ball out and
+    names the gate as traded (before #1551 it read balls[1] here and
+    raised IndexError)."""
+    bg, b, ep, layers = _fenced(tmp_path)
+    pl = re_.gate_trade_plan(bg, b, ep, layers, {"/S2_2", "/S2_1"}, set(),
+                             set())
+    assert pl["escaped"] == ["/S2_2"] and pl["not_escaped"] == {}
+    assert pl["traded"] == {"/S2_1": ["/S2_2"]}
+    assert [o["op"] for o in pl["ops"]] == ["add_via", "add_path"]
+
+
 def test_live_gate_trade_escapes_the_enclosed_2x2(tmp_path):
     """The planted fault, live: KRT leaves the synthetic field's inner 2x2
     fenced by its ring-B vias. The gate trade lets all four out on an inner
@@ -1313,3 +1439,219 @@ def test_live_gate_trade_escapes_the_enclosed_2x2(tmp_path):
     tb = tdl.read(pcb, tdl.config(None))
     assert sum(1 for it in tb.items if it.kind == "via") == b["teardrops"]
     assert b["via_in_pad"]["filled"] >= 12 - 2 + 4
+
+
+# ---- row 291: the cap nudge keeps a fine via's hole rule ------------------
+
+FV = {"via_diameter": 0.25, "via_drill": 0.15, "hole_clearance": 0.2,
+      "hole_to_hole": 0.2}
+
+
+def _fine_plan(bg, fv=FV):
+    (b,) = bgalib.find_bgas(bg)
+    return [{"bga": b, "ep": {"fine_via": dict(fv)} if fv else {}}]
+
+
+def test_cap_nudge_adds_a_hole_rule_pass_for_a_fine_field_only(tmp_path):
+    """linux-computer U401: KRT's one cap nudge ran at the boards' 0.1
+    copper clearance, so C402/C408 kept back-side pads 0.13 mm (copper) from
+    U401's 0.25/0.15 in-pad vias - legal copper, but their holes sat
+    0.155-0.177 mm off, under the fine rule's 0.2 hole_clearance. Planted:
+    a fine-via field gets a second pass at 0.2 - 0.05 ring + margin, every
+    cap outside the field locked. Quiet twins: a dog-bone field, and a fine
+    via whose hole rule the copper clearance already covers, keep the one
+    pass."""
+    far = _back_cap("C9", 35.0, 35.0, "/CAPA", "/CAPB")
+    near = _back_cap("C1", 18.9, 13.0, "GND", "+3V3")
+    bg = geom.BoardGeom.from_file(board(tmp_path, extra=near + far))
+    p1, p2 = re_.cap_nudge_passes(_fine_plan(bg), 0.1, bg.footprints)
+    assert p1 == {"clearance": 0.1, "lock": [], "for": []}
+    assert p2["clearance"] == pytest.approx(0.155) and p2["for"] == ["U1"]
+    assert "C9" in p2["lock"] and "C1" not in p2["lock"]
+    # quiet: no fine via, or a hole rule the copper gap already keeps
+    assert re_.cap_nudge_passes(_fine_plan(bg, None), 0.1,
+                                bg.footprints) == [p1]
+    assert len(re_.cap_nudge_passes(_fine_plan(bg), 0.16,
+                                    bg.footprints)) == 1
+    assert len(re_.cap_nudge_passes(
+        _fine_plan(bg, {**FV, "hole_clearance": 0.15}), 0.1,
+        bg.footprints)) == 1
+
+
+def _hole_gap(pcb, ref, via_xy, drill):
+    bg = geom.BoardGeom.from_file(pcb)
+    pads = [p for p in bg.pads_of() if p.ref == ref]
+    return min(p.poly.distance(Point(*via_xy)) for p in pads) - drill / 2
+
+
+def _nudge_run(tmp_path, name, fv):
+    if env.find_kicad_cli() is None or env.find_krt() is None:
+        pytest.skip("needs kicad-cli + KRT")
+    # a 0.25/0.15 via on ball A1's site (18.0, 13.0); C1's GND pad 0.12 mm
+    # (copper) to its right - over the 0.1 copper floor, its hole 0.17 off
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    via = _via(18.0, 13.0, "/S0_0", "v-fine", 0.25, 0.15)
+    cap = _back_cap("C1", 18.895, 13.0, "GND", "+3V3")
+    pcb = board(tmp_path, name=name, extra=via + cap)
+    bg = geom.BoardGeom.from_file(pcb)
+    ctx = {"staged": pcb, "work": tmp_path, "krt": env.find_krt(),
+           "floors": {"edge_clearance": 0.3}, "timeout_s": 300,
+           "pristine": {}}
+    moved = re_.nudge_caps(ctx, 0.1, _fine_plan(bg, fv))
+    return pcb, moved
+
+
+def test_live_cap_nudge_clears_the_fine_via_hole(tmp_path):
+    """Planted: the hole-rule pass moves C1 until its pad is 0.2 mm from
+    the fine via's hole."""
+    pcb, moved = _nudge_run(tmp_path / "a", "fine", FV)
+    assert [m["ref"] for m in moved] == ["C1"], moved
+    assert _hole_gap(pcb, "C1", (18.0, 13.0), 0.15) >= 0.2 - 1e-3
+
+
+def test_live_cap_nudge_quiet_twin_leaves_the_cap(tmp_path):
+    """Quiet twin: the same board planned with no fine via keeps the one
+    0.1 copper pass, and C1 (0.12 copper) stays where it is."""
+    pcb, moved = _nudge_run(tmp_path / "b", "dog", None)
+    assert moved == [], moved
+
+
+# ---- a03cb's bounded neighbour step (linux-computer U100 /USBA_EN): a lone
+# cut ball whose only via spot holds a clean neighbour's escape via
+
+GAP = (18.4, 13.4)       # the gap site between A1, A2, B1, B2
+OUTER = (17.6, 12.6)     # A1's spot outside the field's corner
+
+
+def _bone(net, ball, at, k):
+    """A dog-bone as board text: a via at `at` and its stub from `ball`."""
+    return (_via(*at, net, UID % (500 + k), 0.45, 0.2)
+            + f'  (segment (start {ball[0]} {ball[1]}) (end {at[0]} {at[1]}) '
+            f'(width 0.1) (layer "F.Cu") (net "{net}") '
+            f'(uuid "{UID % (600 + k)}"))\n')
+
+
+def _move_one_setup(tmp_path, monkeypatch, *, a1_outer=True, grow=False,
+                    sheet=""):
+    """A1 (/S0_0) escaped through the gap via; A2 (/S0_1) was cut and has
+    nothing. The planted escape_try lays A2's dog-bone at the gap site only
+    when no other net's via is within 0.5 mm of it, and A1's at its outer
+    corner spot only when `a1_outer` (else A1 fits nowhere but the gap).
+    Like the real one it writes a file named after its tag. `sheet` puts
+    both nets on a sheet ("ddr/": /ddr/S0_0)."""
+    cli = env.find_kicad_cli()
+    if cli is None or env.find_kicad_python(cli) is None:
+        pytest.skip("the rip edits the board through KiCad's python")
+    pcb = board(tmp_path, extra=_bone("/S0_0", (18.0, 13.0), GAP, 0))
+    n0, n1 = f"/{sheet}S0_0", f"/{sheet}S0_1"
+    pcb.write_text(pcb.read_text(encoding="utf-8").replace(
+        '"/S0_', f'"/{sheet}S0_'), encoding="utf-8")
+    (b,) = bgalib.find_bgas(geom.BoardGeom.from_file(pcb))
+    laid = []
+
+    def escape_try(ctx, p, group, how, arg, tag):
+        (net,) = group
+        (tmp_path / f"b.{tag}.log").write_text("", encoding="utf-8")
+        bg = geom.BoardGeom.from_file(pcb)
+        free = [at for at in ([GAP] + ([OUTER] if net == n0
+                                       and a1_outer else []))
+                if not any(v.net != net and math.dist(v.at, at) < 0.5
+                           for v in bg.vias_of())]
+        if not free:
+            return
+        ball = {n0: (18.0, 13.0), n1: (18.8, 13.0)}[net]
+        laid.append((net, free[0]))
+        body = pcb.read_text(encoding="utf-8").rstrip()
+        pcb.write_text(body[:-1] + _bone(net, ball, free[0], len(laid))
+                       + ")\n", encoding="utf-8")
+
+    def drc():
+        bad = grow and laid and laid[-1][0] == n0
+        return {"violations": [{"check": "clearance", "severity": "error",
+                                "items": []}] if bad else []}
+    monkeypatch.setattr(re_, "escape_try", escape_try)
+    monkeypatch.setattr(re_, "reescape_tries",
+                        lambda p, clashed: [("dog-bone", (0.45, 0.2))])
+    p = {"bga": b, "ep": {}, "layers": ["F.Cu"], "pairs": [],
+         "pair_gap": None}
+    ctx = {"staged": pcb, "pristine": {}}
+    return pcb, p, ctx, drc, laid
+
+
+def _vias(pcb):
+    return sorted((v.net, v.at) for v in geom.BoardGeom.from_file(
+        pcb).vias_of())
+
+
+def test_move_one_neighbour_frees_the_spot_for_a_cut_ball(tmp_path,
+                                                         monkeypatch):
+    """Planted: A2's only spot holds A1's gap via. A1 is ripped, A2 takes
+    the gap, A1 escapes again at its outer spot: two balls escaped where
+    one was, no new DRC error, so the board keeps it."""
+    pcb, p, ctx, drc, laid = _move_one_setup(tmp_path, monkeypatch)
+    assert re_.blocking_neighbours(pcb, set(), p, ["/S0_1"], set()) == [
+        "/S0_0"]
+    # a ball the trim cut or a pair half is never the one moved
+    assert re_.blocking_neighbours(pcb, set(), p, ["/S0_1"],
+                                   {"/S0_0"}) == []
+    cur, moved, tried = re_.reescape_moving_one(ctx, p, ["/S0_1"], [], set(), drc,
+                                         {"violations": []}, set())
+    assert moved == {"how": "dog-bone", "neighbour": "/S0_0",
+                     "neighbour_how": "dog-bone"}
+    assert _vias(pcb) == [("/S0_0", OUTER), ("/S0_1", GAP)]
+    assert re_._escaped_here(pcb, set(), "U1", ["/S0_0", "/S0_1"]) == {
+        "/S0_0", "/S0_1"}
+
+
+def test_reescape_of_a_net_with_a_slash_inside_its_name(tmp_path,
+                                                        monkeypatch):
+    """#2092: a try's files are named after its net, and /ddr/S0_1 named one
+    in a folder nobody made, so route_escape ended in the middle. All three
+    names: the lone ball's try, and the two when a neighbour moves."""
+    pcb, p, ctx, drc, laid = _move_one_setup(tmp_path, monkeypatch,
+                                             sheet="ddr/")
+    _, moved, _ = re_.reescape_moving_one(ctx, p, ["/ddr/S0_1"], [], set(),
+                                          drc, {"violations": []}, set())
+    assert moved["neighbour"] == "/ddr/S0_0"
+    assert _vias(pcb) == [("/ddr/S0_0", OUTER), ("/ddr/S0_1", GAP)]
+    re_.rip_balls(pcb, set(), "U1", ["/ddr/S0_1"])
+    _, out = re_.reescape_cut(ctx, [p], [{"cut": {"/ddr/S0_1": {
+        "U1": ["F.Cu"]}}}], set(), drc, {"violations": []})
+    assert out["U1"]["reescaped"] == {"/ddr/S0_1": "dog-bone"}
+    assert {f.name.split(".")[1][:2] for f in tmp_path.glob("b.*.log")} == {
+        "mv", "nb", "re"}
+
+
+def test_net_stem_is_one_file_name_per_net():
+    nets = ["/ddr/A2", "ddr/A2", "/ddr_A2", "a/b", "a_b", "EN", "en", "~{RST}",
+            "/x/" + "N" * 300, "/x/" + "N" * 301, "/"]
+    stems = [re_.routelib.net_stem(n) for n in nets]
+    assert len({x.lower() for x in stems}) == len(nets)
+    assert all(re.fullmatch(r"[A-Za-z0-9_.+-]{1,80}", x) for x in stems)
+
+
+def test_move_one_quiet_twin_keeps_the_neighbour_when_it_would_be_lost(
+        tmp_path, monkeypatch):
+    """Quiet twin: A1 has no other spot, so moving it would trade its ball
+    for A2's (no gain): the board goes back byte for byte."""
+    pcb, p, ctx, drc, laid = _move_one_setup(tmp_path, monkeypatch,
+                                             a1_outer=False)
+    before = pcb.read_bytes()
+    cur, moved, tried = re_.reescape_moving_one(ctx, p, ["/S0_1"], [], set(), drc,
+                                         {"violations": []}, set())
+    assert moved == {} and pcb.read_bytes() == before
+    assert ("/S0_1", GAP) in laid          # it was tried, then put back
+    assert tried == [{"neighbour": "/S0_0", "why": "neighbour fits nowhere"}]
+
+
+def test_move_one_reverts_on_a_new_drc_error(tmp_path, monkeypatch):
+    """Both balls escape but DRC finds a new error type: nothing moves."""
+    pcb, p, ctx, drc, laid = _move_one_setup(tmp_path, monkeypatch,
+                                             grow=True)
+    before = pcb.read_bytes()
+    none = {"violations": []}
+    cur, moved, tried = re_.reescape_moving_one(ctx, p, ["/S0_1"], [], set(), drc,
+                                         none, set())
+    assert moved == {} and cur is none and pcb.read_bytes() == before
+    assert tried == [{"neighbour": "/S0_0",
+                      "why": "new DRC errors {'clearance': 1}"}]

@@ -18,6 +18,8 @@ the pcbnew round-trip oracle used only by the S3 tests.
     .outline                        shapely Polygon of Edge.Cuts (largest face)
     .outline_faces                  every closed Edge.Cuts face, largest first
                                     (>1 = interior window / second board)
+    board_region(faces)             -> Polygon: the largest loop with nested
+                                    windows cut out by even-odd (placement)
     .outline_items                  {gr_rect|gr_line|gr_arc|...: count} on
                                     Edge.Cuts, counted before the first-match
                                     return - the only view of what else is there
@@ -852,6 +854,10 @@ class BoardGeom:
         # copper a footprint draws outside its pads, e.g. a net tie's bridge:
         # {"ref", "layer", "shape", "nets"}, nets being those of its pads
         self.fp_copper: list[dict] = []
+        # the same drawings kept by footprint, for each that has pads too:
+        # {"ref", "lib", "pads" (its Pads), "groups" (its net_tie_pad_groups),
+        # "copper" ({"layer", "shape"})}; copies sharing a ref stay apart
+        self.fp_drawn: list[dict] = []
         # each footprint that declares net_tie_pad_groups (KiCad's net tie: a
         # Bridged solder jumper, a NetTie), whose own copper joins each
         # group's pads (check_net_tie): {"ref", "lib", "layer" (its side),
@@ -859,6 +865,9 @@ class BoardGeom:
         # "graphics" (its drawings on every layer: {"layer", "shape"})}
         self.net_ties: list[dict] = []
         self.footprints: dict[str, dict] = {}  # ref -> {"lib", "value", "props"}
+        # every footprint as placed, shared refs included: {"ref", "lib",
+        # "at", "angle", "side" ("front" | "back")}
+        self.placements: list[dict] = []
         # refs two or more footprints share (unannotated REF** copies):
         # their pads are pooled under one ref, so a per-part check skips them
         self.dup_refs: set[str] = set()
@@ -1028,23 +1037,33 @@ class BoardGeom:
                                     "at": (fx, fy), "angle": fangle,
                                     "attrs": tuple(str(_tok(x)) for x in _strs(attr))
                                     if attr is not None else ()}
+            fp_layer = _kid(fp, "layer")
+            on_back = bool(fp_layer and "B.Cu" in _strs(fp_layer))
+            self.placements.append({"ref": ref, "lib": lib, "at": (fx, fy),
+                                    "angle": fangle,
+                                    "side": "back" if on_back else "front"})
             first_pad = len(self._pads)
             fp_th = dict(_thermal_of(fp), clearance=_num_of(fp, "clearance"))
             for pad in _kids(fp, "pad"):
                 self._add_pad(pad, fx, fy, fangle, ref, fp_th)
             nets = frozenset(p.net for p in self._pads[first_pad:] if p.net)
-            self._add_fp_copper(fp, fx, fy, fangle, ref, nets)
+            drawn = self._add_fp_copper(fp, fx, fy, fangle, ref, nets)
             tie = _kid(fp, "net_tie_pad_groups")
+            # KiCad splits each group string on commas
+            groups = [] if tie is None else [nums for nums in (
+                [t.strip() for t in g.split(",") if t.strip()]
+                for g in _strs(tie)) if nums]
+            if drawn and len(self._pads) > first_pad:
+                self.fp_drawn.append({
+                    "ref": ref, "lib": lib, "pads": self._pads[first_pad:],
+                    "groups": groups, "copper": drawn})
             if tie is not None:
                 side = _kid(fp, "layer")
                 self.net_ties.append({
                     "ref": ref, "lib": lib,
                     "layer": _strs(side)[0] if side and _strs(side) else "F.Cu",
                     "at": (fx, fy),
-                    # KiCad splits each group string on commas
-                    "groups": [nums for nums in (
-                        [t.strip() for t in g.split(",") if t.strip()]
-                        for g in _strs(tie)) if nums],
+                    "groups": groups,
                     "pads": self._pads[first_pad:],
                     "graphics": [{"layer": ln, "shape": shape} for ln, shape in
                                  self._fp_graphics(fp, fx, fy, fangle)]})
@@ -1066,10 +1085,13 @@ class BoardGeom:
                 if g is not None and not g.is_empty:
                     yield ln, affinity.affine_transform(g, [c, -s, s, c, fx, fy])
 
-    def _add_fp_copper(self, fp, fx, fy, fangle, ref, nets):
-        for ln, shape in self._fp_graphics(fp, fx, fy, fangle, self._copper_set):
-            self.fp_copper.append({"ref": ref, "layer": ln, "nets": nets,
-                                   "shape": shape})
+    def _add_fp_copper(self, fp, fx, fy, fangle, ref, nets) -> list[dict]:
+        """Files the footprint's copper drawings; -> them, layer and shape."""
+        drawn = [{"layer": ln, "shape": shape} for ln, shape in
+                 self._fp_graphics(fp, fx, fy, fangle, self._copper_set)]
+        self.fp_copper += [{"ref": ref, "layer": d["layer"], "nets": nets,
+                            "shape": d["shape"]} for d in drawn]
+        return drawn
 
     def _add_pad(self, pad, fx, fy, fangle, ref, fp_th=None):
         """Back-side (flipped) footprints need NO special handling: pcbnew
@@ -1252,7 +1274,13 @@ class BoardGeom:
         `self.outline_items` counts the Edge.Cuts primitives BY KIND. Every
         closed shape (gr_rect, gr_poly, gr_circle) is a face of its own next to
         the faces the lines and arcs close, and the largest wins: a mounting
-        hole drawn as a circle is a window, never the board (#1015)."""
+        hole drawn as a circle is a window, never the board (#1015).
+
+        A card edge connector carries its part of the board edge inside its
+        footprint (KiCad's BUS_PCIexpress_x8 draws the finger tab and the key
+        slot), and the board's own lines stop at its two ends. When those
+        lines have loose ends, the footprints' Edge.Cuts lines and arcs join
+        them; `outline_items` counts these as fp_line and fp_arc."""
         self.outline_faces: list[Polygon] = []
         self.outline_arc_radii: list[float] = []
         self.outline_items: dict[str, int] = {}
@@ -1304,6 +1332,11 @@ class BoardGeom:
                 r = _arc_radius(sp, mp, ep)
                 if r is not None:
                     self.outline_arc_radii.append(r)
+        if edges and _has_loose_ends(edges):
+            fp_edges, counts = _footprint_edges(root)
+            if fp_edges:
+                edges += fp_edges
+                self.outline_items.update(counts)
         faces = list(polygonize(unary_union(edges))) if edges else []
         faces = sorted(shapes + faces, key=lambda g: g.area, reverse=True)
         if faces:
@@ -1522,6 +1555,53 @@ class BoardGeom:
         }
 
 
+def board_region(faces) -> Polygon:
+    """The area parts may sit on, from the board's Edge.Cuts faces:
+    the largest loop, with every loop drawn inside it cut out or added back
+    by even-odd nesting - a window is a hole, an island in a window is board
+    again (#1558).
+
+    `outline` (the largest face) cannot say this: a window drawn as a closed
+    shape (gr_circle, gr_rect, gr_poly) is a face of its own next to the
+    board, and a line-drawn frame whose window outweighs its ring makes the
+    WINDOW the largest face. Each face is read by its outer loop, loops drawn
+    twice (lines over a gr_rect) count once, and a loop outside the largest
+    (a second board in the file) is left out, as `outline` leaves it out.
+
+    Always a Polygon (placement reads `.exterior`): an island inside a window
+    splits the area, and only the largest piece is kept."""
+    loops: list[Polygon] = []
+    for f in faces:
+        if f.is_empty or f.area <= 0:
+            continue
+        s = Polygon(f.exterior)
+        if not s.is_valid:
+            s = s.buffer(0)
+            if not isinstance(s, Polygon):
+                continue
+        tol = 1e-4 * s.area
+        if any(abs(s.area - t.area) <= tol
+               and s.symmetric_difference(t).area <= tol for t in loops):
+            continue
+        loops.append(s)
+    if not loops:
+        return Polygon()
+    loops.sort(key=lambda g: g.area, reverse=True)
+    outer = loops[0]
+    board = outer
+    for s in loops[1:]:
+        pt = s.representative_point()
+        if not outer.contains(pt):
+            continue
+        depth = sum(1 for t in loops
+                    if t is not s and t.area > s.area and t.contains(pt))
+        board = board.difference(s) if depth % 2 else board.union(s)
+    if isinstance(board, Polygon):
+        return board
+    parts = [g for g in getattr(board, "geoms", []) if isinstance(g, Polygon)]
+    return max(parts, key=lambda g: g.area) if parts else Polygon()
+
+
 def patch_region(outline) -> str:
     """A zone outline's bounds as zone_patch --region takes them
     ("x0,y0,x1,y1", rounded out to 0.01 mm), so the region holds it."""
@@ -1560,11 +1640,44 @@ def _edge_shape_parts(node, tx, closed: list, open_: list, prefix: str) -> None:
                 tuple(_nums(s)[:2]), tuple(_nums(m)[:2]), tuple(_nums(e)[:2]))]))
 
 
+def _has_loose_ends(edges) -> bool:
+    """True when a line of `edges` ends where no other line does."""
+    ends: dict[tuple[float, float], int] = {}
+    for line in edges:
+        for p in (line.coords[0], line.coords[-1]):
+            key = (round(p[0], 6), round(p[1], 6))
+            ends[key] = ends.get(key, 0) + 1
+    return any(n == 1 for n in ends.values())
+
+
+def _footprint_edges(root) -> tuple[list, dict[str, int]]:
+    """The Edge.Cuts lines and arcs footprints draw, in the board frame, and
+    how many there are of each kind. Points are rounded to KiCad's 1 nm grid,
+    so an end that meets a board-level line meets it exactly."""
+    out: list = []
+    counts: dict[str, int] = {}
+    for fp in _kids(root, "footprint"):
+        at = _kid(fp, "at")
+        fnums = _nums(at) if at is not None else [0, 0, 0]
+        fa = fnums[2] if len(fnums) > 2 else 0.0
+
+        def tx(x, y, fx=fnums[0], fy=fnums[1], fa=fa):
+            dx, dy = _rot(x, y, -fa)
+            return (round(fx + dx, 6), round(fy + dy, 6))
+        for kind in ("line", "arc"):
+            for g in _kids(fp, f"fp_{kind}"):
+                if _layer_name(g) == "Edge.Cuts":
+                    _edge_shape_parts(g, tx, [], out, "fp_")
+                    counts[f"fp_{kind}"] = counts.get(f"fp_{kind}", 0) + 1
+    return out, counts
+
+
 def _edge_faces(root) -> list[Polygon]:
     """Every closed face Edge.Cuts draws, largest first and with no interior
     rings: board-level shapes of every kind and footprint-level ones (a milled
-    slot in a footprint). `.outline` is only the largest board-level face and
-    ignores footprints, so it can't answer "where are the slots"."""
+    slot in a footprint). `.outline` is only the largest face and takes
+    footprint lines only to close the board's own, so it can't answer "where
+    are the slots"."""
     closed: list = []
     open_: list = []
     shapes = ("rect", "poly", "circle", "line", "arc")

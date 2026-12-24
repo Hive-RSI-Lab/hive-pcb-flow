@@ -1141,3 +1141,341 @@ def test_courtyard_body_on_the_back_reads_the_back_courtyard(tmp_path):
     v, _ = cc.check(pcb)
     assert [(x["refs"], x["kind"], x["layer"]) for x in v] == \
         [(["C1"], "courtyard_body", "B.CrtYd")]
+
+
+# --land: a part with no drawing, record, stock footprint or name pitch is
+# judged by the package land_batch read from its datasheet
+
+def _land(tmp_path, package="TSSOP-8", pads=8):
+    d = tmp_path / "land"
+    (d / "ext").mkdir(parents=True)
+    (d / "report.json").write_text(json.dumps(
+        {"parts": [{"key": "mpn:TPX1234", "status": "kept"}]}), encoding="utf-8")
+    (d / "ext" / "TPX1234.json").write_text(json.dumps(
+        {"mpn": "TPX1234", "source_pdf": "tpx.pdf",
+         "land_pattern": {"package": package, "pad_count": pads}}), encoding="utf-8")
+    return d
+
+
+def test_landed_package_when_nothing_else_judges(tmp_path, stock):
+    tssop = {k: (x, y * 0.65 / 1.27) for k, (x, y) in SOIC.items()}
+    seven = {k: v for k, v in tssop.items() if k != "6"}
+    u = {"Value": "TPX1234"}
+    pcb = board(tmp_path,
+                footprint("U1", "Mine:U_custom", pads_of(tssop), props=u),
+                footprint("U2", "Mine:U_custom", pads_of(SOIC), props=u),
+                footprint("U3", "Mine:U_custom", pads_of(seven), props=u),
+                footprint("U4", "Mine:U_custom", pads_of(SOIC)))  # not landed
+    land = _land(tmp_path)
+    v, judged, nj = g.check(pcb, stock=stock, rows=[], land=land)
+    assert sorted((x["refs"][0], x["kind"]) for x in v) == [
+        ("U2", "fp_pitch_vs_landed"), ("U3", "fp_pins_vs_landed")]
+    assert all(x["severity"] == "warning" for x in v)
+    assert "ext/TPX1234.json" in v[0]["msg"]
+    assert judged == {"landed": 3}
+    assert sum(len(r) for r in nj.values()) == 1
+    # no --land: not judged, as before
+    v, judged, _ = g.check(pcb, stock=stock, rows=[])
+    assert v == [] and "landed" not in judged
+
+
+def _shared(tmp_path, shared=True):
+    d = tmp_path / "land"
+    d.mkdir(parents=True)
+    line = {"key": "mpn:LM358X", "status": "not one listing for its Value",
+            "gate": "multi_maker"}
+    if shared:
+        line["shared_land"] = {
+            "package": "SOIC-8", "packages": ["SOIC-8", "SOP-8"], "pitch": 1.27,
+            "pad_count": 8, "makers": ["Maker A", "Maker B"],
+            "listings": [{"lcsc": "C21"}, {"lcsc": "C22"}]}
+    (d / "report.json").write_text(json.dumps({"parts": [line]}), encoding="utf-8")
+    return d
+
+
+def test_shared_land_of_several_makers(tmp_path, stock):
+    """Planted: two makers both SOIC-8 1.27 mm, the footprint at 0.65 mm:
+    loud against the land they share. Quiet twin: the same on 1.27 mm
+    pads. Makers that disagree leave no shared land: not judged."""
+    tssop = {k: (x, y * 0.65 / 1.27) for k, (x, y) in SOIC.items()}
+    u = {"Value": "LM358X"}
+    pcb = board(tmp_path,
+                footprint("U1", "Mine:U_custom", pads_of(tssop), props=u),
+                footprint("U2", "Mine:U_custom", pads_of(SOIC), props=u))
+    v, judged, _ = g.check(pcb, stock=stock, rows=[], land=_shared(tmp_path / "a"))
+    assert [(x["refs"][0], x["kind"]) for x in v] == [("U1", "fp_pitch_vs_landed")]
+    assert "2 makers (Maker A, Maker B)" in v[0]["msg"]
+    assert "no maker chosen" in v[0]["msg"]
+    assert judged == {"landed": 2}
+    v, judged, nj = g.check(pcb, stock=stock, rows=[],
+                            land=_shared(tmp_path / "b", shared=False))
+    assert v == [] and "landed" not in judged
+    assert sum(len(r) for r in nj.values()) == 2
+
+
+def test_landed_package_that_states_nothing_is_not_judged(tmp_path, stock):
+    pcb = board(tmp_path, footprint("U1", "Mine:U_custom", pads_of(SOIC),
+                                    props={"Value": "TPX1234"}))
+    v, judged, _ = g.check(pcb, stock=stock, rows=[],
+                           land=_land(tmp_path, "SMD,3x3mm", None))
+    assert v == [] and "landed" not in judged
+
+
+def _dland(tmp_path, key, package, category=None):
+    """A land_batch report with one discrete part landed on the
+    discrete_lands row its listing's package (and category) names."""
+    import discrete_lands
+    r = discrete_lands.row(package, category)
+    d = tmp_path / "dland"
+    d.mkdir(exist_ok=True)
+    (d / "report.json").write_text(json.dumps({"parts": [], "discrete": [
+        {"key": key, "status": "landed_discrete", "package": r["name"],
+         "mpn": key.removeprefix("mpn:"),
+         "discrete_land": discrete_lands.land(r)}]}), encoding="utf-8")
+    return d
+
+
+def _tab_part(tab_w):
+    """Three leads 2.3 mm apart across the top and a tab land tab_w wide
+    along them below: a SOT-223's (3.8) or a DPAK's (5.8) land."""
+    leads = "".join(pad(str(i + 1), -2.3 + 2.3 * i, -3.0, 1.5, 2.0) for i in range(3))
+    return leads + pad("4", 0, 3.0, tab_w, 2.0)
+
+
+def test_a_dpak_part_on_a_sot223_land_is_loud(tmp_path, stock):
+    """Planted: AOD4184 listed as TO-252, its 4.57 mm minimum tab on a
+    3.8 mm SOT-223 tab land, is an error; the quiet twin on a 5.8 mm
+    land passes."""
+    v_ = {"Value": "AOD4184"}
+    pcb = board(tmp_path,
+                footprint("Q1", "Mine:Q_custom", _tab_part(3.8), props=v_),
+                footprint("Q2", "Mine:Q_custom", _tab_part(5.8), props=v_,
+                          at=(70, 50, 0)))
+    land = _dland(tmp_path, "mpn:AOD4184", "TO-252-2(DPAK)")
+    v, judged, nj = g.check(pcb, stock=stock, rows=[], land=land)
+    assert [(x["refs"][0], x["severity"], x["kind"]) for x in v] == [
+        ("Q1", "error", "fp_tab_vs_discrete")]
+    assert "4.57" in v[0]["msg"] and "3.80" in v[0]["msg"]
+    assert "onsemi DPAK-3" in v[0]["msg"]
+    assert not any("Q2" in refs for refs in nj.values())
+
+
+def _sot223_tabpin2(pitch):
+    """KiCad's SOT-223-3_TabPin2: leads 1-3 down x=-3.15 `pitch` apart,
+    the middle one numbered 2 like the 3.8 mm tab on the other side."""
+    leads = "".join(pad(str(i + 1), -3.15, -pitch + pitch * i, 2.0, 1.5)
+                    for i in range(3))
+    return leads + pad("2", 3.15, 0, 2.0, 3.8)
+
+
+def test_a_sot223_tabpin2_keeps_its_middle_lead_in_the_pitch_row(tmp_path, stock):
+    """The tab rule reaches SOT-223-3_TabPin2 too: only the tab land leaves
+    the lead row, so its three leads are judged on pitch. KiCad's 2.30 mm
+    passes; the same part at 1.9 mm warns."""
+    v_ = {"Value": "AMS1117-3.3"}
+    pcb = board(tmp_path,
+                footprint("Q1", "Mine:Q_custom", _sot223_tabpin2(1.9), props=v_),
+                footprint("Q2", "Mine:Q_custom", _sot223_tabpin2(2.30), props=v_,
+                          at=(70, 50, 0)))
+    land = _dland(tmp_path, "mpn:AMS1117-3.3", "SOT-223")
+    v, _, nj = g.check(pcb, stock=stock, rows=[], land=land)
+    assert [(x["refs"][0], x["severity"], x["kind"]) for x in v] == [
+        ("Q1", "warning", "fp_pitch_vs_discrete")]
+    assert not any("Q2" in refs for refs in nj.values())
+
+
+def test_a_sot223_part_on_a_dpak_land_is_a_warning(tmp_path, stock):
+    """The other way round: a SOT-223 part's 3.2 mm tab fits under a DPAK's
+    5.8 mm tab land, but a land over 1.5 x the 3.8 mm recommended one is
+    drawn for a bigger package."""
+    v_ = {"Value": "AMS1117-3.3"}
+    pcb = board(tmp_path,
+                footprint("Q1", "Mine:Q_custom", _tab_part(5.8), props=v_),
+                footprint("Q2", "Mine:Q_custom", _tab_part(3.8), props=v_,
+                          at=(70, 50, 0)))
+    land = _dland(tmp_path, "mpn:AMS1117-3.3", "SOT-223")
+    v, _, _ = g.check(pcb, stock=stock, rows=[], land=land)
+    assert [(x["refs"][0], x["severity"], x["kind"]) for x in v] == [
+        ("Q1", "warning", "fp_tab_vs_discrete")]
+
+
+def _lamp(drill):
+    return (pad("1", 0, 0, 1.8, 1.8, drill=drill, kind="thru_hole")
+            + pad("2", 2.54, 0, 1.8, 1.8, drill=drill, kind="thru_hole", shape="circle"))
+
+
+def test_a_5mm_led_on_half_mm_holes_is_loud(tmp_path, stock):
+    """Planted: a 5 mm lamp's 0.5 mm square lead (0.71 mm across) in 0.5 mm
+    holes is an error; 0.9 mm holes (the maker's own) pass; 0.8 mm holes
+    take the lead but are under IPC-2222A level C's lead + 0.15 mm."""
+    v_ = {"Value": "LED5R", "LCSC": "C123456"}
+    pcb = board(tmp_path,
+                footprint("LED1", "Mine:LED_custom", _lamp(0.5), props=v_),
+                footprint("LED2", "Mine:LED_custom", _lamp(0.9), props=v_,
+                          at=(70, 50, 0)),
+                footprint("LED3", "Mine:LED_custom", _lamp(0.8), props=v_,
+                          at=(90, 50, 0)))
+    land = _dland(tmp_path, "C123456", "Plugin,D=5mm")
+    v, _, nj = g.check(pcb, stock=stock, rows=[], land=land)
+    assert sorted((x["refs"][0], x["severity"], x["kind"]) for x in v) == [
+        ("LED1", "error", "fp_hole_vs_discrete"),
+        ("LED3", "warning", "fp_hole_vs_discrete")]
+    led1 = next(x for x in v if x["refs"][0] == "LED1")
+    assert "0.50 mm" in led1["msg"] and "IPC-2222A" in led1["msg"]
+    assert "Kingbright WP7113ID" in led1["msg"]
+    assert not any("LED2" in refs for refs in nj.values())
+
+
+def test_a_discrete_with_no_part_number_is_not_judged(tmp_path, stock):
+    """A transistor whose Value is only its symbol name, with no MPN or
+    LCSC code, is not landed: its footprint is not judged by a guess."""
+    pcb = board(tmp_path, footprint("Q1", "Mine:Q_custom", _tab_part(3.8),
+                                    props={"Value": "Q_NMOS_GDS"}))
+    land = _dland(tmp_path, "mpn:AOD4184", "TO-252")
+    v, judged, nj = g.check(pcb, stock=stock, rows=[], land=land)
+    assert v == []
+    assert any("Q1" in refs for refs in nj.values())
+
+
+def test_a_lamp_with_no_lead_size_is_not_judged_by_hole(tmp_path, stock):
+    """A row that states no lead leaves a lamp's holes unjudged."""
+    import discrete_lands
+    r = {**discrete_lands.row("Plugin,D=5mm")}
+    r.pop("lead")
+    lnd = {"mpn": "X", "package": "LED", "land": discrete_lands.land(r)}
+    [fp] = g.board_footprints(board(tmp_path, footprint(
+        "LED1", "Mine:LED_custom", _lamp(0.5))))
+    judged, found = g.discrete_findings(fp, lnd)
+    assert judged  # its pad count is still judged
+    assert not any(k == "fp_hole_vs_discrete" for _, k, _, _ in found)
+
+
+def _chip(span, k="1", mark=-1, w=0.8, h=0.95, fn=("K", "A")):
+    """A two-pad chip land, pads `span` apart along x, pad `k` wired as the
+    cathode (pinfunction fn[0]) and the other as fn[1]; mark -1 draws
+    KiCad's LED_0603 "[" silk round pad 1's end, +1 round pad 2's, 0 two
+    plain bars along the long sides, None no silk."""
+    out = ""
+    for num, x in (("1", -span / 2), ("2", span / 2)):
+        f = fn[0] if num == k else fn[1]
+        out += (f'\t\t(pad "{num}" smd roundrect (at {x:g} 0) (size {w:g} {h:g}) '
+                f'(layers "F.Cu" "F.Paste" "F.Mask") (net {num} "n{num}") '
+                f'(pinfunction "{f}") (pintype "passive"))\n')
+
+    def line(x0, y0, x1, y1):
+        return (f"\t\t(fp_line (start {x0:g} {y0:g}) (end {x1:g} {y1:g}) "
+                f'(stroke (width 0.12) (type solid)) (layer "F.SilkS"))\n')
+    e = span / 2 + w / 2 + 0.2
+    if mark is None:
+        return out
+    if mark == 0:
+        return out + line(-e, -0.735, e, -0.735) + line(-e, 0.735, e, 0.735)
+    s = -1 if mark < 0 else 1
+    return (out + line(-s * 0.8, -0.735, s * e, -0.735) + line(s * e, -0.735, s * e, 0.735)
+            + line(s * e, 0.735, -s * 0.8, 0.735))
+
+
+LED603 = "LED Indication - Discrete"
+
+
+def test_an_0603_led_on_an_0805_land_warns(tmp_path, stock):
+    """Planted: an 0603 LED on an 0805-span land (1.875 mm, KiCad's
+    LED_0805) is a warning: the maker's land is 1.65; KiCad's own LED_0603
+    (1.575) passes."""
+    v_ = {"Value": "APT1608EC", "LCSC": "C123456"}
+    pcb = board(tmp_path,
+                footprint("D1", "Mine:LED_custom", _chip(1.875), props=v_),
+                footprint("D2", "Mine:LED_custom", _chip(1.575), props=v_,
+                          at=(70, 50, 0)))
+    land = _dland(tmp_path, "C123456", "0603", LED603)
+    v, judged, nj = g.check(pcb, stock=stock, rows=[], land=land)
+    assert [(x["refs"][0], x["severity"], x["kind"]) for x in v] == [
+        ("D1", "warning", "fp_span_vs_discrete")]
+    assert "1.65" in v[0]["msg"] and "1.88" in v[0]["msg"]
+    assert "Kingbright" in v[0]["msg"]
+    assert not any("D2" in refs for refs in nj.values())
+
+
+def test_an_led_marked_on_its_anode_is_an_error(tmp_path, stock):
+    """Planted: KiCad's "[" silk drawn round pad 2 while pad 1 is wired as
+    K is an error; the same silk with pad 2 wired as K passes, and two
+    plain bars (no mark) warn."""
+    v_ = {"Value": "APT1608EC", "LCSC": "C123456"}
+    pcb = board(tmp_path,
+                footprint("D1", "Mine:LED_custom", _chip(1.575, mark=+1), props=v_),
+                footprint("D2", "Mine:LED_custom", _chip(1.575, k="2", mark=+1),
+                          props=v_, at=(70, 50, 0)),
+                footprint("D3", "Mine:LED_custom", _chip(1.575, mark=0), props=v_,
+                          at=(90, 50, 0)),
+                footprint("D4", "Mine:LED_custom",
+                          _chip(1.575, k="2", mark=-1, fn=("CATHODE", "ANODE")),
+                          props=v_, at=(110, 50, 0)))
+    land = _dland(tmp_path, "C123456", "LED_0603", LED603)
+    v, _, _ = g.check(pcb, stock=stock, rows=[], land=land)
+    assert sorted((x["refs"][0], x["severity"], x["kind"]) for x in v) == [
+        ("D1", "error", "fp_polarity_vs_discrete"),
+        ("D3", "warning", "fp_polarity_vs_discrete"),
+        ("D4", "error", "fp_polarity_vs_discrete")]
+    d1 = next(x for x in v if x["refs"][0] == "D1")
+    assert "pad 1" in d1["msg"] and "marks pad 2" in d1["msg"]
+
+
+def test_polarity_is_not_judged_without_a_cathode_pin(tmp_path, stock):
+    """Pads wired with no K/CATHODE pinfunction (a board from a library with
+    numbered pins only) leave the mark unjudged, not guessed."""
+    import discrete_lands
+    lnd = {"mpn": "X", "package": "0603",
+           "land": discrete_lands.land(discrete_lands.row("0603", LED603))}
+    [fp] = g.board_footprints(board(tmp_path, footprint(
+        "D1", "Mine:LED_custom", _chip(1.575, mark=+1, fn=("1", "2")))))
+    judged, found = g.discrete_findings(fp, lnd)
+    assert judged and found == []
+
+
+def test_an_0603_tvs_is_not_landed_as_an_led(tmp_path):
+    """The LED rows name their category: an 0603 TVS diode's listing does
+    not land on them."""
+    import discrete_lands
+    assert discrete_lands.row("0603", "ESD and Surge Protection (TVS/ESD)") is None
+    assert discrete_lands.row("0603", "LED Indication - Discrete")["name"].startswith("LED 0603")
+    assert discrete_lands.row("0402", "LED Indication - Discrete")["name"].startswith("LED 0402")
+
+
+def test_a_dfn1006_diode_on_an_0402_land_warns(tmp_path, stock):
+    """Planted: a DFN1006-2 (SOD-882) diode on KiCad's LED_0402 land (0.97
+    mm span) warns: Diodes' suggested land is 0.70; KiCad's
+    D_SOD-882 (0.70) passes, and no polarity is asked of it."""
+    v_ = {"Value": "ESD5Z", "LCSC": "C123456"}
+    pcb = board(tmp_path,
+                footprint("D1", "Mine:D_custom", _chip(0.97, w=0.5, h=0.6, mark=None),
+                          props=v_),
+                footprint("D2", "Mine:D_custom", _chip(0.70, w=0.6, h=0.7, mark=None),
+                          props=v_, at=(70, 50, 0)))
+    land = _dland(tmp_path, "C123456", "DFN1006-2(0402)")
+    v, _, nj = g.check(pcb, stock=stock, rows=[], land=land)
+    assert [(x["refs"][0], x["severity"], x["kind"]) for x in v] == [
+        ("D1", "warning", "fp_span_vs_discrete")]
+    assert not any("D2" in refs for refs in nj.values())
+
+
+def _sot89(pitch, tab_w=1.75):
+    """KiCad's SOT-89-3 shape: leads 1-3 down x=-1.95 `pitch` apart, and
+    the tab numbered 2 like the middle lead, as its own larger pad."""
+    leads = "".join(pad(str(i + 1), -1.95, -pitch + pitch * i, 1.475, 0.9)
+                    for i in range(3))
+    return leads + pad("2", 0.6, 0, 2.7, tab_w)
+
+
+def test_a_sot89_keeps_its_middle_lead_in_the_pitch_row(tmp_path, stock):
+    """Planted: a SOT-89 whose tab is numbered 2 like its middle lead: the
+    tab land alone leaves the lead row, so a 1.27 mm lead pitch is still
+    caught (and a 1.5 mm one passes)."""
+    v_ = {"Value": "BCX56", "LCSC": "C123456"}
+    pcb = board(tmp_path,
+                footprint("Q1", "Mine:Q_custom", _sot89(1.27), props=v_),
+                footprint("Q2", "Mine:Q_custom", _sot89(1.5), props=v_,
+                          at=(70, 50, 0)))
+    land = _dland(tmp_path, "C123456", "SOT-89-3")
+    v, _, nj = g.check(pcb, stock=stock, rows=[], land=land)
+    assert [(x["refs"][0], x["kind"]) for x in v] == [("Q1", "fp_pitch_vs_discrete")]
+    assert not any("Q2" in refs for refs in nj.values())

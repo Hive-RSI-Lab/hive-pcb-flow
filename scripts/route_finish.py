@@ -192,13 +192,13 @@ class Rules:
         return self.bans.via_kinds(net) if self.bans else set()
 
     def width(self, net: str) -> float:
-        w = max(self.net_width.get(net, 0.0) + 0.001, self.min_width)
+        w = max(self.net_width.get(net, 0.0), self.min_width)
         return math.ceil(w * 1000 - 1e-6) / 1000
 
     def width_floor(self, net: str) -> float:
         """The narrowest width DRC passes for the net (the pro floor or the
         net's .kicad_dru rule)."""
-        w = max(self.net_width.get(net, 0.0), self.track_floor) + 0.001
+        w = max(self.net_width.get(net, 0.0), self.track_floor)
         return min(self.width(net), math.ceil(w * 1000 - 1e-6) / 1000)
 
     def clr(self, a: str | None, b: str | None) -> float:
@@ -306,7 +306,13 @@ def board_rules(pcb: Path, bg: geom.BoardGeom, *, min_width: float = 0.2,
         edge_clearance=base.get("edge_clearance", floors["edge_clearance"]),
         min_width=max(min_width, floors["track_width"]),
         track_floor=max(floors["track_width"], base.get("track_width", 0.0)),
-        via_floor=(min(vs, max(base.get("via_diameter", floors["via_diameter"]),
+        # the .kicad_pro's own min_via_diameter, not grading_floors' grown
+        # one: that grew around the .kicad_pro drill, and a DRU hole_size
+        # below it would pair it here with a smaller drill (oasis: 0.708
+        # over 0.2 where 0.4/0.2 passes); the ring term below covers it
+        via_floor=(min(vs, max(base.get("via_diameter", float(
+                               pro_rules.get("min_via_diameter")
+                               or rc.KICAD_DEFAULTS["via_diameter"])),
                                base.get("hole_size", floors["via_drill"])
                                + 2 * annular)),
                    min(vd, base.get("hole_size", floors["via_drill"]))),
@@ -1813,7 +1819,7 @@ def astar(gr: Grid, target, via_cost: float = 15.0,
     lib = None if gr.span_moves else _load_astar()
     if lib:
         found, prev = _astar_c(lib, gr, target, via_cost, max_nodes, deadline, search_weight)
-        return _walk_back(gr, found, prev)
+        return unbend(gr, _walk_back(gr, found, prev))
     # flat per-node arrays: a whole-board grid has ~10M nodes, and dicts of
     # that size cost several GB. A via drop into B's plane (n < 0) is rare,
     # and stays in a dict.
@@ -1911,7 +1917,7 @@ def astar(gr: Grid, target, via_cost: float = 15.0,
                 if ng < drop_dist.get(n2, INF):
                     drop_dist[n2] = ng
                     heapq.heappush(pq, (ng, ng, n2))
-    return _walk_back(gr, found, prev)
+    return unbend(gr, _walk_back(gr, found, prev))
 
 
 def _walk_back(gr: Grid, found, prev):
@@ -1940,6 +1946,127 @@ def _walk_back(gr: Grid, found, prev):
         n = p
     path.reverse()
     return path
+
+
+def _dogleg(a, b, diag_first: bool) -> list:
+    """The cells after a up to b along one diagonal and one straight piece."""
+    di, dj = b[0] - a[0], b[1] - a[1]
+    si, sj = (di > 0) - (di < 0), (dj > 0) - (dj < 0)
+    m = min(abs(di), abs(dj))
+    rest = max(abs(di), abs(dj)) - m
+    flat = (si, 0) if abs(di) > abs(dj) else (0, sj)
+    steps = [(si, sj)] * m + [flat] * rest if diag_first \
+        else [flat] * rest + [(si, sj)] * m
+    out, (i, j) = [], a[:2]
+    for x, y in steps:
+        i, j = i + x, j + y
+        out.append((i, j, a[2]))
+    return out
+
+
+def _walk_cost(gr: Grid, start, cells: list, limit: float = INF) -> float:
+    """What astar would charge to walk cells from start on one layer, INF
+    where it may not go or once it passes limit. Same moves, corner rule and
+    costs as the search."""
+    k, nx = start[2], gr.nx
+    blk, cost = gr.blk[k], gr.cost[k]
+    total, (i, j) = 0.0, start[:2]
+    for ii, jj, _ in cells:
+        if not (0 <= ii < nx and 0 <= jj < gr.ny):
+            return INF
+        c2 = jj * nx + ii
+        if blk[c2]:
+            return INF
+        both = ii != i and jj != j
+        if both and blk[j * nx + ii] and blk[jj * nx + i]:
+            return INF
+        total += (math.sqrt(2) if both else 1.0) * cost[c2]
+        if total > limit:
+            return INF
+        i, j = ii, jj
+    return total
+
+
+def _corners(run: list) -> list[int]:
+    """Indexes in run where it changes direction, both ends included."""
+    out = [0]
+    for n in range(1, len(run) - 1):
+        (a, b), (c, d), (e, f) = (q[:2] for q in run[n - 1:n + 2])
+        if (c - a, d - b) != (e - c, f - d):
+            out.append(n)
+    return out + [len(run) - 1]
+
+
+def unbend(gr: Grid, path):
+    """path with each layer run's staircases redrawn as one diagonal and one
+    straight piece, where that is no dearer (k4710).
+
+    A search step costs the same whether or not it turns, so among the many
+    cheapest paths the search returns whichever its heap reaches first, and
+    that is often a staircase of one-cell steps. Each step becomes a track of
+    its own on the board. This keeps the cost and drops the corners: a
+    stretch is replaced only along cells the search could have used, for no
+    more than the search paid. Ends and layer changes stay where they were.
+    A stretch that touches a neck cell is left alone, and none is moved onto
+    one: the track there would be laid thinner (#924)."""
+    if not path:
+        return path
+    out: list = []
+    n = 0
+    while n < len(path):
+        m = n
+        while m + 1 < len(path) and path[m + 1][2] == path[n][2] \
+                and path[m + 1][:2] != path[m][:2]:
+            m += 1
+        run = path[n:m + 1]
+        out += run if path[n][2] == -1 else _unbend_run(gr, run)
+        n = m + 1
+    return out
+
+
+UNBEND_SPAN = 48    # corners one replacement may reach over: bounds the time
+
+
+def _unbend_run(gr: Grid, run: list) -> list:
+    k, nx = run[0][2], gr.nx
+
+    def necked(q):
+        return bool(gr.neck) and (k, q[1] * nx + q[0]) in gr.neck
+
+    while True:
+        at = _corners(run)
+        paid, necks = [0.0], [int(necked(run[0]))]    # running totals
+        for n in range(1, len(run)):
+            paid.append(paid[-1] + _walk_cost(gr, run[n - 1], run[n:n + 1]))
+            necks.append(necks[-1] + necked(run[n]))
+        out, s = [run[0]], 0
+        while s < len(at) - 1:
+            a, hit, e = at[s], None, min(len(at) - 1, s + UNBEND_SPAN)
+            while hit is None and e > s + 2:          # the longest first
+                b = at[e]
+                if necks[b] - necks[a] + necked(run[a]) == 0:
+                    for diag_first in (True, False):
+                        new = _dogleg(run[a], run[b], diag_first)
+                        if any(map(necked, new)) or _walk_cost(
+                                gr, run[a], new,
+                                paid[b] - paid[a] + 1e-6) == INF:
+                            continue
+                        if hit is None or _bends(out, new, run[b + 1:b + 2]) \
+                                < _bends(out, hit, run[b + 1:b + 2]):
+                            hit = new
+                e -= 0 if hit else 1
+            if hit is None:
+                e = s + 1
+                hit = run[a + 1:at[e] + 1]
+            out += hit
+            s = e
+        if len(_corners(out)) >= len(at):
+            return run
+        run = out
+
+
+def _bends(before: list, new: list, after: list) -> int:
+    return len(_corners(before[-2:] + new + after))
 
 
 def merge_close_vias(path: list, min_cells: float, can_move=None) -> list:
@@ -1979,29 +2106,54 @@ def too_close_via(gr: Grid, path: list, rules: Rules) -> tuple | None:
     """(k, cell) of a layer change this path makes too near its own last one,
     where merge_close_vias couldn't help, or None. The search can't see this:
     one net's vias don't block each other while it runs, and DRC would take the
-    whole route out afterwards (#784)."""
-    if not rules.spans or any(q[2] == -1 for q in path):
+    whole route out afterwards (#784). A build with no HDI spans checks its
+    through vias against the board's hole_to_hole (#1531: two /A3_0 vias
+    0.57 mm apart with one In1 hop between them)."""
+    if any(q[2] == -1 for q in path):
         return None
     path = _merged(gr, path, rules)
+    lim = rules.span_hole_to_hole if rules.spans else rules.hole_to_hole
     vias = []
     for (i, j, k), (i2, j2, k2) in zip(path, path[1:]):
         if k != k2:
-            sp = span_for(gr, k, k2, j * gr.nx + i)
+            sp = span_for(gr, k, k2, j * gr.nx + i) if rules.spans else None
             drill = sp.drill if sp else gr.via[1]
             for x, y, d in vias:
                 gap = math.dist((x, y), (i, j)) * gr.g - (d + drill) / 2
-                if (x, y) != (i, j) \
-                        and gap < rules.span_hole_to_hole + rules.margin:
+                if (x, y) != (i, j) and gap < lim + rules.margin:
                     return k, j * gr.nx + i
             vias.append((i, j, drill))
     return None
 
 
 def _merged(gr: Grid, path: list, rules: Rules) -> list:
-    """path_to_ops' own merge of an HDI route's close vias."""
-    return merge_close_vias(
-        path, (SAME_NET_HOLE_MM + rules.via_floor[1]) / gr.g,
-        lambda run, k2: _can_move_run(gr, run, k2))
+    """path_to_ops' own merge of a route's close vias. A through via joins
+    every layer, so a run between two of them moves to the next layer when
+    that layer is open along it (#1531)."""
+    if rules.spans:
+        return merge_close_vias(
+            path, (SAME_NET_HOLE_MM + rules.via_floor[1]) / gr.g,
+            lambda run, k2: _can_move_run(gr, run, k2))
+    return _drop_bounces(merge_close_vias(
+        path, (rules.hole_to_hole + gr.via[1]) / gr.g,
+        lambda run, k2: not any(gr.blk[k2][y * gr.nx + x]
+                                for x, y, _ in run)))
+
+
+def _drop_bounces(path: list) -> list:
+    """A merged hop that lands back on the layer it left is a layer change
+    there and straight back: a via joining one layer, which DRC calls
+    via_dangling. Drop the round trip."""
+    out: list = []
+    for q in path:
+        if len(out) >= 2 and out[-1][:2] == out[-2][:2] == q[:2] \
+                and out[-2][2] == q[2] != out[-1][2]:
+            out.pop()
+            continue
+        if out and out[-1] == q:
+            continue
+        out.append(q)
+    return out
 
 
 def _straights(gr: Grid, run: list, width: float) -> list:
@@ -2028,8 +2180,7 @@ def path_to_ops(gr: Grid, path, net: str, width: float, rules: Rules) -> list:
     """Grid path -> route_edit ops: one track per straight run, a via at
     every layer change and at a plane drop (k = -1). A layer change on an HDI
     build takes the span the search priced it at (#477)."""
-    if rules.spans:
-        path = _merged(gr, path, rules)
+    path = _merged(gr, path, rules)
     ops = []
     vias = []
     runs: list[list] = []
@@ -2191,6 +2342,32 @@ def exit_keepouts(exits: dict, open_nets, routing: str, length: float,
             for layer, (x, y), (dx, dy) in exits.get(net, ())]
 
 
+def landing_sites(bg: geom.BoardGeom) -> list[tuple]:
+    """route_auto.hdi_landing_sites: (ref, net, layer, size, x, y) of each
+    fine BGA ball still without its microvia, on the layers it lands on."""
+    import route_auto
+    return route_auto.hdi_landing_sites(bg)
+
+
+def landing_keepouts(sites: list, open_nets, routing: str) -> list[Item]:
+    """The microvia landings of open_nets' fine BGA balls, as that net's own
+    via, so no other net's track or via takes them (#823). The DSN keepouts
+    hold them through Freerouting; without this the finish ran other nets
+    across an unrouted ball's In1 landing and left it no way down."""
+    keep = set(open_nets) - {routing}
+    return [Item(net, frozenset({layer}), Point(x, y), size / 2, kind="via")
+            for _, net, layer, size, x, y in sites if net in keep]
+
+
+def landing_open_nets(todo: list[dict]) -> list[str]:
+    """The nets whose ball landings stay held: every one not yet routed,
+    a failed one too. Holding only the unsearched and ripped ones let a
+    re-search after rip_board take a failed ball's In1 landing, and the
+    ball lost its last way down in the next pass (#823, /B2_4)."""
+    return [j["net"] for j in todo
+            if j.get("status") in (None, "ripped", "failed")]
+
+
 def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
                 layers: list[str], *, grid: float = 0.1, margin: float = 4.0,
                 max_conns: int | None = None, max_nodes: int = 3_000_000,
@@ -2269,6 +2446,7 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
             j.update(status="skipped", reason="over --max-conns")
         todo = todo[:max_conns]
     exits = stub_exits(bg) if rules.spans else {}
+    landings = landing_sites(bg) if rules.spans else []
     inner_cost = {"inner_cost": 1.0} if rules.spans else {}
 
     def search(job, hide=False, board=False, base=None):
@@ -2294,6 +2472,8 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
             exits, [j["net"] for j in todo
                     if j.get("status") in (None, "ripped")],
             net, EXIT_MM, lambda nt: rules.width_floor(nt) / 2)
+        obs.added = obs.added + landing_keepouts(
+            landings, landing_open_nets(todo), net)
         if board:
             obs.soft_board = keep_nets
         fine = dataclasses.replace(
@@ -3028,8 +3208,25 @@ def _island_guard(staged, rip_file, rip_start, rip_base, cur, kept_any,
 
 def _sweep_dangling(cli, staged, nets, cur, *, parity, refill, facts):
     """Ripping a segment out of another net leaves the rest of its old path
-    hanging: remove the free-ended tracks and vias of the nets touched (the
-    route_cleanup dangling pass), kept only if DRC holds."""
+    hanging: trim the free-ended tracks and vias of the nets touched back
+    to their last joint (route_cleanup's dangling pass), kept only if DRC
+    holds."""
+    n, cur = sweep_dangling(cli, staged, nets, cur, parity=parity,
+                            refill=refill, facts=facts)
+    facts["dangling_removed"] = n
+    return cur
+
+
+def sweep_dangling(cli, staged, nets, cur, *, parity, refill, facts,
+                   protect=(), key="dangling"):
+    """Remove the free-ended tracks and vias of `nets` and cut back the
+    tracks a later route joins on their body (route_cleanup.find_dangling
+    with trims, #1531). Locked copper and `protect` uuids stay as anchors.
+    Kept only if DRC holds: no more unconnected items and no error type
+    grows. When the unconnected count grows, the nets that grew keep their
+    copper and the rest is tried once more. Returns (items changed, drc);
+    facts[key + "_nets_kept"] names the nets left alone, facts[key +
+    "_error"] a failed edit."""
     import route_cleanup
     import route_edit
     import shutil
@@ -3038,6 +3235,8 @@ def _sweep_dangling(cli, staged, nets, cur, *, parity, refill, facts):
     segs, vias = route_cleanup.parse_items(staged, bg.copper_layers)[:2]
     pads = [route_cleanup.PadItem(p.net, tuple(p.layers), p.center, p.poly)
             for p in bg.pads_of()]
+    arcs = tuple((t.net, t.layer, t.shape, t.width) for t in bg.tracks_of()
+                 if len(t.shape.coords) > 2 and t.net in nets)
     cache: dict = {}
 
     def fillfn(net, layer):
@@ -3048,37 +3247,64 @@ def _sweep_dangling(cli, staged, nets, cur, *, parity, refill, facts):
     segs = [x for x in segs if x.net in nets]
     vias = [x for x in vias if x.net in nets]
     # #664: a locked stub stays; with no uuid it is an anchor only
-    keep_locked = locked_uuids(bg)
-    segs = [dataclasses.replace(x, uuid=None) if x.uuid in keep_locked
+    keep = locked_uuids(bg) | set(protect)
+    segs = [dataclasses.replace(x, uuid=None) if x.uuid in keep
             else x for x in segs]
-    vias = [dataclasses.replace(x, uuid=None) if x.uuid in keep_locked
+    vias = [dataclasses.replace(x, uuid=None) if x.uuid in keep
             else x for x in vias]
-    gone_s, gone_v = route_cleanup.find_dangling(segs, vias, pads, fillfn)
-    if not gone_s and not gone_v:
-        return cur
-    keep = staged.with_name("predangle_maze_" + staged.name)
-    shutil.copy2(staged, keep)
-    try:
-        route_edit.apply_ops(staged, [{"op": "remove", "uuid": u}
-                                      for u in gone_s + gone_v])
+    trims: dict = {}
+    gone_s, gone_v = route_cleanup.find_dangling(segs, vias, pads, fillfn,
+                                                 arcs, trims=trims)
+    net_of = {x.uuid: x.net for x in segs + vias if x.uuid}
+    ops = ([{"op": "remove", "uuid": u} for u in gone_s + gone_v]
+           + route_cleanup.trim_ops(segs, trims))
+    # a via left joining copper on one layer only goes too, its pad's
+    # joint kept by a track to its centre (#1709)
+    out_s, out_v = set(gone_s), set(gone_v)
+    live = [dataclasses.replace(x, a=tuple(trims[x.uuid][0]),
+                                b=tuple(trims[x.uuid][1]))
+            if x.uuid in trims else x for x in segs if x.uuid not in out_s]
+    one_v, joins = route_cleanup.find_one_layer_vias(
+        live, [x for x in vias if x.uuid not in out_v], pads, fillfn)
+    if one_v:
+        ops += [{"op": "remove", "uuid": u} for u in one_v] + joins
+        facts[key + "_one_layer_vias"] = len(one_v)
+    if not ops:
+        return 0, cur
+    back = staged.with_name("predangle_" + key + "_" + staged.name)
+    shutil.copy2(staged, back)
+    b_un = unconnected_by_net(cur)
+    b_err = err_counts(cur)
+
+    def attempt(todo):
+        shutil.copy2(back, staged)
+        route_edit.apply_ops(staged, todo)
         if refill:
             kc.run_drc(cli, staged, refill=True, save_board=True)
-        after = kc.run_drc(cli, staged, parity=parity, all_track_errors=True)
-        b_err, a_err = err_counts(cur), err_counts(after)
-        if sum(unconnected_by_net(after).values()) > sum(
-                unconnected_by_net(cur).values()) or any(
-                v > b_err.get(k, 0) for k, v in a_err.items()):
-            shutil.copy2(keep, staged)
-            facts["dangling_removed"] = 0
-            return cur
-        facts["dangling_removed"] = len(gone_s) + len(gone_v)
-        return after
+        return kc.run_drc(cli, staged, parity=parity, all_track_errors=True)
+
+    try:
+        after = attempt(ops)
+        a_un = unconnected_by_net(after)
+        grew = sorted(n for n in a_un if a_un[n] > b_un.get(n, 0))
+        if grew and sum(a_un.values()) > sum(b_un.values()):
+            ops = [o for o in ops
+                   if net_of.get(o.get("uuid"), o.get("net")) not in set(grew)]
+            facts[key + "_nets_kept"] = grew
+            after = attempt(ops) if ops else cur
+        a_err = err_counts(after)
+        if not ops or sum(unconnected_by_net(after).values()) > sum(
+                b_un.values()) or any(v > b_err.get(k, 0)
+                                      for k, v in a_err.items()):
+            shutil.copy2(back, staged)
+            return 0, cur
+        return len({o["uuid"] for o in ops if "uuid" in o}), after
     except CheckError as exc:
-        shutil.copy2(keep, staged)
-        facts["dangling_error"] = str(exc)[:200]
-        return cur
+        shutil.copy2(back, staged)
+        facts[key + "_error"] = str(exc)[:200]
+        return 0, cur
     finally:
-        keep.unlink(missing_ok=True)
+        back.unlink(missing_ok=True)
 
 
 RIP_CHECKS = {"shorting_items", "clearance", "tracks_crossing",

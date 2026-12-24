@@ -5575,35 +5575,125 @@
 		)
 		(uuid "4318e29c-b5e8-4f88-b364-cb9165c61d73")
 	)
-	(label "+3V3"
+	(symbol
+		(lib_id "power:+3V3")
 		(at 198.12 109.22 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "3bcead8a-5080-4af4-9e3d-520efa5ea339")
+		(property "Reference" "#PWR04"
+			(at 198.12 105.41 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "8aabed0d-c031-48e0-a671-cbb8612fade5")
+		(property "Value" "+3V3"
+			(at 198.12 104.14 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "5a7cb865-0277-4527-bac8-f7b67ce94e91")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR04")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 203.2 195.58 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "109a6ed0-01b1-4eed-9e85-7e168e775e5f")
+		(property "Reference" "#PWR05"
+			(at 203.2 189.23 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "ccee5dc0-dd86-4cf4-b125-478705c111a0")
+		(property "Value" "GND"
+			(at 203.2 200.66 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "4b040182-4664-46af-bdd3-cd3f4091a80b")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR05")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "+3V3"
+	(symbol
+		(lib_id "power:+3V3")
 		(at 200.66 109.22 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "51b1d46d-1f3a-414e-9f9e-31d61db27b90")
+		(property "Reference" "#PWR06"
+			(at 200.66 105.41 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "e7ba6818-451a-4563-beac-92d55e8f2e63")
+		(property "Value" "+3V3"
+			(at 200.66 104.14 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "6c47b3ab-56b6-47f2-9377-2949dc36f2b1")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR06")
+					(unit 1)
+				)
+			)
+		)
 	)
 	(label "MCO"
 		(at 223.52 139.7 0)
@@ -5645,25 +5735,85 @@
 		)
 		(uuid "fdb28d44-48e0-4341-9b59-c08d9e6902f6")
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 203.2 195.58 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "85c8a79c-99dc-4b36-a1b7-e1e144b96384")
+		(property "Reference" "#PWR07"
+			(at 203.2 189.23 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "74e4d839-6659-4beb-9a7a-82952ba027dd")
+		(property "Value" "GND"
+			(at 203.2 200.66 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "14d6e743-feda-41cb-b6d8-a525f88ab02b")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR07")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "+3V3"
+	(symbol
+		(lib_id "power:+3V3")
 		(at 203.2 109.22 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "27039d56-55e1-4cda-af20-bd0e8c253795")
+		(property "Reference" "#PWR08"
+			(at 203.2 105.41 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "9e9074fd-8900-4c6a-bc9a-3c7149b4fef5")
+		(property "Value" "+3V3"
+			(at 203.2 104.14 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "386aff3e-8627-4ea4-9da9-d10681426a62")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR08")
+					(unit 1)
+				)
+			)
+		)
 	)
 	(label "SWCLK"
 		(at 223.52 154.94 0)
@@ -5685,25 +5835,85 @@
 		)
 		(uuid "bffe8eca-527f-40e9-aab5-b89d6873b472")
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 203.2 195.58 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "26a3f560-be14-4aae-8a37-906668bc3bab")
+		(property "Reference" "#PWR09"
+			(at 203.2 189.23 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "061cc2aa-8f0c-405f-8701-331f3e0a70d7")
+		(property "Value" "GND"
+			(at 203.2 200.66 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "e0d48565-9e13-43c1-b832-e76382a5c903")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR09")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "+3V3"
+	(symbol
+		(lib_id "power:+3V3")
 		(at 205.74 109.22 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "f45860b3-0b47-4186-aa57-2467e29ff013")
+		(property "Reference" "#PWR10"
+			(at 205.74 105.41 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "d57a3d55-3a5b-4c3a-adaa-665555677b2f")
+		(property "Value" "+3V3"
+			(at 205.74 104.14 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "7d13d086-c1ed-4a61-82a9-6ea1a1fd62ad")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR10")
+					(unit 1)
+				)
+			)
+		)
 	)
 	(label "OSC_IN"
 		(at 182.88 129.54 0)
@@ -5735,65 +5945,245 @@
 		)
 		(uuid "dc5a409b-a233-46e4-829f-8d1397866dae")
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 205.74 195.58 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "880207e9-ad87-42bf-93a4-60ae5b478fdf")
+		(property "Reference" "#PWR11"
+			(at 205.74 189.23 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "e23c869c-5c71-4e00-a9f3-bdd00d8a15a3")
+		(property "Value" "GND"
+			(at 205.74 200.66 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "c2ec3830-82e1-40ff-b14d-5dad775b4fa3")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR11")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "+3V3"
+	(symbol
+		(lib_id "power:+3V3")
 		(at 208.28 109.22 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "7728d7af-7114-4462-a5bb-8fea569c92af")
+		(property "Reference" "#PWR12"
+			(at 208.28 105.41 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "b48f1c70-2ff5-4ed9-a3bf-5b349b61f87b")
+		(property "Value" "+3V3"
+			(at 208.28 104.14 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "2516842d-fd51-43a5-9181-d2b77123449a")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR12")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "+3V3"
+	(symbol
+		(lib_id "power:+3V3")
 		(at 93.98 63.5 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "da6a5597-364a-4b83-9eb5-73b9300a83c4")
+		(property "Reference" "#PWR13"
+			(at 93.98 59.69 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "ca8997bc-419b-4bb2-92b6-3c4e21acc801")
+		(property "Value" "+3V3"
+			(at 93.98 58.42 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "1b49252c-e744-44b6-826c-7120a87d999a")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR13")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "VBUS"
+	(symbol
+		(lib_id "power:VBUS")
 		(at 68.58 63.5 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "83d34618-bbe3-4391-b095-739f18feaf92")
+		(property "Reference" "#PWR14"
+			(at 68.58 59.69 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "fd8b229d-561c-409a-ae91-07c2061aa9b0")
+		(property "Value" "VBUS"
+			(at 68.58 58.42 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "0a817190-9994-4552-b3b9-87d34cebdfce")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR14")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "VBUS"
+	(symbol
+		(lib_id "power:VBUS")
 		(at 68.58 58.42 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "63290e0c-bcd5-4616-9ef2-9d23228d62ae")
+		(property "Reference" "#PWR15"
+			(at 68.58 54.61 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "a6835b59-e27d-42b9-b1d0-1aeef27d4a72")
+		(property "Value" "VBUS"
+			(at 68.58 53.34 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "5022a309-2de9-4d74-9a9a-c76daf691677")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR15")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 81.28 71.12 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "b1ffa3aa-c6a3-4c6a-8768-72e2af7d7bd9")
+		(property "Reference" "#PWR16"
+			(at 81.28 64.77 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "ea2c62d5-82fe-4b0a-8dc4-2c14152b5fcd")
+		(property "Value" "GND"
+			(at 81.28 76.2 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "c609873e-e9a6-4815-9ea8-fdcdba07696c")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR16")
+					(unit 1)
+				)
+			)
+		)
 	)
 	(label "SW"
 		(at 93.98 58.42 0)
@@ -5815,15 +6205,45 @@
 		)
 		(uuid "c555b69b-9efa-4926-b5c6-be3f322e985b")
 	)
-	(label "VBUS"
+	(symbol
+		(lib_id "power:VBUS")
 		(at 50.8 147.32 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "25853d16-cff8-494c-882a-dc5b482b6514")
+		(property "Reference" "#PWR17"
+			(at 50.8 143.51 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "198d9457-2a2c-484d-a6e8-9e8621b14afc")
+		(property "Value" "VBUS"
+			(at 50.8 142.24 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "de58883f-5e9a-423f-b51e-e012c8367592")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR17")
+					(unit 1)
+				)
+			)
+		)
 	)
 	(label "USB_DM"
 		(at 50.8 154.94 0)
@@ -5845,35 +6265,125 @@
 		)
 		(uuid "c424ca0a-ffec-41d3-bbde-0f415045261e")
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 40.64 165.1 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "680e4883-e6ff-4f60-93f9-d25899af0978")
+		(property "Reference" "#PWR18"
+			(at 40.64 158.75 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "c06c7b17-bb6f-4d70-97f1-b28d5ac27170")
+		(property "Value" "GND"
+			(at 40.64 170.18 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "e4963d1f-c47f-41e4-8166-e0dca26a59c3")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR18")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 38.1 165.1 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "85b155c8-10af-4a1c-b172-7ecaca1abab8")
+		(property "Reference" "#PWR19"
+			(at 38.1 158.75 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "6da13881-4d7d-4029-b603-de6288f68a87")
+		(property "Value" "GND"
+			(at 38.1 170.18 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "a42fcaa6-d2bb-497b-b5a8-18aae01529e4")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR19")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "+3V3"
+	(symbol
+		(lib_id "power:+3V3")
 		(at 53.34 149.86 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "c7acbd3b-1dd8-45fb-9b13-001caf586448")
+		(property "Reference" "#PWR20"
+			(at 53.34 146.05 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "f4e397c3-c82e-41f5-9917-fcc8e3a1786c")
+		(property "Value" "+3V3"
+			(at 53.34 144.78 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "5570e684-63bf-4f9f-9853-7045958dd9d5")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR20")
+					(unit 1)
+				)
+			)
+		)
 	)
 	(label "SWDIO"
 		(at 53.34 152.4 0)
@@ -5895,15 +6405,45 @@
 		)
 		(uuid "c0a01329-8d20-4ea5-8f76-9d32707d3ea4")
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 53.34 157.48 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "ed623a6a-ec25-4f10-89b4-c1ab9dc7ef03")
+		(property "Reference" "#PWR21"
+			(at 53.34 151.13 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "2b729289-35cf-4881-9fa5-29fe1c3812b9")
+		(property "Value" "GND"
+			(at 53.34 162.56 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "7193280d-8d71-46d7-baf8-f7638c61957a")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR21")
+					(unit 1)
+				)
+			)
+		)
 	)
 	(label "MCO"
 		(at 53.34 203.2 0)
@@ -5915,15 +6455,45 @@
 		)
 		(uuid "182ee504-8199-43ab-8255-a5fa709f0d85")
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 53.34 205.74 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "c8551452-f220-403b-b10e-bb6acf971f99")
+		(property "Reference" "#PWR22"
+			(at 53.34 199.39 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "6411617d-37b9-4833-8573-41764e0b643e")
+		(property "Value" "GND"
+			(at 53.34 210.82 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "954790e7-1049-43c6-b0a8-9553515dae41")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR22")
+					(unit 1)
+				)
+			)
+		)
 	)
 	(label "SW"
 		(at 106.68 54.61 0)
@@ -5935,15 +6505,45 @@
 		)
 		(uuid "64bffec7-cfa6-4e3e-a493-0ad6a46a1220")
 	)
-	(label "+3V3"
+	(symbol
+		(lib_id "power:+3V3")
 		(at 106.68 67.31 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "26bece7d-e799-4da2-985d-1cba61ce34ce")
+		(property "Reference" "#PWR23"
+			(at 106.68 63.5 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "bf674314-906f-49e2-b9b3-e135bab95a57")
+		(property "Value" "+3V3"
+			(at 106.68 62.23 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "c528171a-8616-4df5-901b-7cf50b86c5d7")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR23")
+					(unit 1)
+				)
+			)
+		)
 	)
 	(label "OSC_IN"
 		(at 275.59 137.16 0)
@@ -5955,15 +6555,45 @@
 		)
 		(uuid "c4ce140b-d1d9-4d6a-8931-5a33948093a8")
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 281.94 129.54 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "75aff7b5-b3ce-4513-9f9f-7fb29fdb65cb")
+		(property "Reference" "#PWR24"
+			(at 281.94 123.19 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "6ad0ed00-d288-4030-8d86-d44ccba69abc")
+		(property "Value" "GND"
+			(at 281.94 134.62 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "7d31b6b6-203d-4472-8714-7d8c984631f9")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR24")
+					(unit 1)
+				)
+			)
+		)
 	)
 	(label "OSC_OUT"
 		(at 288.29 137.16 0)
@@ -5975,115 +6605,445 @@
 		)
 		(uuid "13dbabc9-d341-4e61-9472-4934cdc3e9b9")
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 281.94 144.78 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "c4017843-7305-4be5-b645-042d63a52173")
+		(property "Reference" "#PWR25"
+			(at 281.94 138.43 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "f6f46f8c-2379-4656-ba1c-16b4e4b08080")
+		(property "Value" "GND"
+			(at 281.94 149.86 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "1b63a833-cef2-4c7b-b7eb-b6f07603187e")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR25")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "+3V3"
+	(symbol
+		(lib_id "power:+3V3")
 		(at 152.4 233.68 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "4214fd14-898f-4114-b146-af30dbf033c5")
+		(property "Reference" "#PWR26"
+			(at 152.4 229.87 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "0a054a9a-4cee-4cf0-9b4f-8e0bf498fa2f")
+		(property "Value" "+3V3"
+			(at 152.4 228.6 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "833ba444-292e-4a0d-b13f-1151c9ae0ddb")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR26")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 152.4 246.38 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "1f210dea-5bc9-477a-bf3e-986530306161")
+		(property "Reference" "#PWR27"
+			(at 152.4 240.03 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "acc52be6-c56f-43bd-a120-09212bc96e7f")
+		(property "Value" "GND"
+			(at 152.4 251.46 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "c6d512be-9e18-414c-a7a4-92cae344f72a")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR27")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "+3V3"
+	(symbol
+		(lib_id "power:+3V3")
 		(at 167.64 233.68 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "e3a56443-3915-45d6-b584-f5371c3c20fe")
+		(property "Reference" "#PWR28"
+			(at 167.64 229.87 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "99da759b-12ee-470f-aa49-627ccf5d2ba2")
+		(property "Value" "+3V3"
+			(at 167.64 228.6 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "274f4840-a109-4a5c-a9c4-79e397d9e830")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR28")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 167.64 246.38 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "278164a7-927f-4d3c-a674-65487702ca9d")
+		(property "Reference" "#PWR29"
+			(at 167.64 240.03 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "394d638e-3529-4e3a-b8ad-5cb7c5e29ddf")
+		(property "Value" "GND"
+			(at 167.64 251.46 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "57749403-902e-48f8-bc52-3bec9e058188")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR29")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "+3V3"
+	(symbol
+		(lib_id "power:+3V3")
 		(at 182.88 233.68 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "5509f607-3e3d-41df-a0ac-e4874c734ee9")
+		(property "Reference" "#PWR30"
+			(at 182.88 229.87 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "9bbcfd69-fd14-49ff-b400-dc74f3f8abe2")
+		(property "Value" "+3V3"
+			(at 182.88 228.6 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "dfc49132-ac16-4114-a77b-ee19743dc5b1")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR30")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 182.88 246.38 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "f165d2c2-7691-4487-91fc-c33fc708c5b1")
+		(property "Reference" "#PWR31"
+			(at 182.88 240.03 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "0e9a83ac-8ee2-4a2f-bf56-08d4e7103546")
+		(property "Value" "GND"
+			(at 182.88 251.46 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "7a9f558b-c799-4541-a2d4-a7d647b4e4b8")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR31")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "+3V3"
+	(symbol
+		(lib_id "power:+3V3")
 		(at 198.12 233.68 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "c5b002ef-4268-4d5d-835e-162fe42d5f54")
+		(property "Reference" "#PWR32"
+			(at 198.12 229.87 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "c5b1085a-c7e5-4267-9fd0-2a9370e6e8fb")
+		(property "Value" "+3V3"
+			(at 198.12 228.6 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "d28b4f04-b9bf-4da3-ba7d-945a8a487f5a")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR32")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 198.12 246.38 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "be20e25e-0e01-4683-81ef-43e7c88eed6a")
+		(property "Reference" "#PWR33"
+			(at 198.12 240.03 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "dd422a3c-f383-4289-afd2-22c043b4321d")
+		(property "Value" "GND"
+			(at 198.12 251.46 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "e3c0338c-094b-4e55-a9c6-19ce34b86025")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR33")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "+3V3"
+	(symbol
+		(lib_id "power:+3V3")
 		(at 99.06 233.68 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "6ed0c80e-1b8d-4841-b057-7b1b17e053c8")
+		(property "Reference" "#PWR34"
+			(at 99.06 229.87 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "5a29826b-0512-4e6b-b6e9-5ed2dd4433a7")
+		(property "Value" "+3V3"
+			(at 99.06 228.6 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "d9de9138-977d-4ded-b6f5-b71b37f1ea72")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR34")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 99.06 246.38 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "1eac9d37-41f0-449b-9dd4-22b4ec30b6c6")
+		(property "Reference" "#PWR35"
+			(at 99.06 240.03 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "e90cab3c-5041-4b8f-a7a8-ffdc3cd7ae8a")
+		(property "Value" "GND"
+			(at 99.06 251.46 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "0c67575f-8472-4d7b-865b-031bbed32491")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR35")
+					(unit 1)
+				)
+			)
+		)
 	)
 	(label "OSC_IN"
 		(at 281.94 146.05 0)
@@ -6095,15 +7055,45 @@
 		)
 		(uuid "fa22f9a1-3234-46d1-b657-7563fe3f3808")
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 281.94 158.75 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "3ffc0cab-fb7e-4f4d-b7ad-9cd57628ea38")
+		(property "Reference" "#PWR36"
+			(at 281.94 152.4 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "d4c0fd5a-1ea3-42a7-bf7b-0395db9ec99e")
+		(property "Value" "GND"
+			(at 281.94 163.83 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "c46ed9bc-db49-42e7-a88e-25a0055c4dea")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR36")
+					(unit 1)
+				)
+			)
+		)
 	)
 	(label "OSC_OUT"
 		(at 297.18 146.05 0)
@@ -6115,15 +7105,45 @@
 		)
 		(uuid "b66bc7b1-5c15-46ba-9788-696a83ff9629")
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 297.18 158.75 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "9d559f8b-ddea-4145-93d7-3b79fa4710e7")
+		(property "Reference" "#PWR37"
+			(at 297.18 152.4 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "853db047-edd5-4613-8f4e-cbf78b7473a3")
+		(property "Value" "GND"
+			(at 297.18 163.83 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "b45691a5-ba53-4fe3-b31c-bf83bd576980")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR37")
+					(unit 1)
+				)
+			)
+		)
 	)
 	(label "NRST"
 		(at 139.7 214.63 0)
@@ -6135,55 +7155,205 @@
 		)
 		(uuid "b571d9a7-975d-4ebd-a423-cc6ea9559209")
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 139.7 227.33 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "5a833102-0746-4c82-a03e-8bd5d4fd492b")
+		(property "Reference" "#PWR38"
+			(at 139.7 220.98 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "c607a107-1ffd-4e60-b039-d7b351efe21c")
+		(property "Value" "GND"
+			(at 139.7 232.41 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "7dd41781-00cf-49c5-bdce-66f25a45dc0f")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR38")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "VBUS"
+	(symbol
+		(lib_id "power:VBUS")
 		(at 63.5 64.77 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "f7b5f444-7ab1-4a79-b61e-4c221afe6c5f")
+		(property "Reference" "#PWR39"
+			(at 63.5 60.96 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "5f68f499-c636-4eaf-a443-2f292ddb928d")
+		(property "Value" "VBUS"
+			(at 63.5 59.69 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "977a7aae-9218-4b16-8320-a048bb66ca67")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR39")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 63.5 77.47 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "094d65c4-e82c-447d-9d5b-2dcf9fe9400b")
+		(property "Reference" "#PWR40"
+			(at 63.5 71.12 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "ba42c692-642c-4f75-961e-f3b742fd4435")
+		(property "Value" "GND"
+			(at 63.5 82.55 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "6d67c76e-fbce-4045-a9bc-031755b14160")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR40")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "+3V3"
+	(symbol
+		(lib_id "power:+3V3")
 		(at 121.92 64.77 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "5fc40a12-c093-44be-b482-2932732f0102")
+		(property "Reference" "#PWR41"
+			(at 121.92 60.96 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "8deb1ca6-1cbe-4884-b645-9bbc8a4d9731")
+		(property "Value" "+3V3"
+			(at 121.92 59.69 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "895dfd3b-d9f8-410e-9e9b-dc9e8c764687")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR41")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 121.92 77.47 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "ac32a24c-2007-4667-83a8-095638c6eda1")
+		(property "Reference" "#PWR42"
+			(at 121.92 71.12 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "73084fac-530a-4c13-ad2f-52fd559f59dd")
+		(property "Value" "GND"
+			(at 121.92 82.55 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "e0407b35-5734-45d0-819e-c25d8fb477f4")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR42")
+					(unit 1)
+				)
+			)
+		)
 	)
 	(label "BST"
 		(at 93.98 64.77 0)
@@ -6205,25 +7375,85 @@
 		)
 		(uuid "e75ee8ad-1bf4-400b-aa48-b9718f3966c1")
 	)
-	(label "VBUS"
+	(symbol
+		(lib_id "power:VBUS")
 		(at 40.64 173.99 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "834fd377-3800-4563-ad7d-eb462e34356b")
+		(property "Reference" "#PWR43"
+			(at 40.64 170.18 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "a81fbe21-d3ac-4a35-8846-3e7a1195d3ea")
+		(property "Value" "VBUS"
+			(at 40.64 168.91 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "331943a4-1de0-43fe-93a4-9b31d39247cc")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR43")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 40.64 186.69 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "ccfef467-7e0c-4f23-acc6-fa1cf9b1e8ce")
+		(property "Reference" "#PWR44"
+			(at 40.64 180.34 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "477641f9-399e-4a24-859f-be28b8f747ea")
+		(property "Value" "GND"
+			(at 40.64 191.77 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "6f197b1e-5f87-4ece-b346-b577aec3cef0")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR44")
+					(unit 1)
+				)
+			)
+		)
 	)
 	(label "BOOT0"
 		(at 160.02 214.63 0)
@@ -6235,15 +7465,45 @@
 		)
 		(uuid "ef9f4eb6-1a21-4106-a6ba-68827d9a1428")
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 160.02 227.33 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "ea957be6-3a1d-4fe9-9081-3bad94ba07dc")
+		(property "Reference" "#PWR45"
+			(at 160.02 220.98 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "25f557d8-ae36-4748-a659-f1c28261b550")
+		(property "Value" "GND"
+			(at 160.02 232.41 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "c99a280c-7f65-4d5a-9320-f36832d7a813")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR45")
+					(unit 1)
+				)
+			)
+		)
 	)
 	(label "USB_DP"
 		(at 281.94 184.15 0)
@@ -6255,25 +7515,85 @@
 		)
 		(uuid "36962cac-c797-4726-9c98-0a19b2e9d85c")
 	)
-	(label "+3V3"
+	(symbol
+		(lib_id "power:+3V3")
 		(at 281.94 196.85 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "9108fd8e-b562-4fa8-bba4-2fc62024819d")
+		(property "Reference" "#PWR46"
+			(at 281.94 193.04 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "a281e0f7-f8cc-44c9-a768-5cd91e2a381e")
+		(property "Value" "+3V3"
+			(at 281.94 191.77 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "4de3dbd2-b1f9-4932-81b3-5671f89f26b3")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR46")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "+3V3"
+	(symbol
+		(lib_id "power:+3V3")
 		(at 281.94 100.33 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "d34da4ed-50b5-4f45-8cac-ec6343c5bf06")
+		(property "Reference" "#PWR47"
+			(at 281.94 96.52 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "d552638d-d2b2-451c-9e9b-daf7ffcde8e9")
+		(property "Value" "+3V3"
+			(at 281.94 95.25 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "66258541-af87-49eb-9cb4-9995bf8b4eaa")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR47")
+					(unit 1)
+				)
+			)
+		)
 	)
 	(label "LED_A"
 		(at 281.94 113.03 0)
@@ -6285,15 +7605,45 @@
 		)
 		(uuid "5b0ecd47-12a9-4e7c-aee1-c15801503d7c")
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 293.37 106.68 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "4096f269-9388-416e-93e4-dd297579d526")
+		(property "Reference" "#PWR48"
+			(at 293.37 100.33 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "02974b19-f886-421c-924d-fefb97149101")
+		(property "Value" "GND"
+			(at 293.37 111.76 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "1e1f8fdf-253a-4715-9fe6-d788a2c22bf4")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR48")
+					(unit 1)
+				)
+			)
+		)
 	)
 	(label "LED_A"
 		(at 306.07 106.68 0)
@@ -6305,35 +7655,85 @@
 		)
 		(uuid "e0d0d5b0-a1dd-4a5f-a6b5-b60fabd868cf")
 	)
-	(label "GND"
+	(symbol
+		(lib_id "power:GND")
 		(at 43.18 254 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "c0b871bf-1724-4bed-adff-2fcc7d590906")
+		(property "Reference" "#PWR49"
+			(at 43.18 247.65 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "beb51481-0541-410b-891b-e03d42c7a865")
-	)
-	(label "+3V3"
-		(at 43.18 259.08 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(property "Value" "GND"
+			(at 43.18 259.08 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
 			)
-			(justify left bottom)
 		)
-		(uuid "7e5024a5-a414-46aa-80b0-216819867d83")
+		(pin "1"
+			(uuid "06a56653-3f52-47de-9245-faa8c7f6d83d")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR49")
+					(unit 1)
+				)
+			)
+		)
 	)
-	(label "VBUS"
+	(symbol
+		(lib_id "power:VBUS")
 		(at 43.18 264.16 0)
-		(effects
-			(font
-				(size 1.27 1.27)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "a6189b58-7fb7-4597-9177-4f79dcbb584a")
+		(property "Reference" "#PWR50"
+			(at 43.18 260.35 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
 			)
-			(justify left bottom)
 		)
-		(uuid "af84e601-0c70-48e2-bbdd-5e00ccbecdc1")
+		(property "Value" "VBUS"
+			(at 43.18 259.08 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "a0177351-d267-428b-a520-08db82a93c7a")
+		)
+		(instances
+			(project "usbbuck4"
+				(path "/d7b09d7b-cdbe-4a27-892b-d932c5bd7013"
+					(reference "#PWR50")
+					(unit 1)
+				)
+			)
+		)
 	)
 	(no_connect
 		(at 220.98 119.38)

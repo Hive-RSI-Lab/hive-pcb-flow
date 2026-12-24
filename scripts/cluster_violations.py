@@ -51,14 +51,40 @@ FIXER_HINTS = {
     "insufficient_transition_vias": "router",
     "undersized_track": "router", "pour_neckdown": "router",
     "decoupler_distance": "placement", "decoupler_loop": "placement",
+    "pin_cap_far": "placement", "pin_cap_return": "schematic",
     "gnd_stub_long": "placement", "metadata_mismatch": "schematic",
     "diffpair_skew": "router", "diffpair_uncoupled": "router",
     "diffpair_via_asymmetry": "router", "diffpair_missing_net": "schematic",
     "diffpair_open_trunk": "router", "diffpair_width_imbalance": "router",
     "creepage": "placement", "plane_missing": "plane",
+    "debug_vtref_open": "schematic", "debug_vtref_rail": "schematic",
     # a voltage_pairs entry below its own nets' declared voltage: the fix is
     # the constraints entry (raise it or give a why), not the copper
     "creepage_pair_understated": "review",
+    # #1585: no DRU rule holds an HV net (rules_gen's job, an input), a net
+    # declared negative that is a return (constraints), and a gap inside
+    # the etch tolerance of its requirement (copper, like creepage)
+    "hv_net_unruled": "review", "creepage_return_negative": "review",
+    "hv_margin_thin": "placement",
+    # #1586 (check_current layout checks): copper the router or the pour
+    # owns, a test point placement moves, a stale constraints override, and
+    # an entry pad or connector to choose
+    "relief_on_power_pad": "plane", "etch_derated_track": "router",
+    "pour_neck_pad": "router", "stale_override": "review",
+    "entry_wire_undersized": "parts", "switch_node_spur": "placement",
+    "switch_node_proximity": "router", "regulator_gnd_single_via": "router",
+    # #1623 (check_current): the planned pours against the board; a region
+    # off the outline is the constraints entry to fix, not the copper
+    "plane_region_off_board": "review", "plane_not_poured": "plane",
+    "plane_pour_short": "plane",
+    # #1587 (check_esd): a magjack pin outside the transformer needs a clamp
+    # or a shunt C at the pin, a schematic addition
+    "magjack_led_unprotected": "schematic",
+    # #1590 (check_mate_pins): a pin-1 mark at the wrong end is a footprint
+    # fix; a plug that lands a rail on ground one pin over or turned round
+    # wants a keyed part or a reordered pinout; twin terminals want a label
+    "mate_pin1_mark_mismatch": "library", "mate_shift_hazard": "schematic",
+    "mate_reverse_hazard": "schematic", "terminal_rail_unlabelled": "silk",
     "thermal_area": "plane", "thermal_vias": "router",
     "silk_over_pad": "silk", "silk_illegible": "silk", "silk_thin": "silk",
     "silk_misattributed": "silk", "route_style": "router",
@@ -78,18 +104,31 @@ FIXER_HINTS = {
     "rating_no_datasheet_read": "parts",
     "rating_listing_disagrees": "parts",
     "rating_over_clamp": "schematic",
+    "driver_uvlo_margin": "schematic",
+    "reset_threshold_in_range": "schematic",
     # sim gate (sim_run.py) - a failed bound is a schematic-value defect;
     # engine/measure trouble needs triage, not a copper fixer
     "sim_bound_fail": "schematic", "sim_measure_missing": "review",
     "sim_engine_error": "review",
     # S9 placement legality
     "courtyard_overlap": "placement", "outside_outline": "placement",
+    # no room for a power path's copper: a part moves (#1874). Copper that is
+    # drawn and too thin is the router's, unless power_width.py says placement
+    "power_corridor_narrow": "placement", "power_corridor_shared": "placement",
+    "path_open": "router", "path_capacity": "router",
+    "path_shared": "router", "source_unknown": "review",
+    "input_unfused": "review",
+    "usb_dp_dm_swapped": "schematic",
     "edge_violation": "placement", "keepout_violation": "placement",
     "courtyard_missing": "placement", "seed_unplaced": "placement",
     "mating_faces_inward": "placement", "mating_mouth_inset": "placement",
     "mating_zone_blocked": "placement",
+    # a USB mouth within the inset limit but not near flush (#1615)
+    "mating_mouth_recessed": "placement",
     "mating_direction_unknown": "placement",
     "mating_mouth_disagrees": "library",
+    # silk entry arrows off the mouth face: fix the library footprint
+    "mating_silk_arrow_face": "library",
     "mating_mate_misaligned": "placement",
     # a placement.mates entry in constraints.json that cannot be used
     "mating_mate_invalid": "review",

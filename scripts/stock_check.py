@@ -10,6 +10,16 @@ unknown to JLC, mismatched, or not checkable (a source down) fails: unknown
 is never a pass. bom_cpl.py runs this on every fab run it makes live; run it
 again right before the order, since stock moves daily.
 
+A row JLC is short of or doesn't know, whose MPN an authorized distributor
+holds in full (lib/keyless_stock.py, asked live), is `global_sourcing`
+instead (#1550): JLC can buy it in through Global Sourcing for the
+assembly order, or it can be consigned. That is not a pass: JLC reviews the
+request in 1-3 business days, buys in about 9-20 more, wants the part paid
+within one hour of the quote, and nothing paid can be cancelled or returned
+(https://jlcpcb.com/help/article/How-to-use-JLCPCB-Global-Sourcing-Parts-Service).
+The row keeps JLC's own answer in `jlc_status` and the distributor's in
+`sourcing`; the ledger still records JLC's stock as failed.
+
 The MPN a row is compared with comes from the workspace's parts data (parts/
 parts.json, parts/<LCSC>.json - distributor_bom.lcsc_index); a passive with
 no MPN is matched by its value in JLC's description.
@@ -38,7 +48,8 @@ CLI:
   stock_check.py --mpn --bom fab/out/BOM-US.csv [--boards 5]
                  [--country US] [--brokers] [--out report.json]
 Exit 0 every row ok / 1 a row blocks the order / 2 error (no BOM, no
-LCSC column, or with --mpn no MPN column). HWDE_STOCK_OFFLINE=1 refuses
+LCSC column, or with --mpn no MPN column) / 3 nothing blocks but a row
+needs Global Sourcing or consigning (status `global_sourcing`). HWDE_STOCK_OFFLINE=1 refuses
 (exit 2): this check is live or it is nothing.
 """
 from __future__ import annotations
@@ -160,11 +171,46 @@ def mpn_index(parts_dir: Path | None) -> dict[str, dict]:
     return distributor_bom.lcsc_index(parts_dir)
 
 
+GS_TERMS = ("JLC Global Sourcing can buy it in for the assembly order (or "
+            "consign it): 1-3 business days of review, about 9-20 of "
+            "purchasing, payment within one hour of the quote, and nothing "
+            "paid can be cancelled or returned")
+SOURCEABLE = ("short", "not_found")      # JLC's answers Global Sourcing covers
+
+
+def global_sourcing(v: dict, sourcing_fetch, cache=None) -> dict:
+    """A short/not_found row whose MPN an authorized distributor holds in
+    full becomes `global_sourcing`; any other answer leaves it as it was."""
+    if v.get("status") not in SOURCEABLE or not v.get("mpn"):
+        return v
+    import keyless_stock
+    try:
+        d = keyless_stock.judge(v["mpn"], v["need"], fetch=sourcing_fetch,
+                                cache=cache)
+    except Exception:  # noqa: BLE001 (a lookup that fails changes nothing)
+        return v
+    if d.get("status") != "ok":
+        return v
+    return {**v, "status": "global_sourcing", "jlc_status": v["status"],
+            "sourcing": {k: d.get(k) for k in ("best", "price", "source",
+                                               "url")},
+            "why": f"JLC: {v['why']}; {d['why']}. {GS_TERMS}"}
+
+
 def check_rows(rows: list[dict], boards: int = DEFAULT_BOARDS,
                mpns: dict | None = None, fetch=None,
-               jobs: int = 6) -> dict:
-    """{status, boards, rows[], blocking[], counts{}} for BOM rows (dicts
-    with Comment, LCSC and refs or Designator)."""
+               jobs: int = 6, sourcing_fetch=None) -> dict:
+    """{status, boards, rows[], blocking[], global_sourcing[], counts{}} for
+    BOM rows (dicts with Comment, LCSC and refs or Designator).
+
+    sourcing_fetch asks the keyless distributor pages about a row JLC can't
+    supply; a live run (no fetch given) asks them live, and a run with an
+    injected fetch and no sourcing_fetch doesn't ask."""
+    cache = None
+    if sourcing_fetch is None and fetch is None:
+        import keyless_stock
+        sourcing_fetch = keyless_stock.http_text
+        cache = keyless_stock.cache_dir()
     fetch = fetch or stocklib.http_fetch
     mpns = mpns or {}
 
@@ -179,6 +225,8 @@ def check_rows(rows: list[dict], boards: int = DEFAULT_BOARDS,
                                footprint=r.get("Footprint", ""))
         v["refs"] = refs
         v["comment"] = r.get("Comment", "")
+        if sourcing_fetch is not None:
+            v = global_sourcing(v, sourcing_fetch, cache)
         return v
 
     with cf.ThreadPoolExecutor(max_workers=max(1, jobs)) as ex:
@@ -187,19 +235,26 @@ def check_rows(rows: list[dict], boards: int = DEFAULT_BOARDS,
     for v in verdicts:
         counts[v["status"]] = counts.get(v["status"], 0) + 1
     blocking = [v for v in verdicts if v["status"] in stocklib.BLOCKING]
-    return {"status": "fail" if blocking else "pass", "boards": boards,
+    gs = [v for v in verdicts if v["status"] == "global_sourcing"]
+    return {"status": "fail" if blocking else
+            "global_sourcing" if gs else "pass", "boards": boards,
             "checked_at": stocklib.now(), "counts": counts,
             "rows": verdicts,
             "blocking": [{"lcsc": v["lcsc"], "refs": v["refs"],
                           "status": v["status"], "why": v["why"]}
-                         for v in blocking]}
+                         for v in blocking],
+            "global_sourcing": [{"lcsc": v["lcsc"], "mpn": v["mpn"],
+                                 "refs": v["refs"], "status": v["status"],
+                                 "why": v["why"]} for v in gs]}
 
 
 def violations(result: dict) -> list[dict]:
-    """bom_cpl-style violations, one per blocking row."""
+    """bom_cpl-style violations, one per blocking or global_sourcing row
+    (Global Sourcing is not a pass: days and a no-cancel payment)."""
     return [{"kind": f"bom_stock_{b['status']}", "refs": b["refs"],
              "lcsc": b["lcsc"], "message": f"{b['lcsc']}: {b['why']}"}
-            for b in result.get("blocking") or []]
+            for b in (result.get("blocking") or [])
+            + (result.get("global_sourcing") or [])]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -272,7 +327,10 @@ def _finish(res: dict, out: str | None) -> int:
         print(f"stock_check: BLOCKS {','.join(b['refs'])} "
               f"{b['lcsc'] or b.get('mpn', '')} "
               f"[{b['status']}]: {b['why']}", file=sys.stderr)
-    return 1 if res["blocking"] else 0
+    for b in res.get("global_sourcing") or []:
+        print(f"stock_check: GLOBAL SOURCING {','.join(b['refs'])} "
+              f"{b['lcsc']} {b['mpn']}: {b['why']}", file=sys.stderr)
+    return 1 if res["blocking"] else 3 if res.get("global_sourcing") else 0
 
 
 if __name__ == "__main__":

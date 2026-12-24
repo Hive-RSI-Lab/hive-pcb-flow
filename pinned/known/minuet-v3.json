@@ -6877,8 +6877,8 @@
     104.57
    ],
    "kind": "esd_corridor_coupled",
-   "verdict": "real",
-   "reason": "CC1 runs 0.3 mm beside the USB D- stretch from J6 to D2 and is itself unclamped: a D- strike couples ~9 V into the CC pin"
+   "verdict": "false",
+   "reason": "CC1 runs 0.3 mm beside the USB D- stretch from J6 to D2, but it reaches only J6 and its 5.1k pull-down R18: no IC pin to hurt (#1581 item 2). Its own lack of a clamp stays a real esd_unclamped hit"
   },
   {
    "gate": "dfm",
@@ -6931,6 +6931,169 @@
    "kind": "dfm_copper_to_edge",
    "verdict": "?",
    "reason": ""
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "GPIO4",
+   "refs": [
+    "J2"
+   ],
+   "pos": [
+    98.8,
+    91.275
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "Added by #1856's triage: JST XH B2B-XH-A, checked since #1856. J2 is labelled THERMISTOR: the fan's built-in 10 K NTC (schematic note) on a short lead inside the fan housing, not a field wire"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "Net-(J3-Pin_1)",
+   "refs": [
+    "J3"
+   ],
+   "pos": [
+    109.0,
+    92.25
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "Added by #1856's triage: JST XH B2B-XH-A, checked since #1856. J3 is labelled RAIN: the rain-sensor electrodes are 'exposed to the environment' (schematic note), so the lead leaves the housing to a touched surface; R13 (100K) limits current but nothing clamps the pin"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "LOCK",
+   "refs": [
+    "J5"
+   ],
+   "pos": [
+    97.25,
+    36.0
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "real",
+   "reason": "Added by #1856's triage: JST XH B2B-XH-A, checked since #1856. J5 is labelled LOCK: the safety-lock input on the top sheet's EXPANSION PORT section ('while the input is tied to ground, stops the fan, closes the lid, and inhibits operation'), a switch the installer wires in from outside; nothing clamps it"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/lid/OUT1",
+   "refs": [
+    "J9"
+   ],
+   "pos": [
+    108.9625,
+    73.5
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "Added by #1856's triage: JST XH B2B-XH-A, checked since #1856. J9 is labelled LID MOTOR: the 12 V lid motor on the internal motor harness, driven by U6 (DRV8876) whose output FETs' body diodes return a strike to VM/GND, as J8's fan phases"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "/lid/OUT2",
+   "refs": [
+    "J9"
+   ],
+   "pos": [
+    108.9625,
+    71.0
+   ],
+   "kind": "esd_unclamped",
+   "verdict": "false",
+   "reason": "Added by #1856's triage: JST XH B2B-XH-A, checked since #1856. J9 is labelled LID MOTOR: the 12 V lid motor on the internal motor harness, driven by U6 (DRV8876) whose output FETs' body diodes return a strike to VM/GND, as J8's fan phases"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "XIO6",
+   "refs": [
+    "J10",
+    "U3"
+   ],
+   "pos": [
+    68.612,
+    60.388
+   ],
+   "kind": "esd_header_unclamped",
+   "verdict": "false",
+   "reason": "J10 is the on-board keypad header (same nets as J11/J12): internal to the fan housing"
+  },
+  {
+   "gate": "verify",
+   "check": "check_esd",
+   "net": "SDA",
+   "refs": [
+    "J7",
+    "U3"
+   ],
+   "pos": [
+    38.4,
+    102.5
+   ],
+   "kind": "esd_header_unclamped",
+   "verdict": "false",
+   "reason": "Qwiic JST SH port: short harness to a module inside the housing"
+  },
+  {
+   "gate": "verify",
+   "check": "check_mounting",
+   "net": "BOOT",
+   "refs": [],
+   "pos": [
+    45.0,
+    100.0
+   ],
+   "kind": "copper_under_washer",
+   "verdict": "?",
+   "reason": "the only marks round this 4 mm hole are the designer's 10 mm circles on the back courtyard, and the copper is on the front; the files don't say whether a metal screw head sits there"
+  },
+  {
+   "gate": "verify",
+   "check": "check_mounting",
+   "net": "+12V",
+   "refs": [],
+   "pos": [
+    100.0,
+    45.0
+   ],
+   "kind": "copper_under_washer",
+   "verdict": "?",
+   "reason": "the only marks round this 4 mm hole are the designer's 10 mm circles on the back courtyard, and the copper is on the front; the files don't say whether a metal screw head sits there"
+  },
+  {
+   "gate": "verify",
+   "check": "check_mounting",
+   "net": null,
+   "refs": [
+    "C19"
+   ],
+   "pos": [
+    107.1625,
+    67.225
+   ],
+   "kind": "mlcc_flex_zone",
+   "verdict": "?",
+   "reason": "an 0805 at 4.8 mm, just inside the 5 mm rule; the files don't say how the board leaves its panel, or whether the part has a soft termination"
+  },
+  {
+   "gate": "verify",
+   "check": "check_mounting",
+   "net": null,
+   "refs": [
+    "C9"
+   ],
+   "pos": [
+    39.8888,
+    88.3106
+   ],
+   "kind": "mlcc_flex_zone",
+   "verdict": "real",
+   "reason": "an 0805 ceramic lying end-on to the board edge with its pad 0.8 mm from it, where 5 mm is the usual rule"
   }
  ]
 }

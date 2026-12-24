@@ -241,6 +241,26 @@ def test_typec_dp_pins_not_joined_fail(tmp_path):
     assert _kinds(p) == ["usb_c_orientation"]
 
 
+def test_power_only_typec_is_not_one_way_up(tmp_path):
+    """#1573: a PD sink with all four D+/D- pins unconnected carries no
+    data, so the join rule has nothing to judge; one side wired still
+    fails."""
+    comps, nets = _typec()
+    del comps["U8"]
+    del nets["/USB_DP"], nets["/USB_DM"]
+    for pin, name in (("A6", "DP1"), ("B6", "DP2"), ("A7", "DN1"),
+                      ("B7", "DN2")):
+        nets[f"unconnected-(J1-{name}-Pad{pin})"] = [
+            ("J1", pin, f"{name}_{pin}")]
+    assert _kinds(_run(tmp_path, comps, nets)) == []
+    # planted twin: A6/A7 wired to a PHY, B6/B7 left open
+    comps["U8"] = "CH340B"
+    del nets["unconnected-(J1-DP1-PadA6)"], nets["unconnected-(J1-DN1-PadA7)"]
+    nets["/USB_DP"] = [("J1", "A6", "DP1_A6"), ("U8", "5", "UD+_5")]
+    nets["/USB_DM"] = [("J1", "A7", "DN1_A7"), ("U8", "6", "UD-_6")]
+    assert _kinds(_run(tmp_path, comps, nets)) == ["usb_c_orientation"] * 2
+
+
 def test_cypd3177_is_its_own_rd(tmp_path):
     """Infineon 002-25383 Table 15: Rd and the dead-battery Rd are inside."""
     assert _kinds(_run(tmp_path, *_typec("CYPD3177-24LQXQ", rd=None))) == []
@@ -319,6 +339,28 @@ def test_hub_ports_on_a_dual_usba_are_read_port_by_port(tmp_path):
     assert _kinds(p) == ["usb_dm_pullup"]
 
 
+def test_ch334_hub_needs_nothing_outside_on_either_side(tmp_path):
+    """CH334/335 datasheet V3.0: the hub has its own 1.5 k upstream
+    pull-up and downstream pull-downs, and WCH's schematics put nothing
+    on DPU/DMU or DP1-4/DM1-4 (#1654). CH334P pins: DMU 11, DPU 12, DM1 9,
+    DP1 10."""
+    up = ("CH334P", ("12", "DPU_12"), ("11", "DMU_11"))
+    p = _run(tmp_path, *_micro(*up))
+    assert _kinds(p) == []
+    p = _run(tmp_path, *_micro(*up, series={"D+": ("R1", "22R"),
+                                            "D-": ("R2", "22R")}))
+    assert _kinds(p) == ["usb_series_r_unwanted"] * 2
+    assert "CH334DS1" in p["violations"][0]["msg"]
+    p = _run(tmp_path, *_micro(*up, pullup=("R3", "1k5")))
+    assert _kinds(p) == ["usb_dp_pullup_extra"]
+    down = ("CH334P", ("10", "DP1_10"), ("9", "DM1_9"))
+    assert _kinds(_run(tmp_path, *_micro(*down))) == []
+    # CH335F shares the datasheet; CH330 is another part
+    assert _kinds(_run(tmp_path, *_micro("CH335F", *up[1:]))) == []
+    assert _kinds(_run(tmp_path, *_micro("CH330N", *up[1:]))) == [
+        "usb_phy_unknown"]
+
+
 def test_a_dual_usba_is_not_a_typec_receptacle(tmp_path):
     """D+1 and D+2 are two ports, not one port's two rows of pins."""
     assert _kinds(_run(tmp_path, *_dual_usba(open2=True))) == []
@@ -345,7 +387,8 @@ def test_joins_verify_all():
 
 def test_every_row_names_its_source():
     kb = check_usb_phy.load_kb()
-    for row in kb["phys"] + kb["cc_sinks"] + kb["chokes"]:
+    for row in (kb["phys"] + kb["cc_sinks"] + kb["chokes"]
+                + kb["pd_sink_switches"]):
         assert row.get("source"), row["name"]
     for row in kb["chokes"]:
         pads = [p for w in row["windings"] for p in w]
@@ -361,3 +404,150 @@ def test_usb3320_ulpi_phy_is_known(tmp_path):
     p = _run(tmp_path, *_micro("USB3320C-EZK", ("18", "DP_18"),
                                ("19", "DM_19"), pullup=("R3", "1k5")))
     assert "usb_phy_unknown" not in _kinds(p) and _kinds(p)
+
+
+def _pd_sink(switched=False, en_open=True, loads=("U5",)):
+    """#1570: a 30 W amp on a USB-C PD input. U4 STUSB4500 senses VBUS on
+    VBUS_VS_DISCH; VBUS_EN_SNK either drives Q1 (a PMOS from VBUS to
+    VBUS_SW) or is left open; U5 TPA3116D2 and U6 a buck sit on whichever
+    net `switched` picks."""
+    comps, nets = _typec()
+    del comps["U8"], nets["/USB_DP"], nets["/USB_DM"]
+    comps.update({"U4": "STUSB4500QTR", "D1": "SMBJ24A",
+                  "U5": "TPA3116D2", "U6": "TPS54331"})
+    # VDD on VBUS, VBUS_VS_DISCH behind ST's 1 k discharge resistor
+    comps["R40"] = "1k"
+    nets["VBUS"] += [("U4", "24", "VDD"), ("R40", "1", ""), ("D1", "1", "K")]
+    nets["/PD_VS"] = [("R40", "2", ""), ("U4", "18", "VBUS_VS_DISCH")]
+    loadnet = "VBUS"
+    if switched:
+        comps["Q1"] = "AO3401A"
+        comps["R30"] = "100k"
+        nets["VBUS"] += [("Q1", "2", "S"), ("R30", "1", "")]
+        nets["VBUS_SW"] = [("Q1", "3", "D")]
+        loadnet = "VBUS_SW"
+    if en_open:
+        nets["unconnected-(U4-VBUS_EN_SNK-Pad16)"] = [
+            ("U4", "16", "VBUS_EN_SNK")]
+    else:
+        nets["/EN_SNK"] = [("U4", "16", "VBUS_EN_SNK")]
+        if switched:
+            nets["/EN_SNK"] += [("Q1", "1", "G"), ("R30", "2", "")]
+        else:   # read by an MCU instead
+            comps["U9"] = "ESP32-S3-WROOM-1"
+            nets["/EN_SNK"].append(("U9", "5", "IO5"))
+    for ref, pin in (("U5", "PVCC"), ("U6", "VIN")):
+        if ref in loads:
+            nets[loadnet].append((ref, "1", pin))
+        else:
+            del comps[ref]
+    return comps, nets
+
+
+def test_pd_sink_enable_open_with_amp_on_raw_vbus_warns(tmp_path):
+    """#1570's measure: U4 VBUS_EN_SNK unconnected, the TPA3116D2 (and a
+    buck) straight on VBUS."""
+    p = _run(tmp_path, *_pd_sink(loads=("U5", "U6")))
+    assert _kinds(p) == ["usb_pd_sink_switch_unused"]
+    v = p["violations"][0]
+    assert v["pin"] == "VBUS_EN_SNK"
+    assert v["refs"] == ["U4", "U5", "U6"]   # the TVS D1 is no load
+    assert "TPA3116D2" in v["msg"] and "20 V 1.0 A" in v["bringup"]
+    f = p["checked"][0]["pd_switches"][0]
+    assert f["enable_open"] and f["raw_vbus_loads"] == ["U5", "U6"]
+
+
+def test_pd_sink_enable_driving_a_pmos_passes(tmp_path):
+    p = _run(tmp_path, *_pd_sink(switched=True, en_open=False))
+    assert _kinds(p) == []
+    f = p["checked"][0]["pd_switches"][0]
+    assert f["raw_vbus_loads"] == [] and f["enable_drives"] == ["Q1", "R30"]
+
+
+def test_pd_sink_enable_open_with_nothing_on_raw_vbus_passes(tmp_path):
+    """The loads already sit behind a switch something else drives."""
+    assert _kinds(_run(tmp_path, *_pd_sink(switched=True))) == []
+
+
+def test_pd_sink_enable_wired_but_loads_on_raw_vbus_passes(tmp_path):
+    """VBUS_EN_SNK to an MCU or a POWER_OK-style flag is a design choice
+    this rule doesn't judge; only the open pin is the miss."""
+    assert _kinds(_run(tmp_path, *_pd_sink(en_open=False))) == []
+    # a pin that goes to a net of its own, touching nothing else, is open
+    comps, nets = _pd_sink(en_open=False)
+    del comps["U9"]
+    nets["/EN_SNK"] = [("U4", "16", "VBUS_EN_SNK")]
+    assert _kinds(_run(tmp_path, comps, nets)) == \
+        ["usb_pd_sink_switch_unused"]
+
+
+# --- D+/D- swapped at the PHY (#1636) ---------------------------------------
+
+S3 = "ESP32-S3-WROOM-1"
+
+
+def _swap(payload):
+    return [v for v in payload["violations"]
+            if v["kind"] == "usb_dp_dm_swapped"]
+
+
+def test_swapped_pair_fails_and_straight_pair_passes(tmp_path):
+    for i, (phy, dp, dm) in enumerate((
+            F103,
+            ("STM32F405RGT6", ("36", "PB15_36"), ("35", "PB14_35")),
+            ("CH340C", ("5", "UD+_5"), ("6", "UD-_6")),
+            ("RP2040", ("47", "USB_DP_47"), ("46", "USB_DM_46")),
+            ("LPC1768", ("29", "USB_D+_29"), ("30", "USB_D-_30")),
+            ("USB3320C-EZK", ("18", "DP_18"), ("19", "DM_19")),
+            ("CH334F", ("4", "DPU_4"), ("5", "DMU_5")),
+            ("ESP32-C3-MINI-1", ("27", "IO19_27"), ("26", "IO18_26")),
+            (S3, ("14", "IO20_14"), ("13", "IO19_13")),
+            (S3, ("14", "GPIO20/USB_D+_14"), ("13", "GPIO19/USB_D-_13")))):
+        d = tmp_path / str(i)
+        d.mkdir()
+        assert _swap(_run(d, *_micro(phy, dp, dm))) == [], phy
+        hits = _swap(_run(d, *_micro(phy, dm, dp)))
+        assert len(hits) == 1, phy        # one finding for the pair, not two
+        assert hits[0]["severity"] == "error"
+        assert sorted(hits[0]["refs"]) == ["J1", "U1"]
+        assert hits[0]["pins"] == [dm[0], dp[0]]
+
+
+def test_swap_is_seen_through_series_resistors_and_a_choke(tmp_path):
+    p = _run(tmp_path, *_micro("RP2040", ("46", "USB_DM_46"),
+                               ("47", "USB_DP_47"),
+                               series={"D+": ("R1", "27R"),
+                                       "D-": ("R2", "27R")}))
+    assert _kinds(p) == ["usb_dp_dm_swapped"]
+    p = _run(tmp_path, *_choked(F103[0], F103[2], F103[1]))
+    assert len(_swap(p)) == 1
+    # a turned choke is a short, named as that and not as a swap too
+    p = _run(tmp_path, *_choked(F103[0], F103[1], F103[2],
+                                pins=("1", "4", "2", "3")))
+    assert _swap(p) == []
+
+
+def test_swap_on_a_hub_that_can_swap_back_is_a_warning(tmp_path):
+    up = ("31", "USBDP_UP_31"), ("30", "USBDM_UP_30")
+    assert _swap(_run(tmp_path, *_micro("USB2514B-AEZC", *up))) == []
+    hit, = _swap(_run(tmp_path, *_micro("USB2514B-AEZC", *up[::-1])))
+    assert hit["severity"] == "warning"
+    assert "FAh" in hit["msg"]
+
+
+def test_swap_needs_a_pin_that_says_which_line_it_is(tmp_path):
+    """An unknown part, an ESD array and a pin with no D+/D- mark say
+    nothing about the pair."""
+    for phy, dp, dm in (("XYZ123", ("1", "D-_1"), ("3", "D+_3")),
+                        ("USBLC6-2SC6", ("1", "D-_1"), ("3", "D+_3")),
+                        ("CH340C", ("5", "TXD_5"), ("6", "RXD_6"))):
+        assert _swap(_run(tmp_path, *_micro(phy, dp, dm))) == []
+
+
+def test_pin_line_reads_names_part_by_part():
+    kb = check_usb_phy.load_kb()
+    hub = check_usb_phy.row_for(kb["phys"], "USB2514B")
+    assert check_usb_phy.pin_line(hub, "USBDM_DN1/PRT_DIS_M1") == "D-"
+    assert check_usb_phy.pin_line(hub, "USBDP_DN4/PRT_DIS_P4") == "D+"
+    assert check_usb_phy.pin_line(hub, "D+/D-") is None
+    assert check_usb_phy.pin_line(hub, "VDD33") is None

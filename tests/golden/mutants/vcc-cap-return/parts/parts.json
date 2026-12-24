@@ -1,0 +1,18 @@
+{
+  "parts": [
+    {
+      "ref_prefix_hint": "Q",
+      "mpn": "PLANTED-PFET",
+      "lcsc": "C9999926",
+      "value": "P-FET",
+      "package": "t",
+      "attributes": [
+        {
+          "name": "Gate Charge(Qg)",
+          "value": "44nC@10V"
+        }
+      ],
+      "role": "Q98 buck switch"
+    }
+  ]
+}

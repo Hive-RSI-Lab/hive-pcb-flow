@@ -42,6 +42,14 @@
 #                         follows main at every merge) whenever it can see
 #                         it and both pin the same requirements.lock, so
 #                         only a lock change needs a new publish.
+#   pcb-flow usage-estimate [--json]  the usage a board job posts before its first
+#                         design step: each step's planned model and what past
+#                         board jobs here spent on it, "no data yet" for a step
+#                         none reached (bin/usage_estimate.py; stdlib, no venv)
+#   pcb-flow connectors [--phase P] [--json]  the Hive connectors (accounts,
+#                         channels) each board step needs; a run asks for one
+#                         only when it reaches that step (bin/connectors.py;
+#                         stdlib, no venv)
 #   pcb-flow fpfix --lib DIR.pretty | --pcb BOARD  repair footprints (courtyard,
 #                         attr, body text...); it lives in scripts/lib/fpfix.py,
 #                         since other scripts import it as fpfix
@@ -118,6 +126,17 @@ if [ "${1:-}" = tools ]; then
 	shift
 	exec python3 "$here/bin/tools.py" "$@"
 fi
+# usage-estimate reads the run log and the boards' state.json (stdlib python, no
+# venv): a board job posts it before any tool is fetched.
+if [ "${1:-}" = usage-estimate ]; then
+	shift
+	exec python3 "$here/bin/usage_estimate.py" "$@"
+fi
+# connectors prints reference/step-connectors.json (stdlib python, no venv).
+if [ "${1:-}" = connectors ]; then
+	shift
+	exec python3 "$here/bin/connectors.py" "$@"
+fi
 # The score measures pcb-flow as it is, not as its shims patch it: every shim is
 # off for it and for the gates it runs.
 [ "${1:-}" = score ] && export HWDE_NO_SHIMS=1
@@ -135,7 +154,7 @@ if [ "${1:-}" = publish ]; then
 	rm -rf "$new"
 	trap 'rm -rf "$new"' EXIT
 	mkdir -p "$new"
-	(cd "$here" && tar cf - bin docs agents scripts reference requirements.lock ruff.toml module.json LICENSE NOTICE README.md) | (cd "$new" && tar xf -)
+	(cd "$here" && tar cf - --exclude=eng/tests bin docs agents eng scripts reference requirements.lock ruff.toml module.json LICENSE NOTICE README.md) | (cd "$new" && tar xf -)
 	"$uv" python install -q --install-dir "$new/python" --no-bin 3.14 >&2
 	find "$new/python" -maxdepth 1 -type l -exec rm {} + # absolute links to $new
 	py=$(ls -d "$new"/python/cpython-3.14.*/bin/python3.14 | sort -V | tail -n 1)
@@ -223,8 +242,17 @@ if [ -z "$own" ] && venv_stale; then
 		req=$(mktemp "$state/requirements.XXXXXX")
 		trap 'rm -f "$req"' EXIT
 		grep -v '^pywin32==' "$here/requirements.lock" >"$req"
+		q=-q
+		if [ -x "$py" ] && [ -n "${HWDE_VENV:-}" ]; then
+			# A venv the caller named may hold pins of its own (a version
+			# bench): say that the lock goes back in, and list what uv
+			# changes, so a bench never passes on the locked version
+			# unseen (#1647). A stamp keeps the venv as it is.
+			echo "pcb-flow: HWDE_VENV=$venv has no current .hwde-lock: installing requirements.lock into it; to keep its own pins, cp requirements.lock \"$venv/.hwde-lock\" first" >&2
+			q=
+		fi
 		[ -x "$py" ] || "$uv" venv -q --clear --python 3.14 "$venv" >&2
-		VIRTUAL_ENV=$venv "$uv" pip install -q -r "$req" >&2
+		VIRTUAL_ENV=$venv "$uv" pip install $q -r "$req" >&2
 		cp "$here/requirements.lock" "$venv/.hwde-lock.new"
 		mv "$venv/.hwde-lock.new" "$venv/.hwde-lock"
 	) 9>"$state/venv-build.lock"
@@ -350,7 +378,7 @@ test | test-slow | test-em | test-smoke)
 	x sh -c 'scratch=$1; shift; t0=$(date +%s)
 		TMPDIR=$scratch/tmp "$@"; rc=$? # the probes and scripts temp files too
 		rm -rf "$scratch"
-		echo "pcb-flow test: $(($(date +%s) - t0))s (scratch on ${scratch%/*})"
+		echo "pcb-flow test: $(($(date +%s) - t0))s, rc $rc (scratch on ${scratch%/*})"
 		exit $rc' sh "$scratch" \
 		"$py" -m pytest -m "$marks" --basetemp="$scratch/pytest" \
 		--durations=15 "$@"
@@ -364,6 +392,7 @@ lint)
 	# A published copy carries no tests/ (publish doesn't ship them): lint the
 	# code it does carry rather than fail on the missing folder.
 	dirs="scripts bin"
+	[ -d eng ] && dirs="eng $dirs"
 	[ -d tests ] && dirs="$dirs tests"
 	exec "$py" -m ruff check "$@" $dirs
 	;;
@@ -405,7 +434,7 @@ check)
 	esac
 	# The scripts that run KiCad over a whole board, the router or a sim.
 	case $s in
-	route_auto | route_critical | route_escape | route_tune | place_anneal | part_repair | gate | verify_all | bench | render | sim_run | sim_si | sim_solve | fab_export)
+	route_auto | route_critical | route_escape | route_tune | place_anneal | part_repair | gate | verify_all | bench | render | sim_run | sim_si | sim_solve | sim_blocks | fab_export)
 		heavy="pcb-flow $s" ;;
 	esac
 	x "$py" "$here/scripts/$s.py" "$@"

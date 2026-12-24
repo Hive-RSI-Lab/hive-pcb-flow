@@ -618,6 +618,72 @@ def test_mounting_hole_circle_is_not_the_outline(tmp_path):
         math.pi * 4, rel=0.01)
 
 
+def _edge_board(lines, fp):
+    return ('(kicad_pcb (version 20260206) (generator "test")\n'
+            '  (layers (0 "F.Cu" signal) (25 "Edge.Cuts" user))\n'
+            + "".join(f'  (gr_line (start {a} {b}) (end {c} {d})'
+                      ' (layer "Edge.Cuts"))\n' for a, b, c, d in lines)
+            + fp + ')\n')
+
+
+# a finger tab as KiCad's BUS_PCIexpress footprints draw it: 10 x 4 mm, open
+# at the top, with a key slot whose root is an arc
+_TAB = ((0, 0, 0, 4), (0, 4, 4, 4), (4, 4, 4, 1), (6, 1, 6, 4),
+        (6, 4, 10, 4), (10, 4, 10, 0))
+
+
+def _tab_fp(x, y, angle):
+    return (f'  (footprint "t:edge" (layer "F.Cu") (at {x} {y} {angle})\n'
+            '    (property "Reference" "J1" (at 0 0) (layer "F.SilkS"))\n'
+            + "".join(f'    (fp_line (start {a} {b}) (end {c} {d})'
+                      ' (layer "Edge.Cuts"))\n' for a, b, c, d in _TAB)
+            + '    (fp_arc (start 4 1) (mid 5 0) (end 6 1)'
+              ' (layer "Edge.Cuts")))\n')
+
+
+def test_card_edge_footprint_closes_the_outline(tmp_path):
+    """A PCIe card's own lines stop where the edge connector's footprint
+    takes over. The outline came back empty, and the place gate crashed on
+    its NaN bounds."""
+    p = tmp_path / "card.kicad_pcb"
+    p.write_text(_edge_board(
+        ((10, 30, 5, 30), (5, 30, 5, 0), (5, 0, 40, 0), (40, 0, 40, 30),
+         (40, 30, 20, 30)), _tab_fp(10, 30, 0)), encoding="utf-8")
+    bg = geom.BoardGeom.from_file(p)
+    want = 35 * 30 + 10 * 4 - 2 * 3 - math.pi / 2
+    assert bg.outline.bounds == pytest.approx((5, 0, 40, 34))
+    assert bg.outline.area == pytest.approx(want, rel=1e-3)
+    assert len(bg.outline_faces) == 1
+    assert bg.outline_items == {"gr_line": 5, "fp_line": 6, "fp_arc": 1}
+    # the same tab turned: at 90 degrees it points right, off x = 40
+    p.write_text(_edge_board(
+        ((40, 20, 40, 30), (40, 30, 5, 30), (5, 30, 5, 0), (5, 0, 40, 0),
+         (40, 0, 40, 10)), _tab_fp(40, 20, 90)), encoding="utf-8")
+    bg = geom.BoardGeom.from_file(p)
+    assert bg.outline.bounds == pytest.approx((5, 0, 44, 30))
+    assert bg.outline.area == pytest.approx(want, rel=1e-3)
+
+
+def test_footprint_slot_leaves_a_closed_outline_alone(tmp_path):
+    """A slot milled by a footprint is not a face of a board whose own lines
+    already close."""
+    slot = ('  (footprint "t:slot" (layer "F.Cu") (at 20 15)\n'
+            '    (property "Reference" "H1" (at 0 0) (layer "F.SilkS"))\n'
+            + "".join(f'    (fp_line (start {a} {b}) (end {c} {d})'
+                      ' (layer "Edge.Cuts"))\n' for a, b, c, d in
+                      ((-2, -1, 2, -1), (2, -1, 2, 1), (2, 1, -2, 1),
+                       (-2, 1, -2, -1))) + '  )\n')
+    p = tmp_path / "slot.kicad_pcb"
+    p.write_text(_edge_board(
+        ((0, 0, 40, 0), (40, 0, 40, 30), (40, 30, 0, 30), (0, 30, 0, 0)),
+        slot), encoding="utf-8")
+    bg = geom.BoardGeom.from_file(p)
+    assert bg.outline.area == pytest.approx(1200)
+    assert len(bg.outline_faces) == 1
+    assert bg.outline_items == {"gr_line": 4}
+    assert len(bg.edge_faces) == 2
+
+
 # #1165: easyeda2kicad's custom pads are `(gr_poly (pts ...) (width 0.1))` with
 # no fill token, and KiCad fills them in a KiCad 5-format file. A 2 x 2 mm
 # square poly on a 0.2 mm anchor, stroked 0.1 mm.

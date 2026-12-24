@@ -630,3 +630,104 @@ def test_hwde_led_test_schematic_carries_its_board_lcsc():
     syms = check_bom_sync.schematic_symbols(pcb.with_suffix(".kicad_sch"))
     assert {r: s["lcsc"] for r, s in syms.items()} == {
         "J1": "C492401", "C1": "C19666", "R1": "C23179", "D1": "C12624"}
+
+
+# #1583: parts.json against the schematic, and DNP marks without (dnp yes)
+
+def _sch_edit(pcb, ref, add=None, value=None):
+    """Give ref's placed symbol an extra property (name, text) and/or a new
+    Value, in the schematic beside pcb."""
+    sch = pcb.with_suffix(".kicad_sch")
+    text = sch.read_text(encoding="utf-8")
+    anchor = f'(property "Reference" "{ref}"'
+    ai = text.index(anchor)
+    start = text.rfind("\n\t(symbol", 0, ai)
+    end = text.index("\n\t(symbol", ai)
+    block = text[start:end]
+    if value is not None:
+        head, rest = block.split('(property "Value" "', 1)
+        block = head + f'(property "Value" "{value}"' + rest.split('"', 1)[1]
+    if add is not None:
+        block = block.replace(
+            anchor, f'(property "{add[0]}" "{add[1]}" (at 0 0 0))\n\t\t'
+            + anchor, 1)
+    sch.write_text(text[:start] + block + text[end:], encoding="utf-8")
+
+
+def test_parts_json_lcsc_against_the_schematic(tmp_path):
+    pcb = _workspace(tmp_path)
+    _sch_edit(pcb, "C1", add=("LCSC", "C14663"))
+    _sch_edit(pcb, "C2", add=("LCSC", "C14663"))
+    parts = tmp_path / "parts.json"
+    parts.write_text(json.dumps({"parts": [
+        {"refdes": ["C1"], "lcsc": "C1525"},
+        {"refdes": ["C2"], "lcsc": "c14663"},     # case aside: agrees
+        {"refdes": ["C3"], "lcsc": "C1525"}]}),   # no schematic number
+        encoding="utf-8")
+    viols, _ = _run(pcb, parts)
+    hit = _errors(viols, "bom_parts_mismatch")
+    assert [v["refs"] for v in hit] == [["C1"]]
+    assert "C14663 in the schematic but C1525 in parts.json" \
+        in hit[0]["msg"]
+
+
+def test_parts_json_value_against_the_schematic(tmp_path):
+    pcb = _workspace(tmp_path)        # C1..C4 are 100nF, R1 10k
+    parts = tmp_path / "parts.json"
+    parts.write_text(json.dumps({"parts": [
+        {"refdes": ["C1"], "lcsc": "C14663", "value": "0.1uF 50V"},
+        {"refdes": ["C2"], "lcsc": "C14663", "value": "1uF"},
+        {"refdes": ["R1"], "lcsc": "C25804", "value": "10K"},
+        {"refdes": ["C3"], "lcsc": "C14663", "value": "CC0603KRX7R9BB104"},
+        {"refdes": ["U1"], "lcsc": "C8734", "value": "STM32F103CBT6"}]}),
+        encoding="utf-8")
+    viols, _ = _run(pcb, parts)
+    # 0.1uF is 100nF and 10K is 10k, 1uF is not; an MPN for a value and an
+    # IC's name are free text, not compared
+    assert _refs(_errors(viols), "bom_parts_mismatch") == {"C2"}
+
+
+def test_a_ref_two_parts_lines_name_is_not_judged(tmp_path):
+    pcb = _workspace(tmp_path)
+    parts = tmp_path / "parts.json"
+    parts.write_text(json.dumps({"parts": [
+        {"refdes": ["C2"], "lcsc": "C14663", "value": "1uF"},
+        {"refdes": ["C2"], "lcsc": "C14663", "value": "2uF"}]}),
+        encoding="utf-8")
+    viols, _ = _run(pcb, parts)
+    assert _refs(viols, "bom_parts_mismatch") == set()
+
+
+def test_dnp_marks_without_the_native_flag_warn(tmp_path):
+    pcb = _workspace(tmp_path)
+    _sch_edit(pcb, "C2", value="DNP")
+    _sch_edit(pcb, "C3", add=("Populate", "0"))
+    _sch_edit(pcb, "C4", add=("DNP", "1"))
+    _sch_edit(pcb, "R1", add=("Description", "do not populate"))
+    viols, _ = _run(pcb)
+    hit = {v["refs"][0]: v for v in viols if v["kind"] == "bom_dnp_unflagged"}
+    assert set(hit) == {"C2", "C3", "C4"}      # a description is no mark
+    assert all(v["severity"] == "warning" for v in hit.values())
+    assert "Populate '0'" in hit["C3"]["msg"]
+    assert "would be placed" in hit["C2"]["msg"]
+    assert _errors(viols) == []
+
+
+def test_dnp_marks_with_the_native_flag_are_quiet(tmp_path):
+    pcb = _workspace(tmp_path, sch_dnp="C2", fab=False)
+    _sch_edit(pcb, "C2", value="DNP")
+    parts = tmp_path / "parts.json"
+    parts.write_text(json.dumps({"parts": [
+        {"refdes": ["C2"], "lcsc": "C14663", "refdes_class": {"C2": "dnp"}}]}),
+        encoding="utf-8")
+    viols, _ = _run(pcb, parts)
+    assert _refs(viols, "bom_dnp_unflagged") == set()
+    # parts.json says dnp but the symbol is still unflagged: the warning
+    # names KiCad's exports, not a placement
+    (tmp_path / "b").mkdir()
+    pcb2 = _workspace(tmp_path / "b", fab=False)
+    _sch_edit(pcb2, "C2", value="DNP")
+    viols, _ = _run(pcb2, parts)
+    hit = [v for v in viols if v["kind"] == "bom_dnp_unflagged"]
+    assert [v["refs"] for v in hit] == [["C2"]]
+    assert "KiCad's BOM and pos exports" in hit[0]["msg"]

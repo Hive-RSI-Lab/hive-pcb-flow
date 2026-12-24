@@ -11,6 +11,7 @@ Derived from LEARNINGS.md:
 from __future__ import annotations
 
 import json
+import math
 import re
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from pathlib import Path
 
 import pytest
 from shapely.geometry import Point
+from shapely.ops import unary_union
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
@@ -28,6 +30,62 @@ import _boards  # noqa: E402
 import check_current  # noqa: E402
 import geom  # noqa: E402
 
+
+
+def _kcl_body(two: bool, vias=None) -> str:
+    """STUB_BODY plus freewheel diode D5 from +3V3 to SW: one or two 1-via
+    stubs reach its one +3V3 pad, 2.4 mm apart (two clusters); `vias`
+    (x positions on y = 8) places them elsewhere."""
+    vias = vias or ((11.8,), (11.8, 14.2))[two]
+    return STUB_BODY + "".join(f"""  (via (at {x} 8) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "+3V3"))
+  (segment (start {x} 8) (end 13 8) (width 0.3) (layer "F.Cu") (net "+3V3"))
+""" for x in vias) + """  (footprint "t:D" (at 13 8)
+    (layer "F.Cu")
+    (property "Reference" "D5" (at 0 0 0))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "+3V3"))
+    (pad "2" smd rect (at 4 0) (size 1 1) (layers "F.Cu") (net "SW")))
+"""
+
+
+KCL_CONS = {"power": [{"net": "SW", "current_a": 0.4,
+                       "overrides": [{"current_a": 0.8}]}]}
+
+
+@pytest.fixture(scope="module")
+def kcl_bgs(tmp_path_factory):
+    return {two: _board(tmp_path_factory, f"kcl{int(two)}", _kcl_body(two))
+            for two in (False, True)}
+
+
+def test_stub_of_two_net_part_bounded_by_other_net_entry(kcl_bgs):
+    """D5 has no load_bound, but its other pad is on SW, whose entry
+    carries at most 0.8 A (the larger of current_a and its overrides): by
+    KCL that bounds the stub. Its two clusters share D5's one pad, so their
+    vias pool: 2 vias for 0.8 A pass."""
+    vs, facts = check_current.check_net(kcl_bgs[True], STUB_ENTRY, KCL_CONS)
+    assert [v["pos"] for v in vs
+            if v["kind"] == "insufficient_transition_vias"] == [[2.0, 5.0]]
+    stubs = [b for b in facts["leaf_branches"] if b["loads"] == ["D5"]]
+    assert [(b["pos"], b["current_a"], b["pooled_vias"]) for b in stubs] == [
+        ([11.8, 8.0], 0.8, 2), ([14.2, 8.0], 0.8, 2)]
+
+
+def test_single_via_stub_short_at_kcl_bound(kcl_bgs):
+    """One via for D5's 0.8 A is short: an error at the bound."""
+    vs, _ = check_current.check_net(kcl_bgs[False], STUB_ENTRY, KCL_CONS)
+    via = [v for v in vs if v["pos"] == [11.8, 8.0]
+           and v["kind"] == "insufficient_transition_vias"]
+    assert [(v["severity"], v["current_a"], v["required"]) for v in via] == [
+        ("error", 0.8, 2)]
+
+
+def test_two_net_part_without_entry_stays_unjudged(kcl_bgs):
+    """No power entry on SW: D5's draw is unknown and its stubs unjudged."""
+    vs, facts = check_current.check_net(kcl_bgs[True], STUB_ENTRY, {})
+    assert [v["pos"] for v in vs
+            if v["kind"] == "insufficient_transition_vias"] == [[2.0, 5.0]]
+    assert {tuple(u["pos"]) for u in facts["unjudged"]
+            if u["refs"] == ["D5"]} == {(11.8, 8.0), (14.2, 8.0)}
 
 # ---- synthetic boards (helper copied from tests/test_checks.py) ------------
 
@@ -225,6 +283,244 @@ def test_plane_fed_stub_undersized_for_its_load_is_error(stub_bg):
                and "advisory" not in v for v in bad)
     via = _kinds(bad, "insufficient_transition_vias")[0]
     assert via["required"] == 2 and "plane-fed stub" in via["msg"]
+
+
+def _ov(near, amps):
+    return [{"near": near, "radius_mm": 1.0, "current_a": amps}]
+
+
+CAP_TAP_BODY = STUB_BODY.replace(
+    '(property "Reference" "U2" (at 0 0 0))',
+    '(property "Reference" "C2" (at 0 0 0))\n'
+    '    (property "Value" "100nF" (at 0 0 0))')
+
+
+def test_leaf_cap_tap_inside_override_passes(tmp_path_factory):
+    """An override over C2's tap states the region's current, not C2's: the
+    one-via decoupling tap off the plane is left to check_decoupling, as it
+    is outside the override, not charged 1.5 A."""
+    bg = _board(tmp_path_factory, "planecapov", CAP_TAP_BODY)
+    for ov in ([], _ov([12, 5], 1.5)):
+        vs, facts = check_current.check_net(
+            bg, dict(STUB_ENTRY, overrides=ov))
+        assert [v["pos"] for v in _kinds(vs, "insufficient_transition_vias")
+                ] == [[2.0, 5.0]]
+        assert {"kind": "insufficient_transition_vias", "pos": [12.0, 5.0],
+                "refs": ["C2"], "why": "decoupling, 1 uF or less: "
+                "check_decoupling's"} in facts["unjudged"]
+
+
+def test_unbounded_tap_inside_override_stays_error(stub_bg):
+    """U2's draw is unknown: inside the override the tap is not let off as
+    unjudged; it keeps the override current."""
+    vs, _ = check_current.check_net(stub_bg, dict(
+        STUB_ENTRY, overrides=_ov([12, 5], 1.5)))
+    tap = [v for v in _kinds(vs, "insufficient_transition_vias")
+           if v["pos"] == [12.0, 5.0]]
+    assert len(tap) == 1 and tap[0]["severity"] == "error"
+    assert tap[0]["required"] == 3 and "advisory" not in tap[0]
+
+
+def test_series_transition_inside_override_stays_error(stub_bg):
+    """U1's via is the trunk that feeds the plane: inside an override it is
+    still judged at the override's 1.5 A and one via is short."""
+    vs, _ = check_current.check_net(stub_bg, dict(
+        STUB_ENTRY, loads={"U2": 0.1}, overrides=_ov([2, 5], 1.5)))
+    trunk = [v for v in _kinds(vs, "insufficient_transition_vias")
+             if v["pos"] == [2.0, 5.0]]
+    assert len(trunk) == 1 and trunk[0]["severity"] == "error"
+    assert trunk[0]["required"] == 3 and "1.50 A" in trunk[0]["msg"]
+    assert "advisory" not in trunk[0] and not trunk[0].get("source_stub")
+
+
+# ---- review of #1843: unknown loads, bulk caps and KCL sources in overrides
+
+def _island(x0, y0, x1, y1) -> str:
+    return f"""  (zone (net "+3V3") (layer "F.Cu")
+    (polygon (pts (xy {x0} {y0}) (xy {x1} {y0}) (xy {x1} {y1}) (xy {x0} {y1})))
+    (filled_polygon (layer "F.Cu")
+      (pts (xy {x0} {y0}) (xy {x1} {y0}) (xy {x1} {y1}) (xy {x0} {y1}))))
+"""
+
+
+_U1_VIA = ('  (via (at 2 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") '
+           '(net "+3V3"))\n')
+
+
+def _tap(vs, pos):
+    return [(v["severity"], v["required"]) for v in vs
+            if v["kind"] == "insufficient_transition_vias" and v["pos"] == pos]
+
+
+def test_pour_island_stitch_inside_override_stays_error(tmp_path_factory):
+    """P1: U2 hangs off an F.Cu pour island stitched to the plane by one via
+    inside a 1.5 A override. Nothing traced reaches the via, so its loads
+    are unknown, not 0 A: the override error stays."""
+    body = STUB_BODY.replace(
+        '  (segment (start 12 5) (end 16 5) (width 0.15) (layer "F.Cu") '
+        '(net "+3V3"))\n', _island(11, 3.5, 17.5, 6.5))
+    bg = _board(tmp_path_factory, "p1island", body)
+    vs, facts = check_current.check_net(bg, dict(
+        STUB_ENTRY, overrides=_ov([12, 5], 1.5)))
+    assert _tap(vs, [12.0, 5.0]) == [("error", 3)]
+    assert not [b for b in facts.get("leaf_branches") or []
+                if b["pos"] == [12.0, 5.0]]
+
+
+def test_source_island_via_inside_override_stays_error(tmp_path_factory):
+    """P4: the source U1 sits on an F.Cu island with one via down to the
+    plane, inside a 1.5 A override: the regulator-feed trunk the override
+    protects. Unknown loads must not pass it at 0 A."""
+    body = STUB_BODY.replace(_U1_VIA, _U1_VIA.replace("at 2 5", "at 5 5")) \
+        + _island(1, 3.5, 6, 6.5)
+    bg = _board(tmp_path_factory, "p4island", body)
+    vs, facts = check_current.check_net(bg, dict(
+        STUB_ENTRY, overrides=_ov([5, 5], 1.5)))
+    assert _tap(vs, [5.0, 5.0]) == [("error", 3)]
+    assert not facts.get("leaf_branches")
+
+
+def test_bulk_cap_inside_override_stays_error(tmp_path_factory):
+    """M2: a 470 uF bulk cap's stub inside a 4 A override has no ripple
+    figure (no converter declared). Outside it the stub is unjudged, as
+    before; inside it the override error stays instead of going silent."""
+    body = STUB_BODY.replace(
+        '(property "Reference" "U2" (at 0 0 0))',
+        '(property "Reference" "C2" (at 0 0 0))\n'
+        '    (property "Value" "470uF" (at 0 0 0))')
+    bg = _board(tmp_path_factory, "bulkcapov", body)
+    vs, facts = check_current.check_net(bg, dict(
+        STUB_ENTRY, overrides=_ov([12, 5], 4.0)))
+    assert _tap(vs, [12.0, 5.0]) == [("error", 8)]
+    assert not [u for u in facts.get("unjudged") or []
+                if u["pos"] == [12.0, 5.0]]
+    vs, facts = check_current.check_net(bg, STUB_ENTRY)
+    assert _tap(vs, [12.0, 5.0]) == []
+    assert [u["why"] for u in facts["unjudged"] if u["pos"] == [12.0, 5.0]
+            and u["kind"] == "insufficient_transition_vias"] == [
+        "no converter to read on +3V3"]
+
+
+def test_decoupling_via_stub_inside_override_is_unjudged(tmp_path_factory):
+    """par2 C4/C5: caps of 1 uF or less hang off the plane on their own
+    via stubs (two 1-via clusters, no track to judge) inside a 4 A
+    override: they are check_decoupling's, so the tap is unjudged with that
+    why, as on the cluster path; a 470 uF cap there keeps the error."""
+    ov = dict(STUB_ENTRY, overrides=_ov([11.8, 8], 4.0))
+    for value, err in (("100nF", []), ("470uF", [("error", 8)])):
+        body = _kcl_body(True).replace('"t:D"', '"t:C"').replace(
+            '(property "Reference" "D5" (at 0 0 0))',
+            '(property "Reference" "C5" (at 0 0 0))\n'
+            f'    (property "Value" "{value}" (at 0 0 0))')
+        bg = _board(tmp_path_factory, f"decvia{value}", body)
+        vs, facts = check_current.check_net(bg, ov)
+        assert _tap(vs, [11.8, 8.0]) == err
+        assert [u.get("why") for u in facts.get("unjudged") or []
+                if u["pos"] == [11.8, 8.0]] == (
+            ["decoupling, 1 uF or less: check_decoupling's"] if not err
+            else [])
+
+
+def test_kcl_bound_records_its_source_even_understated(kcl_bgs):
+    """M1: the KCL bound is only as good as the other net's entry. An SW
+    entry understated at 0.4 A lets D5's two pooled vias pass (by design),
+    and the leaf_branch names the entry it relied on, so a reader can trace
+    the GND/rail pass back to SW's figure."""
+    cons = {"power": [{"net": "SW", "current_a": 0.4}]}
+    vs, facts = check_current.check_net(kcl_bgs[True], STUB_ENTRY, cons)
+    stubs = [b for b in facts["leaf_branches"] if b["loads"] == ["D5"]]
+    assert [(b["current_a"], b["kcl_from"]) for b in stubs] == [
+        (0.4, [{"ref": "D5", "net": "SW", "current_a": 0.4}])] * 2
+    vs, _ = check_current.check_net(kcl_bgs[False], STUB_ENTRY, KCL_CONS)
+    short = [v for v in vs if v["pos"] == [11.8, 8.0]]
+    assert short[0]["kcl_from"] == [
+        {"ref": "D5", "net": "SW", "current_a": 0.8}]
+
+
+def test_kcl_bound_duplicate_and_malformed_entries(kcl_bgs):
+    """m3: SW declared twice: the larger current bounds D5, whatever the
+    order. m2: a current that is not a number bounds nothing (unjudged)
+    instead of raising."""
+    for power in ([{"net": "SW", "current_a": 1.2},
+                   {"net": "SW", "current_a": 0.3}],
+                  [{"net": "SW", "current_a": 0.3},
+                   {"net": "SW", "current_a": 1.2}]):
+        vs, _ = check_current.check_net(kcl_bgs[True], STUB_ENTRY,
+                                        {"power": power})
+        assert [(v["current_a"], v["required"]) for v in vs
+                if v["pos"] == [11.8, 8.0]] == [(1.2, 3)]
+    for bad in ("lots", {"current_a": "x"}):
+        e = {"net": "SW", "current_a": 0.4}
+        if isinstance(bad, str):
+            e["current_a"] = bad
+        else:
+            e["overrides"] = [bad]
+        vs, facts = check_current.check_net(kcl_bgs[True], STUB_ENTRY,
+                                            {"power": [e]})
+        assert {tuple(u["pos"]) for u in facts["unjudged"]
+                if u["refs"] == ["D5"]} == {(11.8, 8.0), (14.2, 8.0)}
+
+
+def test_kcl_bound_zero_negative_or_non_finite_bounds_nothing(kcl_bgs):
+    """N2: an SW current_a of 0 or less is a placeholder (check_irdrop's
+    reading), not 0 A, and NaN or inf is no figure: none bounds D5, so its
+    stubs stay unjudged instead of passing at 0 A or raising."""
+    for bad in (0, -1, "0", float("nan"), float("inf")):
+        vs, facts = check_current.check_net(
+            kcl_bgs[True], STUB_ENTRY,
+            {"power": [{"net": "SW", "current_a": bad}]})
+        assert {tuple(u["pos"]) for u in facts["unjudged"]
+                if u["refs"] == ["D5"]} == {(11.8, 8.0), (14.2, 8.0)}
+        assert not [b for b in facts.get("leaf_branches") or []
+                    if b["loads"] == ["D5"]]
+
+
+def test_same_refs_clusters_far_apart_stay_unpooled(tmp_path_factory):
+    """m4/m6: two 1-via stubs reach D5's one pad, but 6 mm apart they do
+    not tap one local stub (stub_refs' single-place guard), so their vias
+    are not pooled: each is judged alone and one via is short for 0.8 A."""
+    bg = _board(tmp_path_factory, "kclfar", _kcl_body(True, (5.8, 11.8)))
+    vs, facts = check_current.check_net(bg, STUB_ENTRY, KCL_CONS)
+    assert not [b for b in facts.get("leaf_branches") or []
+                if b.get("pooled_vias")]
+    assert sorted(v["pos"][0] for v in vs
+                  if v["kind"] == "insufficient_transition_vias"
+                  and v["pos"][1] == 8.0 and v["required"] == 2) == [5.8, 11.8]
+
+
+# M-b: C2 (470 uF) and R7 (10k 0603, at most a few mA) share U2's old stub
+# off the plane: one via at (12, 5).
+_BULK_AND_R = STUB_BODY.replace(
+    '(property "Reference" "U2" (at 0 0 0))',
+    '(property "Reference" "C2" (at 0 0 0))\n'
+    '    (property "Value" "{cap}" (at 0 0 0))') + """  (footprint "t:R0603" (at 14 5.4)
+    (layer "F.Cu")
+    (property "Reference" "R7" (at 0 0 0))
+    (property "Value" "10k" (at 0 0 0))
+    (pad "1" smd rect (at 0 -0.4) (size 0.6 0.5) (layers "F.Cu") (net "+3V3"))
+    (pad "2" smd rect (at 0 0.4) (size 0.6 0.5) (layers "F.Cu") (net "FB")))
+"""
+
+
+def test_bulk_cap_beside_bounded_part_inside_override_stays_error(
+        tmp_path_factory):
+    """N1: a 470 uF cap sharing its stub with R7 inside a 4 A override is
+    not dropped from the loads (passing at R7's few mA): with no ripple
+    figure for it the override error stays. A 100 nF decoupler there is
+    check_decoupling's, so R7's bound judges the tap and it passes."""
+    ov = dict(STUB_ENTRY, overrides=_ov([12, 5], 4.0))
+    bg = _board(tmp_path_factory, "bulkr7",
+                _BULK_AND_R.replace("{cap}", "470uF"))
+    vs, facts = check_current.check_net(bg, ov)
+    assert _tap(vs, [12.0, 5.0]) == [("error", 8)]
+    assert not [b for b in facts.get("leaf_branches") or []
+                if b["pos"] == [12.0, 5.0]]
+    bg = _board(tmp_path_factory, "decr7",
+                _BULK_AND_R.replace("{cap}", "100nF"))
+    vs, facts = check_current.check_net(bg, ov)
+    assert _tap(vs, [12.0, 5.0]) == []
+    assert [b["loads"] for b in facts["leaf_branches"]
+            if b["pos"] == [12.0, 5.0]] == [["R7"]]
 
 
 def test_plane_missing_is_error(tmp_path_factory):
@@ -685,6 +981,22 @@ def test_plane_fed_candidate_hint(plane_fed_bg):
     vs, facts = check_current.check_net(plane_fed_bg, dict(ENTRY_A))
     assert facts["plane_fed_candidate"] is True
     assert any(v["severity"] == "error" for v in vs)  # unchanged behavior
+
+
+def test_plane_fed_candidate_named_on_via_errors(plane_fed_bg):
+    """#1574: the hint is on each via error, with the one-line fix, so an
+    agent reading only the gate's failure list can see it."""
+    vs, _ = check_current.check_net(plane_fed_bg, dict(ENTRY_A))
+    weak = _kinds(vs, "insufficient_transition_vias")
+    assert weak and all(v["severity"] == "error" for v in weak)
+    for v in weak:
+        assert v["plane_fed_candidate"] is True
+        assert "looks plane-fed" in v["msg"]
+        assert '"plane_fed": true' in v["msg"]
+        assert v["items"][0]["msg"] == v["msg"]
+    vs, _ = check_current.check_net(
+        plane_fed_bg, dict(ENTRY_A, plane_fed=True))
+    assert not any("looks plane-fed" in v["msg"] for v in vs)
 
 
 def test_no_hint_when_plane_fed_declared(plane_fed_bg):
@@ -1864,6 +2176,295 @@ def test_star_branch_vias_carry_their_own_load(tmp_path_factory):
     vs, _ = check_current.check_net(bg, dict(loads, via_amps=0.5))
     assert [v["required"] for v in _kinds(vs, "insufficient_transition_vias")] \
         == [2, 2, 2]
+
+
+def test_declared_via_amps_is_held_to_the_barrel(tmp_path_factory):
+    """A power entry may not say one small via carries the whole rail: a
+    mains board declared 6 A per via and passed with a single 0.3 mm one."""
+    bg = _board(tmp_path_factory, "viaceiling", _star())
+    one = check_current.barrel_amps(0.3, check_current.PLATING_MM, 10.0)
+    assert 0.5 < one < 3.0
+
+    def run(**kw):
+        return _kinds(_run_cli(bg, [dict(STAR, **kw)])["violations"],
+                      "insufficient_transition_vias")
+    high = run(via_amps=6.0)
+    assert [v["required"] for v in high] == [math.ceil(3.0 / one)] * 3
+    assert all(v["severity"] == "error" for v in high)
+    assert all("declared via_amps 6 is more than" in v["msg"] for v in high)
+    # the default and anything below the barrel are judged as declared
+    for amps in (0.5, 0.6):
+        found = run(via_amps=amps)
+        assert [v["required"] for v in found] == [math.ceil(3.0 / amps)] * 3
+        assert all(f"(>= 1 via per {amps} A)" in v["msg"] for v in found)
+    # a bigger drill carries more: 3 A passes through a 1.2 mm barrel
+    big = _board(tmp_path_factory, "viaceilingbig",
+                 _star().replace("(size 0.6) (drill 0.3)",
+                                 "(size 1.8) (drill 1.2)"))
+    assert _kinds(_run_cli(big, [dict(STAR, via_amps=6.0)])["violations"],
+                  "insufficient_transition_vias") == []
+
+
+def test_the_barrel_never_lowers_the_default():
+    via = type("V", (), {"drill": 0.1})()
+    slot = type("P", (), {"drill": (0.3, 2.0)})()
+    amps = check_current.group_via_amps
+    assert check_current.barrel_amps(0.1, 0.02, 10.0) < 0.5
+    assert amps([via], 6.0, 10.0, 0.02) == 0.5
+    assert amps([via], 0.5, 10.0, 0.02) == 0.5
+    assert amps([via], 6.0, 10.0, None) == 6.0
+    # a slot's wall is its two round ends plus its two straight sides
+    wall = (math.pi * 0.3 + 2 * 1.7) / math.pi
+    assert amps([slot], 6.0, 10.0, 0.02) == pytest.approx(
+        check_current.barrel_amps(wall, 0.02, 10.0))
+
+
+def _hop(vias):
+    """U1 on F.Cu to U2 on B.Cu, 3 mm of track each way, through `vias`:
+    (x, y, drill) each."""
+    seg = ('  (segment (start {} 5) (end {} 5) (width 3) (layer "{}") '
+           '(net "PWR"))\n')
+    return (_fp("U1", 0, 0, _spad(1, 2, 5, "PWR"))
+            + _fp("U2", 0, 0, _spad(1, 18, 5, "PWR").replace("F.Cu", "B.Cu"))
+            + seg.format(2, 10, "F.Cu") + seg.format(10, 18, "B.Cu")
+            + "".join(_drilled(*v) for v in vias))
+
+
+def _drilled(x, y, drill):
+    return (f'  (via (at {x} {y}) (size {drill + 0.4:.1f}) (drill {drill}) '
+            f'(layers "F.Cu" "B.Cu") (net "PWR"))\n')
+
+
+@pytest.mark.parametrize("vias,amps,short", [
+    ([(10, 5, 1.2)], 3.0, False),
+    ([(10, 5, 1.2), (11.4, 5, 0.3)], 3.0, False),   # one more cannot hurt
+    ([(10, 5, 0.3), (11, 5, 0.3)], 3.0, True),
+])
+def test_a_small_via_beside_a_big_one_never_lowers_the_group(
+        tmp_path_factory, vias, amps, short):
+    bg = _board(tmp_path_factory, f"mixed{len(vias)}{short}", _hop(vias))
+    found = _kinds(_run_cli(bg, [{"net": "PWR", "current_a": amps,
+                                  "via_amps": 3.0}])["violations"],
+                   "insufficient_transition_vias")
+    assert bool(found) is short
+
+
+def test_a_group_is_rated_at_what_its_vias_carry_together():
+    def vias(*drills):
+        return [type("V", (), {"drill": d})() for d in drills]
+    amps, one = check_current.group_via_amps, check_current.barrel_amps
+    small, big = one(0.3, 0.02, 10.0), one(0.8, 0.02, 10.0)
+    assert 2 * amps(vias(0.3, 0.8), 9.0, 10.0, 0.02) == \
+        pytest.approx(small + big)
+    # the declared figure still caps each of them
+    assert 2 * amps(vias(0.3, 0.8), 1.5, 10.0, 0.02) == \
+        pytest.approx(small + 1.5)
+    # no drill on file: the default, not the declared figure
+    assert amps(vias(0.0), 9.0, 10.0, 0.02) == 0.5
+
+
+@pytest.mark.parametrize("load", [2.5, 0.9])
+def test_a_cluster_short_by_its_barrels_lends_no_vias(
+        tmp_path_factory, load):
+    """One via in U2's pad, three behind 0.15 mm of track. At the declared
+    1.2 A the three carry the 3.3 A rail and only the one is short. Rated at
+    their barrels the three are short as well, and must not then be added to
+    the one: the ceiling may not take an error away."""
+    back = lambda ref, y: _fp(ref, 0, 0, _spad(1, 7, y, "PWR").replace(
+        "F.Cu", "B.Cu"))
+    body = (_fill("PWR", [(0, 0), (20, 0), (20, 10), (0, 10)], "B.Cu")
+            + _fp("U1", 0, 0, _spad(1, 2, 5, "PWR"))
+            + _fp("U2", 0, 0, _spad(1, 16.5, 5, "PWR", size="1 1"))
+            + back("U3", 2) + back("U4", 8)
+            + "".join(_drilled(*v, 0.3) for v in [
+                (1.6, 4.6), (2.4, 4.6), (1.6, 5.4), (2.4, 5.4), (16.5, 5),
+                (12.7, 5), (13.5, 5), (14.3, 5)])
+            + _seg(12.7, 5, 16.5, 5, "PWR", 0.15))
+    bg = _board4(tmp_path_factory, "lend", body)
+    entry = {"net": "PWR", "current_a": 3.3, "via_amps": 1.2, "source": "U1",
+             "plane_fed": True, "loads": {"U2": load}}
+    one = check_current.barrel_amps(0.3, check_current.PLATING_MM, 10.0)
+    assert 3 * one < 3.3 < 3 * 1.2 and one < 2.5 < 4 * one
+
+    def short(*plating):
+        vs, _ = check_current.check_net(bg, entry, None, *plating)
+        return [v["pos"][0] for v in
+                _kinds(vs, "insufficient_transition_vias")
+                if v["severity"] == "error" and v["pos"][0] > 10]
+    declared, held = short(), short(check_current.PLATING_MM)
+    assert (16.5 in declared) is (load > one)
+    assert set(declared) <= set(held)
+    assert (16.5 in held) is (load > one)
+
+
+def test_a_cluster_short_by_its_barrels_leaves_the_tracks_alone(
+        tmp_path_factory):
+    """Three vias carry the 3.3 A rail at the declared 1.2 A, not at their
+    barrels, and lead to C2 over two thin parallel tracks. Neither track is a
+    bridge, so both are reported at the budget. The cluster now short must not
+    have them judged again as C2's branch, which drops them."""
+    seg = lambda y, x0, w, layer, x1: _seg(x0, y, x1, y, "PWR", w, layer)
+    body = (seg(5, 2, 3.0, "F.Cu", 10) + seg(5, 8.4, 3.0, "B.Cu", 10)
+            + seg(5, 10, 0.15, "B.Cu", 20) + seg(5.6, 10, 0.15, "B.Cu", 20)
+            + "".join(_drilled(x, 5, 0.3) for x in (8.4, 9.2, 10))
+            + _part("U1", 2, 5, "F.Cu") + _part("U2", 3.5, 5, "F.Cu")
+            + _part("C2", 20, 5, "B.Cu"))
+    bg = _board(tmp_path_factory, "alone", body)
+    entry = {"net": "PWR", "current_a": 3.3, "via_amps": 1.2, "source": "U1",
+             "plane_fed": True}
+
+    def thin(*plating):
+        vs, _ = check_current.check_net(bg, entry, None, *plating)
+        return {tuple(v["pos"]) for v in _kinds(vs, "undersized_track")}
+    declared = thin()
+    assert declared and declared <= thin(check_current.PLATING_MM)
+
+
+def _barrel(dt_c: float = 10.0) -> float:
+    return check_current.barrel_amps(0.3, check_current.PLATING_MM, dt_c)
+
+
+def test_the_barrel_is_rated_at_the_entrys_own_rise(tmp_path_factory):
+    bg = _board(tmp_path_factory, "barreldt", _star())
+    assert _barrel(10.0) < 1.3 < _barrel(20.0)
+
+    def short(dt_c):
+        return _kinds(_run_cli(bg, [dict(
+            STAR, current_a=1.3, via_amps=6.0, dt_c=dt_c)])["violations"],
+            "insufficient_transition_vias")
+    assert [v["required"] for v in short(10)] == [2, 2, 2]
+    assert short(20) == []
+
+
+def test_a_bounded_branch_is_held_to_the_barrel(tmp_path_factory):
+    """Each load is under the declared 6 A but over what its via carries."""
+    bg = _board(tmp_path_factory, "barrelleaf", _star())
+    load = round(_barrel() + 0.2, 2)
+    found = _kinds(_run_cli(bg, [dict(
+        STAR, current_a=4.0, via_amps=6.0,
+        loads={"U2": load, "U3": load, "U4": 0.5})])["violations"],
+        "insufficient_transition_vias")
+    assert [(v["pos"], v["required"], v["leaf_loads"]) for v in found] == [
+        ([10.0, 2.0], 2, ["U2"]), ([10.0, 5.0], 2, ["U3"])]
+
+
+def test_plane_fed_stubs_are_held_to_the_barrel(stub_bg):
+    """The load's stub (1.5 A) and the source's (3 A) both pass at the
+    declared 6 A; one 0.3 mm via carries neither."""
+    entry = dict(STUB_ENTRY, current_a=3.0, via_amps=6.0, loads={"U2": 1.5})
+    vs, _ = check_current.check_net(stub_bg, entry, None,
+                                    check_current.PLATING_MM)
+    found = _kinds(vs, "insufficient_transition_vias")
+    assert {(v["pos"][0], v["severity"], v["required"],
+             bool(v.get("source_stub"))) for v in found} == {
+        (12.0, "error", 2, False),
+        (2.0, "error", math.ceil(3.0 / _barrel()), True)}
+
+
+def _cap_star() -> str:
+    """J1 feeds a trunk; one 0.3 mm via each drops to C2, U3 and U4."""
+    val = '"Reference" "C2" (at 0 0 0))'
+    body = (_part("J1", 2, 5) + _seg(2, 5, 10, 5, "PWR", 3.0, "F.Cu")
+            + _seg(10, 2, 10, 8, "PWR", 2.5, "F.Cu"))
+    for ref, y in (("C2", 2), ("U3", 5), ("U4", 8)):
+        body += (_drilled(10, y, 0.3) + _seg(10, y, 14, y, "PWR", 2.9, "B.Cu")
+                 + _part(ref, 14.5, y, "B.Cu"))
+    return body.replace(
+        val, val + '\n    (property "Value" "22uF 25V X5R" (at 0 0 0))')
+
+
+def _ripple_cons(iout_a: float) -> dict:
+    # at half duty the input capacitors carry half the output current
+    return {"blocks": [{"topology": "class-d-amp", "block": "B1", "name": "t",
+                        "operating_point": {"bus_net": "PWR",
+                                            "iout_a": iout_a, "duty": 0.5}}]}
+
+
+@pytest.mark.parametrize("budget,via_amps,loads", [
+    # 4 A of ripple is over the declared 3 A too. J1, U3 and U4 draw 1.0 A,
+    # which the barrel carries: that smaller sum must not let C2's via off
+    (3.0, 3.0, {"J1": 0.4, "U3": 0.3, "U4": 0.3}),
+    # the budget fits the barrel and the ripple fits the declared 6 A
+    (1.0, 6.0, None),
+])
+def test_a_capacitor_branch_is_held_to_the_barrel_at_its_ripple(
+        tmp_path_factory, budget, via_amps, loads):
+    bg = _board(tmp_path_factory, f"barrelcap{via_amps:g}", _cap_star())
+    entry = {"net": "PWR", "current_a": budget, "via_amps": via_amps,
+             "source": "J1"}
+    if loads:
+        entry["loads"] = loads
+        assert sum(loads.values()) < _barrel()
+
+    def short(*plating):
+        vs, _ = check_current.check_net(bg, entry, _ripple_cons(8.0), *plating)
+        return [(v["pos"], v["severity"], v["required"], v["refs"])
+                for v in _kinds(vs, "insufficient_transition_vias")]
+    declared, held = short(), short(check_current.PLATING_MM)
+    assert held == [([10.0, 2.0], "error", math.ceil(4.0 / _barrel()), ["C2"])]
+    assert bool(declared) is (4.0 > via_amps)
+
+
+def test_tracks_behind_a_capacitors_vias_are_judged_at_its_ripple(
+        tmp_path_factory):
+    """Three vias at 1.2 A meet the 3 A budget but not C2's 4 A of ripple, so
+    a thin track behind them is judged at the ripple, with the ceiling as
+    without it. The one tested ends beside C2's pad: a second track that
+    reaches the pad is let off by the DC grid, on another path."""
+    val = '"Reference" "C2" (at 0 0 0))'
+    body = _part("J1", 2, 5) + _seg(2, 5, 10, 5, "PWR", 3.0, "F.Cu")
+    for x in (8.4, 9.2, 10):
+        body += _drilled(x, 5, 0.3)
+    body += (_seg(8.4, 5, 10, 5, "PWR", 3.0, "B.Cu")
+             + _seg(10, 5, 18, 5, "PWR", 0.15, "B.Cu")
+             + _seg(10, 5.6, 18, 5.6, "PWR", 0.15, "B.Cu")
+             + _part("C2", 18, 5, "B.Cu"))
+    bg = _board(tmp_path_factory, "barrelripple", body.replace(
+        val, val + '\n    (property "Value" "22uF 25V X5R" (at 0 0 0))'))
+    entry = {"net": "PWR", "current_a": 3.0, "via_amps": 1.2, "source": "J1"}
+
+    def asked(cons, *plating):
+        vs, _ = check_current.check_net(bg, entry, cons, *plating)
+        return {tuple(v["pos"]): v["required_mm"]
+                for v in _kinds(vs, "undersized_track") if v["layer"] == "B.Cu"}
+    at = (14.0, 5.6)
+    held = asked(_ripple_cons(8.0), check_current.PLATING_MM)
+    assert held[at] == asked(_ripple_cons(8.0))[at]
+    assert held[at] > asked(_ripple_cons(2.0), check_current.PLATING_MM)[at]
+
+
+@pytest.mark.parametrize("key,value,cited", [
+    ("loads", {"U2": "x"}, "loads.U2 must be"), ("loads", {"U2": None}, "loads.U2 must be"),
+    ("loads", {"U2": -1}, "loads.U2 must be"),
+    ("overrides", [{"near": [1, 1], "radius_mm": 1, "current_a": "x"}],
+     "overrides[0].current_a must be"),
+    ("overrides", [{"near": [1, 1], "radius_mm": 1, "current_a": 1.0},
+                   {"near": [1, 1], "radius_mm": 1, "current_a": -1}],
+     "overrides[1].current_a must be"),
+    ("loads", ["U2"], "loads must map"),
+    ("overrides", {"near": [1, 1]}, "overrides must be a list"),
+    ("overrides", ["x"], "overrides must be a list"),
+    ("current_a", -1, "current_a must be")])
+def test_a_bad_load_or_override_is_refused_by_name(
+        tmp_path_factory, key, value, cited):
+    bg = _board(tmp_path_factory, "badload", _hop([(10, 5, 0.3)]))
+    with pytest.raises(check_current.CheckError) as e:
+        check_current.check_net(bg, {"net": "PWR", "current_a": 3.0,
+                                     key: value})
+    assert "'PWR': " in str(e.value) and cited in str(e.value)
+
+
+@pytest.mark.parametrize("key,value", [
+    ("current_a", None), ("current_a", "x"), ("dt_c", None),
+    ("dt_c", math.inf), ("dt_c", math.nan), ("via_amps", "abc"),
+    ("via_amps", [6]), ("via_amps", math.inf), ("via_amps", 0),
+    ("via_amps", -1)])
+def test_a_bad_number_in_a_power_entry_is_refused_by_name(
+        tmp_path_factory, key, value):
+    bg = _board(tmp_path_factory, "badnumber", _hop([(10, 5, 0.3)]))
+    with pytest.raises(check_current.CheckError, match=key):
+        check_current.check_net(bg, {"net": "PWR", "current_a": 3.0,
+                                     key: value})
 
 
 def test_kelvin_sense_tap_via_carries_nothing(tmp_path_factory):
@@ -3205,10 +3806,10 @@ def _expire_on(monkeypatch, net):
     """check_net that finds the budget already spent when it reaches `net`."""
     real = check_current.check_net
 
-    def check_net(bg, entry, cons=None):
+    def check_net(bg, entry, cons=None, *rest):
         if entry["net"] == net:
             check_current._DEADLINE[0] = 0.0
-        return real(bg, entry, cons)
+        return real(bg, entry, cons, *rest)
     monkeypatch.setattr(check_current, "check_net", check_net)
 
 
@@ -3243,6 +3844,32 @@ def test_budget_runout_skips_the_nets_after_it(tmp_path_factory,
     assert "while judging" in msgs[0] and "before reaching it" in msgs[1]
 
 
+def test_a_net_left_unjudged_fails_the_release_gate(tmp_path_factory,
+                                                    monkeypatch):
+    """#2089: the check said pass with the ground net never judged. Under
+    --strict each such net is an error of its own; mid-pipeline it stays in
+    not_judged."""
+    import gate
+    import verify_all
+    bg = _board(tmp_path_factory, "budgetgate", _GND_RETURN_BODY)
+    _expire_on(monkeypatch, "VBUS")
+    payload = _run_cli(bg, [{"net": "VBUS", "current_a": 5.0}])
+    assert payload["status"] == "pass"
+    row = {"name": "check_current", "report": None, "error": None,
+           "nothing_to_judge": None, **{k: payload.get(k) for k in (
+               "status", "counts", "violations", "not_judged",
+               "timed_out_nets")}}
+    m = verify_all.merge(bg.path, [row], {}, True)
+    left = [v for v in m["violations"] if v["kind"] == "power_net_unjudged"]
+    assert [v["net"] for v in left] == ["VBUS", "GND"]
+    assert all(v["severity"] == "error" for v in left)
+    assert m["coverage"]["failed"] == ["check_current"]
+    g = {"strict": False, "fail_severities": ["error"], "max_count": 0}
+    assert gate.evaluate("verify", g, m)["status"] == "fail"
+    m = verify_all.merge(bg.path, [row], {}, False)
+    assert m["violations"] == [] and m["coverage"]["not_judged"]
+
+
 def test_budget_default_sits_under_the_harness_cap(tmp_path_factory):
     assert 0 < check_current.TIME_BUDGET_S < 900
     bg = _board(tmp_path_factory, "budget0", _GND_RETURN_BODY)
@@ -3267,7 +3894,7 @@ def test_pour_geometry_is_built_once(tmp_path_factory):
         assert check_current.covered_by_own_copper(bg, "+3V3", t) == first
 
 
-def test_copper_without_matches_the_whole_union(tmp_path_factory):
+def test_parts_without_matches_the_whole_union(tmp_path_factory):
     """_track_split's part-local rebuild gives the same copper as unioning
     the layer again without the track, for every track of the net."""
     for name, body in (("cwo1", PLANE_FED_BODY), ("cwo2", _GND_RETURN_BODY)):
@@ -3276,7 +3903,8 @@ def test_copper_without_matches_the_whole_union(tmp_path_factory):
         for net in sorted(bg.nets):
             for t in bg.tracks_of(net):
                 l = t.layer
-                fast = check_current._copper_without(bg, net, l, t)
+                got = check_current._parts_without(bg, net, l, t)
+                fast = unary_union([g for g, _ in got])
                 slow = geom._union(
                     [x.poly for x in bg.tracks_of(net, l) if x is not t]
                     + [p.poly for p in bg.pads_of(net, l)]
@@ -3286,9 +3914,101 @@ def test_copper_without_matches_the_whole_union(tmp_path_factory):
                 def parts(c):
                     return [x for x in getattr(c, "geoms", [c])
                             if x.geom_type == "Polygon" and not x.is_empty]
-                assert len(parts(fast)) == len(parts(slow))
+                assert len(got) == len(parts(slow))
                 seen += 1
         assert seen
+
+
+# ---- a pour that splits into many groups (#2089) ----------------------------
+# A tester's ground pour split into 215 groups; each cost one graph of the
+# whole net and kept it, so the run took 5.6 GB and never finished.
+
+def _comb(n: int = 5) -> str:
+    """n wide squares in a row, joined by 0.4 mm necks: a via and an
+    undeclared part in each."""
+    pts = [(0.5, 0.5)]
+    for i in range(n):
+        x = 0.5 + 4 * i
+        pts += [(x, 0.5), (x + 3, 0.5)]
+        pts += [(x + 3, 1.8), (x + 4, 1.8)] if i < n - 1 else []
+    top = [(x, 4.5 - y) for x, y in reversed(pts)]
+    xy = " ".join(f"(xy {x} {y})" for x, y in pts[1:] + top[:-1])
+    body = (f'  (zone (net "GND") (layer "F.Cu")\n    (polygon (pts {xy}))\n'
+            f'    (filled_polygon (layer "F.Cu") (pts {xy})))\n')
+    for i in range(n):
+        body += _via(1.5 + 4 * i, 1.5, "GND") \
+            + _smd(f"U{i + 1}", 2.5 + 4 * i, 3, "F.Cu", "GND")
+    return body
+
+
+def _comb_sides(tmp_path_factory, monkeypatch, name):
+    bg = _board(tmp_path_factory, name, _comb())
+    built = []
+    real = check_current._copper_graph
+
+    def graph(*a, **k):
+        built.append(1)
+        return real(*a, **k)
+    monkeypatch.setattr(check_current, "_copper_graph", graph)
+    fill = bg.zone_fill("GND", "F.Cu")
+    sides = check_current._neck_sides(bg, "GND", "F.Cu", fill, 1.5, {})
+    assert sides is not None and len(sides.keys) == 5
+    return bg, fill, sides, built
+
+
+def test_a_split_pour_builds_only_the_sides_it_needs(tmp_path_factory,
+                                                     monkeypatch):
+    bg, fill, _, built = _comb_sides(tmp_path_factory, monkeypatch, "comb1")
+    assert built == []                   # nothing before a caller asks
+    # two sides of unknown load settle it: no bound, three sides never built
+    assert check_current.neck_leaf_bound(bg, "GND", "F.Cu", fill, 1.5,
+                                         {}) is None
+    assert len(built) == 2
+    # two sides holding a source settle this one, on the sides already built
+    every = {f"U{i}" for i in range(1, 6)}
+    assert check_current.neck_branch(bg, "GND", "F.Cu", fill, 1.5, {},
+                                     (every, set(), set())) is None
+    assert len(built) == 2
+
+
+def test_the_sides_are_each_square_and_keep_no_graph(tmp_path_factory,
+                                                     monkeypatch):
+    bg, _, sides, built = _comb_sides(tmp_path_factory, monkeypatch, "comb2")
+    got = list(sides)
+    assert sorted(sorted(refs) for refs, _ in got) == \
+        [[f"U{i}"] for i in range(1, 6)]
+    assert list(sides) == got and len(built) == 5       # built once each
+    # an end square meets one neighbour, a middle one two
+    assert sorted((min(refs), clean()) for refs, clean in got) == [
+        ("U1", True), ("U2", False), ("U3", False), ("U4", False),
+        ("U5", True)]
+    # what a side holds on to is its own copper, not the whole net's
+    whole = bg.net_copper("GND", "F.Cu").area
+    for _, clean in list(sides._side(k) for k in sides.keys):
+        [kept] = [c.cell_contents for c in clean.__closure__
+                  if hasattr(c.cell_contents, "args")]
+        assert sum(g.area for _, g in kept.args[1]) < whole / 3
+
+
+def test_graph_hits_match_a_plain_scan(tmp_path_factory):
+    """The per-part lookup gives each via and pad the nodes that a scan of
+    every node finds, walls and a dropped track included."""
+    for name, body in (("hit1", PLANE_FED_BODY), ("hit2", _GND_RETURN_BODY),
+                       ("hit3", _comb())):
+        bg = _board(tmp_path_factory, name, body)
+        for net in sorted(bg.nets):
+            items = bg.vias_of(net) + bg.pads_of(net)
+            if not items:
+                continue
+            wall = {"F.Cu": items[0].poly.buffer(0.8)}
+            for walls, drop in [(None, None), (wall, None)] + [
+                    (w, t) for t in bg.tracks_of(net) for w in (None, wall)]:
+                nodes, _, hits = check_current._copper_graph(
+                    bg, net, walls, drop=drop)
+                for it in items:
+                    assert sorted(hits(it)) == [
+                        i for i, (l, g) in enumerate(nodes)
+                        if l in it.layers and g.intersects(it.poly)]
 
 
 # ---- pour_neckdown is reported at the neck (#1338) --------------------------
@@ -3355,3 +4075,213 @@ def test_pour_neck_position_at_a_cut_off_via(tmp_path_factory):
     width, pos = check_current.pour_neck(bg, "PWR", "F.Cu", plane, 1.0)
     assert width < 0.35
     assert pos[0] > 9.0, pos
+
+
+# ---- layout checks (#1586) --------------------------------------------------
+
+def _fp(ref: str, x: float, y: float, pads: str, lib: str = "t:P") -> str:
+    return (f'  (footprint "{lib}" (at {x} {y}) (layer "F.Cu")\n'
+            f'    (property "Reference" "{ref}" (at 0 0 0))\n{pads})\n')
+
+
+def _spad(num, x, y, net, size="2 2", extra="", func=""):
+    pf = f' (pinfunction "{func}")' if func else ""
+    return (f'    (pad "{num}" smd rect (at {x} {y}) (size {size}) '
+            f'(layers "F.Cu") (net "{net}"){pf}{extra})\n')
+
+
+def _seg(x0, y0, x1, y1, net, w=0.3, layer="F.Cu"):
+    return (f'  (segment (start {x0} {y0}) (end {x1} {y1}) (width {w}) '
+            f'(layer "{layer}") (net "{net}"))\n')
+
+
+def _fill(net, pts, layer="F.Cu"):
+    xy = " ".join(f"(xy {x} {y})" for x, y in pts)
+    return (f'  (zone (net "{net}") (layer "{layer}")\n'
+            f'    (polygon (pts {xy}))\n'
+            f'    (filled_polygon (layer "{layer}") (pts {xy})))\n')
+
+
+def _new_kinds(payload, kind):
+    return [v for v in payload["violations"] if v["kind"] == kind]
+
+
+# L1 pad 1 (9..11 x 4..6) reaches the VIN pour only through one 0.2 mm spoke
+# across a 0.5 mm relief gap.
+_RELIEF = (_fill("VIN", [(0, 0), (8.5, 0), (8.5, 4.9), (9.2, 4.9), (9.2, 5.1),
+                         (8.5, 5.1), (8.5, 10), (0, 10)])
+           + _via(2, 3, "VIN") + _via(2, 7, "VIN")
+           + "{l1}")
+
+
+@pytest.mark.parametrize("solid", [False, True])
+def test_relief_spokes_on_a_power_pad(tmp_path_factory, solid):
+    extra = " (zone_connect 2)" if solid else ""
+    l1 = _fp("L1", 0, 0, _spad(1, 10, 5, "VIN", extra=extra)
+             + _spad(2, 14, 5, "/SW"))
+    bg = _board(tmp_path_factory, f"relief{solid}", _RELIEF.format(l1=l1))
+    payload = _run_cli(bg, [{"net": "VIN", "current_a": 5.0, "source": "L1"}])
+    found = _new_kinds(payload, "relief_on_power_pad")
+    if solid:
+        assert found == []
+    else:
+        assert len(found) == 1 and found[0]["pads"] == ["L1.1"]
+        assert found[0]["spoke_mm"] == pytest.approx(0.2, abs=0.02)
+        assert found[0]["required_mm"] > found[0]["spoke_mm"]
+
+
+def _etch_board(tmp_path_factory, name, width):
+    body = (_fp("J1", 0, 0, _spad(1, 2, 5, "+5V"))
+            + _fp("U1", 0, 0, _spad(1, 18, 5, "+5V"))
+            + _seg(2, 5, 18, 5, "+5V", w=width))
+    return _board(tmp_path_factory, name, body)
+
+
+def test_etch_tolerance_flags_a_track_at_the_ipc_floor(tmp_path_factory):
+    bg = _etch_board(tmp_path_factory, "etchfloor", 0.5)   # 1 A needs 0.5
+    power = [{"net": "+5V", "current_a": 1.0, "source": "J1"}]
+    found = _new_kinds(_run_cli(bg, power), "etch_derated_track")
+    assert len(found) == 1
+    assert found[0]["etched_mm"] == pytest.approx(0.45)
+    assert found[0]["etch_tolerance_mm"] == 0.05
+    cons = bg.path.parent / "cons.json"
+    off = check_current.run(["--pcb", str(bg.path), "--constraints", str(cons),
+                             "--etch-tolerance", "0"])[0]
+    assert _new_kinds(off, "etch_derated_track") == []
+
+
+def test_etch_tolerance_passes_a_track_with_margin(tmp_path_factory):
+    bg = _etch_board(tmp_path_factory, "etchwide", 0.6)
+    power = [{"net": "+5V", "current_a": 1.0, "source": "J1"}]
+    assert _new_kinds(_run_cli(bg, power), "etch_derated_track") == []
+
+
+def _neck_pour(half):
+    """Vias in a wide pour at x<8; a strip 2*half wide runs to L1's pad."""
+    return _fill("VIN", [(0, 0), (8, 0), (8, 5 - half), (10, 5 - half),
+                         (10, 4), (12, 4), (12, 6), (10, 6), (10, 5 + half),
+                         (8, 5 + half), (8, 10), (0, 10)])
+
+
+@pytest.mark.parametrize("half,fires", [(0.15, True), (0.75, False)])
+def test_pour_necks_on_the_way_to_a_carrying_pad(tmp_path_factory, half, fires):
+    body = (_neck_pour(half) + _via(2, 3, "VIN") + _via(2, 7, "VIN")
+            + _fp("L1", 0, 0, _spad(1, 11, 5, "VIN", extra=" (zone_connect 2)")
+                  + _spad(2, 15, 5, "/SW")))
+    bg = _board(tmp_path_factory, f"neckpad{fires}", body)
+    payload = _run_cli(bg, [{"net": "VIN", "current_a": 2.0, "source": "L1",
+                             "via_amps": 5}])
+    assert not _new_kinds(payload, "pour_neckdown")    # via to via is wide
+    found = _new_kinds(payload, "pour_neck_pad")
+    assert bool(found) is fires
+    if fires:
+        assert "L1.1" in found[0]["pads"]
+
+
+@pytest.mark.parametrize("near,fires", [([16, 9], True), ([10, 5], False)])
+def test_override_disc_with_no_copper_is_stale(tmp_path_factory, near, fires):
+    bg = _etch_board(tmp_path_factory, f"stale{fires}", 0.8)
+    power = [{"net": "+5V", "current_a": 1.0, "source": "J1",
+              "overrides": [{"near": near, "radius_mm": 0.5,
+                             "current_a": 0.5}]}]
+    found = _new_kinds(_run_cli(bg, power), "stale_override")
+    assert bool(found) is fires
+    if fires:
+        assert found[0]["near"] == near
+
+
+def _tht(num, x, y, net, drill):
+    return (f'    (pad "{num}" thru_hole circle (at {x} {y}) '
+            f'(size {drill + 0.8} {drill + 0.8}) (drill {drill}) '
+            f'(layers "*.Cu") (net "{net}"))\n')
+
+
+@pytest.mark.parametrize("connector", [False, True])
+def test_wire_entry_pad_too_small_for_the_rail(tmp_path_factory, connector):
+    body = (_fp("TP1", 0, 0, _tht(1, 3, 5, "VBAT", 0.8))
+            + _fp("U1", 0, 0, _spad(1, 15, 5, "VBAT"))
+            + _seg(3, 5, 15, 5, "VBAT", w=6.0))
+    if connector:
+        body += _fp("J1", 0, 0, _tht(1, 3, 8, "VBAT", 1.2))
+    bg = _board(tmp_path_factory, f"wire{connector}", body)
+    found = _new_kinds(_run_cli(bg, [{"net": "VBAT", "current_a": 10.0}]),
+                       "entry_wire_undersized")
+    if connector:
+        assert found == []
+    else:
+        # a 0.8 mm hole takes 22 AWG (0.645 mm + 0.15): 7 A in chassis wiring
+        assert len(found) == 1 and found[0]["severity"] == "error"
+        assert found[0]["wire_a"] == 7.0
+        assert found[0]["entry_pads"][0]["awg"] == 22
+
+
+def _sw_buck(extra: str) -> str:
+    """U1's SW pin to L1 along y=5; extra copper on /SW or a feedback net."""
+    return (_fp("U1", 0, 0, _spad(1, 10, 5, "/SW", size="1 1", func="SW")
+                + _spad(2, 10, 2, "/FB", size="1 1", func="FB"))
+            + _fp("L1", 0, 0, _spad(1, 16, 5, "/SW") + _spad(2, 19, 5, "+5V"))
+            + _seg(10, 5, 16, 5, "/SW", w=1.0) + extra)
+
+
+@pytest.mark.parametrize("on_node,fires", [(False, True), (True, False)])
+def test_test_point_spur_on_a_switch_node(tmp_path_factory, on_node, fires):
+    if on_node:      # the test point sits on the node track itself
+        tp = _fp("TP1", 0, 0, _spad(1, 13, 5, "/SW", size="1 1"))
+    else:            # 3 mm of track off the middle of the node track
+        tp = (_fp("TP1", 0, 0, _spad(1, 13, 8, "/SW", size="1 1"))
+              + _seg(13, 5, 13, 8, "/SW"))
+    bg = _board(tmp_path_factory, f"spur{on_node}", _sw_buck(tp))
+    found = _new_kinds(_run_cli(bg, [{"net": "+5V", "current_a": 1.0,
+                                      "source": "L1"}]), "switch_node_spur")
+    assert bool(found) is fires
+    if fires:
+        assert found[0]["refs"] == ["TP1"]
+        assert found[0]["spur_mm"] == pytest.approx(3.0)
+
+
+@pytest.mark.parametrize("y,fires", [(6.0, True), (8.5, False)])
+def test_feedback_track_beside_a_switch_node(tmp_path_factory, y, fires):
+    # the /FB track runs from U1's FB pin out to R1 past the node track
+    fb = (_seg(10, 2, 8, 2, "/FB", w=0.2) + _seg(8, 2, 8, y, "/FB", w=0.2)
+          + _seg(8, y, 15, y, "/FB", w=0.2)
+          + _fp("R1", 0, 0, _spad(1, 15.5, y, "/FB", size="0.6 0.6")))
+    bg = _board(tmp_path_factory, f"prox{fires}", _sw_buck(fb))
+    found = _new_kinds(_run_cli(bg, [{"net": "+5V", "current_a": 1.0,
+                                      "source": "L1"}]),
+                       "switch_node_proximity")
+    assert bool(found) is fires
+    if fires:
+        assert found[0]["victim"] == "/FB" and found[0]["net"] == "/SW"
+        assert found[0]["gap_mm"] < 2.0
+
+
+def test_load_switch_output_named_sw_is_not_a_switch_node(tmp_path_factory):
+    """+48V_SW behind an eFuse: no inductor on it, so no proximity check."""
+    body = (_fp("U1", 0, 0, _spad(1, 10, 5, "+48V_SW", size="1 1", func="OUT")
+                + _spad(2, 10, 2, "/FB", size="1 1", func="FB"))
+            + _seg(10, 5, 16, 5, "+48V_SW", w=1.0)
+            + _seg(10, 2, 8, 2, "/FB", w=0.2) + _seg(8, 2, 8, 6, "/FB", w=0.2)
+            + _seg(8, 6, 15, 6, "/FB", w=0.2))
+    bg = _board(tmp_path_factory, "loadsw", body)
+    payload = _run_cli(bg, [{"net": "+48V_SW", "current_a": 1.0,
+                             "source": "U1"}])
+    assert _new_kinds(payload, "switch_node_proximity") == []
+
+
+@pytest.mark.parametrize("vias,fires", [(1, True), (2, False)])
+def test_regulator_ground_through_one_via(tmp_path_factory, vias, fires):
+    gnd = (_seg(10, 8, 12, 8, "GND", w=0.5) + _via(12, 8, "GND")
+           + (_seg(10, 8, 10, 9.5, "GND", w=0.5) + _via(10, 9.5, "GND")
+              if vias == 2 else "")
+           + _fill("GND", [(0, 0), (20, 0), (20, 10), (0, 10)], "B.Cu"))
+    body = (_fp("U1", 0, 0, _spad(1, 10, 5, "/SW", size="1 1", func="SW")
+                + _spad(2, 10, 8, "GND", size="1 1", func="GND"))
+            + _fp("L1", 0, 0, _spad(1, 16, 5, "/SW") + _spad(2, 19, 5, "+5V"))
+            + _seg(10, 5, 16, 5, "/SW", w=1.0) + gnd)
+    bg = _board(tmp_path_factory, f"gndvia{vias}", body)
+    found = _new_kinds(_run_cli(bg, [{"net": "+5V", "current_a": 1.0,
+                                      "source": "L1"}]),
+                       "regulator_gnd_single_via")
+    assert bool(found) is fires
+    if fires:
+        assert found[0]["regulator"] == "U1" and found[0]["pads"] == ["U1.2"]

@@ -16,7 +16,12 @@ line:
   - an open stub 13 mm from the line's centre notches within 2% of
     c / (4 (L + dL_open) sqrt(eps_eff));
   - a planted mutant (the line drawn twice as wide) reads Z0 more than 20%
-    off 50 ohm: the thru's own check fails on it.
+    off 50 ohm: the thru's own check fails on it;
+  - a bare 8 mm coupled pair (w 0.2718, s 0.20 over 0.2444 of er 3.91), its
+    feeds read as pairs: odd and even Z and eps_eff within 5% of the 2D
+    field solve at zero copper thickness (as the deck draws copper), SDD11
+    within 1.5 dB and SDD21 within 0.05 dB of the modal line, passive and
+    reciprocal; the old read, one line per feed, misses SDD11 by over 5 dB.
 """
 from __future__ import annotations
 
@@ -89,6 +94,30 @@ def stub_coupon(path: Path, w=2.853, h=1.53, er=4.5, length=10.0, stub=16.07) ->
     finally:
         H, ER = keep
     return [reg[0], reg[1], reg[2], y1 + 6]
+
+
+def pair_coupon(path: Path, w=0.2718, s=0.20, h=0.2444, er=3.91, length=8.0, ymid=2.0):
+    """A bare edge-coupled pair (nets P and N) on F.Cu over a filled B.Cu
+    ground. Returns the region and the two lines' y."""
+    yp, yn = ymid + (w + s) / 2, ymid - (w + s) / 2
+    y1 = 2 * ymid
+    fill = f'(pts (xy -10 0) (xy {length + 10} 0) (xy {length + 10} {y1}) (xy -10 {y1}))'
+    path.write_text(f'''(kicad_pcb (version 20240108) (generator test)
+  (general (thickness {h + 0.07}))
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (setup (stackup (layer "F.Cu" (type "copper") (thickness 0.035))
+    (layer "dielectric 1" (type "core") (thickness {h}) (material "FR4") (epsilon_r {er}))
+    (layer "B.Cu" (type "copper") (thickness 0.035))))
+  (net 0 "") (net 1 "P") (net 2 "GND") (net 3 "N")
+  (segment (start 0 {yp}) (end {length} {yp}) (width {w}) (layer "F.Cu") (net 1))
+  (segment (start 0 {yn}) (end {length} {yn}) (width {w}) (layer "F.Cu") (net 3))
+  (zone (net 2) (net_name "GND") (layer "B.Cu") (hatch edge 0.5)
+    (connect_pads (clearance 0.2)) (min_thickness 0.2)
+    (fill yes) (polygon {fill})
+    (filled_polygon (layer "B.Cu") {fill}))
+)
+''')
+    return [0, 0, length, y1], yp, yn
 
 
 CPWG4 = '''(kicad_pcb (version 20240108) (generator test)
@@ -247,6 +276,32 @@ def test_ports_find_net_width_reference_and_carry_the_feed(cpwg4):
     for pr in where["ports"]:
         d = pr["dist"]
         assert d[1] - d[0] == pytest.approx(d[2] - d[1], abs=1e-5)
+
+
+def test_no_stitch_post_lands_on_another_ports_line(tmp_path):
+    """A pair's partner crosses the port's edge on the port's layer like a
+    coplanar ground does; a post on it shorts that line to the plane (every
+    feed read as a near short). Only nets that are no port's get posts."""
+    pair = CPWG4.replace('(net 0 "") (net 1 "RF") (net 2 "GND")',
+                         '(net 0 "") (net 1 "RF") (net 2 "GND") (net 3 "RF_N")')
+    pair = pair.replace('(segment (start 0 5) (end 20 5) (width 0.4) (layer "F.Cu") (net 1))',
+                        '(segment (start 0 5) (end 20 5) (width 0.4) (layer "F.Cu") (net 1))\n'
+                        '  (segment (start 0 5.6) (end 20 5.6) (width 0.4) (layer "F.Cu") (net 3))')
+    # no F.Cu ground pour: the partner is the only other copper at the edge
+    pair = re.sub(r'\(zone \(net 2\) \(net_name "GND"\) \(layer "F\.Cu"\).*?\n  \(zone',
+                  '(zone', pair, flags=re.S)
+    f = tmp_path / "pair.kicad_pcb"
+    f.write_text(pair)
+    g = eb.extract(f, [0, 0, 20, 10], parts={"R1": 49.9})
+    csx, where = eb.deck(g, ["0,5,-x,F.Cu,0.4", "0,5.6,-x,F.Cu,0.4"], 6e9)
+    assert [pr["net"] for pr in where["ports"]] == ["RF", "RF_N"]
+    root = ET.fromstring(csx.xml())
+    for b in (b for p in root.iter("Metal") if p.get("Name") == "barrels" for b in p.iter("Box")):
+        p1, p2 = b.find("P1"), b.find("P2")
+        y0, y1 = sorted((float(p1.get("Y")), float(p2.get("Y"))))
+        if max(float(p1.get("X")), float(p2.get("X"))) < 0:      # on a feed
+            for yc in (5.0, 5.6):
+                assert not (y0 < yc + 0.2 and y1 > yc - 0.2), (yc, y0, y1)
 
 
 def test_port_errors_name_the_problem(cpwg4):
@@ -420,7 +475,11 @@ def test_overlapping_thirds_cells_keep_their_lines():
     near = [v for v in ys if 9.0 < v < 11.0]
     assert any(abs(v - (e1 + f / 3)) < 2e-6 for v in near), near
     gaps = [b - a for a, b in zip(near, near[1:])]
-    assert all(min(abs(v - e) for e in (e1, e2)) >= f / 6 - 1e-6 for v in near), near
+    # a line nearer than fine/6 is only the settle line on an edge's metal side (#1555)
+    for v in near:
+        for e in (e1, e2):
+            if abs(v - e) < f / 6 - 1e-6:
+                assert v > e and _metal_fill(ys, e, 1) < 0.4, (v, e, near)
     below = [v for v in ys if v < e1][-1]
     above = [v for v in ys if v > e1][0]
     assert above - below < 1.1 * f, (below, above, gaps)
@@ -437,6 +496,52 @@ def test_a_tight_bunch_of_edges_is_not_left_in_one_wide_cell():
         below, above = [v for v in ys if v < e][-1], [v for v in ys if v > e][0]
         assert above - below <= 1.1 * f, (e, below, above)
     assert all(min(abs(v - e) for e in es) >= f / 6 - 1e-6 for v in ys if 9.5 < v < 11)
+
+
+def _metal_fill(ys, e, side):
+    """The share of the cell around edge e that its metal fills (side +1:
+    metal above e)."""
+    l, r = [v for v in ys if v <= e][-1], [v for v in ys if v > e][0]
+    return ((r - e) if side > 0 else (e - l)) / (r - l)
+
+
+def test_split_keeps_a_fine_quarter_floor_without_min_step():
+    """#1555: with min_step None (as deck() calls it) split() cut a stretch
+    of 2*fine/6, leaving a 0.016 mm cell at fine 0.066 that emvia.mesh_stats
+    refuses (it floors at fine/4)."""
+    f = 0.066
+    for es in ([10.096711, 10.429091, 10.452402], [10.443968, 10.453397, 10.517467, 10.541212]):
+        ys = eb.mesh_axis([10.0, 10.6], [], 0.0, 20.0, f, 0.5, cu_edges=es)
+        least = min(b - a for a, b in zip(ys, ys[1:]))
+        assert least >= f / 4 - 1e-6, (es, least)
+
+
+def test_crowded_thirds_cells_settle_to_a_third_of_metal():
+    """#1555: where two strips' thirds cells overlap, an edge was left in a
+    cell its metal filled 0.5 or more (0.64 here), and the line read wider
+    (eps_eff 4.90 for 4.36). Each edge settles to about a third, and no cell
+    falls under fine/4."""
+    f = 0.066
+    for es, ss in (([10.0, 10.061, 10.346, 10.421], [1, -1, 1, -1]),
+                   ([10.0, 10.061, 10.098, 10.337], [1, -1, 1, -1]),
+                   ([10.0, 10.201, 10.437, 10.488], [1, -1, 1, -1])):
+        cells = [tuple(sorted((e + s * f / 3, e - s * 2 * f / 3))) for e, s in zip(es, ss)]
+        ys = eb.mesh_axis([v for c in cells for v in c], [(9, 11)], 0.0, 20.0, f, 0.5,
+                          edges=cells, cu_edges=es)
+        fills = [_metal_fill(ys, e, s) for e, s in zip(es, ss)]
+        assert max(fills) < 0.5, (es, fills)
+        assert min(b - a for a, b in zip(ys, ys[1:])) >= f / 4 - 1e-6, es
+
+
+def test_a_lone_strip_keeps_its_thirds_cells():
+    """The settle pass leaves an edge already at a third alone."""
+    f = 0.066
+    es, ss = [10.0, 10.3], [1, -1]
+    cells = [tuple(sorted((e + s * f / 3, e - s * 2 * f / 3))) for e, s in zip(es, ss)]
+    ys = eb.mesh_axis([v for c in cells for v in c], [(9, 11)], 0.0, 20.0, f, 0.5, edges=cells, cu_edges=es)
+    for (a, b), e, s in zip(cells, es, ss):
+        assert not [v for v in ys if a + 1e-5 < v < b - 1e-5], e
+        assert abs(_metal_fill(ys, e, s) - 1 / 3) < 1e-3
 
 
 def test_refine_refines_every_axis(tmp_path):
@@ -498,6 +603,42 @@ def test_fit_feed_is_not_moved_by_a_null():
     line = eb.fit_feed([(us, ii)], dist, freqs, freqs[-1])
     assert max(abs(v - 50.0) for v in line["z"][40:]) < 1.0
     assert max(abs(v - 3.6) for v in line["eps_eff"][40:]) < 0.05
+
+
+def _part_band():
+    """A dispersive feed whose probes carry it over only the middle of the band."""
+    freqs = [0.5e9 + 0.1e9 * k for k in range(196)]
+    dist = [6.0, 9.0, 12.0]
+    us, ii = [[], [], []], [[], []]
+    for f in freqs:
+        x = f / freqs[-1]
+        g = 1.0 if 0.3 <= x <= 0.55 else 1e-7
+        bump = math.sin(math.pi * (x - 0.3) / 0.25) if 0.3 <= x <= 0.55 else 0.0
+        u, i = _probes_on_a_line(50.0 + 2 * bump, 3.4 + 0.2 * bump, dist, [f],
+                                 [g + 0j], [0.3 * g + 0j])
+        for j in range(3):
+            us[j] += u[j]
+        for j in range(2):
+            ii[j] += i[j]
+    return freqs, dist, (us, ii)
+
+
+def test_fit_feed_holds_the_band_that_carried_the_line():
+    """#1648: read outside it, the polynomial fitted a negative eps_eff."""
+    freqs, dist, read = _part_band()
+    line = eb.fit_feed([read], dist, freqs, freqs[-1])
+    assert min(line["eps_eff"]) > 3.1 and max(line["eps_eff"]) < 3.7
+    assert min(line["z"]) > 47.0 and max(line["z"]) < 53.0
+    assert line["eps_eff"][-1] == pytest.approx(line["eps_eff"][-30])
+
+
+def test_fit_feed_stays_inside_the_physical_bounds():
+    freqs = [0.1e9 + 0.05e9 * k for k in range(100)]
+    dist = [6.0, 9.0, 12.0]
+    read = _probes_on_a_line(52.0, 3.5, dist, freqs, [1.0 + 0j] * 100, [0.3 + 0j] * 100)
+    line = eb.fit_feed([read], dist, freqs, freqs[-1], er=3.0, z0=20.0)
+    assert line["eps_eff"] == pytest.approx([3.15] * 100)
+    assert line["z"] == pytest.approx([40.0] * 100)
 
 
 def _driven_and_far(far_gain):
@@ -741,6 +882,50 @@ def test_live_board_mutant_wrong_width_misses_z0(tmp_path):
     assert not c["ok"] and c["z0_pct"] > 20, c
 
 
+def _mixed(S, i, j, di, dj):
+    """S between the pairs i and j (ports 2i, 2i+1), differential (d=-1) or
+    common (d=+1) at each end, as Agilent's 5989-5521 takes it."""
+    p, q = (2 * i, 2 * i + 1), (2 * j, 2 * j + 1)
+    return (S[p[0]][q[0]] + dj * S[p[0]][q[1]] + di * S[p[1]][q[0]] + di * dj * S[p[1]][q[1]]) / 2
+
+
+@live
+def test_live_board_coupled_pair_reads_its_modes(tmp_path):
+    """A bare coupled pair whose feeds are read as pairs gives back the 2D
+    field solve's odd and even lines; read one line per feed it does not
+    (on the QSFP-DD loops that read missed SDD11 by 10 dB)."""
+    from lib import sparam
+    w, s, h, er, length, f_max = 0.2718, 0.20, 0.2444, 3.91, 8.0, 20e9
+    pcb = tmp_path / "pair.kicad_pcb"
+    region, yp, yn = pair_coupon(pcb, w, s, h, er, length)
+    geo = eb.extract(pcb, region)
+    ports = [f"0,{yp},-x", f"0,{yn},-x", f"{length},{yp},+x", f"{length},{yn},+x"]
+    keep = tmp_path / "runs"
+    res = eb.study(geo, ports, f_max, f_max / 20, 39, keep=keep, pairs=[(0, 1), (2, 3)])
+    one = eb.study(geo, ports, f_max, f_max / 20, 39, keep=keep, run=lambda *a: None)
+    fs = imp.field_microstrip(w, h, 1e-4, er, s=s, mask=None, even=True)
+    assert res["runs"][0]["z_feed_unused"] == [0, 1, 2, 3]
+    assert "z_feed_unused" not in one["runs"][0]
+    for pr in res["runs"][0]["pairs"]:
+        assert pr["z_odd"] == pytest.approx(fs["zodd"], rel=0.05), (pr, fs)
+        assert pr["eps_eff_odd"] == pytest.approx(fs["eps_eff_odd"], rel=0.05), (pr, fs)
+        assert pr["z_even"] == pytest.approx(fs["zeven"], rel=0.05), (pr, fs)
+        assert pr["eps_eff_even"] == pytest.approx(fs["eps_eff_even"], rel=0.05), (pr, fs)
+    odd = eb.line_s(res["freqs"], fs["zodd"], fs["eps_eff_odd"], length)
+    db = lambda v: 20 * math.log10(max(abs(v), 1e-12))
+    def miss(S):
+        d11 = max(abs(db(_mixed(x, 0, 0, -1, -1)) - db(o[0][0]))
+                  for x, o in zip(S, odd) if db(o[0][0]) > -30)      # off the nulls
+        d21 = max(abs(db(_mixed(x, 1, 0, -1, -1)) - db(o[1][0])) for x, o in zip(S, odd))
+        return d11, d21
+    d11, d21 = miss(res["S"])
+    assert d11 < 1.5 and d21 < 0.05, (d11, d21)
+    assert max(db(_mixed(x, 1, 0, +1, -1)) for x in res["S"]) < -40     # a symmetric pair converts nothing
+    q = sparam.check(res["freqs"], res["S"])
+    assert q["ok"], sparam.summary(q)
+    assert miss(one["S"])[0] > 5
+
+
 def test_a_split_keeps_the_merge_step():
     """An antenna merges lines nearer than 0.6 fine, because the least cell sets
     the time step, and a split must leave that too. These are AN043's y lines at
@@ -748,3 +933,49 @@ def test_a_split_keeps_the_merge_step():
     ls = eb.mesh_axis([5.7, 6.0], [(-0.2, 6.2)], -5.0, 12.0, 0.25, 2.0, pinned=[5.4, 5.7],
                       edges=[(5.316667, 5.566667), (5.616667, 5.866667)], min_step=0.15, cu_edges=[5.4, 5.7])
     assert min(b - a for a, b in zip(ls[:-1], ls[1:])) >= 0.15 - 1e-6
+
+
+def _pair_probes(dist, freqs, even, odd):
+    """Each feed's probes on a coupled pair carrying even (z, eps, a, b) and
+    odd (z, eps, a, b) waves: feed a reads e + o, feed b reads e - o."""
+    re_ = _probes_on_a_line(*even[:2], dist, freqs, *even[2:])
+    ro = _probes_on_a_line(*odd[:2], dist, freqs, *odd[2:])
+    feed = lambda sg: ([[x + sg * y for x, y in zip(u, v)] for u, v in zip(re_[0], ro[0])],
+                       [[x + sg * y for x, y in zip(u, v)] for u, v in zip(re_[1], ro[1])])
+    return feed(1), feed(-1)
+
+
+def test_a_coupled_pair_is_read_in_modes_not_as_two_lines():
+    """A single-ended drive puts both modes on a pair; one feed then reads a
+    blend that is neither (#coupled feeds). Read in modes, each is its line,
+    and V and I at each feed's plane come back exactly."""
+    freqs = [1e9 + 0.2e9 * k for k in range(196)]
+    dist = [1.07, 1.43, 1.79]
+    ze, ee, zo, eo = 81.0, 3.30, 58.0, 2.75
+    m = len(freqs)
+    ae = [0.5 + 0j] * m
+    be = [0.2 * cmath.exp(0.3j * k) for k in range(m)]
+    ao = [0.5 + 0j] * m
+    bo = [0.25 * cmath.exp(-0.5j * k) for k in range(m)]
+    # driven: port 0 alone (ae = ao); the other run drives port 1 (ae = -ao)
+    r0 = _pair_probes(dist, freqs, (ze, ee, ae, be), (zo, eo, ao, bo))
+    r1 = _pair_probes(dist, freqs, (ze, ee, ae, be), (zo, eo, [-v for v in ao], [-v for v in bo]))
+    reads = {0: list(r0), 1: list(r1)}
+    (even, odd), = eb.pair_lines(reads, [(0, 1)], [dist, dist], freqs, freqs[-1]).values()
+    assert even["z"] == pytest.approx([ze] * m, rel=1e-3)
+    assert odd["z"] == pytest.approx([zo] * m, rel=1e-3)
+    assert odd["eps_eff"] == pytest.approx([eo] * m, rel=1e-3)
+    va, vb = eb.pair_vi(*r0, dist, freqs, even, odd)
+    for n in (20, 100, 180):
+        assert va[n]["v"] == pytest.approx(ae[n] + be[n] + ao[n] + bo[n], rel=1e-3)
+        assert vb[n]["i"] == pytest.approx((ae[n] - be[n]) / ze - (ao[n] - bo[n]) / zo, rel=1e-3)
+    one = eb.fit_feed([r1[0]], dist, freqs, freqs[-1])   # the old read: one line per feed
+    old = eb.feed_vi(r0[0], dist, freqs, one)
+    err = max(abs(old[n]["i"] - ((ae[n] - be[n]) / ze + (ao[n] - bo[n]) / zo)) * 50 for n in range(m))
+    assert err > 0.05
+
+
+def test_pairs_refuse_a_port_twice_and_a_mirror():
+    for pairs, sym in (([(0, 1), (1, 2)], False), ([(0, 1)], True), ([(0, 3)], False)):
+        with pytest.raises(ValueError):
+            eb._check_pairs(pairs, 3 if not sym else 2, sym)

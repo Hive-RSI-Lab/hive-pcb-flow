@@ -6,6 +6,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
@@ -58,6 +60,121 @@ def test_matcher_needs_kind_and_net_or_ref():
     n = {"script": "netlist_audit", "kind": "ground_island", "net": "/MIC_GND"}
     assert ec.matches({"kind": "ground_island", "net": "/MIC_GND"}, n)
     assert not ec.matches({"kind": "ground_island", "net": "/AGND"}, n)
+
+
+# oasis-2 (training), its defect text with the refs taken out: the sweep
+# finding names the part only in its message
+NO_REF = {"id": "oasis-2-noref", "fault_class": "DFA (BOM part vs footprint package)",
+          "summary": "an 0402 resistor (C844504) on an 0603 footprint",
+          "source_quote": "the feedback resistor footprint is 0603 but we ordered 0402",
+          "verdict": "missed"}
+
+
+def _gone(script, refs, msg, kind="bom_package_mismatch"):
+    return {script: {"rev_a": 1, "rev_b": 0, "gone_on_rev_b": [
+        {"kind": kind, "refs": refs, "net": None, "msg": msg}]}}
+
+
+def test_sweep_hits_matches_a_no_ref_defect_by_the_part_the_finding_names():
+    sw = _gone("check_bom_sync", ["R7"],
+               "R7's BOM part C844504 is 0402, its footprint 0603")
+    assert [(s, how) for s, _, how in ec.sweep_hits(NO_REF, sw)] == \
+        [("check_bom_sync", "part")]
+
+
+def test_sweep_hits_no_ref_quiet_twins():
+    # the same message from a check outside the fault class's checks
+    assert not ec.sweep_hits(NO_REF, _gone(
+        "check_silk", ["R7"], "R7's BOM part C844504 is 0402", kind="silk_over_pad"))
+    # a footprint finding on another part: none of its part words in the text
+    assert not ec.sweep_hits(NO_REF, _gone(
+        "check_bom_sync", ["C3"], "C3's BOM part C1525 is 0201, its footprint 1206"))
+    # a dimension the text shares is not a part
+    assert not ec.sweep_hits(NO_REF, _gone(
+        "check_bom_sync", ["R9"], "R9's pad is 1.27 mm against 0.65 mm"))
+    # a class with no part match (not footprint or package): no part hit
+    assert not ec.sweep_hits(dict(NO_REF, fault_class="SCH (wrong net)"), _gone(
+        "check_bom_sync", ["R7"], "R7's BOM part C844504 is 0402"))
+
+
+def test_sweep_hits_a_ref_in_the_text_keeps_the_ref_match_only():
+    d = dict(NO_REF, summary="R12 BOM part an 0402 resistor (C844504) on an "
+             "0603 footprint", source_quote="")
+    # the text names a ref: a finding on another ref that names the same
+    # part is not taken as the defect, one on R12 is
+    assert not ec.sweep_hits(d, _gone("check_bom_sync", ["R7"],
+                                      "R7's BOM part C844504 is 0402"))
+    assert [how for *_, how in ec.sweep_hits(d, _gone(
+        "check_bom_sync", ["R12"], "x"))] == ["ref"]
+
+
+# a pin-state defect, generic names: a strap set the wrong way by a pull
+STRAP = {"id": "pin-state", "fault_class": "SCH (datasheet pin state)",
+         "summary": "R1 pulls the boot strap up, so the chip boots the wrong mode",
+         "source_quote": "", "verdict": "missed"}
+
+
+def _strap(refs=("U1",), pull_refs=("R1",), strap="IO15", msg="U1 IO15 ..."):
+    return {"check_straps": {"rev_a": 1, "rev_b": 0, "gone_on_rev_b": [
+        {"kind": "strap_level", "refs": list(refs), "net": "/MODE_SEL",
+         "msg": msg, "strap": strap, "pull_refs": list(pull_refs)}]}}
+
+
+def test_sweep_hits_a_pin_state_defect_by_the_pull_resistor():
+    assert [how for *_, how in ec.sweep_hits(STRAP, _strap())] == ["pull"]
+    # quiet twins: another resistor; a class that is not pin state; a pull
+    # list on a finding from a check outside the pin-state ones
+    assert not ec.sweep_hits(STRAP, _strap(pull_refs=("R2",)))
+    assert not ec.sweep_hits(dict(STRAP, fault_class="SCH (wrong net)"),
+                             _strap())
+    assert not ec.sweep_hits(STRAP, {"check_silk": _strap()["check_straps"]})
+
+
+NO_REF_PIN = {"id": "pin-state-noref", "fault_class": "SCH (signal polarity)",
+              "summary": "the 74HC573 latch enable is driven by an active-low "
+                         "strobe, so the latch shuts as the strobe starts",
+              "source_quote": "", "verdict": "missed"}
+
+
+def _latch(kind="latch_enable_polarity", val="74HC573", script="netlist_audit"):
+    return {script: {"rev_a": 1, "rev_b": 0, "gone_on_rev_b": [
+        {"kind": kind, "refs": ["U3"], "net": "/STB",
+         "msg": f"U3 ({val}) LE (pin 11) takes data while it is high, but "
+                "'/STB' asserts low"}]}}
+
+
+def test_sweep_hits_a_no_ref_pin_state_defect_by_role():
+    assert [how for *_, how in ec.sweep_hits(NO_REF_PIN, _latch())] == ["role"]
+    assert [how for *_, how in ec.sweep_hits(
+        NO_REF_PIN, _latch(kind="drive_level_mismatch"))] == ["role"]
+    # the strap's name in the text names the strap finding's part by role
+    d = dict(NO_REF_PIN, fault_class="SCH (datasheet pin state)",
+             summary="IO15 is pulled the wrong way at power-on")
+    assert [how for *_, how in ec.sweep_hits(d, _strap())] == ["role"]
+
+
+def test_sweep_hits_no_ref_pin_state_quiet_twins():
+    # another part: its Value is not in the text
+    assert not ec.sweep_hits(NO_REF_PIN, _latch(val="74HC373"))
+    # another netlist_audit rule on the same part: not a pin-state rule
+    assert not ec.sweep_hits(NO_REF_PIN, _latch(kind="io_level_mismatch"))
+    # a bare kind word (latch, strap) is no role: a strap finding whose
+    # strap and message the text does not name stays unmatched
+    d = dict(NO_REF_PIN, summary="the boot strap and the latch are wrong")
+    assert not ec.sweep_hits(d, _strap(msg="U1 IO15 must read low"))
+    # a text that names a ref keeps the ref and pull matches only
+    d = dict(NO_REF_PIN, summary="U9 74HC573 latch enable is driven low")
+    assert not ec.sweep_hits(d, _latch())
+
+
+def test_score_reads_the_saved_sweep_only(tmp_path):
+    b = {"id": "brd", "defects": [NO_REF]}
+    assert ec.score(tmp_path, b) == {}
+    (tmp_path / "runs" / "brd").mkdir(parents=True)
+    (tmp_path / "runs" / "brd" / "sweep.json").write_text(json.dumps(_gone(
+        "check_bom_sync", ["R7"], "R7's BOM part C844504 is 0402")))
+    assert ec.score(tmp_path, b) == {
+        "oasis-2-noref": [("check_bom_sync", "bom_package_mismatch", "part")]}
 
 
 def test_every_catch_has_a_runner():
@@ -177,6 +294,19 @@ def test_each_holdout_round_is_counted_apart(tmp_path):
     assert "- Holdout round 1, blind: 0 of 1 caught (1 missed)." in t
     assert "- Holdout round 2, blind: 1 of 1 caught (1 caught)." in t
     assert t.index("## Holdout round 1") < t.index("## Holdout round 2")
+
+
+def test_a_board_pinned_per_revision_gets_its_table_rows(tmp_path):
+    """A repo that kept its revisions only in history pins a commit per
+    revision and none at the top; `table` read the top one and crashed."""
+    import yaml
+    b = yaml.safe_load(_holdout_manifest(tmp_path).read_text())["holdout"][0]
+    sha = b.pop("commit")
+    b["rev_a"]["commit"], b["rev_b"]["commit"] = sha, "b" * 40
+    m = tmp_path / "per-rev.yaml"
+    m.write_text(yaml.safe_dump({"boards": [], "holdout": [b]}))
+    t = ec.table(tmp_path, [], ec.load(m, "holdout"))
+    assert f"`{sha[:12]}` (rev A), `{'b' * 12}` (rev B)" in t
 
 
 def test_sweep_keeps_what_the_fix_removed(tmp_path, monkeypatch):
@@ -349,6 +479,92 @@ def test_pin_part_value_window(tmp_path):
     assert not pin_parts(board("2.2u"), spec)
 
 
+def f103(caps, reg="ldo", pins=("VDD_3", "VSS_3"), sheets=("/", "/")):
+    """An STM32F103 on a rail made by U2 (ldo: VO on it; buck: SW behind L1;
+    None: a connector feeds it), sheets = (its sheet, U2's). caps
+    {ref: (value, net, sheet)}, each to GND."""
+    vdd, vss = pins
+    nets = {"+3V3": [("U1", "48", "power_in", vdd)],
+            "VDDA": [("U1", "9", "power_in", "VDDA")],
+            "GND": [("U1", "47", "power_in", vss), ("U1", "8", "power_in", "VSSA"),
+                    ("U2", "1", "power_in", "GND")],
+            "+5V": [("U2", "3", "power_in", "VI")]}
+    comps = {"U1": ("STM32F103C8T6", sheets[0]), "U2": ("REG", sheets[1])}
+    if reg == "ldo":
+        nets["+3V3"].append(("U2", "2", "passive", "VO"))
+    elif reg == "buck":
+        nets["SW"] = [("U2", "2", "output", "SW"), ("L1", "1", "passive", "")]
+        nets["+3V3"].append(("L1", "2", "passive", ""))
+        comps["L1"] = ("4.7uH", sheets[1])
+    else:
+        nets["+3V3"].append(("J1", "1", "power_out", "VOUT"))
+        nets["GND"].append(("J1", "2", "passive", ""))
+        nets["+5V"].append(("J1", "3", "passive", ""))
+        comps["J1"] = ("HDR", "/")
+    for ref, (val, net, sheet) in caps.items():
+        nets[net].append((ref, "1", "passive", ""))
+        nets["GND"].append((ref, "2", "passive", ""))
+        comps[ref] = (val, sheet)
+    return nets, comps
+
+
+VDDA_OK = {"C8": ("1u", "VDDA", "/"), "C9": ("10n", "VDDA", "/")}
+
+
+@pytest.mark.parametrize("pins", [("VDD_3", "VSS_3"), ("VDD", "VSS")])
+@pytest.mark.parametrize("reg", ["ldo", "buck"])
+def test_stm32f1_vdd3_cap_is_not_the_regulators(tmp_path, reg, pins):
+    # #1616: one 10u on the rail is the regulator's; 100n is not a 4.7u
+    caps = {**VDDA_OK, "C5": ("10u", "+3V3", "/"), "C1": ("100n", "+3V3", "/")}
+    vs = pin_parts(sheeted(tmp_path, *f103(caps, reg, pins)))
+    assert [(v["severity"], v["part"], v["pin"], v["net"]) for v in vs] == [
+        ("warning", "CVDD3", pins[0], "+3V3")]
+    assert "only C5 of at least 4.7 uF" in vs[0]["msg"]
+    assert "U2 makes '+3V3'" in vs[0]["msg"]
+    caps["C6"] = ("4.7u", "+3V3", "/")
+    assert not pin_parts(sheeted(tmp_path, *f103(caps, reg, pins)))
+    # two 2.2u are not one 4.7u: the caps are not added up
+    caps["C6"], caps["C7"] = ("2.2u", "+3V3", "/"), ("2.2u", "+3V3", "/")
+    assert len(pin_parts(sheeted(tmp_path, *f103(caps, reg, pins)))) == 1
+
+
+def test_stm32f1_vdd3_cap_without_a_regulator_or_on_its_own_sheet(tmp_path):
+    # no regulator on the net (a connector feeds it): the one 4.7u is VDD_3's
+    one = {**VDDA_OK, "C6": ("4.7u", "+3V3", "/")}
+    assert not pin_parts(sheeted(tmp_path, *f103(one, None)))
+    vs = pin_parts(sheeted(tmp_path, *f103(VDDA_OK, None)))
+    assert [(v["part"], v["off_value"]) for v in vs] == [("CVDD3", [])]
+    # the regulator on a sheet of its own: a cap on the IC's sheet is enough,
+    # and the regulator's alone reads as drawn elsewhere
+    assert not pin_parts(sheeted(tmp_path, *f103(one, sheets=("/", "/pwr/"))))
+    far = {**VDDA_OK, "C6": ("10u", "+3V3", "/pwr/")}
+    vs = pin_parts(sheeted(tmp_path, *f103(far, sheets=("/", "/pwr/"))))
+    assert [(v["severity"], v["part"], v["drawn_elsewhere"]) for v in vs] == [
+        ("warning", "CVDD3", ["C6"])]
+
+
+@pytest.mark.parametrize("vdda, missing", [
+    ({"C8": "1u", "C9": "10n"}, []),
+    ({"C8": "1u", "C9": "100n"}, []),       # 10 nF or more
+    ({"C8": "1u"}, ["CVDDA-HF"]),           # one part is not both
+    ({"C8": "100n", "C9": "10n"}, ["CVDDA"]),
+    ({"C8": "470n", "C9": "470n", "C7": "470n"}, ["CVDDA"]),  # no summing
+    ({}, ["CVDDA", "CVDDA-HF"]),
+])
+def test_stm32f1_vdda_takes_1u_and_10n(tmp_path, vdda, missing):
+    caps = {"C6": ("4.7u", "+3V3", "/"),
+            **{r: (v, "VDDA", "/") for r, v in vdda.items()}}
+    vs = pin_parts(sheeted(tmp_path, *f103(caps, None)))
+    assert [(v["severity"], v["part"]) for v in vs] == [
+        ("warning", m) for m in missing]
+
+
+def test_stm32f1_cap_with_no_readable_value_is_not_judged(tmp_path):
+    caps = {**VDDA_OK, "C5": ("10u", "+3V3", "/"), "C6": ("0805,C", "+3V3", "/")}
+    parsed = sheeted(tmp_path, *f103(caps))
+    assert not pin_parts(parsed)
+
+
 def test_pin_requirements_table_rows_are_well_formed():
     for part in na.load_pin_requirements():
         assert part["mpn"] and part["match"] and part["requires"]
@@ -356,6 +572,11 @@ def test_pin_requirements_table_rows_are_well_formed():
             assert r["pin"] and r["to"] and r["source"]
             assert set(r["kinds"]) <= {"C", "L", "R"}
             assert r.get("when") in (None, "connected", "undriven")
+            assert r.get("own") in (None, True)
+            assert r.get("parts") is None or (
+                type(r["parts"]) is int and r["parts"] >= 1)
+            if r.get("own"):  # the netlist can't see distance: a warning
+                assert r.get("severity") == "warning" and r["kinds"] == ["C"]
 
 
 def test_check_current_catch_runs_on_the_board():
@@ -704,6 +925,20 @@ def test_ratings_not_judged_kinds_are_coverage(tmp_path, monkeypatch):
     assert r["coverage_gone_on_rev_b"] == notes
 
 
+def test_body_clash_unjudged_connectors_are_coverage(tmp_path, monkeypatch):
+    """Connectors with no 3D model are a coverage note; a clash stays in
+    triage (#1540)."""
+    note = {"kind": "body_unjudged", "net": None, "refs": ["J1", "J3"]}
+    fault = {"kind": "body_tight", "net": None, "refs": ["J11", "J12"]}
+    found = {"rev_a": [note, fault], "rev_b": []}
+    monkeypatch.setattr(ec, "audit", lambda c, b, rev, s: found[rev])
+    r = ec.sweep(tmp_path, {"id": "h", "rev_a": {}, "rev_b": {}})
+    assert r["check_body_clash"]["gone_on_rev_b"] == [fault]
+    assert r["check_body_clash"]["coverage_gone_on_rev_b"] == [note]
+    # quiet twin: the same note in model fit is not coverage there
+    assert r["check_model_fit"]["gone_on_rev_b"] == [note, fault]
+
+
 def test_sweep_output_labels_the_crash(tmp_path, monkeypatch, capsys):
     cache = _planted(tmp_path, monkeypatch, CRASH)
     monkeypatch.setattr(ec, "fetch", lambda c, b: None)
@@ -1016,3 +1251,334 @@ def test_a_kicad_drawn_revision_is_read_as_it_is(tmp_path):
     repo = ec.repo_dir(tmp_path, b, "rev_a")
     _corpus_sheet(repo / "hw" / "top.kicad_sch", "bedlift")
     assert ec.typed_repo(tmp_path, b, "rev_a") == repo
+
+
+def test_the_five_board_checks_run_with_their_inputs(tmp_path):
+    # #1540: courtyard, body clash, model fit, antenna and converter
+    repo = tmp_path / "repo"
+    (repo / "hw" / "lib.3dshapes").mkdir(parents=True)
+    (repo / ".git" / "x.3dshapes").mkdir(parents=True)
+    (repo / "hw" / "b.kicad_pcb").write_text("(kicad_pcb (version 20240108))")
+    b = {"id": "x", "rev_a": {"pcb": "hw/b.kicad_pcb"}}
+    empty = tmp_path / "run" / "constraints.json"
+    empty.parent.mkdir()
+    pcb = str(repo / "hw" / "b.kicad_pcb")
+    argv = {s: ec.RUNNERS[s](b, "rev_a", repo, empty) for s in (
+        "check_courtyard", "check_body_clash", "check_model_fit",
+        "check_antenna", "check_converter")}
+    assert argv["check_courtyard"] == ["check_courtyard.py", "--pcb", pcb]
+    assert argv["check_body_clash"] == [
+        "check_body_clash.py", "--pcb", pcb, "--constraints", str(empty),
+        "--model-dir", str(repo / "hw" / "lib.3dshapes")]
+    for s in ("check_model_fit", "check_antenna"):
+        assert argv[s] == [f"{s}.py", "--pcb", pcb, "--constraints", str(empty)]
+    assert argv["check_converter"][-2:] == [
+        "--table", str(ec.ROOT / "reference" / "converter_limits.yaml")]
+    assert (ec.ROOT / "reference" / "converter_limits.yaml").is_file()
+
+
+def test_model_checks_resolve_kiprjmod_at_the_revisions_board(tmp_path, monkeypatch):
+    # the board they read may be a copy in the run dir; ${KIPRJMOD} models
+    # must still resolve beside the revision's own board
+    (tmp_path / "hw").mkdir()
+    b = {"id": "h", "rev_a": {"pcb": "hw/b.kicad_pcb"}}
+    monkeypatch.setattr(ec, "repo_dir", lambda cache, b, rev: tmp_path)
+    monkeypatch.setattr(ec, "typed_repo", lambda cache, b, rev: tmp_path)
+    monkeypatch.setattr(ec, "SCRIPTS", tmp_path)
+    (tmp_path / "env.py").write_text(
+        "import json, os, sys\n"
+        "out = sys.argv[sys.argv.index('--out') + 1]\n"
+        "json.dump({'violations': [{'kind': os.environ.get('KIPRJMOD', '-')}]},"
+        " open(out, 'w'))\n")
+    for s in ("check_model_fit", "check_courtyard"):
+        monkeypatch.setitem(ec.RUNNERS, s, lambda b, rev, d, c: ["env.py"])
+    monkeypatch.setenv("KIPRJMOD", "-")
+    assert ec.audit(tmp_path, b, "rev_a", "check_model_fit") == [
+        {"kind": str((tmp_path / "hw").resolve())}]
+    assert ec.audit(tmp_path, b, "rev_a", "check_courtyard") == [{"kind": "-"}]
+    assert ec.MODEL_CHECKS <= set(ec.RUNNERS)
+
+
+def test_every_registered_check_runs_in_the_sweep_or_is_left_out_by_issue():
+    # #1723: a checks.d check missing from the sweep is never silent
+    reg = {p.stem for p in (ec.SCRIPTS / "checks.d").glob("*.yaml")}
+    assert reg - set(ec.RUNNERS) == set(ec.SWEEP_LEFT_OUT)
+    assert not set(ec.SWEEP_LEFT_OUT) & set(ec.RUNNERS)
+    assert all(re.fullmatch(r"#\d+", i) for i in ec.SWEEP_LEFT_OUT.values())
+
+
+def test_registry_runners_pass_the_pcb_constraints_and_netlist(tmp_path, monkeypatch):
+    # #1723: what checks.d says the check takes, and a netlist only when it
+    # reads one
+    monkeypatch.setattr(ec, "_pcb", lambda b, rev, repo, e: tmp_path / "b.kicad_pcb")
+    made = []
+    monkeypatch.setattr(ec, "_netlist", lambda b, rev, repo, e: made.append(1)
+                        or tmp_path / "rev_a.net")
+    empty = tmp_path / "constraints.json"
+    pcb, net = str(tmp_path / "b.kicad_pcb"), str(tmp_path / "rev_a.net")
+    run = lambda s: ec.RUNNERS[s]({}, "rev_a", tmp_path, empty)
+    assert run("check_ep_paste") == ["check_ep_paste.py", "--pcb", pcb]
+    assert not made
+    assert run("check_si") == ["check_si.py", "--pcb", pcb,
+                               "--constraints", str(empty)]
+    assert run("check_power_path") == ["check_power_path.py", "--pcb", pcb,
+                                       "--constraints", str(empty),
+                                       "--netlist", net]
+    assert run("check_reset_drive") == ["check_reset_drive.py", "--pcb", pcb,
+                                        "--netlist", net]
+    assert sorted(run("mlcc_dcbias")[3:]) == sorted(
+        ["--constraints", str(empty), "--netlist", net])
+
+
+def test_usb_phy_and_length_group_notes_are_coverage(tmp_path, monkeypatch):
+    # #1723: a USB part with no record, and a bus with no declared length
+    # group under the sweep's empty constraints, judge nothing
+    usb = {"kind": "usb_phy_unknown", "net": None, "refs": ["U4"]}
+    bus = {"kind": "length_group_undeclared", "net": None, "refs": []}
+    fault = {"kind": "fp_attr_mismatch", "net": None, "refs": ["U2"]}
+    found = {"rev_a": [usb, bus, fault], "rev_b": []}
+    monkeypatch.setattr(ec, "audit", lambda c, b, rev, s: found[rev])
+    r = ec.sweep(tmp_path, {"id": "h", "rev_a": {}, "rev_b": {}})
+    assert r["check_usb_phy"]["coverage_gone_on_rev_b"] == [usb]
+    assert r["check_usb_phy"]["gone_on_rev_b"] == [bus, fault]
+    assert r["check_length_groups"]["coverage_gone_on_rev_b"] == [bus]
+    # quiet twin: a real hit stays in triage, and nothing gone is nothing
+    assert r["check_fp_attr"]["gone_on_rev_b"] == [usb, bus, fault]
+    found["rev_b"] = [usb, bus, fault]
+    r = ec.sweep(tmp_path, {"id": "h", "rev_a": {}, "rev_b": {}})
+    assert r["check_fp_attr"]["gone_on_rev_b"] == []
+    assert r["check_usb_phy"]["coverage_gone_on_rev_b"] == []
+
+
+def test_sweep_runs_fp_attr_and_sees_the_fix(tmp_path, monkeypatch):
+    # #1723, planted fault: lite-main's L1-L4 are (attr through_hole) on SMD
+    # pads; rev B is the same board after fpfix sets them smd. The real
+    # check, through the registry runner, finds them on rev A and not B.
+    import shutil
+    sys.path.insert(0, str(ec.SCRIPTS / "lib"))
+    import fpfix
+    src = ec.ROOT / "pinned" / "lite-main" / "kicad" / "lite-main.kicad_pcb"
+    pcbs = {r: tmp_path / r / src.name for r in ("rev_a", "rev_b")}
+    for p in pcbs.values():
+        p.parent.mkdir()
+        shutil.copy(src, p)
+    fpfix.fix_board(pcbs["rev_b"])
+    monkeypatch.setattr(ec, "typed_repo", lambda c, b, rev: tmp_path / rev)
+    monkeypatch.setattr(ec, "_pcb", lambda b, rev, repo, e: pcbs[rev])
+    monkeypatch.setattr(ec, "_pin_status", lambda c, b: {})
+    monkeypatch.setattr(ec, "RUNNERS", {"check_fp_attr": ec.RUNNERS["check_fp_attr"]})
+    b = {"id": "lite", "rev_a": {"pcb": src.name}, "rev_b": {"pcb": src.name}}
+    r = ec.sweep(tmp_path / "cache", b)["check_fp_attr"]
+    assert r["rev_b"] == 0
+    assert sorted(v["refs"][0] for v in r["gone_on_rev_b"]) == ["L1", "L2", "L3", "L4"]
+    assert {v["kind"] for v in r["gone_on_rev_b"]} == {"fp_attr_mismatch"}
+    # quiet twin: the fixed board on both revisions has nothing to triage
+    pcbs["rev_a"] = pcbs["rev_b"]
+    r = ec.sweep(tmp_path / "cache", b)["check_fp_attr"]
+    assert r["rev_a"] == r["rev_b"] == 0 and r["gone_on_rev_b"] == []
+
+
+# G15: --listings gives check_esd, check_ratings and the checks.d checks
+# that take --parts a parts.json of each ref's LCSC listing, on training
+# boards only; off, nothing changes
+LISTING_PCB = """(kicad_pcb
+  (footprint "Connector:FPC_20" (layer "F.Cu")
+    (property "Reference" "J1") (property "Value" "Conn_01x20")
+    (property "LCSC" "C2856812") (property "MPN" "FPC-05F-20PH20"))
+  (footprint "Diode:SOD-323" (layer "F.Cu")
+    (property "Reference" "D1") (property "Value" "TVS")
+    (property "MPN" "PESD5V0S1BA"))
+  (footprint "Resistor_SMD:R_0402" (layer "F.Cu")
+    (property "Reference" "R1") (property "Value" "10k"))
+  (footprint "Resistor_SMD:R_0402" (layer "F.Cu")
+    (property "Reference" "R2") (property "Value" "10k")
+    (property "LCSC" "C25744"))
+  (footprint "Resistor_SMD:R_0402" (layer "F.Cu")
+    (property "Reference" "R3") (property "Value" "10k")
+    (property "LCSC" "C25744"))
+)
+"""
+
+
+def _listing_setup(tmp_path, monkeypatch):
+    run = tmp_path / "runs" / "brd"
+    run.mkdir(parents=True)
+    pcb = run / "rev_a-partnum.kicad_pcb"
+    pcb.write_text(LISTING_PCB)
+    empty = run / "constraints.json"
+    empty.write_text("{}")
+    monkeypatch.setattr(ec, "_pcb", lambda b, rev, repo, e: pcb)
+    calls = []
+    import types
+    monkeypatch.setattr(
+        ec.subprocess, "run", lambda cmd, **k: calls.append(cmd) or
+        types.SimpleNamespace(returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(ec, "LISTINGS", set())
+    monkeypatch.setattr(ec, "_LISTED", {})
+    return run, empty, calls
+
+
+def test_listings_off_by_default(tmp_path, monkeypatch):
+    run, empty, calls = _listing_setup(tmp_path, monkeypatch)
+    b = {"id": "brd"}
+    assert ec._listing_parts(b, "rev_a", tmp_path, empty) is None
+    argv = ec._check_esd(b, "rev_a", tmp_path, empty)
+    assert argv[argv.index("--parts") + 1] == str(run / "no-parts")
+    argv = ec._check_ratings(b, "rev_a", tmp_path, empty)
+    assert argv[argv.index("--parts") + 1] == str(run / "ratings-no-parts")
+    assert not (run / "rev_a-listings").exists() and not calls
+
+
+def test_listings_parts_json_and_enrich(tmp_path, monkeypatch):
+    run, empty, calls = _listing_setup(tmp_path, monkeypatch)
+    ec.LISTINGS.add("brd")
+    b = {"id": "brd"}
+    d = ec._listing_parts(b, "rev_a", tmp_path, empty)
+    assert d == run / "rev_a-listings"
+    rows = json.loads((d / "parts.json").read_text())["parts"]
+    # one row per (code, MPN): same code shares a row; no number, no row
+    assert rows == [
+        {"refdes": ["D1"], "mpn": "PESD5V0S1BA"},
+        {"refdes": ["J1"], "lcsc": "C2856812", "mpn": "FPC-05F-20PH20"},
+        {"refdes": ["R2", "R3"], "lcsc": "C25744"}]
+    (cmd,) = calls
+    assert cmd[1].endswith("parts_enrich.py")
+    assert cmd[cmd.index("--parts") + 1] == str(d)
+    # the board copy is never written
+    assert (run / "rev_a-partnum.kicad_pcb").read_text() == LISTING_PCB
+    argv = ec._check_esd(b, "rev_a", tmp_path, empty)
+    assert argv[argv.index("--parts") + 1] == str(d)
+    argv = ec._check_ratings(b, "rev_a", tmp_path, empty)
+    assert argv[argv.index("--parts") + 1] == str(d)
+
+
+def test_listings_enrich_once_per_board_rev(tmp_path, monkeypatch):
+    run, empty, calls = _listing_setup(tmp_path, monkeypatch)
+    ec.LISTINGS.add("brd")
+    b = {"id": "brd"}
+    ec._check_esd(b, "rev_a", tmp_path, empty)
+    ec._check_ratings(b, "rev_a", tmp_path, empty)
+    ec._from_registry("check_surge")(b, "rev_a", tmp_path, empty)
+    assert len(calls) == 1
+
+
+def test_listings_a_failed_enrich_is_said(tmp_path, monkeypatch, capsys):
+    """A failed parts_enrich (no cache, no network, a crash) is printed
+    with the board-rev, so the on column never reads as "no change"."""
+    import types
+    run, empty, calls = _listing_setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(ec.subprocess, "run", lambda cmd, **k:
+                        types.SimpleNamespace(returncode=3, stdout="",
+                                              stderr="boom\nno network"))
+    ec.LISTINGS.add("brd")
+    d = ec._listing_parts({"id": "brd"}, "rev_a", tmp_path, empty)
+    assert d == run / "rev_a-listings"
+    err = capsys.readouterr().err
+    assert "parts_enrich failed on brd/rev_a (rc 3)" in err
+    assert "no network" in err
+
+
+def test_listings_not_for_a_board_outside_the_set(tmp_path, monkeypatch):
+    run, empty, calls = _listing_setup(tmp_path, monkeypatch)
+    ec.LISTINGS.add("other")
+    assert ec._listing_parts({"id": "brd"}, "rev_a", tmp_path, empty) is None
+    assert not calls
+
+
+def test_listings_registry_parts_only_when_on(tmp_path, monkeypatch):
+    run, empty, calls = _listing_setup(tmp_path, monkeypatch)
+    b = {"id": "brd"}
+    surge = ec._from_registry("check_surge")
+    assert "--parts" not in surge(b, "rev_a", tmp_path, empty)
+    ec.LISTINGS.add("brd")
+    argv = surge(b, "rev_a", tmp_path, empty)
+    assert argv[argv.index("--parts") + 1] == str(run / "rev_a-listings")
+    # a checks.d check with no parts option gets none
+    assert "--parts" not in ec._from_registry("check_vias")(
+        b, "rev_a", tmp_path, empty)
+
+
+def test_listings_flag_is_run_only(tmp_path):
+    import pytest
+    with pytest.raises(SystemExit) as e:
+        ec.main(["sweep", "x", "--listings", "--cache", str(tmp_path)])
+    assert e.value.code == 2
+
+
+def test_listings_training_ids_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(ec, "LISTINGS", set())
+    monkeypatch.setattr(ec, "cache_root", lambda c: tmp_path)
+    monkeypatch.setattr(ec, "sealed_cache_root", lambda c, d: tmp_path)
+    monkeypatch.setattr(ec, "sealed_rounds", lambda m: {})
+    monkeypatch.setattr(ec, "guard_training_cache", lambda c, r: None)
+    monkeypatch.setattr(ec, "load_all", lambda m: [])
+    monkeypatch.setattr(ec, "load", lambda m, section="boards": [
+        {"id": "t1"}, {"id": "t2"}] if section == "boards" else [{"id": "h"}])
+    ec.main(["run", "--listings", "--cache", str(tmp_path)])
+    assert ec.LISTINGS == {"t1", "t2"}
+
+
+def test_known_matches_the_repo_not_the_url_text(tmp_path):
+    import yaml
+    m = _training_manifest(tmp_path, ["caught"])
+    d = yaml.safe_load(m.read_text())
+    d["boards"][0]["url"] = "https://github.com/SomeOwner/Held-Board"
+    m.write_text(yaml.safe_dump(d))
+    none = lambda k: None  # noqa: E731
+    same = ["http://github.com/someowner/held-board.git",
+            "https://www.github.com/SomeOwner/Held-Board/",
+            "https://github.com/someowner/held-board/tree/main/hw",
+            "git@github.com:SomeOwner/Held-Board.git",
+            "https://gitlab.com/mirror/held-board",    # a mirror by name
+            "https://github.com/another/held-board"]   # a fork by name
+    assert {v for _, v in ec.known(same, m, forks=none)} == {"taken"}
+    assert ec.known(["https://github.com/other/fresh"], m, forks=none) \
+        == [("https://github.com/other/fresh", "new")]
+    # a renamed fork reads as the repo it came from
+    up = lambda k: "github.com/someowner/held-board"  # noqa: E731
+    assert ec.known(["https://github.com/x/renamed"], m, forks=up)[0][1] == "taken"
+
+
+def test_known_names_no_board(tmp_path, capsys, monkeypatch):
+    import yaml
+    m = _training_manifest(tmp_path, ["caught"])
+    d = yaml.safe_load(m.read_text())
+    d["boards"][0]["url"] = "https://github.com/o/held"
+    m.write_text(yaml.safe_dump(d))
+    monkeypatch.setattr(ec, "_fork_source", lambda k: None)
+    assert ec.main(["known", "https://github.com/o/held", "--manifest", str(m)]) == 0
+    out, err = capsys.readouterr()
+    assert out == "taken https://github.com/o/held\n"
+    assert "t-0" not in out + err and '"t"' not in out + err and err == ""
+
+
+def test_known_names_no_board_when_a_round_is_malformed(tmp_path, capsys):
+    import yaml
+    m = _training_manifest(tmp_path, ["caught"])
+    sealed = m.parent.parent / "holdout"
+    sealed.mkdir(exist_ok=True)
+    (sealed / "round-9.yaml").write_text(yaml.safe_dump({"holdout": [
+        {"id": "secret-board", "url": "u", "swept": {"round": 8}}]}))
+    try:
+        ec.known(["https://github.com/o/x"], m, forks=lambda k: None)
+    except SystemExit as e:
+        msg = str(e)
+    else:
+        raise AssertionError("a malformed round must stop known")
+    out, err = capsys.readouterr()
+    assert "secret-board" not in msg + out + err
+
+
+def test_known_names_no_board_when_a_round_is_not_yaml(tmp_path, capsys):
+    m = _training_manifest(tmp_path, ["caught"])
+    sealed = m.parent.parent / "holdout"
+    sealed.mkdir(exist_ok=True)
+    (sealed / "round-9.yaml").write_text("holdout:\n- id: secret-board\n  url: [\n")
+    try:
+        ec.known(["https://github.com/o/x"], m, forks=lambda k: None)
+    except SystemExit as e:
+        msg = str(e)
+    else:
+        raise AssertionError("a broken round must stop known")
+    out, err = capsys.readouterr()
+    assert "secret-board" not in msg + out + err

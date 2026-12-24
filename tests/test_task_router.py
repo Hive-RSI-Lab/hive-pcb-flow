@@ -41,6 +41,7 @@ sys.path.insert(0, str(SCRIPTS / "lib"))
 import state as state_mod  # noqa: E402
 import statelib  # noqa: E402
 import task_router as tr  # noqa: E402
+from _stops import show_board  # noqa: E402
 
 TASKS = tr.load_tasks()
 VERBS = sorted(TASKS["verbs"])
@@ -315,6 +316,8 @@ def workspace(tmp_path_factory) -> Path:
         st.data["phase"] = phase
         st.record_gate(gate, {"status": "pass", "counts": {"total": 0}}, phase)
     st.data["phase"] = "P9"
+    shown = show_board(ws, "pd-trigger", "4")
+    st.record_human("4", "approved", "looks right", shown=shown)
     st.save()
     return ws
 
@@ -479,11 +482,16 @@ def test_two_failing_gates_are_not_guessed(workspace: Path, tmp_path):
 # ---------------------------------------------------------------------------
 # 5. full-run is a recipe, not a second pipeline
 # ---------------------------------------------------------------------------
-def test_full_run_gate_sequence_is_the_pipeline_gate_order():
+def test_full_run_gate_sequence_is_the_pipeline_gate_order(tmp_path):
+    """The plan's gates are the owed set of a board with no testbenches yet
+    (GATE_ORDER plus sim_due after erc, which stays owed); the P8 sim gate
+    joins once sim-analyst writes kicad/sims/."""
     payload = _plan("full-run", None)
     planned = [s["gate"] for s in payload["recipe"]["steps"]
                if s["kind"] == "gate"]
-    assert planned == [g for _, g in state_mod.GATE_ORDER]
+    (tmp_path / "kicad").mkdir()
+    assert planned == [g for _, g in
+                       state_mod.applicable_gate_order(tmp_path, "b", {})]
 
 
 def test_full_run_delegates_ordering_to_the_order_recipe():

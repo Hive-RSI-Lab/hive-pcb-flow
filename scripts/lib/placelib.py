@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from shapely import affinity
@@ -126,6 +126,17 @@ class Footprint:
             boxes.append(box(p.local[0] - hx - m, p.local[1] - hy - m,
                              p.local[0] + hx + m, p.local[1] + hy + m))
         return unary_union(boxes)
+
+    def through_extents_abs(self) -> Polygon | None:
+        """What this part puts through the board: its through pads and peg
+        holes, each grown pad_margin. The far side of a surface-mount part
+        with two locating pegs is free except at the pegs."""
+        thru = [p for p in self.pads if p.through]
+        if not thru:
+            return None
+        p = affinity.rotate(replace(self, pads=thru).pad_shape_local(),
+                            -self.angle, origin=(0, 0))
+        return affinity.translate(p, self.pos[0], self.pos[1])
 
     def pad_copper_local(self) -> Polygon | None:
         """The pads themselves, ungrown: the union of per-pad boxes,
@@ -330,7 +341,10 @@ class PlaceModel:
     def __init__(self, path: Path | str):
         self.path = Path(path)
         self.bg = geom.load_board(self.path)
-        self.outline: Polygon = self.bg.outline
+        # the area parts may sit on: the outline with its interior windows
+        # cut out, not the largest Edge.Cuts face alone (#1558)
+        self.outline: Polygon = geom.board_region(self.bg.outline_faces) \
+            if self.bg.outline_faces else self.bg.outline
         self.rule_areas = self.bg.rule_areas
         self.footprints: dict[str, Footprint] = {}
         # refs carried by more than one footprint: footprints keeps the
@@ -840,6 +854,27 @@ def legality_violations(model: PlaceModel, placement: dict | None) -> list[dict]
             precise[f.ref] = f.judge_extents_abs(margin)
         return precise[f.ref]
 
+    def across(f: Footprint):
+        # the shape a part on the other side meets: all of a through-hole
+        # part, only the pegs and through pads of a surface-mount one
+        if "through_hole" in f.attrs or not any(p.through for p in f.pads):
+            return prec(f)
+        return f.through_extents_abs()
+
+    def shapes(a: Footprint, b: Footprint):
+        if a.side == b.side:
+            return prec(a), prec(b)
+        ta, tb = (any(p.through for p in f.pads) or "through_hole" in f.attrs
+                  for f in (a, b))
+        # each through part against the other's own side
+        if ta and tb:
+            return (across(a).intersection(prec(b)).union(
+                across(b).intersection(prec(a))), None)
+        return (across(a), prec(b)) if ta else (prec(a), across(b))
+
+    nested = {frozenset((n.get("outer"), n.get("inner")))
+              for n in placement.get("nested") or []}
+
     def overlap_msg(a: Footprint, b: Footprint, area: float):
         ca, cb = a.courtyard_abs(), b.courtyard_abs()
         if ca is not None and cb is not None \
@@ -867,7 +902,14 @@ def legality_violations(model: PlaceModel, placement: dict | None) -> list[dict]
                 continue
             if not ext[a.ref].intersects(ext[b.ref]):
                 continue
-            inter = prec(a).intersection(prec(b))
+            sa, sb = shapes(a, b)
+            inter = sa if sb is None else sa.intersection(sb)
+            if inter.area > EPS_AREA and frozenset((a.ref, b.ref)) in nested:
+                # a connector inside its cage: only copper on copper counts
+                pa, pb = a.pad_copper_abs(), b.pad_copper_abs()
+                if pa is None or pb is None:
+                    continue
+                inter = pa.intersection(pb)
             if inter.area > EPS_AREA:
                 c = inter.centroid
                 msg, extra = overlap_msg(a, b, inter.area)

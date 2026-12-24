@@ -575,3 +575,252 @@ def test_rail_resistor_takes_a_pad_with_an_empty_ref():
     pad = SimpleNamespace(ref="", net="A")
     bg = SimpleNamespace(pads_of=lambda ref=None, **_: [pad, SimpleNamespace(ref="", net="+3V3")])
     assert sim_si._rail_resistor(bg, pad, {"+3V3"}) is None
+
+
+# ---------------------------------------------------- runaway decks (#1728)
+
+def test_lump_short_keeps_total_l_and_c():
+    """A width step of a few ps inside a long interval joins its neighbour:
+    no span under min_td is left, and the interval's L and C are kept."""
+    spans = [(10.0, 50.0, 60e-12), (0.4, 70.0, 2.5e-12), (8.0, 50.0, 48e-12),
+             (0.2, 40.0, 1.2e-12)]
+    got = sim_si._lump_short(spans, 20e-12)
+    assert all(td >= 20e-12 for _, _, td in got)
+    assert sum(sp[0] for sp in got) == pytest.approx(sum(sp[0] for sp in spans))
+    for f in (lambda z, td: z * td, lambda z, td: td / z):
+        assert sum(f(z, td) for _, z, td in got) == pytest.approx(
+            sum(f(z, td) for _, z, td in spans))
+    # a short first span joins the next one; long spans are left alone
+    first = sim_si._lump_short(
+        [(0.3, 60.0, 2e-12), (9.0, 50.0, 54e-12)], 20e-12)
+    assert len(first) == 1
+    long = [(10.0, 50.0, 60e-12), (8.0, 45.0, 48e-12)]
+    assert sim_si._lump_short(long, 20e-12) == long
+
+
+def test_implausible_peaks():
+    assert sim_si.implausible({"U3.1": 0.381, "U4.1": -0.2}, 3.3) is None
+    assert "past the 3.3 V swing" in sim_si.implausible({"U3.1": 1944.382}, 3.3)
+    assert "nan" in sim_si.implausible({"U3.1": float("nan")}, 3.3)
+
+
+def stepped_victim(step_mm=1.0, w2=0.1, lead=20.0):
+    """two_lines, but the victim comes in on a perpendicular lead with a
+    short width step in it: one T line of a few ps inside a long interval."""
+    y = 10 + 0.2 + 0.15
+    return (fp("U1", 4, 10, "MCU", [("1", 0, "/CLK_A")])
+            + fp("U2", 96, 10, "RX", [("1", 0, "/CLK_A")])
+            + seg(4, 10, 96, 10, "/CLK_A")
+            + fp("U3", 6, y + lead, "X", [("1", 0, "/V")])
+            + seg(6, y + lead, 6, y + step_mm + 2, "/V")
+            + seg(6, y + step_mm + 2, 6, y + 2, "/V", w=w2)
+            + seg(6, y + 2, 6, y, "/V")
+            + seg(6, y, 94, y, "/V")
+            + fp("U4", 94, y, "Y", [("1", 0, "/V")]))
+
+
+@need_ngspice
+@need_fields
+def test_a_short_width_step_does_not_run_away(tmp_path, monkeypatch):
+    """#1728: the step was its own T line; ngspice ran the victim to kV.
+    Lumped, the peaks are crosstalk; without the lumping the guard names it."""
+    bg, lm = load(tmp_path, stepped_victim())
+    r = sim_si.simulate_pair(bg, lm, "/CLK_A", "/V", SPECS, {}, frozenset())
+    assert "sim_failed" not in r
+    assert all(0 < abs(e["peak_mv"]) < 1000 for e in r["ends"].values())
+
+
+@need_fields
+def test_no_t_line_under_the_lumped_step(tmp_path, monkeypatch):
+    """The deck #1728 ran away on: a T line of a few ps. Lumped, none is
+    shorter than t_r / LUMPED_STEPS; without the lumping, the step is."""
+    bg, lm = load(tmp_path, stepped_victim())
+    decks = []
+
+    def keep(deck, ends, engine, timeout=None, swing=None):
+        decks.append(deck)
+        return {"peaks": {n: 0.1 for n in ends}, "engines": {}}
+    monkeypatch.setattr(sim_si, "_run_engines", keep)
+    min_td = 1e-9 / sim_si.LUMPED_STEPS
+
+    def shortest():
+        decks.clear()
+        sim_si.simulate_pair(bg, lm, "/CLK_A", "/V", SPECS, {}, frozenset())
+        return min(e[4] for d in decks for e in d.elements if e[0] == "t")
+    assert shortest() >= min_td * (1 - 1e-9)
+    monkeypatch.setattr(sim_si, "_lump_short", lambda spans, min_td: spans)
+    assert shortest() < min_td / 2
+
+
+CLOCK = {"nets": {"/CLK_A": {"class": "clock", "driver": "U1"}}}
+
+
+def fake_peaks(volts):
+    def peaks(deck, ends, mode, engine, timeout=sim_si.DECK_TIMEOUT_S):
+        return {n: volts for n in ends}
+    return peaks
+
+
+@need_fields
+def test_check_si_does_not_report_a_runaway_deck(tmp_path, monkeypatch):
+    """#1728's 1944382 mV on a 3.3 V net: no si_crosstalk_sim hit, and a
+    not_judged note that says the deck ran away."""
+    monkeypatch.setattr(sim_si, "available", lambda *a, **k: None)
+    monkeypatch.setattr(sim_si, "_peaks", fake_peaks(1944.382))
+    got = check(tmp_path, two_lines(), CLOCK)
+    pair, = got["crosstalk_sim"]["pairs"]
+    assert "past the 3.3 V swing" in pair["si_sim_failed"]
+    assert not [v for v in got["violations"] if v["kind"] == "si_crosstalk_sim"]
+    assert "sim_failed" not in pair and "noise_mv" not in pair
+    assert "ends" not in pair
+    json.dumps(got, allow_nan=False)
+    nj, = [n for n in got["not_judged"] if "si_sim_failed" in n]
+    assert nj.startswith("/CLK_A -> /V:") and "only the estimate" in nj
+
+
+@need_fields
+def test_one_runaway_orientation_does_not_hide_a_hit(tmp_path, monkeypatch):
+    """The victim's driver isn't known, so both ends drive in turn: the
+    first runs away, the second is real and over budget. The hit stands and
+    the runaway is named."""
+    monkeypatch.setattr(sim_si, "available", lambda *a, **k: None)
+    calls = []
+
+    def peaks(deck, ends, mode, engine, timeout=sim_si.DECK_TIMEOUT_S):
+        calls.append(mode)
+        return {n: 1944.382 if len(calls) <= 2 else 0.381 for n in ends}
+    monkeypatch.setattr(sim_si, "_peaks", peaks)
+    got = check(tmp_path, two_lines(), CLOCK)
+    pair, = got["crosstalk_sim"]["pairs"]
+    assert len(calls) == 4
+    assert "past the 3.3 V swing" in pair["si_sim_failed"]
+    assert pair["noise_mv"] == pytest.approx(381.0)
+    assert [v for v in got["violations"] if v["kind"] == "si_crosstalk_sim"]
+    nj, = [n for n in got["not_judged"] if "si_sim_failed" in n]
+    assert "the other orientations judged it" in nj
+
+
+def test_auto_keeps_the_engine_that_did_not_run_away(monkeypatch):
+    def peaks(deck, ends, mode, engine, timeout=sim_si.DECK_TIMEOUT_S):
+        return {n: 1944.382 if mode == "modal" else 0.05 for n in ends}
+    monkeypatch.setattr(sim_si, "_peaks", peaks)
+    ends = {"U3.1": {"node": "n1", "receiver": True}}
+    got = sim_si._run_engines(None, ends, "auto", swing=3.3)
+    assert got["peaks"] == {"U3.1": 0.05}
+    assert got["engines"]["used"].startswith("ngspice cpl (modal ran away")
+
+
+@need_fields
+def test_check_si_still_reports_a_real_peak(tmp_path, monkeypatch):
+    monkeypatch.setattr(sim_si, "available", lambda *a, **k: None)
+    monkeypatch.setattr(sim_si, "_peaks", fake_peaks(0.381))
+    got = check(tmp_path, two_lines(), CLOCK)
+    pair, = got["crosstalk_sim"]["pairs"]
+    assert "si_sim_failed" not in pair
+    assert [v for v in got["violations"] if v["kind"] == "si_crosstalk_sim"]
+    assert not [n for n in got.get("not_judged", []) if "si_sim_failed" in n]
+
+
+# ------------------------------------------------------------ usb_hs's two states (#1989)
+
+USB_HS = {**check_si.CLASSES["usb_hs"], "class": "usb_hs"}   # as resolve() gives it
+
+
+def usb_beside(gap=0.2, x1=12.0, victim="/V"):
+    """A USB pair with `victim` running `gap` mm from D+ from x = 6 to x1."""
+    y = 10 + 0.2 + gap
+    return (fp("U1", 4, 10, "HUB", [("1", 0, "/H_DP")]) + fp("J1", 40, 10, "USB", [("1", 0, "/H_DP")])
+            + seg(4, 10, 40, 10, "/H_DP")
+            + fp("U5", 4, 9.6, "HUB", [("1", 0, "/H_DN")]) + fp("J2", 40, 9.6, "USB", [("1", 0, "/H_DN")])
+            + seg(4, 9.6, 40, 9.6, "/H_DN")
+            + fp("U3", 6, y, "MCU", [("1", 0, victim)]) + fp("U4", x1, y, "X", [("1", 0, victim)])
+            + seg(6, y, x1, y, victim))
+
+
+def hs(**more):
+    return {"nets": {n: {"class": "usb_hs", "driver": u, **more}
+                     for n, u in (("/H_DP", "U1"), ("/H_DN", "U5"))}}
+
+
+def xtalk(got):
+    return [v for v in got["violations"] if v["kind"].startswith("si_crosstalk")]
+
+
+@need_ngspice
+@need_fields
+def test_a_usb_hs_pair_beside_a_digital_net_is_not_over_budget(tmp_path):
+    """The report's run 0.2 mm off, 6 mm and (to be over at 3.3 V on this
+    stackup) 14 mm: 0.5 ns at 3.3 V is a state USB never drives. With that
+    swing given, the old hit is there."""
+    old = check(tmp_path, usb_beside(x1=20.0), hs(swing_v=3.3))
+    assert [v for v in xtalk(old) if v["net"] == "/V" and v["kind"] == "si_crosstalk_sim"]
+    for x1 in (12.0, 20.0):
+        got = check(tmp_path, usb_beside(x1=x1), hs())
+        assert not [v for v in xtalk(got) if v["net"] == "/V"]
+    specs = {"/H_DP": {**USB_HS, "driver": "U1"}, "/V": {"driver": "U3"}}
+    bg, lm = load(tmp_path, usb_beside(x1=20.0))
+    r = sim_si.simulate_pair(bg, lm, "/H_DP", "/V", specs, {}, frozenset())
+    each = [sim_si.simulate_pair(bg, lm, "/H_DP", "/V", specs, {}, frozenset(),
+                                 t_rise_ns=t, swing=v)["noise_mv"]
+            for v, t in ((0.4, 0.5), (3.3, 4.0))]
+    assert r["noise_mv"] == max(each) and 0 < r["noise_mv"] < 100
+    assert r["budget_mv"] == pytest.approx(165.0) and not r["over_budget"]
+
+
+@need_fields
+def test_the_worse_state_is_kept_and_a_runaway_names_its_state(tmp_path, monkeypatch):
+    monkeypatch.setattr(sim_si, "available", lambda *a, **k: None)
+    monkeypatch.setattr(sim_si, "_peaks", fake_peaks(0.35))
+    specs = {"/H_DP": {**USB_HS, "driver": "U1"}, "/V": {"driver": "U3"}}
+    bg, lm = load(tmp_path, usb_beside())
+    real = sim_si._run_engines
+
+    def run(deck, ends, engine, timeout=None, swing=None):
+        got = real(deck, ends, engine, timeout, swing)
+        return {**got, "peaks": {n: 0.2 if swing > 1 else 0.3 for n in ends}}
+    monkeypatch.setattr(sim_si, "_run_engines", run)
+    r = sim_si.simulate_pair(bg, lm, "/H_DP", "/V", specs, {}, frozenset())
+    assert r["swing_v"] == 0.4 and r["noise_mv"] == 300.0 and r["over_budget"]
+    assert r["budget_mv"] == pytest.approx(165.0) and "sim_failed" not in r
+
+    def ran_away(deck, ends, engine, timeout=None, swing=None):
+        got = real(deck, ends, engine, timeout, swing)
+        return {**got, "peaks": {n: 0.2 if swing > 1 else 9.0 for n in ends}}
+    monkeypatch.setattr(sim_si, "_run_engines", ran_away)
+    r = sim_si.simulate_pair(bg, lm, "/H_DP", "/V", specs, {}, frozenset())
+    assert r["swing_v"] == 3.3 and r["noise_mv"] == 200.0
+    assert r["sim_failed"].startswith("at 0.4 V, 0.5 ns:")
+    # an edge or a swing on the command line is one state, as given
+    r = sim_si.simulate_pair(bg, lm, "/H_DP", "/V", specs, {}, frozenset(), swing=3.3)
+    assert r["t_rise_ns"] == pytest.approx(0.5) and r["noise_mv"] == 200.0
+
+
+def test_drive_states_and_the_budget_they_are_held_to():
+    usb, plain = USB_HS, {**check_si.CLASSES["spi"], "class": "spi"}
+    assert check_si.drive_states(usb) == [(0.4, 0.5), (3.3, 4.0)]
+    assert check_si.drive_states({**usb, "t_rise_ns": 0.7}) == [(0.4, 0.7), (3.3, 4.0)]
+    assert check_si.drive_states({**usb, "swing_v": 0.8}) == [(0.8, 0.5)]
+    assert check_si.drive_states(plain) == [(3.3, 2.0)]
+    assert check_si.budget_swing(usb, {}, 0.4) == 3.3
+    assert check_si.budget_swing(usb, usb, 0.4) == 0.4   # both ports in high speed
+    assert check_si.budget_swing({**plain, "swing_v": 1.8}, {}, 1.8) == 1.8
+
+
+@need_fields
+def test_a_pair_is_not_warned_of_its_own_other_half(tmp_path):
+    """0.2 mm apart D+ couples 9.8% of its swing into D-, as a pair should."""
+    got = check(tmp_path, usb_beside(), hs(), ("--xtalk-sim", "0"))
+    assert not [v for v in xtalk(got) if {v["net"], v["aggressor"]} == {"/H_DP", "/H_DN"}]
+    dp = next(f for f in got["nets"] if f["net"] == "/H_DP")
+    assert [x["victim"] for x in dp["crosstalk"]] == ["/V"]
+
+
+@need_fields
+def test_a_usb_hs_neighbour_on_another_port_is_still_judged(tmp_path):
+    """High speed into high speed: the victim's swing is 0.4 V too."""
+    cons = hs()
+    cons["nets"]["/P2_DP"] = {"class": "usb_hs"}
+    got = check(tmp_path, usb_beside(gap=0.12, x1=38.0, victim="/P2_DP"), cons,
+                ("--xtalk-sim", "0"))
+    hit = [v for v in xtalk(got) if v["aggressor"] == "/H_DP" and v["net"] == "/P2_DP"]
+    assert hit and "0.4 V swing" in hit[0]["msg"] and "(20 mV)" in hit[0]["msg"]

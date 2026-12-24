@@ -28,6 +28,11 @@ What moved where:
   `scripts/lib/partslib.py`): finding a part by what it is, by browsing its
   JLC category, since the keyword search only matches part numbers. Tested
   offline by `tests/test_parts_kind.py`.
+- `scripts/parts_search.py --batch/--brief`: many searches in one call, a few
+  at a time, and short rows to choose from. The part-sourcer waited 2-3 min on
+  one-at-a-time searches. `partslib.live_search(strict=True)` raises on a
+  failed request, so a refused search in a batch is an error, not "no match".
+  Tested offline in `tests/test_parts.py`.
 - Fixes from building boards here (issue #5, hwde-led-test), each tested in
   `tests/test_sourcer_records.py`:
   - `scripts/bom_cpl.py` reads a footprint's LCSC number from `LCSC Part`
@@ -62,7 +67,7 @@ What moved where:
   runs out, and a re-run skips parts already whole in the library;
   `schlib.Sheet` registers the project's own symbol libraries from its
   `sym-lib-table`; the ERC gate reports `pin_types` and warns when every pin
-  is passive; `board_init --origin` keeps a re-run's outline where the board
+  is passive, or most of an IC's are; `board_init --origin` keeps a re-run's outline where the board
   had it; the schematic role prompts give `kc.py`'s positional input. From routing lite-main (hifi-receiver-2), a
   dense 2-layer power board: `stitch_vias` and `planes_gen` read KiCad's
   hole_to_hole as drill edge to drill edge; `route_auto` carries the hole
@@ -112,6 +117,12 @@ What moved where:
   comparison against the extraction) and `cpl_verify` (footprint) write it,
   and `lib/releaselib.py` refuses an attestation, and drops order-ready,
   while any fact is not verified now.
+- Two looks wait for the person (the person, 12-21: they want to be more
+  involved, some layouts look weird): `set-phase` refuses to enter P7 until H3
+  is answered, and `order_submit.py` and the router hold the order until H4 is,
+  each against pictures from `picture_stop.py` and bound to the board they
+  showed (`lib/stoplib.py`). This narrows the 10-28 rule below; everything else
+  in it stands.
 - The Hive's rules are judgment, not refusals (the person, 10-28): `state.py`
   `set-phase` warns instead of refusing an unrecorded gate, `budget
   --consume` and `cross-spawn` count past zero (`over: true`), `research.py
@@ -119,7 +130,7 @@ What moved where:
   under a geometry-as-output mode instead of refusing it, and the release
   attestation no longer needs an approved H4 (a rejected one still vetoes).
   `playbook.md`, `full-run.md`, `fix-finding.md`, `build-modes.md` and
-  `tasks.yaml` say so: H1-H4 are reports, and only error waivers, cost/feature
+  `tasks.yaml` say so: H1-H4 are reports (H3 and H4 wait since 12-21), and only error waivers, cost/feature
   trades and the order go to the person.
 - A coverage checklist counts on an independent ruling, not only on the
   person's approval (the person, 10-30: "the hive must be fully
@@ -178,7 +189,27 @@ What moved where:
   `scripts/route_critical.py` `run_krt` now starts every KRT run through it
   (`tests/test_check_net_tie.py`). `scripts/check_net_tie.py` (+ its
   `checks.d` fragment and the `net-tie-open` mutant) fails a net tie whose
-  pads its copper doesn't join. Offer the writer fix to KRT too.
+  pads its copper doesn't join. Nothing to offer KRT: upstream had already
+  fixed it (KRT issue #908, closed Sep 11, first released in 0.22.1; its
+  writer half, which keeps a component's own copper, covers the net-tie
+  bridge), two months before
+  #1008 was found on the pinned 0.19.0. Before writing a KRT patch or an
+  "offer upstream" line, check KRT's issues and releases first (#1545).
+  The same move opened normally closed solder jumpers (`*_Jumper_NC`),
+  whose net-less bridge touches its own pads but which declare no
+  `net_tie_pad_groups`: all six on ulx3s (DRC's shorting_items 6 to 0).
+  `krt_launch.held_footprints` now holds every footprint whose copper
+  graphic touches one of its own pads too; logos still move. KRT #908
+  covers this as well (a component's own copper), so nothing to offer.
+- KRT 0.19.0 keeps a track off an NPTH hole at max(`--clearance`, a flat
+  `routing_defaults.NPTH_TO_TRACK_CLEARANCE` = 0.20) and never reads the
+  board's `min_hole_clearance`. On a 0.25 board the finish laid tracks
+  0.233 mm from mounting holes and DRC threw the batch away.
+  `scripts/lib/krt_launch.py --npth-clearance MM` raises that floor to the
+  board's rule (never lowers it), and `route_auto`'s KRT finish passes it
+  from the staged `.kicad_pro` (`scripts/route_critical.py` `hole_floor`,
+  `tests/test_krt_npth_floor.py`). KRT 0.24.x reads the rule from the
+  board's `.kicad_pro` itself; offer 0.19's fix only if that line is kept.
 - `scripts/check_thermal.py` holds an entry's `min_vias` on every part,
   rated and datasheet-theta ones too, not only where the copper estimate
   already wanted vias, and on 4+ layers credits the inner planes only to a
@@ -224,6 +255,39 @@ What moved where:
   with `nothing_to_judge`. It finds fw as `hive-fw` or `fw`, in
   `$HIVE_MODULES` or the modules folder it is installed in
   (`tests/test_check_fw.py`).
+- `scripts/check_fw.py` also judges a board with no fw target (#1569): the
+  firmware its `requirements.md` names, against the ESP32 module's PSRAM
+  and Bluetooth, from `reference/esp32_fw_needs.yaml`. A Spotify Connect
+  board on an ESP32-WROOM-32E-N4 is `fw_module_need`. It joins the verify
+  suite as `--pcb` (`scripts/checks.d/check_fw.yaml`), which never runs
+  fw; `--board` with a firmware named reports a missing fw as not judged,
+  not exit 2 (`tests/test_check_fw.py`).
+- The playbook's P3 and docs/README.md name `parts_search` then `lib_pull`
+  as every part's first step, and warn off scraping LCSC, JLC or EasyEDA
+  pages, which return empty shells or 403 from a sandbox (#1566,
+  `tests/test_docs_parts.py`).
+- `scripts/rules_gen.py` writes one `A.hasNetclass` clearance rule per net
+  class wider than Default, right after the fab floor: KiCad lets the
+  unconditioned `aiee_clearance_floor` win over every class clearance, so
+  a 0.2 mm class was graded at 0.127. It reads the classes `--pro` writes,
+  else the `.kicad_pro` beside the board, and lists zones whose own
+  clearance a rule still overrides (#1563, `tests/test_rules_gen_board.py`).
+- `zrules.layer_geometry` and `routelib.dru_barriers` read each
+  `.kicad_dru` rule as its own balanced form. A rule closed inline, as
+  KiCad allows, no longer runs on into the rules after it, which used to
+  drop their per-layer widths or give one net another's layer and width
+  (#1564, `tests/test_zroute.py`).
+- Freerouting 2.2.4's CLI could miss the end of a job that hit
+  `--router.job_timeout` and wait for ever with no SES, about 1 run in 4.
+  The overlay in `scripts/lib/freerouting_2_2_4/` now patches
+  `Freerouting.class` as well: the wait ends on TIMED_OUT too and writes
+  that job's SES, as 2.4.1 does. `run_freerouting` kills a CLI still up
+  past its job timeout once a whole SES has sat unchanged for 10 s, and
+  keeps the SES
+  (`kill_reason: after_session`). A route where every rung's session ended
+  at the job timeout with no SES reports `route_session_unwritten`, not
+  `route_timeout`, since more time would not help (#1565,
+  `tests/test_route_auto.py`, `tests/test_fr_fixed_overlap.py`).
 - `scripts/first_spin.py` exits 0 with `nothing_to_judge`, not 2, while a
   workspace has no `reports/first-spin/` review yet. The schematic and
   board reviewers' `reports/review-*.json`, if there, are still classed and

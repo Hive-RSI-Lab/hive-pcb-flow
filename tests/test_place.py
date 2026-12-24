@@ -427,6 +427,42 @@ def test_opposite_sides_do_not_collide_unless_through(tmp_path_factory):
                for x in placelib.legality_violations(m2, None))
 
 
+def test_surface_part_with_pegs_blocks_the_far_side_only_at_the_pegs(
+        tmp_path_factory):
+    peg = _pad("", 0, 1.5, size=1.6, kind="np_thru_hole circle",
+               layers='"*.Cu" "*.Mask"')
+    j = _fp("J1", 10, 10, cy=(-4, -4, 4, 4), pads=peg)
+
+    def hit(name, body, placement=None):
+        v = placelib.legality_violations(
+            _model(tmp_path_factory, name, body), placement)
+        return [x["refs"] for x in v if x["kind"] == "courtyard_overlap"]
+
+    assert not hit("peg_far", j + _fp("C1", 8, 7.5, layer="B.Cu"))
+    assert hit("peg_on", j + _fp("C1", 10, 11.5, layer="B.Cu")) == [["C1", "J1"]]
+    assert hit("peg_same", j + _fp("C1", 8, 7.5)) == [["C1", "J1"]]
+    # a through-hole part still claims both sides whole
+    assert hit("tht", j.replace("(attr smd)", "(attr through_hole)")
+               + _fp("C1", 8, 7.5, layer="B.Cu")) == [["C1", "J1"]]
+
+
+def test_connector_declared_inside_its_cage_is_judged_by_copper(
+        tmp_path_factory):
+    def pair(name, x, placement):
+        cage = _fp("J2", 10, 10, courtyard=None, attr="through_hole", pads="".join(
+            _pad(str(i), sx, 0, size=1.0, kind="thru_hole circle",
+                 layers='"*.Cu"') for i, sx in enumerate((-3, 3))))
+        conn = _fp("J1", x, 10, cy=(-2.4, -1, 2.4, 1), pads=_pad("1", 0, 0))
+        v = placelib.legality_violations(
+            _model(tmp_path_factory, name, cage + conn), placement)
+        return [y for y in v if y["kind"] == "courtyard_overlap"]
+
+    nest = {"nested": [{"outer": "J2", "inner": "J1", "reason": "its cage"}]}
+    assert pair("cage_plain", 10, None)
+    assert not pair("cage_nested", 10, nest)
+    assert pair("cage_short", 12.8, nest)      # a pad on the cage's pin
+
+
 def test_outline_and_edge_rules(tmp_path_factory):
     body = _fp("A1", 29.5, 10)          # courtyard 28.5..30.5: pokes out
     body += _fp("J1", 1.0, 10)          # on left edge
@@ -1624,3 +1660,29 @@ def test_pad_margin_and_artwork_in_legality(tmp_path_factory):
     m = _model(tmp_path_factory, "padm2", body)
     v = placelib.legality_violations(m, {"pad_margin_mm": 0.0})
     assert not any(x["kind"] == "courtyard_overlap" and x["refs"] == ["R1", "R2"] for x in v)
+
+
+def test_seed_back_caps_leave_deep_signal_balls_a_via(tmp_path_factory):
+    """A back-side cap's pad over a deep signal ball's via sites leaves the
+    ball no way down (the gate's pad_under_ball, #994): a7f9f's ECP5 board
+    had 5 of 21 seeded caps under U201 do it. With every signal ball on a
+    net that reaches a header, the seed offers only spots that leave each
+    ball that needs a via a site, and the seeded board passes the gate."""
+    import place_edit
+    p, dec = _bga_board(tmp_path_factory, "bgavia")
+    text = p.read_text()
+    sig = [f"{'ABCDEFGH'[r]}{c + 1}" for r in range(8) for c in range(8)]
+    rails = {a["pin"] for a in dec["associations"]}
+    hdr = "".join(_pad(str(i + 1), 0, i * 0.3, f"S{b}", size=0.2)
+                  for i, b in enumerate(b for b in sig if b not in rails))
+    tail = text.rstrip().rstrip(")")
+    p.write_text(tail + _fp("J1", 36, 3, pads=hdr, cy=(-0.2, -0.2, 0.2, 20))
+                 + ")\n")
+    ops, viol, _f, model = place_seed.seed(p, {"placement": {}}, dec,
+                                           1.0, 0.8)
+    assert not viol
+    assert {model.footprints[a["cap"]].side
+            for a in dec["associations"]} == {"back"}
+    place_edit.apply_ops(p, ops)
+    errs, _hits = place_metrics.under_ball(p)
+    assert errs == [], [(e["ball"], e["pad"]) for e in errs]

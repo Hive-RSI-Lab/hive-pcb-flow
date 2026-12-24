@@ -1,0 +1,1307 @@
+(export
+	(version "E")
+	(components
+		(comp
+			(ref "C1")
+			(value "100nF")
+			(footprint "aiee:C0402")
+			(fields
+				(field
+					(name "LCSC Part") "C307331")
+				(field
+					(name "MPN") "CL05B104KB54PNC")
+				(field
+					(name "Footprint") "aiee:C0402")
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description")
+				)
+			)
+			(libsource
+				(lib "aiee")
+				(part "CL05B104KB54PNC")
+				(description "")
+			)
+			(property
+				(name "LCSC Part")
+				(value "C307331")
+			)
+			(property
+				(name "MPN")
+				(value "CL05B104KB54PNC")
+			)
+			(property
+				(name "Sheetname")
+				(value "usbc_ldo")
+			)
+			(property
+				(name "Sheetfile")
+				(value "usbc_ldo.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "Multilayer Ceramic Capacitors MLCC - SMD/SMT")
+			)
+			(sheetpath
+				(names "/")
+			)
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "C2")
+			(value "4.7uF")
+			(footprint "aiee:C0805")
+			(fields
+				(field
+					(name "LCSC Part") "C1779")
+				(field
+					(name "MPN") "CL21A475KAQNNNE")
+				(field
+					(name "Footprint") "aiee:C0805")
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description")
+				)
+			)
+			(libsource
+				(lib "aiee")
+				(part "CL21A475KAQNNNE")
+				(description "4.7uF (475) ±10% 25V")
+			)
+			(property
+				(name "LCSC Part")
+				(value "C1779")
+			)
+			(property
+				(name "MPN")
+				(value "CL21A475KAQNNNE")
+			)
+			(property
+				(name "Sheetname")
+				(value "usbc_ldo")
+			)
+			(property
+				(name "Sheetfile")
+				(value "usbc_ldo.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "Multilayer Ceramic Capacitors MLCC - SMD/SMT")
+			)
+			(sheetpath
+				(names "/")
+			)
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "C3")
+			(value "4.7uF")
+			(footprint "aiee:C0805")
+			(fields
+				(field
+					(name "LCSC Part") "C1779")
+				(field
+					(name "MPN") "CL21A475KAQNNNE")
+				(field
+					(name "Footprint") "aiee:C0805")
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description")
+				)
+			)
+			(libsource
+				(lib "aiee")
+				(part "CL21A475KAQNNNE")
+				(description "4.7uF (475) ±10% 25V")
+			)
+			(property
+				(name "LCSC Part")
+				(value "C1779")
+			)
+			(property
+				(name "MPN")
+				(value "CL21A475KAQNNNE")
+			)
+			(property
+				(name "Sheetname")
+				(value "usbc_ldo")
+			)
+			(property
+				(name "Sheetfile")
+				(value "usbc_ldo.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "Multilayer Ceramic Capacitors MLCC - SMD/SMT")
+			)
+			(sheetpath
+				(names "/")
+			)
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "C4")
+			(value "100nF")
+			(footprint "aiee:C0402")
+			(fields
+				(field
+					(name "LCSC Part") "C1525")
+				(field
+					(name "MPN") "CL05B104KO5NNNC")
+				(field
+					(name "Footprint") "aiee:C0402")
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description")
+				)
+			)
+			(libsource
+				(lib "aiee")
+				(part "CL05B104KO5NNNC")
+				(description "100nF (104) ±10% 16V")
+			)
+			(property
+				(name "LCSC Part")
+				(value "C1525")
+			)
+			(property
+				(name "MPN")
+				(value "CL05B104KO5NNNC")
+			)
+			(property
+				(name "Sheetname")
+				(value "usbc_ldo")
+			)
+			(property
+				(name "Sheetfile")
+				(value "usbc_ldo.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "Multilayer Ceramic Capacitors MLCC - SMD/SMT")
+			)
+			(sheetpath
+				(names "/")
+			)
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "D1")
+			(value "SMF6.0A")
+			(footprint "aiee:SOD-123FL_L2.8-W1.9-LS3.7-RD")
+			(fields
+				(field
+					(name "LCSC Part") "C2857264")
+				(field
+					(name "MPN") "SMF6.0A")
+				(field
+					(name "Footprint") "aiee:SOD-123FL_L2.8-W1.9-LS3.7-RD")
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description")
+				)
+			)
+			(libsource
+				(lib "aiee")
+				(part "SMF6.0A_C2857264")
+				(description "")
+			)
+			(property
+				(name "LCSC Part")
+				(value "C2857264")
+			)
+			(property
+				(name "MPN")
+				(value "SMF6.0A")
+			)
+			(property
+				(name "Sheetname")
+				(value "usbc_ldo")
+			)
+			(property
+				(name "Sheetfile")
+				(value "usbc_ldo.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "TVS")
+			)
+			(sheetpath
+				(names "/")
+			)
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "D2")
+			(value "SLESDL0402-24")
+			(footprint "aiee:D0402-BI")
+			(fields
+				(field
+					(name "LCSC Part") "C513485")
+				(field
+					(name "MPN") "SLESDL0402-24")
+				(field
+					(name "Footprint") "aiee:D0402-BI")
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description")
+				)
+			)
+			(libsource
+				(lib "aiee")
+				(part "SLESDL0402-24")
+				(description "")
+			)
+			(property
+				(name "LCSC Part")
+				(value "C513485")
+			)
+			(property
+				(name "MPN")
+				(value "SLESDL0402-24")
+			)
+			(property
+				(name "Sheetname")
+				(value "usbc_ldo")
+			)
+			(property
+				(name "Sheetfile")
+				(value "usbc_ldo.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "TVS")
+			)
+			(sheetpath
+				(names "/")
+			)
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "D3")
+			(value "SLESDL0402-24")
+			(footprint "aiee:D0402-BI")
+			(fields
+				(field
+					(name "LCSC Part") "C513485")
+				(field
+					(name "MPN") "SLESDL0402-24")
+				(field
+					(name "Footprint") "aiee:D0402-BI")
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description")
+				)
+			)
+			(libsource
+				(lib "aiee")
+				(part "SLESDL0402-24")
+				(description "")
+			)
+			(property
+				(name "LCSC Part")
+				(value "C513485")
+			)
+			(property
+				(name "MPN")
+				(value "SLESDL0402-24")
+			)
+			(property
+				(name "Sheetname")
+				(value "usbc_ldo")
+			)
+			(property
+				(name "Sheetfile")
+				(value "usbc_ldo.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "TVS")
+			)
+			(sheetpath
+				(names "/")
+			)
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "D4")
+			(value "XL-1608SYGC-06")
+			(footprint "aiee:LED0603-RD_GREEN")
+			(fields
+				(field
+					(name "LCSC Part") "C965805")
+				(field
+					(name "MPN") "XL-1608SYGC-06")
+				(field
+					(name "Footprint") "aiee:LED0603-RD_GREEN")
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description")
+				)
+			)
+			(libsource
+				(lib "aiee")
+				(part "XL-1608SYGC-06")
+				(description "")
+			)
+			(property
+				(name "LCSC Part")
+				(value "C965805")
+			)
+			(property
+				(name "MPN")
+				(value "XL-1608SYGC-06")
+			)
+			(property
+				(name "Sheetname")
+				(value "usbc_ldo")
+			)
+			(property
+				(name "Sheetfile")
+				(value "usbc_ldo.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "Light Emitting Diodes (LED)")
+			)
+			(sheetpath
+				(names "/")
+			)
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "F1")
+			(value "0.75 A")
+			(footprint "aiee:F1210")
+			(fields
+				(field
+					(name "LCSC Part") "C634245")
+				(field
+					(name "MPN") "SMD1210B075TF/24")
+				(field
+					(name "Footprint") "aiee:F1210")
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description")
+				)
+			)
+			(libsource
+				(lib "aiee")
+				(part "SMD1210B075TF_24")
+				(description "")
+			)
+			(property
+				(name "LCSC Part")
+				(value "C634245")
+			)
+			(property
+				(name "MPN")
+				(value "SMD1210B075TF/24")
+			)
+			(property
+				(name "Sheetname")
+				(value "usbc_ldo")
+			)
+			(property
+				(name "Sheetfile")
+				(value "usbc_ldo.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "Resettable Fuses")
+			)
+			(sheetpath
+				(names "/")
+			)
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "J1")
+			(value "TYPE-C-31-M-12")
+			(footprint "aiee:USB-C_SMD-TYPE-C-31-M-12_1")
+			(fields
+				(field
+					(name "LCSC Part") "C165948")
+				(field
+					(name "MPN") "TYPE-C-31-M-12")
+				(field
+					(name "Footprint") "aiee:USB-C_SMD-TYPE-C-31-M-12_1")
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description")
+				)
+			)
+			(libsource
+				(lib "aiee")
+				(part "TYPE-C-31-M-12")
+				(description "")
+			)
+			(property
+				(name "LCSC Part")
+				(value "C165948")
+			)
+			(property
+				(name "MPN")
+				(value "TYPE-C-31-M-12")
+			)
+			(property
+				(name "Sheetname")
+				(value "usbc_ldo")
+			)
+			(property
+				(name "Sheetfile")
+				(value "usbc_ldo.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "USB Connectors")
+			)
+			(sheetpath
+				(names "/")
+			)
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "A1B12")
+						)
+						(pin
+							(num "A4B9")
+						)
+						(pin
+							(num "B8")
+						)
+						(pin
+							(num "A5")
+						)
+						(pin
+							(num "B7")
+						)
+						(pin
+							(num "A6")
+						)
+						(pin
+							(num "A7")
+						)
+						(pin
+							(num "B6")
+						)
+						(pin
+							(num "A8")
+						)
+						(pin
+							(num "B5")
+						)
+						(pin
+							(num "B4A9")
+						)
+						(pin
+							(num "B1A12")
+						)
+						(pin
+							(num "4")
+						)
+						(pin
+							(num "3")
+						)
+						(pin
+							(num "2")
+						)
+						(pin
+							(num "1")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "J2")
+			(value "HC-PZ254-11.5L-1x3PZ")
+			(footprint "aiee:HDR-TH_3P-P2.54-V-M")
+			(fields
+				(field
+					(name "LCSC Part") "C27985188")
+				(field
+					(name "MPN") "HC-PZ254-11.5L-1x3PZ")
+				(field
+					(name "Footprint") "aiee:HDR-TH_3P-P2.54-V-M")
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description")
+				)
+			)
+			(libsource
+				(lib "aiee")
+				(part "HC-PZ254-11.5L-1X3PZ")
+				(description "")
+			)
+			(property
+				(name "LCSC Part")
+				(value "C27985188")
+			)
+			(property
+				(name "MPN")
+				(value "HC-PZ254-11.5L-1x3PZ")
+			)
+			(property
+				(name "Sheetname")
+				(value "usbc_ldo")
+			)
+			(property
+				(name "Sheetfile")
+				(value "usbc_ldo.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "Pin Headers")
+			)
+			(sheetpath
+				(names "/")
+			)
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+						(pin
+							(num "3")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "R1")
+			(value "5.1k")
+			(footprint "aiee:R0402")
+			(fields
+				(field
+					(name "LCSC Part") "C25905")
+				(field
+					(name "MPN") "0402WGF5101TCE")
+				(field
+					(name "Footprint") "aiee:R0402")
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description")
+				)
+			)
+			(libsource
+				(lib "aiee")
+				(part "0402WGF5101TCE")
+				(description "5.1KΩ (5101) ±1%")
+			)
+			(property
+				(name "LCSC Part")
+				(value "C25905")
+			)
+			(property
+				(name "MPN")
+				(value "0402WGF5101TCE")
+			)
+			(property
+				(name "Sheetname")
+				(value "usbc_ldo")
+			)
+			(property
+				(name "Sheetfile")
+				(value "usbc_ldo.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "Resistors")
+			)
+			(sheetpath
+				(names "/")
+			)
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "R2")
+			(value "5.1k")
+			(footprint "aiee:R0402")
+			(fields
+				(field
+					(name "LCSC Part") "C25905")
+				(field
+					(name "MPN") "0402WGF5101TCE")
+				(field
+					(name "Footprint") "aiee:R0402")
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description")
+				)
+			)
+			(libsource
+				(lib "aiee")
+				(part "0402WGF5101TCE")
+				(description "5.1KΩ (5101) ±1%")
+			)
+			(property
+				(name "LCSC Part")
+				(value "C25905")
+			)
+			(property
+				(name "MPN")
+				(value "0402WGF5101TCE")
+			)
+			(property
+				(name "Sheetname")
+				(value "usbc_ldo")
+			)
+			(property
+				(name "Sheetfile")
+				(value "usbc_ldo.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "Resistors")
+			)
+			(sheetpath
+				(names "/")
+			)
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "R3")
+			(value "470")
+			(footprint "aiee:R0402")
+			(fields
+				(field
+					(name "LCSC Part") "C25117")
+				(field
+					(name "MPN") "0402WGF4700TCE")
+				(field
+					(name "Footprint") "aiee:R0402")
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description")
+				)
+			)
+			(libsource
+				(lib "aiee")
+				(part "0402WGF4700TCE")
+				(description "470Ω (4700) ±1%")
+			)
+			(property
+				(name "LCSC Part")
+				(value "C25117")
+			)
+			(property
+				(name "MPN")
+				(value "0402WGF4700TCE")
+			)
+			(property
+				(name "Sheetname")
+				(value "usbc_ldo")
+			)
+			(property
+				(name "Sheetfile")
+				(value "usbc_ldo.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "Resistors")
+			)
+			(sheetpath
+				(names "/")
+			)
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+		(comp
+			(ref "U1")
+			(value "LDL1117S33R")
+			(footprint "aiee:SOT-223-4_L6.5-W3.5-P2.30-LS7.0-BR")
+			(fields
+				(field
+					(name "LCSC Part") "C435835")
+				(field
+					(name "MPN") "LDL1117S33R")
+				(field
+					(name "Footprint") "aiee:SOT-223-4_L6.5-W3.5-P2.30-LS7.0-BR")
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description")
+				)
+			)
+			(libsource
+				(lib "aiee")
+				(part "LDL1117S33R")
+				(description "")
+			)
+			(property
+				(name "LCSC Part")
+				(value "C435835")
+			)
+			(property
+				(name "MPN")
+				(value "LDL1117S33R")
+			)
+			(property
+				(name "Sheetname")
+				(value "usbc_ldo")
+			)
+			(property
+				(name "Sheetfile")
+				(value "usbc_ldo.kicad_sch")
+			)
+			(property
+				(name "ki_keywords")
+				(value "Linear Voltage Regulators (LDO)")
+			)
+			(sheetpath
+				(names "/")
+			)
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "2")
+						)
+						(pin
+							(num "3")
+						)
+						(pin
+							(num "4")
+						)
+					)
+				)
+			)
+		)
+	)
+	(groups)
+	(variants)
+	(nets
+		(net
+			(code "1")
+			(name "+3V3")
+			(class "Default")
+			(node
+				(ref "C3")
+				(pin "1")
+				(pinfunction "1_1")
+				(pintype "passive")
+			)
+			(node
+				(ref "C4")
+				(pin "1")
+				(pinfunction "1_1")
+				(pintype "passive")
+			)
+			(node
+				(ref "J2")
+				(pin "2")
+				(pinfunction "2_2")
+				(pintype "passive")
+			)
+			(node
+				(ref "R3")
+				(pin "1")
+				(pinfunction "1_1")
+				(pintype "passive")
+			)
+			(node
+				(ref "U1")
+				(pin "2")
+				(pinfunction "VOUT_2")
+				(pintype "power_out")
+			)
+			(node
+				(ref "U1")
+				(pin "4")
+				(pinfunction "VOUT_4")
+				(pintype "passive")
+			)
+		)
+		(net
+			(code "2")
+			(name "+5V")
+			(class "Default")
+			(node
+				(ref "C1")
+				(pin "1")
+				(pinfunction "1_1")
+				(pintype "passive")
+			)
+			(node
+				(ref "C2")
+				(pin "1")
+				(pinfunction "1_1")
+				(pintype "passive")
+			)
+			(node
+				(ref "D1")
+				(pin "1")
+				(pinfunction "C_1")
+				(pintype "passive")
+			)
+			(node
+				(ref "F1")
+				(pin "2")
+				(pinfunction "2_2")
+				(pintype "passive")
+			)
+			(node
+				(ref "J2")
+				(pin "1")
+				(pinfunction "1_1")
+				(pintype "passive")
+			)
+			(node
+				(ref "U1")
+				(pin "3")
+				(pinfunction "VIN_3")
+				(pintype "power_in")
+			)
+		)
+		(net
+			(code "3")
+			(name "/CC1")
+			(class "Default")
+			(node
+				(ref "D2")
+				(pin "1")
+				(pinfunction "1_1")
+				(pintype "passive")
+			)
+			(node
+				(ref "J1")
+				(pin "A5")
+				(pinfunction "CC1_A5")
+				(pintype "passive")
+			)
+			(node
+				(ref "R1")
+				(pin "1")
+				(pinfunction "1_1")
+				(pintype "passive")
+			)
+		)
+		(net
+			(code "4")
+			(name "/CC2")
+			(class "Default")
+			(node
+				(ref "D3")
+				(pin "1")
+				(pinfunction "1_1")
+				(pintype "passive")
+			)
+			(node
+				(ref "J1")
+				(pin "B5")
+				(pinfunction "CC2_B5")
+				(pintype "passive")
+			)
+			(node
+				(ref "R2")
+				(pin "1")
+				(pinfunction "1_1")
+				(pintype "passive")
+			)
+		)
+		(net
+			(code "5")
+			(name "/LED_A")
+			(class "Default")
+			(node
+				(ref "D4")
+				(pin "2")
+				(pinfunction "A_2")
+				(pintype "passive")
+			)
+			(node
+				(ref "R3")
+				(pin "2")
+				(pinfunction "2_2")
+				(pintype "passive")
+			)
+		)
+		(net
+			(code "6")
+			(name "GND")
+			(class "Default")
+			(node
+				(ref "C1")
+				(pin "2")
+				(pinfunction "2_2")
+				(pintype "passive")
+			)
+			(node
+				(ref "C2")
+				(pin "2")
+				(pinfunction "2_2")
+				(pintype "passive")
+			)
+			(node
+				(ref "C3")
+				(pin "2")
+				(pinfunction "2_2")
+				(pintype "passive")
+			)
+			(node
+				(ref "C4")
+				(pin "2")
+				(pinfunction "2_2")
+				(pintype "passive")
+			)
+			(node
+				(ref "D1")
+				(pin "2")
+				(pinfunction "A_2")
+				(pintype "passive")
+			)
+			(node
+				(ref "D2")
+				(pin "2")
+				(pinfunction "2_2")
+				(pintype "passive")
+			)
+			(node
+				(ref "D3")
+				(pin "2")
+				(pinfunction "2_2")
+				(pintype "passive")
+			)
+			(node
+				(ref "D4")
+				(pin "1")
+				(pinfunction "K_1")
+				(pintype "passive")
+			)
+			(node
+				(ref "J1")
+				(pin "1")
+				(pinfunction "EH_1")
+				(pintype "passive")
+			)
+			(node
+				(ref "J1")
+				(pin "2")
+				(pinfunction "EH_2")
+				(pintype "passive")
+			)
+			(node
+				(ref "J1")
+				(pin "3")
+				(pinfunction "EH_3")
+				(pintype "passive")
+			)
+			(node
+				(ref "J1")
+				(pin "4")
+				(pinfunction "EH_4")
+				(pintype "passive")
+			)
+			(node
+				(ref "J1")
+				(pin "A1B12")
+				(pinfunction "GND_A1B12")
+				(pintype "power_in")
+			)
+			(node
+				(ref "J1")
+				(pin "B1A12")
+				(pinfunction "GND_B1A12")
+				(pintype "power_in")
+			)
+			(node
+				(ref "J2")
+				(pin "3")
+				(pinfunction "3_3")
+				(pintype "passive")
+			)
+			(node
+				(ref "R1")
+				(pin "2")
+				(pinfunction "2_2")
+				(pintype "passive")
+			)
+			(node
+				(ref "R2")
+				(pin "2")
+				(pinfunction "2_2")
+				(pintype "passive")
+			)
+			(node
+				(ref "U1")
+				(pin "1")
+				(pinfunction "GND_1")
+				(pintype "power_in")
+			)
+		)
+		(net
+			(code "7")
+			(name "VBUS")
+			(class "Default")
+			(node
+				(ref "F1")
+				(pin "1")
+				(pinfunction "1_1")
+				(pintype "passive")
+			)
+			(node
+				(ref "J1")
+				(pin "A4B9")
+				(pinfunction "VBUS_A4B9")
+				(pintype "power_in")
+			)
+			(node
+				(ref "J1")
+				(pin "B4A9")
+				(pinfunction "VBUS_B4A9")
+				(pintype "power_in")
+			)
+		)
+		(net
+			(code "8")
+			(name "unconnected-(J1-DN1-PadA7)")
+			(class "Default")
+			(node
+				(ref "J1")
+				(pin "A7")
+				(pinfunction "DN1_A7")
+				(pintype "passive+no_connect")
+			)
+		)
+		(net
+			(code "9")
+			(name "unconnected-(J1-DN2-PadB7)")
+			(class "Default")
+			(node
+				(ref "J1")
+				(pin "B7")
+				(pinfunction "DN2_B7")
+				(pintype "passive+no_connect")
+			)
+		)
+		(net
+			(code "10")
+			(name "unconnected-(J1-DP1-PadA6)")
+			(class "Default")
+			(node
+				(ref "J1")
+				(pin "A6")
+				(pinfunction "DP1_A6")
+				(pintype "passive+no_connect")
+			)
+		)
+		(net
+			(code "11")
+			(name "unconnected-(J1-DP2-PadB6)")
+			(class "Default")
+			(node
+				(ref "J1")
+				(pin "B6")
+				(pinfunction "DP2_B6")
+				(pintype "passive+no_connect")
+			)
+		)
+		(net
+			(code "12")
+			(name "unconnected-(J1-SBU1-PadA8)")
+			(class "Default")
+			(node
+				(ref "J1")
+				(pin "A8")
+				(pinfunction "SBU1_A8")
+				(pintype "passive+no_connect")
+			)
+		)
+		(net
+			(code "13")
+			(name "unconnected-(J1-SBU2-PadB8)")
+			(class "Default")
+			(node
+				(ref "J1")
+				(pin "B8")
+				(pinfunction "SBU2_B8")
+				(pintype "passive+no_connect")
+			)
+		)
+	)
+)

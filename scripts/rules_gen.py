@@ -14,7 +14,9 @@ expressible as a rule becomes a named DRC violation, so the standard DRC gate
          floored at the entry's min_width_mm; a "switch_node" entry also gets
          no-via, one-layer and keep-away rules, and (with --pcb) an undeclared
          regulator switch pin's net gets a width at its rating (#924, #923)
-       - diff pairs  -> diff_pair_gap rule + differential width (impedance.py +
+       - diff pairs  -> diff_pair_gap rule (and a clearance rule between the
+         two nets when KiCad can't pair their names, as USB's _DP/_DM: #2047)
+         + differential width (impedance.py +
          stackup); on an inner STRIPLINE layer (a pour on the layers above and
          below, from constraints planes) a layer-scoped width/gap solved with
          impedance.field_stripline (#323); any other inner layer keeps the
@@ -23,9 +25,17 @@ expressible as a rule becomes a named DRC violation, so the standard DRC gate
          a fact, and a layer-scoped track_width rule per stripline layer
        - voltages / voltage_pairs -> named HV clearance rules from the IPC-2221
          table in check_creepage (T6 P5-3; carrier hand-authored these before)
+       - net classes wider than Default (the ones --pro writes, else those in
+         the .kicad_pro beside the board) -> one `A.hasNetclass` clearance
+         rule each, right after the baseline: the unconditioned floor would
+         otherwise win over every class clearance in KiCad (#1563)
      Baseline rules are emitted FIRST and per-net rules LAST: when two rules of the
      same constraint type match one item, the LATER rule wins (LEARNINGS [drc]), so
      the specific per-net rule overrides the generic floor.
+     Rules already in the --out-dru file whose names don't start with aiee_
+     (hand-added, or an import's) are kept and reported as kept_rules: last
+     again if they were last, else after the fab floors. An edit to an aiee_
+     rule is lost.
      `--check-dru PATH` instead ASSERTS an existing DRU still carries the aiee_*
      fab-floor baseline (T6 P5-5, ladder row 160 - DRUs do get hand-edited).
   2. (optional, --pro) net classes written into `<board>.kicad_pro` net_settings:
@@ -419,6 +429,18 @@ def _bga_refs(bg) -> list[str]:
     return [b.ref.replace("'", "") for b in bgalib.find_bgas(bg)]
 
 
+def _pair_pad_refs(bg, pairs: list[dict]) -> dict[tuple[str, str], list[str]]:
+    """Per diff pair (p, n), the refs of the parts its two nets' pads sit on
+    (none without a board): the pair fans out to its pads there. Keyed by the
+    nets: a board's pairs may share a base (three pairs called USB)."""
+    if bg is None:
+        return {}
+    return {(dp["p"], dp["n"]): sorted({pd.ref.replace("'", "")
+                                        for net in (dp["p"], dp["n"])
+                                        for pd in bg.pads_of(net=net) if pd.ref})
+            for dp in pairs}
+
+
 def class_via_diameter(cap: dict) -> float:
     """Netclass via pad: the fab's minimum pad, raised so the minimum drill
     keeps the minimum annular ring. The shipped vendor rows already agree
@@ -660,16 +682,71 @@ def _width_window(w: float, floor: float) -> str:
     return f"(min {lo:.4f}mm) (opt {w:.4f}mm) (max {max(lo, w * 1.1):.4f}mm)"
 
 
+def kicad_pairs(p: str, n: str) -> bool:
+    """Whether KiCad takes two nets as a differential pair. It goes by name
+    only: past any trailing digits and underscores the last character is P
+    in one and N in the other, or + and -, and the rest is the same. So
+    USB's D_DP/D_DM (and CAN's _H/_L) are two plain nets to it, and no
+    diff_pair_gap rule on them ever fires (#2047)."""
+    def split(name: str) -> tuple[str, str, str]:
+        body = name.rstrip("0123456789_")
+        return body[:-1], body[-1:], name[len(body):]
+    a, b = split(p), split(n)
+    return (a[0], a[2]) == (b[0], b[2]) and {a[1], b[1]} in ({"P", "N"}, {"+", "-"})
+
+
+# Centre-to-centre pitch above which a pair is wider than the pins it fans out
+# to (0.4 to 0.8 mm), so it has to neck down to reach them.
+NECK_PITCH_MM = 0.8
+
+
+def pair_clearance_rule(name: str, dp: dict, gap: float,
+                        fan_refs: list[str] | None, layer: str | None = None,
+                        neck_w: float | None = None) -> Rule:
+    """A pair's least gap as a clearance between its two nets' tracks, for a
+    pair KiCad does not pair. Pads and vias are left out, as diff_pair_gap
+    leaves them. A clearance rule is tried with its two items either way
+    round, so a fan-out courtyard is left out for both. intersectsCourtyard
+    takes in the whole track that touches the courtyard, so a long main run
+    ending at a part would go unchecked end to end: with neck_w only a track
+    narrower than it is left out there. The name matters:
+    route_critical.parse_dru_rules skips aiee_diff_clr_*, since its readers
+    would keep all copper this far from each of the two nets."""
+    cond = (f"A.NetName == '{dp['p']}' && B.NetName == '{dp['n']}' && "
+            "A.Type != 'Pad' && B.Type != 'Pad' && "
+            "A.Type != 'Via' && B.Type != 'Via'")
+    if fan_refs:
+        for i in "AB":
+            fan = " || ".join(f"{i}.intersectsCourtyard('{r}')" for r in fan_refs)
+            cond += (f" && !(({fan}) && {i}.Width < {neck_w:.4f}mm)"
+                     if neck_w else f" && !({fan})")
+    return Rule(name, "clearance", round(gap, 4), condition=cond, layer=layer)
+
+
 def diff_pair_rules(pairs: list[dict], stackup: dict, constraints: dict | None = None,
                     floor: float = 0.0, bga_refs: list[str] | None = None,
-                    gap_floor: tuple[float, float] = (0.0, 0.0)
+                    gap_floor: tuple[float, float] = (0.0, 0.0),
+                    pad_refs: dict[tuple[str, str], list[str]] | None = None
                     ) -> tuple[list[Rule], list[dict]]:
     """diff_pair_gap rule + computed width/gap per pair (impedance.py).
+
+    Outer layers: the solved gap is the rule's opt, its min 10 % under
+    (never under the outer clearance), as on the stripline layers: a min
+    of exactly the solved gap failed a router's grid rounding by 0.001 mm.
+    The courtyards of the parts the pair's own pads sit on (pad_refs, by
+    the pair's two nets) and of every ball grid are left out: the two tracks
+    split to reach their pads there, as every fan-out does, and the pair's
+    uncoupled-length budget is what bounds that split. Without the
+    exclusion route_critical's DRC rollback ripped a routed USB pair at
+    its two fan-outs (0.18 and 0.21 mm against 0.24).
 
     Inner layers: a stripline layer (stripline_layers: a pour above and
     below) gets its own solved width/gap as layer-scoped track_width and
     diff_pair_gap rules; any other inner layer keeps the guard (a named
     disallow-track), since nothing there is a reference to size against.
+    A pair KiCad cannot pair by name (kicad_pairs: USB's _DP/_DM) also gets
+    each gap's min as a clearance rule between its two nets, aiee_diff_clr_*
+    (pair_clearance_rule): its diff_pair_gap rules never fire (#2047).
     gap_floor: (outer, inner) clearance no pair gap is drawn under."""
     rules: list[Rule] = []
     facts: list[dict] = []
@@ -689,9 +766,20 @@ def diff_pair_rules(pairs: list[dict], stackup: dict, constraints: dict | None =
                                    width=floor)
         safe = re.sub(r"[^A-Za-z0-9]", "_", dp["base"]).strip("_")
         cond = f"A.NetName == '{dp['p']}' || A.NetName == '{dp['n']}'"
-        # gap floor: a differential gap smaller than this is a skew/coupling defect
-        rules.append(Rule(f"aiee_diff_gap_{safe}", "diff_pair_gap", round(gap, 4),
-                          condition=cond))
+        # gap floor: a differential gap smaller than this is a skew/coupling
+        # defect, outside the fan-outs at the pair's own pads
+        fan = sorted(set((pad_refs or {}).get((dp["p"], dp["n"]), []))
+                     | set(bga_refs or []))
+        unpaired = not kicad_pairs(dp["p"], dp["n"])
+        lo = max(gap_floor[0], gap * 0.9)
+        rules.append(Rule(f"aiee_diff_gap_{safe}", "diff_pair_gap",
+                          condition=_neckdown(cond, fan),
+                          extra=f"(min {lo:.4f}mm) (opt {gap:.4f}mm)"))
+        if unpaired:
+            rules.append(pair_clearance_rule(
+                f"aiee_diff_clr_{safe}", dp, lo, fan,
+                layer="outer" if inner else None,
+                neck_w=w * 0.9 if w + gap > NECK_PITCH_MM else None))
         layers: dict[str, dict] = {}
         for lname, geo in strip.items():
             try:
@@ -709,6 +797,10 @@ def diff_pair_rules(pairs: list[dict], stackup: dict, constraints: dict | None =
                               layer=f'"{lname}"', condition=_neckdown(cond, bga_refs),
                               extra=f"(min {g['gap_mm'] * 0.9:.4f}mm) "
                                     f"(opt {g['gap_mm']:.4f}mm)"))
+            if unpaired:
+                rules.append(pair_clearance_rule(
+                    f"aiee_diff_clr_{safe}_{tag}", dp, g["gap_mm"] * 0.9,
+                    bga_refs, layer=f'"{lname}"'))
         # Inner-layer guard (T6 P5-4): an inner layer with no pour on both
         # sides has no geometry to solve, so a pair segment there is a NAMED
         # DRC violation instead of a silent impedance error. Layer
@@ -729,6 +821,19 @@ def diff_pair_rules(pairs: list[dict], stackup: dict, constraints: dict | None =
             f["layers"] = layers
         facts.append(f)
     return rules, facts
+
+
+def pair_pitch_warnings(constraints: dict, facts: list[dict]) -> list[str]:
+    """A diff_pairs `gap_mm` too small for the width and gap solved for that
+    pair (impedance.pitch_problem, #1986). `facts` are diff_pair_rules'."""
+    solved = {tuple(f["pair"]): f for f in facts}
+    out = []
+    for dp in constraints.get("diff_pairs") or []:
+        f = solved.get((dp.get("p"), dp.get("n")))
+        msg = f and imp.pitch_problem(dp, f["width_mm"], f["gap_mm"])
+        if msg:
+            out.append(msg)
+    return out
 
 
 def impedance_rules(constraints: dict, stackup: dict, pairs: list[dict],
@@ -1262,6 +1367,96 @@ def default_class(cap: dict) -> dict:
     }
 
 
+def pro_classes(pro: dict, classes: list[dict], cap: dict) -> list[dict]:
+    """The net classes update_pro writes into `pro`: Default and `classes`,
+    each clearance raised to hole_clearance_floor (the floors being
+    written win: the class floor must see this run's min_hole_clearance,
+    not the one left in the file by the previous run); a Diff class no
+    higher than its pair gap."""
+    ds = (pro.get("board") or {}).get("design_settings") or {}
+    hole_clr = float({**(ds.get("rules") or {}), **fabfloors.pro_rules(cap)}
+                     .get("min_hole_clearance", KICAD_HOLE_CLEARANCE_MM))
+    out = []
+    for c in [default_class(cap)] + classes:
+        floor = hole_clearance_floor(c, hole_clr)
+        if c["name"].startswith("Diff"):
+            # the pair's own gap is a clearance between its two nets
+            floor = min(floor, c["diff_pair_gap"])
+        out.append({**c, "clearance": max(c["clearance"], floor)})
+    return out
+
+
+_HV_CLASS_RE = re.compile(r"(^|_)HV_[0-9p]+mm$")
+
+
+def class_clearance_rules(classes: list[dict], cap: dict
+                          ) -> tuple[list[Rule], list[dict]]:
+    """One clearance rule per net class wider than Default and the fab
+    floor (#1563). aiee_clearance_floor has no condition, and in KiCad a
+    matching custom rule wins outright: without these, every net class
+    clearance in the .kicad_pro (0.2 mm on an LDO board's +5V/+3V3/GND
+    over a 0.127 mm Default) was graded at the floor. `A.hasNetclass('X')`
+    is the 9.0 manual's own net-class rule; sorted by ascending clearance
+    so the widest matching class wins, as KiCad resolves net classes.
+    Inserted right after the baseline, so every design rule after it (a
+    footprint waiver, an HV pair, a package rating) still wins.
+
+    A class at or under Default adds nothing Default nets do not get, and
+    rules_gen's own HV classes (HV_<c>mm, <class>_HV_<c>mm) are carried
+    by their aiee_hv_* rules, which know the pair and land splits. A
+    class only above the inner floor (the outer floor already covers it)
+    gets a `(layer inner)` rule. A zone's own connect_pads clearance is
+    still overridden by the floor and the class rules (a zone is not a net
+    class): main lists those zones under zone_clearance_overridden."""
+    if not classes:
+        return [], []
+    inner = float(cap[fabfloors.DRU_FLOOR_KEYS["aiee_clearance_floor"]])
+    outer = (fabfloors.outer_clearance(cap)
+             if fabfloors.OUTER_CLEARANCE_KEY in cap else inner)
+    default = next((float(c.get("clearance") or 0.0) for c in classes
+                    if c.get("name") == "Default"), 0.0)
+    rows = []
+    for c in classes:
+        name = str(c.get("name") or "")
+        try:
+            clr = round(float(c.get("clearance") or 0.0), 4)
+        except (TypeError, ValueError):
+            continue
+        if (not name or name == "Default" or _HV_CLASS_RE.search(name)
+                or "'" in name or '"' in name or "\\" in name):
+            continue
+        if clr <= max(default, inner) + 1e-9:
+            continue
+        layer = None if clr > outer + 1e-9 else "inner"
+        rows.append((clr, name, layer))
+    rules, facts = [], []
+    seen: set[str] = set()
+    for clr, name, layer in sorted(rows):
+        rname = base = f"aiee_netclass_clr_{_safe(name) or 'class'}"
+        k = 2
+        while rname in seen:
+            rname, k = f"{base}_{k}", k + 1
+        seen.add(rname)
+        rules.append(Rule(rname, "clearance", clr, layer=layer,
+                          condition=f"A.hasNetclass('{name}')"))
+        facts.append({"netclass": name, "clearance_mm": clr,
+                      "layer": layer, "rule": rname})
+    return rules, facts
+
+
+def pro_file_classes(pro_path: Path | None) -> list[dict]:
+    """net_settings.classes of an existing .kicad_pro ([] when none)."""
+    if pro_path is None or not Path(pro_path).is_file():
+        return []
+    try:
+        pro = json.loads(Path(pro_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    cl = ((pro if isinstance(pro, dict) else {}).get("net_settings")
+          or {}).get("classes") or []
+    return [c for c in cl if isinstance(c, dict)]
+
+
 def update_pro(pro_path: Path, classes: list[dict], patterns: list[dict],
                cap: dict) -> None:
     """Read-modify-write the .kicad_pro: net_settings + design-rule minimums.
@@ -1278,15 +1473,7 @@ def update_pro(pro_path: Path, classes: list[dict], patterns: list[dict],
     ds = board.setdefault("design_settings", {})
     # The floors being written win: the class floor below must see this run's
     # min_hole_clearance, not the one left in the file by the previous run.
-    hole_clr = float({**(ds.get("rules") or {}), **fabfloors.pro_rules(cap)}
-                     .get("min_hole_clearance", KICAD_HOLE_CLEARANCE_MM))
-    all_classes = []
-    for c in [default_class(cap)] + classes:
-        floor = hole_clearance_floor(c, hole_clr)
-        if c["name"].startswith("Diff"):
-            # the pair's own gap is a clearance between its two nets
-            floor = min(floor, c["diff_pair_gap"])
-        all_classes.append({**c, "clearance": max(c["clearance"], floor)})
+    all_classes = pro_classes(pro, classes, cap)
     pro["net_settings"] = {
         "classes": all_classes,
         "meta": {"version": 3},
@@ -1337,6 +1524,66 @@ def render_dru(rules: list[Rule]) -> str:
     return DRU_HEADER + "\n".join(r.render() for r in rules) + "\n"
 
 
+def custom_rules(text: str) -> list[tuple[str, str, bool]]:
+    """(name, text, trailing) of each rule in an existing DRU that rules_gen
+    did not write (no aiee_ prefix): added by hand or by an import. text keeps
+    the comment lines just above the rule. trailing: it sat after the last
+    generated rule, so it won over all of them."""
+    found: list[tuple[str, str, int]] = []  # name, text, position
+    depth, pos, start, above, generated = 0, 0, 0, [], []
+    for line in text.splitlines(keepends=True):
+        bare = line.strip()
+        if depth == 0 and (not bare or bare.startswith("#")):
+            if bare and line not in DRU_HEADER.splitlines(keepends=True):
+                above.append(line)
+            elif not bare:
+                above = []
+            pos += len(line)
+            continue
+        if not bare.startswith("#"):
+            quote = ""
+            for i, ch in enumerate(line):
+                if quote:
+                    if ch == quote and line[i - 1] != "\\":
+                        quote = ""
+                elif ch in "\"'":
+                    quote = ch
+                elif ch == "(":
+                    if depth == 0:
+                        start = pos + i
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        form = text[start:pos + i + 1]
+                        m = re.match(r"""\(rule\s+(?:"([^"]*)"|'([^']*)'|([^\s()]+))""", form)
+                        if m:
+                            name = next(g for g in m.groups() if g is not None)
+                            if name.startswith("aiee_"):
+                                generated.append(start)
+                            else:
+                                found.append((name, "".join(above) + form, start))
+                        above = []
+        pos += len(line)
+    if depth:
+        raise SystemExit(
+            "the existing .kicad_dru has unbalanced parentheses or quotes, so "
+            "its hand-added rules can't be read: fix it, or delete it")
+    first, last = min(generated, default=None), max(generated, default=None)
+    return [(n, t, first is not None and at > last) for n, t, at in found]
+
+
+def keep_custom(dru_text: str, custom: list[tuple[str, str, bool]]) -> str:
+    """dru_text with custom_rules() put back. A trailing rule goes last again;
+    any other goes after the fab floors, so every design rule still wins."""
+    early = "".join(t + "\n" for _, t, trailing in custom if not trailing)
+    if early:
+        at = max(end for _, end, name in fpwaivers._blocks(dru_text)
+                 if name.startswith("aiee_") and name.endswith("_floor"))
+        dru_text = dru_text[:at] + early + dru_text[at:]
+    return dru_text + "".join(t + "\n" for _, t, trailing in custom if trailing)
+
+
 def build(constraints: dict, cap: dict, stackup: dict, baseline_only: bool,
           bg=None) -> tuple[list[Rule], dict]:
     """bg: the board (geom.BoardGeom), when there is one: its pads give the
@@ -1365,7 +1612,7 @@ def build(constraints: dict, cap: dict, stackup: dict, baseline_only: bool,
         gap_floor = ((fabfloors.outer_clearance(cap), float(cap["min_clearance_mm"]))
                      if "min_clearance_mm" in cap else (0.0, 0.0))
         dr, df = diff_pair_rules(pairs, stackup, constraints, floor, bga_refs,
-                                 gap_floor)
+                                 gap_floor, _pair_pad_refs(bg, pairs))
         zr, zf = impedance_rules(constraints, stackup, pairs, floor, bga_refs)
         hr, hf = voltage_rules(constraints, cap)
         kr, kf = package_rules(constraints)
@@ -1387,6 +1634,7 @@ def build(constraints: dict, cap: dict, stackup: dict, baseline_only: bool,
         report["sense_widths"] = snf
         report["switch_nodes"] = sf
         report["switch_warnings"] = sw_warn
+        report["pitch_warnings"] = pair_pitch_warnings(constraints, df)
         report["bga_escape"] = bf
         report["renamed_rules"] = unique_rule_names(rules)
         classes, patterns = net_classes(constraints, pf, df, cap, hf)
@@ -1542,7 +1790,41 @@ def main(argv: list[str] | None = None) -> int:
         bg = None if args.baseline_only else board_pads(pcb)
         rules, report = build(constraints, cap, stackup or {}, args.baseline_only,
                               bg)
+        # #1563: the net classes DRC grades must survive the fab floor: the
+        # classes update_pro writes with --pro, else the ones already in the
+        # .kicad_pro beside the board
+        nc_facts: list[dict] = []
+        zones_over: list[dict] = []
+        if not args.baseline_only:
+            if args.pro:
+                pro_path = Path(args.pro)
+                pro_now = (json.loads(pro_path.read_text(encoding="utf-8"))
+                           if pro_path.is_file() else {})
+                pro_cls = pro_classes(pro_now, report["classes"], cap)
+            else:
+                pro_cls = pro_file_classes(
+                    pcb.with_suffix(".kicad_pro") if pcb is not None else None)
+            ncr, nc_facts = class_clearance_rules(pro_cls, cap)
+            n = len(baseline_rules(cap))
+            rules[n:n] = ncr
+            floor_clr = max(
+                float(cap[fabfloors.DRU_FLOOR_KEYS["aiee_clearance_floor"]]),
+                fabfloors.outer_clearance(cap)
+                if fabfloors.OUTER_CLEARANCE_KEY in cap else 0.0)
+            # a zone's own clearance is the largest of it and its net
+            # class's only when no custom rule matches; DRC grades the floor
+            zones_over = [{"net": z.net, "name": z.name,
+                           "layers": list(z.layers),
+                           "clearance_mm": round(z.clearance, 4)}
+                          for z in (bg.zones_of() if bg is not None else [])
+                          if z.clearance is not None
+                          and z.clearance > floor_clr + 1e-9]
         dru_text = render_dru(rules)
+        custom = []
+        if args.out_dru and Path(args.out_dru).is_file():
+            custom = custom_rules(
+                Path(args.out_dru).read_text(encoding="utf-8"))
+            dru_text = keep_custom(dru_text, custom)
 
         if args.out_dru:
             Path(args.out_dru).write_text(dru_text, encoding="utf-8")
@@ -1556,6 +1838,7 @@ def main(argv: list[str] | None = None) -> int:
             "rule_count": len(rules),
             "rule_names": [r.name for r in rules],
             "renamed_rules": report.get("renamed_rules", []),
+            "kept_rules": [n for n, _, _ in custom],
             "power": report["power"], "diff_pairs": report["diff_pairs"],
             "impedance": report.get("impedance", []),
             "stripline_layers": report.get("stripline_layers", {}),
@@ -1566,12 +1849,15 @@ def main(argv: list[str] | None = None) -> int:
             "necks": report["necks"],
             "sense_widths": report.get("sense_widths", []),
             "switch_nodes": report.get("switch_nodes", []),
+            "class_clearance_rules": nc_facts,
+            "zone_clearance_overridden": zones_over,
             "warnings": [
                 f"{f['net']} is plane_fed but constraints planes has no pour "
                 "for it: its taps are sized for the plane that isn't there"
                 for f in report["power"]
                 if f.get("plane_fed") and not f.get("plane_declared")]
-            + report.get("switch_warnings", []),
+            + report.get("switch_warnings", [])
+            + report.get("pitch_warnings", []),
             "pcb": str(pcb) if bg is not None else None,
             "classes": [c["name"] for c in report["classes"]],
             "class_clearances": {c["name"]: c["clearance"]

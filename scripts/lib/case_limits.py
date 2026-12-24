@@ -16,7 +16,9 @@ judge(kind, value, footprint, props) -> None (not judged) or a verdict
   A C or R on a chip-size footprint, read from its Value and the props
   that name a voltage, power or dielectric. A dielectric named outside
   X5R/X7R/C0G, an electrolytic, tantalum or film part, or a part with no
-  stated power (R) is not judged.
+  stated power (R) is not judged. A Value that packs its fields
+  ("C_0.1u_0402_10V_10%_JB") is read token by token (packed_cap); two
+  capacitances in it, or none, is not judged.
 
 MARGIN: a capacitor is flagged only above MARGIN (2.5) x the limit, as two
 makers' charts are not the whole market (Murata, TDK and Samsung may list
@@ -104,6 +106,30 @@ def _si(v: float, unit: str) -> str:
     return f"{v:g} {unit}"
 
 
+_PACKED_C = re.compile(r"^(\d+(?:[.,]\d+)?)([pnuµ])F?$", re.I)
+_PACKED_V = re.compile(r"^(\d+(?:\.\d+)?)V$", re.I)
+
+
+def packed_cap(value: str):
+    """(farads, volts) from a Value that packs the fields with
+    underscores or spaces, as libraries name generic parts
+    ("C_0.1u_0402_10V_10%_JB", "100n 16V X7R"): one token that is a
+    capacitance with its SI letter, one that is a voltage. (None, None)
+    when no token or two different capacitances read."""
+    farads, volts = set(), set()
+    for tok in re.split(r"[_\s/,]+", (value or "").replace("μ", "µ")):
+        m = _PACKED_C.match(tok)
+        if m:
+            farads.add(float(m.group(1).replace(",", "."))
+                       * {"p": 1e-12, "n": 1e-9, "u": 1e-6,
+                          "µ": 1e-6}[m.group(2).lower()])
+        m = _PACKED_V.match(tok)
+        if m:
+            volts.add(float(m.group(1)))
+    return (farads.pop() if len(farads) == 1 else None,
+            volts.pop() if len(volts) == 1 else None)
+
+
 def judge(kind: str, value: str, footprint: str, props: dict | None = None,
           path: str | None = None):
     """One C or R part against its case. None when not judged; else
@@ -139,6 +165,9 @@ def judge(kind: str, value: str, footprint: str, props: dict | None = None,
     farads = engcalc.parse_value(re.sub(
         r"(\d)\s+(?=[pnuµm])", r"\1", (value or "").replace("μ",
                                                             "µ")))
+    if not farads:
+        farads, packed_v = packed_cap(value)
+        texts = texts + ([f"{packed_v:g}V"] if packed_v else [])
     if not farads or farads < 1e-13 or farads > 1:
         return None
     volts = None

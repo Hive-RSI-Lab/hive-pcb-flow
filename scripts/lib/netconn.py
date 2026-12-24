@@ -342,3 +342,32 @@ def bridge_tracks(g: NetGraph) -> set:
                     if low[u] > disc[pu] and in_eid in g.tracks:
                         bridges.add(in_eid)
     return bridges
+
+
+def dead_ends(g: NetGraph, main, cost) -> list[dict]:
+    """The branches of a net that leave `main` (a set of nodes, one path's)
+    and do not come back: [{foot, tip, cost, length_mm}], one per node of
+    `main` that has any, its costliest, costliest first. `cost(track, mm)` is
+    a segment's cost. Only cut edges count: copper that rejoins the path, or
+    a loop on the way out, is not a dead end."""
+    bridges = bridge_tracks(g)
+    tie = itertools.count()
+    dist = {n: (0.0, 0.0, n) for n in main if n in g.adj}
+    pq = [(0.0, next(tie), n) for n in dist]
+    heapq.heapify(pq)
+    while pq:
+        d, _, u = heapq.heappop(pq)
+        if d > dist[u][0]:
+            continue
+        for v, w, eid in g.adj[u]:
+            step = cost(g.tracks[eid], w) if eid in bridges else 0.0
+            if v not in dist or d + step < dist[v][0]:
+                dist[v] = (d + step, dist[u][1] + (w if eid in bridges else 0.0),
+                           dist[u][2])
+                heapq.heappush(pq, (d + step, next(tie), v))
+    best: dict = {}
+    for n, (d, mm, foot) in dist.items():
+        if d > 0 and (foot not in best or (d, n[0] == "pad") > (
+                best[foot]["cost"], best[foot]["tip"][0] == "pad")):
+            best[foot] = {"foot": foot, "tip": n, "cost": d, "length_mm": mm}
+    return sorted(best.values(), key=lambda b: -b["cost"])

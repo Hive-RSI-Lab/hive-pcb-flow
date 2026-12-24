@@ -1,0 +1,500 @@
+"""The block benches run end to end in ngspice (skipped without it).
+
+Nominal runs only (tolerance off), each against a value it must reproduce:
+a first-order RC's corner, a buck's set point and loop, a TVS clamp under
+its own rated pulse, and a sequenced pair's order. Covers
+eng.sim.blocks.stage, eng.sim.blocks.regulator, eng.sim.blocks.protect,
+eng.sim.blocks.sequence and the eng.sim.ngspice worker.
+"""
+import math
+
+import pytest
+
+from eng import sim
+from eng.sim import blocks
+from eng.sim.bench import run_bench
+from eng.sim.blocks import protect
+
+try:
+    SOLVER = sim.get("ngspice")
+    UP = SOLVER.available()
+except Exception:  # noqa: BLE001 - no solver is a skip, not a failure
+    UP = False
+pytestmark = pytest.mark.skipif(not UP, reason="ngspice library not found "
+                                "(set ENG_NGSPICE_LIB)")
+NOM = {"analysis": None}
+
+
+def run(kind, p):
+    r = run_bench(blocks.bench(kind, {**p, "tolerance": NOM}), solver=SOLVER,
+                  workers=2)
+    assert r["status"] != "error", r.get("error")
+    return r
+
+
+def test_stage_rc_corner():
+    r, c = 1e3, 1e-7
+    out = run("stage", {"in": "IN", "out": "OUT", "temps": [25], "parts": [
+        {"ref": "R1", "kind": "R", "nodes": ["IN", "OUT"], "value": r},
+        {"ref": "C1", "kind": "C", "nodes": ["OUT", "GND"], "value": c,
+         "dielectric": "C0G"}]})
+    n = out["nominal"]
+    assert n["ac_gain_db"] == pytest.approx(0, abs=0.01)
+    # band_edges reads -3 dB, which is 0.9976 of the half-power corner
+    assert n["ac_f_hi_hz"] == pytest.approx(
+        math.sqrt(10 ** 0.3 - 1) / (2 * math.pi * r * c), rel=0.01)
+
+
+def test_buck_regulates_and_has_a_loop():
+    out = run("regulator", {"topology": "buck", "vin": 12, "vout": 3.3,
+                            "iout": 2, "l": 4.7e-6, "cout": 22e-6,
+                            "fsw": 1e6, "isat": 3.5})
+    n = out["nominal"]
+    assert n["vout_ss"] == pytest.approx(3.3, rel=0.02)
+    assert 0 < n["t_start"] < 0.01
+    assert n["loop_fc_hz"] == pytest.approx(1e5, rel=0.5)  # designed at fsw/10
+    assert 30 < n["loop_pm_deg"] < 120
+
+
+def test_tvs_clamps_a_surge():
+    out = run("protect", {
+        "line": "VBUS_IN", "temps": [25],
+        "protected": {"node": "PIN", "rail": None, "vmax": 12, "c": 10e-12},
+        "parts": [{"ref": "R1", "kind": "R", "nodes": ["VBUS_IN", "PIN"],
+                   "value": 0.01}],
+        "clamps": [{"ref": "D1", "nodes": ["VBUS_IN", "GND"], "vbr_min": 6.4,
+                    "vbr_max": 7.07, "it": 10e-3, "vc": 9.2, "ipp": 43.5,
+                    "cj": 1e-9, "vrwm": 5.0, "esd_kv": 30}],
+        "v_work": 5.0, "esd": None, "surge": {"kv": 0.05, "z": 2}})
+    n = out["nominal"]
+    # 50 V behind 2 ohm drives at most 25 A, under the 43.5 A rating: the
+    # pin sits between breakdown and the rated clamp voltage
+    assert 6.4 < n["surge_vpin_p"] < 9.2
+    assert 10 < n["surge_d1_ipk"] < 25
+    assert n["d1_standoff"] == pytest.approx(0.0)
+    assert out["status"] == "pass"
+
+
+def test_tvs_overstressed_is_a_finding():
+    out = run("protect", {
+        "line": "L", "temps": [25],
+        "protected": {"node": "L", "rail": None, "vmax": 12},
+        "clamps": [{"ref": "D1", "nodes": ["L", "GND"], "vbr_min": 6.4,
+                    "vbr_max": 7.07, "it": 10e-3, "vc": 9.2, "ipp": 43.5,
+                    "vrwm": 5.0}],
+        "v_work": 5.0, "esd": None, "surge": {"kv": 0.5, "z": 2}})
+    # 500 V behind 2 ohm is about 240 A into a 43.5 A part: a finding with
+    # the margin, not an error
+    assert out["status"] == "finding"
+    bad = {m["measure"] for m in out["checks"] if not m["ok"]}
+    assert {"surge_d1_ipk", "surge_vpin_p"} <= bad
+
+
+def test_sequence_follows_power_good():
+    out = run("sequence", {"vin": 5.0, "rails": [
+        {"name": "+3V3", "vout": 3.3, "tss": 1e-3, "pg_delay": 0.2e-3},
+        {"name": "+1V8", "vout": 1.8, "input": "+3V3", "tss": 0.5e-3,
+         "en": {"node": "PG:+3V3"}}], "order": [["+3V3", "+1V8"]]})
+    n = out["nominal"]
+    # "+3V3" is not an identifier: ident() makes it "_3v3"
+    assert n["gap__3v3__1v8"] > 0.15e-3
+    assert n["_3v3_tpg"] < n["_1v8_t10"]
+    assert n["t_all"] == pytest.approx(n["_1v8_tpg"])
+    assert out["status"] == "pass"
+
+
+RC = "* rc\nV1 a 0 PULSE(0 1 0 1n 1n 1 2)\nR1 a b 1k\nC1 b 0 1u\n"
+
+
+def test_a_hung_deck_keeps_the_batch(monkeypatch):
+    from eng.sim import ngspice
+    monkeypatch.setattr(ngspice, "GRACE_S", 2.0)
+    ok = RC + ".tran 1u 1m\n.meas tran vb FIND v(b) AT=1m\n.end\n"
+    # about 1 s of solving a millisecond: 50 ms takes far past the limit
+    slow = RC + ".tran 1n 50m 0 1n\n.meas tran vb MAX v(b)\n.end\n"
+    runs = SOLVER.run_many([ok, slow, ok], timeout=2.0)
+    assert [r["status"] for r in runs] == ["ok", "error", "ok"]
+    assert "timeout" in runs[1]["error"]
+    assert runs[2]["measures"]["vb"] == pytest.approx(1 - math.exp(-1),
+                                                      rel=1e-2)
+
+
+def test_a_worker_that_never_starts_fails_the_batch_once(tmp_path, monkeypatch):
+    """A library that does not load gives no version line: the batch is
+    one error at once, not a fresh worker per deck."""
+    from eng.sim import ngspice
+    calls = []
+    real = ngspice._worker
+    monkeypatch.setattr(ngspice, "_worker",
+                        lambda *a, **k: calls.append(1) or real(*a, **k))
+    bad = tmp_path / "libngspice.so"
+    bad.write_text("not a library")
+    b = ngspice.run_batch([RC + ".op\n.end\n"] * 40, bad, timeout=5.0)
+    assert b["status"] == "error" and len(calls) == 1, b
+
+
+def test_hung_decks_cost_one_timeout_each(monkeypatch):
+    """The clock restarts at every finished run: two hung decks cost about
+    two timeouts, not a fresh budget for the whole rest each time."""
+    import time
+
+    from eng.sim import ngspice
+    monkeypatch.setattr(ngspice, "GRACE_S", 2.0)
+    slow = RC + ".tran 1n 50m 0 1n\n.meas tran vb MAX v(b)\n.end\n"
+    ok = RC + ".tran 1u 1m\n.meas tran vb FIND v(b) AT=1m\n.end\n"
+    t0 = time.monotonic()
+    runs = SOLVER.run_many([slow, slow, ok, ok, ok, ok], timeout=2.0)
+    took = time.monotonic() - t0
+    assert [r["status"] for r in runs] == ["error", "error"] + ["ok"] * 4
+    # per deck: 2 hangs x (2 s + 2 s grace) + start-ups; the old budget
+    # (timeout x decks left) was 14 s + 12 s
+    assert took < 16, took
+
+
+def test_stray_library_text_does_not_drop_later_runs():
+    from eng.sim import ngspice
+    got = ngspice._lines('{"version": "45"}\nNote: stray\n{"measures": {}}\n'
+                         '[1]\n{"measures": {"a": 1}}\n')
+    assert [list(d) for d in got] == [["version"], ["measures"],
+                                      ["measures"]]
+
+
+TOY = """* a toy vendor op-amp: gain 1e5, one pole, an input offset {off} V
+.subckt TOYOA inp inn out vcc vee
+Rin inp inn 1e9
+Vos inp ip2 DC {off}
+E1 x 0 ip2 inn 1e5
+R1 x xo 1k
+C1 xo 0 159n
+Eo out 0 xo 0 1
+.ends
+"""
+
+
+def _toy_spec(tmp_path, off):
+    """A unity buffer on a toy vendor model, rails +-5 V (no ground
+    shift)."""
+    lib = tmp_path / f"toy{off}.lib"
+    lib.write_text(TOY.format(off=off))
+    return {
+        "in": "IN", "out": "OUT", "temps": [25],
+        "rails": {"VP": 5, "VN": -5},
+        "parts": [{"ref": "R1", "kind": "R", "nodes": ["OUT", "GND"],
+                   "value": 1e4}],
+        "opamps": [{"ref": "U1", "inp": "IN", "inn": "OUT", "out": "OUT",
+                    "gbw_hz": 1e8, "vcc": "VP", "vee": "VN",
+                    "model": {"lib": str(lib), "subckt": "TOYOA",
+                              "pins": ["inp", "inn", "out", "vcc",
+                                       "vee"]}}]}
+
+
+def test_a_vendor_stage_in_linear_operation_passes_the_op_guard(tmp_path):
+    """#1699: a vendor model whose inputs sit together at the operating
+    point is measured as before, with no retry."""
+    spec = blocks.bench("stage", {**_toy_spec(tmp_path, 0),
+                                  "tolerance": NOM})
+    assert spec["op_guard"][0]["why"] == "U1 inputs (+ less -)"
+    r = run_bench(spec, solver=SOLVER, workers=2)
+    assert r["nominal"]["ac_gain_db"] == pytest.approx(0, abs=0.01)
+    assert "converge" not in r and not r["warnings"]
+    # ac, noise and loop share one operating point: one .op checks them
+    assert r["runs"] == len(spec["analyses"]) + 1
+
+
+def test_a_vendor_stage_with_its_inputs_apart_is_not_measured(tmp_path):
+    """#1699: inputs 0.2 V apart at the operating point (as OPA1678's
+    false DC point, here a toy offset no retry can fix) is an error with
+    the reason, not a gain."""
+    r = run_bench(blocks.bench("stage", {**_toy_spec(tmp_path, 0.2),
+                                        "tolerance": NOM}),
+                  solver=SOLVER, workers=2)
+    assert r["status"] == "error"
+    assert "U1 inputs (+ less -) = 0.2 V" in r["error"]
+    assert r["converge"]["false_point"] == r["converge"]["op_retried"] > 0
+    assert r["converge"]["op_rescued"] == 0
+
+
+USBLC6 = {"vbr": 6.1, "vc": 17.0, "ipp": 5.0, "vrwm": 5.25, "cj": 0.8e-12,
+          "kind": "array"}
+
+
+def test_esd_array_line_clamps_at_its_rated_vc_with_the_rail_open():
+    """The datasheet's vc is line to ground at ipp: the upper steering
+    diode and the central clamp in series. 500 V behind 100 ohm is a 5 A
+    8/20 pulse, the rating's own test. The fit puts the central clamp's
+    rd at that point, so this checks the deck carries the fit through
+    (the steering diode's drop included) within 3 %."""
+    out = run("protect", {
+        "line": "L", "temps": [25],
+        "protected": {"node": "L", "rail": None, "vmax": 30},
+        "clamps": [{**USBLC6, "ref": "U2", "nodes": ["L", "GND"],
+                    "rail": None}],
+        "v_work": 5.0, "esd": None, "surge": {"kv": 0.5, "z": 100}})
+    n = out["nominal"]
+    assert n["surge_u2_ipk"] == pytest.approx(5.0, rel=0.03)
+    assert n["surge_vline_max"] == pytest.approx(17.0, rel=0.03)
+
+
+def _array_on_rail(c, prot, esl=0):
+    rl = {"node": "+5V", "v": 5.0, "c": c, "esr": 0.01, "vmax": 5.5}
+    if esl is not None:
+        rl["esl"] = esl
+    return run("protect", {
+        "line": "L", "temps": [25], "protected": prot,
+        "clamps": [{**USBLC6, "ref": "U2", "nodes": ["L", "GND"],
+                    "rail": "+5V"}],
+        "rails": [rl],
+        "v_work": 5.0, "esd": {"kv": 8}, "surge": None})
+
+
+def test_esd_array_pumps_its_rail_by_the_strike_charge():
+    """A positive strike goes up the steering diode into the rail, whose
+    caps keep its charge: 8 kV is 1.17 uC, 11.7 mV on 100 uF. Both
+    polarities converge."""
+    out = _array_on_rail(100e-6, {"node": "L", "rail": None, "vmax": 30})
+    assert "run_errors" not in out, out.get("run_errors")
+    n = out["nominal"]
+    q = 8 * protect.ESD_Q_PER_KV
+    assert n["esd__5v_vend"] - 5.0 == pytest.approx(q / 100e-6, rel=0.15)
+    assert n["esd__5v_vend_max"] == pytest.approx(5.0 + q / 100e-6)
+    # the negative strike's 30 A peak goes through the lower diode alone
+    assert n["esd_u2_in"] == pytest.approx(-30, rel=0.1)
+    assert out["status"] == "pass"
+
+
+def test_esd_array_on_a_small_rail_is_a_finding():
+    """1 uF takes the whole 1.17 uC to 6.2 V, over a 5.5 V maximum. The
+    pin's own diodes to its 3.3 V supply share the charge by an r_on
+    nobody gave, so the rail is judged as if it took all of it. The pin
+    sits on the line itself, so its diodes take amps at both ends of the
+    r_on range: over its HBM peak at the low end, under it at the high
+    (#1725: its second peak, 10 to 400 ns, against the HBM's stand-in for
+    its 100 ns TLP It2), so reported, not judged."""
+    out = _array_on_rail(1e-6, {"node": "L", "rail": 3.3})
+    assert out["status"] == "finding"
+    bad = {m["measure"] for m in out["checks"] if m["ok"] is False}
+    assert bad == {"esd__5v_vend_max"}, out["checks"]
+    (c,) = _iic(out)
+    assert c["ok"] is None and c["straddle"]
+    assert out["nominal"]["esd__5v_vend_max"] == pytest.approx(
+        5.0 + 8 * protect.ESD_Q_PER_KV / 1e-6)
+
+
+def test_esd_array_the_issue_s_own_case():
+    """#1683's case: USBLC6-2 on a 5 V rail with 1 uF (its ESR and ESL
+    assumed), 8 kV on the line, the IC's own diodes on the same rail. The
+    rail keeps the strike's charge, 5 V + Q/C, and that is a finding. The
+    datasheet's 17 V is at 5 A 8/20 (the test above), not at the 30 A
+    peak of an 8 kV strike: the line's peak here is reported. The IC's
+    pin on the bare line: its first peak, over its HBM peak at both ends
+    of the r_on range with no VF-TLP current given, is reported; its
+    second straddles its HBM peak (#1725)."""
+    out = _array_on_rail(1e-6, {"node": "L", "rail": 5.0,
+                                "rail_node": "+5V"}, esl=None)
+    assert "run_errors" not in out, out.get("run_errors")
+    n = out["nominal"]
+    q = 8 * protect.ESD_Q_PER_KV
+    assert n["esd__5v_vend"] - 5.0 == pytest.approx(q / 1e-6, rel=0.15)
+    assert out["status"] == "finding"
+    bad = {m["measure"] for m in out["checks"] if m["ok"] is False}
+    assert bad == {"esd__5v_vend"}, out["checks"]
+    (c,) = _iic(out)
+    assert c["ok"] is None and c["straddle"]
+    (c,) = [c for c in out["reported_checks"]
+            if c["measure"] == "esd_iic_pk"]
+    assert c["ok"] is None and c["reported"] and "vf_it2_a" in c["note"]
+    assert n["esd_iic_pk"] > 10
+
+
+def _pin_behind(r, **prot):
+    """#1684: the IC's pin P behind a series r from the protected line,
+    the array's rail on 100 uF so only the pin is judged."""
+    return run("protect", {
+        "line": "L", "temps": [25],
+        "protected": {"node": "P", "rail": 3.3, **prot},
+        "parts": [{"ref": "R1", "kind": "R", "nodes": ["L", "P"],
+                   "value": r}],
+        "clamps": [{**USBLC6, "ref": "U2", "nodes": ["L", "GND"],
+                    "rail": "+5V"}],
+        "rails": [{"node": "+5V", "v": 5.0, "c": 100e-6, "vmax": 5.5}],
+        "v_work": 5.0, "esd": {"kv": 8}, "surge": None})
+
+
+def _iic(out):
+    return [c for c in out["checks"] + out.get("reported_checks", [])
+            if c["measure"] == "esd_iic_tlp"]
+
+
+def test_esd_pin_judged_across_its_r_on_range():
+    """#1684: the pin's diodes are judged at both ends of R_ON_ENDS, each
+    end's source in the note. #1725: like with like, the strike's second
+    peak (TLP_FROM to the run's end) against the pin's 100 ns TLP It2, its HBM
+    peak (1.33 A at 2 kV) when none is given. 50 ohm keeps the pin under
+    it even at 1.15 ohm: a pass. 5 ohm straddles (about 1.67 A at the low
+    end, 0.66 A at the high): reported, not judged, naming the end that
+    failed. 3 ohm against a 0.5 A It2 is over it at both: a finding."""
+    lo, hi = protect.R_ON_ENDS
+    out = _pin_behind(50)
+    (c,) = _iic(out)
+    assert c["ok"] is True and out["status"] == "pass"
+    assert c["ends"]["at"] == [f"r_on {lo:g} ohm", f"r_on {hi:g} ohm"]
+    assert "SLAA530B" in c["ends"]["what"] and "Ward" in c["ends"]["what"]
+    # the pass says what it assumed: the HBM and the range, with sources
+    assert "assumed" in c["why"] and c["ends"]["what"] in c["why"]
+    win = f"{protect.TLP_FROM * 1e9:g} to {protect.ESD_END * 1e9:g} ns"
+    assert win in c["why"] and "TLP" in c["why"]
+    out = _pin_behind(5)
+    assert not any(c["measure"] == "esd_iic_tlp" for c in out["checks"])
+    (c,) = _iic(out)
+    assert c["ok"] is None and c["straddle"]
+    assert out["status"] == "reported"  # the other bounds pass: not a pass
+    assert out["nominal"]["esd_iic_tlp"] > 4 / 3 > out["nominal"][
+        "esdhi_iic_tlp"]
+    assert c["note"].startswith(
+        f"reported, not judged: fails at r_on {lo:g} ohm, passes at "
+        f"r_on {hi:g} ohm")
+    out = _pin_behind(3, it2_a=0.5)
+    (c,) = _iic(out)
+    assert c["ok"] is False and out["status"] == "finding"
+    assert c["hi_bound"] == 0.5 and "It2 0.5 A" in c["why"]
+    assert out["nominal"]["esdhi_iic_tlp"] > 0.5
+
+
+def test_esd_pin_first_peak_judged_only_by_its_vf_tlp_current():
+    """#1725: the ~1 ns first peak is a VF-TLP stress an HBM rating does
+    not describe. With no vf_it2_a it passes under the 100 ns limit (a
+    pin fails a ~1 ns pulse at a higher current) and over it is reported,
+    never a finding: 10 ohm, whose first peak (4.9 A at the low r_on, 2.7
+    A at the high) the old HBM bound called a finding, passes on its
+    second peak and is reported on its first. Given vf_it2_a, the peak is
+    judged across the range against it."""
+    out = _pin_behind(10)
+    assert out["status"] == "reported", out["checks"]
+    assert all(c["ok"] for c in out["checks"])
+    (c,) = out["reported_checks"]
+    assert c["measure"] == "esd_iic_pk" and c["reported"]
+    assert c["hi_bound"] == pytest.approx(4 / 3)
+    assert c["ends"]["measure"] == "esdhi_iic_pk"
+    assert "vf_it2_a" in c["note"]
+    assert any("vf_it2_a" in a for a in out["assumed"]), out["assumed"]
+    out = _pin_behind(50)
+    (c,) = [c for c in out["checks"] if c["measure"] == "esd_iic_pk"]
+    assert c["ok"] is True and out["status"] == "pass"
+    out = _pin_behind(10, vf_it2_a=1.0)
+    (c,) = [c for c in out["checks"] if c["measure"] == "esd_iic_pk"]
+    assert c["ok"] is False and c["hi_bound"] == 1.0
+    assert c["ends"]["measure"] == "esdhi_iic_pk"
+    assert not any("vf_it2_a" in a for a in out["assumed"])
+    out = _pin_behind(10, vf_it2_a=100.0)
+    (c,) = [c for c in out["checks"] if c["measure"] == "esd_iic_pk"]
+    assert c["ok"] is True
+
+
+def _pin_behind_l(l, **prot):
+    """#1725 review: the pin P behind a series inductor l, which delays
+    and widens its current, the array's rail on 100 uF."""
+    return run("protect", {
+        "line": "L", "temps": [25],
+        "protected": {"node": "P", "rail": 3.3, **prot},
+        "parts": [{"ref": "L1", "kind": "L", "nodes": ["L", "P"],
+                   "value": l}],
+        "clamps": [{**USBLC6, "ref": "U2", "nodes": ["L", "GND"],
+                    "rail": "+5V"}],
+        "rails": [{"node": "+5V", "v": 5.0, "c": 100e-6, "vmax": 5.5}],
+        "v_work": 5.0, "esd": {"kv": 8}, "surge": None})
+
+
+def test_esd_pin_current_still_rising_at_the_run_s_end_is_reported(
+        monkeypatch):
+    """#1725 review: 2.2 uH into a 1.15 ohm pin with It2 0.66 A. Run to
+    150 ns its current is still rising at the end (its peak unseen), so
+    the pin is reported, not passed, though its window max (0.33 A) and
+    I2t are under the It2. Run to ESD_END its peak is seen and passes."""
+    def tend(out):
+        (c,) = [c for c in out["checks"] + out.get("reported_checks", [])
+                if c["measure"] == "esd_iic_tend"]
+        return c
+    monkeypatch.setattr(protect, "ESD_END", 150e-9)
+    out = _pin_behind_l(2.2e-6, it2_a=0.66, r_on=1.15)
+    assert out["nominal"]["esd_iic_tend"] > protect.TLP_RISING
+    c = tend(out)
+    assert c["ok"] is None and c["reported"] and "150 ns" in c["note"]
+    assert all(c["ok"] for c in out["checks"]), out["checks"]
+    assert out["status"] == "reported"
+    monkeypatch.undo()
+    out = _pin_behind_l(2.2e-6, it2_a=0.66, r_on=1.15)
+    assert tend(out)["ok"] is True and out["status"] == "pass"
+    # a pin whose current has passed its peak by the run's end: judged
+    (c,) = [c for c in _pin_behind(50)["checks"]
+            if c["measure"] == "esd_iic_tend"]
+    assert c["ok"] is True
+    # #1725 review: a pin behind 1 Mohm never turns its diodes on; its
+    # leakage is flat to the end, not rising, and passes as on main
+    out = _pin_behind(1e6)
+    assert out["nominal"]["esd_iic_tlp"] < 1e-9
+    assert out["nominal"]["esd_iic_tend"] < 0.01
+    assert out["status"] == "pass", out.get("reported_checks")
+
+
+def test_esd_pin_wide_pulse_judged_by_its_i2t_too():
+    """#1725 review: 680 nH into a 1.15 ohm pin with It2 1.0 A widens its
+    current: its peak (0.95 A) is under the It2, but its I2t over the
+    window is a 100 ns rectangle of about 1.06 A. A wider pulse needs
+    somewhat more energy than the TLP's to fail a pin (Wunsch-Bell), so
+    that is reported, not judged, saying how far over, never a finding.
+    The I2t of 50 ohm's narrow pulse, under the limit, passes."""
+    out = _pin_behind_l(680e-9, it2_a=1.0, r_on=1.15)
+    n = out["nominal"]
+    assert n["esd_iic_tlp"] < 1.0 < n["esd_iic_t100"] < 1.2
+    assert n["esd_iic_t100"] == pytest.approx(
+        math.sqrt(max(n["esd_iic_i2t_p"], n["esd_iic_i2t_n"])
+                  / protect.TLP_WIDTH))
+    assert all(c["ok"] for c in out["checks"]), out["checks"]
+    (c,) = out["reported_checks"]
+    assert c["measure"] == "esd_iic_t100" and c["reported"]
+    assert "Wunsch-Bell" in c["note"] and "x its bound" in c["note"]
+    assert out["status"] == "reported"
+    out = _pin_behind(50)
+    (c,) = [c for c in out["checks"] if c["measure"] == "esd_iic_t100"]
+    assert c["ok"] is True and out["nominal"]["esd_iic_t100"] < 0.5
+
+
+def test_esd_pin_r_on_range_none_is_reported():
+    """#1684: r_on_range None is the old way: no range, so the pin's
+    current is reported, never judged; the range's own deck is not run."""
+    out = _pin_behind(10, r_on_range=None)
+    assert not _iic(out)
+    assert "esdhi_iic_tlp" not in out["nominal"]
+    assert out["nominal"]["esd_iic_pk"] > 4 / 3
+    assert out["nominal"]["esd_iic_tlp"] > 0
+
+
+def test_esd_pin_given_range_names_its_source_and_given_r_on_no_range():
+    """A given r_on_range carries its r_on_src into the verdict (or says
+    none was given); a given r_on is the pin's own, so no range runs."""
+    out = _pin_behind(50, r_on_range=[2, 20], r_on_src="vendor TLP, x")
+    (c,) = _iic(out)
+    assert c["ends"]["what"] == ("pin r_on 2 to 20 ohm (r_on_range: "
+                                 "vendor TLP, x)")
+    assert c["ends"]["what"] in c["why"]
+    (c,) = _iic(_pin_behind(50, r_on_range=[2, 20]))
+    assert "source not given" in c["why"]
+    out = _pin_behind(50, r_on=3.0)
+    assert not any(k.startswith("esdhi_") for k in out["nominal"])
+    assert not any(c.get("ends") for c in out["checks"])
+
+
+def test_esd_array_rail_supply_cannot_sink_the_charge():
+    """On 10 nF the strike's charge holds the rail far over its maximum:
+    the supply cannot pull it back down, so it is a finding, not a ring
+    read at the window's end. A rail with no caps is reported, not
+    judged."""
+    out = _array_on_rail(10e-9, {"node": "L", "rail": 5.0,
+                                 "rail_node": "+5V"})
+    assert "run_errors" not in out, out.get("run_errors")
+    assert out["nominal"]["esd__5v_vend"] > 10
+    assert out["status"] == "finding"
+    out = _array_on_rail(0, {"node": "L", "rail": 5.0, "rail_node": "+5V"})
+    assert "run_errors" not in out, out.get("run_errors")
+    assert not any("_5v_vend" in m["measure"] for m in out["checks"])
+    assert any("no caps" in a for a in out["assumed"]), out["assumed"]

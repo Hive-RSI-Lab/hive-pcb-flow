@@ -33,6 +33,9 @@ jobs:
       - name: lint (bin/hwde lint, ruff.toml)
         shell: bash
         run: bin/hwde lint --output-format github
+      - name: the capability map is current (bin/hwde capmap --check)
+        shell: bash
+        run: bin/hwde capmap --check
       - name: the suite (bin/hwde test)
         shell: bash
         run: bin/hwde test 2>&1 | tee "$RUNNER_TEMP/suite.log"

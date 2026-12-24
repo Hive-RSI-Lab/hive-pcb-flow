@@ -1,0 +1,44 @@
+# The analog inputs of an audio ADC or codec: full scale and input
+# impedance, read by netlist_audit rule 41 line_input_headroom (#1572,
+# lib/input_headroom.py). Every number is copied from the datasheet named
+# in `source`, with its page and the line quoted in `cite`. Add a row only
+# from a datasheet in hand, never from memory.
+#
+# match: a regex tried against the part's Value and symbol name
+#   (case-insensitive).
+# inputs: a regex for the analog input pins' names.
+# full_scale_vpp: the input swing at 0 dBFS, peak to peak, as
+#   {per_supply: k, supply: PIN, nominal_v: V}: k times the volts on the
+#   supply pin (its rail from constraints `voltages` or the net's name, else
+#   nominal_v, and the finding says so), or {value: V} when it is fixed.
+# input_ohm: the input impedance the datasheet states, a shunt to AC ground
+#   at the pin.
+# verified: true means the datasheet was re-read for this row.
+adcs:
+  - match: '^PCM1808'
+    mpn: PCM1808
+    inputs: '^VIN[LR]$'
+    full_scale_vpp: {per_supply: 0.6, supply: VCC, nominal_v: 5.0}
+    input_ohm: 60000
+    source: >-
+      TI PCM1808 datasheet SLES177B, April 2006, revised August 2015
+      (https://www.ti.com/lit/ds/symlink/pcm1808.pdf). p. 4, 6.3
+      Recommended Operating Conditions: "Analog input voltage, full scale
+      (-0 dB) VCC = 5 V 3 Vp-p"; VCC 4.5 to 5.5 V, 5 V nominal. p. 6, 6.5
+      Electrical Characteristics, ANALOG INPUT: "Input voltage 0.6 VCC
+      Vp-p", "Center voltage (VREF) 0.5 VCC V", "Input impedance 60 kΩ".
+      About 1.06 Vrms at 5 V.
+    cite:
+      - doc: pcm1808.pdf
+        sha256: 4ac1a7ec0c05ee972ba52ad8ebbd7cc661ce1c4dff59cf33429b684ca0595547
+        page: 6
+        table: 6.5 Electrical Characteristics
+        quote: 'ANALOG INPUT Input voltage 0.6 VCC Vp-p Center voltage (VREF) 0.5 VCC V Input impedance 60 kΩ'
+        fields: [full_scale_vpp, input_ohm]
+      - doc: pcm1808.pdf
+        sha256: 4ac1a7ec0c05ee972ba52ad8ebbd7cc661ce1c4dff59cf33429b684ca0595547
+        page: 4
+        table: 6.3 Recommended Operating Conditions
+        quote: 'Analog input voltage, full scale (–0 dB) VCC = 5 V 3 Vp-p'
+        fields: [full_scale_vpp]
+    verified: true

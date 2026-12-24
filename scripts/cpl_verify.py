@@ -180,6 +180,12 @@ FAIL_VERDICTS = ("wrong_rotation", "wrong_polarity", "no_model", "no_fit",
 # Not in FAIL_VERDICTS, and not "ok": the CPL meets a convention, not a model.
 FOOTPRINT_MATCH = "footprint_match"
 # Not a failure either: the pads land, but by geometry, not by number (#1024).
+ASSUMED_BASIS = "pin role, ASSUMED from the LED footprint's name (pad 1 = K)"
+ASSUMED_NOTE = (
+    "which pad is the cathode is assumed (pad 1 = K) from an LED footprint's "
+    "name: no pin function or A/K pad names say so, and an imported library "
+    "may number it the other way. Check the footprint and netlist by hand, or "
+    "give the symbol A and K pin names")
 PIN_MAP = "pin_numbers_differ"
 PIN_MAP_NOTE = (
     "the LCSC model's pads land on the board's only with their numbers "
@@ -619,10 +625,26 @@ def board_roles(fp: Footprint, model) -> dict[str, str]:
     if model is not None and model.package and model.package in n:
         return model_roles(model)
     # After the check above: an imported footprint keeps its model's numbering.
-    if n.upper().startswith("LED") and _POLAR_REF.match(fp.ref) \
-            and {p.number for p in fp.pads if p.number} == {"1", "2"}:
+    if _led_by_name(fp):
         return {"1": "K", "2": "A"}
     return {}
+
+
+def _led_by_name(fp: Footprint) -> bool:
+    return bool(fp.name.upper().startswith("LED") and _POLAR_REF.match(fp.ref)
+                and {p.number for p in fp.pads if p.number} == {"1", "2"})
+
+
+def roles_assumed(fp: Footprint, model) -> bool:
+    """True where board_roles' K/A is only that last rule, a guess: no pin
+    function, A/K pad names, KiCad library name or model numbering stands
+    behind it, and an imported library may number pad 1 as the anode."""
+    n = fp.name
+    return (_led_by_name(fp)
+            and not any(role(p.function) for p in fp.pads)
+            and {p.number.upper() for p in fp.pads} not in ({"A", "C"}, {"A", "K"})
+            and not re.match(r"^(D_|LED_)", n)
+            and not (model is not None and model.package and model.package in n))
 
 
 def model_roles(model) -> dict[str, str]:
@@ -745,6 +767,9 @@ def analyse(fp: Footprint, model) -> dict:
             rc = [c for c, _ in role_fit]
             if rc:
                 out["basis"] = "pin role (K/A, +/-)"
+                if roles_assumed(fp, model):
+                    out["basis"] = ASSUMED_BASIS
+                    out["polarity_assumed"] = True
                 if corr and not set(rc) & set(corr):
                     # the numbers differ, the part doesn't: check_part fails
                     # a CPL that follows them
@@ -1445,7 +1470,8 @@ def verify_vendor(pcb: Path, cpl: dict[str, dict], conv: dict,
                                 if r["verdict"] == NOT_JUDGED)}
                            if unjudged else None),
             "bottom_preview": None, "footprint_basis": None,
-            "pin_numbers_differ": None, "silk_mark_wrong": [],
+            "pin_numbers_differ": None, "polarity_assumed": None,
+            "silk_mark_wrong": [],
             "silk_mark_missing": None, "offset_warnings": [],
             "fetch_failed": [], "rate_limited": None, "cache_dir": None,
             "parts": rows}
@@ -1535,6 +1561,7 @@ def verify(pcb: Path, cpl: dict[str, dict], lcsc: dict[str, str],
              and r["verdict"] not in FAIL_VERDICTS and not _either_way(r)]
     by_convention = [r["ref"] for r in rows if r["verdict"] == FOOTPRINT_MATCH]
     pin_map = [r["ref"] for r in rows if r["verdict"] == PIN_MAP]
+    assumed = [r["ref"] for r in rows if r.get("polarity_assumed")]
     no_mark = [r["ref"] for r in rows if r.get("silk_mark") == "none"]
     wrong_mark = [r["ref"] for r in rows if r.get("silk_mark") == "wrong"]
     led = record_footprints(pcb, rows, lcsc)
@@ -1549,6 +1576,8 @@ def verify(pcb: Path, cpl: dict[str, dict], lcsc: dict[str, str],
                                 if by_convention else None),
             "pin_numbers_differ": ({"refs": pin_map, "note": PIN_MAP_NOTE}
                                    if pin_map else None),
+            "polarity_assumed": ({"refs": assumed, "note": ASSUMED_NOTE}
+                                 if assumed else None),
             "silk_mark_wrong": wrong_mark,
             "silk_mark_missing": ({"refs": no_mark, "note": NO_SILK_MARK_NOTE}
                                   if no_mark else None),

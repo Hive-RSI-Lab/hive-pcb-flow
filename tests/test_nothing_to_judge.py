@@ -24,6 +24,7 @@ EMPTY = """(kicad_pcb (version 20240108) (generator "pcbnew")
 
 CHECKS = {
     "check_esd": "no external connector",
+    "check_fw": "no netlist beside the board",
     "check_mounting": "too small to need mounting holes",
     "check_wicking": "no via and no SMD pad",
     "check_fp_geometry": "no footprint could be compared",

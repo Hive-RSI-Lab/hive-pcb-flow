@@ -17,7 +17,7 @@ What this adds to emboard.deck, all in `mesh_hook`:
     smallest cell and the Courant dt, and refuses a deck under fine/4;
   - z lines through every slab at `zstep`: deck() gives a slab no signal layer
     touches at most 5 cells, too few for a stub's quarter wave;
-  - posts tying the planes together along a feed, or a stripline's lumped port
+  - walls tying the planes together along a feed, or a stripline's lumped port
     (signal to one plane) drives the plane pair as well as the line.
 The floor is always open here: deck()'s default PEC floor on the bottom layer
 would short a stub that reaches it.
@@ -342,34 +342,57 @@ def plane_bleed(csx, geo: dict, reach: float = 100.0, nets_skip=("SIG",)) -> int
     return n
 
 
+def _post_line(ctx, axis, target, side, bounds=(-math.inf, math.inf)):
+    """Reuse a planned line up to one cell inward or a third outward."""
+    fine = ctx.fine
+    pins = ctx.pinned[axis] + [v for pair in ctx.edges[axis] for v in pair]
+    planned = list(ctx.fixed[axis])
+    for a, b in ctx.zones[axis]:
+        n = max(1, math.ceil((b - a) / fine))
+        planned.extend(a + (b - a) * i / n for i in range(n + 1))
+    lines = eb.merge_lines(planned, fine / 3, pins)
+    nearby = [v for v in lines if bounds[0] <= v <= bounds[1] and -fine - 1e-9 <= side * (v - target) <= fine / 3 + 1e-9]
+    line = round(target, 6)
+    if nearby:
+        line = min(nearby, key=lambda v: abs(v - target))
+    else:
+        ctx.fixed[axis].extend([line - fine, line + fine])
+    ctx.pinned[axis].append(line)
+    return line
+
+
 def plane_stitch(csx, ctx, feed_len: float, refine: float = 1.0) -> int:
-    """Posts between the planes along each feed where a line has planes on both
-    sides. Pinned on the feed's own lines, at the edge of its plane copper."""
+    """Two continuous PEC walls keep the plane-pair TE10 above the band.
+    Clearance takes precedence when a strip is too wide for the target."""
     n = 0
+    st = ctx.stack
     for k, p in enumerate(ctx.ports):
-        zs = ctx.stack.z[p.layer]
-        others = [l for l in ctx.stack.layers if l != p.layer]
-        above = [l for l in others if ctx.stack.z[l] > zs]
-        below = [l for l in others if ctx.stack.z[l] < zs]
+        zs = st.z[p.layer]
+        planes = [l for l in st.layers if (k, l) in ctx.feed_spans]
+        above = [l for l in planes if st.z[l] > zs]
+        below = [l for l in planes if st.z[l] < zs]
         if not above or not below:
             continue
-        a, b = above[-1], below[0]
-        dfeed = min(ctx.coarse, ctx.lam_min / 30 / refine, feed_len / 24 / refine)     # deck()'s
-        off = p.hi - p.lo + 4 * max(ctx.stack.gap(p.layer, a), ctx.stack.gap(p.layer, b))
-        off = round(off, 6)
-        name = f"feed_posts{k}"
+        top, bot = above[-1], below[0]
+        z0, z1 = st.z[bot], st.z[top]
+        er = max(e for a, b, e in st.slabs if a < z1 and b > z0)
+        # fc = c / (2 * channel width * sqrt(er)), width = twice offset.
+        limit = ctx.lam_min * math.sqrt(st.er_max() / er) / (4 * 1.3)
+        minimum = p.w / 2 + 0.25
+        name = f"feed_walls{k}"
         csx.metal(name)
-        step = max(1, int(max(ctx.lam_min / 12, 0.5) / dfeed))
-        j = 0
-        while j * dfeed * step <= feed_len + 1e-9:
-            along = round(p.plane + p.sign * j * dfeed * step, 6)      # merge_lines rounds; openEMS drops a wire 1e-7 off a line
-            for side in (-1, 1):
-                acr = p.across + side * off
-                ctx.pinned["xy"[1 - p.axis]].append(acr)
-                xy = (along, acr) if p.axis == 0 else (acr, along)
-                csx.box(name, (xy[0], xy[1], ctx.stack.z[b]), (xy[0], xy[1], ctx.stack.z[a]), prio=20)
-                n += 1
-            j += 1
+        start, end = sorted((p.plane, p.plane + p.sign * feed_len))
+        for side in (-1, 1):
+            edge = min(side * (ctx.feed_spans[k, l][int(side > 0)] - p.across) for l in (top, bot))
+            if edge < minimum - 1e-9:
+                raise ValueError(f"port {k}: insufficient plane copper for 0.25 mm wall clearance")
+            outer = min(edge, max(minimum, limit))
+            bounds = sorted(p.across + side * d for d in (minimum, outer))
+            target = p.across + side * outer
+            acr = _post_line(ctx, "xy"[1 - p.axis], target, side, bounds)
+            a, b = ((start, acr), (end, acr)) if p.axis == 0 else ((acr, start), (acr, end))
+            csx.box(name, (*a, z0), (*b, z1), prio=20)
+            n += 1
     return n
 
 
@@ -406,14 +429,21 @@ def _deck_defaults(geo, ports, f_max, fine, zstep) -> dict:
     zstep = zstep or min(lam / 30, max(fine, 0.05))
     far = max([math.hypot(*r) for r in via.get("returns", []) if math.hypot(*r) < 3.0] or [0.0])
     zone = max(far + 2 * fine, via.get("antipad", 2 * via["drill"]) / 2 + 3 * fine)
-    h = min(st.gap(p.layer, _nearest(st, p.layer)) for p in ports)
+    sig = {p.layer for p in ports}
+    h = min(st.gap(p.layer, _nearest(st, p.layer, sig)) for p in ports)
     feed = max(lam / 2, 12 * h)
     return {"fine": fine, "zstep": zstep, "zone": zone, "feed_len": feed, "pad": min(lam / 8, 2.0),
             "zcells": max(4, math.ceil(h / zstep))}
 
 
-def _nearest(st, layer: str) -> str:
-    return min((l for l in st.layers if l != layer), key=lambda l: st.gap(l, layer))
+def _nearest(st, layer: str, signals=()) -> str:
+    """The layer closest to `layer`: its reference. `signals` are the other
+    signal layers, which carry no plane, so they are passed over unless nothing
+    else is left (#1648 item 7: a via from F.Cu to In1 whose In1 lies nearer
+    F.Cu than In2's plane took In1 for F.Cu's reference)."""
+    others = [l for l in st.layers if l != layer]
+    planes = [l for l in others if l not in signals] or others
+    return min(planes, key=lambda l: st.gap(l, layer))
 
 
 def build(geo, ports, f_max: float, excite: int = 0, *, fine=None, zstep=None, then=None, refine: float = 1.0):
@@ -423,6 +453,12 @@ def build(geo, ports, f_max: float, excite: int = 0, *, fine=None, zstep=None, t
     hook = mesh_hook(geo, d["zone"], d["zstep"], d["feed_len"], then, refine)
     csx, where = eb.deck(geo, ports, f_max, excite, fine=d["fine"], feed_len=d["feed_len"], pad=d["pad"],
                          floor="open", zcells=d["zcells"], extra=hook, refine=refine)
+    for _, attrs, _, boxes in csx.props:
+        if attrs.get("Name", "").startswith("feed_walls"):
+            for box in boxes:
+                for axis, v, end in zip("xy", box[1], box[2]):
+                    if v == end and v not in csx.lines[axis]:
+                        raise ValueError(f"feed wall off mesh at {axis}={v}")
     stats = mesh_stats(csx, d["fine"] / refine)
     stats.update(fine=round(d["fine"] / refine, 5), refine=refine, zstep=round(d["zstep"] / refine, 5),
                  zone=round(d["zone"], 4))
@@ -433,7 +469,13 @@ def _run_to_tail(csx, where, work: Path, timeout: float, threads: int) -> dict:
     """openEMS until the probes have rung down: emboard.study's loop, plus the
     log's dt. Each pass reruns from zero with twice the record, so `timeout`
     bounds the passes together: the loop stops, marked, when the next pass
-    wouldn't fit, or at STEPS_MAX. A run still ringing is marked, not hidden."""
+    wouldn't fit, or at STEPS_MAX. A run still ringing is marked, not hidden.
+
+    The next pass is judged at 2.2x the last, so one rerun needs `timeout` to
+    cover about 3.2x the first pass (#1648 item 6). A caller that sets
+    `timeout` from a cells x steps rate must budget that 3.2x, or a slow
+    machine stops after one pass and a run that would ring down comes back
+    rang_down False."""
     from . import solvers
     work.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
@@ -474,10 +516,11 @@ def _solve_feeds(reads: dict, where: dict, freqs, f_max: float, shift=None, ever
     n = len(where["ports"])
     keys = list(reads)
     dists = [p["dist"] for p in where["ports"]]
+    bounds = eb.feed_bounds(where["ports"])
     if every_run:
-        lines = [eb.fit_feed([reads[e][k] for e in keys], dists[k], freqs, f_max) for k in range(n)]
+        lines = [eb.fit_feed([reads[e][k] for e in keys], dists[k], freqs, f_max, **bounds[k]) for k in range(n)]
     else:
-        lines = eb.feed_lines(reads, dists, freqs, f_max, len(keys) == 1)
+        lines = eb.feed_lines(reads, dists, freqs, f_max, len(keys) == 1, bounds)
     runs, runs_c = {}, {}
     vi0 = None
     for e in keys:
@@ -504,7 +547,7 @@ def study(geo, ports, f_max: float, f_min=None, points: int = 201, *, fine=None,
         ctx = tempfile.TemporaryDirectory(prefix="hwde-emvia-") if not keep else None
         work = Path(keep) / f"port{e}" if keep else Path(ctx.name)
         rec = _run_to_tail(csx, where, work, timeout, threads)
-        reads[e] = [eb.read_feed(work, k, freqs) for k in range(2)]
+        reads[e] = [eb.read_feed(work, k, freqs, where["ports"][k]) for k in range(2)]
         info.append({"excite": e, **rec})
         if ctx:
             ctx.cleanup()
@@ -950,7 +993,7 @@ def launch_study(spec: LaunchSpec, f_max: float, f_min=None, points: int = 201, 
         ctx = tempfile.TemporaryDirectory(prefix="hwde-emlaunch-") if not keep else None
         work = Path(keep) / ("short" if shorted else "match") if keep else Path(ctx.name)
         rec = _run_to_tail(csx, where, work, timeout, threads)
-        reads[e] = [eb.read_feed(work, k, freqs) for k in range(2)]
+        reads[e] = [eb.read_feed(work, k, freqs, where["ports"][k]) for k in range(2)]
         info.append({"coax_end": "short" if shorted else "absorbing", **rec})
         if ctx:
             ctx.cleanup()
@@ -1090,7 +1133,7 @@ def palace_geo(spec: ViaSpec, fine: float = 0.15, coarse: float = 1.5, air: floa
     st_o = eb.Stack.from_dict(st)
     p_faces = []
     for x, layer, w in ((x0, spec.in_layer, spec.w_in), (x1, spec.out_layer, spec.w_out)):
-        ref = _nearest(st_o, layer)
+        ref = _nearest(st_o, layer, (spec.in_layer, spec.out_layer))
         za, zb = sorted((z[layer], z[ref]))
         s = ns()
         out.append(f"Rectangle({s}) = {{{x},{-w / 2},{za},{zb - za},{w}}};")
@@ -1182,7 +1225,7 @@ def palace_config(mesh: str, spec: ViaSpec, f_min_ghz: float, f_max_ghz: float, 
     st_o = eb.Stack.from_dict(st)
 
     def direction(layer):
-        return "+Z" if z[layer] > z[_nearest(st_o, layer)] else "-Z"
+        return "+Z" if z[layer] > z[_nearest(st_o, layer, (spec.in_layer, spec.out_layer))] else "-Z"
     mats = [{"Attributes": [i + 1], "Permittivity": float(s[2])} for i, s in enumerate(st["slabs"])]
     mats.append({"Attributes": [100], "Permittivity": 1.0})
     return {

@@ -5,6 +5,7 @@ ice1usb-r01-1). No network: JLC's answers are injected."""
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -80,6 +81,12 @@ def run(pcb, live=False, fetch=None, table=None, cache=None):
     ("0402", "Capacitor_SMD:C_0603_1608Metric", "0402"),
     ("SOT-23-5", "Package_TO_SOT_SMD:SOT-23", "5 pins"),
     ("SOT-23-5", "Package_TO_SOT_SMD:SOT-23-5", None),
+    # a listing's bare SOT-23 / SC-70 states no count (#1575): no pin call
+    # against more pins, but a stated count still is one
+    ("SOT-23", "aiee:SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BR", None),
+    ("SC-70", "Package_TO_SOT_SMD:SOT-363_SC-70-6", None),
+    ("SOT-23-3", "Package_TO_SOT_SMD:SOT-23-6", "3 pins"),
+    ("SOT-323", "Package_TO_SOT_SMD:SOT-363_SC-70-6", "3 pins"),
     ("QFN-32(5x5)", "Package_DFN_QFN:QFN-32-1EP_5x5mm_P0.5mm_EP3.45x3.45mm",
      None),
     ("QFN-32(4x4)", "Package_DFN_QFN:QFN-32-1EP_5x5mm_P0.5mm_EP3.45x3.45mm",
@@ -94,6 +101,154 @@ def test_pkgname_compare(part, fp, hit):
         assert why == []
     else:
         assert why and hit in " ".join(why), why
+
+
+# gaps 300: names pkgname reads since the read-rate survey of the training
+# listings and KiCad's own library. A planted mismatch in each new family
+# and a quiet twin that fits, then near-twin families that never pass for
+# one another on body, pins and pitch alone.
+@pytest.mark.parametrize("part,fp,hit", [
+    ("PLCC-28(11.5x11.5)", "Package_LCC:PLCC-32_11.4x14.0mm_P1.27mm",
+     "28 pins"),
+    ("PLCC-32(11.4x14)", "Package_LCC:PLCC-32_11.4x14.0mm_P1.27mm", None),
+    ("HVQFN-32-EP(5x5)", "Package_DFN_QFN:QFN-32-1EP_7x7mm_P0.65mm",
+     "5x5"),
+    ("HVQFN-32-EP(5x5)",
+     "Package_DFN_QFN:QFN-32-1EP_5x5mm_P0.5mm_EP3.45x3.45mm", None),
+    ("UFQFPN-48(7x7)", "Package_QFP:LQFP-48_7x7mm_P0.5mm", "NOLEAD"),
+    ("UFQFPN-48(7x7)", "Package_DFN_QFN:QFN-48-1EP_7x7mm_P0.5mm", None),
+    ("VFBGA-48(6x8)", "Package_BGA:BGA-64_9.0x9.0mm_Layout10x10_P0.8mm",
+     "48 pins"),
+    ("CDIP-16", "Package_SO:SOIC-16_3.9x9.9mm_P1.27mm", "through hole"),
+    ("CERDIP-14", "Package_DIP:DIP-14_W7.62mm", None),
+    ("TSOPII-54", "Package_SO:TSOP-I-54", "TSOP-II"),
+    ("TSOP-II-54", "Package_SO:TSOP-II-54_22.2x10.16mm_P0.8mm", None),
+    ("SOPowerPAD-8", "Package_SO:TSSOP-8_4.4x3mm_P0.65mm", "pitch"),
+    ("SOPowerPAD-8", "Package_SO:SOIC-8-1EP_3.9x4.9mm_P1.27mm_EP2.29x3mm",
+     None),
+    ("LGA-14(2.5x3)", "Package_LGA:Bosch_LGA-14_3x2.5mm_P0.5mm", None),
+    ("LGA-14(2.5x3)", "Package_LGA:LGA-14_2x2mm_P0.35mm", "2x2"),
+    # near twins: only the family differs, and that alone refuses
+    ("PLCC-20(9x9)", "x:LCC-20_9x9mm_P1.27mm", "PLCC"),
+    ("HLGA-10(2.5x2.5)", "x:LGA-10_2.5x2.5mm_P0.5mm", "HLGA"),
+    ("DSBGA-10", "x:TFBGA-10_1.36x1.86mm_P0.5mm", "WLCSP"),
+    ("WLCSP-100", "x:VFBGA-100_4.4x4.4mm_P0.4mm", "WLCSP"),
+    ("TFBGA-100(8x8)", "Package_BGA:TFBGA-100_8x8mm_Layout10x10_P0.8mm",
+     None),
+    # gaps 316: the gull-wing SMDIP is its own surface-mount land, never
+    # the through-hole DIP's nor an SOIC's, and reads its pin count
+    ("SMDIP-8", "Package_DIP:DIP-8_W7.62mm", "surface mount"),
+    ("DIP-8", "Package_DIP:SMDIP-8_W7.62mm", "through hole"),
+    ("SMDIP-8", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", "SMDIP"),
+    ("SMDIP-8", "Package_DIP:SMDIP-10_W7.62mm", "8 pins"),
+    ("SMDIP-10", "Package_DIP:SMDIP-10_W7.62mm", None),
+    # gaps 317: height and maker letters in front of a no-lead, LGA or
+    # ball-grid stem, read only with a pin count and a bracketed body
+    ("DHVQFN-14(2.5x3)", "Package_DFN_QFN:DHVQFN-14-1EP_2.5x3mm_P0.5mm",
+     None),
+    ("DHVQFN-14(2.5x3)", "Package_DFN_QFN:QFN-16-1EP_3x3mm_P0.5mm",
+     "14 pins"),
+    ("UTDFN-6(1.6x1.6)", "x:UDFN-6_1.6x1.6mm_P0.5mm", None),
+    ("UTDFN-6(1.6x1.6)", "x:UDFN-6_2x2mm_P0.65mm", "1.6x1.6"),
+    ("X2SON-8(1.5x1.5)", "x:X2SON-8_1.5x1.5mm_P0.4mm", None),
+    ("X2SON-8(1.5x1.5)", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", "NOLEAD"),
+    ("SQFN-16-EP(3x3)", "Package_DFN_QFN:QFN-16-1EP_4x4mm_P0.65mm", "3x3"),
+    ("SQFN-16-EP(3x3)", "Package_DFN_QFN:QFN-16-1EP_3x3mm_P0.5mm", None),
+    ("LBGA-256(17x17)", "Package_BGA:LFBGA-256_17x17mm_Layout16x16_P1.0mm",
+     None),
+    ("LBGA-256(17x17)", "Package_BGA:BGA-324_17x17mm_Layout18x18_P1.0mm",
+     "256 pins"),
+    ("MAPBGA-121(8x8)", "x:BGA-144_8x8mm_P0.65mm", "121 pins"),
+    ("MAPBGA-121(8x8)", "x:BGA-121_8x8mm_P0.65mm", None),
+    ("LLGA-14(2.5x3)", "Package_LGA:Bosch_LGA-14_3x2.5mm_P0.5mm", None),
+    ("LLGA-14(2.5x3)", "Package_LGA:LGA-14_2x2mm_P0.35mm", "2x2"),
+    # IPC-7351 land names: the SOT body from pitch and span, the SOIC's
+    # width from its span, the no-lead body from the 3-number form
+    ("SOT95P280X145-5N", "Package_TO_SOT_SMD:SOT-23-6", "5 pins"),
+    ("SOT95P280X145-5N", "Package_TO_SOT_SMD:SOT-23-5", None),
+    ("SOT65P210X110-6N", "Package_TO_SOT_SMD:SOT-23-6", "SC-70"),
+    ("SOT65P210X110-6N", "Package_TO_SOT_SMD:SOT-363_SC-70-6", None),
+    ("SOT50P160X60-6N", "Package_TO_SOT_SMD:SOT-23-6", "SOT-563"),
+    ("SOT50P160X60-6N", "Package_TO_SOT_SMD:SOT-563", None),
+    ("SOIC127P1030X265-16N", "Package_SO:SOIC-16_3.9x9.9mm_P1.27mm", "300 mil"),
+    ("SOIC127P1030X265-16N", "Package_SO:SOIC-16W_7.5x10.3mm_P1.27mm", None),
+    ("SOP65P640X120-14N", "Package_SO:SOIC-14_3.9x8.7mm_P1.27mm", "pitch"),
+    ("QFN50P300X300X100-17N", "Package_DFN_QFN:QFN-16-1EP_4x4mm_P0.65mm",
+     "3x3"),
+    ("QFN50P300X300X100-17N", "Package_DFN_QFN:QFN-16-1EP_3x3mm_P0.5mm", None),
+    # ST's CCLGA, TI's SOT-583 and VQFN-HR, and the metal can: cans on one
+    # lead circle are told apart on pin count only
+    ("CCLGA-10L(3.5x3.5)", "x:CCLGA-10L_2.5x2.5mm", "3.5x3.5"),
+    ("CCLGA-10L(2.5x2.5)", "x:CCLGA-10L_2.5x2.5mm", None),
+    ("CCLGA-10L(2.5x2.5)", "x:LGA-10_2.5x2.5mm_P0.5mm", None),
+    # JLC names ST's holed-cap LGA a QFN: pins and body still compared
+    ("QFN-16(3x3)", "lab:HCLGA-16L", None),
+    ("QFN-16(3x3)", "x:HCLGA-16L_3x3mm", None),
+    ("QFN-14(3x3)", "lab:HCLGA-16L", "14 pins"),
+    ("QFN-16(4x4)", "x:HCLGA-16L_3x3mm", "4x4"),
+    ("QFN-16(3x3)", "Package_SO:SOIC-16_3.9x9.9mm_P1.27mm", "NOLEAD"),
+    ("SOT-583", "Package_TO_SOT_SMD:SOT-563", "SOT-583"),
+    ("SOT-583", "x:SOT-583-8", None),
+    ("VQFN-HR10(3x3)", "x:VQFN-HR-12_3x3mm", "10 pins"),
+    ("VQFN-HR12(3x3)", "x:VQFN-HR-12_3x3mm", None),
+    ("TO-99-8", "x:TO-100-10", "8 pins"),
+    ("TO-99-8", "Package_TO_SOT_THT:TO-5-8", None),
+    ("TO-99-8", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", "through hole"),
+    # gaps 318: height and maker letters in front of a small-outline name,
+    # read with a pin count and a body (JEITA ED-7303); planted: the 3 mm
+    # HVSSOP body on SOIC-8 pads, the pitch a KiCad name states
+    ("HVSSOP-8(3x3)", "Package_SO:MSOP-8_3x3mm_P0.65mm", None),
+    ("HVSSOP-8(3x3)", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", "150 mil"),
+    ("LSSOP-16(4.4x5.0)", "Package_SO:TSSOP-16_4.4x5mm_P0.65mm", None),
+    ("LSSOP-16(4.4x5.0)", "Package_SO:SSOP-16_5.3x6.2mm_P0.65mm", "208 mil"),
+    ("WSOP-6(3x3)", "Package_SO:TSOP-6_1.65x3.05mm_P0.95mm", "SOT-23"),
+    ("TSSOP-48_6.1x12.5mm_P0.5mm", "Package_SO:TVSOP-48_4.4x9.7mm_P0.4mm",
+     "pitch"),
+    ("HVSSOP-10(3x3)", "Package_SO:HVSSOP-10-1EP_3x3mm_P0.5mm_EP1.57x1.88mm",
+     None),
+])
+def test_pkgname_widened_families(part, fp, hit):
+    why = pkgname.compare(pkgname.describe(part), pkgname.describe(fp), None)
+    if hit is None:
+        assert why == []
+    else:
+        assert why and hit in " ".join(why), why
+
+
+def test_every_capture_group_is_a_listed_pin_count():
+    """gaps 316: describe reads a family's first capture group as its pin
+    count only for the families listed so; SOT-23 and SC-70 read theirs
+    through _count. A new family with a group must be placed in one."""
+    for fam, rx, _mount, _pins in pkgname._FAMILIES:
+        if re.compile(rx).groups:
+            assert fam in pkgname._PIN_GROUP or fam in ("SOT-23", "SC-70"), fam
+    assert pkgname.describe("SMDIP-10_W11.48mm")["pins"] == 10
+
+
+def test_unlisted_family_group_is_not_read_as_pins(monkeypatch):
+    """A family whose group is a size, not a count, keeps its default."""
+    monkeypatch.setattr(pkgname, "_FAMILIES",
+                        [("FAKE", r"FAKE-?(\d+)MIL", "smd", 4)])
+    assert pkgname.describe("FAKE-150MIL")["pins"] == 4
+
+
+@pytest.mark.parametrize("name", [
+    "-", "SMD", "TH-23P", "Module", "LCC", "SMD,18x14.3mm", "TFSOP-48",
+    "ESP32-S3-WROOM-1U", "PLCC-20_SMD-Socket", "Infineon_PG-DSO-12-11",
+    # gaps 317: a word that only ends in a family stem, a letter run that
+    # is no height or maker prefix, a prefixed stem with no bracketed body,
+    # and IPC names whose numbers are spans or a ball map, not a body
+    "ABCBGA-64(5x5)", "DEBUGA-64(5x5)", "COMBGA-8(3x3)", "ZZQFN-16(3x3)",
+    "LBGA-256", "QFP50P1200X1200X160-64N", "BGA64C80P8X8_600X600X140",
+    "SOT80P300X100-3N", "SMD,25.5x18mm",
+    # gaps 318: the same on small-outline names: an unknown letter run, a
+    # word that only ends in SOP, a prefixed stem with no body
+    "ABCSOP-8(3x3)", "ISOP-8(3x3)", "XYZSOIC-8(3.9x4.9)", "LTVWSOP-8(3x3)",
+    "HVSSOP-8", "PSOP-44", "LSOP-8"])
+def test_names_that_say_no_family_stay_unread(name):
+    """A body size, a bare mount or a code with no drawing cited names no
+    family: unread, never a guess (a socket for a PLCC is no PLCC land)."""
+    assert pkgname.describe(name)["family"] is None
 
 
 def test_sma_coax_connector_is_not_the_diode_case():
@@ -113,6 +268,26 @@ def test_lcsc_code_package_against_footprint(tmp_path):
     assert [v["kind"] for v in viols] == ["footprint_package_mismatch"]
     assert viols[0]["severity"] == "error" and viols[0]["refs"] == ["U5"]
     assert facts["judged"] == 1
+
+
+def test_bare_sot23_listing_is_no_pin_count(tmp_path):
+    # #1575, car-logger U2: LMR51610XDBVR (C20539658) is listed bare
+    # "SOT-23"; TI's DBV is the 6-lead body its footprint draws. Before,
+    # "the part has 3 pins, the footprint 6" was a false error.
+    parts = [{"lcsc": "C20539658", "mpn": "LMR51610XDBVR",
+              "package": "SOT-23"}]
+    pcb = board(tmp_path, footprint(
+        "U2", "aiee:SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BR", "LMR51610XDBVR",
+        {"LCSC": "C20539658"}, pads=6), parts=parts)
+    viols, facts = run(pcb)
+    assert viols == [] and facts["judged"] == 1
+    # a listing that states its count is still held to it
+    parts[0]["package"] = "SOT-23-3"
+    pcb = board(tmp_path, footprint(
+        "U2", "aiee:SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BR", "LMR51610XDBVR",
+        {"LCSC": "C20539658"}, pads=6), parts=parts)
+    viols, _ = run(pcb)
+    assert [v["kind"] for v in viols] == ["footprint_package_mismatch"]
 
 
 def test_jlcpn_field_and_value_mismatch(tmp_path):
@@ -388,6 +563,11 @@ RES = "Resistor_SMD:R_{}_{}Metric"
     # a capacitor over its case's largest part, and its quiet twin
     ("C1", CAP.format("0402", "1005"), "100uF", {}, True),
     ("C1", CAP.format("0402", "1005"), "22uF", {}, False),
+    ("C1", CAP.format("0402", "1005"), "100nF", {}, False),
+    ("C1", CAP.format("1210", "3225"), "100uF", {}, False),
+    # a Value that packs value, case and voltage with underscores
+    ("C4", "Capacitor_SMD:C_0402", "C_100u_0402_6.3V_20%_X5R", {}, True),
+    ("C4", "Capacitor_SMD:C_0402", "C_0.1u_0402_10V_10%_JB", {}, False),
     # the voltage column: 10 uF is sold in 0402 at 10 V, not at 25 V
     ("C2", CAP.format("0402", "1005"), "10uF 25V", {}, True),
     ("C2", CAP.format("0402", "1005"), "10uF 10V", {}, False),
@@ -417,6 +597,9 @@ def test_passive_case_limit(tmp_path, ref, fpid, value, props, hit):
     ("C1", CAP.format("0402", "1005"), "100uF Y5V", {}),      # no chart rows
     ("C1", "Capacitor_THT:C_Disc_D5.0mm_W2.5mm_P5.00mm", "100uF", {}),
     ("R1", RES.format("0603", "1608"), "10k", {}),            # no power stated
+    ("C1", CAP.format("0402", "1005"), "GENERIC_C_0402", {}),  # no value
+    ("C1", CAP.format("0402", "1005"), "~", {}),
+    ("C1", CAP.format("0402", "1005"), "C_100u_1u_0402", {}),  # two values
 ])
 def test_passive_case_limit_not_judged(tmp_path, ref, fpid, value, props):
     viols, facts = run(board(tmp_path, footprint(ref, fpid, value, props)))
@@ -827,3 +1010,318 @@ def test_fk_on_a_footprint_with_no_can_is_not_judged(tmp_path):
     assert viols == [] and facts["judged"] == 0
     assert facts["not_judged"] == {
         "the footprint's name gives no can size": 1}, facts
+
+
+# ---------------------------------------------------------------- --land
+# what land_batch.py read for the board's parts (lib/landing.py): a part it
+# kept is held to the package it landed, one it refused as a misfit is
+# judged against the maker listings it read
+
+import landing  # noqa: E402
+
+
+def land_dir(tmp_path, parts=(), ext=None):
+    d = tmp_path / "land"
+    (d / "ext").mkdir(parents=True)
+    (d / "report.json").write_text(json.dumps({"parts": list(parts)}),
+                                   encoding="utf-8")
+    for stem, rec in (ext or {}).items():
+        (d / "ext" / f"{stem}.json").write_text(json.dumps(rec), encoding="utf-8")
+    return landing.Landing(d)
+
+
+def run_landed(pcb, land, live=False, fetch=None):
+    recs = cfp.Records({}, {}, live, None, fetch, refs={}, land=land)
+    return cfp.check(pcb, recs)
+
+
+@pytest.mark.parametrize("value,want", [
+    ("LDO, AP2112K-3.3", "AP2112K-3.3"),
+    ("Op Amp, MCP6002-I/SN", "MCP6002-I/SN"),
+    ("100nF, 50V", ""),            # a component value, not a part number
+    ("3.3V, 500mA", ""),           # the "type word" has a digit
+    ("LDO AP2112K-3.3", ""),       # no comma: Value read as before
+    ("Cap, 10uF", ""),
+])
+def test_typed_value(value, want):
+    assert landing.typed_value(value) == want
+
+
+def test_typed_value_part_number_is_looked_up(tmp_path):
+    # planted: "LDO, AP2112K-3.3" on SOT-23 pads, JLC lists it SOT-23-5;
+    # before, the comma left the footprint "no part number"
+    fetch = jlc([row("C51118", "AP2112K-3.3", "SOT-23-5")])
+    bad = board(tmp_path, footprint("U1", "Package_TO_SOT_SMD:SOT-23",
+                                     "LDO, AP2112K-3.3", pads=3))
+    viols, _ = run(bad, live=True, fetch=fetch)
+    assert "AP2112K-3.3" in fetch.asked
+    assert [(v["kind"], v["severity"]) for v in viols] == [
+        ("footprint_package_mismatch", "warning")]
+    # quiet twin: the same Value on SOT-23-5 pads
+    ok = board(tmp_path, footprint("U1", "Package_TO_SOT_SMD:SOT-23-5",
+                                   "LDO, AP2112K-3.3", pads=5))
+    viols, facts = run(ok, live=True, fetch=fetch)
+    assert viols == [] and facts["judged"] == 1
+
+
+AP_EXT = {"AP2112K-3.3": {"mpn": "AP2112K-3.3TRG1", "lcsc": "C51118",
+                          "source_pdf": "AP2112.pdf",
+                          "land_pattern": {"package": "SOT-23-5", "pad_count": 5}}}
+
+
+def test_landed_package_judges_a_footprint_with_no_part_number_field(tmp_path):
+    # planted: no MPN or LCSC field, JLC asked nothing; landing kept
+    # AP2112K-3.3 as a SOT-23-5 from its datasheet, the footprint is SOT-23
+    land = land_dir(tmp_path, [{"key": "mpn:AP2112K-3.3", "status": "kept"}],
+                    AP_EXT)
+    bad = board(tmp_path, footprint("U1", "Package_TO_SOT_SMD:SOT-23",
+                                    "LDO, AP2112K-3.3", pads=3))
+    fetch = jlc([])
+    viols, facts = run_landed(bad, land, live=True, fetch=fetch)
+    assert [(v["kind"], v["severity"]) for v in viols] == [
+        ("footprint_package_mismatch", "warning")]  # keyed by the Value
+    assert "ext/AP2112K-3.3.json" in viols[0]["msg"]
+    assert fetch.asked == [] and facts["judged"] == 1
+    ok = board(tmp_path, footprint("U1", "Package_TO_SOT_SMD:SOT-23-5",
+                                   "LDO, AP2112K-3.3", pads=5))
+    viols, facts = run_landed(ok, land, live=True, fetch=fetch)
+    assert viols == [] and facts["judged"] == 1
+
+
+def test_landing_wins_over_a_jlc_lookup_that_disagrees(tmp_path):
+    # JLC's row for the name says SOT-23 (another maker's part of the
+    # name); landing read the bought part's datasheet: SOT-23-5 pads quiet
+    land = land_dir(tmp_path, [{"key": "mpn:AP2112K-3.3", "status": "kept"}],
+                    AP_EXT)
+    fetch = jlc([row("C9", "AP2112K-3.3", "SOT-23-3")])
+    pcb = board(tmp_path, footprint("U1", "Package_TO_SOT_SMD:SOT-23-5",
+                                    "AP2112K-3.3", pads=5))
+    viols, _ = run(pcb, live=True, fetch=fetch)
+    assert [v["kind"] for v in viols] == ["footprint_package_mismatch"]
+    viols, facts = run_landed(pcb, land, live=True, fetch=fetch)
+    assert viols == [] and facts["judged"] == 1
+
+
+def test_landing_not_kept_or_package_not_read_is_looked_up_as_before(tmp_path):
+    ext = {"AP2112K-3.3": {**AP_EXT["AP2112K-3.3"],
+                           "land_pattern": {"package": "SMD,3x3mm"}}}
+    fetch = jlc([row("C51118", "AP2112K-3.3", "SOT-23-5")])
+    pcb = board(tmp_path, footprint("U1", "Package_TO_SOT_SMD:SOT-23",
+                                    "AP2112K-3.3", pads=3))
+    for parts, ex in (([{"key": "mpn:AP2112K-3.3", "status": "refused"}], AP_EXT),
+                      ([{"key": "mpn:AP2112K-3.3", "status": "kept"}], ext)):
+        viols, _ = run_landed(pcb, land_dir(tmp_path / str(len(fetch.asked)),
+                                            parts, ex), live=True, fetch=fetch)
+        assert [v["kind"] for v in viols] == ["footprint_package_mismatch"]
+        assert "landing" not in viols[0]["msg"]
+
+
+def _misfit(listings):
+    return [{"key": "mpn:AD724", "status": "refused",
+             "gate": "other:suffix_footprint_misfit",
+             "why": "1 maker listing read by its part-number grammar, none "
+                    "in a package its footprint fits", "listings": listings}]
+
+
+AD724_SOIC = [{"mpn": "AD724JRZ", "lcsc": "C33", "package": "SOIC-16-300mil",
+               "by": "name"}]
+
+
+def test_misfit_gate_is_a_finding(tmp_path):
+    # planted: AD724 on TSSOP-16 pads, every maker listing an SOIC
+    # (land_batch refused it: other:suffix_footprint_misfit); before, it
+    # was only a landing blocker and this check skipped it
+    land = land_dir(tmp_path, _misfit(AD724_SOIC))
+    bad = board(tmp_path, footprint("U1", "Package_SO:TSSOP-16_4.4x5mm_P0.65mm",
+                                    "AD724", pads=16))
+    viols, facts = run_landed(bad, land)
+    assert [(v["kind"], v["severity"]) for v in viols] == [
+        ("footprint_package_mismatch", "error")]
+    assert viols[0]["listings"] == ["AD724JRZ (C33, SOIC-16-300mil)"]
+    assert "suffix_footprint_misfit" in viols[0]["msg"]
+    assert facts["judged"] == 1
+    # quiet twin: the same part on SOIC pads
+    ok = board(tmp_path, footprint("U1", "Package_SO:SOIC-16W_7.5x10.3mm_P1.27mm",
+                                   "AD724", pads=16))
+    viols, facts = run_landed(ok, land)
+    assert viols == [] and facts["judged"] == 1
+
+
+@pytest.mark.parametrize("listings", [
+    [],                                                       # none written
+    [{**AD724_SOIC[0], "package": "MSOP-16", "by": "vague"}],  # land open
+    [{**AD724_SOIC[0], "by": "drawing", "drawing": "R-16", "off": {}}],
+])
+def test_misfit_not_firm_is_not_a_finding(tmp_path, listings):
+    land = land_dir(tmp_path, _misfit(listings))
+    pcb = board(tmp_path, footprint("U1", "Package_SO:TSSOP-16_4.4x5mm_P0.65mm",
+                                    "AD724", pads=16))
+    viols, _ = run_landed(pcb, land)
+    assert viols == []
+
+
+def test_misfit_drawing_listing_cites_what_is_off(tmp_path):
+    fpid = "Package_SO:TSSOP-16_4.4x5mm_P0.65mm"
+    li = [{**AD724_SOIC[0], "by": "drawing", "drawing": "R-16",
+           "off": {fpid: "pitch 0.65 mm, the drawing's 1.27 mm"}}]
+    land = land_dir(tmp_path, _misfit(li))
+    viols, _ = run_landed(board(tmp_path, footprint("U1", fpid, "AD724",
+                                                    pads=16)), land)
+    assert len(viols) == 1 and "the drawing's 1.27 mm" in viols[0]["msg"]
+
+
+# ---------------------------------------------------------------- dielectric
+# #1588: a capacitor's dielectric as the design states it against the part
+# bought
+
+C0603 = "Capacitor_SMD:C_0603_1608Metric"
+
+
+def diel_hits(viols):
+    return [v for v in viols if v["kind"] == "dielectric_mismatch"]
+
+
+@pytest.mark.parametrize("mpn,want", [
+    ("GRM188R71H104KA93D", "X7R"),        # Murata R7
+    ("GRM1555C1H101JA01D", "C0G"),        # Murata 5C
+    ("GRM188R61A106KE69D", "X5R"),        # Murata R6
+    ("CL10A106KP8NNNC", "X5R"),           # Samsung A
+    ("CL21B105KBFNNNE", "X7R"),           # Samsung B
+    ("CL05C101JB5NNNC", "C0G"),           # Samsung C
+    ("C0603C104K5RACTU", "X7R"),          # KEMET R
+    ("C0402C101J5GACTU", "C0G"),          # KEMET G
+    ("0603YC104KAT2A", "X7R"),            # AVX C
+    ("0603B104K500NT", "X7R"),            # Fenghua B
+    ("0402CG101J500NT", "C0G"),           # Fenghua CG
+    ("CC0603KRX7R9BB104", "X7R"),         # Yageo: the name in it
+    ("C1608X5R1A106M080AC", "X5R"),       # TDK: the name in it
+    ("CC0402JRNPO9BN101", "C0G"),         # NPO read as C0G
+    ("10uF", None), ("RC0603FR-0710KL", None), ("", None),
+])
+def test_dielectric_from_mpn(mpn, want):
+    assert cfp.dielectric_from_mpn(mpn) == want
+
+
+def test_dielectric_of_text():
+    assert cfp.dielectric_of("100nF 50V X7R 0603") == {"X7R"}
+    assert cfp.dielectric_of("C0G/NP0 50 V") == {"C0G"}
+    assert cfp.dielectric_of("1n_NPO") == {"C0G"}
+    assert cfp.dielectric_of("X5R or X7R") == {"X5R", "X7R"}
+    assert cfp.dielectric_of("SX7R7") == set()  # inside a longer word
+
+
+def test_value_dielectric_against_the_record_description(tmp_path):
+    pcb = board(tmp_path, footprint("C1", C0603, "10u X7R", {"LCSC": "C19702"}),
+                parts=[{"lcsc": "C19702", "package": "0603",
+                        "description": "10uF 10V X5R ±10% 0603"}])
+    viols, facts = run(pcb)
+    got = diel_hits(viols)
+    assert len(got) == 1 and got[0]["severity"] == "warning"
+    assert got[0]["refs"] == ["C1"] and got[0]["bought"] == "X5R"
+    assert "X7R" in got[0]["msg"] and "Fix:" in got[0]["msg"]
+    assert facts["dielectrics_judged"] == 1
+
+
+def test_matching_dielectric_is_quiet_and_counted(tmp_path):
+    pcb = board(tmp_path, footprint("C1", C0603, "1n C0G", {"LCSC": "C1588"}),
+                parts=[{"lcsc": "C1588", "package": "0603",
+                        "description": "1nF 50V NP0 ±5% 0603"}])
+    viols, facts = run(pcb)
+    assert not diel_hits(viols) and facts["dielectrics_judged"] == 1
+
+
+def test_parts_json_attribute_and_value(tmp_path):
+    # the row's value says C0G; the record's Temperature Coefficient X7R
+    pcb = board(tmp_path, footprint("C3", C0603, "100n"),
+                parts=[{"refdes": ["C3"], "lcsc": "C14663", "mpn": "100nF",
+                        "value": "100nF C0G", "package": "0603",
+                        "attributes": [{"name": "Temperature Coefficient",
+                                        "value": "X7R"}]}])
+    got = diel_hits(run(pcb)[0])
+    assert len(got) == 1 and got[0]["bought"] == "X7R"
+    assert got[0]["stated"][0]["where"] == "parts.json value"
+    assert "Temperature Coefficient" in got[0]["bought_from"]
+
+
+def test_sheets_md_row(tmp_path):
+    arch = tmp_path / "architecture"
+    arch.mkdir()
+    (arch / "sheets.md").write_text(
+        "| Ref | Value | Part |\n|---|---|---|\n"
+        "| C7, C8 | 1 nF | C0G/NP0 50 V 0603 |\n"
+        "| C1-C3 | 1 uF | X7R 25 V |\n"
+        "| Decoupling | X5R | not refs |\n", encoding="utf-8")
+    sheets = cfp.sheet_dielectrics(cfp.find_sheets_md(tmp_path / "b.kicad_pcb"))
+    assert sheets["C8"][0] == "C0G" and sheets["C2"][0] == "X7R"
+    assert set(sheets) == {"C7", "C8", "C1", "C2", "C3"}
+    pcb = board(tmp_path,
+                footprint("C7", C0603, "1n", {"MPN": "GRM188R71H102KA01D"}),
+                footprint("C2", C0603, "1u", {"MPN": "CL10B105KA8NNNC"}))
+    recs = cfp.Records({}, {}, False, None, sheets=sheets)
+    viols, facts = cfp.check(pcb, recs)
+    got = diel_hits(viols)
+    assert [v["refs"] for v in got] == [["C7"]]
+    assert "sheets.md" in got[0]["msg"] and facts["dielectrics_judged"] == 2
+
+
+def test_mpn_field_beside_the_code(tmp_path):
+    # the LCSC code bought is X5R; the MPN written beside it codes X7R
+    pcb = board(tmp_path, footprint("C4", C0603, "4.7u",
+                                    {"LCSC": "C19666",
+                                     "MPN": "GRM188R71A475KE15D"}),
+                parts=[{"lcsc": "C19666", "package": "0603",
+                        "description": "4.7uF 10V X5R 0603"}])
+    got = diel_hits(run(pcb)[0])
+    assert len(got) == 1 and "MPN field" in got[0]["stated"][0]["where"]
+
+
+@pytest.mark.parametrize("value,props,parts", [
+    # no record of the code: nothing bought to compare
+    ("10u X7R", {"LCSC": "C99999999"}, []),
+    # a record that names no dielectric
+    ("10u X7R", {"LCSC": "C19702"},
+     [{"lcsc": "C19702", "package": "0603", "description": "10uF 0603"}]),
+    # nothing stated
+    ("10u", {"LCSC": "C19702"},
+     [{"lcsc": "C19702", "package": "0603", "description": "10uF X5R 0603"}]),
+    # a stated choice that includes the one bought
+    ("10u X5R/X7R", {"LCSC": "C19702"},
+     [{"lcsc": "C19702", "package": "0603", "description": "10uF X5R 0603"}]),
+])
+def test_dielectric_quiet(tmp_path, value, props, parts):
+    viols, _ = run(board(tmp_path, footprint("C1", C0603, value, props),
+                         parts=parts))
+    assert not diel_hits(viols)
+
+
+def test_resistor_is_not_read_for_a_dielectric(tmp_path):
+    pcb = board(tmp_path, footprint("R1", "Resistor_SMD:R_0603_1608Metric",
+                                    "10k X7R", {"MPN": "CL10A106KP8NNNC"}))
+    viols, facts = run(pcb)
+    assert not diel_hits(viols) and facts["dielectrics_judged"] == 0
+
+
+def test_cli_reads_a_sheets_file(tmp_path):
+    sh = tmp_path / "s.md"
+    sh.write_text("| C1 | 10 uF | X7R |\n", encoding="utf-8")
+    pcb = board(tmp_path, footprint("C1", C0603, "10u",
+                                    {"MPN": "CL10A106KP8NNNC"}))
+    out = tmp_path / "r.json"
+    cfp.main(["--pcb", str(pcb), "--cache", "", "--sheets", str(sh),
+              "--out", str(out)])
+    rep = json.loads(out.read_text())
+    kinds = [v["kind"] for v in rep["violations"]]
+    assert "dielectric_mismatch" in kinds
+
+
+def test_a_second_part_code_is_named(tmp_path):
+    # amp-coil-test C7/C8: a stale "LCSC Part" (an X7R) beside the "LCSC"
+    # field the design meant; the first is bought, the warning names both
+    pcb = board(tmp_path,
+                footprint("C7", C0603, "1nF 50V NP0",
+                          {"LCSC Part": "C106858", "LCSC": "C106246"}),
+                parts=[{"lcsc": "C106858", "package": "0603",
+                        "description": "1uF 25V X7R ±10% 0603"}])
+    got = diel_hits(run(pcb)[0])
+    assert len(got) == 1 and got[0]["other_codes"] == ["C106246"]
+    assert "C106246" in got[0]["msg"] and "stale" in got[0]["msg"]

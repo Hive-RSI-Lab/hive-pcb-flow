@@ -40,13 +40,26 @@ fewest signal nets in the way (at most 4; once more with 6 when a pad
 needs that many, facts.maze_finish.wide_rip) - kept only if the board ends
 better (--no-maze-finish skips it).
 
+Both finishes run to a budget, so a dense board finishes inside
+heavy's memory and time: KRT gets at most min(--timeout-s, 600) s, and
+more than KRT_BATCH nets go to it in batches, one process each, without
+rip-up (--max-ripup 0); a batch that runs out of time is dropped and the
+batches before it are kept (facts.krt_finish.batches). The maze rounds
+of one finish share --finish-s of wall clock (default 1800): a round's
+search stops at the deadline, and a retry round after it is skipped
+(facts.maze_finish.deadline_skipped, a list of the rounds skipped).
+
 Before those finishes, a BGA ball the route left cut off on its own escape
 dog-bone (its net unrouted, its island reaching no other pad) loses the
 dog-bone, so the finishes route it from the bare pad (row 129); if the
 finished board is worse than the routed one before the drop, the drop is
 undone (facts.escape_drops; --keep-escapes skips it). When it is kept, a
 dropped ball the finishes still left unrouted gets its escape back if the
-DRC grade is no worse (escape_drops.given_back, #1374).
+DRC grade is no worse (escape_drops.given_back, #1374) - with --keep-stubs
+only. By default, after the finishes every free-ended track and via of a
+routed net (a failed escape stub, the old path a rip-up left, the tail past
+a joint a later route made on its body) is trimmed back to its pad or joint,
+kept only if the DRC holds (facts.stub_trim, #1531).
 
 Freerouting's own success signal is NEVER trusted (LEARNINGS [freerouting]):
 completion comes from the log's unrouted counts and the gate is kicad-cli DRC.
@@ -56,7 +69,7 @@ Contract:
       [--power-layers auto|"In1.Cu,In2.Cu"|none] [--max-rungs N]
       [--timeout-s S] [--work-dir DIR] [--out-report r.json] [--tries N]
       [--probe [--probe-passes N]] [--no-krt-finish] [--no-maze-finish]
-      [--keep-escapes]
+      [--keep-escapes] [--keep-stubs] [--finish-s S]
   Freerouting runs single-threaded and sequential, so one board file routes
   the same way every time; a rebuilt board (fresh uuids, another DSN order)
   may not. --tries N also routes N-1 shuffled-order DSNs at the best rung,
@@ -75,10 +88,12 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
+import math
 import os
 import re
 import shutil
 import sys
+import time
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -323,6 +338,129 @@ def _dsn_hole_rules(staged: Path, dsn: Path, bg: geom.BoardGeom) -> dict:
             **({"hdi_build": build, "via_spans_offered": added} if build else {})}
 
 
+def hdi_landing_sites(bg: geom.BoardGeom) -> list[tuple]:
+    """(ref, net, layer, via size, x, y): the microvia landing of every
+    netted ball of a fine BGA (<= bgalib.FINE_PITCH_MM) whose pad holds no
+    via yet, on each layer an HDI build reaches from the ball's side by one
+    blind, buried or micro span. Empty off an HDI build. Freerouting's DSN
+    keepouts (_dsn_hdi_sites) and the maze finish (route_finish) both hold
+    these free for the ball's own via (#1708, #823)."""
+    import bgalib
+    build, entry = hdilib.board_build(bg)
+    if not build:
+        return []
+    cu = list(bg.copper_layers)
+    spans = hdilib.spans_of(entry, cu, caps=hdilib.load_hdi_caps())
+    vias = list(bg.vias_of())
+    out: list[tuple] = []
+    for b in bgalib.find_bgas(bg):
+        if b.pitch > bgalib.FINE_PITCH_MM + 1e-6 or b.layer not in cu:
+            continue
+        start = cu.index(b.layer)
+        reach = {}
+        for k in range(len(cu)):
+            st = None if k == start else hdilib.stack_to(spans, start, k)
+            # the first span's layers only: where a ball's own via lands
+            on = [s for s in (st or [])[:1] if s.touches(k)] \
+                if st and len(st) == 1 else []
+            if on:
+                reach[cu[k]] = max(s.size for s in on)
+        if not reach:
+            continue
+        r = b.pad_d / 2
+        for pd in bg.pads_of():
+            if pd.ref != b.ref or not pd.net or pd.number not in b.nets:
+                continue
+            x, y = pd.center
+            if any(math.hypot(v.at[0] - x, v.at[1] - y) <= r for v in vias):
+                continue
+            out += [(b.ref, pd.net, ly, d, x, y) for ly, d in reach.items()]
+    return out
+
+
+def _hole_free(poly) -> list:
+    """`poly` (a shapely Polygon) as hole-free pieces: split by a vertical
+    line through each hole until none is left, since a DSN keepout polygon
+    has no holes and dropping a hole would cover what sits in it."""
+    from shapely.geometry import LineString
+    from shapely.ops import split
+    if not poly.interiors:
+        return [poly]
+    x = poly.interiors[0].centroid.x
+    _, y0, _, y1 = poly.bounds
+    out = []
+    for part in split(poly, LineString([(x, y0 - 1), (x, y1 + 1)])).geoms:
+        if part.geom_type == "Polygon":
+            out += _hole_free(part)
+    return out
+
+
+def _dsn_fp_copper(dsn: Path, bg: geom.BoardGeom) -> dict:
+    """Make every footprint copper graphic an obstacle to Freerouting.
+    KiCad's DSN export gives a footprint's copper fp_poly / fp_rect /
+    fp_circle / fp_line / fp_arc to its image only as an outline, which
+    Freerouting doesn't route around; DRC sees the graphic as net-less
+    copper, so a track across it is a short. On ulx3s a BTN_U track crossed
+    RP1's bridge (a normally closed solder jumper, `*_Jumper_NC`). Each
+    graphic, less its own footprint's pads on that layer so their nets
+    still reach them, becomes a polygon keepout on its layer (Freerouting
+    keeps its copper clearance from a keepout). Returns the facts."""
+    from shapely.ops import unary_union
+    if not bg.fp_copper:
+        return {}
+    text = dsn.read_text(encoding="utf-8")
+    pads: dict[str, list] = {}
+    for p in bg.pads_of():
+        pads.setdefault(p.ref, []).append(p)
+    polys, refs = [], set()
+    for c in bg.fp_copper:
+        g = c["shape"]
+        own = [p.poly for p in pads.get(c["ref"], ()) if p.on(c["layer"])]
+        if own:
+            g = g.difference(unary_union(own))
+        for part in getattr(g, "geoms", [g]):
+            if part.geom_type != "Polygon" or part.area < 1e-4:
+                continue
+            for piece in _hole_free(part.simplify(0.005)):
+                if piece.area >= 1e-4:
+                    polys.append((c["layer"], list(piece.exterior.coords)))
+                    refs.add(c["ref"])
+    text, added = routelib.dsn_poly_keepouts(text, polys)
+    if added:
+        dsn.write_text(text, encoding="utf-8")
+    return {"refs": sorted(refs), "keepouts": added} if added else {}
+
+
+def _dsn_hdi_sites(dsn: Path, bg: geom.BoardGeom) -> dict:
+    """On an HDI build whose spans Freerouting isn't offered (OFFER_SPANS),
+    hold every fine BGA's microvia landing sites free (#1708). Freerouting
+    can't drop a ball of a <= 0.5 mm field (bgalib.FINE_PITCH_MM) to an
+    inner layer, so the finish does it with a microvia in the pad; but
+    Freerouting sees an empty field on the inner layers and runs other
+    nets' tracks across it, and on the HDI copy of the polarity board
+    that left 4 balls with no landing. So each netted ball whose pad holds
+    no via gets a round keepout on every layer the build reaches from the
+    ball's side by one blind, buried or micro span (the landing of the
+    ball's own via): the via's pad plus the class clearance each side. Standard builds, coarser fields
+    and fields whose balls already hold their vias get none. Returns the
+    facts."""
+    found = [] if OFFER_SPANS else hdi_landing_sites(bg)
+    if not found:
+        return {}
+    text = dsn.read_text(encoding="utf-8")
+    clrs = routelib.dsn_class_clearances(text)
+    clr = (min(clrs) / 1000.0) if clrs else 0.1
+    sites = [(ly, size + 2 * clr, x, y) for _, _, ly, size, x, y in found]
+    balls: dict[str, set] = {}
+    for ref, _, _, _, x, y in found:
+        balls.setdefault(ref, set()).add((x, y))
+    refs = {r: len(v) for r, v in balls.items()}
+    text, added = routelib.dsn_site_keepouts(text, sites)
+    if added:
+        dsn.write_text(text, encoding="utf-8")
+    return {"balls": refs, "keepouts": added} if added else {}
+
+
 def _ses_restore(ses: Path, grown: dict) -> None:
     """Put the real via diameters back into a session before import."""
     if grown and ses.is_file():
@@ -534,7 +672,14 @@ def _krt_finish(cli: Path, staged: Path, work: Path, drc: dict, *,
         if rip:
             route_edit.apply_ops(staged, [
                 {"op": "remove", "uuid": u} for u, _ in rip])
-        floors = rc.grading_floors(work / (staged.stem + ".kicad_pro"))
+        pro = work / (staged.stem + ".kicad_pro")
+        floors = rc.grading_floors(pro)
+        # KRT lays the board's own via (netclass via, raised to the board's
+        # annular ring and hole clearance), not the bare min-via floor, whose
+        # ring is under the board's annular rule on linux-computer
+        via = rc.board_via(pro, floors)
+        floors = {**floors, "via_diameter": via["via_diameter"],
+                  "via_drill": via["via_drill"]}
         fab = rc.write_fab_overrides(work, floors)
         # one batched invocation - KRT only routes what is disconnected, and
         # per-net runs pay the full startup/parse cost ~40x on a fallback
@@ -550,20 +695,27 @@ def _krt_finish(cli: Path, staged: Path, work: Path, drc: dict, *,
         # only inside its zone and strips the rest, which the maze finish
         # lays at the full width
         wide = krt_widths(wide, necks)
-        extra = ["--nets", *nets]
+        layers: list[str] = []
         if power_layers:
             # KRT defaults to every copper layer: without this it runs signals
             # across a plane the caller named (bldc-drive: 128 mm on In1 GND)
             all_layers = geom.BoardGeom.from_file(staged).copper_layers
-            extra += ["--layers", *[ly for ly in all_layers
+            layers = ["--layers", *[ly for ly in all_layers
                                     if ly not in power_layers]]
-        if wide:
-            extra += ["--power-nets", *sorted(wide), "--power-nets-widths",
-                      *[f"{wide[n]:g}" for n in sorted(wide)],
-                      "--no-power-tap-neckdown"]
-        rc.run_krt(krt, "route.py", staged, out, extra,
-                   floors, fab, 0.05, timeout_s)
-        os.replace(out, staged)
+        if via["hole_to_hole"]:
+            layers += ["--hole-to-hole-clearance", f"{via['hole_to_hole']:g}"]
+        # KRT 0.19 holds tracks off NPTH holes at its flat 0.20, under
+        # linux-computer's 0.25 min_hole_clearance: 23 hole_clearance errors
+        # and the batch thrown away. The launcher raises that floor to the
+        # board's rule.
+        npth = rc.hole_floor(pro)
+        batches = _krt_batches(nets)
+        ran = _krt_run_batches(
+            lambda extra, t: rc.run_krt(krt, "route.py", staged, out, extra,
+                                        floors, fab, 0.05, t,
+                                        npth_clearance=npth),
+            batches, layers, wide, timeout_s,
+            on_done=lambda: os.replace(out, staged))
         # KRT lays every net at its own default width: a power net comes out
         # under its .kicad_dru width rule (50-199 track_width errors on a
         # dense board, and the whole pass discarded). Strip what it laid
@@ -598,15 +750,68 @@ def _krt_finish(cli: Path, staged: Path, work: Path, drc: dict, *,
             shutil.copy2(backup, staged)
             return {"kept": False, "nets": nets, "plane_nets_left": left,
                     "ripped_vias": len(rip), "narrow_stripped": len(narrow),
-                    "errors_before": b_err, "errors_after": a_err}
+                    "errors_before": b_err, "errors_after": a_err,
+                    **({"batches": ran} if len(batches) > 1 else {})}
         return {"kept": True, "nets": nets, "plane_nets_left": left,
                 "ripped_vias": len(rip),
                 "narrow_stripped": len(narrow),
-                "errors_before": b_err, "errors_after": a_err, "drc": after}
+                "errors_before": b_err, "errors_after": a_err, "drc": after,
+                **({"batches": ran} if len(batches) > 1 else {})}
     except CheckError as exc:
         shutil.copy2(backup, staged)
         return {"kept": False, "nets": nets, "plane_nets_left": left,
                 "error": str(exc)[:300]}
+
+
+KRT_BATCH = 12
+
+
+def _krt_batches(nets: list[str], size: int = KRT_BATCH) -> list[list[str]]:
+    """The KRT finish's nets in runs of at most size, in their order. One
+    KRT process for linux-computer's 151 finish nets grew to 3.2 GB and was
+    still routing at its 600 s cap, so the whole pass was thrown away; a
+    process per batch frees its memory when it exits, and the
+    batches done before the time runs out are kept."""
+    return [nets[i:i + size] for i in range(0, len(nets), size)] or [[]]
+
+
+def _krt_run_batches(run, batches: list[list[str]], layers: list[str],
+                     wide: dict[str, float], timeout_s: int,
+                     on_done) -> dict:
+    """run(extra, timeout_s) is one KRT route.py run on the board as it
+    stands; on_done() adopts its output. One batch runs exactly as the
+    single call always did; with several, each runs without rip-up
+    (--max-ripup 0: KRT's tap rip-up retries took a 5-net run on
+    linux-computer from 1.28 to 2.19 GB for the same result), all share
+    timeout_s, and when one fails or no time is left the batches before it
+    stand. A first batch that fails raises, as the single call did.
+    Returns {"total", "done", "nets_done", "cut"}."""
+    deadline = time.monotonic() + timeout_s
+    ran: dict = {"total": len(batches), "done": 0, "nets_done": 0}
+    for i, part in enumerate(batches):
+        left = int(deadline - time.monotonic())
+        if i and left < 30:
+            ran["cut"] = "out of time"
+            break
+        extra = ["--nets", *part, *layers]
+        pw = sorted(n for n in wide if n in part)
+        if pw:
+            extra += ["--power-nets", *pw, "--power-nets-widths",
+                      *[f"{wide[n]:g}" for n in pw],
+                      "--no-power-tap-neckdown"]
+        if len(batches) > 1:
+            extra += ["--max-ripup", "0"]
+        try:
+            run(extra, left if i else timeout_s)
+        except CheckError as exc:
+            if not i:
+                raise
+            ran["cut"] = str(exc)[:200]
+            break
+        on_done()
+        ran["done"] += 1
+        ran["nets_done"] += len(part)
+    return ran
 
 
 def krt_widths(wide: dict[str, float], necks: dict) -> dict[str, float]:
@@ -666,6 +871,46 @@ def _snap_neckdowns(staged: Path, before: set) -> list[str]:
     text = staged.read_text()
     staged.write_text(rc._SEG_BLOCK_RE.sub(widen, text))
     return done
+
+
+def _board_min_width(staged: Path) -> float:
+    """The .kicad_pro's rules.min_track_width beside `staged`, 0 when it
+    names none (no stock default: a guessed floor would strip good copper)."""
+    try:
+        proj = json.loads(staged.with_suffix(".kicad_pro").read_text(
+            encoding="utf-8"))
+        rules = proj["board"]["design_settings"]["rules"]
+        return float(rules.get("min_track_width") or 0.0)
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0.0
+
+
+def _strip_sub_floor(staged: Path, before: set) -> list[str]:
+    """Strip the tracks the SES import laid under their width floor (#1646).
+
+    Freerouting 2.5/2.6 lay short segments a hair under the board's
+    min_track_width (0.1874 against 0.2 mm) and report 0 violations; KiCad's
+    DRC then fails the rung on track_width. The floor is the larger of the
+    board minimum and the net's .kicad_dru width rule; a track wholly in its
+    net's neck zone at no less than the neck width keeps (as for KRT's
+    tracks, necklib.under_width_rules). Only tracks not on the board before
+    the import go. The finishes relay the gap at the rule width. Returns the
+    uuids stripped."""
+    import route_critical as rc
+    board_min = _board_min_width(staged)
+    dru = rc.dru_net_floors(staged.with_suffix(".kicad_dru"), "track_width")
+    bg = geom.BoardGeom.from_file(staged)
+    new = {t.uuid for t in bg.tracks_of() if t.uuid and t.uuid not in before}
+    if not new:
+        return []
+    floors = {t.net: max(board_min, dru.get(t.net, 0.0))
+              for t in bg.tracks_of() if t.uuid in new}
+    gone = [r["uuid"] for r in necklib.under_width_rules(
+        bg, floors, necklib.read_necks(staged), new)]
+    if gone:
+        route_edit.apply_ops(staged, [{"op": "remove", "uuid": u}
+                                      for u in gone])
+    return gone
 
 
 def _seg_len(block: str) -> float:
@@ -735,6 +980,8 @@ def route_probe(pcb: Path, *, passes: int = 4, timeout_s: int = 180,
     _dsn_track_bans(staged, dsn, bg)
     _dsn_courtyards(staged, dsn)
     _dsn_hole_rules(staged, dsn, bg)
+    _dsn_hdi_sites(dsn, bg)
+    _dsn_fp_copper(dsn, bg)
     merged = _dsn_merge_wires(dsn)
     _dsn_barriers(staged, dsn)
     facts = routelib.run_freerouting(
@@ -1002,16 +1249,30 @@ def _timeout_report(pcb: Path, rungs: list[dict], limit: int, work: Path,
     with no session (an escaped board: passes of 30 s to 3.5 min on a
     6-layer BGA field). Not a crash and not a routed board: the board is
     untouched, the routing is NOT JUDGED, and the reason says why, with
-    the last pass each rung reached so the caller can raise --timeout-s."""
+    the last pass each rung reached so the caller can raise --timeout-s.
+    When every rung's log says the session completed with Freerouting's own
+    job timeout and still no SES came, the time limit was not the cause:
+    the CLI missed writing it (#1565), more time would not help, and the
+    kind is route_session_unwritten."""
     last = [{"rung": r["rung"], "passes": r.get("passes"),
              "unrouted_at_kill": r.get("unrouted"),
-             "kill_reason": r.get("kill_reason")} for r in rungs]
-    why = (f"route_timeout: every Freerouting rung ({len(rungs)}) hit the "
-           f"{limit} s limit before writing a session and {fallback}; the "
-           "board is untouched and its routing not judged (raise "
-           "--timeout-s, or fewer passes per rung)")
+             "kill_reason": r.get("kill_reason"),
+             "job_timeout_hit": r.get("job_timeout_hit")} for r in rungs]
+    if all(r.get("job_timeout_hit") for r in rungs):
+        kind = "route_session_unwritten"
+        why = (f"{kind}: every Freerouting rung ({len(rungs)}) ended its "
+               "session at Freerouting's job timeout but wrote no SES, and "
+               f"{fallback}; the board is untouched and its routing not "
+               "judged (a Freerouting CLI fault, #1565: more time will not "
+               "help; check the overlay class is on the classpath)")
+    else:
+        kind = "route_timeout"
+        why = (f"{kind}: every Freerouting rung ({len(rungs)}) hit the "
+               f"{limit} s limit before writing a session and {fallback}; "
+               "the board is untouched and its routing not judged (raise "
+               "--timeout-s, or fewer passes per rung)")
     v = checklib.violation("route_auto", "error", None, None, None, [], why,
-                           "route_auto", kind="route_timeout",
+                           "route_auto", kind=kind,
                            rungs=last, limit_s=limit)
     return {"script": "route_auto", "status": "violations",
             "board": str(pcb), "counts": checklib.summarize([v]),
@@ -1021,7 +1282,7 @@ def _timeout_report(pcb: Path, rungs: list[dict], limit: int, work: Path,
                       "work_dir": str(work), **facts}}
 
 
-def _maze_no_rip_retry(maze) -> dict:
+def _maze_no_rip_retry(maze, deadline: float | None = None) -> dict:
     """maze(rip_board) runs route_finish.finish_staged on the staged board.
     When a rip of another net's track left that net split, the island guard
     (#939) undoes every pass from the first rip on, the good joins with it
@@ -1030,9 +1291,13 @@ def _maze_no_rip_retry(maze) -> dict:
     bench's U1 ripped /A4_1 and kept nothing, 19 left where the same pass
     without ripping ends at 7. Once more without ripping the board's
     tracks keeps the joins that need no rip; the first try's numbers ride
-    along as retry_no_rip_board."""
+    along as retry_no_rip_board. Past deadline (time.monotonic()) the
+    retry is skipped (deadline_skipped)."""
     facts = maze(True)
     if facts.get("kept") or not facts.get("rip_split_undone"):
+        return facts
+    if deadline is not None and time.monotonic() >= deadline:
+        facts.setdefault("deadline_skipped", []).append("no_rip_retry")
         return facts
     first = {k: facts.get(k) for k in (
         "unconnected_before", "unconnected_after", "rip_split_undone")}
@@ -1044,7 +1309,8 @@ def _maze_no_rip_retry(maze) -> dict:
 WIDE_RIP_NETS = 6
 
 
-def _maze_wide_rip(maze, facts: dict) -> dict | None:
+def _maze_wide_rip(maze, facts: dict,
+                   deadline: float | None = None) -> dict | None:
     """maze(rip_board, rip_nets) as in _maze_no_rip_retry. A connection
     walled in by more nets than route_finish rips at once (4) fails with
     rip_over_budget; when the maze's last pass leaves one that needs at
@@ -1053,12 +1319,16 @@ def _maze_wide_rip(maze, facts: dict) -> dict | None:
     unconnected and no error type grows). The 6-layer bench's U2 /B5_2,
     an edge ball boxed in by six nets of the escaped field, routed with
     six and all six routed again: 3 unconnected to 2. None when no
-    connection asks for it."""
+    connection asks for it, and past deadline ("wide_rip" joins
+    facts' deadline_skipped list, after a no_rip_retry skip if any)."""
     passes = facts.get("passes") or []
     need = [c["rip_over_budget"] for c in (passes[-1].get("connections")
                                            or [] if passes else [])
             if c.get("status") != "routed" and c.get("rip_over_budget")]
     if not need or min(need) > WIDE_RIP_NETS:
+        return None
+    if deadline is not None and time.monotonic() >= deadline:
+        facts.setdefault("deadline_skipped", []).append("wide_rip")
         return None
     return maze(True, WIDE_RIP_NETS)
 
@@ -1156,6 +1426,59 @@ def _enclosed_balls(bg, b) -> set[str]:
     return out
 
 
+def _needs_hdi(bg, pro: Path, unrouted: list[str]) -> list[dict]:
+    """The unrouted nets no 2-layer-span via can get out (#1539): a ball
+    one ring or more inside a field whose escape budget (bgalib.
+    escape_params at route_escape's fab floors) fails street, gap and
+    channel alike, on a stack with no HDI spans (hdilib.board_build) and
+    no free filled via-in-pad (route_escape.free_filled_via_layers). Such
+    a ball has no track between its outer neighbours and no via beside it,
+    so the router could never finish it: it is not judged ("needs HDI"),
+    not counted unrouted. An HDI build, a stack with free via-in-pad, an
+    outer-ring ball, a field any budget fits and an off-grid field keep
+    their unrouted nets."""
+    import bgalib
+    import route_escape as resc
+    bad = set(unrouted)
+    if not bad or hdilib.board_build(bg)[0]:
+        return []
+    if len(bg.copper_layers) in resc.free_filled_via_layers():
+        return []
+    floors = resc.escape_floors(pro)
+    out = []
+    for b in bgalib.find_bgas(bg):
+        if not bad.intersection(b.nets.values()):
+            continue
+        ep = bgalib.escape_params(b, floors)
+        if any(v["ok"] for v in ep["budget"].values()):
+            continue
+        x0, y0, x1, y1 = b.bbox
+        nr = round((y1 - y0) / b.pitch) + 1
+        nc = round((x1 - x0) / b.pitch) + 1
+        hits = []
+        for pad in bg.pads_of(ref=b.ref):
+            if pad.number not in b.nets:
+                continue
+            c = (pad.center[0] - x0) / b.pitch
+            r = (pad.center[1] - y0) / b.pitch
+            if abs(c - round(c)) > 0.05 or abs(r - round(r)) > 0.05:
+                hits = []
+                break
+            ring = min(round(r), round(c), nr - 1 - round(r),
+                       nc - 1 - round(c))
+            if ring >= 1 and pad.net in bad:
+                hits.append({"net": pad.net, "ref": b.ref,
+                             "ball": pad.number, "ring": ring})
+        why = (f"pitch {b.pitch} mm, pad {b.pad_d} mm: "
+               + ", ".join(f"{k} {v['have']}<{v['need']}"
+                           for k, v in ep["budget"].items())
+               + f" mm at {ep['via_size']}/{ep['via_drill']} vias")
+        out += [dict(h, why=why) for h in hits]
+    seen: set[str] = set()
+    return [h for h in sorted(out, key=lambda h: (h["net"], h["ball"]))
+            if not (h["net"] in seen or seen.add(h["net"]))]
+
+
 def _escape_drops(bg, unrouted: list[str], protect: set[str]) -> list[dict]:
     """Escapes that leave their ball cut off after the route (row 129): a
     BGA ball whose net DRC still calls unrouted, sitting on an island that
@@ -1206,6 +1529,56 @@ def _drop_pre(pre: dict, bg, uuids: set[str]) -> dict:
             "tracks": [t for t in pre["tracks"] if not dropped_track(*t)]}
 
 
+def _escape_pre(pre: dict, bg) -> dict:
+    """The part of pre that is escape stub copper (#1531): the tracks and
+    vias of an island that reaches one pad, a BGA ball (route_escape's
+    dog-bone, before routing joins it to anything). 5d may trim it when the
+    route leaves it dangling; copper on an island that reaches two pads or
+    none (a hand route, a stitching via) stays protected. Same entries as
+    pre (the same tuples), so the audit can drop what 5d removed."""
+    import bgalib
+    uu: set[str] = set()
+    for b in bgalib.find_bgas(bg):
+        for net in sorted(set(b.nets.values())):
+            for isl in _ball_islands(bg, net):
+                if len(isl["pads"]) == 1 and isl["pads"][0][0] == b.ref:
+                    uu.update(isl["uuids"])
+    if not uu:
+        return {"vias": [], "tracks": []}
+    keep = _drop_pre(pre, bg, uu)
+    kv, kt = {id(v) for v in keep["vias"]}, {id(t) for t in keep["tracks"]}
+    return {"vias": [v for v in pre["vias"] if id(v) not in kv],
+            "tracks": [t for t in pre["tracks"] if id(t) not in kt]}
+
+
+def _trimmed_pre(pre: dict, esc: dict, before, after) -> tuple[dict, int]:
+    """pre without the escape copper 5d cut (lost on after, not on
+    before), so the lost-copper audit does not count a trim the run
+    reports itself (facts.stub_trim). Returns (pre, entries dropped)."""
+    def keys(bg):
+        lost = _lost_preexisting(esc, bg)
+        return {(d["kind"], d["net"], d.get("layer"),
+                 tuple(d.get("at") or d.get("start")),
+                 tuple(d.get("end") or ())) for d in lost}
+    cut = keys(after) - keys(before)
+    if not cut:
+        return pre, 0
+
+    def key_v(net, at, _d):
+        return ("via", net, None, (round(at[0], 4), round(at[1], 4)), ())
+
+    def key_t(net, layer, line):
+        (x1, y1), (x2, y2) = line.coords[0], line.coords[-1]
+        return ("track", net, layer, (round(x1, 4), round(y1, 4)),
+                (round(x2, 4), round(y2, 4)))
+    gone = {id(v) for v in esc["vias"] if key_v(*v) in cut} \
+        | {id(t) for t in esc["tracks"] if key_t(*t) in cut}
+    out = {"vias": [v for v in pre["vias"] if id(v) not in gone],
+           "tracks": [t for t in pre["tracks"] if id(t) not in gone]}
+    return out, len(pre["vias"]) + len(pre["tracks"]) \
+        - len(out["vias"]) - len(out["tracks"])
+
+
 def run(argv: list[str] | None = None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--pcb", required=True)
@@ -1238,10 +1611,19 @@ def run(argv: list[str] | None = None):
                     help="skip the KRT mop-up pass after the ladder")
     ap.add_argument("--no-maze-finish", action="store_true",
                     help="skip route_finish's maze pass after KRT")
+    ap.add_argument("--finish-s", type=int, default=1800,
+                    help="wall-clock budget the maze finish's rounds share "
+                         "(0 = none): a round's search stops at it and a "
+                         "retry round after it is skipped")
     ap.add_argument("--keep-escapes", action="store_true",
                     help="keep every BGA dog-bone, even one the route left "
                          "cut off (default: such a ball's escape is dropped "
                          "before the finishes, row 129)")
+    ap.add_argument("--keep-stubs", action="store_true",
+                    help="keep free-ended tracks and vias after the finishes "
+                         "and give a dropped ball that stayed unrouted its "
+                         "escape back (default: they are trimmed back to "
+                         "the pad or joint, #1531)")
     ap.add_argument("--finish-plane-nets", action="store_true",
                     help="let the KRT finish route nets a filled zone "
                          "carries (default: left to the maze finish's "
@@ -1281,6 +1663,7 @@ def run(argv: list[str] | None = None):
     routable = _routable_nets(bg)
     tracks_before = len(bg.tracks_of())
     pre = _preexisting(bg)
+    esc_pre = _escape_pre(pre, bg)
     td_vias = _teardrop_vias(staged)
 
     # 2. DSN export (plane layers marked power)
@@ -1295,6 +1678,8 @@ def run(argv: list[str] | None = None):
     dsn_courtyards = _dsn_courtyards(staged, dsn)
     hole_rules = _dsn_hole_rules(staged, dsn, bg)
     grown = hole_rules.pop("grown")
+    dsn_hdi_sites = _dsn_hdi_sites(dsn, bg)
+    dsn_fp_copper = _dsn_fp_copper(dsn, bg)
     dsn_wires_merged = _dsn_merge_wires(dsn)
     fixed = routelib.dsn_fixed_copper(dsn.read_text(encoding="utf-8"))
     dsn_barriers = _dsn_barriers(staged, dsn)
@@ -1319,7 +1704,9 @@ def run(argv: list[str] | None = None):
                  "passes": len(facts.get("passes", [])),
                  "timed_out": facts.get("timed_out"),
                  "kill_reason": facts.get("kill_reason"),
-                 "ses_written": facts.get("ses_written")}
+                 "ses_written": facts.get("ses_written"),
+                 "session_completed": facts.get("session_completed"),
+                 "job_timeout_hit": facts.get("job_timeout_hit")}
         rungs.append(entry)
         if facts.get("oom"):
             # Out of its heap cap (#897): a later rung asks more of the same
@@ -1437,6 +1824,9 @@ def run(argv: list[str] | None = None):
         dd["fix_restored"] = _restore_fixed(pristine, trial, fixed)
         # 4d. Freerouting's pin neckdowns a hair under a neck rule (#998)
         dd["neckdowns_snapped"] = len(_snap_neckdowns(trial, uuids_before))
+        # 4e. what is still under its width floor goes before the rung is
+        # graded; the finishes relay it at the rule width (#1646)
+        dd["sub_floor_stripped"] = len(_strip_sub_floor(trial, uuids_before))
         if args.tries <= 1:
             imported, dedup_facts = imp, dd
             best_i, best_facts, fr_ok = i, facts, True
@@ -1528,23 +1918,25 @@ def run(argv: list[str] | None = None):
         if not args.no_maze_finish and (_drc_unrouted(drc)
                                         or _err_counts(drc)):
             import route_finish
+            maze_deadline = (time.monotonic() + args.finish_s
+                             if args.finish_s > 0 else None)
 
             def _maze(rip_board, rip_nets=4):
                 sbg = geom.BoardGeom.from_file(staged)
                 return route_finish.finish_staged(
                     cli, staged, drc, parity=sch.is_file(), refill=has_zones,
                     rip_errors=True, rip_board=rip_board,
-                    rip_board_nets=rip_nets,
+                    rip_board_nets=rip_nets, deadline=maze_deadline,
                     protect_uuids=_protect_uuids(pre, sbg),
                     layers=(",".join(ly for ly in bg.copper_layers
                                      if ly not in power_layers)
                             if power_layers else "auto"))
-            maze_facts = _maze_no_rip_retry(_maze)
+            maze_facts = _maze_no_rip_retry(_maze, maze_deadline)
             if maze_facts.get("kept"):
                 drc = maze_facts.pop("drc")
             else:
                 maze_facts.pop("drc", None)
-            wide = _maze_wide_rip(_maze, maze_facts) \
+            wide = _maze_wide_rip(_maze, maze_facts, maze_deadline) \
                 if _drc_unrouted(drc) else None
             if wide is not None:
                 if wide.get("kept"):
@@ -1578,10 +1970,30 @@ def run(argv: list[str] | None = None):
                     kc.run_drc(cli, staged, refill=True, save_board=True)
                 return kc.run_drc(cli, staged, parity=sch.is_file(),
                                   all_track_errors=True)
-            back, drc = _escapes_back(staged, snap, drops, drc, _regrade,
-                                      work / "pre_escape_back.kicad_pcb")
+            back = []
+            if args.keep_stubs:
+                back, drc = _escapes_back(staged, snap, drops, drc, _regrade,
+                                          work / "pre_escape_back.kicad_pcb")
             if back:
                 escape_drops["given_back"] = back
+    # 5d. stub trim (#1531): a failed escape stub and its via, the old path
+    # a rip-up left behind, the tail past a joint a later route made: cut
+    # back to the pad or joint on every routed net, kept only if DRC holds.
+    stub_trim = None
+    if not args.keep_stubs:
+        import route_finish
+        stub_trim = {}
+        sbg = geom.BoardGeom.from_file(staged)
+        n, drc = route_finish.sweep_dangling(
+            cli, staged, routable - plane_skip, drc, parity=sch.is_file(),
+            refill=has_zones, facts=stub_trim,
+            protect=_protect_uuids(pre, sbg) - _protect_uuids(esc_pre, sbg),
+            key="stub")
+        stub_trim["items"] = n
+        if n:
+            pre, k = _trimmed_pre(pre, esc_pre, sbg,
+                                  geom.BoardGeom.from_file(staged))
+            stub_trim["escape_copper_cut"] = k
     if not fr_ok and not (finish_facts and finish_facts.get("kept")):
         if _all_timed_out(rungs):
             return _timeout_report(
@@ -1610,6 +2022,10 @@ def run(argv: list[str] | None = None):
     unrouted_nets = _drc_unrouted(drc)
     completion = (1.0 - len(unrouted_nets) / len(routable)) if routable else 1.0
     fully_routed = not unrouted_nets
+    # balls no through via can get out of are not judged, not unrouted
+    needs_hdi = _needs_hdi(bg2, pcb.with_suffix(".kicad_pro"), unrouted_nets)
+    hdi_nets = {h["net"] for h in needs_hdi}
+    unrouted_nets = [n for n in unrouted_nets if n not in hdi_nets]
     clean = drc["counts"]["total"] == 0
     lost = _lost_preexisting(pre, bg2)
     status = ("pass" if (fully_routed and clean and not lost)
@@ -1625,6 +2041,7 @@ def run(argv: list[str] | None = None):
             "completion": round(completion, 4),
             "routable_nets": len(routable),
             "unrouted_nets": unrouted_nets,
+            "needs_hdi": needs_hdi,
             "tracks_before": tracks_before, "tracks_after": tracks_after,
             "ses_items_added": (imported["tracks_after"]
                                 - imported["tracks_before"])
@@ -1641,12 +2058,15 @@ def run(argv: list[str] | None = None):
             "dsn_layer_widths": dsn_layer_widths,
             "dsn_track_bans": dsn_track_bans,
             "dsn_barriers": dsn_barriers,
+            **({"dsn_hdi_sites": dsn_hdi_sites} if dsn_hdi_sites else {}),
+            **({"dsn_fp_copper": dsn_fp_copper} if dsn_fp_copper else {}),
             "dsn_hole_rules": hole_rules,
             "dsn_wires_merged": dsn_wires_merged,
             "krt_finish": finish_facts,
             "ses_import_check": ses_check,
             "maze_finish": maze_facts,
             "escape_drops": escape_drops,
+            "stub_trim": stub_trim,
             "teardrops_restored": teardrops_restored,
             "teardrop_necks": td_necks,
             "ses_echo_dups_removed": dedup_facts.get("removed", 0),
@@ -1660,6 +2080,16 @@ def run(argv: list[str] | None = None):
                                        "lost": lost}
     if layer_warns:
         payload.setdefault("warnings", []).extend(layer_warns)
+    if needs_hdi:
+        by_ref: dict[str, list] = {}
+        for h in needs_hdi:
+            by_ref.setdefault(h["ref"], []).append(h)
+        payload["not_judged"] = [
+            f"needs HDI: {ref} {len(hs)} inner ball net(s) "
+            f"({', '.join(h['net'] for h in hs)}) have no escape on this "
+            f"stack ({hs[0]['why']}); put the board on an HDI build "
+            "(stackups.yaml, microvia-in-pad) to route them"
+            for ref, hs in sorted(by_ref.items())]
     if lost:
         nv = sum(it["kind"] == "via" for it in lost)
         payload.setdefault("warnings", []).extend([

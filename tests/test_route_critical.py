@@ -227,6 +227,55 @@ def test_grading_floors_defaults_and_pro(tmp_path):
     assert f2["via_diameter"] == 0.5 and f2["edge_clearance"] == 0.5
 
 
+def test_grading_floors_via_meets_annular_ring(tmp_path):
+    """oasis: a 0.4 min via over a 0.508 min drill is no via at all; the
+    floor grows to drill + 2 * min_via_annular_width (0.708), and to the
+    stock 0.1 ring when the board sets none."""
+    pro = tmp_path / "oasis.kicad_pro"
+    pro.write_text(json.dumps({"board": {"design_settings": {"rules": {
+        "min_via_diameter": 0.4, "min_through_hole_diameter": 0.508,
+        "min_via_annular_width": 0.1}}}}), encoding="utf-8")
+    f = rc.grading_floors(pro)
+    assert f["via_drill"] == 0.508 and f["via_diameter"] == 0.708
+    # a wider ring than the board's own min diameter allows
+    pro2 = tmp_path / "lc.kicad_pro"
+    pro2.write_text(json.dumps({"board": {"design_settings": {"rules": {
+        "min_via_diameter": 0.45, "min_through_hole_diameter": 0.2,
+        "min_via_annular_width": 0.15}}}}), encoding="utf-8")
+    assert rc.grading_floors(pro2)["via_diameter"] == 0.5
+    # no ring set: KiCad's 0.1 stock ring
+    pro3 = tmp_path / "nr.kicad_pro"
+    pro3.write_text(json.dumps({"board": {"design_settings": {"rules": {
+        "min_via_diameter": 0.4, "min_through_hole_diameter": 0.3}}}}),
+        encoding="utf-8")
+    assert rc.grading_floors(pro3)["via_diameter"] == 0.5
+
+
+def test_grading_floors_ring_reads_the_dru_beside_the_project(tmp_path):
+    """A .kicad_dru ring on every via wider than the .kicad_pro's grows the
+    floor as route_finish's does: KRT laid 0.254 vias where DRC graded a
+    0.1 ring on a 0.127 drill. A ring on some nets only is not a floor."""
+    pro = tmp_path / "b.kicad_pro"
+    pro.write_text(json.dumps({"board": {"design_settings": {"rules": {
+        "min_via_diameter": 0.254, "min_through_hole_diameter": 0.127,
+        "min_via_annular_width": 0.0635}}}}), encoding="utf-8")
+    dru = tmp_path / "b.kicad_dru"
+    assert rc.grading_floors(pro)["via_diameter"] == 0.254
+    dru.write_text("""(version 1)
+(rule "aiee_annular_floor"
+	(constraint annular_width (min 0.1mm))
+	(condition "A.Type == 'via'")
+)
+""", encoding="utf-8")
+    assert rc.grading_floors(pro)["via_diameter"] == 0.327
+    dru.write_text("""(version 1)
+(rule "aiee_annular_X"
+	(constraint annular_width (min 0.1mm))
+	(condition "A.Type == 'via' && A.NetName == 'X'")
+)
+""", encoding="utf-8")
+    assert rc.grading_floors(pro)["via_diameter"] == 0.254
+
 # ============================================================ pure: geometry
 
 class _FakeStackup:
@@ -276,6 +325,31 @@ def test_pair_geometry_pinned_pitch():
     # constraints gap_mm is CENTER-to-center; width + edge gap ~= pitch
     w, g = rc.pair_geometry(_FakeBG(), 90, gap_c2c_mm=0.5)
     assert w + g == pytest.approx(0.5, abs=0.02)
+
+
+def test_pair_geometry_ignores_an_edge_gap_in_gap_mm():
+    # #1986: gap_mm 0.2 is narrower than the solved track, so no pitch
+    free = rc.pair_geometry(_FakeBG(), 90)
+    assert rc.pair_geometry(_FakeBG(), 90, gap_c2c_mm=0.2) == free
+    assert rc.pair_geometry(_FakeBG(), 100, gap_c2c_mm=0.13) == \
+        rc.pair_geometry(_FakeBG(), 100)
+
+
+def test_pitch_warnings_name_the_pair_and_the_pitch_to_write():
+    class BG(_FakeBG):
+        nets = {"/USB_DP", "/USB_DM"}
+
+    def warn(**kw):
+        return rc.pitch_warnings(BG(), [
+            {"p": "/USB_DP", "n": "/USB_DM", "impedance_ohm": 90, **kw}])
+
+    [msg] = warn(gap_mm=0.2)
+    assert "/USB_DP//USB_DM" in msg and "ignores it" in msg
+    assert "0.3132" in msg and "0.2104" in msg and "0.5236" in msg
+    [msg] = warn(gap_mm=0.4)            # a pitch, but its gap is under the rule
+    assert "closer than that minimum" in msg and "ignores" not in msg
+    assert warn(gap_mm=0.5236) == warn(gap_mm=0.51) == warn(gap_mm=0.65) == []
+    assert warn() == warn(gap_mm=0.2, layers=["In1.Cu"]) == []
 
 
 # ============================================================ pure: stub pads
@@ -545,6 +619,35 @@ def test_parse_dru_rules_names_a_floor_it_cannot_read(
     err = capsys.readouterr().err
     assert err.count("is not a length this reader evaluates") == 1
     assert value in err
+
+
+def test_dru_net_floors_skip_part_scoped_keep_away(tmp_path):
+    """rules_gen's switch-node keep-away holds the node 15 mm from one part
+    (B.memberOfFootprint); read as the net's clearance floor it held the
+    node 15 mm from everything and KRT could not route it."""
+    dru = tmp_path / "b.kicad_dru"
+    dru.write_text("""(version 1)
+(rule "aiee_sw_away_power_BST_SW_U303"
+\t(constraint clearance (min 15mm))
+\t(condition "A.NetName == '/power/BST_SW' && B.memberOfFootprint('U303')")
+)
+(rule "aiee_sw_clear"
+\t(constraint clearance (min 0.3mm))
+\t(condition "A.NetName == '/power/BST_SW'")
+)
+(rule "part_or_net"
+\t(constraint clearance (min 2mm))
+\t(condition "A.NetName == 'HV' || B.memberOfFootprint('J1')")
+)
+""", encoding="utf-8")
+    assert rc.dru_net_floors(dru, "clearance") == {
+        "/power/BST_SW": pytest.approx(0.3), "HV": pytest.approx(2.0)}
+    pro = tmp_path / "b.kicad_pro"
+    pro.write_text(json.dumps({"net_settings": {
+        "classes": [{"name": "Default", "clearance": 0.15}]}}),
+        encoding="utf-8")
+    m = rc.build_net_clearances(pro, dru, {"/power/BST_SW", "GND"})
+    assert m.get("/power/BST_SW", 0.0) < 1.0
 
 
 def test_dru_net_floors_empty_when_kicad_drops_the_file(
@@ -1627,3 +1730,30 @@ def test_sense_mark_names_agree_with_rules_gen():
     """rules_gen's sense-width rule finds route_critical's marks by name."""
     import rules_gen
     assert rc.SENSE_MARK == rules_gen.SENSE_MARK
+
+
+def test_switch_node_routes_alone_on_its_layer():
+    """A switch node with switch_node.layer is routed alone on that one
+    layer (no vias, as aiee_sw_layer/aiee_sw_novia demand); the other power
+    nets keep both outer layers. coil-driver BST_SW took B.Cu and vias and
+    was ripped for items_not_allowed when routed with the rest."""
+    specs = rc.power_specs({"power": [
+        {"net": "VBUS", "current_a": 2.5},
+        {"net": "+3V3", "current_a": 0.3},
+        {"net": "SW", "current_a": 1.4, "min_width_mm": 0.5,
+         "switch_node": {"ref": "U1", "layer": "F.Cu"}},
+        {"net": "SW2", "current_a": 1.0, "switch_node": True}]})
+    by = {s["net"]: s for s in specs}
+    assert by["SW"]["switch_layer"] == "F.Cu"
+    assert by["SW2"]["switch_layer"] is None and by["SW2"]["switch_node"]
+    groups = rc.power_groups(specs, ["F.Cu", "B.Cu"], ["1", "2"])
+    got = [([s["net"] for s in g], x, ly, c) for g, x, ly, c in groups]
+    assert got[0] == (["SW"], ["--no-power-tap-neckdown"], ["F.Cu"], ["1"])
+    rest = {n for g, _x, ly, _c in got[1:] for n in g}
+    assert rest == {"VBUS", "+3V3", "SW2"}
+    assert all(ly == ["F.Cu", "B.Cu"] for _g, _x, ly, _c in got[1:])
+    # a layer that is not outer is not honoured here (the caller warns)
+    odd = rc.power_specs({"power": [{"net": "SW", "current_a": 1.0,
+                                     "switch_node": {"layer": "In1.Cu"}}]})
+    assert rc.power_groups(odd, ["F.Cu", "B.Cu"], ["1", "2"])[0][2] \
+        == ["F.Cu", "B.Cu"]

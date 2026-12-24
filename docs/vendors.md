@@ -106,6 +106,9 @@ assembly:                         # omit when the vendor doesn't assemble
   part_number: mpn                # what the BOM keys parts on: mpn | lcsc
   distributors: [digikey, mouser, arrow]
   consigned: true
+  global_sourcing: {terms: "...", source: <url>, verified: <date>}
+                                  # buys in parts the vendor doesn't stock;
+                                  # ORDER.md names it and its terms
   zero_orientation: "..."         # when the vendor's 0 degrees isn't KiCad's
                                   # (Eurocircuits: IEC 61188-7); ORDER.md warns
   rotation: kicad                 # kicad: the board's own rotations (IPC-7351
@@ -194,7 +197,7 @@ with no vendor chosen expects none, which keeps JLC boards as they were.
 
 | vendor | builds | rules | assembly | price |
 |---|---|---|---|---|
-| JLCPCB | 1-20 L | JLC's tables | both sides, LCSC library, JLC rotations | table (lower bound) |
+| JLCPCB | 1-20 L | JLC's tables | both sides, LCSC library; Global Sourcing or consigned parts for the rest; JLC rotations | table (lower bound) |
 | PCBWay | 1-14 L | normal-process column | both sides, MPN turnkey or consigned | quote only |
 | OSH Park | 2/4/6 L, ENIG, purple | per service page | none | per in2, sets of 3 |
 | AISLER | 2/4/6 L | ENIG builds | both sides, from the .kicad_pcb | job fee + per cm2 per board |

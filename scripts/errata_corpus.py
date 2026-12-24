@@ -11,8 +11,11 @@ fixed board isn't seeing the defect). The table goes to docs/errata-corpus.md.
     errata_corpus.py fetch [ID...]   sparse clones at the pinned commit
     errata_corpus.py run   [ID...]   run each catch on rev A and rev B
     errata_corpus.py sweep ID...     every check on rev A and rev B, blind
-    (a sealed round's boards only with --sealed N, from --sealed-cache)
+    (a sealed round's boards only with --sealed N; every holdout
+    board, sealed or not, from the holdout cache, --sealed-cache)
     errata_corpus.py table           write docs/errata-corpus.md
+    errata_corpus.py score [ID...]   each holdout defect against what its
+    sweep saw go on rev B (saved sweep.json only, nothing is run)
 
 Two sets. `boards:` is the training set: most of its catches were written
 from the defects they catch, so its count is how well the checks fit what
@@ -44,7 +47,13 @@ extractions), check_thermal on the board
 (the power ICs thermal_parts.yaml knows), and dfm's shipped-CPL check on the
 CPL a revision published (its `cpl:`, the file the designer sent the
 assembler), with that CPL's LCSC models fetched live into the cache beside a
-copy of it. A catch for another script is reported as not run. A board
+copy of it. check_courtyard, check_antenna and check_converter run on the
+board (check_converter with reference/converter_limits.yaml, rails from net
+names and feedback dividers), and check_body_clash and check_model_fit on
+the board with KIPRJMOD at the revision's own board folder, so
+${KIPRJMOD} models resolve as in KiCad (check_body_clash also gets the
+checkout's *.3dshapes folders as --model-dir, and no --parts). A catch
+for another script is reported as not run. A board
 older than KiCad 8 (KiCad 5's `module` footprints, which geom doesn't read,
 or KiCad 6/7's `fp_text reference`, which placelib reads no reference from,
 #1123) is first brought to the current format by `kicad-cli pcb upgrade` on a copy in the run
@@ -95,10 +104,11 @@ def cache_root(arg: str | None) -> Path:
 
 
 def sealed_cache_root(arg: str | None, cache: Path) -> Path:
-    """Where sealed-round checkouts and their sweep reports live: apart
-    from the training cache, so a builder who globs that cache's `repos/`
-    never reaches a sealed board (default ~/.cache/hwde-holdout, or
-    HWDE_HOLDOUT_CACHE)."""
+    """The holdout cache: where every holdout board's checkouts, sweep
+    reports and part sets live, sealed rounds and the manifest's
+    `holdout:` rounds alike. It sits apart from the training cache, so a
+    builder who globs that cache's `repos/` or `runs/` reaches training
+    boards only (default ~/.cache/hwde-holdout, or HWDE_HOLDOUT_CACHE)."""
     c = Path(arg or os.environ.get("HWDE_HOLDOUT_CACHE")
              or Path.home() / ".cache" / "hwde-holdout").resolve()
     if c == ROOT or ROOT in c.parents:
@@ -109,23 +119,35 @@ def sealed_cache_root(arg: str | None, cache: Path) -> Path:
 
 
 def sealed_in(cache: Path, ids) -> int:
-    """How many sealed-round boards have a checkout or a report in `cache`
-    (a count, never the ids)."""
+    """How many of the boards `ids` names have a checkout or a report in
+    `cache` (a count, never the ids)."""
     names = {p.name.split("@")[0] for d in ("repos", "runs")
              if (cache / d).is_dir() for p in (cache / d).iterdir()}
     return len(names & set(ids))
 
 
-def guard_training_cache(cache: Path, ids) -> None:
-    """Refuse to work from a training cache that holds a sealed board.
+def holdout_sets_in(cache: Path) -> int:
+    """How many holdout rounds' part sets (`abs-max/round-N`,
+    `land/round-N`) sit in `cache`: the parts of holdout boards."""
+    return sum(1 for d in ("abs-max", "land") if (cache / d).is_dir()
+               for p in (cache / d).iterdir() if p.name.startswith("round-"))
 
-    A checkout made before a round was sealed (or from a branch older than
-    the seal) still sits where a builder's glob reaches it; every command
-    stops on it until it is moved to the sealed cache."""
-    n = sealed_in(cache, ids)
-    if n:
-        raise SystemExit(f"{n} sealed-round board(s) in the training cache {cache}; "
-                         "a scorer moves them to the sealed cache (see \"A new "
+
+def guard_training_cache(cache: Path, ids) -> None:
+    """Refuse to work from a training cache that holds a holdout board.
+
+    `ids` is every holdout board (holdout_rounds), sealed or not. A
+    checkout or report made before the holdout had its own cache (or from a
+    branch older than that) still sits where a builder's glob of `runs/`
+    reaches it, and its hits can seed a rule; every command stops on it,
+    and on a holdout round's part set, until a scorer moves it to the
+    holdout cache."""
+    n, s = sealed_in(cache, ids), holdout_sets_in(cache)
+    if n or s:
+        what = " and ".join([f"{n} holdout board(s)"] * bool(n)
+                            + [f"{s} holdout part set(s)"] * bool(s))
+        raise SystemExit(f"{what} in the training cache {cache}; a scorer "
+                         "moves them to the holdout cache (see \"A new "
                          "holdout round\"); builders don't open them")
 
 
@@ -135,6 +157,17 @@ def sealed_rounds(path: Path = MANIFEST) -> dict[str, int]:
     for n, f in sealed_files(path).items():
         for b in yaml.safe_load(f.read_text(encoding="utf-8")).get("holdout") or []:
             out[b["id"]] = n
+    return out
+
+
+def holdout_rounds(path: Path = MANIFEST) -> dict[str, int]:
+    """Board id -> round, for every holdout board: the manifest's
+    `holdout:` section (rounds read and frozen) and every sealed round.
+    All of them live in the holdout cache and none in the training cache,
+    so a glob over the training cache sees training boards only."""
+    out = {b["id"]: (b.get("swept") or {}).get("round") for b in
+           yaml.safe_load(path.read_text(encoding="utf-8")).get("holdout") or []}
+    out.update(sealed_rounds(path))
     return out
 
 
@@ -207,6 +240,73 @@ def load(path: Path = MANIFEST, section: str = "boards") -> list[dict]:
     return boards
 
 
+def repo_key(url: str) -> str:
+    """A repository URL reduced to host/owner/repo, so the same repository
+    written with or without a scheme, www, .git, a trailing slash or a
+    /tree/... path compares equal."""
+    u = re.sub(r"^[a-z+]+://", "", url.strip().lower())
+    u = re.sub(r"^(www\.|git@)", "", u).replace(":", "/", 1) if u.startswith("git@") \
+        else re.sub(r"^www\.", "", u)
+    parts = [x for x in u.split("/") if x][:3]
+    if parts:
+        parts[-1] = re.sub(r"\.git$", "", parts[-1])
+    return "/".join(parts)
+
+
+def _fork_source(key: str) -> str | None:
+    """The repository a GitHub fork was made from, as a repo_key, or None
+    (not GitHub, not a fork, or gh unreachable: then the name match below
+    still applies)."""
+    if not key.startswith("github.com/") or key.count("/") != 2:
+        return None
+    try:
+        r = subprocess.run(["gh", "api", "repos/" + key.split("/", 1)[1],
+                            "--jq", ".source.html_url // .parent.html_url // empty"],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return repo_key(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+
+
+def known(urls: list[str], path: Path = MANIFEST,
+          forks=None) -> list[tuple[str, str]]:
+    """Each candidate URL with `taken` if the training set or any holdout
+    round, sealed or not, already holds its repository, else `new`.
+
+    It matches on the repository, not the URL text: case, scheme, www,
+    .git and a /tree/... path don't matter, a GitHub fork reads as the
+    repository it was forked from, and a repository of the same name under
+    another owner or host (a mirror, or a fork gh can't see) reads taken
+    too. Erring towards taken costs a candidate; erring the other way costs
+    the round its independence. It answers per URL only and never names the
+    board that holds it, so a round's picker can screen candidates without
+    reading earlier rounds."""
+    held = set()
+    try:
+        rows = [b for section in ("boards", "holdout")
+                for b in _raw(path, section)]
+    except (SystemExit, yaml.YAMLError):
+        # _raw's message, or the YAML parser's quoted line, can name the
+        # board; a picker must not see it
+        raise SystemExit("known: the manifest or a holdout round file is "
+                         "malformed; ask its maintainer to fix it") from None
+    for b in rows:
+        for u in [b.get("url")] + [(b.get(r) or {}).get("url")
+                                   for r in ("rev_a", "rev_b")]:
+            if u:
+                held.add(repo_key(u))
+    names = {k.rsplit("/", 1)[-1] for k in held}
+    forks = forks or _fork_source
+    out = []
+    for u in urls:
+        k = repo_key(u)
+        src = forks(k)
+        hit = k in held or k.rsplit("/", 1)[-1] in names or (
+            src is not None and (src in held or src.rsplit("/", 1)[-1] in names))
+        out.append((u, "taken" if hit else "new"))
+    return out
+
+
 def load_all(path: Path = MANIFEST) -> list[dict]:
     return load(path) + load(path, "holdout")
 
@@ -218,6 +318,21 @@ def repo_dir(cache: Path, b: dict, rev: str | None = None) -> Path:
     its own checkout."""
     sha = (b.get(rev) or {}).get("commit") or b["commit"] if rev else b["commit"]
     return cache / "repos" / f"{b['id']}@{sha[:12]}"
+
+
+def unfetched(cache: Path, boards: list[dict], sealed: int | None) -> str:
+    """Why a batch that reads the boards' checkouts (abs_max_batch,
+    land_batch) should not run yet: no revision of the set is fetched, so it
+    would read no part and write an empty report the sweep then reads as
+    "nothing to add". "" when at least one revision is there."""
+    revs = [repo_dir(cache, b, r) for b in boards
+            for r in ("rev_a", "rev_b") if r in b]
+    if not revs or any(d.is_dir() for d in revs):
+        return ""
+    return (f"none of the set's {len(revs)} revisions is fetched: run "
+            "errata_corpus.py fetch"
+            + (f" --sealed {sealed}" if sealed is not None else "")
+            + " first")
 
 
 def fetch(cache: Path, b: dict) -> None:
@@ -245,6 +360,126 @@ def matches(violation: dict, catch: dict) -> bool:
         return False
     refs = set(catch.get("refs") or ())
     return not refs or bool(refs & set(violation.get("refs") or ()))
+
+
+# A sweep finding is a defect's when it names a part or net the defect's
+# text names (sweep_hits). A defect whose text names no ref ("an 0402
+# resistor, C844504, on an 0603 footprint") is matched by what the finding
+# says of the part instead: its check one of the checks for the defect's fault class, and a
+# part token of its message (a part number, a package, an LCSC number) in
+# the defect's text. Only fault classes listed here get that second match.
+CLASS_CHECKS = {
+    "footprint": {"check_fp_package", "check_fp_geometry", "fp_verify",
+                  "check_bom_sync", "check_courtyard", "check_model_fit",
+                  "check_fp_attr", "check_body_clash"},
+    "package": {"check_fp_package", "check_fp_geometry", "fp_verify",
+                "check_bom_sync"},
+}
+# Pin-state fault classes (a strap read at reset, a pin's datasheet state,
+# a line asserting the wrong way): their findings come from check_straps
+# and two netlist_audit rules. A strap finding lists only the controller
+# in its refs; the resistors that set the pin are in its pull_refs, and a
+# defect text naming one of them is the finding's (how `pull`). A text that
+# names no ref is matched by role (how `role`): the strap's name or a part
+# token of the finding's message (the part's Value) in the text. Never by
+# being any error on the board, nor by a bare kind word (strap, latch).
+PIN_STATE_CLASSES = ("pin state", "strap", "polarity", "reset-state")
+PIN_STATE_KINDS = {"netlist_audit": {"latch_enable_polarity",
+                                     "drive_level_mismatch"}}
+PIN_STATE_SCRIPTS = {"check_straps"}
+_REF = re.compile(r"[A-Z]{1,3}\d{1,4}")
+CASE_SIZES = {"01005", "0201", "0402", "0603", "0805", "1206", "1210", "1812",
+              "2010", "2512"}
+
+
+def _tokens(text: str) -> set[str]:
+    """Upper-cased words of a text, a plural `s` after a digit dropped
+    ("LM358s" are LM358)."""
+    out = set()
+    for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9._\-]*", text or ""):
+        w = w.rstrip(".,-_")
+        if re.search(r"\ds$", w):
+            w = w[:-1]
+        out.add(w.upper())
+    return out
+
+
+def _part_tokens(msg: str) -> set[str]:
+    """The words of a finding's message that name a part: a passive case
+    size, or four characters or more with a letter and a digit that are not
+    a reference designator (a bare number is a dimension, not a part)."""
+    return {w for w in _tokens(msg)
+            if w in CASE_SIZES
+            or (len(w) >= 4 and re.search(r"\d", w) and re.search(r"[A-Z]", w)
+                and not _REF.fullmatch(w))}
+
+
+def defect_text(d: dict) -> str:
+    return f"{d.get('summary') or ''} {d.get('source_quote') or ''}"
+
+
+def _pin_state(script: str, v: dict) -> bool:
+    return script in PIN_STATE_SCRIPTS or \
+        v.get("kind") in PIN_STATE_KINDS.get(script, ())
+
+
+def _role_words(v: dict) -> set[str]:
+    """Words naming a pin-state finding's part by role: the strap's name
+    and the part tokens of its message (the part's Value). A bare kind
+    word (strap, latch, enable) names no part and does not count."""
+    out = set(_part_tokens(v.get("msg") or ""))
+    if v.get("strap"):
+        out |= {w for w in _tokens(str(v["strap"])) if len(w) >= 3}
+    return out
+
+
+def sweep_hits(d: dict, sweep_res: dict) -> list[tuple[str, dict, str]]:
+    """The rows of a board's sweep (gone on rev B) that are this defect:
+    (check, finding, how), how `ref` or `net` when the defect's text names
+    the finding's part or net, `part` when the text names no ref and the
+    finding's check fits the fault class and its message names a part
+    token the text has. For a pin-state class: `pull` when a ref of the
+    text is a resistor setting the strap, `role` when the text names no
+    ref and names the finding's part by role (PIN_STATE_CLASSES)."""
+    text = defect_text(d)
+    words = _tokens(text)
+    refs = set(re.findall(r"\b[A-Z]{1,3}\d{1,4}\b", text))
+    fc = (d.get("fault_class") or "").lower()
+    checks = set().union(*(v for k, v in CLASS_CHECKS.items() if k in fc))
+    pin_state = any(k in fc for k in PIN_STATE_CLASSES)
+    out = []
+    for script, r in sweep_res.items():
+        if not isinstance(r, dict):
+            continue
+        for v in r.get("gone_on_rev_b") or []:
+            net = (v.get("net") or "").strip("/").upper()
+            if refs & set(v.get("refs") or ()):
+                out.append((script, v, "ref"))
+            elif net and net in words:
+                out.append((script, v, "net"))
+            elif not refs and script in checks and \
+                    _part_tokens(v.get("msg") or "") & words:
+                out.append((script, v, "part"))
+            elif pin_state and _pin_state(script, v) and \
+                    refs & set(v.get("pull_refs") or ()):
+                out.append((script, v, "pull"))
+            elif pin_state and _pin_state(script, v) and \
+                    not refs - _tokens(str(v.get("strap") or "")) and \
+                    _role_words(v) & words:
+                # a strap named like a ref (IO0) is the finding's pin, no part
+                out.append((script, v, "role"))
+    return out
+
+
+def score(cache: Path, b: dict) -> dict:
+    """Each defect of `b` against its saved sweep: {id: [(check, kind, how)]}.
+    No sweep.json: {}."""
+    f = cache / "runs" / b["id"] / "sweep.json"
+    if not f.is_file():
+        return {}
+    res = json.loads(f.read_text(encoding="utf-8"))
+    return {d["id"]: [(s, v.get("kind"), how) for s, v, how in sweep_hits(d, res)]
+            for d in b["defects"]}
 
 
 # KiCad 8's board format, the first with footprint fields as `property`
@@ -524,12 +759,76 @@ def _check_mounting(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
     return ["check_mounting.py", "--pcb", str(_pcb(b, rev, repo, empty))]
 
 
+# training board ids whose checks read each ref's LCSC listing (G15):
+# empty unless `run --listings` set it, so the sweep and every other caller
+# reads no listing
+LISTINGS: set[str] = set()
+_LISTED: dict[tuple, Path] = {}   # (id, rev, run dir) -> its listings folder
+
+
+def _listing_parts(b: dict, rev: str, repo: Path, empty: Path) -> Path | None:
+    """With --listings, on a training board: `{rev}-listings/parts.json` in
+    the run dir, one row per ref of the board the checks read (_pcb's copy)
+    that names an LCSC code or an MPN in its own fields (partnum_backfill's
+    reading of them), then parts_enrich.py --parts on that folder, so a
+    coded row gets its LCSC listing (description, category, datasheet,
+    attributes) from parts_enrich's cache, fetched at its own pace where the
+    cache has none. A row with an MPN and no code stays without a listing.
+    Nothing is written into the board or its checkout. None when the flag
+    is off or the board is not in LISTINGS."""
+    if b.get("id") not in LISTINGS:
+        return None
+    key = (b["id"], rev, str(empty.parent))
+    if key in _LISTED:   # once per board-rev, whatever checks read it
+        return _LISTED[key]
+    sys.path.insert(0, str(SCRIPTS))
+    import partnum_backfill as pnb
+    pcb = _pcb(b, rev, repo, empty)
+    out = empty.parent / f"{rev}-listings"
+    out.mkdir(exist_ok=True)
+    groups: dict[tuple, list[str]] = {}
+    for fp in pnb.footprints(pcb.read_text(encoding="utf-8", errors="replace")):
+        got: dict[str, str] = {}
+        for k, v in (fp.get("props") or {}).items():
+            kind = pnb.kind_of(k)
+            if kind in ("code", "mpn") and kind not in got:
+                c = pnb.clean(kind, v[0])  # (value, start, end)
+                if c:
+                    got[kind] = c
+        if got and fp.get("ref"):
+            groups.setdefault((got.get("code"), got.get("mpn")),
+                              []).append(fp["ref"])
+    rows = [{"refdes": sorted(refs), **({"lcsc": c} if c else {}),
+             **({"mpn": m} if m else {})}
+            for (c, m), refs in sorted(groups.items(),
+                                       key=lambda kv: sorted(kv[1]))]
+    # written afresh each time: parts_enrich merges into it, from its cache
+    (out / "parts.json").write_text(
+        json.dumps({"parts": rows}, indent=1, ensure_ascii=False) + "\n",
+        encoding="utf-8")
+    p = subprocess.run([sys.executable, str(SCRIPTS / "parts_enrich.py"),
+                        "--parts", str(out), "--out", str(out / "enrich.json")],
+                       capture_output=True, text=True, timeout=3600)
+    if p.returncode:
+        # said, not swallowed: a failed enrich leaves bare rows, and the
+        # "on" run would read as "listings changed nothing"
+        tail = "\n".join(((p.stderr or "") + (p.stdout or "")).strip()
+                         .splitlines()[-5:])
+        print(f"listings: parts_enrich failed on {b['id']}/{rev} "
+              f"(rc {p.returncode}); its checks run on bare rows\n{tail}",
+              file=sys.stderr, flush=True)
+    _LISTED[key] = out
+    return out
+
+
 def _check_esd(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
     """On the board alone: clamps at its external connectors. --parts names
     a folder that does not exist, so the victims' abs max is not read from
-    whatever parts/ the foreign repo keeps (#1089)."""
+    whatever parts/ the foreign repo keeps (#1089); with --listings, the
+    run dir's parts.json of LCSC listings (_listing_parts) instead."""
+    parts = _listing_parts(b, rev, repo, empty) or empty.parent / "no-parts"
     return ["check_esd.py", "--pcb", str(_pcb(b, rev, repo, empty)),
-            "--constraints", str(empty), "--parts", str(empty.parent / "no-parts")]
+            "--constraints", str(empty), "--parts", str(parts)]
 
 
 def _check_ratings(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
@@ -541,8 +840,11 @@ def _check_ratings(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
     cached repo. It runs through errata_ratings.py, the same check with each
     rated part's source added (rated_from), for the coverage count.
     When abs_max_batch.py has read the board's set (#1339), its folder
-    (abs_max_dir) is passed as --extractions: hwde's library still wins."""
-    parts = empty.parent / "ratings-no-parts"
+    (abs_max_dir) is passed as --extractions: hwde's library still wins.
+    With --listings, --parts is the run dir's parts.json of LCSC listings
+    (_listing_parts) instead of the empty folder."""
+    parts = _listing_parts(b, rev, repo, empty) \
+        or empty.parent / "ratings-no-parts"
     parts.mkdir(exist_ok=True)
     ext = abs_max_dir(repo.parent.parent, b)
     return ["errata_ratings.py", "--pcb", str(_pcb(b, rev, repo, empty)),
@@ -574,14 +876,22 @@ def _check_bom_sync(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
     return ["check_bom_sync.py", "--pcb", str(_pcb(b, rev, repo, empty)), "--live"]
 
 
+def _land_args(b: dict, repo: Path) -> list[str]:
+    """--land: the set's land_batch.py output (report.json and ext/), so a
+    part landing kept, or refused as a misfit, is judged by what landing
+    read (lib/landing.py)."""
+    ext = land_dir(repo.parent.parent, b)
+    return ["--land", str(ext.parent)] if ext.is_dir() else []
+
+
 def _check_fp_package(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
     return ["check_fp_package.py", "--pcb", str(_pcb(b, rev, repo, empty)),
-            "--live"]
+            "--live"] + _land_args(b, repo)
 
 
 def _check_fp_geometry(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
     return ["check_fp_geometry.py", "--pcb", str(_pcb(b, rev, repo, empty)),
-            "--live"]
+            "--live"] + _land_args(b, repo)
 
 
 def _fp_verify(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
@@ -627,6 +937,107 @@ def _dfm(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
             "--skip", "copper,drill,silk,castellation,zone_fill,netlist"]
 
 
+def _model_dirs(repo: Path) -> list[str]:
+    """--model-dir for each *.3dshapes folder in the checkout, where a model
+    whose path does not resolve (an absolute path from the designer's
+    machine) is looked up by name."""
+    return [a for d in sorted(repo.rglob("*.3dshapes"))
+            if d.is_dir() and ".git" not in d.relative_to(repo).parts
+            for a in ("--model-dir", str(d))]
+
+
+def _check_courtyard(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
+    """Courtyard overlaps between placed footprints (#1540)."""
+    return ["check_courtyard.py", "--pcb", str(_pcb(b, rev, repo, empty))]
+
+
+def _check_body_clash(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
+    """The 3D bodies against each other, the holes and the outline (#1540).
+    No --parts (no foreign parts/ is read, so no drawn overhang is excused);
+    the checkout's *.3dshapes folders are --model-dir, and audit() points
+    KIPRJMOD at the revision's own board folder (MODEL_CHECKS)."""
+    return ["check_body_clash.py", "--pcb", str(_pcb(b, rev, repo, empty)),
+            "--constraints", str(empty), *_model_dirs(repo)]
+
+
+def _check_model_fit(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
+    """Each footprint's 3D model on its own pads (#1540); KIPRJMOD as for
+    check_body_clash."""
+    return ["check_model_fit.py", "--pcb", str(_pcb(b, rev, repo, empty)),
+            "--constraints", str(empty)]
+
+
+def _check_antenna(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
+    """A module's antenna keepout and edge placement (#1540)."""
+    return ["check_antenna.py", "--pcb", str(_pcb(b, rev, repo, empty)),
+            "--constraints", str(empty)]
+
+
+def _check_converter(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
+    """Switchers judged from the board alone (#1540): reference/
+    converter_limits.yaml and inductor_ratings.yaml, rails from net names and
+    feedback dividers, no load current stated."""
+    return ["check_converter.py", "--pcb", str(_pcb(b, rev, repo, empty)),
+            "--constraints", str(empty),
+            "--table", str(ROOT / "reference" / "converter_limits.yaml")]
+
+
+def _from_registry(script: str):
+    """The runner for a check that needs nothing but the board, the empty
+    constraints and the exported netlist (#1723): its argv is the --pcb its
+    checks.d entry takes, its required args, and its optional --constraints
+    and --netlist, the netlist exported only for a check that reads one."""
+    entry = yaml.safe_load((SCRIPTS / "checks.d" / f"{script}.yaml")
+                           .read_text(encoding="utf-8"))
+
+    def run(b: dict, rev: str, repo: Path, empty: Path) -> list[str]:
+        args = list(entry.get("args") or [])
+        opt = entry.get("optional") or {}
+        for k in ("constraints", "netlist"):
+            if k in opt and opt[k][0] not in args:
+                args += opt[k]
+        listings = _listing_parts(b, rev, repo, empty) \
+            if "parts" in opt else None
+        if listings and opt["parts"][0] not in args:
+            args += opt["parts"]
+        fill = {"{constraints}": lambda: str(empty),
+                "{netlist}": lambda: str(_netlist(b, rev, repo, empty)),
+                "{parts}": lambda: str(listings)}
+        return [f"{script}.py", "--pcb", str(_pcb(b, rev, repo, empty)),
+                *(fill[a]() if a in fill else a for a in args)]
+    run.__name__ = f"_{script}"
+    return run
+
+
+# checks.d checks the sweep runs from their registry entry (#1723)
+REGISTRY_RUNNERS = (
+    "check_amp_input", "check_backfeed", "check_calcs", "check_cap_load", "check_ddr_timing",
+    "check_ep_paste", "check_fp_attr", "check_fw", "check_isolation",
+    "check_kelvin", "check_ldo_esr", "check_length_groups",
+    "check_model_paths",
+    "check_net_tie", "check_pin_caps", "check_power_path", "check_rail_budget",
+    "check_reset_drive", "check_rf_match", "check_si", "check_stackup",
+    "check_surge", "check_transformer", "check_usb_phy", "check_via_stubs",
+    "check_vias", "mlcc_dcbias")
+
+# checks.d checks the sweep leaves out, each with the issue that says why:
+# check_testpoints reads level-shifted signals named *_3V3 as power rails,
+# 34 of its 35 rev-A-only hits in the training sweep;
+# check_dru_probe proves the rules in a .kicad_dru beside the board, and the
+# sweep's board is a run-dir copy with none beside it, so it could only say
+# nothing to judge;
+# check_keepout reads the keep-outs a constraints.json declares, and the
+# sweep's is empty
+SWEEP_LEFT_OUT = {"check_testpoints": "#1727", "check_dru_probe": "#2003",
+                  "check_keepout": "#1608"}
+
+
+# checks that open 3D models: the board they read is a copy in the run dir,
+# so audit() sets KIPRJMOD to the revision's own board folder and
+# ${KIPRJMOD} model paths resolve as KiCad would resolve them there
+MODEL_CHECKS = {"check_body_clash", "check_model_fit"}
+
+
 # script -> its argv on one revision (empty constraints: what hwde reads
 # before anyone has written one)
 RUNNERS = {"netlist_audit": _netlist_audit, "check_mate_pins": _check_mate_pins,
@@ -641,7 +1052,13 @@ RUNNERS = {"netlist_audit": _netlist_audit, "check_mate_pins": _check_mate_pins,
            "check_wicking": _check_wicking,
            "check_mounting": _check_mounting,
            "fp_verify": _fp_verify,
-           "dfm": _dfm}
+           "dfm": _dfm,
+           "check_courtyard": _check_courtyard,
+           "check_body_clash": _check_body_clash,
+           "check_model_fit": _check_model_fit,
+           "check_antenna": _check_antenna,
+           "check_converter": _check_converter,
+           **{s: _from_registry(s) for s in REGISTRY_RUNNERS}}
 
 
 class CheckCrashed(SystemExit):
@@ -723,13 +1140,17 @@ def audit(cache: Path, b: dict, rev: str, script: str,
     out.unlink(missing_ok=True)
     empty = out.parent / f"constraints{tag}.json"
     empty.write_text(json.dumps(constraints or {}), encoding="utf-8")
-    cmd, *args = RUNNERS[script](b, rev, typed_repo(cache, b, rev), empty)
+    repo = typed_repo(cache, b, rev)
+    cmd, *args = RUNNERS[script](b, rev, repo, empty)
+    env = {**os.environ, "HWDE_LEDGER_WRITE": "0"}
+    if script in MODEL_CHECKS:
+        env["KIPRJMOD"] = str((repo / b[rev]["pcb"]).parent.resolve())
     try:
         # nothing is written into the foreign tree (check_ratings' ledger)
         p = subprocess.run([sys.executable, str(SCRIPTS / cmd), *args,
                             "--out", str(out)],
                            capture_output=True, text=True, timeout=900,
-                           env={**os.environ, "HWDE_LEDGER_WRITE": "0"})
+                           env=env)
     except subprocess.TimeoutExpired as e:
         err = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) \
             else e.stderr
@@ -756,10 +1177,18 @@ def _key(v: dict) -> tuple:
 # enough to make one disappear on rev B.
 # Kinds that only say what a check couldn't judge, never that the board is
 # wrong: rating_no_attributes is an error because it blocks verify until the
-# parts row is filled, but it judges nothing about the part.
+# parts row is filled, but it judges nothing about the part. body_unjudged
+# names the connectors with no readable 3D model; its ref list changes with
+# the model files, so it reads as gone on most boards (#1540).
+# usb_phy_unknown names a USB part the check has no record for, and
+# length_group_undeclared a bus with no length group in the constraints,
+# which the sweep always passes empty (#1723).
 COVERAGE_KINDS = {"check_ratings": {
     "rating_unrated", "rating_no_datasheet_read", "rating_datasheet_unassessed",
-    "rating_regulator_output_unjudged", "rating_no_attributes"}}
+    "rating_regulator_output_unjudged", "rating_no_attributes"},
+    "check_body_clash": {"body_unjudged"},
+    "check_usb_phy": {"usb_phy_unknown"},
+    "check_length_groups": {"length_group_undeclared"}}
 
 
 def _n(v) -> int:
@@ -1123,8 +1552,11 @@ def _board_rows(cache: Path, b: dict, blind: bool) -> list[str]:
     res = json.loads(rf.read_text()) if rf.exists() else {}
     head = "| defect | class | " + ("blind sweep | " if blind else "") + \
         "pcb-flow on rev A | follow-up |"
+    # one checkout at `commit`, or a commit per revision (_checkout)
+    at = f"`{b['commit'][:12]}`" if b.get("commit") else \
+        f"`{b['rev_a']['commit'][:12]}` (rev A), `{b['rev_b']['commit'][:12]}` (rev B)"
     lines = [f"### {b['id']}: {b['rev_a']['name']} -> {b['rev_b']['name']}", "",
-             f"[{b['url']}]({b['url']}) at `{b['commit'][:12]}`, {b['licence']}; "
+             f"[{b['url']}]({b['url']}) at {at}, {b['licence']}; "
              f"errata `{b['source']}`." + (
                  f" Holdout round {b['swept']['round']}, swept blind with "
                  f"pcb-flow `{b['swept']['flow'][:12]}` on "
@@ -1176,16 +1608,19 @@ round, pinned and swept before those rules are:
    (`fetch` upgrades a pre-KiCad-6 board with kicad-cli), where a later
    revision fixes a defect the designer's own errata quote, both revisions
    pinned to a commit, and no repository an earlier round or the training
-   set holds.
+   set holds. `errata_corpus.py known URL...` screens candidates without
+   reading those rounds: it prints `new` or `taken` per URL, matching the
+   repository (a fork or a same-named mirror reads taken), and names no board.
 2. Each goes in the round's own sealed file, `holdout/round-N.yaml`
    (a `holdout:` list), with `swept: {flow: SHA, date, round: N}`, SHA
    being main as it stands, and its defects with the designer's quote,
    before anyone reads the findings. `errata_corpus.py sweep --sealed N
    ID...` runs every check on both revisions; `load` merges the sealed
    files, so `run` and `table` see them too. A sealed round's boards are
-   left out of `fetch`, `run` and `sweep` unless `--sealed N` asks for them,
-   and they live in their own cache (`--sealed-cache`, default
-   ~/.cache/hwde-holdout), apart from the training cache. To have
+   left out of `fetch`, `run` and `sweep` unless `--sealed N` asks for them.
+   Every holdout round's boards, sealed or not, live in the holdout cache
+   (`--sealed-cache`, default ~/.cache/hwde-holdout), apart from the
+   training cache, which holds training boards only. To have
    check_ratings read the round's ICs' absolute-maximum ratings, run
    `abs_max_batch.py --round N` (`--sealed N` for a sealed round) before
    the sweep: it prints counts only, and the sweep reads its folder.
@@ -1211,16 +1646,20 @@ live only in the repo's top `holdout/` folder: `holdout/round-N.yaml`,
 or a check doesn't reach them. Rule builders open none of these, nor the round's
 boards or errata upstream, and their briefs quote only the taxonomy's
 Ranked table. Only the round's scorers read them. A builder's own corpus
-sweep globs the training cache's `repos/` for training boards only, and
-never passes `--sealed` or opens the sealed cache. `tests/test_holdout_sealed.py`
-fails if a sealed defect id appears in any other tracked file, or if a
-sealed board is reachable from the default sweep or sits in the training
-cache. Every command also stops, with a count and no ids, when its
-training cache (`--cache`, HWDE_ERRATA_CACHE or the default) holds a sealed
-board's checkout or report: a copy of the cache taken before a round was
-sealed still carries the round's boards. Unsealing a
+sweep globs the training cache's `repos/` or `runs/`, which hold training
+boards only, and never passes `--sealed` or opens the holdout cache.
+`tests/test_holdout_sealed.py` fails if a sealed defect id appears in any
+other tracked file, if a sealed board is reachable from the default sweep,
+or if any holdout board sits in the training cache. Every command also
+stops, with a count and no ids, when its training cache (`--cache`,
+HWDE_ERRATA_CACHE or the default) holds any holdout board's checkout or
+report, or a holdout round's part set (`abs-max/round-N`, `land/round-N`):
+a copy of the cache taken before the holdout had its own cache still
+carries those boards, and a glob over it can seed a rule from their hits.
+Unsealing a
 round (when a newer round replaces it as the blind test) moves its boards
-into `reference/errata_corpus.yaml` and its members into the taxonomy.
+into `reference/errata_corpus.yaml` (their files stay in the holdout
+cache) and its members into the taxonomy.
 """
 
 
@@ -1244,8 +1683,12 @@ def sealed_table(cache: Path, holdout: list[dict], r: int) -> str:
 
 
 def table(cache: Path, boards: list[dict], holdout: list[dict] | None = None,
-          sealed: set[int] | frozenset[int] = frozenset()) -> str:
+          sealed: set[int] | frozenset[int] = frozenset(),
+          hcache: Path | None = None) -> str:
+    """The corpus doc: training rows from `cache`, holdout rows from the
+    holdout cache `hcache` (`cache` when none is given)."""
     holdout = holdout or []
+    hcache = hcache or cache
     lines = ["# The real-errata corpus", "",
              "Public boards whose next revision fixed a defect the first one shipped with,",
              "quoted from the designer's own errata (`reference/errata_corpus.yaml`), and",
@@ -1281,30 +1724,49 @@ def table(cache: Path, boards: list[dict], holdout: list[dict] | None = None,
             continue
         for b in holdout:
             if b["swept"]["round"] == r:
-                lines += _board_rows(cache, b, True)
+                lines += _board_rows(hcache, b, True)
     return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("cmd", choices=["fetch", "run", "sweep", "table"])
+    ap.add_argument("cmd", choices=["fetch", "run", "sweep", "table", "score",
+                                        "known"],
+                    help="known URL...: new or taken for each candidate "
+                         "repository, naming no board (a round's picker)")
     ap.add_argument("ids", nargs="*")
     ap.add_argument("--cache")
     ap.add_argument("--sealed", type=int, action="append", default=[], metavar="N",
                     help="also take sealed round N's boards (scorers only), "
                          "from the sealed cache")
-    ap.add_argument("--sealed-cache")
+    ap.add_argument("--sealed-cache", help="the holdout cache: every holdout "
+                    "round's boards, sealed or not")
     ap.add_argument("--manifest", default=str(MANIFEST))
     ap.add_argument("--out", default=str(DOC))
+    ap.add_argument("--listings", action="store_true",
+                    help="run only: check_esd, check_ratings and the checks.d "
+                         "checks that take --parts read a parts.json of each "
+                         "ref's LCSC listing (parts_enrich), training boards "
+                         "only (G15; off until its before/after is posted)")
     a = ap.parse_args(argv)
+    if a.cmd == "known":
+        if not a.ids:
+            ap.error("known takes one or more repository URLs")
+        for u, v in known(a.ids, Path(a.manifest)):
+            print(v, u)
+        return 0
+    if a.listings and a.cmd != "run":
+        ap.error("--listings is for `run` on training boards only")
     cache = cache_root(a.cache)
     scache = sealed_cache_root(a.sealed_cache, cache)
     man = Path(a.manifest)
     rounds = sealed_rounds(man)
-    guard_training_cache(cache, rounds)
+    held = holdout_rounds(man)
+    guard_training_cache(cache, held)
 
     def where(b: dict) -> Path:
-        return scache if b["id"] in rounds else cache
+        # every holdout board, sealed or not, lives in the holdout cache
+        return scache if b["id"] in held else cache
 
     left_out = []
 
@@ -1325,11 +1787,31 @@ def main(argv: list[str] | None = None) -> int:
         holdout = load(man, "holdout")
         sealed = set(sealed_files(man))
         out = Path(a.out)
-        out.write_text(table(cache, load(man), holdout, sealed), encoding="utf-8")
+        out.write_text(table(cache, load(man), holdout, sealed, scache),
+                       encoding="utf-8")
         for r in sorted(sealed):
             f = out.parent.parent / "holdout" / f"round-{r}-errata.md"
             f.parent.mkdir(exist_ok=True)
             f.write_text(sealed_table(scache, holdout, r), encoding="utf-8")
+        return 0
+    if a.cmd == "score":
+        # round -> [defects, matched, boards with a saved sweep]
+        per: dict[int, list[int]] = {}
+        for b in load(man, "holdout"):
+            if not wanted(b):
+                continue
+            hits = score(where(b), b)
+            c = per.setdefault(held[b["id"]], [0, 0, 0])
+            c[2] += bool(hits)
+            for d in b["defects"]:
+                h = hits.get(d["id"]) or []
+                c[0] += 1
+                c[1] += bool(h)
+                print(d["id"], d["verdict"], json.dumps(h))
+        for r, (n, m, sw) in sorted(per.items()):
+            print(f"score: round {r}: {m} of {n} defects matched a finding "
+                  f"gone on rev B ({sw} boards with a saved sweep)")
+        note_left_out()
         return 0
     if a.cmd == "sweep":
         # unvalidated: a holdout board is fetched and swept before its
@@ -1359,6 +1841,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     boards = [b for b in load_all(man) if wanted(b)]
     note_left_out()
+    if a.listings:
+        LISTINGS.update(b["id"] for b in load(man) if b["id"] not in rounds)
     bad = 0
     for b in boards:
         if a.cmd == "fetch":

@@ -68,6 +68,25 @@ def test_launcher_runs_the_command_on_its_own_display(no_display):
     assert out.stdout.strip().splitlines()[-1].startswith(":")
 
 
+def test_launcher_runs_where_the_socket_dir_is_not_its_own(no_display, tmp_path):
+    """WSL 2 links /tmp/.X11-unix to WSLg's read-only sockets: Xvfb can't make
+    its socket file there and died with "Failed to find a socket to listen on".
+    The launcher then serves on the abstract socket alone, and clients reach it."""
+    wslg = tmp_path / "wslg"
+    wslg.mkdir(mode=0o555)
+    link = tmp_path / "X11-unix"
+    link.symlink_to(wslg)
+    for sockdir in (link, wslg):
+        e = dict(no_display, XVFB_PRIVATE_SOCKDIR=str(sockdir))
+        out = subprocess.run([str(LAUNCHER), "-noreset", "--", "sh", "-c",
+                              'xprop -root -f HWDE_X_PROBE 8s -set HWDE_X_PROBE kept'
+                              ' && xprop -root HWDE_X_PROBE'],
+                             env=e, capture_output=True, text=True, timeout=60)
+        assert out.returncode == 0, out.stderr
+        assert KEPT in out.stdout, out.stderr
+    wslg.chmod(0o755)
+
+
 def test_launcher_leaves_no_server_or_files_behind(no_display, tmp_path):
     e = dict(no_display, TMPDIR=str(tmp_path))
     out = subprocess.run([str(LAUNCHER), "--", "sh", "-c", 'echo "$DISPLAY"'],

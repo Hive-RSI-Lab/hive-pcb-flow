@@ -77,10 +77,11 @@ DISPOSITIONS = ("draft", "engineering-validated", "release-candidate",
 RELEASE_REPORTS = (("verify_release", "reports/verify_release.json"),
                    ("dfm_release", "reports/dfm_release.json"))
 
-# The only gate a board may declare not-applicable for release (sbuck-class
-# "simulation intentionally skipped" rulings). erc/place/drc_routed/verify/dfm
-# are never excusable - a release without them is not a release.
-NA_ALLOWED_GATES = ("sim",)
+# The only gates a board may declare not-applicable for release (sbuck-class
+# "simulation intentionally skipped" rulings: sim for a board with
+# testbenches, sim_due for a due part no bench names). erc/place/drc_routed/verify/dfm are
+# never excusable - a release without them is not a release.
+NA_ALLOWED_GATES = ("sim", "sim_due")
 
 # Durable-waiver required fields beyond T6's reason+approved (H9).
 DURABLE_FIELDS = ("artifact", "checker_version", "expires")
@@ -92,7 +93,16 @@ POS_TOL_MM = 0.01
 # is accepted only while the file is absent (the state it was attested in);
 # once the file exists the board must be re-attested. place_waivers:
 # 2026-10-05, when the place gate began applying reports/place-waivers.json.
-LATE_KINDS = frozenset({"place_waivers"})
+# parts_dir, power_tree: 2026-12-21, when verify's freshness began to cover
+# parts/ and architecture/power_tree.md.
+LATE_KINDS = frozenset({"place_waivers", "parts_dir", "power_tree"})
+# Gates added to the owed set after attestations were already being sealed.
+# An attestation that predates one does not bind it, and that is accepted
+# only while state.json records no result for it (the state it was attested
+# in); once the gate has run, the board must be re-attested. sim_due:
+# 2026-12-03, the P4 gate for a board with analog content and no testbench
+# (owed on boards with testbenches too since 2026-12-05).
+LATE_GATES = frozenset({"sim_due"})
 
 _LAYER_DEF_RE = re.compile(
     r'\(\s*\d+\s+"([A-Za-z0-9_.]+\.Cu)"\s+(?:signal|power|mixed|jumper)\b')
@@ -319,6 +329,58 @@ def durable_problems(waivers: list[dict], report: dict) -> list[str]:
     return problems
 
 
+def bind_waivers(waivers: list, report: dict, expires: str,
+                 rebind=()) -> dict:
+    """Write DURABLE_FIELDS on the signed entries that match a finding of
+    `report` (waiver_bind.py, #2114). Returns {waivers, bound, already,
+    skipped}; the list given is not changed. An entry keeps any field it has,
+    so one whose fields no longer hold is skipped, unless its index is in
+    `rebind`: then all three are written anew. Nothing else in an entry
+    changes, and an unsigned one is never bound, named or not."""
+    exp = _parse_expiry(expires)
+    if exp is None or exp <= _utcnow():
+        raise CheckError(f"expires {expires!r} must be a date in the future "
+                         "(YYYY-MM-DD)")
+    values = dict(zip(DURABLE_FIELDS, (
+        report.get("input_digest"), report.get("checker_version"), expires)))
+    if not all(values.values()):
+        raise CheckError("report carries no input_digest or checker_version")
+    odd = sorted(set(rebind) - set(range(len(waivers))))
+    if odd:
+        raise CheckError(f"no waiver at index {', '.join(map(str, odd))}: the "
+                         f"file has {len(waivers)}, counted from 0")
+    unmatched = _import_script("gate").unmatched_waiver
+    out, bound, already, skipped = [], [], [], []
+    for i, w in enumerate(waivers):
+        out.append(w)
+        why = waiver_shape_problem(w)
+        if why is None:
+            keep = {} if i in rebind else {k: w[k] for k in DURABLE_FIELDS
+                                           if k in w}
+            new = {**w, **values, **keep}
+            stale = waiver_validity(new, report, i)
+            dead = unmatched(i, w, report.get("violations") or [])
+            if stale:
+                why = "; ".join(stale) + " (after a new approval: --rebind " \
+                    f"{i})"
+            elif dead:
+                why = dead["problem"].split("] ", 1)[-1]
+        named = w if isinstance(w, dict) else {}
+        entry = {"index": i, **{k: named.get(k) for k in
+                                ("check", "kind", "net", "refs", "approved")}}
+        if why:
+            label = " ".join(f"{k}={named[k]}" for k in ("check", "kind", "net")
+                             if named.get(k))
+            skipped.append({**entry, "problem": f"waiver {i} [{label}] {why}"})
+        elif new == w:
+            already.append(i)
+        else:
+            out[i] = new
+            bound.append(entry)
+    return {"waivers": out, "bound": bound, "already": already,
+            "skipped": skipped}
+
+
 def _ws_rel(path: Path, ws: Path) -> str:
     """Workspace-relative POSIX string, robust to either side being relative.
 
@@ -417,6 +479,146 @@ def derive_inner_copper_oz(ws: Path) -> float | None:
     if len(coppers) < 4:
         return None
     return float(coppers[1].get("copper_oz", 0.5))
+
+
+_OZ_WORD_RE = re.compile(r"(\d+(?:\.\d+)?)\s*oz\b", re.IGNORECASE)
+
+
+def design_copper(ws: Path) -> dict:
+    """The design's copper weight, the one an order must be placed at
+    (#1606): the release attestation's bound weights when it binds one, else
+    the stackup.md Chosen section (derive_copper_oz / derive_inner_copper_oz).
+    -> {outer_oz, inner_oz, source, problem}. outer_oz is None when neither
+    states it; `problem` is set when stackup.md names a weight that does not
+    derive (a web order would be placed at the site's default) or when the
+    attestation and the stackup disagree."""
+    ws = Path(ws)
+    order_submit = _import_script("order_submit")
+    oz, oz_src = order_submit.derive_copper_oz(ws)
+    inner = derive_inner_copper_oz(ws) if oz is not None else None
+    out = {"outer_oz": oz, "inner_oz": inner,
+           "source": f"architecture/stackup.md ({oz_src})" if oz is not None
+           else None, "problem": None}
+    sm = ws / "architecture" / "stackup.md"
+    if oz is None and sm.is_file():
+        named = sorted({float(m) for m in _OZ_WORD_RE.findall(
+            sm.read_text(encoding="utf-8", errors="replace"))})
+        if named:
+            out["problem"] = (
+                "architecture/stackup.md names "
+                + ", ".join(f"{n:g} oz" for n in named)
+                + f" but no copper weight derives from it ({oz_src})")
+    man = (load_attestation(ws) or {}).get("manufacturing") or {}
+    att_oz = man.get("copper_weight_oz")
+    if att_oz is not None:
+        att_inner = man.get("inner_copper_weight_oz")
+        if oz is not None and float(att_oz) != float(oz):
+            out["problem"] = (f"the attestation binds {float(att_oz):g} oz "
+                              f"but architecture/stackup.md now derives "
+                              f"{float(oz):g} oz")
+        elif oz is None:
+            out["problem"] = None    # the attested weight is the order's
+        out.update(outer_oz=float(att_oz),
+                   inner_oz=float(att_inner) if att_inner is not None
+                   else inner, source=ATTEST_REL_PATH)
+    return out
+
+
+def _report_input(ws: Path, inp, by_name: dict) -> Path | None:
+    """The file a stamped report's `input` names, found in this tree: the
+    path itself, the path under the workspace, else the one file in the
+    workspace with that name (a report made from another directory or
+    checkout). None when none or several match."""
+    if not isinstance(inp, str) or not inp.strip():
+        return None
+    p = Path(inp.replace("\\", "/"))
+    for cand in ((p,) if p.is_absolute() else (ws / p,)):
+        if cand.is_file():
+            return cand
+    if p.name not in by_name:
+        by_name[p.name] = [m for m in ws.rglob(p.name)
+                           if m.is_file() and ".git" not in m.parts]
+    hits = by_name[p.name]
+    return hits[0] if len(hits) == 1 else None
+
+
+def stale_reports(ws: Path) -> list[dict]:
+    """Every stamped report under reports/ (one carrying report_schema) that
+    no longer describes the current tree (#1609): report_schema or
+    checker_version not the current one, no input_digest, an input_digest
+    that does not match its input file as it reads now, a board report whose
+    governing constraints.json changed since (constraints_digest, stamped
+    since #1609; an older report without it is not judged on that), or an
+    input the tree no longer has. A report named in `input` by a .kicad_pcb
+    no file in the tree matches is compared with the board's pcb.
+
+    Only verify_release and dfm_release are bound at attest; the rest (kc,
+    part_repair, check reports kept for the record) could otherwise ship in
+    the release package describing an older board. A warning, never a
+    refusal: attest names them in `stale_reports`, to regenerate or remove.
+    Returns [{"report": rel path, "why": [...]}] sorted by path."""
+    ws = Path(ws)
+    rdir = ws / "reports"
+    if not rdir.is_dir():
+        return []
+    by_name: dict = {}
+    board_pcb: list = []      # lazily resolved [Path | None]
+    out: list[dict] = []
+    for rp in sorted(rdir.glob("*.json")):
+        try:
+            rep = json.loads(rp.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(rep, dict) or "report_schema" not in rep:
+            continue
+        why: list[str] = []
+        if rep.get("report_schema") != checklib.REPORT_SCHEMA:
+            why.append(f"report_schema {rep.get('report_schema')!r} != "
+                       f"current {checklib.REPORT_SCHEMA}")
+        if rep.get("checker_version") != checklib.CHECKER_VERSION:
+            why.append(f"checker_version {rep.get('checker_version')!r} != "
+                       f"current {checklib.CHECKER_VERSION}")
+        inp = rep.get("input")
+        src = _report_input(ws, inp, by_name)
+        if src is None and isinstance(inp, str) \
+                and inp.lower().endswith(".kicad_pcb"):
+            if not board_pcb:
+                try:
+                    data = load_state(ws)
+                    rel = statelib.kind_path(
+                        "pcb", data.get("board") or "", statelib.load_map(),
+                        data.get("artifacts") or {}, ws)
+                    board_pcb.append(ws / rel if (ws / rel).is_file()
+                                     else None)
+                except Exception:  # noqa: BLE001  (no state: no board pcb)
+                    board_pcb.append(None)
+            src = board_pcb[0]
+        digest = rep.get("input_digest")
+        if inp is not None and not digest:
+            why.append("no input_digest")
+        if src is None:
+            if isinstance(inp, str) and inp.strip():
+                why.append(f"input {inp} is not in the tree")
+        else:
+            try:
+                label = _ws_rel(src, ws)
+            except ValueError:            # an absolute input outside the tree
+                label = str(src).replace("\\", "/")
+            if digest and statelib.hash_artifact(
+                    src, statelib.norm_for_path(src)) != digest:
+                why.append(f"input_digest does not match {label} as it "
+                           "reads now")
+            if "constraints_digest" in rep \
+                    and src.suffix.lower() == ".kicad_pcb":
+                cons = checklib.find_constraints(src)
+                cur = (statelib.hash_artifact(cons, "json_canonical")
+                       if cons is not None else None)
+                if cur != rep.get("constraints_digest"):
+                    why.append(f"the constraints.json governing {label} "
+                               "changed since the report")
+        if why:
+            out.append({"report": _ws_rel(rp, ws), "why": why})
+    return out
 
 
 def load_restrictions(ws: Path) -> tuple[list[dict], list[str]]:
@@ -573,10 +775,14 @@ def build(ws: Path,
         verdict = fresh["gates"].get(g) or {}
         if not verdict.get("fresh"):
             why = []
-            if verdict.get("hash_valid") is None:
+            if verdict.get("unrecorded_inputs"):
+                why.append("not recorded by that run: "
+                           + ", ".join(verdict["unrecorded_inputs"])
+                           + " - re-run the gate")
+            elif verdict.get("hash_valid") is None:
                 why.append("no recorded input hashes (pre-v2 record - "
                            "re-run the gate)")
-            elif verdict.get("changed_inputs"):
+            if verdict.get("changed_inputs"):
                 why.append("inputs changed: "
                            + ", ".join(verdict["changed_inputs"]))
             if verdict.get("stale_marks"):
@@ -1087,6 +1293,8 @@ def verify(ws: Path, att: dict | None = None) -> dict:
         for g in req:
             rec = att_gates.get(g)
             if rec is None:
+                if g in LATE_GATES and not data.get("gates", {}).get(g):
+                    continue
                 problems.append(f"gate {g}: required but not bound by the "
                                 "attestation")
                 continue

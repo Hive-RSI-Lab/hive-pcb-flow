@@ -74,8 +74,12 @@ _TOOLS = "runs the live toolchain (kicad-cli, KiCad's python, java)"
 _BOARD = "runs a whole fixture board's checks or bench stage"
 _INTAKE = "materializes a whole KiCad project through intake"
 SLOW = {
+    "tests/test_sch_crops.py::test_only_what_an_edit_moved_is_drawn_again": _TOOLS,
+    "tests/test_schem_lint.py::test_not_upright_counts_upside_down_transistors": _TOOLS,
+    "tests/test_schem_lint.py::test_text_touch_counts_words_that_meet_without_overlapping": _TOOLS,
     "tests/test_check_esd.py::test_pinned_boards_keep_every_real_esd_hit": _BOARD,
     "tests/test_place_spots.py::test_spots_on_a_copy_of_core_pass_drc": _TOOLS,
+    "tests/test_krt_via_rules.py::test_live_krt_finish_via_meets_the_board_rules": _TOOLS,
     "tests/test_dsn_order.py::test_export_dsn_is_the_same_whatever_the_footprint_order": _TOOLS,
     "tests/test_power_layers.py::test_live_dsn_export_types_in2_as_the_list_says": _TOOLS,
     "tests/test_zone_patch.py::test_live_drop_and_rebuild_the_patches_on_a_copy_of_core": _TOOLS,
@@ -129,6 +133,7 @@ SLOW = {
     "tests/test_emboard.py::test_live_board_run_is_the_same_under_any_load": "runs an openEMS board S-parameter solve twice",
     "tests/test_emboard.py::test_live_board_open_stub_notch": "runs an openEMS board S-parameter solve",
     "tests/test_emboard.py::test_live_board_mutant_wrong_width_misses_z0": "runs an openEMS board S-parameter solve",
+    "tests/test_emboard.py::test_live_board_coupled_pair_reads_its_modes": "runs an openEMS 4-port board solve on a coupled pair",
     "tests/test_sparam.py::test_live_fit_spice_round_trip": "vector-fits with scikit-rf and runs ngspice AC from the IIC-OSIC-TOOLS tree",
     "tests/test_hdi_maze.py::test_live_tfbga54_maze_finishes": "runs the maze on a whole escaped TFBGA-54 (~2 min)",
     "tests/test_check_env.py::test_passes_on_dev_machine": _TOOLS,
@@ -179,6 +184,8 @@ SLOW = {
     "tests/test_part_repair.py::test_live_a_worse_board_writes_nothing_and_names_why": _TOOLS,
     "tests/test_part_repair.py::test_live_the_late_prune_folds_each_pass_into_the_ops": _TOOLS,
     "tests/test_part_repair.py::test_live_a_net_that_fails_joins_again_first": _TOOLS,
+    "tests/test_schem_layout.py::test_the_site_copy_of_a_wired_sheet_moves_text_off_a_part": _TOOLS,
+    "tests/test_schem_layout.py::test_a_zero_ohm_supply_link_is_seated_by_its_loads": _TOOLS,
 }
 
 
@@ -188,11 +195,15 @@ HOST_SYMBOLS = {
     "tests/test_lib_hygiene.py::test_write_preserves_lib_symbols",
     "tests/test_schem_layout.py::test_a_changed_netlist_leaves_the_sheet_alone",
     "tests/test_schem_layout.py::test_already_wired_sheets_are_skipped",
+    "tests/test_schem_layout.py::test_the_site_copy_of_a_wired_sheet_moves_text_off_a_part",
+    "tests/test_schem_layout.py::test_a_text_move_that_changes_the_netlist_is_undone",
     "tests/test_schem_layout.py::test_a_short_is_caught_before_the_gate",
     "tests/test_schem_layout.py::test_only_reference_and_value_show",
+    "tests/test_schem_layout.py::test_only_transistors_are_judged",
     "tests/test_schem_layout.py::test_redraw_is_the_same_every_time",
     "tests/test_schem_layout.py::test_redraw_keeps_connectivity_and_draws_wires",
     "tests/test_schem_layout.py::test_redrawn_board_has_no_close_wires_or_text_on_text",
+    "tests/test_schem_layout.py::test_transistors_are_drawn_upright",
     "tests/test_schem_layout.py::test_two_nets_never_share_a_wire_end",
     "tests/test_schem_layout.py::test_worse_erc_restores_every_sheet",
     "tests/test_workarounds.py::test_workarounds_table_matches_its_probes",
@@ -343,6 +354,18 @@ def _never_file_documents(monkeypatch, tmp_path_factory):
             if d and not os.access(os.path.join(d, "cc-docs"), os.X_OK)]
     monkeypatch.setenv("PATH", os.pathsep.join(dirs))
     assert shutil.which("cc-docs") is None
+
+
+@pytest.fixture(autouse=True)
+def _no_owner_distributor_keys(monkeypatch, tmp_path_factory):
+    """distributors.cred_env falls back to the bare key names and to the
+    owner's secrets folder: no test reads the owner's real DigiKey or Mouser
+    keys, so each sees an empty folder and no bare-name env var."""
+    for k in ("DIGIKEY_CLIENT_ID", "DIGIKEY_CLIENT_SECRET", "DIGIKEY_SANDBOX",
+              "MOUSER_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("HWDE_SECRETS_DIR",
+                       str(tmp_path_factory.mktemp("no-secrets")))
 
 
 @pytest.fixture(autouse=True)

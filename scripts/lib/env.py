@@ -593,7 +593,9 @@ def find_freerouting_jar() -> Path | None:
         if not p.exists():
             raise EnvError(f"{var} does not exist: {pin}")
         return p
-    jars = sorted(tools_dir().glob("freerouting/freerouting-*.jar"))
+    # newest by version, not by string: 2.10.0 > 2.2.0 (#1556)
+    jars = sorted(tools_dir().glob("freerouting/freerouting-*.jar"),
+                  key=lambda j: (parse_version(j.name), j.name))
     return jars[-1] if jars else None
 
 
@@ -605,6 +607,8 @@ def find_krt() -> Path | None:
     scripts sys.path-insert relative dirs, so callers must run them with
     cwd=plugins). Override with HWDE_KRT_DIR (the plugins dir; a release
     root or its parent, with plugins/ under it, is followed down to it).
+    KRT 0.24 moved its scripts to plugins/py_router, so a plugins dir with
+    no route_diff.py of its own but one there resolves to py_router.
     """
     pin, var = skill_env("KRT_DIR")
     if pin:
@@ -615,12 +619,22 @@ def find_krt() -> Path | None:
             down = sorted(p.glob("plugins")) + sorted(
                 p.glob("KiCadRoutingTools-*/plugins"))
             if down:
-                return down[-1]
-        return p
+                return _krt_scripts(down[-1])
+        return _krt_scripts(p)
     dirs = [d for sub in ("krt", "kicad-routing-tools")
             for d in tools_dir().glob(f"{sub}/KiCadRoutingTools-*/plugins")]
     dirs.sort(key=lambda d: parse_version(d.parent.name))
-    return dirs[-1] if dirs else None
+    return _krt_scripts(dirs[-1]) if dirs else None
+
+
+def _krt_scripts(plugins: Path) -> Path:
+    """The dir KRT's route scripts are in: plugins/ up to 0.19, its
+    py_router/ from 0.24 on."""
+    sub = plugins / "py_router"
+    if not (plugins / "route_diff.py").exists() and \
+            (sub / "route_diff.py").exists():
+        return sub
+    return plugins
 
 
 # ---------------------------------------------------------------- ngspice (optional)

@@ -49,6 +49,14 @@ INFO  Auto-router session completed: started with 40 unrouted nets, completed in
 
 # ---------------------------------------------------------------- pure: parse
 
+def test_parse_fr_log_unrouted_with_violations():
+    log = FR_LOG_PARTIAL.replace("(7 unrouted)",
+                                 "(7 unrouted and 2 violations)")
+    facts = routelib.parse_fr_log(log)
+    assert facts["unrouted"] == 7
+    assert facts["passes"][-1]["unrouted"] == 7
+    assert routelib.completion_fraction(facts) < 1.0
+
 def test_parse_fr_log_complete_run():
     facts = routelib.parse_fr_log(FR_LOG_COMPLETE)
     assert facts["session_completed"] is True
@@ -618,8 +626,9 @@ def test_route_probe_out_of_heap_is_a_clean_error(tmp_path, monkeypatch):
                         classmethod(lambda cls, f: type(
                             "BG", (), {"zones_of": lambda self: []})()))
     for name in ("_auto_power_layers", "_dsn_net_rules", "_dsn_layer_widths",
-                 "_dsn_hole_rules", "_dsn_merge_wires", "_dsn_barriers",
-                 "_export_dsn"):
+                 "_dsn_hole_rules", "_dsn_hdi_sites", "_dsn_fp_copper",
+                 "_dsn_merge_wires",
+                 "_dsn_barriers", "_export_dsn"):
         monkeypatch.setattr(route_auto, name, lambda *a, **k: [])
     monkeypatch.setattr(route_auto, "_closed_layers",
                         lambda *a, **k: ([], {}, []))
@@ -638,6 +647,44 @@ def _fake_fr(tmp_path, body):
     dsn = tmp_path / "b.dsn"
     dsn.write_text("x", encoding="utf-8")
     return [sys.executable, "-u", str(script)], dsn, tmp_path / "b.ses"
+
+
+def test_sigterm_to_the_caller_kills_the_freerouting_jvm(tmp_path):
+    """#1557: a bench that SIGTERMs route_auto on its own timeout left the
+    JVM running until Freerouting's job timeout."""
+    import os
+    import signal
+    import subprocess
+    import time
+    pid_file = tmp_path / "fr.pid"
+    cmd, dsn, ses = _fake_fr(tmp_path, (
+        "import os, sys, time\n"
+        f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+        "print('start', flush=True)\ntime.sleep(120)\n"))
+    caller = subprocess.Popen([sys.executable, "-c", (
+        "import sys\n"
+        f"sys.path[:0] = [{str(SCRIPTS)!r}, {str(SCRIPTS / 'lib')!r}]\n"
+        "import routelib\nfrom pathlib import Path\n"
+        f"routelib.run_freerouting(None, None, Path({str(dsn)!r}), "
+        f"Path({str(ses)!r}), cmd={cmd!r}, timeout=300, stall_s=300)\n")])
+    deadline = time.monotonic() + 30
+    while not pid_file.is_file() or not pid_file.read_text():
+        assert time.monotonic() < deadline and caller.poll() is None
+        time.sleep(0.05)
+    fr_pid = int(pid_file.read_text())
+    caller.send_signal(signal.SIGTERM)
+    rc = caller.wait(30)
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            os.kill(fr_pid, 0)
+        except ProcessLookupError:
+            break
+        if time.monotonic() > deadline:
+            os.kill(fr_pid, signal.SIGKILL)
+            pytest.fail("the fake Freerouting outlived its SIGTERMed caller")
+        time.sleep(0.05)
+    assert rc == 128 + signal.SIGTERM
 
 
 def test_run_freerouting_slow_but_progressing_is_not_killed(tmp_path):
@@ -686,6 +733,78 @@ def test_run_freerouting_silent_but_growing_ses_is_not_killed(tmp_path):
     facts = routelib.run_freerouting(None, None, dsn, ses, cmd=cmd,
                                      timeout=60, stall_s=3)
     assert not facts["timed_out"] and facts["rc"] == 0
+
+
+_HUNG_AFTER_SES = (
+    "import time\n"
+    "print('INFO  [X] Auto-router session completed with timeout: started "
+    "with 5 unrouted nets, completed in 1 seconds, final score: 905.0 "
+    "(2 unrouted)')\n"
+    "open('b.ses', 'w').write({ses!r})\n"
+    "time.sleep(120)\n")
+
+
+def test_run_freerouting_cli_hung_after_its_session_is_killed_and_kept(
+        tmp_path, monkeypatch):
+    """#1565: Freerouting 2.2.4's CLI could miss the end of a timed-out job
+    and never exit. Planted: a fake CLI that logs the timed-out session,
+    writes a whole SES and hangs. Past its job timeout plus the grace it
+    is killed long before the hard cap, and the session counts."""
+    import time
+    monkeypatch.setattr(routelib, "FR_SES_GRACE_S", 1)
+    cmd, dsn, ses = _fake_fr(tmp_path, _HUNG_AFTER_SES.format(
+        ses='(session "b"\n  (routes (resolution um 10))\n)\n'))
+    cmd += ["--router.job_timeout=00:00:01"]
+    t0 = time.monotonic()
+    facts = routelib.run_freerouting(None, None, dsn, ses, cmd=cmd,
+                                     timeout=60, stall_s=60)
+    assert time.monotonic() - t0 < 30
+    assert facts["kill_reason"] == "after_session"
+    assert facts["timed_out"] is False and facts["ses_written"]
+    assert facts["job_timeout_hit"] and facts["unrouted"] == 2
+
+
+def test_run_freerouting_half_written_session_is_not_cut_short(
+        tmp_path, monkeypatch):
+    """Quiet twin of #1565: a session still being written (its parens
+    open) is left to the hard cap, and so is a run with no job timeout."""
+    monkeypatch.setattr(routelib, "FR_SES_GRACE_S", 0)
+    cmd, dsn, ses = _fake_fr(tmp_path, _HUNG_AFTER_SES.format(
+        ses='(session "b"\n  (routes (resolution um 10)'))
+    facts = routelib.run_freerouting(
+        None, None, dsn, ses, cmd=cmd + ["--router.job_timeout=00:00:00"],
+        timeout=3, stall_s=60)
+    assert facts["kill_reason"] == "hard" and facts["timed_out"]
+    cmd, dsn, ses = _fake_fr(tmp_path, _HUNG_AFTER_SES.format(
+        ses='(session "b")\n'))
+    facts = routelib.run_freerouting(None, None, dsn, ses, cmd=cmd,
+                                     timeout=3, stall_s=60)
+    assert facts["kill_reason"] == "hard"
+    assert routelib._cmd_job_timeout(["x", "--router.job_timeout=01:02:03"]) \
+        == 3723
+
+
+def test_timeout_report_names_an_unwritten_session_apart():
+    """#1565: every rung's session ended at Freerouting's job timeout and
+    still no SES. More time would not help, so the kind is its own and the
+    reason drops the raise --timeout-s advice. Quiet twin: one rung killed
+    mid-run keeps route_timeout."""
+    rung = {"rung": 1, "passes": 3, "unrouted": 4, "timed_out": True,
+            "kill_reason": "hard", "ses_written": False,
+            "job_timeout_hit": True}
+    rep = route_auto._timeout_report(Path("b.kicad_pcb"),
+                                     [rung, dict(rung, rung=2)], 60,
+                                     Path("w"), "the KRT fallback is off")
+    (v,) = rep["violations"]
+    assert v["kind"] == "route_session_unwritten"
+    assert "#1565" in rep["facts"]["nothing_to_judge"]
+    assert "--timeout-s" not in rep["facts"]["nothing_to_judge"]
+    assert [r["job_timeout_hit"] for r in v["rungs"]] == [True, True]
+    rep = route_auto._timeout_report(
+        Path("b.kicad_pcb"), [rung, dict(rung, rung=2, job_timeout_hit=False)],
+        60, Path("w"), "the KRT fallback is off")
+    assert rep["violations"][0]["kind"] == "route_timeout"
+    assert "--timeout-s" in rep["facts"]["nothing_to_judge"]
 
 
 def test_run_freerouting_interrupt_kills_the_process(tmp_path, monkeypatch):
@@ -891,6 +1010,84 @@ def test_escape_drop_keeps_an_enclosed_fine_balls_escape(tmp_path):
     assert [d["ball"] for d in esc(0.8, 2, 2, "c3w")] == ["C3"]
 
 
+def test_stub_trim_may_cut_escape_copper_but_not_a_hand_route(tmp_path):
+    """#1531, planted fault: /S0_0's dog-bone was laid before routing, so
+    5d's protect set shielded it and the failed stub stayed: _escape_pre
+    picks it out (its island reaches one pad, a ball) so 5d may trim it,
+    and once it is gone _trimmed_pre drops it from the lost-copper audit.
+    Quiet twin: a hand route from the same kind of dog-bone (/S1_1) to
+    J1's pad reaches two pads and stays protected and audited."""
+    bg0 = geom.BoardGeom.from_file(_escaped(tmp_path))
+    j1 = [p for p in bg0.pads_of(net="/S1_1") if p.ref == "J1"][0]
+    u1 = [p for p in bg0.pads_of(net="/S1_1") if p.ref == "U1"][0]
+    (x, y) = u1.center
+    hand = (_seg(x, y, x + 0.4, y + 0.4, "/S1_1", "hand-s")
+            + _seg(x + 0.4, y + 0.4, j1.center[0], j1.center[1], "/S1_1",
+                   "hand-j"))
+    before = _escaped(tmp_path, hand, name="h")
+    bg = geom.BoardGeom.from_file(before)
+    pre = route_auto._preexisting(bg)
+    esc = route_auto._escape_pre(pre, bg)
+    assert [v[0] for v in esc["vias"]] == ["/S0_0"]
+    assert [t[0] for t in esc["tracks"]] == ["/S0_0"]
+    protect = (route_auto._protect_uuids(pre, bg)
+               - route_auto._protect_uuids(esc, bg))
+    assert {"hand-s", "hand-j"} <= protect
+    assert not {"esc-s", "esc-v"} & protect
+    # 5d trims the dog-bone: the audit no longer counts it lost
+    from test_route_escape import board
+    after = geom.BoardGeom.from_file(board(tmp_path, extra=hand, name="a"))
+    assert len(route_auto._lost_preexisting(pre, after)) == 2
+    pre2, k = route_auto._trimmed_pre(pre, esc, bg, after)
+    assert k == 2 and route_auto._lost_preexisting(pre2, after) == []
+    assert len(pre2["tracks"]) == len(pre["tracks"]) - 1
+    # nothing cut: pre comes back as it was
+    assert route_auto._trimmed_pre(pre, esc, bg, bg) == (pre, 0)
+
+
+def test_needs_hdi_takes_inner_balls_of_a_dense_field_off_unrouted(
+        tmp_path):
+    """#1539, planted fault (the 4-layer bench's U2): a 0.5 mm field
+    of 0.25 mm pads fails street, gap and channel at the 0.45/0.2 via
+    floor, on a stack with no HDI spans and paid via-in-pad, so its
+    unrouted inner balls (/S1_1 ring 1, /S2_2 ring 2) are "needs HDI",
+    not unrouted. Quiet twin: an unrouted outer-ring ball (/S0_3) of the
+    same field stays unrouted - a track can leave it on the top layer."""
+    from test_route_escape import board
+    pcb = board(tmp_path, pitch=0.5, pad=0.25, name="hd")
+    bg = geom.BoardGeom.from_file(pcb)
+    got = route_auto._needs_hdi(bg, pcb.with_suffix(".kicad_pro"),
+                                ["/S0_3", "/S1_1", "/S2_2"])
+    assert [(h["net"], h["ball"], h["ring"]) for h in got] \
+        == [("/S1_1", "B2", 1), ("/S2_2", "C3", 2)]
+    assert "gap" in got[0]["why"] and "channel" in got[0]["why"]
+
+
+def test_needs_hdi_leaves_coarse_hdi_and_via_in_pad_boards_unrouted(
+        tmp_path, monkeypatch):
+    """#1539, quiet twins: the same inner balls stay unrouted on a
+    0.8 mm field (a dog-bone fits), on 6 layers (filled via-in-pad is
+    free there) and on a board whose stack is an HDI build (microvias in
+    the pad); nothing unrouted is nothing."""
+    from test_route_escape import board
+    nets = ["/S1_1", "/S2_2"]
+
+    def hdi(**kw):
+        pcb = board(tmp_path, **kw)
+        return route_auto._needs_hdi(geom.BoardGeom.from_file(pcb),
+                                     pcb.with_suffix(".kicad_pro"), nets)
+    assert hdi(pitch=0.8, pad=0.35, name="co") == []
+    assert hdi(pitch=0.5, pad=0.25, layers=6, name="l6") == []
+    pcb = board(tmp_path, pitch=0.5, pad=0.25, name="b4")
+    bg = geom.BoardGeom.from_file(pcb)
+    assert route_auto._needs_hdi(bg, pcb.with_suffix(".kicad_pro"), []) \
+        == []
+    monkeypatch.setattr(route_auto.hdilib, "board_build",
+                        lambda bg, name=None: ("HDI-6", {"hdi": True}))
+    assert route_auto._needs_hdi(bg, pcb.with_suffix(".kicad_pro"),
+                                 nets) == []
+
+
 def test_maze_wide_rip_runs_when_a_pad_needs_up_to_six_nets():
     """#1374: the maze's last pass left U2 /B5_2 refused for the count
     (rip_over_budget 6): the maze runs once more with a budget of 6. Quiet
@@ -1036,3 +1233,223 @@ def test_merged_wires_come_out_in_one_order_however_the_track_was_split(
     ta, tb = a.read_text(), b.read_text()
     assert sorted(ta.splitlines()) == sorted(tb.splitlines())
     assert ta == tb
+
+
+def test_krt_finish_batches_keep_progress_and_skip_ripup():
+    """linux-computer: one KRT process for the 151 finish nets grew to
+    3.2 GB, hit its 600 s cap and the whole pass was thrown away. Planted:
+    30 nets go in 3 batches without rip-up, the third runs out of time,
+    and the first two stand. Quiet twin: 12 nets run as the one call they
+    always were (no --max-ripup), and a first batch that fails raises as
+    before."""
+    nets = [f"/N{i}" for i in range(30)]
+    batches = route_auto._krt_batches(nets)
+    assert [len(b) for b in batches] == [12, 12, 6]
+    calls, adopted = [], []
+
+    def run(fail_at):
+        def f(extra, t):
+            calls.append(extra)
+            if len(calls) == fail_at:
+                raise CheckError("KRT route.py timed out after 600s")
+        return f
+    ran = route_auto._krt_run_batches(
+        run(3), batches, ["--layers", "F.Cu"], {"/N13": 0.4}, 600,
+        on_done=lambda: adopted.append(1))
+    assert ran == {"total": 3, "done": 2, "nets_done": 24,
+                   "cut": "KRT route.py timed out after 600s"}
+    assert len(adopted) == 2
+    assert all(c[-2:] == ["--max-ripup", "0"] for c in calls)
+    assert calls[1][calls[1].index("--power-nets") + 1] == "/N13"
+    assert "--power-nets" not in calls[0]
+
+    calls.clear()
+    one = route_auto._krt_batches(nets[:12])
+    ran = route_auto._krt_run_batches(run(0), one, [], {"/N3": 0.4}, 600,
+                                      on_done=lambda: None)
+    assert ran == {"total": 1, "done": 1, "nets_done": 12}
+    assert calls == [["--nets", *nets[:12], "--power-nets", "/N3",
+                      "--power-nets-widths", "0.4",
+                      "--no-power-tap-neckdown"]]
+    calls.clear()
+    with pytest.raises(CheckError):
+        route_auto._krt_run_batches(run(1), batches, [], {}, 600,
+                                    on_done=lambda: None)
+
+
+def test_maze_retries_stop_at_the_finish_deadline():
+    """linux-computer: the maze finish ran its rip round, the no-rip retry
+    and the wide-rip round, 35 min each, with no deadline. Planted: past
+    --finish-s the retries are skipped and say so. Quiet twin: before the
+    deadline both retries run as before."""
+    import time as _t
+    calls = []
+
+    def maze(rip_board, rip_nets=4):
+        calls.append((rip_board, rip_nets))
+        return {"kept": False, "rip_split_undone": {"/A": [0]},
+                "passes": [{"connections": [
+                    {"net": "/B", "status": "failed",
+                     "rip_over_budget": 5}]}]}
+    past = _t.monotonic() - 1
+    f = route_auto._maze_no_rip_retry(maze, past)
+    assert calls == [(True, 4)] and f["deadline_skipped"] == ["no_rip_retry"]
+    assert route_auto._maze_wide_rip(maze, f, past) is None
+    # both skips stay in the facts: wide_rip no longer overwrites the first
+    assert f["deadline_skipped"] == ["no_rip_retry", "wide_rip"]
+    assert len(calls) == 1
+
+    calls.clear()
+    later = _t.monotonic() + 3600
+    f = route_auto._maze_no_rip_retry(maze, later)
+    assert calls == [(True, 4), (False, 4)]
+    assert "deadline_skipped" not in f
+    assert route_auto._maze_wide_rip(maze, f, later) is not None
+    assert calls[-1] == (True, route_auto.WIDE_RIP_NETS)
+
+
+_DSN6 = ("(pcb x\n  (resolution um 10)\n  (unit um)\n  (structure\n"
+         + "".join(f"    (layer {ly} (type signal))\n" for ly in
+                   ("F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "B.Cu"))
+         + "    (rule (width 100) (clearance 100))\n  )\n"
+         "  (library)\n)\n")
+
+
+def test_hdi_sites_hold_the_fine_fields_microvia_landings(tmp_path,
+                                                          monkeypatch):
+    """#1708: on an HDI build with no spans offered, every netted ball of a
+    0.5 mm field whose pad holds no via gets a keepout on In1 (F.Cu-In1
+    microvia, 0.25 + 2 x 0.1 clearance); a ball holding its via is left."""
+    from test_route_escape import _via, board
+    hd = "JLCH06161HN1-1078"
+    entry = route_auto.hdilib.load_stackups()[hd]
+    monkeypatch.setattr(route_auto.hdilib, "board_build",
+                        lambda bg, name=None: (hd, entry))
+    pcb = board(tmp_path, pitch=0.5, pad=0.25, layers=6, name="h6")
+    bg = geom.BoardGeom.from_file(pcb)
+    balls = [p for p in bg.pads_of() if p.ref == "U1" and p.net]
+    x, y = balls[0].center
+    pcb = board(tmp_path, pitch=0.5, pad=0.25, layers=6, name="h6v",
+                extra=_via(x, y, balls[0].net, "vip", size=0.25, drill=0.1))
+    bg = geom.BoardGeom.from_file(pcb)
+    dsn = tmp_path / "b.dsn"
+    dsn.write_text(_DSN6)
+    got = route_auto._dsn_hdi_sites(dsn, bg)
+    assert got == {"balls": {"U1": len(balls) - 1},
+                   "keepouts": len(balls) - 1}
+    text = dsn.read_text()
+    assert text.count('(circle In1.Cu 450.0 ') == len(balls) - 1
+    assert "(circle F.Cu" not in text and "(circle In4.Cu" not in text
+    assert f"{x * 1000:.1f} {-y * 1000:.1f}))" not in text
+
+
+def test_hdi_sites_quiet_on_standard_coarse_or_offered_builds(tmp_path,
+                                                             monkeypatch):
+    """Quiet twins: a standard build, a 0.8 mm field and a build whose
+    spans Freerouting is offered leave the DSN alone."""
+    from test_route_escape import board
+    dsn = tmp_path / "b.dsn"
+    dsn.write_text(_DSN6)
+    fine = geom.BoardGeom.from_file(
+        board(tmp_path, pitch=0.5, pad=0.25, layers=6, name="f6"))
+    assert route_auto._dsn_hdi_sites(dsn, fine) == {}
+    hd = "JLCH06161HN1-1078"
+    entry = route_auto.hdilib.load_stackups()[hd]
+    monkeypatch.setattr(route_auto.hdilib, "board_build",
+                        lambda bg, name=None: (hd, entry))
+    coarse = geom.BoardGeom.from_file(
+        board(tmp_path, pitch=0.8, pad=0.35, layers=6, name="c6"))
+    assert route_auto._dsn_hdi_sites(dsn, coarse) == {}
+    monkeypatch.setattr(route_auto, "OFFER_SPANS", True)
+    assert route_auto._dsn_hdi_sites(dsn, fine) == {}
+    assert dsn.read_text() == _DSN6
+
+
+# ============================================================ pure: footprint copper keepouts
+
+class _FakePad:
+    def __init__(self, ref, layer, box):
+        from shapely.geometry import box as _box
+        self.ref, self._layer, self.poly = ref, layer, _box(*box)
+
+    def on(self, layer):
+        return layer == self._layer
+
+
+def _fp_copper_bg(copper, pads):
+    from types import SimpleNamespace
+    return SimpleNamespace(fp_copper=copper,
+                           pads_of=lambda **_: list(pads))
+
+
+def test_dsn_fp_copper_walls_jumper_bridge_less_its_pads(tmp_path):
+    """ulx3s RP1 (`*_Jumper_NC`): the bridge between the two pads becomes a
+    keepout on its layer; the jumper's own pads are cut out of it so their
+    nets still land, and copper on the other side's pads is left alone."""
+    from shapely.geometry import box
+    dsn = tmp_path / "b.dsn"
+    dsn.write_text(_DSN_FPC, encoding="utf-8")
+    pads = [_FakePad("RP1", "F.Cu", (0, 0, 1, 1)),
+            _FakePad("RP1", "F.Cu", (2, 0, 3, 1)),
+            _FakePad("U9", "F.Cu", (5, 5, 6, 6))]
+    bg = _fp_copper_bg([{"ref": "RP1", "layer": "F.Cu", "nets": frozenset(),
+                         "shape": box(0.5, 0.25, 2.5, 0.75)}], pads)
+    facts = route_auto._dsn_fp_copper(dsn, bg)
+    assert facts == {"refs": ["RP1"], "keepouts": 1}
+    text = dsn.read_text(encoding="utf-8")
+    m = __import__("re").search(
+        r'\(keepout "aiee_fp_copper" \(polygon F\.Cu 0 ([^)]*)\)\)', text)
+    nums = [float(v) for v in m.group(1).split()]
+    xs = nums[0::2]
+    assert min(xs) == pytest.approx(1000.0) and max(xs) == pytest.approx(2000.0)
+
+
+def test_dsn_fp_copper_splits_ring_around_a_pad(tmp_path):
+    """A copper ring round a pad (a guard ring graphic) has a hole the DSN
+    polygon can't carry; it is split into hole-free halves so the keepout
+    never covers the pad inside."""
+    from shapely.geometry import Point, Polygon, box
+    dsn = tmp_path / "b.dsn"
+    dsn.write_text(_DSN_FPC, encoding="utf-8")
+    ring = box(0, 0, 4, 4).difference(box(1, 1, 3, 3))
+    bg = _fp_copper_bg([{"ref": "X1", "layer": "B.Cu", "nets": frozenset(),
+                         "shape": ring}], [])
+    facts = route_auto._dsn_fp_copper(dsn, bg)
+    assert facts["keepouts"] == 2
+    text = dsn.read_text(encoding="utf-8")
+    for m in __import__("re").finditer(r"\(polygon B\.Cu 0 ([^)]*)\)", text):
+        v = [float(t) / 1000 for t in m.group(1).split()]
+        poly = Polygon(list(zip(v[0::2], [-y for y in v[1::2]])))
+        assert not poly.contains(Point(2, 2))
+        assert poly.area == pytest.approx(6.0, rel=0.01)
+
+
+def test_dsn_fp_copper_quiet_without_graphics(tmp_path):
+    """Quiet twin: a board with no footprint copper leaves the DSN alone."""
+    dsn = tmp_path / "b.dsn"
+    dsn.write_text(_DSN_FPC, encoding="utf-8")
+    assert route_auto._dsn_fp_copper(dsn, _fp_copper_bg([], [])) == {}
+    assert dsn.read_text(encoding="utf-8") == _DSN_FPC
+
+
+_DSN_FPC = """(pcb "/x/b.dsn"
+  (parser
+    (string_quote ")
+    (space_in_quoted_tokens on)
+  )
+  (resolution um 10)
+  (unit um)
+  (structure
+    (layer F.Cu
+      (type signal)
+    )
+    (layer B.Cu
+      (type signal)
+    )
+    (rule
+      (width 200)
+      (clearance 127)
+    )
+  )
+)
+"""

@@ -15,12 +15,19 @@ It reads, all read-only:
   fab/prebuy.csv                Extended parts to pre-buy for the build
                                 (bom_cpl.py); absent -> a `todo`
   kicad/parts.json              LCSC / MPN / basic flag / unit price
+                                (else parts/parts.json, where lib_pull
+                                writes it, as the dfm gate reads it)
   reports/bom_cpl.json          rotation corrections to eyeball in JLC preview
   fab/quote.json                estimated cost matrix   (order_quote.py)
   reports/schematic.pdf         the schematic export    (kc.py sch-pdf)
   reports/cost.json             model cost of generating the board, total
                                 and by hwde step        (gen_cost.py)
   requirements.md, architecture/*.md, reports/*_top.png  prose + renders
+  architecture/stackup.md, fab/attestation.json
+                                the copper weight to order at, outer and
+                                inner (releaselib.design_copper; #1606):
+                                the attestation's bound weight, else the
+                                stackup's Chosen section
   ../register.yaml              the board's part number PCB-NNNN-R, if the
                                 boards register lists it (lib/boardreg.py);
                                 `part_number` is null otherwise and
@@ -35,7 +42,10 @@ workspace's registry overrides), the same way the gates find them.
 Exit 0 "pass"       every required fact is present.
 Exit 1 "violations" the fab package is incomplete (no zip / BOM / CPL / board
                     name) - the guide cannot be written yet; `missing` says what.
-                    With --render, a failed render is one too.
+                    With --render, a failed render is one too. So is a
+                    stackup.md that names a copper weight the facts cannot
+                    carry, or one the attestation contradicts: a web order
+                    would be placed at the site's default weight.
                     A missing quote, schematic PDF, pre-buy list, generation
                     cost or fresh render is a `todo` with the command that
                     makes it, not a violation.
@@ -56,7 +66,7 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
-from lib import boardreg, statelib  # noqa: E402
+from lib import boardreg, releaselib, statelib  # noqa: E402
 
 GATES_SHOWN = ("erc", "place", "drc_routed", "verify", "sim", "dfm")
 
@@ -207,6 +217,12 @@ def collect(ws: Path, do_render: bool = False) -> dict:
         missing.append("state.json board name")
 
     pcb, sch = kind("pcb"), kind("sch")
+    # parts.json where the artifact kind says (kicad/), else where lib_pull
+    # and the pipeline write it (parts/): the same two places, in the same
+    # order, the dfm gate tries (gate.py).
+    parts_p = kind("parts")
+    if not parts_p.is_file() and (ws / "parts" / "parts.json").is_file():
+        parts_p = ws / "parts" / "parts.json"
     zip_p, bom_p, cpl_p = kind("gerbers"), kind("bom"), kind("cpl")
     bom_full_p = kind("bom_full")
     for label, p in (("gerber zip", zip_p), ("BOM.csv", bom_p),
@@ -214,7 +230,7 @@ def collect(ws: Path, do_render: bool = False) -> dict:
         if not p.is_file():
             missing.append(f"{label} ({_rel(ws, p)}) - run the dfm-check recipe")
 
-    parts = load_parts_index(kind("parts"))
+    parts = load_parts_index(parts_p)
     lines = bom_lines(bom_full_p, bom_p, parts) if (
         bom_full_p.is_file() or bom_p.is_file()) else []
     placed = [ln for ln in lines
@@ -254,7 +270,7 @@ def collect(ws: Path, do_render: bool = False) -> dict:
     elif bom_p.is_file():
         todo.append({"fact": "pre-buy list",
                      "cmd": f"scripts/bom_cpl.py --pcb {_rel(ws, pcb)} "
-                            f"--parts {_rel(ws, kind('parts'))} "
+                            f"--parts {_rel(ws, parts_p)} "
                             f"--out-dir {_rel(ws, bom_p.parent)}"})
 
     quote_p = ws / "fab" / "quote.json"
@@ -264,7 +280,7 @@ def collect(ws: Path, do_render: bool = False) -> dict:
     else:
         todo.append({"fact": "cost estimate",
                      "cmd": f"scripts/order_quote.py --pcb {_rel(ws, pcb)} "
-                            f"--parts {_rel(ws, kind('parts'))} --assembly "
+                            f"--parts {_rel(ws, parts_p)} --assembly "
                             f"--out {_rel(ws, quote_p)}"})
 
     cost_p = ws / "reports" / "cost.json"
@@ -318,6 +334,15 @@ def collect(ws: Path, do_render: bool = False) -> dict:
     decisions = [d.get("text") or d.get("decision")
                  for d in state.get("decisions") or [] if isinstance(d, dict)]
 
+    copper = releaselib.design_copper(ws)
+    if copper["problem"]:
+        missing.append(f"copper weight: {copper['problem']}")
+    elif copper["outer_oz"] is None:
+        todo.append({"fact": "copper weight",
+                     "cmd": "write architecture/stackup.md with a `## Chosen "
+                            "stackup` section naming the stackup id (or its "
+                            "weight, e.g. _1oz)"})
+
     pn, pn_why = boardreg.part_number(ws)
 
     return {
@@ -347,6 +372,7 @@ def collect(ws: Path, do_render: bool = False) -> dict:
         "bom_counts": {"lines": len(lines), "placed_lines": len(placed),
                        "unique_parts": counts},
         "parts_cost_per_board": parts_cost,
+        "copper": {k: copper[k] for k in ("outer_oz", "inner_oz", "source")},
         "rotation_corrections": rotations,
         "render": rendered,
         "prebuy": prebuy,

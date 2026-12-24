@@ -27,7 +27,7 @@ SHA = re.compile(r"[0-9a-f]{64}")
 
 def test_every_download_is_pinned():
     for sha in (tools.KICAD_SHA, tools.FR_SHA, tools.KRT_ZIP[1], tools.KRT_SO[1], tools.JRE_SHA, tools.UV_SHA,
-                *tools.XVFB_SHA):
+                tools.JRE_ARM[1], tools.UV_ARM[1], *tools.XVFB_SHA):
         assert SHA.fullmatch(sha)
     names = [Path(path).name for _, path, _, _ in tools.XVFB_DEBS]
     assert len(set(names)) == len(names)  # they share one download folder
@@ -36,6 +36,15 @@ def test_every_download_is_pinned():
         assert size > 0 and SHA.fullmatch(sha)
     for mirror in tools.DEBIAN_MIRRORS:
         assert mirror.startswith("https://") and "{archive}" in mirror and "{path}" in mirror
+
+
+def test_tools_py_runs_as_a_command(tmp_path):
+    """Its docstring gives the call as `tools.py [DIR]`, so it carries a shebang and the exec bit (#1765)."""
+    exe = ROOT / "bin" / "tools.py"
+    assert exe.read_text().startswith("#!/usr/bin/env python3\n")
+    assert os.access(exe, os.X_OK)
+    r = subprocess.run([str(exe), "--check", str(tmp_path)], capture_output=True, text=True)
+    assert r.returncode in (0, 1), r.stderr
 
 
 def test_check_reports_missing_in_an_empty_dir(tmp_path):
@@ -72,6 +81,13 @@ def _fresh_account(monkeypatch, tmp_path):
     monkeypatch.setenv("PATH", str(empty))
     monkeypatch.setenv("HIVE_TOOLS", str(tmp_path / "no-shared-tools"))
     monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("HWDE_KICAD_CLI", raising=False)
+    _machine(monkeypatch, "x86_64")  # what it fetches depends on it; the tests that want aarch64 say so
+
+
+def _machine(monkeypatch, machine, system="Linux"):
+    monkeypatch.setattr(tools.platform, "machine", lambda: machine)
+    monkeypatch.setattr(tools.platform, "system", lambda: system)
 
 
 def test_check_sees_the_uv_and_xvfb_it_fetched(tmp_path, monkeypatch):
@@ -202,8 +218,8 @@ def test_install_puts_uv_where_the_wrapper_looks(tmp_path, monkeypatch):
 
 def test_kicads_unpack_is_capped_and_a_callers_cap_wins(tmp_path, monkeypatch):
     """The AppImage's runtime sizes its DwarFS cache from the machine's free memory, not the job's cgroup:
-    on 2026-12-02 the unpack was OOM-killed in a 1500 MB cgroup. The install caps it; a caller's own
-    DWARFS_* values still win."""
+    on 2026-12-02 the unpack was OOM-killed in a 1500 MB cgroup. The install caps it and has its allocator
+    return freed memory at once; a caller's own values still win."""
     _fresh_account(monkeypatch, tmp_path)
     seen = tmp_path / "seen"
     app = f"""#!{sys.executable}
@@ -213,7 +229,7 @@ os.makedirs("AppDir/bin")
 open("AppDir/bin/kicad-cli", "w").close()
 os.symlink("AppDir", "squashfs-root")
 with open(os.environ["SEEN"], "a") as f:
-    f.write(os.environ.get("DWARFS_CACHESIZE", "-") + " " + os.environ.get("DWARFS_WORKERS", "-") + "\\n")
+    f.write(" ".join(os.environ.get(v, "-") for v in ("DWARFS_CACHESIZE", "DWARFS_WORKERS", "MALLOC_CONF")) + "\\n")
 """.encode()
 
     def fetch(url, dest, sha):
@@ -231,9 +247,10 @@ with open(os.environ["SEEN"], "a") as f:
     tools.install(d, only="kicad")
     assert tools.have(d)["kicad"]
     shutil.rmtree(d / f"kicad-{tools.KICAD}")
-    monkeypatch.setenv("DWARFS_CACHESIZE", "8M")
+    monkeypatch.setenv("DWARFS_CACHESIZE", "4M")
+    monkeypatch.setenv("MALLOC_CONF", "narenas:1")
     tools.install(d, only="kicad")
-    assert seen.read_text().splitlines() == ["32M 1", "8M 1"]
+    assert seen.read_text().splitlines() == ["8M 1 dirty_decay_ms:0,muzzy_decay_ms:0", "4M 1 narenas:1"]
 
 
 def test_install_fetches_xvfb_even_with_a_display(tmp_path, monkeypatch):
@@ -419,3 +436,109 @@ def test_wrapper_puts_a_fetched_xvfb_on_path_when_the_system_has_none(tmp_path, 
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     assert log.read_text().split(":")[0] == str(sysbin if system_x else xbin)
+
+
+@pytest.mark.parametrize("system,machine,want", [("Linux", "x86_64", "x86_64"), ("Linux", "AMD64", "x86_64"),
+                                                 ("Linux", "aarch64", "aarch64"), ("Linux", "arm64", "aarch64"),
+                                                 ("Darwin", "arm64", None), ("Windows", "AMD64", None),
+                                                 ("Linux", "riscv64", None)])
+def test_arch(monkeypatch, system, machine, want):
+    _machine(monkeypatch, machine, system)
+    assert tools.arch() == want
+
+
+def test_elsewhere_it_installs_nothing_and_says_what_to_do(tmp_path, monkeypatch):
+    _fresh_account(monkeypatch, tmp_path)
+    _machine(monkeypatch, "AMD64", "Windows")
+    with pytest.raises(SystemExit, match="WSL 2.*HWDE_KICAD_CLI"):
+        tools.install(tmp_path / "tools")
+    assert not (tmp_path / "tools").exists()
+
+
+def _kicad_cli(path: Path, version: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\n[ \"$1\" = version ] && echo {version}\n")
+    path.chmod(0o755)
+
+
+def test_on_aarch64_the_systems_kicad_10_is_the_kicad(tmp_path, monkeypatch):
+    _fresh_account(monkeypatch, tmp_path)
+    d = tmp_path / "tools"
+    _kicad_cli(tmp_path / "empty-path" / "kicad-cli", "9.0.4")
+    assert not tools.have(d)["kicad"]
+    _machine(monkeypatch, "aarch64")
+    assert not tools.have(d)["kicad"]  # a KiCad 9 doesn't count
+    _kicad_cli(tmp_path / "empty-path" / "kicad-cli", "10.0.8")
+    assert tools.have(d)["kicad"]
+    _machine(monkeypatch, "x86_64")
+    assert not tools.have(d)["kicad"]  # x86_64 fetches its own pinned one, as before
+
+
+def test_on_aarch64_it_fetches_the_arm_builds_and_prints_the_root_steps(tmp_path, monkeypatch, capsys):
+    """No aarch64 AppImage or Debian amd64 Xvfb is fetched: their root steps are printed. The Java and uv are
+    the arm64 builds; with no cargo, KiCadRoutingTools is left out, not half-installed."""
+    _fresh_account(monkeypatch, tmp_path)
+    _machine(monkeypatch, "aarch64")
+    got = []
+    java = b"#!/bin/sh\necho 'openjdk version \"25.0.5.1\" 2026-10-20 LTS' >&2\n"
+
+    def fetch(url, dest, sha):
+        got.append((url, sha))
+        if url == tools.JRE_ARM[0]:
+            with tarfile.open(dest, "w:gz") as tf:
+                ti = tarfile.TarInfo("jdk-25.0.5.1+2-jre/bin/java")
+                ti.size, ti.mode = len(java), 0o755
+                tf.addfile(ti, io.BytesIO(java))
+        elif url == tools.UV_ARM[0]:
+            with tarfile.open(dest, "w:gz") as tf:
+                for name in ("uv", "uvx"):
+                    ti = tarfile.TarInfo(f"uv-aarch64-unknown-linux-gnu/{name}")
+                    ti.size, ti.mode = 3, 0o644
+                    tf.addfile(ti, io.BytesIO(b"uv\n"))
+        elif url.endswith(".zip"):
+            import zipfile
+            with zipfile.ZipFile(dest, "w") as z:
+                z.writestr("plugins/rust_router/Cargo.toml", "")
+                z.writestr("plugins/route.py", "")
+        else:
+            dest.write_bytes(b"jar")
+
+    monkeypatch.setattr(tools, "fetch", fetch)
+    monkeypatch.setattr(tools, "fetch_any", lambda *a: pytest.fail("fetched Debian's amd64 Xvfb on aarch64"))
+    d = tmp_path / "tools"
+    tools.install(d)
+    out = capsys.readouterr().out
+    assert tools.ARM_KICAD_STEP in out and tools.ARM_XVFB_STEP in out and "no cargo" in out
+    assert tools.KICAD_URL not in [u for u, _ in got] and tools.KRT_BASE + tools.KRT_SO[0] not in [u for u, _ in got]
+    assert tools.JRE_ARM in got and tools.UV_ARM in got
+    h = tools.have(d)
+    assert h["java"] and h["uv"] and h["freerouting"]
+    assert not h["kicad"] and not h["xvfb"] and not h["krt"]
+    assert not (d / "kicad-routing-tools").exists()
+
+
+def test_on_aarch64_the_router_is_built_with_cargo(tmp_path, monkeypatch):
+    _fresh_account(monkeypatch, tmp_path)
+    _machine(monkeypatch, "aarch64")
+    cargo = tmp_path / "empty-path" / "cargo"
+    cargo.write_text(f"""#!{sys.executable}
+import os, sys
+assert sys.argv[1:] == ["build", "--release"] and os.path.exists("Cargo.toml"), sys.argv
+out = os.path.join(os.environ["CARGO_TARGET_DIR"], "release")
+os.makedirs(out)
+open(os.path.join(out, "libgrid_router.so"), "w").write("so\\n")
+""")
+    cargo.chmod(0o755)
+
+    def fetch(url, dest, sha):
+        assert url == tools.KRT_BASE + tools.KRT_ZIP[0]
+        import zipfile
+        with zipfile.ZipFile(dest, "w") as z:
+            z.writestr("plugins/rust_router/Cargo.toml", "")
+
+    monkeypatch.setattr(tools, "fetch", fetch)
+    d = tmp_path / "tools"
+    tools.install(d, only="krt")
+    rr = d / "kicad-routing-tools" / f"KiCadRoutingTools-{tools.KRT_VER}" / "plugins" / "rust_router"
+    assert (rr / "grid_router.so").read_text() == "so\n" and (rr / "grid_router-linux-aarch64.so").exists()
+    assert tools.have(d)["krt"]

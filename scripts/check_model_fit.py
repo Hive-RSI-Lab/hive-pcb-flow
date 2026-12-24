@@ -70,6 +70,30 @@ Findings, one per footprint per kind, kind:
                      facts mount_heights_not_judged. The check measures the
                      model against the stated figure only: a stated figure
                      that is itself wrong passes.
+  model_height_mismatch
+                     warning (#1592): the model's top, above the board on
+                     its own side, and the ordered part's height in
+                     parts.json (its LCSC attribute Height Above Board,
+                     Height - Seated (Max) or Height; the largest figure of
+                     a range) differ by more than HEIGHT_TOL_MM. The model
+                     is the height the render, the STEP and the enclosure
+                     see. The row is found by its refdes, else by the
+                     footprint's LCSC field. A part whose row states no
+                     such height is not judged (counted in facts), nor is a
+                     model already found floating or in the board.
+  model_step_off     warning (#1657), one per model file: the board names a
+                     .wrl and the .step of the same name beside it, which
+                     the STEP export swaps in, stands MIN_SHIFT_MM or more
+                     elsewhere, is turned, or is another body, so the
+                     enclosure is fitted to a part that isn't there.
+                     step_refit.py moves it. KiCad's own library is not
+                     judged; a pair that can't be compared is in facts
+                     step_not_judged.
+  model_case_mismatch
+                     warning (#1592): the model's file name names one chip
+                     case (0402, or 1005Metric read as 0402) and the
+                     ordered part's parts.json package names another.
+                     Either side naming no case, or two, is not judged.
 A model with no file on disk is check_model_paths' / render's concern, and a
 hidden one is never drawn: both are skipped (counted in the report's facts).
 
@@ -77,12 +101,15 @@ The repair belongs in the footprint library (fix the (model) there and
 update the board from it, so the next update doesn't bring the old one
 back); `fit` in each finding is the (offset)/(rotate) to write.
 
-CLI: --pcb board.kicad_pcb [--constraints constraints.json] [--out report.json]
+CLI: --pcb board.kicad_pcb [--constraints constraints.json]
+     [--parts DIR|parts.json] [--out report.json]  (parts.json is otherwise
+     looked for beside the board, in parts/ there, and in ../parts/)
      exit 0 pass / 1 violations / 2 error, per SPEC section 6.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 import re
@@ -127,6 +154,16 @@ EDGE_SLIDE_MM = 2.0      # mm: the farthest an edge fit slides a model out
 LIB_BOARD_MM = 1.6       # a library footprint's board: 1.6 mm thick
 MOUNT_AREA_FRAC = 0.2    # a body underside covers this share of the xy box
 MOUNT_DATUMS = ("body_underside", "lead_protrusion")
+HEIGHT_TOL_MM = 0.3      # mm: model top against the part's stated height
+# LCSC attributes that state the part's height above the board, best first
+# ("Insulation Height" is a header's plastic, "Length" a footprint side)
+HEIGHT_ATTRS = ("height above board", "height - seated (max)", "height")
+CHIP_CASES = ("01005", "0201", "0402", "0603", "0805", "1206", "1210", "1806",
+              "1808", "1812", "2010", "2220", "2512")
+METRIC_CASE = {"0402": "01005", "0603": "0201", "1005": "0402", "1608": "0603",
+               "2012": "0805", "3216": "1206", "3225": "1210", "4516": "1806",
+               "4520": "1808", "4532": "1812", "5025": "2010", "5750": "2220",
+               "6332": "2512"}
 
 
 def _sval(x) -> str:
@@ -879,11 +916,149 @@ def judge_mount(entry: dict, mesh, offset, scale, rotate, back,
             "height_source": entry["source"]}, None
 
 
+# ------------------------------------------- the ordered part (#1592)
+
+def find_parts_json(pcb: Path, given: str | None = None) -> Path | None:
+    """parts.json: --parts (the parts dir or the file itself), else beside
+    the board, in parts/ there, or in ../parts/. A given path need not hold
+    one yet (verify_all passes the workspace's parts/parts.json before P2
+    writes it): then no part is judged, as check_fp_geometry does."""
+    if given:
+        p = Path(given)
+        p = p / "parts.json" if p.is_dir() else p
+        return p if p.is_file() else None
+    for p in (pcb.parent / "parts.json", pcb.parent / "parts" / "parts.json",
+              pcb.parent.parent / "parts" / "parts.json"):
+        if p.is_file():
+            return p
+    return None
+
+
+def stated_height(row: dict) -> tuple[float, str] | None:
+    """(mm, attribute name) of the part's height above the board from its
+    LCSC attributes, the largest figure of a range, or None."""
+    attrs = {str(a.get("name") or "").strip().lower(): str(a.get("value") or "")
+             for a in row.get("attributes") or [] if isinstance(a, dict)}
+    for name in HEIGHT_ATTRS:
+        vals = [float(v) for v in re.findall(
+            r"(\d+(?:\.\d+)?)\s*mm\b", attrs.get(name, ""), re.I)]
+        if vals:
+            return max(vals), next(
+                str(a.get("name")).strip() for a in row["attributes"]
+                if isinstance(a, dict)
+                and str(a.get("name") or "").strip().lower() == name)
+    return None
+
+
+def chip_case(text: str) -> str | None:
+    """The one imperial chip case a name or package states ("1608Metric"
+    read as 0603), or None for none or more than one."""
+    found = {METRIC_CASE[m] for m in re.findall(r"(\d{4})Metric", text, re.I)
+             if m in METRIC_CASE}
+    rest = re.sub(r"\d{4}Metric", " ", text, flags=re.I)
+    found |= set(re.findall(r"(?<!\d)(%s)(?!\d|\.\d)" % "|".join(CHIP_CASES),
+                            rest))
+    return found.pop() if len(found) == 1 else None
+
+
+def ordered_parts(path: Path | None, pcb: Path) -> dict[str, dict]:
+    """ref -> its parts.json row: by the row's refdes, else by the
+    footprint's LCSC field (bom_cpl.board_part_fields)."""
+    if path is None:
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise checklib.CheckError(f"{path}: not readable JSON ({exc})") from exc
+    rows = data.get("parts") if isinstance(data, dict) else data
+    rows = [r for r in rows if isinstance(r, dict)] \
+        if isinstance(rows, list) else []
+    by_ref = {str(ref): r for r in rows for ref in r.get("refdes") or []}
+    by_code = {str(r["lcsc"]).strip().upper(): r for r in rows if r.get("lcsc")}
+    if by_code:
+        import bom_cpl
+        for ref, f in bom_cpl.board_part_fields(pcb).items():
+            code = str(f.get("lcsc") or "").strip().upper()
+            if ref not in by_ref and code in by_code:
+                by_ref[ref] = by_code[code]
+    return by_ref
+
+
+def judge_part(row: dict, mesh, offset, scale, rotate, back, path: str
+               ) -> tuple[list[dict], bool]:
+    """(findings, whether a height was stated) for one ordered part."""
+    out = []
+    said = stated_height(row)
+    who = f"{row.get('mpn') or '?'} ({row.get('lcsc') or 'parts.json'})"
+    if said:
+        want, attr = said
+        top = modelgeom.placed_box(mesh, offset, scale, rotate, back)[5]
+        if abs(top - want) > HEIGHT_TOL_MM + UNIT_EPS:
+            out.append({
+                "kind": "model_height_mismatch", "severity": "warning",
+                "msg": f"its top stands {top:.2f} mm above the board, the "
+                       f"ordered part {who} is {want:g} mm ({attr}, "
+                       f"parts.json), past +-{HEIGHT_TOL_MM:g} mm",
+                "measured_mm": _r(top, 2), "height_mm": want,
+                "height_attr": attr, "tol_mm": HEIGHT_TOL_MM,
+                "fix": "give the footprint the model of the part as "
+                       "ordered, or correct parts.json if it names another "
+                       "part"})
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    mcase, pcase = chip_case(name), chip_case(str(row.get("package") or ""))
+    if mcase and pcase and mcase != pcase:
+        out.append({
+            "kind": "model_case_mismatch", "severity": "warning",
+            "msg": f"the model is named for a {mcase} case, the ordered part "
+                   f"{who} is a {pcase} (parts.json package "
+                   f"{row.get('package')!r})",
+            "model_case": mcase, "part_case": pcase,
+            "fix": f"give the footprint a {pcase} model (and check the "
+                   "footprint is the ordered case too)"})
+    return out, said is not None
+
+
 # ------------------------------------------------------------ the check
 
-def check(pcb: Path, constraints: dict | None = None
-          ) -> tuple[list[dict], dict]:
+def step_twins(named: dict[Path, list], facts: dict) -> list[dict]:
+    """model_step_off for each .wrl the board names whose .step stands
+    elsewhere (step_refit.compare)."""
+    import step_refit
+    stock = [d.resolve() for d in stock_dirs()] if named else []
+    out = []
+    for f, (path, pos, layer, refs) in named.items():
+        step = step_refit.twin(f)
+        if step is None or any(d in f.resolve().parents for d in stock):
+            continue
+        try:
+            got = step_refit.compare(f, step)
+        except (OSError, ValueError, KeyError) as exc:
+            facts.setdefault("step_not_judged", {})[step.name] = \
+                f"{type(exc).__name__}: {exc}"
+            continue
+        facts["steps_checked"] = facts.get("steps_checked", 0) + 1
+        if got["state"] == "ok" or (got["state"] == "off" and not got["turn"]
+                                    and got["off_mm"] < MIN_SHIFT_MM):
+            continue
+        fix = "run step_refit.py --lib on the footprint library" \
+            if got["state"] == "off" else \
+            "put the right STEP beside the .wrl, standing where it does"
+        refs = sorted(set(refs))
+        some = ", ".join(refs[:6]) + (f" and {len(refs) - 6} more"
+                                      if len(refs) > 6 else "")
+        out.append(checklib.violation(
+            SCRIPT, "warning", pos, layer, None, refs,
+            f"{some}: {step.name}, which the STEP export draws in place of "
+            f"the .wrl: {got['msg']}. Fix: {fix}", SOURCE,
+            kind="model_step_off", model_path=path, fix=fix,
+            **{k: got[k] for k in ("off_mm", "shift_mm", "turn") if k in got}))
+    return out
+
+
+def check(pcb: Path, constraints: dict | None = None,
+          parts: dict[str, dict] | None = None) -> tuple[list[dict], dict]:
     resolve = resolver(pcb)
+    parts = dict(parts or {})   # refs whose ordered part is still to judge
     facts = {"models": 0, "checked": 0, "hidden": 0, "missing": [],
              "unreadable": {}}
     heights = mount_heights(constraints)
@@ -891,6 +1066,7 @@ def check(pcb: Path, constraints: dict | None = None
     cache: dict = {}
     board = _Board(pcb)
     viols = []
+    named: dict[Path, list] = {}   # .wrl file -> [path, pos, layer, refs]
     for ref, pos, angle, back, pads, models in footprints(pcb):
         for path, offset, scale, rotate, hidden in models:
             facts["models"] += 1
@@ -902,6 +1078,9 @@ def check(pcb: Path, constraints: dict | None = None
                 if path not in facts["missing"]:
                     facts["missing"].append(path)
                 continue
+            if f.suffix.lower() == ".wrl":
+                named.setdefault(f, [path, pos, "B.Cu" if back else "F.Cu",
+                                     []])[3].append(ref)
             key = (str(f), offset, scale, rotate, back,
                    tuple((n, t, p.wkt) for n, t, p in pads))
             if key not in cache:
@@ -941,6 +1120,16 @@ def check(pcb: Path, constraints: dict | None = None
                     h = in_board(mesh, offset, scale, rotate, back, pads,
                                  region, board.thickness)
                     found = found + ([h] if h else [])
+            row = parts.pop(ref, None)
+            if row is not None and mesh is not None and not any(
+                    h["kind"] in ("model_floats", "model_in_board")
+                    for h in found):
+                more, said = judge_part(row, mesh, offset, scale, rotate,
+                                        back, path)
+                found = found + more
+                tally = "part_heights_judged" if said else \
+                    "part_heights_unstated"
+                facts[tally] = facts.get(tally, 0) + 1
             facts["checked"] += 1
             name = path.replace("\\", "/").rsplit("/", 1)[-1]
             for h in found:
@@ -949,14 +1138,15 @@ def check(pcb: Path, constraints: dict | None = None
                     if h.get("fit") else ""
                 fix = (f"set the footprint's (model ...) to {fit} in its "
                        "library and update the board from it") if fit else \
-                    "check the model against the part's drawing"
+                    h.get("fix") or "check the model against the part's drawing"
                 extra = {k: v for k, v in h.items()
-                         if k not in ("kind", "severity", "msg")}
+                         if k not in ("kind", "severity", "msg", "fix")}
                 viols.append(checklib.violation(
                     SCRIPT, h["severity"], pos, "B.Cu" if back else "F.Cu",
                     None, [ref], f"{ref}: 3D model {name}: {h['msg']}. "
                     f"Fix: {fix}", SOURCE, kind=h["kind"], model_path=path,
                     fix=fix, **extra))
+    viols += step_twins(named, facts)
     for ref in pending:
         facts.setdefault("mount_heights_not_judged", {})[ref] = \
             "no shown, readable 3D model for this part on the board"
@@ -968,6 +1158,9 @@ def run(argv=None):
     ap.add_argument("--pcb", required=True)
     ap.add_argument("--constraints", help="constraints.json "
                     "(mechanical.mount_heights)")
+    ap.add_argument("--parts", help="the parts dir or its parts.json (the "
+                    "ordered parts' heights and packages); else found beside "
+                    "the board")
     ap.add_argument("--out", help="write the JSON report here")
     args = ap.parse_args(argv)
     pcb = Path(args.pcb)
@@ -975,7 +1168,10 @@ def run(argv=None):
         raise checklib.CheckError(f"board not found: {pcb}")
     cons = checklib.load_json(args.constraints, "constraints") \
         if args.constraints else None
-    viols, facts = check(pcb, cons)
+    pj = find_parts_json(pcb, args.parts)
+    viols, facts = check(pcb, cons, ordered_parts(pj, pcb))
+    if pj is not None:
+        facts["parts_json"] = str(pj)
     return checklib.report(SCRIPT, pcb, viols, **facts,
                            nothing_to_judge=None if facts.get("checked") else
                            "no 3D model could be read"), args.out

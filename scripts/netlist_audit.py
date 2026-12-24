@@ -48,6 +48,14 @@ schematic-level structural problems BEFORE board work starts:
    only changes which speaker plays which side. Listed so the swap is seen,
    not a fault; a part named in constraints design_intent.swaps with a why
    is not listed, and goes in the facts as swaps_as_stated.
+ - bus_reversed (warning; error when another part takes the same lines in
+   order): a parallel bus wired end for end at one part - nets LCD_D0..D7
+   on its D7..D0 pins, or a display's R0..R5 on R5..R0 (#1760). Read on a
+   part's D/DB/DATA pins, and R/G/B pins only on a part with all three,
+   for 4 or more lines of one named bus; DQ/IO pins, connectors, MCUs and
+   GPIO-numbered modules aren't read. An offset byte lane (D8..D15 on
+   D0..D7) is in order; a mix that is neither goes to not_judged. A part
+   named in design_intent.swaps (pair: bus) is not listed.
  - sot23_pinout (warning): a stock Package_TO_SOT_SMD SOT-23 transistor
    whose symbol pins 1-2-3 are not G-S-D (FET) or B-E-C (BJT), the order
    nearly every SOT-23 part has; the datasheet is the last word.
@@ -86,8 +94,9 @@ schematic-level structural problems BEFORE board work starts:
    select tied to ground instead of driven, a reference input on a net
    above its limit or on the part's own regulator output, a mode pin tied
    the wrong way. Each pin's net is read as open / ground / rail /
-   own_supply / pulled_up / pulled_down / driven / external (0 ohm is a
-   tie); the row's severity (error unless it says warning).
+   own_supply / pulled_up / pulled_down / driven / external (a connector,
+   or a resistor to a rail-and-ground selector header; 0 ohm is a tie);
+   the row's severity (error unless it says warning).
    A row's rail_pin makes `rail` mean the part's own rail pin's net: an
    expander's ADDR on 3.3 V while its VDD_P is 5 V reads low.
  - mcu_pwm_timer (warning): the PWM inputs of reference/mcu_pins.yaml
@@ -135,7 +144,8 @@ schematic-level structural problems BEFORE board work starts:
    whose guaranteed minimum high (its supply rail less voh_drop) reaches,
    directly or through series resistors (any divider to a known rail or
    ground solved), an I/O pin of a listed receiver above its vin_max: a 5 V
-   part into a 3.3 V FPGA through dropping resistors only (#1029).
+   part into a 3.3 V FPGA through dropping resistors only (#1029). The
+   supply is taken at its worst case, as abs_max does (#1761).
  The datasheet-table rules (pin_state through io_overvoltage) count a row
    only once its part says verified: true. A finding that needs a drafted,
    unverified row (scripts/part_rows.py drafts them) is listed under
@@ -298,7 +308,10 @@ schematic-level structural problems BEFORE board work starts:
    driven by a line that asserts at the other level with no inverter
    between: an active-low ~{CS} or ~{WR} into an active-high LE. The
    line's level is its driving pin's (an active-low marker; a plain
-   control name on a symbol that draws bars elsewhere), turned over
+   control name on a symbol that draws bars elsewhere; an explicit marker,
+   a ~{X} overbar, a leading / or a trailing #, on a pin of any name, data
+   and logic outputs such as ~{Q}, ~{Y}, ~{Y0} and ~{D0} excepted; a bar
+   over part of the name only is not_judged), turned over
    through a 74x04/14/00/02 gate traced to its input pin; a port, GPIO or
    register output firmware sets is quiet; a driver whose level isn't
    known is not_judged. Edge pins (74x595 RCLK) aren't judged: either
@@ -320,6 +333,12 @@ schematic-level structural problems BEFORE board work starts:
    open-drain pull above or below a receiver's limits; a receiver with
    no row is not_judged. Class 15 of the gaps list; fact
    io_domain_pairs_checked.
+ - io_series_drop (warning): a push-pull high through one series
+   resistor of any size into an input whose pin_leakage.yaml row gives
+   the current it draws (ipd, else leak): the pin sits at vd - R*I, and
+   a level below its VIH is flagged with the largest resistor that
+   works, (vd - VIH) / I. A receiver net with another resistor to a rail
+   or ground is not_judged (GAPS.md gap 7).
  - pair_polarity_swap (error for USB 2.0 and LVDS, else a warning),
    pair_split (error), pair_lane_order (error): a differential line's
    P/N, or an LVDS lane's place, across a connector against the
@@ -329,6 +348,66 @@ schematic-level structural problems BEFORE board work starts:
    common-mode choke or transformer that names no pins, an Ethernet
    crossover, and a chip pair on a connector nothing names are
    not_judged. lib/pair_order.py (#1217); fact connector_pairs_checked.
+ - abs_max (error above the absolute maximum, warning above the
+   recommended operating range): an IC supply pin (VDD, VCCIO, DVDD...)
+   on a rail whose volts are known (constraints `voltages`, else the
+   net's name) above what reference/supply_ratings.yaml, cited by
+   part_rows.py, gives for it: a 3.3 V flash's VCC on +5V. A row is found
+   by the part's Value (its symbol name only when the Value is blank),
+   verified rows first; a part with no row isn't judged. A rail whose
+   name gives two voltages (3V3_TO_1V8) and a part whose ground pin is
+   off 0 V are not_judged. A row with no recommended range also warns
+   when the rail is less than 5 % under the absolute maximum: a rail sits
+   a few % above its name (a regulator's tolerance), and a constraints
+   `voltages` figure leaves nothing for overshoot (#1748). A rail is
+   judged at its worst case (#1761): a `voltages` entry's optional `max`
+   when it is above the entry's `voltage`, and a USB supply net nothing
+   states (VBUS, VBUS_*, VUSB, a connector's VBUS pin) at 5.5 V, the most
+   a default 5 V USB 2.0/3.x VBUS reaches at the connector. Class 15 of docs/miss-taxonomy.md
+   (#1691); fact supply_pins_judged (pins a verified row judged).
+ - uart_flow_swap (error, or a warning on names alone): a UART's
+   flow-control pair wired straight, the same role (RTS, CTS, DTR, DSR)
+   on two parts' pins on one net, one series resistor followed. An error
+   when the pin types make it two outputs, or two inputs with nothing
+   else on the line; a warning when the types don't say and both parts
+   name pins from the DTE side (a mcu_pins.yaml MCU, a USB-UART bridge).
+   Anything else is not_judged: a modem names RTS from its own DCE side.
+   A GPIO pin that also lists other roles isn't read. Fact
+   uart_flow_pairs_checked (#1734).
+ - i2s_mclk_domain (error; a warning when only the symbol's pin types
+   say the converter is the slave): an I2S/TDM converter whose BCK and
+   LRCK come from another IC while its MCLK (SCKI, SCK, SYSCLK) comes from
+   an oscillator or crystal that doesn't clock that IC, so the two drift
+   and it drops samples (a PCM1808 strapped slave with SCKI off its own
+   12.288 MHz oscillator under an ESP32's BCK/LRCK). The mode is the
+   datasheet's (lib/audio_clocks.py _MODES: PCM510xA always the slave,
+   PCM1808 by MD1/MD0), else the pin types; neither is not_judged. Fact
+   i2s_converters_checked (#1568).
+ - line_input_headroom (warning): an off-board line input constraints
+   `line_inputs` declares (the highest level its source sends: vrms, dbv
+   or dbu) reaches an ADC input through passives only and arrives above
+   the converter's full scale, so it clips (2 Vrms from a DJ controller
+   straight into a PCM1808, whose full scale is 0.6 x VCC = 3 Vp-p). The
+   gain is a 1 kHz nodal solve of the R/C/L path with the converter's
+   input impedance; the full scale is reference/adc_inputs.yaml's. An IC
+   output on the path, a value that doesn't parse, an entry with no
+   level or an analog input not in the table is not_judged. Fact
+   line_inputs_checked (#1572).
+ - clamp_before_fuse (warning): on a supply input, a power TVS (SMAJ, SMF,
+   P6KE and the like) sits on the connector side of the input fuse. A
+   supply that stays above its breakdown drives current the fuse never
+   carries, so the TVS burns instead of the fuse opening. The port must
+   show it is an input (a CC pull-down, a barrel jack or an input rail's
+   name with no on-board source behind the fuse) and the far side must feed
+   a supply pin. ESD arrays are left out, and so is a port with a part fed
+   ahead of the fuse (a USB PD controller). Fact input_fuses_checked
+   (lib/rail_order.py).
+ - cap_on_analog_pin (warning): an off-board analog output, fed through a
+   resistor, has its filter capacitor straight on the connector pin, and
+   the capacitor would push more than 5 mA into the host pin's clamp diode
+   when the host's rail falls in 1 ms (over 1.5 uF at 3.3 V). A sensor's
+   signal coming in is left out. Fact
+   offboard_analog_outputs_checked (lib/rail_order.py).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
    rail+gnd); value drift cap-vs-netlist is a warning.
@@ -376,9 +455,11 @@ PIN_REQUIREMENTS = HERE.parent / "reference" / "pin_requirements.yaml"
 PIN_STATES = HERE.parent / "reference" / "pin_states.yaml"
 MCU_PINS = HERE.parent / "reference" / "mcu_pins.yaml"
 IO_SUPPLY = HERE.parent / "reference" / "io_supply.yaml"
+IO_GROUPS = HERE.parent / "reference" / "io_groups.yaml"
 I2C_ADDRESSES = HERE.parent / "reference" / "i2c_addresses.yaml"
 BUS_LOAD = HERE.parent / "reference" / "bus_load.yaml"
 PIN_LEAKAGE = HERE.parent / "reference" / "pin_leakage.yaml"
+ADC_INPUTS = HERE.parent / "reference" / "adc_inputs.yaml"
 IO_LEVELS = HERE.parent / "reference" / "io_levels.yaml"
 PART_PINOUTS = HERE.parent / "reference" / "part_pinouts.yaml"
 
@@ -490,6 +571,9 @@ def parse_netlist(path: Path | str) -> dict:
                     if fname.upper() in _MPN_FIELDS and \
                             not isinstance(val, list) and str(val).strip():
                         comps[ref].setdefault("mpn", str(val).strip())
+                    if fname.upper() in ("LCSC", "LCSCPART") and \
+                            not isinstance(val, list) and str(val).strip():
+                        comps[ref].setdefault("lcsc", str(val).strip())
                     if not isinstance(val, list) and _field_dnp(
                             fname, str(val) if val is not None else ""):
                         comps[ref]["dnp"] = True
@@ -658,6 +742,99 @@ def _symmetric_swaps(nets: dict) -> dict[tuple[str, str], list[dict]]:
     return out
 
 
+# rule 8c (#1760): a parallel bus wired end for end, D0..D7 on D7..D0.
+# A part's data pins (D, DB, DATA) or a display's colour lines (R, G, B,
+# only on a part that has all three) are read against the index in the
+# net's name; DQ and IO pins (memory, where bit order is free) and a
+# transceiver's A/B pins aren't read. An MCU or a module whose D pins are
+# GPIO numbers (Arduino D0..D13) isn't read either.
+_BUS_PIN_RE = re.compile(r"(DATA|DB|D|R|G|B)(\d{1,2})")
+_BUS_FAMILY = {"DATA": "D", "DB": "D", "D": "D", "R": "R", "G": "G",
+               "B": "B"}
+_BUS_NET_FAMILY = {"D": {"D", "DB", "DAT", "DATA"}, "R": {"R", "RED"},
+                   "G": {"G", "GREEN", "GRN"}, "B": {"B", "BLUE", "BLU"}}
+_GPIO_MODULE_RE = re.compile(r"ARDUINO|NANO|UNO|MEGA|PICO|FEATHER|XIAO"
+                             r"|ESP|WEMOS|D1.?MINI|TEENSY|MODULE|DEVKIT",
+                             re.I)
+
+
+def _bus_net_index(name: str) -> tuple[str, str, int] | None:
+    """(prefix, family, index) for a net named as one line of a parallel
+    bus (LCD_D3: ('LCD_D', 'D', 3); /disp/DB12, RED5, VGA_B2), else
+    None."""
+    m = re.fullmatch(r"(.*?)(\d{1,2})", _bus_name(name or ""))
+    if not m or not m.group(1):
+        return None
+    pfx = m.group(1)
+    last = re.split(r"[_.\-]", pfx.rstrip("_.-"))[-1]
+    for fam, words in _BUS_NET_FAMILY.items():
+        if last in words:
+            return pfx, fam, int(m.group(2))
+    return None
+
+
+def _bus_reversals(nets: dict, comps: dict, table: dict):
+    """Yield (verdict, ref, prefix, family, members, confirm) for each part
+    whose indexed bus pins sit on 4 or more lines of one named bus:
+    'reversed' when net index + pin index is the same for every member,
+    'scrambled' when it is neither that nor in order (an offset byte lane,
+    nets D8..D15 on pins D0..D7, is in order). members are (net, net
+    index, pin, pin function, pin index); confirm names the other parts
+    that take the same nets in order. The last item is ('checked', n)."""
+    rows = table.get("mcus") or []
+    colours: dict[str, set] = {}
+    for members in nets.values():
+        for m in members:
+            pm = _BUS_PIN_RE.fullmatch(_bus_name(m.get("pinfunction") or ""))
+            if pm and pm.group(1) in "RGB":
+                colours.setdefault(m["ref"], set()).add(pm.group(1))
+    groups: dict[tuple, list] = {}
+    for name in sorted(nets):
+        got = _bus_net_index(name)
+        if not got:
+            continue
+        pfx, fam, idx = got
+        for m in nets[name]:
+            pm = _BUS_PIN_RE.fullmatch(_bus_name(m.get("pinfunction") or ""))
+            if not pm or _BUS_FAMILY[pm.group(1)] != fam:
+                continue
+            groups.setdefault((m["ref"], pfx, fam), []).append(
+                (name, idx, m["pin"], m.get("pinfunction"),
+                 int(pm.group(2))))
+
+    def readable(ref, fam):
+        c = comps.get(ref, {})
+        if _OB_CONN_RE.match(ref or "") or c.get("dnp"):
+            return False
+        name = f"{c.get('value') or ''} {(c.get('libsource') or ('', ''))[1]}"
+        if _GPIO_MODULE_RE.search(name) or _mcu_row(c, rows):
+            return False
+        if fam in "RGB":
+            return {"R", "G", "B"} <= colours.get(ref, set())
+        return True
+
+    in_order: dict[tuple, set] = {}
+    judged = []
+    for (ref, pfx, fam), mem in sorted(groups.items()):
+        if len({x[1] for x in mem}) < 4 or len({x[4] for x in mem}) \
+                != len(mem) or not readable(ref, fam):
+            continue
+        sums = {x[1] + x[4] for x in mem}
+        diffs = {x[1] - x[4] for x in mem}
+        if len(diffs) == 1:
+            in_order.setdefault((pfx, fam), set()).add(ref)
+            judged.append(None)
+        else:
+            judged.append(("reversed" if len(sums) == 1 else "scrambled",
+                           ref, pfx, fam, sorted(mem, key=lambda x: x[1])))
+    for item in judged:
+        if item:
+            verdict, ref, pfx, fam, mem = item
+            yield (verdict, ref, pfx, fam, mem,
+                   sorted(in_order.get((pfx, fam), set()) - {ref}))
+    yield "checked", len(judged), None, None, None, None
+
+
 _STOCK_SOT23_RE = re.compile(r"^Package_TO_SOT_SMD:SOT-23(-3)?(_|$)")
 _SOT23_ORDERS = (("G", "S", "D"), ("B", "E", "C"))
 
@@ -744,7 +921,45 @@ def _summed(req: dict) -> bool:
     minimum of 10 uF of ceramic capacitance"), so it is judged per net, not
     per part. A max stays per part: a cap over it is still off-value."""
     return (req.get("min") is not None and req.get("value") is None
-            and list(req["kinds"]) == ["C"])
+            and list(req["kinds"]) == ["C"] and not req.get("parts")
+            and not req.get("own"))
+
+
+_REG_OUT_RE = re.compile(r"^(VO|VOUT|OUT|OUTPUT)\d*$")
+_REG_SW_RE = re.compile(r"^(SW|LX|PH|PHASE)\d*$")
+
+
+def _rail_regulator(names: set[str], ref: str, nets: dict, comps: dict,
+                    comp_pins: dict[str, dict[str, str]]) -> str | None:
+    """The fitted part, not ref, whose output makes one of these nets: a
+    power output or VO/VOUT/OUT pin on it, or a switch pin one inductor
+    away. Connectors and passives are no regulator."""
+    def out_of(net: str, rx: re.Pattern, typed: bool) -> str | None:
+        for m in nets.get(net, []):
+            r = m["ref"]
+            if r == ref or _part_kind(r) or _CONNECTOR_RE.match(r or "") \
+                    or (comps.get(r) or {}).get("dnp") \
+                    or len(comp_pins.get(r, {})) < 3:
+                continue
+            if rx.match(_norm_pin(m.get("pinfunction"))) or (
+                    typed and _base_type(m.get("pintype")) == "power_out"):
+                return r
+        return None
+    for n in sorted(names):
+        reg = out_of(n, _REG_OUT_RE, True)
+        if reg:
+            return reg
+        for m in nets.get(n, []):
+            coil = m["ref"]
+            pins = comp_pins.get(coil, {})
+            if not re.match(r"^L\d", coil or "") or len(pins) != 2 \
+                    or (comps.get(coil) or {}).get("dnp"):
+                continue
+            for far in pins.values():
+                reg = None if far == n else out_of(far, _REG_SW_RE, False)
+                if reg:
+                    return reg
+    return None
 
 
 def _pin_requirements(nets: dict, comps: dict,
@@ -821,6 +1036,25 @@ def _pin_requirements(nets: dict, comps: dict,
                     else:
                         req = {**req, "_sum": sum(vals.values()),
                                "_sum_of": sorted(vals)}
+                need = int(req.get("parts") or 1)
+                if req.get("own") and found:
+                    # the rail regulator's own output capacitor is not this
+                    # pin's; drawn on another sheet than the IC, it is told
+                    # apart by its sheet
+                    reg = _rail_regulator(la, ref, nets, comps, comp_pins)
+                    sheet = comp.get("sheet")
+                    if reg and hierarchical and sheet and \
+                            comps[reg].get("sheet") != sheet:
+                        found = [f for f in found
+                                 if comps[f].get("sheet") == sheet] or found
+                    elif reg:
+                        need += 1
+                        req = {**req, "_reg": reg}
+                if found and len(found) < need and not unread:
+                    req = {**req, "_short": found, "_need": need}
+                    found = []
+                elif len(found) < need:
+                    found = []  # an unread part may be the one it needs
                 net = sorted(a)[0] if a else None
                 if not found:
                     yield (req.get("severity", "error"), net, ref, req, [],
@@ -880,9 +1114,13 @@ _POWER_TYPES = {"power_in", "power_out"}
 
 
 def _spec_matches(spec: dict, comp: dict) -> bool:
+    names = (comp.get("value") or "",
+             (comp.get("libsource") or ("", ""))[1])
     rx = re.compile(spec["match"], re.I)
-    return bool(rx.search(comp.get("value") or "")
-                or rx.search((comp.get("libsource") or ("", ""))[1]))
+    if spec.get("unless") and any(re.search(spec["unless"], n, re.I)
+                                  for n in names):
+        return False
+    return any(rx.search(n) for n in names)
 
 
 def _supply_net(name: str, members: list[dict], rails: dict) -> bool:
@@ -952,9 +1190,81 @@ def _net_states(net: str, ref: str, pin: str, nets: dict, comps: dict,
         elif _supply_net(far, fm, rails):
             states.add("pulled_up")
             why.append(m["ref"])
+        elif _jumper_net(far, fm, m["ref"], nets, comp_pins, rails):
+            # a series resistor to a selector header: a boot jumper (#1690)
+            states.add("external")
+            why.append(f"{m['ref']} to {far}")
         elif not states:
             why.append(f"{m['ref']} to {far}")
+    if not states and all(_no_dc_path(m["ref"], comp_pins) for m in others):
+        # only capacitors and open buttons: the pin floats at DC (#1677)
+        states.add("dc_open")
+        why = [m["ref"] for m in others]
     return states, volts, why
+
+
+_SWITCH_RE = re.compile(r"^(SW|S|BTN|KEY)\d")
+_HEADER_RE = re.compile(r"^(J|P|CN)\d")
+
+
+def _jumper_net(far: str, members: list[dict], res: str, nets: dict,
+                comp_pins: dict[str, dict[str, str]], rails: dict) -> bool:
+    """True when FAR holds only the resistor RES and header pins, and one
+    of those headers also has pins on ground and on a rail: a selector
+    jumper, either level by choice. A one-sided jumper (the pin floats
+    with it off) or a net with a pull of its own is not one."""
+    hdrs = {x["ref"] for x in members if x["ref"] != res}
+    if not hdrs or not all(_HEADER_RE.match(r or "") for r in hdrs):
+        return False
+    for h in hdrs:
+        others = [n for n in comp_pins.get(h, {}).values() if n != far]
+        if any(_is_ground_name(n) for n in others) and any(
+                _supply_net(n, nets.get(n, []), rails) for n in others
+                if not _is_ground_name(n)):
+            return True
+    return False
+
+
+def _no_dc_path(ref: str, comp_pins: dict[str, dict[str, str]]) -> bool:
+    """True when REF carries no DC current at rest: a capacitor, or a
+    switch whose pins sit on two nets (one throw, open until pressed)."""
+    if _part_kind(ref) == "C":
+        return True
+    return bool(_SWITCH_RE.match(ref or "")) and len(
+        set(comp_pins.get(ref, {}).values())) == 2
+
+
+def _spec_pins(spec: dict, ref: str, nets: dict,
+               comp_pins: dict[str, dict[str, str]]
+               ) -> dict[str, list[tuple[str, str]]]:
+    """{spec pin name: [(pin number, net)]} of REF under SPEC's aliases."""
+    aliases = {k.upper(): v.upper()
+               for k, v in (spec.get("aliases") or {}).items()}
+    by_pin: dict[str, list[tuple[str, str]]] = {}
+    for pnum, name in comp_pins.get(ref, {}).items():
+        func = next((m.get("pinfunction") for m in nets.get(name, [])
+                     if m["ref"] == ref and m["pin"] == pnum), "")
+        pn = _norm_pin(func)
+        by_pin.setdefault(aliases.get(pn, pn), []).append((pnum, name))
+    return by_pin
+
+
+def _pin_states_covered(nets: dict, comps: dict,
+                        comp_pins: dict[str, dict[str, str]],
+                        specs: list[dict]) -> set[tuple[str, str]]:
+    """(ref, pin number) of every pin a datasheet row judges the state of
+    (an allow or forbid list), whether the netlist breaks it or not."""
+    out: set[tuple[str, str]] = set()
+    for spec in specs:
+        for ref in sorted(comps):
+            if not _spec_matches(spec, comps[ref]):
+                continue
+            by_pin = _spec_pins(spec, ref, nets, comp_pins)
+            for rule in spec.get("pins") or []:
+                if rule.get("allow") or rule.get("forbid"):
+                    out.update((ref, pnum) for pnum, _ in
+                               by_pin.get(rule["pin"].upper(), []))
+    return out
 
 
 def _pin_states(nets: dict, comps: dict,
@@ -963,26 +1273,21 @@ def _pin_states(nets: dict, comps: dict,
     """Yield (rule, spec, ref, pin, net, states, volts, why, problem) per
     datasheet pin-state rule the netlist breaks."""
     for spec in specs:
-        aliases = {k.upper(): v.upper()
-                   for k, v in (spec.get("aliases") or {}).items()}
         own = {k.upper(): float(v)
                for k, v in (spec.get("supply_volts") or {}).items()}
         for ref in sorted(comps):
             if not _spec_matches(spec, comps[ref]):
                 continue
-            by_pin: dict[str, list[tuple[str, str]]] = {}
-            for pnum, name in comp_pins.get(ref, {}).items():
-                func = next((m.get("pinfunction") for m in nets.get(name, [])
-                             if m["ref"] == ref and m["pin"] == pnum), "")
-                pn = _norm_pin(func)
-                by_pin.setdefault(aliases.get(pn, pn), []).append(
-                    (pnum, name))
+            by_pin = _spec_pins(spec, ref, nets, comp_pins)
             for rule in spec.get("pins") or []:
                 for pnum, name in by_pin.get(rule["pin"].upper(), []):
                     st, volts, why = _net_states(
                         name, ref, pnum, nets, comps, comp_pins, rails, own)
                     allow, forbid = (set(rule.get("allow") or ()),
                                      set(rule.get("forbid") or ()))
+                    if "open" in forbid:
+                        # a cap or a button alone floats it just the same
+                        forbid.add("dc_open")
                     if any(m["ref"] != ref and _base_type(m.get(
                             "pintype")) == "output"
                            for m in nets.get(name, [])):
@@ -1373,7 +1678,8 @@ def _i2c_buses(nets: dict, comps: dict,
                comp_pins: dict[str, dict[str, str]], rails: dict,
                devices: list[dict]) -> dict[str, list[tuple]]:
     """{SCL net: [(address, ref, row, strap)]} for every device in
-    i2c_addresses.yaml whose strap reads plainly, and every fixed-address
+    i2c_addresses.yaml whose strap (every strap, for a row with `pins`)
+    reads plainly, and every fixed-address
     device (a row with `address` and no `pin`) whose SCL is plainly a bus
     (another part's pin on it, no tie or pull to ground: a hub's
     SCL/CFG_SEL0 pulled down is a config strap) and whose `when` strap,
@@ -1390,7 +1696,7 @@ def _i2c_buses(nets: dict, comps: dict,
                         if n.upper() in funcs), None)
             sda = next((funcs[n.upper()] for n in row.get("sda") or ["SDA"]
                         if n.upper() in funcs), None)
-            if "pin" not in row:
+            if "pin" not in row and "pins" not in row:
                 when = row.get("when") or {}
                 at = next((funcs[n.upper()] for n in when.get("pins") or ()
                            if n.upper() in funcs), None)
@@ -1403,32 +1709,68 @@ def _i2c_buses(nets: dict, comps: dict,
                     buses.setdefault(scl[1], []).append(
                         (int(row["address"]), ref, row, "fixed"))
                 continue
-            strap = funcs.get(row["pin"].upper())
-            if not scl or not strap:
+            if not scl:
                 continue
             sup = funcs.get((row.get("supply") or "").upper())
-            snet = strap[1]
+            if "pins" in row:
+                # several straps: base | each pin's code at its bit offset,
+                # MSB pin first; one unreadable strap leaves the part out
+                codes = row["codes"]
+                bits = int(row.get("bits") or 1)
+                names = [str(n) for n in row["pins"]]
+                adr = int(row["base"])
+                how = []
+                for i, name in enumerate(names):
+                    strap = funcs.get(name.upper())
+                    where = strap and _strap_where(
+                        strap, scl, sda, sup, codes, ref, nets, comps,
+                        comp_pins, rails)
+                    if where not in codes:
+                        break
+                    adr |= int(codes[where]) << bits * (len(names) - 1 - i)
+                    how.append(f"{name} to {where}")
+                else:
+                    buses.setdefault(scl[1], []).append(
+                        (adr, ref, row, ", ".join(how)))
+                continue
+            strap = funcs.get(row["pin"].upper())
+            if not strap:
+                continue
             adr = row["addresses"]
-            where = None
-            if snet == scl[1]:
-                where = "scl"
-            elif sda and snet == sda[1]:
-                where = "sda"
-            else:
-                st, _, _ = _net_states(snet, ref, strap[0], nets, comps,
-                                       comp_pins, rails, {})
-                if st & {"ground", "pulled_down"} and not st & {
-                        "rail", "pulled_up", "driven"}:
-                    where = "ground"
-                elif sup and snet == sup[1] and "supply" in adr:
-                    where = "supply"
-                elif st & {"rail", "pulled_up"} and not st & {
-                        "ground", "pulled_down", "driven"}:
-                    where = "high" if "high" in adr else "supply"
+            where = _strap_where(strap, scl, sda, sup, adr, ref, nets, comps,
+                                 comp_pins, rails)
             if where in adr:
                 buses.setdefault(scl[1], []).append(
                     (int(adr[where]), ref, row, where))
     return buses
+
+
+def _strap_where(strap: tuple[str, str], scl: tuple[str, str],
+                 sda: tuple[str, str] | None, sup: tuple[str, str] | None,
+                 codes: dict, ref: str, nets: dict, comps: dict,
+                 comp_pins: dict[str, dict[str, str]], rails: dict
+                 ) -> str | None:
+    """Where an address strap pin (pin, net) goes, as a key of CODES (a
+    row's `addresses` or `codes`): scl, sda, ground, supply (the net of the
+    part's own supply pin SUP) or high (any other rail or pull-up; a part
+    whose CODES have no `high` reads that as `supply`). None when the
+    strap can't be read: open, driven, or on a net it can't place."""
+    snet = strap[1]
+    if snet == scl[1]:
+        return "scl"
+    if sda and snet == sda[1]:
+        return "sda"
+    st, _, _ = _net_states(snet, ref, strap[0], nets, comps, comp_pins,
+                           rails, {})
+    if st & {"ground", "pulled_down"} and not st & {
+            "rail", "pulled_up", "driven"}:
+        return "ground"
+    if sup and snet == sup[1] and "supply" in codes:
+        return "supply"
+    if st & {"rail", "pulled_up"} and not st & {
+            "ground", "pulled_down", "driven"}:
+        return "high" if "high" in codes else "supply"
+    return None
 
 
 def _i2c_bus_line(scl: tuple[str, str], ref: str, nets: dict, comps: dict,
@@ -1460,6 +1802,83 @@ def _rail_volts(constraints: dict, nets: dict) -> dict[str, float]:
     return out
 
 
+# Rules 19 and 39 judge a rail at its worst case (#1761). The figure in
+# constraints `voltages` is also what the sims and the converter checks run
+# at, so a board states its rail's nominal there and its worst case in the
+# entry's optional `max`, which only these two rules read. A USB supply net
+# nothing states (VBUS, VBUS_*, VUSB) is judged at 5.5 V: USB 2.0 and 3.x
+# allow VBUS from 4.75 to 5.5 V at the connector.
+USB_VBUS_MAX = 5.5
+_VUSB_RE = re.compile(r"^\+?V_?USB(?:_|$)")
+_VBUS_END_RE = re.compile(r"(?:^|[^A-Z0-9])VBUS$")
+_FIVE_V_WORD_RE = re.compile(r"\+?5(?:V0?|\.0V)")
+# words that make a VBUS net a signal about the supply, not the supply
+# (VBUS_OC, VBUS_EN, DRV_VBUS...); local to this rule so volts_from_name
+# stays as it is
+_USB_SIGNAL_WORDS = frozenset({
+    "OC", "FLG", "FLAG", "VALID", "STAT", "GOOD", "ON", "CTL", "GATE", "DIS",
+    "DISCH", "DRV", "LED", "ID", "CC", "N"})
+# rule 19's and 39's fix for a rail judged at USB_VBUS_MAX
+_USB_FIX = (" If the board keeps VBUS lower (an overvoltage switch, a fixed "
+            "5 V supply) or higher (USB PD), state it in constraints "
+            "`voltages`.")
+# a KiCad unnamed net on a connector's VBUS pin: Net-(J1-VBUS),
+# Net-(J1-VBUS-PadA4)
+_VBUS_PIN_NET_RE = re.compile(r"^NET-\([^-()]+-VBUS(?:-PAD\w+)?\)$")
+
+
+# what rule 19's and 39's messages add after a rail's volts, by
+# _rating_rail_volts' why
+_RATING_WHY = {"usb": ", the most a default 5 V USB 2.0/3.x VBUS reaches "
+                      "at the connector",
+               "max": ", its `max` in constraints `voltages`"}
+
+
+def _usb_supply_net(net: str) -> bool:
+    """A net named as a USB supply (VBUS, +VBUS, USB_VBUS, VBUS_J1, VUSB,
+    V_USB, Net-(J1-VBUS)): not a signal about one (VBUS_SENSE, VBUS_OC,
+    DRVVBUS, NVBUS), not a pin left open (unconnected-(U5-VBUS-Pad40)), and
+    no volts in its name other than 5 V (VBUS_20V is a USB PD rail)."""
+    from check_ratings import SIGNAL_WORDS, base_net  # noqa: PLC0415
+    if net.rsplit("/", 1)[-1].startswith("unconnected-"):
+        return False  # a pin left open: nothing drives it to 5.5 V
+    if _VBUS_PIN_NET_RE.match(net.rsplit("/", 1)[-1].upper()):
+        return True
+    n = base_net(net)
+    words = set(re.split(r"[^A-Z0-9.+]+", n))
+    if (SIGNAL_WORDS | _USB_SIGNAL_WORDS) & words:
+        return False
+    if any(not _FIVE_V_WORD_RE.fullmatch(w) for w in _VOLT_WORD_RE.findall(n)):
+        return False
+    return (bool(_VBUS_END_RE.search(n)) or "VBUS" in words
+            or bool(_VUSB_RE.match(n)))
+
+
+def _rating_rail_volts(constraints: dict, nets: dict,
+                       rails: dict[str, float]
+                       ) -> tuple[dict[str, float], dict[str, str]]:
+    """(volts, why) the rating rules (19, 39) judge each rail at: RAILS
+    (_rail_volts), raised to a constraints `voltages` entry's `max` (why
+    "max"), or for a USB supply net with no `voltages` entry to
+    USB_VBUS_MAX (why "usb"). A `max` under the entry's `voltage` changes
+    nothing."""
+    out = dict(rails)
+    why: dict[str, str] = {}
+    ents = [e for e in constraints.get("voltages", []) or []
+            if isinstance(e, dict)]
+    stated = {e.get("net") for e in ents}
+    for net in nets:
+        if net not in stated and _usb_supply_net(net) \
+                and out.get(net, 0.0) < USB_VBUS_MAX:
+            out[net], why[net] = USB_VBUS_MAX, "usb"
+    for ent in ents:
+        net, top = ent.get("net"), ent.get("max")
+        if (net in nets and isinstance(top, (int, float))
+                and not isinstance(top, bool) and net in out
+                and float(top) > out[net]):
+            out[net], why[net] = float(top), "max"
+    return out, why
+
 
 def load_pin_leakage(path: Path = PIN_LEAKAGE) -> list[dict]:
     """reference/pin_leakage.yaml's parts (its header says the form)."""
@@ -1469,6 +1888,16 @@ def load_pin_leakage(path: Path = PIN_LEAKAGE) -> list[dict]:
     except (OSError, yaml.YAMLError) as exc:
         raise checklib.CheckError(f"pin leakage {path}: {exc}") from exc
     return doc.get("parts") or []
+
+
+def load_adc_inputs(path: Path = ADC_INPUTS) -> list[dict]:
+    """reference/adc_inputs.yaml's parts (its header says the form)."""
+    import yaml  # noqa: PLC0415
+    try:
+        doc = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        raise checklib.CheckError(f"adc inputs {path}: {exc}") from exc
+    return doc.get("adcs") or []
 
 
 def _leak_row(specs: list[dict], comp: dict, m: dict
@@ -1722,7 +2151,8 @@ def _io_overvoltage(nets: dict, comps: dict,
     minimum high behind the series resistance and that net's other
     resistors to known rails or ground; 'over' is True when the level
     exceeds the receiver's vin_max. The last item is {'checked': n}: the
-    driver outputs with a known supply that were followed."""
+    driver outputs with a known supply that were followed; 'vdd_net' is
+    the supply rail the driver's high is taken from."""
     checked = 0
     for dref, comp in sorted(comps.items()):
         drow = next((r for r in table.get("drivers") or []
@@ -1734,11 +2164,11 @@ def _io_overvoltage(nets: dict, comps: dict,
             m = next((x for x in nets.get(net, []) if x["ref"] == dref
                       and x["pin"] == pnum), {})
             funcs[pnum] = (_norm_pin(m.get("pinfunction")), net)
-        sup = [rails[n] for f, n in funcs.values()
+        sup = [(rails[n], n) for f, n in funcs.values()
                if re.search(drow["supply"], f, re.I) and n in rails]
         if not sup:
             continue
-        vdd = max(sup)
+        vdd, vdd_net = max(sup)
         vhigh = vdd - float(drow.get("voh_drop") or 0)
         prx = re.compile(drow["pins"], re.I)
         for pnum, (func, net) in sorted(funcs.items()):
@@ -1785,7 +2215,8 @@ def _io_overvoltage(nets: dict, comps: dict,
                     level = (sum(v / r for v, r in srcs)
                              / sum(1 / r for _, r in srcs)) if srcs else vhigh
                     yield {"driver": dref, "dpin": pnum, "dfunc": func,
-                           "drow": drow, "vdd": vdd, "vhigh": vhigh,
+                           "drow": drow, "vdd": vdd, "vdd_net": vdd_net,
+                           "vhigh": vhigh,
                            "net": rnet, "series": rref, "rs": rs,
                            "divider": divs, "receiver": m["ref"],
                            "rpin": m["pin"],
@@ -2527,6 +2958,110 @@ def _uart_directions(nets: dict, comps: dict,
     yield "checked", checked, None, None, None, None, None
 
 
+
+# A UART's flow-control pair wired straight (RTS to RTS, CTS to CTS) where
+# it must cross: RTS is the DTE's output and meets the far end's CTS input,
+# DTR meets DSR (TIA-232 names them from the DTE side; FTDI DS_FT231X and
+# Silicon Labs CP2102N-DS draw them so, RTS# and DTR# out, CTS# and DSR#
+# in). A modem names them from its own DCE side (SIMCom and Quectel draw
+# RTS as an input), so a straight pair is judged only on the pin types or
+# on two parts known to name from the DTE side (holdout round 3).
+_FLOW_PEER = {"RTS": "CTS", "CTS": "RTS", "DTR": "DSR", "DSR": "DTR"}
+_UART_PFX = r"(?:LP)?U?S?ART\d*|U\d"
+_FLOW_TOK = re.compile(rf"(?:{_UART_PFX})?N?(RTS|CTS|DTR|DSR)(?:N|B|#)?")
+_FLOW_PORT = re.compile(rf"(?:GPIO|IO|PIO\d*|P[A-K]?|D)\d+|\d+|{_UART_PFX}")
+_DTE_BRIDGE_RE = re.compile(r"FT2\d\d|FT23\d|CP210\d|CH34\d|CH910\d|PL2303"
+                            r"|MCP220[01]|CY7C6521", re.I)
+_DRIVE_TYPES = {"output", "tri_state", "bidirectional", "open_collector",
+                "open_emitter", "power_out"}
+
+
+def _flow_role(func: str | None) -> str | None:
+    """RTS, CTS, DTR or DSR when that is the pin's only function, beside a
+    port or GPIO name and a UART prefix (PA12/USART1_RTS, ~{CTS}, RTS#,
+    U1RTS); None for a GPIO that also lists ADC, clock or other roles."""
+    toks = [t for t in re.split(r"[-/()_ ,]+", _norm_pin(func)) if t]
+    roles = {m.group(1) for t in toks
+             if (m := _FLOW_TOK.fullmatch(t.rstrip("#")))}
+    if len(roles) != 1:
+        return None
+    rest = [t for t in toks if not _FLOW_TOK.fullmatch(t.rstrip("#"))]
+    return roles.pop() if all(_FLOW_PORT.fullmatch(t) for t in rest) else None
+
+
+def _uart_flow_swaps(nets: dict, comps: dict,
+                     comp_pins: dict[str, dict[str, str]], table: dict):
+    """Yield (verdict, role, net, a, b, why) for two parts whose pins carry
+    the same flow-control role on one net (a series resistor followed):
+    verdict 'error' when the pin types make it two outputs or two inputs
+    nothing else drives, 'warning' when the types don't say and both parts
+    name their pins from the DTE side (an MCU with a mcu_pins.yaml row, a
+    USB-UART bridge), else 'not_judged'. a and b are (ref, pin, function,
+    pintype). The last item is ('checked', n, ...)."""
+    rows = table.get("mcus") or []
+    seen: set = set()
+    checked = 0
+
+    def dte(ref):
+        c = comps.get(ref, {})
+        name = f"{c.get('value') or ''} {(c.get('libsource') or ('', ''))[1]}"
+        return bool(_mcu_row(c, rows) or _DTE_BRIDGE_RE.search(name))
+
+    for net in sorted(nets):
+        if net.startswith("unconnected-"):
+            continue
+        reach = _debug_reach(net, nets, comps, comp_pins)
+        members = [m for n in reach for m in nets.get(n, [])]
+        flow = [(m, r) for m in members
+                if not _OB_CONN_RE.match(m["ref"] or "")
+                and not comps.get(m["ref"], {}).get("dnp")
+                and (r := _flow_role(m.get("pinfunction")))]
+        for i, (ma, ra) in enumerate(flow):
+            for mb, rb in flow[i + 1:]:
+                if ra != rb or ma["ref"] == mb["ref"]:
+                    continue
+                key = frozenset({(ma["ref"], ma["pin"]),
+                                 (mb["ref"], mb["pin"])})
+                if key in seen:
+                    continue
+                seen.add(key)
+                checked += 1
+                ta, tb = (_base_type(m.get("pintype")) for m in (ma, mb))
+                a = (ma["ref"], ma["pin"], ma.get("pinfunction"), ta)
+                b = (mb["ref"], mb["pin"], mb.get("pinfunction"), tb)
+                outs = {"output", "tri_state"}
+                if ta in outs and tb in outs:
+                    yield "error", ra, net, a, b, "both pins are outputs"
+                    continue
+                if ta == "input" and tb == "input":
+                    others = [m for m in members
+                              if m is not ma and m is not mb
+                              and not (_part_kind(m["ref"]) == "R"
+                                       and len(comp_pins.get(m["ref"], {}))
+                                       == 2 and len(reach) > 1)]
+                    if not others:
+                        yield ("error", ra, net, a, b,
+                               "both pins are inputs and nothing else is "
+                               "on the line to drive it")
+                    else:
+                        yield ("not_judged", ra, net, a, b,
+                               "both pins are inputs, and "
+                               + ", ".join(sorted({m["ref"] for m in others}))
+                               + " on the line may drive it")
+                    continue
+                if {ta, tb} & {"input", "output", "tri_state"} and \
+                        ta != tb:
+                    continue  # one drives, one reads: crossed by type
+                if dte(ma["ref"]) and dte(mb["ref"]):
+                    yield ("warning", ra, net, a, b,
+                           "both parts name their pins from the DTE side")
+                else:
+                    yield ("not_judged", ra, net, a, b,
+                           "the pin types don't say which way the pins "
+                           "run, and a part that names its pins from the "
+                           "modem (DCE) side would take this straight")
+    yield "checked", checked, None, None, None, None
+
 # A bus transceiver ('245 family) enabled all the time, with one side on a
 # host connector's lines and DIR straight off a connector strobe: it drives
 # the host's bus on every cycle of that strobe, whoever is addressed
@@ -2799,6 +3334,130 @@ def load_pin_abs_max(path: Path = PIN_ABS_MAX) -> dict:
         raise checklib.CheckError(f"pin abs max {path}: {exc}") from exc
     return {"receivers": doc.get("receivers") or [],
             "diodes": doc.get("diodes") or []}
+
+
+SUPPLY_RATINGS = HERE.parent / "reference" / "supply_ratings.yaml"
+
+
+def load_supply_ratings(path: Path = SUPPLY_RATINGS) -> list[dict]:
+    """reference/supply_ratings.yaml's parts (its header says the form)."""
+    import yaml  # noqa: PLC0415
+    try:
+        doc = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        raise checklib.CheckError(f"supply ratings {path}: {exc}") from exc
+    return doc.get("parts") or []
+
+
+def _supply_rows(rows: list[dict], comp: dict) -> list[dict]:
+    """supply_ratings.yaml's rows for COMP, by its Value; by its symbol
+    name only when the Value is blank (a part drawn with another part's
+    symbol keeps its own Value). Verified rows first, so a drafted row
+    for the same pins never hides a datasheet-checked one."""
+    val = (comp.get("value") or "").strip()
+    if val in ("", "~"):
+        val = (comp.get("libsource") or ("", ""))[1] or ""
+    hits = [r for r in rows if val and re.search(r["match"], val, re.I)]
+    return sorted(hits, key=lambda r: r.get("verified") is not True)
+
+
+def _pin_sort_key(pin: str) -> tuple:
+    """Pad numbers in natural order (2 before 10, A2 before A10)."""
+    return tuple((0, int(t)) if t.isdigit() else (1, t)
+                 for t in re.findall(r"\d+|\D+", str(pin)))
+
+
+_VOLT_WORD_RE = re.compile(
+    r"(?<![A-Z0-9.])[+-]?\d+(?:V\d+|(?:\.\d+)?V(?![A-Z0-9]))")
+_GND_PIN_RE = re.compile(r"^([ADP]|IO|CP|DR)?(GND|VSS)\w*$|^EP$|^PAD$")
+
+
+def _two_volt_name(net: str) -> bool:
+    """A net name with two voltages in it (3V3_TO_1V8, VBAT_3V0_4V2):
+    which one the rail carries isn't in the name."""
+    name = net.rsplit("/", 1)[-1].upper()
+    return len(_VOLT_WORD_RE.findall(name)) > 1
+
+
+# Rule 39's headroom (#1748): a rail sits a few % off the volts its name or
+# constraints give (a regulator 2-3 % high), so a
+# supply pin whose absolute maximum is less than this far above the rail is
+# a warning. Only for a row with no recommended range: where the datasheet
+# gives one, the range is its own statement of where the part may run.
+SUPPLY_MARGIN = 0.05
+
+
+def _supply_ratings(nets: dict, comps: dict, rails: dict[str, float],
+                    rows: list[dict], stated: set[str] = frozenset()):
+    """Each IC supply pin on a rail of known volts, against the
+    supply_ratings.yaml row that covers it. Yields one hit per (part,
+    rail, row) over the row's abs_max or rec_max, or, for a row with no
+    rec_max, within SUPPLY_MARGIN of the rail under its abs_max; then ('skip', ref, net,
+    why) for a supply pin it can't judge (the rail's name gives two
+    voltages, or the part's ground pin is off 0 V, so the rail's volts
+    aren't the pin's); then ('checked', n): the supply pins a verified
+    row judged. STATED: nets whose volts constraints give."""
+    by_ref: dict[str, list[dict]] = {}
+    over: dict[tuple, dict] = {}
+    judged, skips = set(), {}
+    gnd_off: dict[str, str] = {}
+    for net, members in nets.items():
+        if rails.get(net) == 0 or _is_ground_name(net):
+            continue
+        for m in members:
+            func = _norm_pin(m.get("pinfunction")).split("/", 1)[0]
+            if m["ref"] in comps and _GND_PIN_RE.match(func) \
+                    and m["ref"] not in gnd_off:
+                gnd_off[m["ref"]] = f"{func} (pin {m['pin']}) on '{net}'"
+    for net, members in nets.items():
+        volts = rails.get(net)
+        if volts is None or volts <= 0:
+            continue
+        for m in members:
+            comp = comps.get(m["ref"])
+            if comp is None:
+                continue
+            if m["ref"] not in by_ref:
+                by_ref[m["ref"]] = _supply_rows(rows, comp)
+            names = [f for f in _norm_pin(m.get("pinfunction")).split("/")
+                     if f]
+            row, func = next(((r, f) for r in by_ref[m["ref"]]
+                              for f in names
+                              if re.search(r["pins"], f, re.I)),
+                             (None, ""))
+            if row is None:
+                continue
+            if net not in stated and _two_volt_name(net):
+                skips.setdefault((m["ref"], net), (
+                    f"its name gives two voltages; state the rail's "
+                    f"volts in constraints `voltages`"))
+                continue
+            if m["ref"] in gnd_off:
+                skips.setdefault((m["ref"], net), (
+                    f"the part's {gnd_off[m['ref']]} is not a 0 V net, "
+                    f"so '{net}' isn't its supply-to-ground voltage"))
+                continue
+            if row.get("verified") is True:
+                judged.add((m["ref"], m["pin"]))
+            limit = float(row["abs_max"])
+            how = "abs"
+            if volts <= limit + 1e-9:
+                if row.get("rec_max") is not None:
+                    if volts <= float(row["rec_max"]) + 1e-9:
+                        continue
+                    limit, how = float(row["rec_max"]), "rec"
+                elif limit < volts * (1 + SUPPLY_MARGIN) - 1e-9:
+                    how = "margin"
+                else:
+                    continue
+            hit = over.setdefault((m["ref"], net, id(row)), {
+                "ref": m["ref"], "net": net, "volts": volts, "row": row,
+                "how": how, "limit": limit, "pins": []})
+            hit["pins"].append((m["pin"], func))
+    yield from over.values()
+    for (ref, net), why in skips.items():
+        yield ("skip", ref, net, why)
+    yield ("checked", len(judged))
 
 
 def _abs_row(table: dict, comp: dict, m: dict) -> dict | None:
@@ -3529,6 +4188,8 @@ def _constraint_refs(constraints: dict) -> dict[str, list[str]]:
                 add(r, f"placement.separation[{i}].{side}[{j}]")
     for i, t in enumerate(constraints.get("thermal") or []):
         add(t.get("ref"), f"thermal[{i}].ref")
+    for i, t in enumerate(constraints.get("line_inputs") or []):
+        add(t.get("ref"), f"line_inputs[{i}].ref")
     return where
 
 
@@ -4490,6 +5151,12 @@ def _signal_rules(v, vt, not_judged, nets, comps, comp_pins, rails,
                   or {}).get("parts") or []
     except (OSError, ImportError):
         io_sup = []
+    try:
+        import yaml  # noqa: PLC0415
+        io_grp = (yaml.safe_load(IO_GROUPS.read_text(encoding="utf-8"))
+                  or {}).get("parts") or []
+    except (OSError, ImportError):
+        io_grp = []
     h = {"norm_pin": _norm_pin, "part_kind": _part_kind,
          "parse_value": engcalc.parse_value, "is_ground": _is_ground_name,
          "base_type": _base_type, "spec_matches": _spec_matches,
@@ -4572,7 +5239,7 @@ def _signal_rules(v, vt, not_judged, nets, comps, comp_pins, rails,
         ps = "; ".join(
             f"{m['ref']} ({comps.get(m['ref'], {}).get('value')}) "
             f"{m.get('pinfunction')} (pin {m['pin']}"
-            f"{', by its package pin table' if m.get('by_table') else ''}"
+            f"{_by_table_note(m)}"
             f") {what[mode]}"
             for m, _s, mode in hit["pins"])
         v("error", "latch_enable_held", hit["net"],
@@ -4593,7 +5260,8 @@ def _signal_rules(v, vt, not_judged, nets, comps, comp_pins, rails,
         val = comps.get(m["ref"], {}).get("value")
         v("warning" if hit["by_name"] else "error", "latch_enable_polarity",
           hit["net"], [m["ref"]],
-          f"{m['ref']} ({val}) {m.get('pinfunction')} (pin {m['pin']}) "
+          f"{m['ref']} ({val}) {m.get('pinfunction')} (pin {m['pin']}"
+          f"{_by_table_note(m)}) "
           f"takes data while it is {hit['want']}, but '{hit['net']}' "
           f"asserts {hit['got']} ({hit['why']}) with no inverter between: "
           f"the latch is open while the line is idle and shuts as the "
@@ -4634,18 +5302,22 @@ def _signal_rules(v, vt, not_judged, nets, comps, comp_pins, rails,
           f"{head}: {what}. {fix}", kind_of=hit["kind"])
     tables = {"io_levels": io_table, "pin_abs_max": abs_table,
               "pin_leakage": pl_specs, "io_tolerance": tol,
-              "io_supply": io_sup}
+              "io_supply": io_sup, "io_groups": io_grp}
     vt_tables = {"io_levels": io_table,
                  "pin_abs_max": _verified_only(abs_table),
                  "pin_leakage": _verified_only(pl_specs),
-                 "io_tolerance": _verified_only(tol), "io_supply": io_sup}
+                 "io_tolerance": _verified_only(tol), "io_supply": io_sup,
+                 "io_groups": _verified_only(io_grp)}
     ok = {(x["rule"], x.get("driver"), x["receiver"], x.get("net"))
           for x in sd.domains(nets, comps, comp_pins, rails, h, vt_tables)
-          if "checked" not in x}
+          if "checked" not in x and "not_judged" not in x}
     dom = 0
     for hit in sd.domains(nets, comps, comp_pins, rails, h, tables):
         if "checked" in hit:
             dom = hit["checked"]
+            continue
+        if "not_judged" in hit:
+            not_judged.append(hit["not_judged"])
             continue
         src = ""
         if hit.get("row"):
@@ -4677,6 +5349,23 @@ def _signal_rules(v, vt, not_judged, nets, comps, comp_pins, rails,
                + f". Pull it to the receiver's rail, or use a translator"
                f"{src}", pull_rail=hit["rail"], receiver=r)
             continue
+        if hit["rule"] == "io_series_drop":
+            d, r = hit["driver"], hit["receiver"]
+            key = (hit["rule"], d, r, hit["net"])
+            vt(key in ok, "warning", "io_series_drop", hit["net"], [d, r],
+               f"{d} ({comps[d].get('value')}) {hit['dfunc']} drives "
+               f"{r} ({comps[r].get('value')}) {hit['rfunc']} high at "
+               f"{hit['vd']:g} V ({hit['dwhy']}) through {hit['series']} "
+               f"({hit['ohm']:g} ohm) on '{hit['net']}': the input draws up "
+               f"to {hit['current'] * 1e6:g} uA, so the pin can sit at "
+               f"{hit['vpin']:.2f} V, below the {hit['limit']:.2f} V VIH it "
+               f"needs. Keep the series resistor at or under "
+               f"{hit['r_max'] / 1e3:.3g} kohm, or drive the pin directly"
+               f"{src}", nets=[hit["net"]], driver_v=hit["vd"],
+               pin_v=round(hit["vpin"], 3), vih_v=hit["limit"],
+               series_ohm=hit["ohm"], r_max_ohm=round(hit["r_max"]),
+               driver=d, receiver=r)
+            continue
         d, r = hit["driver"], hit["receiver"]
         nets_s = ", ".join(f"'{n}'" for n in hit["nets"][:6]) + (
             f" and {len(hit['nets']) - 6} more" if len(hit["nets"]) > 6
@@ -4701,15 +5390,28 @@ def _signal_rules(v, vt, not_judged, nets, comps, comp_pins, rails,
                f"The input's clamp diodes carry the difference into its "
                f"rail. A level translator, a part tolerant of "
                f"{hit['vd']:g} V, or both parts on one rail fixes it{src}",
-               nets=hit["nets"], driver_v=hit["vd"], limit_v=hit["limit"])
+               nets=hit["nets"], driver_v=hit["vd"], limit_v=hit["limit"],
+               driver=d, receiver=r)
         else:
             vt(key in ok, "warning", "io_domain_underdrive", hit["nets"][0],
                [d, r],
                f"{head}: its high is below the {hit['limit']:.2f} V VIH "
                f"{r} needs, so a high may read low or as noise. An input "
                f"of the HCT/AHCT kind, or a translator, fixes it{src}",
-               nets=hit["nets"], driver_v=hit["vd"], vih_v=hit["limit"])
+               nets=hit["nets"], driver_v=hit["vd"], vih_v=hit["limit"],
+               driver=d, receiver=r)
     return pol, dom, latch, latch_drive, cross_drive
+
+
+def _by_table_note(m: dict) -> str:
+    """', by its package pin table' for a latch pin placed by the pin
+    table, with the name the symbol gives it when it has one."""
+    if not m.get("by_table"):
+        return ""
+    named = m.get("as_named") or ""
+    return (f", named '{named}' on its symbol, by its package pin table"
+            if named and named != m.get("pin") else
+            ", by its package pin table")
 
 
 def audit(parsed: dict, constraints: dict,
@@ -4726,7 +5428,9 @@ def audit(parsed: dict, constraints: dict,
           pin_abs_max: dict | None = None,
           part_pinouts: list[dict] | None = None,
           source_limits: dict | None = None,
-          io_tolerance: list[dict] | None = None
+          io_tolerance: list[dict] | None = None,
+          supply_ratings: list[dict] | None = None,
+          adc_inputs: list[dict] | None = None
           ) -> tuple[list[dict], dict]:
     """stock_symbols: KiCad's stock symbol dir for the pin-map rule;
     None looks it up (lib/env.kicad_symbol_dir), "" turns the rule off.
@@ -4993,6 +5697,37 @@ def audit(parsed: dict, constraints: dict,
           pair=pair, pins=[h["pin"] for h in hits],
           nets=[h["net"] for h in hits])
 
+    # 8c. a parallel bus wired end for end at one part (#1760): D0..D7
+    # nets on D7..D0 pins. An error when another part takes the same
+    # nets in order, so the two can't both be right.
+    bus_rows = load_mcu_pins() if mcu_pins is None else mcu_pins
+    bus_orders = 0
+    for verdict, ref, pfx, fam, mem, confirm in _bus_reversals(
+            nets, comps, bus_rows):
+        if verdict == "checked":
+            bus_orders = ref
+            continue
+        why = swaps_stated.get((ref, "bus")) or swaps_stated.get((ref, None))
+        if why:
+            swaps_as_stated.append(f"{ref} bus: {why}")
+            continue
+        said = ", ".join(f"{n} on {f}" for n, _, _, f, _ in mem)
+        if verdict == "scrambled":
+            not_judged.append(
+                f"bus_reversed on {ref} ({comps[ref].get('value')}): "
+                f"{pfx}* lines in no plain order ({said})")
+            continue
+        also = (f"; {', '.join(confirm)} take{'s' if len(confirm) == 1 else ''}"
+                f" the same lines in order" if confirm else "")
+        v("error" if confirm else "warning", "bus_reversed", mem[0][0],
+          [ref] + confirm,
+          f"{ref} ({comps[ref].get('value')}) has bus {pfx}* wired end for "
+          f"end: {said}{also}. A reversed data bus reads every byte "
+          f"mirrored; if it is meant (bits swapped back in firmware, or "
+          f"for routing), say so in constraints design_intent.swaps "
+          f"[{{ref: {ref}, pair: bus, why: ...}}]",
+          pins=[x[2] for x in mem], nets=[x[0] for x in mem])
+
     # 9. a stock SOT-23 transistor whose symbol pin order isn't the
     # package's: nearly every SOT-23 MOSFET is 1=G 2=S 3=D and every BJT
     # 1=B 2=E 3=C (errata corpus: oasis v0.2, Q_NMOS_GDS on SOT-23-3 put
@@ -5113,7 +5848,16 @@ def audit(parsed: dict, constraints: dict,
                        f"together give {req['_sum'] * 1e6:.3g} uF, below "
                        f"its {float(req['min']) * 1e6:.3g} uF minimum"
                        + (" (nominal; mlcc_dcbias judges it derated)"
-                          if req.get("effective") else ""))
+                          if req.get("effective") or req.get("bulk")
+                          else ""))
+            if req.get("_short"):
+                size = (f" of at least {float(req['min']) * 1e6:.3g} uF"
+                        if req.get("min") is not None else "")
+                why = (f"only {', '.join(req['_short'])}{size} spans those "
+                       "pins" + (f", and {req['_reg']} makes '{net}' and needs an "
+                          f"output capacitor of its own: fit one more at "
+                          f"{ic}'s {req['pin']}" if req.get("_reg") else
+                          f", and it takes {req['_need']} separate parts"))
             vt(judged, sev, "pin_part_missing", net, [ic],
               f"{what}: {why}",
               part=req["id"], pin=req["pin"], to=req["to"],
@@ -5369,6 +6113,7 @@ def audit(parsed: dict, constraints: dict,
                 continue
             who = ", ".join(f"{r} ({comps[r].get('value')}, "
                             + (f"{row['pin']} to {where})" if "pin" in row
+                               else f"{where})" if "pins" in row
                                else "fixed address)")
                             for _, r, row, where in same)
             vt((scl, adr) in i2c_ok, "error", "i2c_address_collision", scl,
@@ -5439,13 +6184,15 @@ def audit(parsed: dict, constraints: dict,
     # through series resistors only (reference/io_levels.yaml, #1029;
     # errata corpus: megabuzz revA ran the YMF262 at 5 V into the Spartan-6
     # through 27 ohm dropping resistors)
+    # at each rail's worst case (#1761: `max`, a USB VBUS at 5.5 V)
     io_table = load_io_levels() if io_levels is None else io_levels
+    rt_rails, rt_why = _rating_rail_volts(constraints, nets, pl_rails)
     iolv_checked = 0
     iolv_ok = {(h["net"], h["driver"], h["receiver"])
-               for h in _io_overvoltage(nets, comps, comp_pins, pl_rails,
+               for h in _io_overvoltage(nets, comps, comp_pins, rt_rails,
                                         _verified_only(io_table))
                if "checked" not in h and h["over"]}
-    for hit in _io_overvoltage(nets, comps, comp_pins, pl_rails, io_table):
+    for hit in _io_overvoltage(nets, comps, comp_pins, rt_rails, io_table):
         if "checked" in hit:
             iolv_checked = hit["checked"]
             continue
@@ -5462,14 +6209,16 @@ def audit(parsed: dict, constraints: dict,
           sorted({hit["driver"], hit["receiver"]}
                  | ({hit["series"]} if hit["series"] else set())),
           f"{hit['driver']} ({comps[hit['driver']].get('value')}) "
-          f"{hit['dfunc'] or hit['dpin']} on a {hit['vdd']:g} V supply "
+          f"{hit['dfunc'] or hit['dpin']} on a {hit['vdd']:g} V supply"
+          f"{_RATING_WHY.get(rt_why.get(hit['vdd_net']), '')}, "
           f"drives {hit['receiver']} "
           f"({comps[hit['receiver']].get('value')}) "
           f"{hit['rfunc'] or hit['rpin']}{via}{div}: its high is at least "
           f"{hit['level']:.3g} V, over the {float(r['vin_max']):g} V that "
           f"pin takes. A series resistor only limits the clamp current; "
           f"shift the level (a translator or a divider) or run the driver "
-          f"from the receiver's rail "
+          f"from the receiver's rail"
+          f"{'.' + _USB_FIX if rt_why.get(hit['vdd_net']) == 'usb' else ''} "
           f"[{' '.join(d['source'].split()).split(',')[0]}; "
           f"{' '.join(r['source'].split()).split(' Table')[0]}]"
           + ("" if d.get("verified") and r.get("verified")
@@ -5990,6 +6739,27 @@ def audit(parsed: dict, constraints: dict,
           f"{src}",
           pin=pn, function=fn, way=way, part=part)
 
+    # 35b. a UART's flow-control pair wired straight: RTS on the far end's
+    # RTS, CTS on CTS (holdout round 3; #1734)
+    flow_checked = 0
+    for verdict, role, net, a, b, why in _uart_flow_swaps(
+            nets, comps, comp_pins, mp_table):
+        if verdict == "checked":
+            flow_checked = role
+            continue
+        peer = _FLOW_PEER[role]
+        msg = (f"'{net}' joins {a[0]}'s {a[2]} (pin {a[1]}) to {b[0]}'s "
+               f"{b[2]} (pin {b[1]}): the same flow-control signal at both "
+               f"ends, and {why}. {role} must meet the far end's {peer}; "
+               f"swap the {role} and {peer} lines at one end")
+        if verdict == "not_judged":
+            not_judged.append(f"uart_flow_swap on {net}: {a[0]} {a[2]} "
+                              f"and {b[0]} {b[2]} carry the same role; {why}")
+            continue
+        v(verdict, "uart_flow_swap", net, [a[0], b[0]], msg, role=role,
+          pins=[{"ref": r, "pin": p, "function": f, "pintype": t}
+                for r, p, f, t in (a, b)])
+
     # 36. an always-on bus transceiver whose DIR is a raw connector strobe
     # (errata corpus: pico-if1 v1.0's 74LS245, OE grounded and DIR on /RD)
     xcvr_checked = 0
@@ -6017,6 +6787,208 @@ def audit(parsed: dict, constraints: dict,
     pairs_checked = _pair_rules(v, not_judged, violations, nets, comps,
                                 comp_pins, pl_rails,
                                 constraints.get("connector_pinouts") or [])
+
+    # 38. control pins against the contracts their names carry (active-low
+    # resets held high, enables and shutdowns at the run level, straps and
+    # chip selects defined, supply pins connected), two outputs on one
+    # net, a diode forward across a rail (lib/pin_contracts.py on
+    # eng/contracts.py; built from the errata corpus's seeded-bug bench).
+    # A pin whose state a datasheet row above judges (allow/forbid) is left
+    # to that row, flagged or not: the part's own datasheet (an internal
+    # pull, a pin meant to float) outranks a name convention.
+    import pin_contracts  # noqa: PLC0415
+    pc_skip = _pin_states_covered(nets, comps, comp_pins, ps_specs) | {
+        (f["refs"][0], f.get("pin_number")) for f in violations
+        if f.get("kind") == "pin_state" and f.get("refs")}
+    pc_found, pc_checked = pin_contracts.findings(
+        parsed, ps_rails, _is_ground_name, pc_skip)
+    for f in pc_found:
+        v(f["severity"], f["kind"], f["net"], f["refs"], f["msg"],
+          **{k: f[k] for k in ("pin", "pin_number", "contract", "at") if k in f})
+
+    # 39. an IC supply pin on a rail above what its datasheet rates it for
+    # (Class 15, #1691; reference/supply_ratings.yaml, cited by
+    # part_rows.py): above the absolute maximum an error, above the
+    # recommended operating range a warning, and where the row gives no
+    # recommended range, less than SUPPLY_MARGIN of the rail under the
+    # absolute maximum a warning of its own kind, abs_max_margin (#1748).
+    # Each rail at its worst case, rt_rails (#1761). A 3.3 V flash on the +5V
+    # net, a 1.8 V codec core on 3V3. What the pins of a part on the
+    # wrong rail then drive is rule 19's.
+    sr_rows = (load_supply_ratings() if supply_ratings is None
+               else supply_ratings)
+    sr_checked = 0
+    sr_stated = {e.get("net") for e in constraints.get("voltages") or []}
+    for hit in _supply_ratings(nets, comps, rt_rails, sr_rows, sr_stated):
+        if isinstance(hit, tuple) and hit[0] == "checked":
+            sr_checked = hit[1]
+            continue
+        if isinstance(hit, tuple):
+            not_judged.append(f"abs_max on {hit[2]}: {hit[1]}'s supply "
+                              f"pins on it aren't judged: {hit[3]}")
+            continue
+        ref, row = hit["ref"], hit["row"]
+        pins = sorted(hit["pins"], key=lambda p: _pin_sort_key(p[0]))
+        funcs = "/".join(dict.fromkeys(f for _, f in pins))
+        nums = ", ".join(p for p, _ in pins)
+        src = " ".join(str(row.get("source") or row.get("mpn")).split())
+        head = (f"{ref} ({comps[ref].get('value')}) {funcs} (pin "
+                f"{nums}) is on '{hit['net']}' ({hit['volts']:g} V"
+                f"{_RATING_WHY.get(rt_why.get(hit['net']), '')})")
+        if hit["how"] == "abs":
+            sev = "error"
+            what = (f"above the {hit['limit']:g} V absolute maximum its "
+                    f"datasheet gives for {funcs}, so the part can fail "
+                    f"at power-up")
+        elif hit["how"] == "margin":
+            sev = "warning"
+            room = (hit["limit"] - hit["volts"]) / hit["volts"]
+            if hit["net"] in rt_why:
+                why = ("too little is left for a power-up overshoot over "
+                       "that worst case")
+            elif hit["net"] in sr_stated:
+                why = ("constraints `voltages` give it that, with too "
+                       "little left for a power-up overshoot; if it can "
+                       "sit higher, state that in its `max`")
+            else:
+                why = ("a rail sits a few % above the volts its name "
+                       "gives (a regulator's tolerance), so it can reach "
+                       "the maximum")
+            what = (f"only {room:.1%} of the rail under the "
+                    f"{hit['limit']:g} V absolute maximum its datasheet "
+                    f"gives for {funcs}, less than {SUPPLY_MARGIN:.0%}: "
+                    f"{why}")
+        else:
+            sev = "warning"
+            what = (f"above the {hit['limit']:g} V top of its recommended "
+                    f"operating range (absolute maximum "
+                    f"{float(row['abs_max']):g} V), so the datasheet's "
+                    f"specs no longer hold")
+        fix = ("Give it a rail with more headroom, or a part rated higher"
+               if hit["how"] == "margin" else
+               f"Put it on a rail within its rating, or use a part rated "
+               f"for {hit['volts']:g} V")
+        if rt_why.get(hit["net"]) == "usb":
+            fix += "." + _USB_FIX[:-1]
+        kind = "abs_max_margin" if hit["how"] == "margin" else "abs_max"
+        vt(row.get("verified") is True, sev, kind, hit["net"], [ref],
+           f"{head}: {what}. {fix} [{src}]",
+           at=[f"{ref}.{p}" for p, _ in pins], volts=hit["volts"],
+           limit_v=hit["limit"], part=row["mpn"])
+
+    # 40. an I2S/TDM converter clocked as the slave (BCK/LRCK from another
+    # IC) whose MCLK comes from a free-running oscillator that doesn't
+    # clock that IC: the two drift and it drops samples (#1568;
+    # lib/audio_clocks.py).
+    import audio_clocks  # noqa: PLC0415
+    ac_h = {"norm_pin": _norm_pin, "part_kind": _part_kind,
+            "parse_value": engcalc.parse_value, "is_ground": _is_ground_name,
+            "base_type": _base_type,
+            "supply": lambda n: _supply_net(n, nets.get(n, []), pl_rails)}
+    ac_checked = 0
+    for hit in audio_clocks.findings(nets, comps, comp_pins, ac_h):
+        if "checked" in hit:
+            ac_checked = hit["checked"]
+        elif hit["kind"] == "not_judged":
+            not_judged.append(hit["msg"])
+        else:
+            ref, osc, host = hit["ref"], "/".join(hit["oscs"]), \
+                "/".join(hit["hosts"])
+            v("error" if hit["by_table"] else "warning", "i2s_mclk_domain",
+              hit["net"], [ref, *hit["oscs"], *hit["hosts"]],
+              f"{ref} ({comps[ref].get('value')}) is the I2S clock slave "
+              f"({hit['why']}): BCK '{hit['bck']}' and LRCK '{hit['lrck']}' "
+              f"come from {host}, but its {hit['func']} (pin {hit['pin']}) "
+              f"on '{hit['net']}' comes from {osc}, which doesn't clock "
+              f"{host}. The two clocks drift, so it drops or repeats "
+              f"samples. Drive {hit['func']} from {host}'s MCLK output "
+              f"(an ESP32's GPIO0/CLK_OUT, an STM32's I2S MCK), or make "
+              f"{ref} the clock master so BCK/LRCK come from its own "
+              f"{hit['func']}",
+              at=[f"{ref}.{hit['pin']}"], pin=hit["func"])
+
+    # 41. an off-board line input whose declared level reaches an ADC
+    # input above its full scale through passives only: it clips (#1572;
+    # lib/input_headroom.py).
+    import input_headroom  # noqa: PLC0415
+    ih_h = dict(ac_h, spec_matches=_spec_matches, rail_volts=pl_rails)
+    ih_checked = 0
+    for hit in input_headroom.findings(
+            nets, comps, comp_pins, constraints.get("line_inputs"),
+            load_adc_inputs() if adc_inputs is None else adc_inputs, ih_h):
+        if "checked" in hit:
+            ih_checked = hit["checked"]
+        elif hit["kind"] == "not_judged":
+            not_judged.append(hit["msg"])
+        else:
+            ref, row = hit["ref"], hit["row"]
+            rp = (f"{hit['rp'] / 1e3:.3g}k to ground (with its "
+                  f"{hit['zin'] / 1e3:g}k input that is a "
+                  f"{hit['g_need']:.2f} divider)" if hit["rp"] else
+                  "less series resistance")
+            vt(row.get("verified") is True, "warning", "line_input_headroom",
+               hit["adc_net"], [hit["conn"], ref],
+               f"{hit['conn']} pin {hit['conn_pin']} ('{hit['net']}') is a "
+               f"line input at {hit['level']}: it reaches {ref} "
+               f"({comps[ref].get('value')}) {hit['func']} (pin "
+               f"{hit['pin']}) at {hit['vpp']:.2f} Vp-p (path gain "
+               f"{hit['gain']:.2f} at 1 kHz), over its full scale of "
+               f"{hit['fs_how']}: {-hit['margin_db']:.1f} dB over, so it "
+               f"clips. Add a divider before the input, {hit['rs'] / 1e3:g}k "
+               f"in series and {rp}, or state a lower level if the source "
+               f"never sends this much "
+               f"[{' '.join(str(row.get('source') or row.get('mpn')).split())}]",
+               at=[f"{ref}.{hit['pin']}", f"{hit['conn']}.{hit['conn_pin']}"],
+               margin_db=round(hit["margin_db"], 2), part=row.get("mpn"))
+
+    # 42. a power TVS on the connector side of a supply input's fuse, and
+    # 43. a filter capacitor straight on an off-board analog output pin
+    # (lib/rail_order.py).
+    import rail_order  # noqa: PLC0415
+    ro_h = dict(ac_h, rail_volts=pl_rails)
+    ro_fuses = ro_outs = 0
+    for hit in rail_order.clamp_before_fuse(nets, comps, comp_pins, ro_h):
+        if "checked" in hit:
+            ro_fuses = hit["checked"]
+            continue
+        tvs, fuse, conn = hit["tvs"], hit["fuse"], hit["conn"]
+        v("warning", "clamp_before_fuse", hit["net"], [tvs, fuse, conn],
+          f"{tvs} ({comps[tvs].get('value')}) clamps '{hit['net']}' between "
+          f"{conn} and fuse {fuse}. If the supply stays above the TVS's "
+          f"breakdown (the wrong adapter), the TVS's current never passes "
+          f"{fuse}, so the fuse can't open and the TVS burns. Move {tvs} to "
+          f"'{hit['load']}', the far side of {fuse}, and check that "
+          f"{fuse} opens before the TVS overheats",
+          at=[f"{tvs}.{p}" for p, n in sorted(comp_pins[tvs].items())
+              if n == hit["net"]])
+    for hit in rail_order.cap_on_analog_pin(nets, comps, comp_pins, ro_h):
+        if "checked" in hit:
+            ro_outs = hit["checked"]
+            continue
+        caps, conn, ma = hit["caps"], hit["conn"], hit["amps"] * 1e3
+        what = ", ".join(f"{c} ({comps[c].get('value')})" for c in caps)
+        is_out = ("an analog output to another board" if hit["sure"] else
+                  "which looks like an analog output to another board (if "
+                  "the signal comes in here instead, say so and leave it)")
+        small = " and ".join(hit["small"])
+        where = (f"behind only {small} (under 100 ohm) from" if small
+                 else "straight on")
+        fix = (f"Raise {small} to about 1k" if small else
+               f"Put a series resistor such as 1k between {conn} pin "
+               f"{hit['pin']} and {', '.join(caps)}")
+        v("warning", "cap_on_analog_pin", hit["net"], [*caps, conn],
+          f"{what} {'sit' if len(caps) > 1 else 'sits'} {where} {conn} pin "
+          f"{hit['pin']} ('{hit['net']}'), {is_out}. When that "
+          f"board powers down, its {hit['volts']:g} V rail falls and the "
+          f"capacitance discharges through its input pin's clamp diode: "
+          f"about {ma:.{0 if ma >= 10 else 1}f} mA if the rail falls in "
+          f"1 ms, over the {hit['limit_a'] * 1e3:g} mA a microcontroller "
+          f"pin commonly allows (check the host's "
+          f"datasheet). {fix}",
+          at=[f"{conn}.{hit['pin']}"] +
+             [f"{c}.{p}" for c in caps
+              for p, n in sorted(comp_pins[c].items())
+              if not _is_ground_name(n)], injected_ma=round(ma, 2))
 
     facts = {
         "nets": len(nets),
@@ -6068,8 +7040,16 @@ def audit(parsed: dict, constraints: dict,
         "io_domain_pairs_checked": dom_pairs,
         "bus_groups_checked": bus_checked,
         "uart_parts_checked": uart_checked,
+        "uart_flow_pairs_checked": flow_checked,
         "transceivers_checked": xcvr_checked,
         "connector_pairs_checked": pairs_checked,
+        "bus_orders_checked": bus_orders,
+        "pin_contracts_checked": pc_checked,
+        "supply_pins_judged": sr_checked,
+        "i2s_converters_checked": ac_checked,
+        "line_inputs_checked": ih_checked,
+        "input_fuses_checked": ro_fuses,
+        "offboard_analog_outputs_checked": ro_outs,
     }
     if swaps_as_stated:
         facts["swaps_as_stated"] = swaps_as_stated

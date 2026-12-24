@@ -323,6 +323,73 @@ def test_engine_resistor_power_derated_at_ambient(tmp_path):
     assert "derated" in got[100]["msg"]
 
 
+def test_input_drive_parse():
+    got = sim_board.input_drives({"input_drive": [
+        {"ref": "J5", "v_high": 24}, {"ref": "J6", "pins": [1], "v_high": 5,
+                                      "v_low": -5, "duty": 0.5}]})
+    assert got[0] == {"ref": "J5", "pins": [], "v_high": 24.0, "v_low": 0.0,
+                      "duty": 1.0}
+    assert got[1]["pins"] == ["1"] and got[1]["duty"] == 0.5
+    assert sim_board.input_drives(None) == []
+    for bad in ({"ref": "J5"}, {"ref": "J5", "v_high": 24, "duty": 2},
+                {"ref": "J5", "v_high": True}, "J5"):
+        with pytest.raises(sim_board.checklib.CheckError):
+            sim_board.input_drives({"input_drive": [bad]})
+
+
+def test_engine_input_drive_resistor_power(tmp_path, need_engine):
+    # #1618: a 24 V field input on J1.1. The sims leave J1 open, so nothing
+    # sees the 24 V until constraints declare it: 1k 0603 into an opto LED
+    # takes 24^2/1k = 0.58 W (error, 0.1 W part); 10k to ground 58 mW (over
+    # half); 100k to +3V3 (24-3.3)^2/100k = 4 mW passes
+    net = write_net(tmp_path / "i.net", [
+        ("J1", "Conn_01x02", "Connector:Conn_01x02", {
+            "1": ("/IN24", ""), "2": ("GND", "")}),
+        ("R1", "1k", "R_0603_1608Metric", {"1": ("/IN24", ""),
+                                           "2": ("/OPTO_A", "")}),
+        ("R2", "10k", "R_0603_1608Metric", {"1": ("/IN24", ""),
+                                            "2": ("GND", "")}),
+        ("R3", "100k", "R_0603_1608Metric", {"1": ("/IN24", ""),
+                                             "2": ("+3V3", "")}),
+        ("U1", "PC817", "Package_DIP:DIP-4_W7.62mm", {
+            "1": ("/OPTO_A", "A"), "2": ("GND", "K")}),
+        ("R4", "10k", "R_0603_1608Metric", {"1": ("+3V3", ""),
+                                            "2": ("GND", "")})])
+
+    def run(cons):
+        c = tmp_path / "c.json"
+        c.write_text(json.dumps(cons))
+        out = tmp_path / "r.json"
+        subprocess.run([sys.executable, str(SCRIPTS / "sim_board.py"),
+                        "--net", str(net), "--constraints", str(c),
+                        "--out", str(out)], capture_output=True, text=True,
+                       timeout=300)
+        rep = json.loads(out.read_text(encoding="utf-8"))
+        return rep, {next(r for r in v["refs"] if r != "J1"): v for v in
+                     _kinds(rep, "resistor_overpower")
+                     if v.get("scenario") == "input_drive"}
+
+    rep, got = run({})
+    assert not got and "input_drive" not in rep
+    rep, got = run({"input_drive": [{"ref": "J1", "v_high": 24},
+                                    {"ref": "J9", "v_high": 5}]})
+    assert set(got) == {"R1", "R2"}
+    assert got["R1"]["severity"] == "error"
+    assert sorted(got["R1"]["refs"]) == ["J1", "R1"]
+    assert got["R1"]["power_w"] == pytest.approx(0.576)
+    assert "J1.1" in got["R1"]["msg"] and "/OPTO_A" in got["R1"]["msg"]
+    assert got["R2"]["severity"] == "warning"
+    (r3,) = [r for r in rep["input_drive"] if r["ref"] == "R3"]
+    assert r3["far_v"] == pytest.approx(3.3)
+    assert r3["p_w"] == pytest.approx(20.7 ** 2 / 100e3, rel=1e-3)
+    assert any(s.startswith("input_drive J9") for s in rep["not_judged"])
+    # a quarter duty from 0 V: R1 still over (0.144 W), R2 under half
+    _, got = run({"input_drive": [{"ref": "J1", "pins": ["1"], "v_high": 24,
+                                   "duty": 0.25}]})
+    assert set(got) == {"R1"}
+    assert got["R1"]["power_w"] == pytest.approx(0.144)
+
+
 def test_engine_fb_divider(report):
     (v,) = _kinds(report, "fb_divider_mismatch")
     # 0.596 * (1 + 100k/15k) = 4.57 V against +5V: -8.6 %
@@ -1354,3 +1421,67 @@ def test_stm32_alt_suffix_pin_quiet_twin(tmp_path, need_engine):
     assert led["current_a"]["io_high"] > 5e-4
     rst = [x for x in rep["leds"] if x["ref"] == "D41"]
     assert all(x["current_a"]["io_high"] < 1e-6 for x in rst)
+
+
+def _ic(pins: dict) -> dict:
+    return {"ref": "U1", "kind": "U",
+            "pins": {n: {"net": net, "fn": fn.split("/")}
+                     for n, (net, fn) in pins.items()}}
+
+
+RAILS_5_3 = {"+5V": (5.0, "name"), "+3V3": (3.3, "name"),
+             "+3V8": (3.8, "name"), "GND": (0.0, "name")}
+
+
+@pytest.mark.parametrize("pins,want,net", [
+    # a USB bridge: VBUS senses the bus, its I/O runs from VDD (#1724)
+    ({"6": ("+3V3", "VDD"), "8": ("+5V", "VBUS"), "3": ("GND", "GND")},
+     3.3, "+3V3"),
+    ({"1": ("+3V3", "VDD"), "2": ("+5V", "VBUS_SENSE")}, 3.3, "+3V3"),
+    ({"1": ("+3V3", "VDD"), "2": ("+5V", "VBUSDET")}, 3.3, "+3V3"),
+    # sense pins whose names do not start with VBUS
+    ({"1": ("+3V3", "VCC"), "2": ("+5V", "VSENSE")}, 3.3, "+3V3"),
+    ({"1": ("+3V3", "VDD"), "2": ("+5V", "VDD_SENSE")}, 3.3, "+3V3"),
+    ({"1": ("+3V3", "VDD"), "2": ("+5V", "VIN_DET")}, 3.3, "+3V3"),
+    ({"1": ("+3V3", "VDD"), "2": ("+5V", "VBATSNS")}, 3.3, "+3V3"),
+    # a current monitor: VBUS senses the bus, VS is its supply
+    ({"1": ("+3V3", "VS"), "2": ("+5V", "VBUS")}, 3.3, "+3V3"),
+    # a USB-PD sink controller: VBUS is its only power pin, so it runs from
+    # it, and a ground pin named VSS (0 V) does not count as a supply
+    ({"1": ("+5V", "VBUS"), "2": ("/CC1", "CC1"), "3": ("GND", "GND")},
+     5.0, "+5V"),
+    ({"1": ("+5V", "VBUS"), "2": ("/VDDD", "VDDD"), "3": ("GND", "VSS")},
+     5.0, "+5V"),
+    # a VDD pin tied to ground is not a powered logic supply
+    ({"1": ("+5V", "VBUS"), "2": ("GND", "VDD")}, 5.0, "+5V"),
+    # VDD on a net of unknown voltage (a PD sink's own VDDD regulator
+    # output): VBUS stays its supply, as before
+    ({"1": ("/VDDD", "VDDD"), "2": ("+5V", "VBUS_IN")}, 5.0, "+5V"),
+    # a charger: VBUS is its input, VSYS/VBAT are not logic supplies
+    ({"1": ("+5V", "VBUS"), "2": ("+3V8", "VSYS")}, 5.0, "+5V"),
+    ({"1": ("+5V", "VBUS"), "2": ("+3V8", "VBAT")}, 5.0, "+5V"),
+    # a pin that is both VBUS and VDD powers the IC
+    ({"1": ("+5V", "VBUS/VDD"), "2": ("+3V3", "VDDIO")}, 5.0, "+5V"),
+    # an ordinary IC is unchanged: the highest power-named rail
+    ({"1": ("+3V3", "VDD"), "2": ("+5V", "VIN")}, 5.0, "+5V"),
+])
+def test_ic_supply_leaves_out_a_vbus_sense_pin(pins, want, net):
+    c = _ic(pins)
+    assert sim_board.ic_supply(c, RAILS_5_3) == want
+    assert sim_board.supply_net(c, RAILS_5_3) == net
+
+
+def test_a_usb_bridge_pin_above_vdd_is_judged_against_vdd(tmp_path,
+                                                         need_engine):
+    """A CP2102N's TXD pulled up to +5V: VBUS only senses the bus, so the
+    pin is judged against VDD's 3.3 V, not VBUS's 5 V (#1724)."""
+    rep = _run_sim(tmp_path, [
+        ("U1", "CP2102N-A02-GQFN24", "QFN-24", {
+            "6": ("+3V3", "VDD"), "8": ("+5V", "VBUS"), "3": ("GND", "GND"),
+            "26": ("/TXD", "TXD")}),
+        ("R1", "10k", "R_0603_1608Metric", {"1": ("+5V", ""),
+                                            "2": ("/TXD", "")}),
+    ])
+    (v,) = [v for v in _kinds(rep, "input_above_supply")
+            if v["net"] == "/TXD"]
+    assert v["refs"] == ["U1"] and v["supply"] == 3.3, v

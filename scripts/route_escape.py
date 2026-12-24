@@ -146,6 +146,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -551,13 +553,18 @@ def faults_only(report: dict) -> dict:
 
 
 def grade_and_rip(staged: Path, old_uuids: set[str], before: dict,
-                  bgas: list, drc) -> tuple[dict, dict, list[dict]]:
+                  bgas: list, drc, paired: set[str] = frozenset()
+                  ) -> tuple[dict, dict, list[dict]]:
     """DRC the staged escape (`drc()`: refill and grade) and rip, up to
     ESCAPE_RIP_ROUNDS times, the nets whose new copper is in a new error:
     named by the error's items, or for a starved_thermal (which names only
     the pad and the zone) by rc.nets_starving_thermals, the new copper next
     to the starved pad (#979: haos-voice U301's under-field decouplers threw
-    the whole escape away). Returns (after, delta, rounds)."""
+    the whole escape away). With ESCAPE_TRIM an error that names new copper
+    by uuid costs only its culprit's items (pick_culprits, trim_culprits:
+    `paired` are the diff pair nets, the last to be picked); the round's
+    "cut" are the balls whose escape went with them. Returns (after, delta,
+    rounds)."""
     rounds: list[dict] = []
     for _ in range(ESCAPE_RIP_ROUNDS):
         after = drc()
@@ -567,20 +574,34 @@ def grade_and_rip(staged: Path, old_uuids: set[str], before: dict,
         mine = nets_with_new_copper(geom.BoardGeom.from_file(staged), old_uuids)
         fb, fa = faults_only(before), faults_only(after)
         bad = rc.nets_in_new_errors(fb, fa, mine)
+        culprits, beside = {}, set()
+        if ESCAPE_TRIM and bad:
+            new = _new_uuids(geom.BoardGeom.from_file(staged), old_uuids)
+            errs = new_error_items(fb, fa, new)
+            culprits = pick_culprits(errs, paired)
+            beside = {n for e in errs for n in e} - set(culprits)
+            bad = nets_in_unnamed_errors(fb, fa, mine, new)
         where = error_fields(fb, fa, bad, bgas) if bad else {}
         starving = rc.nets_starving_thermals(before, after, mine, staged,
-                                             old_uuids) - bad
+                                             old_uuids) - bad - set(culprits)
         if starving:
             where.update(starved_fields(before, after, starving, bgas))
-        if not where:
+        if not where and not culprits:
             break
-        rounds.append({"nets": sorted(where), "new_errors": delta["new"],
+        n_trim, cut = (trim_culprits(staged, old_uuids, culprits, bgas)
+                       if culprits else (0, {}))
+        rounds.append({"nets": sorted(set(where) | set(culprits)),
+                       "new_errors": delta["new"],
                        **({"starving_thermals": sorted(starving)}
                           if starving else {}),
+                       **({"trimmed": {n: len(u) for n, u in
+                                       sorted(culprits.items())},
+                           "kept_beside": sorted(beside),
+                           "cut": cut} if culprits else {}),
                        "fields": {n: sorted(f) if f else "all"
                                   for n, f in sorted(where.items())},
-                       "items_removed": rip_in_fields(staged, old_uuids, where,
-                                                      bgas)})
+                       "items_removed": n_trim + rip_in_fields(
+                           staged, old_uuids, where, bgas)})
     else:
         after = drc()
         delta = rc.drc_delta(before, after)
@@ -619,6 +640,380 @@ def rip_in_fields(staged: Path, old_uuids: set[str],
     if ops:
         rc.route_edit.apply_ops(staged, ops)
     return len(ops)
+
+
+# #trim: a new DRC error names its items by uuid, so the rip takes only
+# the copper that broke the rule. One clashing stub cost the whole net
+# before, and the net it clashed with lost its clean escape too
+# (linux-computer U100: 13 new errors ripped 4 whole nets; the uuids name
+# 2 culprits, /USBA_FLT_N's In1 run and /USBA_EN's via on C117's pad).
+# Per round: the errors' new items are grouped by net, the net in the
+# most errors is the culprit first (a tie goes to a net not in a diff
+# pair, then by name), and the nets beside it keep their copper. A ball
+# whose escape lost an item gives up the rest of it (a stub cut short is
+# no escape), and the net's new copper left joined to no pad goes too. A
+# net an error names with no uuid of new copper is ripped whole, as
+# before. After the rounds each cut ball is escaped again on its own
+# (reescape_cut), kept only when it adds no DRC error.
+ESCAPE_TRIM = True
+
+
+def _new_uuids(bg, old_uuids: set[str]) -> set[str]:
+    return {x.uuid for x in list(bg.tracks_of()) + list(bg.vias_of())
+            if x.uuid and x.uuid not in old_uuids}
+
+
+def new_error_items(before: dict, after: dict,
+                    new_uuids: set[str]) -> list[dict[str, set[str]]]:
+    """For each ERROR of a check type that grew and names new copper by
+    uuid: {net: the new items of that net it names}."""
+    grown = set(rc.drc_delta(before, after)["new"])
+    out = []
+    for v in after["violations"]:
+        if v.get("severity") != "error" or v.get("check") not in grown:
+            continue
+        hit: dict[str, set[str]] = {}
+        for it in v.get("items", []):
+            u = it.get("uuid")
+            m = rc._ITEM_NET_RE.match(it.get("msg", ""))
+            if m and u in new_uuids:
+                hit.setdefault(m.group(1), set()).add(u)
+        if hit:
+            out.append(hit)
+    return out
+
+
+def nets_in_unnamed_errors(before: dict, after: dict, nets: set[str],
+                           new_uuids: set[str]) -> set[str]:
+    """rc.nets_in_new_errors over only the errors that name no new copper
+    by uuid (a board without uuids, a track the escape didn't lay): those
+    nets are still ripped whole in their fields."""
+    keep = [v for v in after["violations"]
+            if not any(it.get("uuid") in new_uuids
+                       for it in v.get("items", []))]
+    grown = set(rc.drc_delta(before, after)["new"])
+    out: set[str] = set()
+    for v in keep:
+        if v.get("severity") != "error" or v.get("check") not in grown:
+            continue
+        for it in v.get("items", []):
+            m = rc._ITEM_NET_RE.match(it.get("msg", ""))
+            if m and m.group(1) in nets:
+                out.add(m.group(1))
+    return out
+
+
+def pick_culprits(errors: list[dict[str, set[str]]],
+                  paired: set[str] = frozenset()) -> dict[str, set[str]]:
+    """The fewest nets whose new copper is in every error (greedy: the net
+    in the most errors still open first; a tie goes to a net not in a diff
+    pair, then by name): {net: every new item of it the errors name}."""
+    left, out = list(errors), {}
+    while left:
+        count: dict[str, int] = {}
+        for e in left:
+            for n in e:
+                count[n] = count.get(n, 0) + 1
+        net = min(count, key=lambda n: (-count[n], n in paired, n))
+        out[net] = set()
+        left = [e for e in left if net not in e]
+    for e in errors:
+        for n in out:
+            out[n] |= e.get(n, set())
+    return out
+
+
+def _island_new(bg, net: str, pad, old_uuids: set[str]) -> set[str]:
+    import pairlaunch
+    isl = pairlaunch.island(bg, net, pad)
+    return {x.uuid for x in isl.tracks + isl.vias
+            if x.uuid and x.uuid not in old_uuids}
+
+
+def trim_culprits(staged: Path, old_uuids: set[str],
+                  culprits: dict[str, set[str]],
+                  bgas: list) -> tuple[int, dict[str, dict[str, list[str]]]]:
+    """Remove each culprit's named items. A ball (of a field in `bgas`)
+    whose escape held one loses the rest of its new copper too, and the
+    net's new copper no longer joined to any of its pads goes. Returns
+    (items removed, {net: {ref: layers of the named tracks}}): the cut
+    balls."""
+    bg = geom.BoardGeom.from_file(staged)
+    refs = {b.ref for b in bgas}
+    by_uuid = {x.uuid: x for x in list(bg.tracks_of()) + list(bg.vias_of())
+               if x.uuid}
+    drop: set[str] = set()
+    cut: dict[str, dict[str, list[str]]] = {}
+    for net, named in sorted(culprits.items()):
+        drop |= named
+        layers = sorted({by_uuid[u].layer for u in named
+                         if u in by_uuid and hasattr(by_uuid[u], "layer")})
+        for pad in bg.pads_of(net=net):
+            if pad.ref not in refs:
+                continue
+            mine = _island_new(bg, net, pad, old_uuids)
+            if mine & named:
+                drop |= mine
+                cut.setdefault(net, {})[pad.ref] = layers
+    ops = [{"op": "remove", "uuid": u} for u in sorted(drop) if u in by_uuid]
+    if ops:
+        rc.route_edit.apply_ops(staged, ops)
+    bg = geom.BoardGeom.from_file(staged)
+    orphans = []
+    for net in sorted(culprits):
+        joined: set[str] = set()
+        for pad in bg.pads_of(net=net):
+            joined |= _island_new(bg, net, pad, old_uuids)
+        orphans += [x.uuid for x in list(bg.tracks_of(net))
+                    + list(bg.vias_of(net))
+                    if x.uuid and x.uuid not in old_uuids
+                    and x.uuid not in joined]
+    if orphans:
+        rc.route_edit.apply_ops(staged, [{"op": "remove", "uuid": u}
+                                         for u in orphans])
+    return len(ops) + len(orphans), cut
+
+
+def rip_balls(staged: Path, old_uuids: set[str], ref: str,
+              nets: list[str]) -> int:
+    """Remove the new copper joined to `ref`'s balls of `nets`."""
+    bg = geom.BoardGeom.from_file(staged)
+    drop: set[str] = set()
+    for net in nets:
+        for pad in bg.pads_of(net=net, ref=ref):
+            drop |= _island_new(bg, net, pad, old_uuids)
+    if drop:
+        rc.route_edit.apply_ops(staged, [{"op": "remove", "uuid": u}
+                                         for u in sorted(drop)])
+    return len(drop)
+
+
+def _escaped_here(staged: Path, old_uuids: set[str], ref: str,
+                  nets: list[str]) -> set[str]:
+    """The nets of `nets` whose ball at `ref` has new copper joined."""
+    bg = geom.BoardGeom.from_file(staged)
+    return {n for n in nets for pad in bg.pads_of(net=n, ref=ref)
+            if _island_new(bg, n, pad, old_uuids)}
+
+
+def reescape_tries(p: dict, clashed: list[str]) -> list[tuple[str, object]]:
+    """The re-escape tries for a cut ball, in order: KRT on the field's
+    layers without the ones the clash was on, KRT on all of them, a
+    dog-bone at the field's via, a dog-bone at the fab's fine via. The
+    balls' own layer is never taken off (every escape starts there)."""
+    ep, layers = p["ep"], p["layers"]
+    tries: list[tuple[str, object]] = []
+    clashed = [ly for ly in clashed if ly != p["bga"].layer]
+    off = [ly for ly in layers if ly not in clashed]
+    if off and off != layers:
+        tries.append(("krt without " + "+".join(clashed), off))
+    tries.append(("krt", layers))
+    tries.append(("dog-bone", (ep["via_size"], ep["via_drill"])))
+    fv = ep.get("fine_via") or ep.get("pad_via")
+    if fv and (fv["via_diameter"], fv["via_drill"]) != (ep["via_size"],
+                                                         ep["via_drill"]):
+        tries.append(("dog-bone fine via", (fv["via_diameter"],
+                                            fv["via_drill"])))
+    return tries
+
+
+def escape_try(ctx: dict, p: dict, group: list[str], how: str, arg,
+               tag: str) -> None:
+    """Lay one re-escape try (reescape_tries' `how`, `arg`) for `group`'s
+    balls of `p`'s field on the staged board."""
+    import padfanout
+    staged, b, ref = ctx["staged"], p["bga"], p["bga"].ref
+    if how.startswith("krt"):
+        fan_one(ctx, b, p["ep"], arg, nets=group,
+                pairs=[group] if len(group) > 1 else None,
+                pair_gap=p["pair_gap"] if len(group) > 1 else None, tag=tag)
+        return
+    bg = geom.BoardGeom.from_file(staged)
+    fo = padfanout.Fanout(bg, width=p["ep"]["track_width"], via=arg)
+    ops, _ = fo.fan([f"{ref}.{pad.number}" for n in group
+                     for pad in bg.pads_of(net=n, ref=ref)])
+    if ops:
+        rc.route_edit.apply_ops(staged, ops)
+
+
+# a03cb (thread hwde-reroute-tools), linux-computer U100: /USBA_EN's ball
+# has one gap site left for a via and /PG_3V3's clean escape via sits in it,
+# so every re-escape try finds no spot. A bounded step past "never move a
+# good ball": when no try fits a lone cut ball, one clean neighbour whose
+# new via stands next to it may be ripped and both escaped again, the cut
+# ball first. The board keeps it only when both balls end up escaped (one
+# more ball than before) and DRC finds no error type grown; else the bytes
+# go back. At most REESCAPE_NEIGHBOURS neighbours are tried, nearest first,
+# never a pair half or a ball the trim cut, and DRC runs at most
+# MOVE_DRC_RUNS times for the ball.
+REESCAPE_MOVE_ONE = True
+REESCAPE_NEIGHBOURS = 2
+NEIGHBOUR_REACH = 0.75     # pitch: a gap-site via is 0.707 pitch from a ball
+MOVE_DRC_RUNS = 6          # DRC runs the step may spend on one cut ball
+
+
+def blocking_neighbours(staged: Path, old_uuids: set[str], p: dict,
+                        group: list[str], skip: set[str]) -> list[str]:
+    """The field's clean ball nets (escaped by this run, not in `group` or
+    `skip`) with a new via within NEIGHBOUR_REACH pitch of a `group` ball,
+    nearest first."""
+    b = p["bga"]
+    bg = geom.BoardGeom.from_file(staged)
+    own = set(b.nets.values()) - set(group) - skip
+    balls = [pad.center for n in group for pad in bg.pads_of(net=n, ref=b.ref)]
+    reach = NEIGHBOUR_REACH * b.pitch
+    near: dict[str, float] = {}
+    for v in bg.vias_of():
+        if v.net not in own or not v.uuid or v.uuid in old_uuids:
+            continue
+        d = min((math.dist(v.at, c) for c in balls), default=reach + 1)
+        if d <= reach:
+            near[v.net] = min(d, near.get(v.net, d))
+    clean = _escaped_here(staged, old_uuids, b.ref, sorted(near))
+    return sorted(clean, key=lambda n: (near[n], n))
+
+
+def reescape_moving_one(ctx: dict, p: dict, group: list[str],
+                        clashed: list[str], old_uuids: set[str], drc,
+                        cur: dict, clean_skip: set[str]
+                        ) -> tuple[dict, dict, list[dict]]:
+    """The bounded neighbour step (see REESCAPE_MOVE_ONE): each try of the
+    cut ball that gives it copper, then each of the neighbour's, graded by
+    DRC at most MOVE_DRC_RUNS times for the ball. Returns (DRC of the board
+    now, {"how", "neighbour", "neighbour_how"} or {} when nothing was kept,
+    [{"neighbour", "why"}] for each neighbour tried and put back)."""
+    staged, ref = ctx["staged"], p["bga"].ref
+    tried: list[dict] = []
+    runs = MOVE_DRC_RUNS
+    for nb in blocking_neighbours(staged, old_uuids, p, group,
+                                  clean_skip)[:REESCAPE_NEIGHBOURS]:
+        if runs <= 0:
+            break
+        saved = staged.read_bytes()
+        why = "cut ball fits nowhere"
+        try:
+            rip_balls(staged, old_uuids, ref, group + [nb])
+            bare = staged.read_bytes()
+            for i, (how, arg) in enumerate(reescape_tries(p, clashed)):
+                staged.write_bytes(bare)
+                escape_try(ctx, p, group, how, arg,
+                           f"mv{i}.{routelib.net_stem(group[0])}")
+                if _escaped_here(staged, old_uuids, ref, group) != set(group):
+                    continue
+                why = why if why.startswith("new DRC") else \
+                    "neighbour fits nowhere"
+                half = staged.read_bytes()
+                for j, (nhow, narg) in enumerate(reescape_tries(p, [])):
+                    if runs <= 0:
+                        break
+                    staged.write_bytes(half)
+                    escape_try(ctx, p, [nb], nhow, narg,
+                               f"nb{i}{j}.{routelib.net_stem(nb)}")
+                    if _escaped_here(staged, old_uuids, ref,
+                                     group + [nb]) != set(group + [nb]):
+                        continue
+                    runs -= 1
+                    now = drc()
+                    grown = rc.drc_delta(cur, now)["new"]
+                    if not grown:
+                        return now, {"how": how, "neighbour": nb,
+                                     "neighbour_how": nhow}, tried
+                    why = f"new DRC errors {grown}"
+        except CheckError as e:
+            why = f"check error: {e}"
+        tried.append({"neighbour": nb, "why": why})
+        staged.write_bytes(saved)
+        _keep_sidecars(staged, ctx["pristine"])
+    return cur, {}, tried
+
+
+def reescape_cut(ctx: dict, plans: list[dict], rounds: list[dict],
+                 old_uuids: set[str], drc, cur: dict) -> tuple[dict, dict]:
+    """Escape each ball the trim cut again, one at a time (a pair's two
+    balls together), through reescape_tries; a try is kept only when DRC
+    finds no error type grown over `cur` and every ball of it has copper,
+    else the board goes back. A diff pair is never left half escaped: when
+    one half was cut or ripped and can't come back, the other half's escape
+    goes too and the pair is one item of pairs_left. Returns (DRC of the
+    board now, {ref: {"reescaped": {net: how}, "not_reescaped": [nets],
+    "pairs_left": [[p, n]]}})."""
+    staged = ctx["staged"]
+    cut: dict[tuple[str, str], list[str]] = {}
+    for rd in rounds:
+        for net, at in rd.get("cut", {}).items():
+            for ref, layers in at.items():
+                cut.setdefault((ref, net), [])
+                cut[(ref, net)] = sorted(set(cut[(ref, net)]) | set(layers))
+    out: dict[str, dict] = {}
+    changed = False
+    for p in plans:
+        b, ref = p["bga"], p["bga"].ref
+        fact = {"reescaped": {}, "not_reescaped": [], "pairs_left": []}
+        pair_of = {x: pr for pr in p["pairs"] for x in pr}
+        done: set[str] = set()
+        for (r, net), clashed in sorted(cut.items()):
+            if r != ref or net in done:
+                continue
+            group = list(pair_of.get(net, [net]))
+            done |= set(group)
+            clashed = sorted({ly for n in group
+                              for ly in cut.get((ref, n), [])})
+            got = None
+            for i, (how, arg) in enumerate(reescape_tries(p, clashed)):
+                saved = staged.read_bytes()
+                rip_balls(staged, old_uuids, ref, group)
+                try:
+                    escape_try(ctx, p, group, how, arg,
+                               f"re{i}.{routelib.net_stem(net)}")
+                    ok = _escaped_here(staged, old_uuids, ref, group) \
+                        == set(group)
+                    if ok:
+                        now = drc()
+                        ok = not rc.drc_delta(cur, now)["new"]
+                except CheckError:
+                    ok = False
+                if ok:
+                    cur, got, changed = now, how, True
+                    break
+                staged.write_bytes(saved)
+                _keep_sidecars(staged, ctx["pristine"])
+            if not got and REESCAPE_MOVE_ONE and len(group) == 1:
+                cur, moved, tried = reescape_moving_one(
+                    ctx, p, group, clashed, old_uuids, drc, cur,
+                    clean_skip={n for (r2, n) in cut if r2 == ref}
+                    | set(pair_of))
+                if moved:
+                    got, changed = moved["how"], True
+                    fact.setdefault("moved", {})[net] = moved
+                elif tried:
+                    fact.setdefault("move_tried", {})[net] = tried
+            if got:
+                for n in group:
+                    fact["reescaped"][n] = got
+                continue
+            fact["not_reescaped"] += [n for n in group
+                                      if (ref, n) in cut]
+            if len(group) > 1:
+                if rip_balls(staged, old_uuids, ref, group):
+                    changed = True
+                fact["pairs_left"].append(group)
+        # a pair half the whole-net rip took: the other half goes too
+        ripped = {n for rd in rounds for n, f in rd.get("fields", {}).items()
+                  if f == "all" or ref in f}
+        for pr in p["pairs"]:
+            if list(pr) in fact["pairs_left"]:
+                continue
+            here = _escaped_here(staged, old_uuids, ref, list(pr))
+            if len(here) == 1 and set(pr) - here <= ripped | set(
+                    fact["not_reescaped"]):
+                rip_balls(staged, old_uuids, ref, sorted(here))
+                changed = True
+                fact["pairs_left"].append(list(pr))
+        if any(fact.values()):
+            out[ref] = fact
+    if changed:
+        cur = drc()
+    return cur, out
 
 
 # #1339 (gaps row 139): a fine-via field's inner balls are fenced in. The
@@ -924,10 +1319,11 @@ def footprint_moves(before, after, refs: set[str] | None = None) -> list[dict]:
             continue
         (x0, y0), (x1, y1) = fb.get("at", (0, 0)), fa.get("at", (0, 0))
         a0, a1 = fb.get("angle", 0.0), fa.get("angle", 0.0)
-        if abs(x1 - x0) > 1e-4 or abs(y1 - y0) > 1e-4 or abs(a1 - a0) > 1e-3:
+        da = (a1 - a0 + 180.0) % 360.0 - 180.0   # -90 rewritten as 270 is 0
+        if abs(x1 - x0) > 1e-4 or abs(y1 - y0) > 1e-4 or abs(da) > 1e-3:
             out.append({"ref": ref, "dx_mm": round(x1 - x0, 4),
                         "dy_mm": round(y1 - y0, 4),
-                        "rot_deg": round(a1 - a0, 3)})
+                        "rot_deg": round(da, 3)})
     return out
 
 
@@ -971,6 +1367,31 @@ def hdi_plan(bg, p: dict, spans: list, caps: dict, floors: dict,
         existing=hdilib.obstacles_from_board(bg, region, b.ref))
 
 
+def escape_rules(dru_text: str, plans: list, entry: dict | None,
+                 caps: dict) -> tuple[str, list[str]]:
+    """dru_text with each field's escape rule and, on an HDI build (entry),
+    the rules its escape is laid to (#1678): the via-type rules and each
+    field's HDI-line track and clearance, the same text rules_gen writes. An
+    HDI escape at 3 mil on a board with no such rules fails KiCad's DRC and
+    is ripped whole."""
+    clr = float(caps["min_clearance_mm"]) if entry else None
+    dru_text, changed = bgalib.ensure_rules(
+        dru_text, [(p["bga"].ref,
+                    clr if entry else p["ep"].get("rule_clearance",
+                                                  p["ep"]["clearance"]),
+                    p["ep"].get("fine_via") or p["ep"].get("pad_via"))
+                   for p in plans])
+    if not entry:
+        return dru_text, changed
+    rows = hdilib.via_type_rules(entry, caps)
+    for p in plans:
+        rows += hdilib.field_rules(p["bga"].ref,
+                                   float(caps["min_trace_width_mm"]), clr,
+                                   bgalib.rule_condition(p["bga"].ref))
+    dru_text, more = hdilib.ensure_rules(dru_text, rows)
+    return dru_text, changed + more
+
+
 def hdi_result(plan: hdilib.FieldPlan) -> dict:
     """The per-field record route_escape reports, in KRT's terms."""
     want = {b.net for b in plan.balls if b.net and b.role == "signal"}
@@ -998,7 +1419,8 @@ def power_first_ops(staged: Path, cons: Path | None,
             "placed": sum(1 for o in ops if o["op"] == "add_via"),
             "requested": payload["requested"],
             "no_spot": sorted(f"{s['ref']}" for s in payload["skipped"]
-                              if s["reason"] == "no_clear_spot")}
+                              if s["reason"] in ("no_clear_spot",
+                                                 "no_room_at_rule_width"))}
     if not nets:
         fact["note"] = "no power net with an inner plane"
     return ops, fact
@@ -1061,18 +1483,59 @@ def fan_one(ctx: dict, bga: bgalib.Bga, ep: dict, layers: list[str],
     return summary
 
 
-def nudge_caps(ctx: dict, clearance: float) -> list[dict]:
+CAP_REF = re.compile(r"^(C|R|FB)\d")   # KRT's --cap-prefix default
+HOLE_NUDGE_MARGIN = 0.005   # mm over the hole rule's copper gap (DRC rounding)
+
+
+def cap_nudge_passes(plans: list[dict], clearance: float,
+                     footprints: dict) -> list[dict]:
+    """The cap nudge's passes. KRT checks copper to copper at one clearance
+    for every cap; a fine via in the pad (#1252) also has a hole_clearance
+    rule, and its thin ring leaves the hole closer to a back-side cap pad
+    than the copper gap shows (linux-computer U401: 0.13 copper passed the
+    field's 0.1 while the holes sat 0.155-0.177 from C402/C408, under the
+    rule's 0.2). Each fine-via field whose hole rule needs more copper gap
+    than `clearance` gets a second pass at that gap, every cap outside the
+    field locked so the stricter gap moves no other part."""
+    passes = [{"clearance": round(clearance, 4), "lock": [], "for": []}]
+    need: dict[float, list] = {}
+    for p in plans:
+        fv = p["ep"].get("fine_via")
+        if not fv:
+            continue
+        ring = (fv["via_diameter"] - fv["via_drill"]) / 2
+        gap = fv["hole_clearance"] - ring
+        if gap > clearance + 1e-6:
+            need.setdefault(round(gap + HOLE_NUDGE_MARGIN, 4),
+                            []).append(p["bga"])
+    for gap, bgas in sorted(need.items()):
+        near = [field_region(b) for b in bgas]
+        lock = sorted(
+            ref for ref, fp in footprints.items() if CAP_REF.match(ref)
+            and not any(r.contains(Point(*fp.get("at", (0, 0))))
+                        for r in near))
+        passes.append({"clearance": gap, "lock": lock,
+                       "for": [b.ref for b in bgas]})
+    return passes
+
+
+def nudge_caps(ctx: dict, clearance: float,
+               plans: list[dict] | None = None) -> list[dict]:
     staged, work, krt = ctx["staged"], ctx["work"], ctx["krt"]
     before = geom.BoardGeom.from_file(staged)
-    out = work / f"{staged.stem}.capclear.kicad_pcb"
-    _run(krt, "place_fanout_clearance.py",
-         [str(staged), str(out), "--clearance", str(clearance),
-          "--board-edge-clearance", str(ctx["floors"]["edge_clearance"])],
-         ctx["timeout_s"], out.with_suffix(".log"))
-    if not out.is_file():
-        return []
-    shutil.copy2(out, staged)
-    _keep_sidecars(staged, ctx["pristine"])
+    passes = cap_nudge_passes(plans or [], clearance, before.footprints)
+    for i, ps in enumerate(passes):
+        tag = "capclear" if i == 0 else f"capclear{i}"
+        out = work / f"{staged.stem}.{tag}.kicad_pcb"
+        _run(krt, "place_fanout_clearance.py",
+             [str(staged), str(out), "--clearance", str(ps["clearance"]),
+              "--board-edge-clearance", str(ctx["floors"]["edge_clearance"])]
+             + (["--lock", *ps["lock"]] if ps["lock"] else []),
+             ctx["timeout_s"], out.with_suffix(".log"))
+        if not out.is_file():
+            continue
+        shutil.copy2(out, staged)
+        _keep_sidecars(staged, ctx["pristine"])
     return footprint_moves(before, geom.BoardGeom.from_file(staged))
 
 
@@ -1269,11 +1732,8 @@ def run(argv: list[str] | None = None):
     staged = rc._stage_board(pcb, work)
     dru = staged.with_suffix(".kicad_dru")
     dru_text = dru.read_text(encoding="utf-8") if dru.is_file() else ""
-    dru_text, rules_changed = bgalib.ensure_rules(
-        dru_text, [(p["bga"].ref,
-                    p["ep"].get("rule_clearance", p["ep"]["clearance"]),
-                    p["ep"].get("fine_via") or p["ep"].get("pad_via"))
-                   for p in plans])
+    dru_text, rules_changed = escape_rules(dru_text, plans, entry if build
+                                           else None, hdi_caps)
     if rules_changed:
         dru.write_text(dru_text, encoding="utf-8")
     pristine = {f.name: f.read_bytes() for f in work.iterdir()
@@ -1405,7 +1865,7 @@ def run(argv: list[str] | None = None):
     moved = []
     if not args.no_cap_nudge and not build:
         clr = min(p["ep"]["clearance"] for p in plans)
-        moved = nudge_caps(ctx, clr)
+        moved = nudge_caps(ctx, clr, plans)
 
     # grade against the board's real rules; rip what broke them
     def drc():
@@ -1413,8 +1873,15 @@ def run(argv: list[str] | None = None):
             kc.run_drc(cli, staged, refill=True, save_board=True)
         return kc.run_drc(cli, staged, all_track_errors=True)
 
+    paired = {n for p in plans for pr in p["pairs"] for n in pr}
     after, delta, rounds = grade_and_rip(staged, old_uuids, before,
-                                         [p["bga"] for p in plans], drc)
+                                         [p["bga"] for p in plans], drc,
+                                         paired=paired)
+    redo: dict[str, dict] = {}
+    if ESCAPE_TRIM and (any(rd.get("cut") for rd in rounds) or paired and any(
+            rd.get("fields") for rd in rounds)):
+        after, redo = reescape_cut(ctx, plans, rounds, old_uuids, drc, after)
+        delta = {**rc.drc_delta(before, after), "rip_rounds": rounds}
     starved = unexplained_starving(before, after, delta, staged, old_uuids)
 
     bg1 = geom.BoardGeom.from_file(staged)
@@ -1431,8 +1898,13 @@ def run(argv: list[str] | None = None):
                      and region.intersects(x.poly)}
         ripped_here = {n for rd in rounds for n, f in rd["fields"].items()
                        if f == "all" or ref in f}
+        fact = redo.get(ref, {})
+        ripped_here = (ripped_here - set(fact.get("reescaped", {}))) | set(
+            fact.get("not_reescaped", [])) | {
+            n for pr in fact.get("pairs_left", []) for n in pr}
         r["kept_nets"] = len(kept_here)
         r["ripped_by_drc"] = sorted(ripped_here & own)
+        r.update({k: v for k, v in fact.items() if v})
         ripped_all = ripped_here
         lost = set(r["krt"].get("unescaped_nets", []) or [])
         left = sorted((lost | (ripped_all & own) | vip | r.pop("_lost"))

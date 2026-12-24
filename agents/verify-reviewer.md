@@ -29,7 +29,8 @@ with the repo venv python. Keep output ASCII.
 
 ## Hunt list
 - Antenna/RF: keepout actually clear? feed short and fenced? module antenna
-  area over ground? (compare render vs constraint keepouts)
+  area over ground? (`check_keepout` compares the declared areas with the
+  copper; you ask whether the declared area is the datasheet's)
 - Connectors: can a plug actually go in? For every connector, find its
   mouth on its edge render (or the iso one) and ask where the cable comes from: a mouth that
   faces into the board with the back at the edge (PCB-0021-A J4 USB-A,
@@ -56,12 +57,13 @@ with the repo venv python. Keep output ASCII.
   protection, filtering, connectors, thermal or enclosure fit. A dimension the
   BINDING relaxed is not drift: compare the board to the size the design
   EARNED and recorded as a decision, never to the stated number it beat.)
-- Routing style (owner: straight and 45-degree traces, no needless arcs).
+- Routing style (owner: straight and 45-degree traces, rounded corners
+  allowed, no zigzags or chopped-up pieces).
   `reports/checks/check_route_style.json` already scores the geometry: its
-  `style` block counts arcs, off-45 segments and needless jogs, and each
-  `route_style` finding lists the tracks (arcs and off-45 segments are
-  errors that fail verify unless waived; jogs are warnings). Do not recount
-  those. Look at the
+  `style` block counts arcs, off-45 segments, needless jogs, split pieces and
+  hair-width steps, and each `route_style` finding lists the tracks (curved
+  runs and off-45 segments are errors that fail verify unless waived; the
+  others are errors past 2 on a net and layer). Do not recount those. Look at the
   renders for what geometry cannot see: a trace wandering round a part it
   could pass straight, a bus whose members do not run parallel, a detour
   far longer than the gap it clears, staircases of 45s where one diagonal
@@ -81,7 +83,9 @@ with the repo venv python. Keep output ASCII.
   matches only within 0.01 mm of it, so a finding that moved after a
   re-route kills that waiver even on the right net. Remove the entry or
   re-approve it against the current finding; don't copy old waivers forward
-  unchecked.
+  unchecked. `waivers_not_release_ready` lists entries the release gate would
+  refuse for a missing `artifact`, `checker_version` or `expires`:
+  `scripts/waiver_bind.py` writes those on signed entries and approves nothing.
 - Warnings triage: every verify_all WARNING gets a verdict - real risk
   (escalate to error in your findings) or justified waiver (say why).
   Cold reviews of many boards rated these warnings respin-grade again and

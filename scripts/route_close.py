@@ -308,6 +308,11 @@ class Closer:
         except OSError as exc:
             raise CheckError(f"another route_close holds {self.dir}") from exc
         shutil.rmtree(self.dir / "chunk", ignore_errors=True)
+        # the last report first: a new round on changed options starts from
+        # its open count
+        rep = self.dir / "report.json"
+        if rep.exists():
+            self.report = checklib.load_json(rep, "last report")
         path = self.dir / "state.json"
         if path.exists():
             self.st = checklib.load_json(path, "state")
@@ -330,9 +335,6 @@ class Closer:
                 "unroutable": 0}
             shutil.copy2(self.pcb, self.dir / "start.kicad_pcb")
         self.setup_protection()
-        rep = self.dir / "report.json"
-        if rep.exists():
-            self.report = checklib.load_json(rep, "last report")
 
     def setup_protection(self) -> None:
         args = self.args
@@ -838,6 +840,9 @@ class Closer:
                                  + self.st.get("died_why", "")[-300:])
         if not self.st["round"]:
             self.new_round()
+        if self.st["round_start"] is None:
+            # a state saved before the report was read on changed options
+            self.st["round_start"] = left_of(self.report)
         self.save()
         while True:
             self.st.setdefault("round_routed", self.st["routed"])

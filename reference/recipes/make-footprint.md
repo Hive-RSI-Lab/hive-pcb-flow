@@ -56,12 +56,13 @@ outline, so a fully rounded outline skips them.
 ## Paste on a custom-shape exposed pad
 
 A negative `solder_paste_margin` on a custom-shape exposed pad removed all of
-its paste on one 2-layer board's USB-C part. `check_ep_paste` grows each
-primitive of a custom pad by the margin, so a negative one can shrink thin
-primitives to nothing and it reports `ep_paste_missing`. Leave the pad's
-margin alone and draw the aperture as a separate paste-only pad (or paste-layer
-graphic), which `check_ep_paste` counts as paste for the pad it covers. The
-cause on KiCad's side was seen once, not confirmed against its source.
+its paste on one 2-layer board's USB-C part. KiCad offsets the pad's merged
+anchor and primitives by the x margin, on every side (read from KiCad 10.0.6
+paste gerbers), so a margin of half the shape's width or more leaves nothing,
+and `check_ep_paste` (which does the same) reports `ep_paste_missing`. For
+thin shapes, leave the pad's margin alone and draw the aperture as a separate
+paste-only pad (or paste-layer graphic), which `check_ep_paste` counts as paste
+for the pad it covers.
 
 ## Solder jumpers (copper only, nothing to buy)
 
@@ -70,10 +71,11 @@ Without `smd` (no type at all) check_fp_attr reports `fp_attr_unspecified`.
 With `exclude_from_pos_files` alone, bom_cpl classes the jumper
 `hand_install` and lists it as a part to fit by hand. The schematic symbol
 must say `in_bom no` too, or KiCad DRC's `footprint_symbol_mismatch` fails
-drc_routed: a symbol made in the library with `in_bom no` keeps it, because
-schlib copies the library symbol's `in_bom`/`on_board` flags onto each
-instance (`schlib.lib_flags`). Older generated schematics wrote `in_bom
-yes` on the instance; regenerate or fix the saved .kicad_sch.
+drc_routed. `Sheet.add_component` writes it on the instance when the library
+symbol says `in_bom no` or the footprint says `exclude_from_bom` (KiCad's
+TestPoint pads do, under a symbol that says yes); `in_bom=` overrides.
+Older generated schematics wrote `in_bom yes` on the instance; regenerate or
+fix the saved .kicad_sch.
 
 ## When the librarian is needed
 

@@ -1,0 +1,24 @@
+# Seeded fault for check_fw (hive-pcb-flow #1569).
+mutants:
+  fw-spotify-wroom-n4:
+    board: usbbuck4
+    script: mutations/fw_spotify_wroom_n4.py
+    check: check_fw
+    defect: >-
+      NETLIST + REQUIREMENTS fault: requirements.md asks for Spotify Connect
+      and the netlist's ESP32 is an ESP32-WROOM-32E-N4, which has no PSRAM;
+      cspot will not run on it, and no hive-fw target exists to say so
+    expect:
+      kind: fw_psram
+      ref: U9
+  clock-hse-no-crystal:
+    board: usbbuck4
+    script: mutations/clock_hse_no_crystal.py
+    check: check_fw
+    defect: >-
+      NETLIST + CONSTRAINTS fault: constraints mcu_clocks runs the STM32F103
+      from an HSE crystal and its OSC_IN pin reaches only a test point, so the
+      part waits at boot for a clock that never starts (#1643)
+    expect:
+      kind: clock_source_absent
+      ref: U9

@@ -6,7 +6,9 @@ breakdown voltage, and in a surge it holds the rail at its clamping voltage, bot
 standoff it was picked by. A 58 V TVS (SMCJ58A) on a 56 V bus lets it reach 71.2 V with no surge
 current and 93 V in one, so a 63 V capacitor or an 80 V gate-driver supply pin on that bus is unguarded.
 
-- Emitted by: scripts/check_ratings.py (kind="rating_over_clamp", warning, one per part or pin)
+- Emitted by: scripts/check_ratings.py (kind="rating_over_clamp", warning, one per part or pin;
+  info for a capacitor at the `clamp` level whose rating is within 15% of what the rail reaches,
+  its surge margin: aluminium electrolytics are surge-rated at 1.15x, MLCCs pass a 2.5x withstand)
   Gate: verify (P8, via verify_all.py).
 - Fields: refs, net, pin (an extracted part's pin, else null), net_v (what the rail reaches, from
   the part's reference pin), limit_v (the part's rating), rating (where that came from), level

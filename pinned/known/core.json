@@ -5359,6 +5359,211 @@
    "kind": "cpl_silk_mark",
    "verdict": "?",
    "reason": ""
+  },
+  {
+   "gate": "verify",
+   "check": "check_model_fit",
+   "net": null,
+   "refs": [
+    "C5"
+   ],
+   "pos": [
+    62.687,
+    140.497
+   ],
+   "kind": "model_height_mismatch",
+   "verdict": "real",
+   "reason": "the footprint carries EasyEDA's CAP-TH_D10.0-H16.0 model (a 10x16 mm can) while the part ordered, C88733, is Rubycon 50PX470MEFC10X20, D10xL20 mm, 20 mm seated max: render/STEP show the cap 4 mm short, which an enclosure fit would trust"
+  },
+  {
+   "gate": "verify",
+   "check": "check_model_fit",
+   "net": null,
+   "refs": [
+    "C6"
+   ],
+   "pos": [
+    62.687,
+    151.497
+   ],
+   "kind": "model_height_mismatch",
+   "verdict": "real",
+   "reason": "the footprint carries EasyEDA's CAP-TH_D10.0-H16.0 model (a 10x16 mm can) while the part ordered, C88733, is Rubycon 50PX470MEFC10X20, D10xL20 mm, 20 mm seated max: render/STEP show the cap 4 mm short, which an enclosure fit would trust"
+  },
+  {
+   "gate": "verify",
+   "check": "check_model_fit",
+   "net": null,
+   "refs": [
+    "C311"
+   ],
+   "pos": [
+    95.587,
+    151.497
+   ],
+   "kind": "model_height_mismatch",
+   "verdict": "real",
+   "reason": "the footprint carries EasyEDA's CAP-TH_D10.0-H16.0 model (a 10x16 mm can) while the part ordered, C88733, is Rubycon 50PX470MEFC10X20, D10xL20 mm, 20 mm seated max: render/STEP show the cap 4 mm short, which an enclosure fit would trust"
+  },
+  {
+   "gate": "verify",
+   "check": "check_model_fit",
+   "net": null,
+   "refs": [
+    "J2"
+   ],
+   "pos": [
+    47.087,
+    202.697
+   ],
+   "kind": "model_height_mismatch",
+   "verdict": "?",
+   "reason": "the HR911105A model's top is 13.84 mm, LCSC states 13.5 mm: 0.04 mm past the band; needs the HanRun drawing's height and tolerance to judge"
+  },
+  {
+   "gate": "verify",
+   "check": "check_mounting",
+   "net": null,
+   "refs": [
+    "C209"
+   ],
+   "pos": [
+    36.112,
+    161.492
+   ],
+   "kind": "mlcc_flex_zone",
+   "verdict": "real",
+   "reason": "an 0805 ceramic with its pad 1.5 mm from the board edge, where 5 mm is the usual rule"
+  },
+  {
+   "gate": "verify",
+   "check": "check_mounting",
+   "net": null,
+   "refs": [
+    "C219"
+   ],
+   "pos": [
+    39.116,
+    171.532
+   ],
+   "kind": "mlcc_flex_zone",
+   "verdict": "?",
+   "reason": "an 0805 at 4.5 mm, just inside the 5 mm rule; the files don't say how the board leaves its panel, or whether the part has a soft termination"
+  },
+  {
+   "gate": "verify",
+   "check": "check_mounting",
+   "net": null,
+   "refs": [
+    "C226"
+   ],
+   "pos": [
+    38.412,
+    132.542
+   ],
+   "kind": "mlcc_flex_zone",
+   "verdict": "real",
+   "reason": "an 0805 ceramic 3.8 mm from the edge and 4.7 mm from the wall of mounting hole H1, in the corner the screw bends"
+  },
+  {
+   "gate": "verify",
+   "check": "check_thermal",
+   "net": null,
+   "refs": [
+    "C6",
+    "U15"
+   ],
+   "pos": [
+    62.687,
+    151.497
+   ],
+   "kind": "thermal_neighbour",
+   "verdict": "real",
+   "reason": "The bulk cap sits 5.5624 mm from the class-D amplifier's 3.5 W (kind added by #1635): its life halves every 10 C, so move it, or rate it for the temperature there and say so in near_ok."
+  },
+  {
+   "gate": "verify",
+   "check": "check_return_path",
+   "net": "/RMII_TXD0",
+   "refs": [],
+   "pos": [
+    84.4152,
+    216.6095
+   ],
+   "kind": "plane_edge_near",
+   "verdict": "real",
+   "reason": "/RMII_TXD0 runs 12.8 mm close beside the edge of its reference plane, 3.6 mm at the nearest (kind added by #1631): its return current spreads past that edge. Move the trace in or carry the plane further out."
+  },
+  {
+   "gate": "verify",
+   "check": "check_return_path",
+   "net": "/RMII_TXD1",
+   "refs": [],
+   "pos": [
+    85.361,
+    218.5445
+   ],
+   "kind": "plane_edge_near",
+   "verdict": "real",
+   "reason": "/RMII_TXD1 runs 45.9 mm close beside the edge of its reference plane, 1.7 mm at the nearest (kind added by #1631): its return current spreads past that edge. Move the trace in or carry the plane further out."
+  },
+  {
+   "gate": "verify",
+   "check": "check_return_path",
+   "net": "/RMII_TX_EN",
+   "refs": [],
+   "pos": [
+    136.7129,
+    216.4778
+   ],
+   "kind": "plane_edge_near",
+   "verdict": "real",
+   "reason": "/RMII_TX_EN runs 13.0 mm close beside the edge of its reference plane, 3.7 mm at the nearest (kind added by #1631): its return current spreads past that edge. Move the trace in or carry the plane further out."
+  },
+  {
+   "gate": "verify",
+   "check": "check_power_path",
+   "net": "VBUS_IN",
+   "refs": [
+    "J1",
+    "U4"
+   ],
+   "pos": null,
+   "kind": "input_unfused",
+   "verdict": "real",
+   "reason": "only the 10 mOhm sense shunt R1 stands between the USB-C port and the bucks; PVDD_EN's FET switch sets no current limit"
+  },
+  {
+   "gate": "verify",
+   "check": "check_pin_caps",
+   "net": "/dac/DAC_DVDD",
+   "refs": [
+    "C56",
+    "U10"
+   ],
+   "pos": [
+    119.087,
+    148.197
+   ],
+   "kind": "pin_cap_far",
+   "verdict": "real",
+   "reason": "the DAC's DVDD pin runs off its own regulator with C56 as the only capacitor on the net, 7.7 mm from the pin: closer placement is free"
+  },
+  {
+   "gate": "verify",
+   "check": "check_pin_caps",
+   "net": "/linein/ADC_RN",
+   "refs": [
+    "C112",
+    "U13"
+   ],
+   "pos": [
+    133.787,
+    150.287
+   ],
+   "kind": "pin_cap_far",
+   "verdict": "real",
+   "reason": "the right channel's negative input has its filter capacitor 10.4 mm away while the left channel's is at 3.4 mm, so the two channels don't match"
   }
  ]
 }

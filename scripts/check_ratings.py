@@ -80,6 +80,10 @@ Findings (kind = violation `kind`, remediations under reference/remediations/):
    a TVS or ESD diode by its standoff VRWM, never its clamp, and a
    bidirectional one either way round; diode_code_rating, #1323). Zeners,
    LEDs and families with no row stay unrated.
+   A TVS over its standoff but within its own clamp VC (tvs_clamps, either
+   polarity) is a warning, not an error: the net's declared volts are the
+   surge it clamps (#1577). A TVS's finding names the fix: declare the
+   nominal as `voltage` and the surge as `clamp_v` / `breakdown_v`.
    Either is a warning, not an error, when the net's volts came through a
    pull-up: that resistor may be a deliberate series limit into a clamped
    pin. A supply pin fed through a resistor is not given the rail's volts.
@@ -180,7 +184,9 @@ Findings (kind = violation `kind`, remediations under reference/remediations/):
    rating check read: `datasheet` (an extracted part is never judged on its
    listing), or `none` when no pin met a known rail. Every comparison is in
    facts `listing_comparison`.
- - rating_over_clamp (warning): on a rail of known voltage that a
+ - rating_over_clamp (warning; info for a capacitor rated within 15% of
+   the clamping voltage, judged only at the clamp level): on a rail of
+   known voltage that a
    unidirectional TVS holds to ground (or a constraints `voltages` entry's
    clamp_v, with breakdown_v), a part's rating judged at the TVS's breakdown
    max (`level` breakdown: no surge current yet) and at its clamping voltage
@@ -189,11 +195,22 @@ Findings (kind = violation `kind`, remediations under reference/remediations/):
    listing's clamping voltage, else its part number's family in
    reference/diode_vr.yaml. Facts `clamped_rails` names each rail, its clamp
    and the parts judged on it.
+ - driver_uvlo_margin (warning): a gate driver's supply at its lowest is
+   under 1.10 x the highest rising threshold of its undervoltage lockout
+   (#1629). The threshold is the extraction's `uvlo` field, else an abs_max
+   row naming the rising lockout and its maximum; the supply is constraints
+   voltages[].min, else a rail_budget source's vout_min_v, else the rail's
+   volts (the message then says no minimum was stated), less the driver's
+   ground. Facts `driver_uvlo` lists each supply judged; a gate driver with
+   no threshold or no known supply is named in not_judged.
 Sources and verified/disputed tags: docs/ingest/safety-components.md.
 A pin on a net of unknown voltage is not a finding (counted in facts); a
 supply pin on one is named in not_judged by rail, since nothing compared it
 (#601). A connected pad the extraction's pinout has no row for is
-rating_unrated. A board where nothing could be compared with known volts
+rating_unrated. A part with no voltage rating row at all (an extraction with
+no pin_ratings or abs_max row it can read, a part with no extraction and no
+voltage field on its parts row) is also named in not_judged, one line per
+part with the reason, so it never reads as a pass; a trusted ref is not. A board where nothing could be compared with known volts
 reports nothing_to_judge, led by the reason that kept out the most parts (no
 part number, a passive with no voltage field, no datasheet read, a datasheet
 with no pin rating, or no known voltage on its nets), and facts
@@ -890,6 +907,24 @@ def pin_index(pinout: list[dict]) -> dict[str, list[dict]]:
     return idx
 
 
+def ref_hits(name, idx: dict, pinout: list[dict]) -> list[dict]:
+    """The pins a rating's reference names: by alias, then by a name
+    aliases() drops (a passive's "2", rating_fill), V+ for VS, a V-less
+    name, and a prefix (VDDIOX -> VDDIO*)."""
+    hits = idx.get(str(name).upper()) or []
+    if not hits:
+        hits = [q for q in pinout if str(name) in (q["pin"], q["name"])]
+    if not hits and str(name).upper() in ("VS", "V+"):
+        hits = idx.get("V+") or []
+    if not hits and str(name).upper().startswith("V"):
+        hits = idx.get(str(name).upper()[1:]) or []
+    if not hits:
+        stem = str(name).upper().rstrip("X")
+        hits = [p for a, ps in idx.items() if a.startswith(stem)
+                for p in ps]
+    return hits
+
+
 def classify_row(param: str, idx: dict, pinout: list[dict]):
     """-> (explicit pins set, class name or None, ref pin name or None)."""
     p = param.upper()
@@ -1114,16 +1149,24 @@ def clamp_row(b: dict, ext: dict | None,
 
 
 def _supply_rail(b: dict, ext: dict | None, volts: dict,
-                 floor: float = 0.0) -> tuple[float, float] | None:
+                 floor: float = 0.0,
+                 pad: str | None = None) -> tuple[float, float] | None:
     """(lo, hi) of a part's supplies: every power_in pin on the board on a
     known net (at least one), and its ground pins. None when any supply's
     net is unknown - the rail an output swings between is then unknown.
     With no ground pin on the board the low side is the board's lowest
-    rail (floor), not 0 V: the part may sit on a negative rail (#1006)."""
+    rail (floor), not 0 V: the part may sit on a negative rail (#1006).
+    When pad's pinout entry names its `supply` (an SDO fed from VSDO), only
+    the power_in pins of that name count, not a motor or charge supply
+    the pin never swings to (k2271)."""
+    pins = (ext or {}).get("pinout") or []
+    own = next((p.get("supply") for p in pins if p["pin"] == pad), None)
     sup, gnd = [], []
-    for p in (ext or {}).get("pinout") or []:
+    for p in pins:
         net = b["pads"].get(p["pin"])
         if net is None or p["type"] not in ("power_in", "ground"):
+            continue
+        if own and p["type"] == "power_in" and p["name"] != own:
             continue
         if net not in volts:
             return None
@@ -1259,8 +1302,9 @@ def unstated_net_bounds(board: list[dict], exts: dict, bom_by_lcsc: dict,
                 continue
             # a connector's pins are driven from off the board: its own
             # supply pins say nothing about what arrives on the others
-            rail = (_supply_rail(b, ext, volts, floor) if ptype in OUT_TYPES
-                    and not INPUT_CONN_RE.match(ref) else None)
+            rail = (_supply_rail(b, ext, volts, floor, pad)
+                    if ptype in OUT_TYPES and not INPUT_CONN_RE.match(ref)
+                    else None)
             if rail is None:
                 ok = False
                 break
@@ -1516,6 +1560,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
     currents = {e.get("net"): float(e["current_a"])
                 for e in (constraints or {}).get("power") or []
                 if e.get("current_a") is not None}
+    part_loads = declared_loads(constraints)
 
     out: list[dict] = []
     unknown_net_pins = 0
@@ -1536,6 +1581,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                              kind=kind, **extra))
 
     unrated_passives: list[str] = []
+    no_row: dict[str, str] = {}     # ref -> why no rating row judged it
     covered_pins: list[str] = []
     checked_by_ref: dict[str, int] = {}
     rated_by_ref: dict[str, set[str]] = {}
@@ -1575,14 +1621,33 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                          else dio["tier"])
                 vrev = _diode_reverse_v(dio, vk, va)
                 if vrev > dio["vr"] + EPS:
-                    emit("rating_reverse_polarity", "error", ref,
+                    # a TVS over its standoff but within its own clamp is
+                    # judged against the surge it clamps: the net's declared
+                    # volts are its clamp, not a rail it must block (#1577)
+                    bom = bom_by_lcsc.get(b["lcsc"])
+                    own = tvs_clamps(b, None, bom, bi_ok=True)
+                    is_tvs = own is not None or clamp_kind(
+                        bom or {"mpn": b.get("mpn") or b.get("value")}
+                    )[0] == "TVS"
+                    vc = (own or {}).get("vc")
+                    clamping = vc is not None and vrev <= vc + EPS
+                    hint = (f"; if {pads[dio['k']]} is declared at the surge "
+                            "this TVS clamps, declare its nominal as "
+                            "`voltage` and the surge as `clamp_v` (with "
+                            "`breakdown_v`) so the parts behind it are "
+                            "judged at the clamp") if is_tvs else ""
+                    within = (f", within its own {_fmt(vc)} V clamp "
+                              f"[{own['src']}]") if clamping else ""
+                    emit("rating_reverse_polarity",
+                         "warning" if clamping else "error", ref,
                          pads[dio["k"]],
                          f"{ref} is reversed by {_fmt(vrev)} V (cathode "
                          f"{pads[dio['k']]}, anode {pads[dio['a']]}), over "
                          f"its {_fmt(dio['vr'])} V reverse rating "
-                         f"[{dio['src']}; {dio['how']}]",
+                         f"[{dio['src']}; {dio['how']}]{within}{hint}",
                          pin=f"{ref}.{dio['k']}", net_v=vrev,
-                         limit_v=dio["vr"], rating=dio["src"])
+                         limit_v=dio["vr"], rating=dio["src"],
+                         **({"clamp_v": vc} if clamping else {}))
             continue
         if ext is None:
             bom = bom_by_lcsc.get(b["lcsc"])
@@ -1596,30 +1661,22 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
             why = power_ic_why_unrated(b, bom, volts, vsrc, netfns) if power_ic \
                 else None
             if tier := _check_unextracted(b, bom_by_lcsc.get(b["lcsc"]), volts,
-                                          emit, unrated_passives, why):
+                                          emit, unrated_passives, why,
+                                          no_row):
                 compared(ref, tier)
             continue
         extracted_output_findings(b, ext, bom_by_lcsc.get(b["lcsc"]), volts,
                                   vsrc, emit, fb_ctx)
         ratings = part_ratings(ext)
+        has_row = any(k[0] == "voltage" for rows in ratings.values()
+                      for k in rows)
         name_of = {p["pin"]: p for p in ext.get("pinout") or []}
         pair_refs = {r["ref"] for rows in ratings.values()
                      for lst in rows.values() for r in lst if r["ref"]}
         idx = pin_index(ext.get("pinout") or [])
 
         def ref_volts(name):
-            hits = idx.get(str(name).upper()) or []
-            if not hits:  # a name aliases() drops: a passive's "2" (rating_fill)
-                hits = [q for q in ext.get("pinout") or []
-                        if str(name) in (q["pin"], q["name"])]
-            if not hits and str(name).upper() in ("VS", "V+"):
-                hits = idx.get("V+") or []
-            if not hits and str(name).upper().startswith("V"):
-                hits = idx.get(str(name).upper()[1:]) or []
-            if not hits:  # VDDIOX -> VDDIO*, VDD*: prefix match
-                stem = str(name).upper().rstrip("X")
-                hits = [p for a, ps in idx.items() if a.startswith(stem)
-                        for p in ps]
+            hits = ref_hits(name, idx, ext.get("pinout") or [])
             vs = [volts[pads[h["pin"]]] for h in hits
                   if h["pin"] in pads and pads[h["pin"]] in volts]
             return max(vs) if vs else None
@@ -1891,6 +1948,13 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                              f"..{_fmt(hi) if hi is not None else '-'} V "
                              f"[{r['src']}]", **base)
         covered_pins.extend(covered_by_rule)
+        if unrated and not has_row:
+            some = ext.get("pin_ratings") or ext.get("abs_max")
+            no_row[ref] = (
+                f"{ref} ({b['lcsc'] or 'no LCSC'}, {ext.get('mpn') or 'no MPN'})"
+                f": no ratings row - its extraction has no pin_ratings or "
+                f"abs_max voltage row{' it can read' if some else ''}, so its "
+                f"{len(unrated)} connected pin(s) were not judged")
         if unrated:
             emit("rating_unrated", "warning", ref, None,
                  f"{ref} ({ext.get('mpn')}): {len(unrated)} connected pin(s) "
@@ -1929,12 +1993,25 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
     amb = ambient(constraints, cons_dir)
     before_fuses = dict(checked_by_ref)
     fuse_facts = fuse_findings(board, bom_by_lcsc, volts, vsrc, currents,
-                               amb, emit, checked_by_ref, unrated_passives)
+                               amb, emit, checked_by_ref, unrated_passives,
+                               exts, part_loads)
+    fuse_tier = {f["ref"]: ("datasheet" if f.get("rated_v_from") and
+                            f["rated_a"] is None else "distributor")
+                 for f in fuse_facts}
     for ref, n in checked_by_ref.items():
-        if n > before_fuses.get(ref, 0):    # a fuse is rated off its parts.json row
-            rated_by_ref.setdefault(ref, set()).add("distributor")
+        if n > before_fuses.get(ref, 0):    # a fuse is rated off its parts.json
+            rated_by_ref.setdefault(ref, set()).add(   # row, or the datasheet's
+                fuse_tier.get(ref, "distributor"))
     temp_facts = temperature_findings(board, bom_by_lcsc, exts, amb, emit)
+    uvlo_facts = driver_uvlo_findings(board, bom_by_lcsc, exts, volts, vsrc,
+                                      netfns, constraints, emit)
     unrated_passives = [r for r in unrated_passives if r not in trusted]
+    for r in unrated_passives:
+        no_row.setdefault(r, (
+            f"{r} ({next(b['lcsc'] for b in board if b['ref'] == r) or 'no LCSC'})"
+            ": no ratings row - a two-terminal part with no extraction and "
+            "no voltage field on its parts row, so it was not judged"))
+    no_row = {r: w for r, w in no_row.items() if r not in trusted}
     out = [v for v in out if not (v.get("kind") == "rating_unrated"
                                   and set(v.get("refs") or []) <= trusted
                                   and v.get("refs"))]
@@ -2022,11 +2099,14 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                  f"not compared ({', '.join(pins[:6])}"
                  f"{' ...' if len(pins) > 6 else ''})"
                  for net, pins in sorted(unknown_rails.items())]
-             + clamp_not_judged + fb_ctx["not_judged"],
+             + clamp_not_judged + fb_ctx["not_judged"]
+             + uvlo_facts["not_judged"]
+             + [no_row[r] for r in sorted(no_row)],
              "nothing_to_judge": nothing,
              "parts_not_compared": unjudged,
              "ambient": amb, "fuses": fuse_facts,
              "operating_range": temp_facts,
+             "driver_uvlo": uvlo_facts["judged"],
              "suspect_datasheets": suspect,
              "unassessed_datasheets": unassessed,
              "ledger_facts": lfacts,
@@ -2064,13 +2144,16 @@ NO_VOLTAGE_RATING_RE = re.compile(r"^(?:L|FB)\d")
 
 def _check_unextracted(b: dict, bom: dict | None, volts: dict, emit,
                        unrated_passives: list[str],
-                       why: str | None = None) -> str | None:
+                       why: str | None = None,
+                       no_row: dict[str, str] | None = None) -> str | None:
     """A part with no extraction: a 2-net part's `Voltage Rated` attribute
     is checked across it, else a capacitor's voltage code (cap_code_rating),
     else a resistor's package limit; anything else is an explicit unrated
     finding (two-terminal BOM parts are collected into one finding by the
     caller). The tier the compared rating came from (distributor, part_code,
-    package) when a rating was compared with known volts, else None."""
+    package) when a rating was compared with known volts, else None. A part
+    with no rating row at all (no why from a power-IC table) goes into
+    no_row by ref, with the reason."""
     ref, pads = b["ref"], b["pads"]
     nets = sorted(set(pads.values()))
     rated = bom_volts(bom)
@@ -2092,6 +2175,7 @@ def _check_unextracted(b: dict, bom: dict | None, volts: dict, emit,
         return tier
     if len(nets) <= 1:
         return None  # a single-net part stresses nothing
+    rowless = why is None
     why = why or ("no datasheet extraction" if bom or b["lcsc"] else
                   "no LCSC part on the footprint and no extraction")
     if len(nets) == 2 and NO_VOLTAGE_RATING_RE.match(ref):
@@ -2101,6 +2185,9 @@ def _check_unextracted(b: dict, bom: dict | None, volts: dict, emit,
         return None
     emit("rating_unrated", "warning", ref, None,
          f"{ref} ({b['lcsc'] or 'no LCSC'}): {why}", pins=[why])
+    if no_row is not None and rowless:
+        no_row[ref] = (f"{ref} ({b['lcsc'] or 'no LCSC'}): no ratings row - "
+                       f"{why}, so it was not judged")
     return None
 
 
@@ -2399,7 +2486,9 @@ def regulator_findings(b: dict, bom: dict | None, volts: dict, vsrc: dict,
                 sign if vsrc.get(net) in RAIL_SOURCES else None)
     judged, hit = divider_findings(b, part, [b.get("value") or "", mpn],
                                    fb_pins_unextracted(b, names, mpn), fb_ctx,
-                                   emit, fixed=made is not None)
+                                   emit, fixed=made is not None,
+                                   gnd_pins=[p for p, n in names.items()
+                                             if GND_PAD_RE.match(n)])
     if judged:
         return found or hit
     if not made and not NOT_REG_RE.search(" ".join(str(bom.get(k) or "")
@@ -2846,7 +2935,8 @@ def worst_case_fits(fbv: dict, v: float) -> bool:
 
 def divider_findings(b: dict, part: str, texts: list[str],
                      fb_pins: list[str], ctx: dict | None, emit,
-                     fixed: bool = False) -> tuple[bool, bool]:
+                     fixed: bool = False,
+                     gnd_pins: list[str] = ()) -> tuple[bool, bool]:
     """An adjustable regulator's output from its FB divider and the datasheet
     Vref (reference/regulator_vref.yaml), against what the board says it makes:
     the rail its top resistor sits on, when the board states that rail, and
@@ -2856,7 +2946,10 @@ def divider_findings(b: dict, part: str, texts: list[str],
     is its worst case and may sit above the window (worst_case_fits). An FB
     pad straight on a rail is judged only with a known Vref and when nothing
     calls the part fixed (fixed: its row, extraction or MPN names an output,
-    so FB may be its output sense).
+    so FB may be its output sense). A part whose own ground pad (gnd_pins)
+    sits off ground is an inverting or floating-ground converter: its
+    divider sets the output against that pad, not the board's ground, so it
+    is not judged and says why (k2271).
     (judged, emitted): judged when a divider was found, so the output needs
     no other 'unjudged' warning; emitted when it raised a finding."""
     if not ctx or not fb_pins:
@@ -2865,6 +2958,13 @@ def divider_findings(b: dict, part: str, texts: list[str],
     if div is None:
         return False, False
     ref = b["ref"]
+    off = sorted({b["pads"][p] for p in gnd_pins if p in b["pads"]
+                  and not is_ground(b["pads"][p])})
+    if off and not div.get("reason"):
+        div = {"fb": div["fb"], "reason": (
+            f"its ground pad sits on {off[0]}, not on ground: an inverting "
+            f"or floating-ground converter, whose divider sets the output "
+            f"against its own ground pad, which this check doesn't model")}
     if div.get("reason"):
         if fixed:       # FB may be a fixed part's output sense
             return False, False
@@ -2933,6 +3033,10 @@ def fb_pins_unextracted(b: dict, names: dict, mpn: str) -> list[str]:
             if any(FB_PAD_RE.match(a) for a in aliases(n))]
 
 
+# an unextracted regulator's ground pads, by pad name
+GND_PAD_RE = re.compile(r"^(?:[APSD]?GND|VSS|GROUND)\d*$")
+
+
 def fb_pins_extracted(b: dict, ext: dict, mpn: str) -> list[str]:
     """An extracted adjustable part's FB pads, by pinout name."""
     if reg_fixed_part(mpn) is not None:
@@ -2977,7 +3081,9 @@ def extracted_output_findings(b: dict, ext: dict, bom: dict | None,
                                 made, emit, sign)
     if divider_findings(b, part, [b.get("value") or "", known_mpn],
                         fb_pins_extracted(b, ext, known_mpn), fb_ctx,
-                        emit, fixed=made is not None)[0]:
+                        emit, fixed=made is not None,
+                        gnd_pins=[p["pin"] for p in ext.get("pinout") or []
+                                  if p["type"] == "ground"])[0]:
         return
     if not made and nets and not NOT_REG_RE.search(" ".join(
             [desc] + [str(bom.get(k) or "") for k in REG_ROW_TEXT])):
@@ -3102,19 +3208,55 @@ def is_pptc(bom: dict | None) -> bool:
     return bool(PPTC_TEXT_RE.search(text))
 
 
+def _ext_fuse_vmax(ext: dict | None) -> tuple[float, str] | None:
+    """A fuse's Vmax from its extraction: the widest voltage row on one of
+    its leads (a two-terminal part is rated pin 1 against `ref` 2), with the
+    row's source. None when the extraction has no such row."""
+    best = None
+    for r in (ext or {}).get("pin_ratings") or []:
+        if r.get("kind") != "voltage" or r.get("level") == "recommended":
+            continue
+        v = max((abs(x) for x in (r.get("min"), r.get("max"))
+                 if isinstance(x, (int, float))), default=None)
+        if v and (best is None or v > best[0]):
+            best = (float(v), r.get("source") or "extraction")
+    return best
+
+
+def declared_loads(constraints: dict | None) -> dict[tuple[str, str], float]:
+    """(net, ref) -> the per-part current constraints power[].loads declares
+    (check_current.py's field). 0 marks a sense tap there, so it says nothing
+    about what a fuse carries and is left out."""
+    out: dict[tuple[str, str], float] = {}
+    for e in (constraints or {}).get("power") or []:
+        loads = e.get("loads")
+        for ref, a in (loads.items() if isinstance(loads, dict) else ()):
+            if isinstance(a, (int, float)) and not isinstance(a, bool) \
+                    and a > 0:
+                key = (e.get("net"), ref)
+                out[key] = max(out.get(key, 0.0), float(a))
+    return out
+
+
 def fuse_findings(board: list[dict], bom_by_lcsc: dict, volts: dict,
                   vsrc: dict, currents: dict, amb: dict, emit,
-                  checked: dict, unrated_passives: list[str]) -> list[dict]:
+                  checked: dict, unrated_passives: list[str],
+                  exts: dict | None = None,
+                  part_loads: dict | None = None) -> list[dict]:
     """Fuses and PPTCs (F*, or a parts.json hold-current attribute) at the
-    board's ambient (R-RAT-3, R-RAT-4). The current is the larger
-    constraints power[].current_a of its two nets; its voltage is the
+    board's ambient (R-RAT-3, R-RAT-4). The current is the larger of its two
+    nets' figures: the fuse's own power[].loads entry on that net when there
+    is one (a branch fuse off a shared rail carries its branch, not the
+    rail), else the net's current_a. Its voltage is the
     larger rail it sits on, against ground: a fuse that opens must hold off
     the circuit's voltage, not the millivolts across it while it conducts.
       fuse: I_op over 0.75 x k_T x I_rated warns (it ages open), over
             k_T x I_rated is an error;
       PPTC: Ihold(T) = Ihold x the typical derating table, under I_op is an
             error (it trips in normal running), under 1.1 x I_op warns;
-      either: a voltage rating (Vmax) under the rail is an error."""
+      either: a voltage rating (Vmax) under the rail is an error.
+    With no Vmax attribute, the extraction's voltage row (board or library)
+    gives it."""
     t = amb["c"]
     out = []
     for b in sorted(board, key=lambda x: x["ref"]):
@@ -3127,11 +3269,26 @@ def fuse_findings(board: list[dict], bom_by_lcsc: dict, volts: dict,
         irated = engcalc.parse_amps(_attr(bom, HOLD_ATTR_RE) if pptc else
                                     _attr(bom, FUSE_I_ATTR_RE))
         vrated = engcalc.parse_volts(_attr(bom, FUSE_V_ATTR_RE))
-        iop = max((currents[n] for n in nets if n in currents), default=None)
+        vfrom = "parts.json"
+        if vrated is None and (row := _ext_fuse_vmax((exts or {}).get(
+                b["lcsc"]))):
+            vrated, vfrom = row[0], "datasheet"
+        own = {n: (part_loads or {})[(n, ref)] for n in nets
+               if (n, ref) in (part_loads or {})}
+        carried = {n: own.get(n, currents.get(n)) for n in nets
+                   if n in own or n in currents}
+        iop = max(carried.values(), default=None)
+        ifrom = " and ".join(f"{n} (constraints power[]"
+                             f"{'.loads' if n in own else ''})"
+                             for n in carried)
         vs = [abs(volts[n]) for n in nets if n in volts]
         vop = max(vs) if vs else None
         fact = {"ref": ref, "kind": kind, "rated_a": irated,
                 "rated_v": vrated, "op_a": iop, "op_v": vop, "ambient_c": t}
+        if vfrom == "datasheet":
+            fact["rated_v_from"] = "datasheet"
+        if own:
+            fact["op_a_from_loads"] = own
         out.append(fact)
         if irated is None and vrated is None:
             unrated_passives.append(ref)
@@ -3144,8 +3301,8 @@ def fuse_findings(board: list[dict], bom_by_lcsc: dict, volts: dict,
                 emit("rating_over_voltage", "error", ref, net,
                      f"{ref} ({kind}) is rated {_fmt(vrated)} V but sits on "
                      f"{_fmt(vop)} V ({'/'.join(vsrc[n] for n in nets if n in vsrc)}): "
-                     "once it opens it must hold off the rail [parts.json]",
-                     limit_v=vrated, net_v=vop, rating="parts.json")
+                     f"once it opens it must hold off the rail [{vfrom}]",
+                     limit_v=vrated, net_v=vop, rating=vfrom)
         if irated is not None and iop is not None:
             did = True
             if pptc:
@@ -3156,8 +3313,7 @@ def fuse_findings(board: list[dict], bom_by_lcsc: dict, volts: dict,
                        f"{_fmt(hold)} A at {_fmt(t)} C ({amb['src']}; x"
                        f"{k:.2f}, typical Bourns/Littelfuse derating - the "
                        f"part's own table wins), against {_fmt(iop)} A on "
-                       f"{'/'.join(n for n in nets if n in currents)} "
-                       "(constraints power[])")
+                       f"{ifrom}")
                 if iop > hold + EPS:
                     emit("rating_over_current", "error", ref, net,
                          why + ": it trips in normal running", limit_a=hold,
@@ -3174,8 +3330,7 @@ def fuse_findings(board: list[dict], bom_by_lcsc: dict, volts: dict,
                 why = (f"{ref} (fuse) is rated {_fmt(irated)} A, "
                        f"{_fmt(cap)} A at {_fmt(t)} C ({amb['src']}; k_T "
                        f"{k:.2f}), against {_fmt(iop)} A on "
-                       f"{'/'.join(n for n in nets if n in currents)} "
-                       "(constraints power[])")
+                       f"{ifrom}")
                 if iop > cap + EPS:
                     emit("rating_over_current", "error", ref, net,
                          why + ": over its rerated current", limit_a=cap,
@@ -3229,6 +3384,215 @@ def temperature_findings(board: list[dict], bom_by_lcsc: dict, exts: dict,
                  f"board starts at {_fmt(lo_amb)} C (constraints "
                  "ambient_min_c)", limit_c=lo, ambient_c=lo_amb, rating=src)
     return {"parts_checked": checked, "ranges": dict(sorted(ranges.items()))}
+
+
+UVLO_HEADROOM = 1.10        # supply minimum over the lockout's rising maximum
+DRIVER_TEXT_RE = re.compile(
+    r"gate.?driver|(?:mosfet|igbt|gan|sic|\bfet).{0,3}driver"
+    r"|half.?bridge.?driver|high.{1,6}low.?side.?driver", re.I)
+# said before the driver's words, these make it a converter or controller
+# that has a driver inside, not a gate driver
+NOT_DRIVER_RE = re.compile(
+    r"buck|boost|step.?(?:down|up)|convert|regulat|controller|\bleds?\b|charger",
+    re.I)
+UVLO_RE = re.compile(r"\buvlo\b|under.?voltage|\bv?uv(?:_?r|lo)", re.I)
+UVLO_RISE_RE = re.compile(r"ris(?:e|ing)|turn.?on|positive.going|uv\+", re.I)
+UVLO_NOT_RE = re.compile(
+    r"fall|hyst|shut|turn.?off|negative.going|uv-|\btime|delay|filter"
+    r"|pin voltage|\bto (?:gnd|agnd|pgnd|rtn|vss)\b|\ben(?:able)?\b", re.I)
+UVLO_FIELD = ("add `uvlo` ({pins, rising_max_v, source}) to its extraction "
+              "from the electrical characteristics table")
+
+
+def is_gate_driver(b: dict, ext: dict | None, bom: dict | None) -> bool:
+    """A gate driver by its distributor category, else by its datasheet's or
+    its parts.json line's description. The first text that names a driver
+    decides, and a converter's "integrated gate driver" is not one."""
+    bom = bom or {}
+    if re.search(r"gate driver", str(bom.get("category") or ""), re.I):
+        return True
+    if not re.match(r"^(?:U|IC)\d", b["ref"]):
+        return False
+    for text in ((ext or {}).get("description"), bom.get("description"),
+                 bom.get("role")):
+        # what the part is comes first; what it is used for ("drives the gate
+        # driver") comes in a later sentence
+        head = re.split(r"\. |;|\n|\bused\b", str(text or ""), maxsplit=1)[0]
+        m = DRIVER_TEXT_RE.search(head)
+        if m:
+            return not NOT_DRIVER_RE.search(head[:m.start()])
+    return False
+
+
+def _stated_max(param: str, value) -> float | None:
+    """The maximum an abs_max row states: its last number when the param
+    lists min/typ/max in order, its number when the param says max, the
+    upper end of a range. A lone typical is not a maximum."""
+    text = str(value)
+    if re.search(r"[%±]", text):
+        return None
+    nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", text)]
+    names = re.findall(r"\b(min|typ|nom|max)", param.lower())
+    if names:
+        return nums[-1] if names[-1] == "max" and len(nums) == len(names) \
+            else None
+    if len(nums) == 2 and re.fullmatch(
+            r"\s*[\d.]+\s*V?\s*(?:to|-|–|\.\.+)\s*[\d.]+\s*V?\s*", text):
+        return max(nums)
+    return None
+
+
+def uvlo_lockouts(ext: dict) -> tuple[list[dict], str | None]:
+    """A driver's undervoltage lockouts, [{pins, v, ref, src}], and why there
+    are none. The extraction's `uvlo` field first; else an abs_max row that
+    names the lockout's rising threshold and states its maximum."""
+    rows = [{"pins": [str(p) for p in e["pins"]], "v": float(e["rising_max_v"]),
+             "ref": e.get("ref"), "src": e.get("source") or "extraction uvlo"}
+            for e in ext.get("uvlo") or []
+            if e.get("pins") and isinstance(e.get("rising_max_v"), (int, float))]
+    if rows:
+        return rows, None
+    why = "its extraction has no lockout threshold"
+    supplies = sorted({p["name"] for p in ext.get("pinout") or []
+                       if p.get("type") == "power_in"})
+    for r in ext.get("abs_max") or []:
+        param = str(r.get("param") or "")
+        kind, scale = unit_kind(r.get("unit"))
+        if kind != "voltage" or not UVLO_RE.search(param) \
+                or not UVLO_RISE_RE.search(param) or UVLO_NOT_RE.search(param):
+            continue
+        v = _stated_max(param, r.get("value"))
+        if v is None:
+            why = (f"its lockout row \"{param}\" = {r.get('value')} states "
+                   "no maximum")
+            continue
+        words = {w.upper() for w in re.findall(r"[A-Za-z][\w+]*", param)}
+        named = [s for s in supplies if s.upper() in words]
+        pins = named or (supplies if len(supplies) == 1 else [])
+        if not pins:
+            why = f"its lockout row \"{param}\" does not say which supply pin"
+            continue
+        rows.append({"pins": pins, "v": v * scale, "ref": None,
+                     "src": f"abs_max row \"{param}\""})
+    return rows, (None if rows else why)
+
+
+def _supply_minimum(net: str, board: list[dict], volts: dict, vsrc: dict,
+                    netfns: dict, exts: dict, constraints: dict | None
+                    ) -> tuple[float, str, bool] | None:
+    """(volts, where from, whether it is a stated minimum) for a supply net:
+    constraints voltages[].min, else a rail_budget source's vout_min_v, else
+    the rail's own volts. None when nothing says, or only a pull-up does."""
+    import check_rail_budget
+    for e in (constraints or {}).get("voltages") or []:
+        if e.get("net") == net and isinstance(e.get("min"), (int, float)):
+            return float(e["min"]), "constraints voltages min", True
+    sources = ((constraints or {}).get("rail_budget") or {}).get("sources") or {}
+    lows = []
+    for b in board:
+        src = sources.get(b["ref"]) or {}
+        if not isinstance(src.get("vout_min_v"), (int, float)):
+            continue
+        fns = {**{p["pin"]: p["name"] for p in
+                  (exts.get(b["lcsc"]) or {}).get("pinout") or []},
+               **netfns.get(b["ref"], {})}
+        if check_rail_budget._pins({"pads": b["pads"], "fns": fns}, net,
+                                   src.get("pins")):
+            lows.append((float(src["vout_min_v"]),
+                         f"rail_budget {b['ref']} vout_min_v", True))
+    if lows:
+        return min(lows)
+    if net in volts and vsrc[net] != "pull-up":
+        return volts[net], vsrc[net], False
+    return None
+
+
+def _past_beads(net: str, board: list[dict]) -> list[str]:
+    """The nets one ferrite bead (FB*) away: the same rail at DC."""
+    return sorted({n for b in board if re.match(r"^FB\d", b["ref"])
+                   and len(b["pads"]) == 2 and net in b["pads"].values()
+                   for n in b["pads"].values()
+                   if n != net and not is_ground(n)})
+
+
+def driver_uvlo_findings(board: list[dict], bom_by_lcsc: dict, exts: dict,
+                         volts: dict, vsrc: dict, netfns: dict,
+                         constraints: dict | None, emit) -> dict:
+    """driver_uvlo_margin (#1629): a gate driver whose supply, at its lowest,
+    is under UVLO_HEADROOM x the lockout's highest rising threshold. Such a
+    driver may never start, or drop out at the first gate-charge dip, and its
+    FETs switch at half drive or not at all. A driver whose threshold or
+    supply is not known is listed under not_judged, never passed over."""
+    judged, skipped = [], []
+    for b in sorted(board, key=lambda x: x["ref"]):
+        ref, ext = b["ref"], exts.get(b["lcsc"])
+        if not b["pads"] or not is_gate_driver(b, ext,
+                                               bom_by_lcsc.get(b["lcsc"])):
+            continue
+        say = f"{ref} ({b['mpn'] or b['value'] or b['lcsc']}): gate driver's " \
+              "undervoltage lockout not judged: "
+        if ext is None:
+            skipped.append(say + "no datasheet extraction")
+            continue
+        locks, why = uvlo_lockouts(ext)
+        if not locks:
+            skipped.append(f"{say}{why}; {UVLO_FIELD}")
+            continue
+        pinout = ext.get("pinout") or []
+        idx = pin_index(pinout)
+        worst: dict[str, dict] = {}     # supply net -> its highest lockout
+        for lk in locks:
+            hits = [p for name in lk["pins"] for p in ref_hits(name, idx, pinout)
+                    if p["pin"] in b["pads"]]
+            if not hits:
+                skipped.append(f"{say}its lockout is on {'/'.join(lk['pins'])},"
+                               " which no pad on the board is")
+            lows = ref_hits(lk["ref"], idx, pinout) if lk["ref"] else \
+                [p for p in pinout if p.get("type") == "ground"]
+            low_nets = {b["pads"][p["pin"]] for p in lows
+                        if p["pin"] in b["pads"]}
+            for p in hits:
+                net = b["pads"][p["pin"]]
+                if net not in worst or lk["v"] > worst[net]["v"]:
+                    worst[net] = {**lk, "pin": p, "low_nets": low_nets}
+        for net, lk in sorted(worst.items()):
+            name = f"{lk['pin']['name']} on {net}"
+            low = {volts[n] for n in lk["low_nets"] if n in volts}
+            if len(low) != 1 or not lk["low_nets"] <= set(volts):
+                skipped.append(f"{say}{name}: the voltage of its "
+                               f"{lk['ref'] or 'ground'} pin is not known")
+                continue
+            got, via = None, ""
+            for n in [net, *_past_beads(net, board)]:
+                got = _supply_minimum(n, board, volts, vsrc, netfns, exts,
+                                      constraints)
+                if got:
+                    via = "" if n == net else f" through a bead from {n}"
+                    break
+            if got is None:
+                skipped.append(f"{say}{name}: no known voltage")
+                continue
+            v = got[0] - low.pop()
+            need = UVLO_HEADROOM * lk["v"]
+            judged.append({"ref": ref, "pin": lk["pin"]["name"], "net": net,
+                           "supply_v": round(v, 4), "supply_from": got[1] + via,
+                           "supply_is_minimum": got[2],
+                           "uvlo_rising_max_v": lk["v"],
+                           "need_v": round(need, 4), "ok": v >= need - EPS})
+            if v >= need - EPS:
+                continue
+            what = "at its lowest" if got[2] else \
+                "(no minimum stated, so judged at its nominal)"
+            then = "it may never start" if v <= lk["v"] + EPS else \
+                "a dip as it charges a gate can lock it out"
+            emit("driver_uvlo_margin", "warning", ref, net,
+                 f"{ref}.{lk['pin']['pin']} ({lk['pin']['name']}, {net}) gets "
+                 f"{_fmt(v)} V {what} ({got[1]}{via}), but the driver's "
+                 f"undervoltage lockout can need {_fmt(lk['v'])} V to release "
+                 f"({lk['src']}) and 10% over that is {need:.2f} V: {then}",
+                 pin=f"{ref}.{lk['pin']['pin']}", net_v=v,
+                 limit_v=round(need, 4), rating=lk["src"])
+    return {"judged": judged, "not_judged": skipped}
 
 
 VR_ATTR_RE = re.compile(r"reverse.*volt|\(vr\)|\bvrrm\b", re.I)
@@ -3417,7 +3781,8 @@ def _tvs_text_clamps(ext: dict | None) -> dict:
     return {k: v for k, v in got.items() if v > 0}
 
 
-def tvs_clamps(b: dict, ext: dict | None, bom: dict | None) -> dict | None:
+def tvs_clamps(b: dict, ext: dict | None, bom: dict | None,
+               bi_ok: bool = False) -> dict | None:
     """{vbr, vc, src} for a unidirectional TVS: vbr the top of its breakdown
     range (where it may start to conduct, with no surge current: the most a
     rail it guards sits at), vc its clamping voltage at its rated peak pulse
@@ -3425,11 +3790,13 @@ def tvs_clamps(b: dict, ext: dict | None, bom: dict | None) -> dict | None:
     extraction's V(BR)/VC rows, the parts.json Clamping Voltage attribute
     (LCSC's "Voltage - Breakdown" is the range's bottom, so never vbr), then
     its part number's row in diode_vr.yaml (mpn_clamp). None for a part that
-    is not a unidirectional TVS or has neither number (#500)."""
+    is not a unidirectional TVS or has neither number (#500). With bi_ok a
+    bidirectional TVS is read too: its own clamp, for judging the TVS itself
+    (#1577), not a rail's bound."""
     kind, bi = clamp_kind(bom or {"mpn": b.get("mpn") or b.get("value")})
     if kind is None and ext:
         kind, bi = clamp_kind({"mpn": ext.get("mpn")})
-    if kind != "TVS" or bi:
+    if kind != "TVS" or (bi and not bi_ok):
         return None
     got = {k: (v, "datasheet extraction")
            for k, v in _tvs_text_clamps(ext).items()}
@@ -3444,7 +3811,8 @@ def tvs_clamps(b: dict, ext: dict | None, bom: dict | None) -> dict | None:
                (ext or {}).get("mpn")):
         if "vbr" in got and "vc" in got:
             break
-        if (row := diode_vr.mpn_clamp(pn or "")) and not row["bi"]:
+        if (row := diode_vr.mpn_clamp(pn or "")) and (bi_ok
+                                                     or not row["bi"]):
             src = f"part number {pn}: {row['family']} ({row['cite']})"
             got.setdefault("vbr", (row["vbr"], src))
             got.setdefault("vc", (row["vc"], src))
@@ -3502,6 +3870,14 @@ def rail_clamps(board: list[dict], exts: dict, bom_by_lcsc: dict,
     return out
 
 
+# A capacitor's rating has surge room a TVS clamp only reaches at its full
+# peak pulse current: aluminium electrolytics are surge-rated 1.15x rated
+# (IEC 60384-4), MLCCs pass a 2.5x dielectric withstanding test (EIA-198).
+# Within the smaller of the two the clamp-level finding is info (G15).
+CAP_SURGE_PCT = 15
+CAP_SURGE_MARGIN = 1 + CAP_SURGE_PCT / 100
+
+
 def clamp_findings(board: list[dict], exts: dict, bom_by_lcsc: dict,
                    netfns: dict, volts: dict, vsrc: dict,
                    constraints: dict | None, diodes: dict, emit) -> dict:
@@ -3509,7 +3885,8 @@ def clamp_findings(board: list[dict], exts: dict, bom_by_lcsc: dict,
     rating is judged at the TVS's breakdown max (no clamp current yet) and at
     its clamping voltage (a surge), not at the rail's nominal. Rated: an
     extracted part's pins on the rail by their absolute-max voltage rows
-    (from ground, or from a named pin on a known net); an unextracted 2-net
+    (from ground, or from a named pin on a known net), and by another pin's
+    row taken from them, read backwards (k2271); an unextracted 2-net
     part by its voltage-rated attribute or a capacitor's voltage code; a
     diode by its reverse rating. The clamps themselves, and a part the
     nominal already breaks (rating_over_voltage says so), are not judged.
@@ -3521,7 +3898,7 @@ def clamp_findings(board: list[dict], exts: dict, bom_by_lcsc: dict,
     for c in clamps.values():
         c["judged"] = []
 
-    def judge(ref, net, rating, src, vref, nominal, pin, what):
+    def judge(ref, net, rating, src, vref, nominal, pin, what, cap=False):
         c = clamps[net]
         if rating <= nominal + EPS:
             return  # the rail itself breaks it: rating_over_voltage
@@ -3533,7 +3910,15 @@ def clamp_findings(board: list[dict], exts: dict, bom_by_lcsc: dict,
                    "max" if level == "breakdown" else
                    "in a surge, at its rated peak pulse current: its clamping "
                    "voltage")
-            emit("rating_over_clamp", "warning", ref, net,
+            # a capacitor over its rating by no more than its surge margin
+            # only in a surge at the TVS's full peak pulse current: info
+            margin = (cap and level == "clamp"
+                      and top - vref <= rating * CAP_SURGE_MARGIN + EPS)
+            if margin:
+                why += (f", within a capacitor's {CAP_SURGE_PCT}% surge "
+                        f"margin over its rating")
+            emit("rating_over_clamp", "info" if margin else "warning",
+                 ref, net,
                  f"{what} is rated {_fmt(rating)} V [{src}] on {net} "
                  f"({_fmt(nominal)} V nominal), which {', '.join(c['by'])} "
                  f"lets reach {_fmt(top - vref)} V {why} "
@@ -3570,7 +3955,7 @@ def clamp_findings(board: list[dict], exts: dict, bom_by_lcsc: dict,
                         continue
                     if r["ref"]:
                         vs = [volts.get(pads.get(h["pin"]))
-                              for h in idx.get(str(r["ref"]).upper()) or []]
+                              for h in ref_hits(r["ref"], idx, pinout)]
                         vs = [x for x in vs if x is not None]
                         if not vs:
                             continue
@@ -3579,10 +3964,26 @@ def clamp_findings(board: list[dict], exts: dict, bom_by_lcsc: dict,
                         vref = 0.0
                     if best is None or r["hi"] + vref < best[0] + best[1]:
                         best = (r["hi"], vref, r["src"])
+                # a row on another pin taken from this one (a 2-terminal
+                # part rated across its terminals from pin 1, a P-FET's VDS
+                # from S), read backwards: V(this) <= V(other) - its min
+                for q, rows in sorted(ratings.items()):
+                    vq = volts.get(pads.get(q))
+                    if q == pin or vq is None:
+                        continue
+                    for r in rows.get(("voltage", "abs"), []):
+                        if not r["ref"] or not isinstance(r["lo"], float) \
+                                or r["lo"] >= 0 or not any(
+                                    h["pin"] == pin for h in
+                                    ref_hits(r["ref"], idx, pinout)):
+                            continue
+                        if best is None or vq - r["lo"] < best[0] + best[1]:
+                            best = (-r["lo"], vq, r["src"])
                 if best:
                     judge(ref, net, best[0], best[2], best[1],
                           volts[net] - best[1], f"{ref}.{pin}",
-                          f"{ref}.{pin} ({p['name']})")
+                          f"{ref}.{pin} ({p['name']})",
+                          cap=bool(re.match(r"^C\d", ref)))
             continue
         dio = diodes.get(ref)
         if dio:
@@ -3605,7 +4006,7 @@ def clamp_findings(board: list[dict], exts: dict, bom_by_lcsc: dict,
         if other in clamps or volts.get(other) is None:
             continue
         judge(ref, net, rated, src, volts[other], volts[net] - volts[other],
-              None, ref)
+              None, ref, cap=bool(re.match(r"^C\d", ref)))
     return clamps
 
 

@@ -50,6 +50,10 @@ assembly:                        # Standard PCBA column (Economic: top only,
   part_number: lcsc
   distributors: [lcsc]
   consigned: true                # parts you ship in, or bought into "My Parts"
+  global_sourcing:               # parts JLC doesn't stock, bought in for the order (#1550)
+    terms: "JLC reviews the request in 1-3 business days and buys in about 9-20 more; the parts must be paid within one hour of the quote or the request is cancelled, and nothing paid can be cancelled or returned"
+    source: https://jlcpcb.com/help/article/How-to-use-JLCPCB-Global-Sourcing-Parts-Service
+    verified: "2026-11-20"
   rotation: jlc                  # JLC's own 0-degree, corrected per part (bom_cpl.py)
   bom:
     columns: [Comment, Designator, Footprint, "LCSC Part #"]

@@ -1,5 +1,6 @@
 """netlist_audit rules 34-36, wiring against design intent (#1137), and
-rule 8b, a CC or left/right pair crossed on purpose (#843).
+rule 8b, a CC or left/right pair crossed on purpose (#843), and rule 8c,
+a parallel bus wired end for end (#1760).
 
 Each rule gets a planted fault and a quiet twin that differs only in the
 wiring the rule judges; the constraints key design_intent gets its lint.
@@ -130,6 +131,89 @@ def test_stated_module_maps_its_header_pins(tmp_path):
                   "uart_direction") == []
 
 
+# ----------------------------------------------- 35b uart_flow_swap (#1734)
+
+def _flow(b_func, a_type="output", b_type="output", b_value="CP2102N",
+          extra=(), a_func="~{RTS}", a_value="FT231XS"):
+    nets = {"/FLOW": [("U1", "3", a_type, a_func), ("U2", "7", b_type, b_func),
+                      *extra],
+            "GND": [("U1", "1", "power_in", "GND"),
+                    ("U2", "1", "power_in", "GND")]}
+    comps = [("U1", a_value, "SSOP-20"), ("U2", b_value, "QFN-24")]
+    return nets, comps
+
+
+def _judged(payload):
+    return [n for n in payload.get("not_judged", [])
+            if n.startswith("uart_flow_swap")]
+
+
+def test_rts_on_rts_both_outputs_fires(tmp_path):
+    nets, comps = _flow("RTS")
+    p = _audit(tmp_path, nets, comps)
+    assert _fired(p, "uart_flow_swap") == ["/FLOW"]
+    assert p["uart_flow_pairs_checked"] == 1
+
+
+def test_rts_on_cts_is_quiet(tmp_path):
+    nets, comps = _flow("CTS", b_type="input")
+    p = _audit(tmp_path, nets, comps)
+    assert _fired(p, "uart_flow_swap") == []
+    assert _judged(p) == []
+
+
+def test_cts_on_cts_through_a_series_resistor_fires(tmp_path):
+    nets = {"/CTS_A": [("U1", "3", "input", "~{CTS}"), ("R1", "1", "passive")],
+            "/CTS_B": [("R1", "2", "passive"), ("U2", "7", "input", "CTS")]}
+    comps = [("U1", "FT231XS", "SSOP-20"), ("U2", "CP2102N", "QFN-24"),
+             ("R1", "100", "R_0402")]
+    assert _fired(_audit(tmp_path, nets, comps), "uart_flow_swap") != []
+
+
+def test_cts_on_cts_with_a_driver_on_the_line_is_not_judged(tmp_path):
+    nets, comps = _flow("CTS", a_func="~{CTS}", a_type="input",
+                        b_type="input", extra=[("U3", "5", "output", "Y")])
+    p = _audit(tmp_path, nets, comps)
+    assert _fired(p, "uart_flow_swap") == []
+    assert len(_judged(p)) == 1
+
+
+def test_passive_pins_on_two_dte_parts_warn(tmp_path):
+    # STM32 USART2_RTS on an FT231X RTS#: both name from the DTE side
+    nets, comps = _flow("PA1/USART2_RTS", a_type="passive", b_type="passive",
+                        b_value="STM32F401CCUx")
+    p = _audit(tmp_path, nets, comps)
+    hits = [x for x in p["violations"] if x["kind"] == "uart_flow_swap"]
+    assert [x["severity"] for x in hits] == ["warning"]
+
+
+def test_passive_pins_on_a_modem_are_not_judged(tmp_path):
+    # SIMCom and Quectel name RTS as their input: straight may be right
+    nets, comps = _flow("RTS", a_type="passive", b_type="passive",
+                        b_value="SIM7600G")
+    p = _audit(tmp_path, nets, comps)
+    assert _fired(p, "uart_flow_swap") == []
+    assert len(_judged(p)) == 1
+
+
+def test_muxed_gpio_is_not_read_as_a_flow_pin(tmp_path):
+    nets, comps = _flow("GPIO15/U0RTS/ADC2_CH3/TOUCH3")
+    p = _audit(tmp_path, nets, comps)
+    assert _fired(p, "uart_flow_swap") == []
+    assert p["uart_flow_pairs_checked"] == 0
+
+
+def test_flow_role_reads_names():
+    assert na._flow_role("~{RTS}") == "RTS"
+    assert na._flow_role("PA12/USART1_RTS") == "RTS"
+    assert na._flow_role("RTS#") == "RTS"
+    assert na._flow_role("U1CTS") == "CTS"
+    assert na._flow_role("~{DTR}") == "DTR"
+    assert na._flow_role("GPIO15/U0RTS/ADC2_CH3") is None
+    assert na._flow_role("RTS/CTS") is None
+    assert na._flow_role("SRTS") is None
+
+
 # ----------------------------------------- 36 transceiver_drives_host_bus
 
 def _xcvr(dir_net, dir_extra=()):
@@ -255,7 +339,9 @@ def test_design_intent_shape(tmp_path):
                      "why": "BOM line 3"}],
         "bus_unread": [{"net": "/ZXIORQ", "why": "memory-only"}],
         "swaps": [{"ref": "U3", "why": "CC is symmetric"},
-                  {"ref": "U7", "pair": "lr", "why": "README"}]}}
+                  {"ref": "U7", "pair": "lr", "why": "README"},
+                  {"ref": "U4", "pair": "bus", "why": "bits swapped in "
+                                                     "firmware"}]}}
     assert _lint(tmp_path, good) == []
     for bad in ({"design_intent": {"modules": [{"ref": "U1", "why": "x"}]}},
                 {"design_intent": {"bus_unread": [{"net": "/A"}]}},
@@ -267,3 +353,102 @@ def test_design_intent_shape(tmp_path):
                                               "why": "x"}]}},
                 {"design_intent": ["U1"]}):
         assert _lint(tmp_path, bad) == ["bad_type"], bad
+
+
+# -------------------------------------------------- 8c bus_reversed (#1760)
+
+def _lcd(order=range(8), pin_name="DB{}", net="/LCD_D{}", nets=range(8),
+         ref="U4", other=None, first_pin=10):
+    """An 8080 LCD's DB0..DB7 on nets LCD_D0..D7; ORDER gives, for each
+    net, the pin index it lands on. OTHER adds a second part (a latch)
+    that takes the same nets on its D0..D7 in order."""
+    out = {}
+    for i, (n, p) in enumerate(zip(nets, order)):
+        out[net.format(n)] = [(ref, str(first_pin + i), "bidirectional",
+                               pin_name.format(p))]
+        if other:
+            out[net.format(n)].append((other, str(2 + i), "input",
+                                       f"D{n}"))
+    out["/LCD_WR"] = [(ref, "5", "input", "WR")]
+    return out
+
+
+_LCD_COMPS = [("U4", "ILI9341", ""), ("U5", "74HC573", ""),
+              ("U6", "ATmega328P-AU", ""), ("J2", "Conn_01x08", "")]
+
+
+def test_bus_reversed_is_a_warning(tmp_path):
+    p = _audit(tmp_path, _lcd(order=range(7, -1, -1)), _LCD_COMPS)
+    hits = [v for v in p["violations"] if v["kind"] == "bus_reversed"]
+    assert [(v["severity"], v["refs"], len(v["pins"])) for v in hits] \
+        == [("warning", ["U4"], 8)]
+    assert p["bus_orders_checked"] == 1
+    # quiet twin: the same part, straight through
+    q = _audit(tmp_path, _lcd(), _LCD_COMPS, tag="b")
+    assert _fired(q, "bus_reversed") == []
+    assert q["bus_orders_checked"] == 1
+
+
+def test_bus_reversed_is_an_error_against_an_in_order_part(tmp_path):
+    p = _audit(tmp_path, _lcd(order=range(7, -1, -1), other="U5"),
+               _LCD_COMPS)
+    hits = [v for v in p["violations"] if v["kind"] == "bus_reversed"]
+    assert [(v["severity"], v["refs"]) for v in hits] \
+        == [("error", ["U4", "U5"])]
+    q = _audit(tmp_path, _lcd(other="U5"), _LCD_COMPS, tag="b")
+    assert _fired(q, "bus_reversed") == []
+    assert q["bus_orders_checked"] == 2
+
+
+def test_bus_reversed_quiet_cases(tmp_path):
+    rev = range(7, -1, -1)
+    cases = {
+        # the high byte lane of a 16-bit bus on an 8-bit part
+        "lane": _lcd(nets=range(8, 16)),
+        # memory DQ pins: bit order is free
+        "dq": _lcd(order=rev, pin_name="DQ{}"),
+        # a connector and an MCU aren't read
+        "conn": _lcd(order=rev, ref="J2"),
+        "mcu": _lcd(order=rev, ref="U6"),
+        # three lines are too few to call
+        "short": _lcd(order=(2, 1, 0), nets=range(3)),
+    }
+    for tag, nets in cases.items():
+        p = _audit(tmp_path, nets, _LCD_COMPS, tag=tag)
+        assert _fired(p, "bus_reversed") == [], tag
+
+
+def test_bus_scrambled_goes_to_not_judged(tmp_path):
+    p = _audit(tmp_path, _lcd(order=(1, 0, 3, 2, 5, 4, 7, 6)), _LCD_COMPS)
+    assert _fired(p, "bus_reversed") == []
+    assert [x for x in p["not_judged"] if x.startswith("bus_reversed")]
+
+
+def test_bus_reversed_colour_lines_need_all_three(tmp_path):
+    rev = range(5, -1, -1)
+    rgb = {}
+    for fam in "RGB":
+        rgb.update(_lcd(order=rev if fam == "R" else range(6),
+                        pin_name=fam + "{}", net=f"/LCD_{fam}{{}}",
+                        nets=range(6), first_pin=10 + 10 * "RGB".index(fam)))
+    p = _audit(tmp_path, rgb, _LCD_COMPS)
+    assert [v["nets"][0] for v in p["violations"]
+            if v["kind"] == "bus_reversed"] == ["/LCD_R0"]
+    # R pins alone (resistor-like names on a part with no G or B) aren't read
+    q = _audit(tmp_path, _lcd(order=rev, pin_name="R{}", net="/LCD_R{}",
+                              nets=range(6)), _LCD_COMPS, tag="b")
+    assert _fired(q, "bus_reversed") == []
+
+
+def test_bus_reversed_stated_in_design_intent(tmp_path):
+    cons = {"design_intent": {"swaps": [
+        {"ref": "U4", "pair": "bus", "why": "bits swapped in firmware"}]}}
+    p = _audit(tmp_path, _lcd(order=range(7, -1, -1)), _LCD_COMPS, cons)
+    assert _fired(p, "bus_reversed") == []
+    assert [x.split(":")[0] for x in p["swaps_as_stated"]] == ["U4 bus"]
+    # a cc statement doesn't cover the bus
+    cons = {"design_intent": {"swaps": [{"ref": "U4", "pair": "cc",
+                                         "why": "x"}]}}
+    p = _audit(tmp_path, _lcd(order=range(7, -1, -1)), _LCD_COMPS, cons,
+               tag="b")
+    assert _fired(p, "bus_reversed") == ["/LCD_D0"]

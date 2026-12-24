@@ -103,6 +103,17 @@ def test_render_env_finds_appdir_3d_loaders(clean, monkeypatch):
     assert renv["APPDIR"] == str(a)
 
 
+# ------------------------------------------------------------ Freerouting
+
+def test_find_freerouting_jar_picks_newest_by_version(clean):
+    """#1556: a string sort put freerouting-2.2.0 after 2.10.0."""
+    d = clean / "freerouting"
+    d.mkdir(parents=True)
+    for v in ("2.2.0", "2.10.0", "2.9.1"):
+        (d / f"freerouting-{v}.jar").write_text("", encoding="utf-8")
+    assert env.find_freerouting_jar() == d / "freerouting-2.10.0.jar"
+
+
 # ------------------------------------------------------------ KRT
 
 def test_find_krt_in_shared_tools_layout(clean):
@@ -117,6 +128,25 @@ def test_find_krt_still_reads_vendored_krt_dir(clean):
     p = clean / "krt" / "KiCadRoutingTools-0.19.0" / "plugins"
     p.mkdir(parents=True)
     assert env.find_krt() == p
+
+
+def test_find_krt_follows_0_24_down_to_py_router(clean, monkeypatch):
+    """KRT 0.24 keeps route.py and route_diff.py in plugins/py_router; a
+    run from plugins/ dies on its first import (krt_launch's routing_config).
+    Found or pinned, a 0.24 release resolves to py_router; 0.19 keeps
+    plugins/."""
+    old = clean / "krt" / "KiCadRoutingTools-0.19.0" / "plugins"
+    old.mkdir(parents=True)
+    (old / "route_diff.py").write_text("", encoding="utf-8")
+    new = clean / "krt" / "KiCadRoutingTools-0.24.3" / "plugins"
+    (new / "py_router").mkdir(parents=True)
+    (new / "py_router" / "route_diff.py").write_text("", encoding="utf-8")
+    assert env.find_krt() == new / "py_router"
+    for pin in (new.parent, new):
+        monkeypatch.setenv("HWDE_KRT_DIR", str(pin))
+        assert env.find_krt() == new / "py_router"
+    monkeypatch.setenv("HWDE_KRT_DIR", str(old.parent))
+    assert env.find_krt() == old
 
 
 # ------------------------------------------------------------ symdir libraries

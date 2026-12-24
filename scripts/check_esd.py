@@ -19,18 +19,41 @@ Which connectors: refs J*, P*, CN*, X*, USB* (not TP*), or constraints.json
 {"esd": {"connectors": [...]}}; {"esd": {"internal": [...]}} drops board-to-
 board ones nobody touches, and so do FFC / FPC / board-to-board Values and
 (#1496) pin header, pin socket and JST ZH / SH / PH footprints, the
-programming, board-to-board and in-housing harness families; {"esd":
+programming, board-to-board and in-housing harness families (a small one
+with a signal pin straight on an IC still gets one warning, below), and the
+board-to-board families by footprint or Value (backplane, module
+receptacle, mezzanine, flat-flex: B2B_RE), a connector whose listing
+(footprint Description / Datasheet / MPN, or its parts.json row) says FFC,
+FPC or flat flex (G13: FFC_LISTING_RE), and (G7) a soldered-on
+module's pinout by footprint (ProMicro, signpost module: MODULE_FP_RE);
+old header library names (Pin_Headers:, PINHEAD: OLD_HEADER_RE) clear a
+line only when it does not wire straight to an IC pin; a Tag-Connect
+(TC2030 / TC2050 footprint or library: TAGCONNECT_RE, G8) the same, and a
+pad of one tied straight to an IC pin is recorded not judged
+("programming header"). An X ref whose
+Value / footprint / library is a crystal or oscillator (CRYSTAL_RE) is no
+connector. A jack's LED leads (pin name, or the footprint's pad map:
+JACK_LED_PADS) through a resistor to a driver, and a SHIELD pin whose net
+only meets R / C to ground, are recorded and not judged; {"esd":
 {"external": [...]}} keeps a ref judged all the same. Which nets: every
 pad's net but ground-like (GND, AGND, SHIELD, CHASSIS, EARTH...) and
 unconnected ones; {"esd": {"exempt_nets": [...]}} drops more. Which parts
 clamp: Value / footprint / MPN matching CLAMP_RE, or {"esd": {"clamps":
 [...]}}. A connector with its own isolation transformer (an RJ45 magjack,
 BARRIER_RE, or {"esd": {"barriers": [...]}}) has its lines recorded behind
-the barrier and not judged.
+the barrier and not judged, except (#1587) a pin whose net is not a declared
+diff-pair or voltage net (constraints diff_pairs, voltages), a pair by name
+on the same connector (ETH_TXP / ETH_TXN), nor a supply rail: a magjack's LED leads bypass the transformer, so with no clamp and no
+shunt C of 100 pF or more to ground within 10 mm it warns
+(magjack_led_unprotected).
 
 Per connector line, the clamp is the clamp pad on the connector's net, or one
 two-pin series part (resistor, bead, inductor, fuse) away. A rail's TVS
-behind its input fuse / PPTC (an F ref) is the usual order and passes. With
+behind its input fuse / PPTC (an F ref) is the usual order and passes. A
+clamp behind a series blocking diode (a D whose anode faces the connector:
+pin named A, else KiCad's pad 2), alone or after a fuse, is found too and
+warns as esd_behind_series with the parts named (series_chain): the order
+is on purpose on a reverse-polarity input, but the strike crosses them. With
 no clamp, a capacitor of at least 1 uF from the line to ground that the
 strike reaches before any IC pin is the charge sink (the IEC source's 150 pF
 x 8 kV is 1.2 uC, 1.2 V on 1 uF; shunt_c records the estimate). Distances
@@ -38,10 +61,53 @@ are along the routed tracks (Dijkstra over the net's segments, vias and
 pads); a net with no routed path falls back to the straight line and says
 so.
 
+With no clamp and no charge sink, a line whose only parts are two-pin
+resistors of at least HIGH_R_OHMS (100 k) in series and R / C to ground
+(G8) is not cleared on the value: an 8 kV strike can arc over the body.
+It clears when the resistors' voltage ratings, read from the Value or the
+footprint ("10M 6KV") and summed along a plain series chain, reach
+esd.level_kv; else it is recorded not judged ("high series R, rating
+unknown", or rated below the level). Both kinds of not judged go to the
+report's not_judged list as well.
+
+A supply pin (G9): a connector pin on a power rail is not a signal line
+going to an IC's input. A rail is a net named like one (POWER_RE, on the
+whole name or its sheet leaf), a constraints `power` net, or a net in a
+Pwr_* netclass of the .kicad_pro (route_quality's classes); a name alone is
+not enough: the rail must also carry a two-pin capacitor of at least
+DECOUPLE_MIN_F to ground on the board (its decoupling or bulk C, which
+takes the strike's charge with the regulator's output). Such a pin is
+recorded not judged ("supply pin, decoupled by C5") and listed in the
+report's not_judged; when the net's largest such C is at the floor, the
+note says so ("decoupled by C2 10nF, at the 10 nF floor"). A rail-named
+net with no C to ground stays judged. Across a jumper (G12): when the pin's
+own net has no such C, one hop across a two-pin jumper that its footprint
+or Value marks Bridged, Closed or Shorted is taken, onto a supply rail (by
+name, the rail classes, or a power_in / power_out pin on it), and that
+rail's C counts, with the same floor ("decoupled by C5, across closed JP2
+on +3V3"). Never across an open jumper, a resistor, a ferrite or a header.
+
+A two-way TVS (G10): a two-pin D part whose pins are named A1 / A2 (KiCad's
+D_TVS symbol, no K) with a voltage in its Value ("20V"), or whose listing
+(description or datasheet field) says bidirectional TVS, is a clamp when
+one of its pins is on ground. Between two signals it is no clamp. An A1/A2
+diode to ground that neither shows to be a TVS leaves the line not judged
+("two-way diode D18 to ground, not shown to be a TVS"), not cleared.
+
 Findings:
-  esd_unclamped        error: a signal line with no clamp (power lines:
+  esd_unclamped        error: a signal line with no clamp (undecoupled power lines:
                        warning; a power rail is often clamped by its own
                        regulator's input TVS elsewhere)
+  esd_header_unclamped warning, one per connector (#1659): a pin header,
+                       socket or JST that its footprint name clears as
+                       internal, with up to HEADER_MAX_PINS pins, has signal
+                       pins wired straight to an IC with no clamp. A cable
+                       plugged there by hand carries the strike to the IC's
+                       own HBM cells. Not for a programming header (its IC
+                       lines are SWD / JTAG / reset, with or without a UART)
+                       nor a bigger header (board-to-board): both are named
+                       in the headers_not_judged fact. esd.internal says a
+                       header stays inside a housing
   esd_behind_series    warning: the clamp sits behind a series part, so the
                        strike crosses that part first (SLVA680 wants the line
                        to run straight to the clamp pin)
@@ -62,7 +128,8 @@ Findings:
                        adjacent copper layer) and the strike's dI/dt couples
                        more than the victim's abs max into it (SLVA680 2.2,
                        emc-thermal ESD-9). V = M dI/dt, M summed over every
-                       parallel piece.
+                       parallel piece. A capacitor to ground at the
+                       victim's pin is counted ("terminated", below).
 
   esd_clamp_cap        error: the clamp's capacitance (datasheet max) is
                        over the line's interface budget (CAP_BUDGET_PF);
@@ -77,6 +144,10 @@ Findings:
                        while the clamp's ground pin is on ground, so its
                        ground-side diode conducts every negative half-cycle;
                        or a two-way clamp stands off less than the peak
+  magjack_led_unprotected
+                       warning: a barrier connector's pin that is not a
+                       declared transformer line (an LED lead) has no clamp
+                       and no shunt C of 100 pF or more within 10 mm
 
 Clamp ratings (#310) come only from reference/esd_clamps.yaml, rows read from
 each maker's datasheet (an LCSC row for a second source's own sheet first,
@@ -86,7 +157,8 @@ usb_ss5 | usb_ss10 | usb_cc | none}, else the net's name (USB D+/D- is taken
 as full speed; the high-speed budget is reported as a fact, hs_cap). HDMI,
 Ethernet, RF and the rest have no cited per-line limit: not judged. The
 working voltage: constraints esd.line_v (a number or {net glob: V}), else
-USB 2.0 VOH max on D+/D-, VBUS (or pd_source.contract_v), or the volts in a
+USB 2.0 VOH max on D+/D-, VBUS's 5.25 V maximum (USB 2.0 Table 7-7; a PD
+contract: pd_source.contract_v), or the volts in a
 power rail's name; CC and other signals are not judged. Every clamped line
 carries fact["rating"].
 
@@ -111,8 +183,10 @@ times cos(angle). Over a ground plane (the nearest other layer whose GND fill
 covers the aggressor) the strike returns in the plane, so M is the loop
 mutual by images, M(d) - M(d_image); with no plane it is the free-space
 partial mutual (an upper bound). Ground nets are not victims; another
-clamped connector line (the pair partner) and power rails (decoupled) are
-listed, not judged. Victim abs max: constraints esd.victim_abs_max_v (a
+clamped connector line (the pair partner), power rails (decoupled) and a
+net that reaches no IC pin (only connectors, test points, passives and
+LEDs, walked across series parts: a USB-C CC line to its 5.1k pull-down)
+are listed, not judged. Victim abs max: constraints esd.victim_abs_max_v (a
 number or {net glob: V}), else the lowest numeric abs max of the ICs' pins on
 that net (sim_inrush.pin_abs_max: the datasheet extractions in --parts, by
 default the board's own parts/, then reference/pin_ratings.yaml), else
@@ -122,7 +196,20 @@ esd.corridor_mm, else (a judgement, like FAR_MM) the lateral gap at which a
 neighbour running the stretch's whole length on its layer would pick up
 CORRIDOR_V (constraints esd.corridor_v), capped at CORRIDOR_MAX_MM. The
 coupled volts are open-circuit volts in the victim's loop: a screen, not a
-sign-off (a terminated victim sees less).
+sign-off.
+A victim over its limit is then looked at with the capacitors to ground on
+its own net (#1655): when every IC pin it reaches has one within TERM_MM of
+track, the pin's volts are those of the pulse (M dI/dt for the strike's rise)
+into the lossless loop L_line + L_shunt + C. L_shunt is the capacitor's track
+to the pin, its way to the ground via and its body; L_line is the shortest
+loop from the capacitor through the coupled track, and the worst longer line
+counts too. C is taken at the limit's DC bias (lib/mlcc). No resistance is
+assumed, so the figure is an upper bound: a real line rings less. Copper
+between the capacitor and the pin keeps its open-circuit volts, and so does a
+piece the capacitor's track does not reach. Under the limit there is no
+finding (the neighbour's `terminated` fact names the capacitor and the
+volts); over it the finding says both. A capacitor behind a series resistor
+(an RC at the pin) is not counted: give esd.victim_abs_max_v for that net.
 
 Every line also reports est_extra_v: (shared path + ground path) inductance
 times the strike's dI/dt at the level asked ({"esd": {"level_kv": 8}}). It
@@ -150,6 +237,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "lib"))
 import checklib  # noqa: E402
 import emsolve  # noqa: E402
+import engcalc  # noqa: E402
 import geom  # noqa: E402
 
 SCRIPT = "check_esd"
@@ -166,26 +254,155 @@ GROUND_RE = re.compile(r"(^|[^A-Z])(A|D|P|S)?GND|GROUND|SHIELD|CHASSIS|EARTH|"
 POWER_RE = re.compile(r"^\+|VBUS|^VCC|^VDD|^VIN|^VSYS|^VBAT|^V\d|PWR|^\d+V\d*",
                       re.I)
 SERIES_REF_RE = re.compile(r"^(R|FB|L|F)\d", re.I)
+# A solder jumper open by default (G11): its footprint (Jumper:SolderJumper-
+# 2_..._Open_...) or Value (SolderJumper_2_Open, "Open") says so. The walk
+# in no_victim ends there. Bridged or closed jumpers stay in the line.
+JUMPER_RE = re.compile(r"^(JP|SJ)\d|jumper", re.I)
+OPEN_RE = re.compile(r"(?<![A-Z])open(?![A-Z])", re.I)
+SHUT_RE = re.compile(r"bridged|closed|shorted", re.I)
 # board-to-board by their Value: a flat-flex or board-to-board connector
 # carries lines between two of the product's own boards, which no finger
-# touches once it is built (constraints esd.connectors brings one back)
-INTERNAL_RE = re.compile(r"\bFFC\b|\bFPC\b|B2B|BOARD.TO.BOARD", re.I)
+# touches once it is built (constraints esd.connectors brings one back).
+# B2B followed by a two-letter family (B2B-XH-A, B2B-PH-K, B2B-ZR) is a JST
+# part number, not "board-to-board": INTERNAL_FP_RE judges those (#1548).
+# Exactly two letters, so a generic Value like B2B-Conn stays internal.
+INTERNAL_RE = re.compile(
+    r"\bFFC\b|\bFPC\b|B2B(?!-[A-Z]{2}(?![A-Z]))|BOARD.TO.BOARD", re.I)
 # internal by footprint (#1496): pin headers and sockets (KiCad
 # PinHeader_/PinSocket_, the aiee/EasyEDA HDR- family) and JST's small
 # wire-to-board families ZH (1.5 mm), SH (1.0 mm) and PH (2.0 mm) carry
 # programming, board-to-board and in-housing harness lines; a cable that
 # leaves the product ends in a jack, a USB or RJ receptacle, a terminal
 # block or a power-rated housing (JST VH/XH are left judged: they carry
-# field wiring as often as a harness). A judgement: constraints
-# esd.external lists a ref that is user-facing all the same.
+# field wiring as often as a harness). EasyEDA/LCSC footprints name a JST
+# part by its part number instead (#1548): SH is SM02B-SRSS / BM02B-SRSS,
+# PH is S2B-PH / B2B-PH, ZH is SM02B-ZESS / S2B-ZR / B2B-ZR. A judgement:
+# constraints esd.external lists a ref that is user-facing all the same.
 INTERNAL_FP_RE = re.compile(
-    r"PinHeader_|PinSocket_|:HDR-|JST_(?:ZH|SH|PH)_", re.I)
+    r"PinHeader_|PinSocket_|:HDR-|JST_(?:ZH|SH|PH)_"
+    r"|(?<![A-Z0-9])(?:SM|BM|S|B)\d{1,2}B-(?:SRSS|ZESS|ZR|PH)(?![A-Z])",
+    re.I)
+# board-to-board by family (G6, #1496 follow-up k2293): a backplane edge
+# (DIN 41612 / Eurocard), a module receptacle (TE AMPMODU 5530843), a
+# mezzanine or harness header (Hirose DF12, DF14, DF40) and a flat-flex
+# socket (Hirose FH12, FH34, any FFC / FPC) mate with another board or a
+# part of the same product, not a cable to the outside. Matched on the
+# footprint name or the Value; esd.external keeps a ref judged. IDC
+# headers and card edges are left judged: both are as often a user port.
+B2B_RE = re.compile(
+    r"EUROCARD|DIN.?41612|5530843|AMPMODU"
+    r"|(?<![A-Z0-9])(?:DF1[24]|DF40|FH12|FH34)(?![0-9])"
+    r"|(?<![A-Z])F[FP]C(?![A-Z])", re.I)
+# a flat-flex connector by its listing (G13): a connector whose name says
+# nothing (Conn_01x20 on a maker footprint) reaches the flat-flex class when
+# its listing says FFC / FPC / flat flex: the footprint's Description,
+# Datasheet, MPN and other fields (not Reference / Value / Footprint, not
+# ki_ keywords), or the parts.json row for its ref (description, category,
+# datasheet, attributes: the maker or LCSC listing parts_enrich merges in).
+# Never from the ref or the part number's shape. Board-to-board or header
+# words in a listing do not clear a line: only flat-flex does.
+FFC_LISTING_RE = re.compile(
+    r"(?<![A-Z])F[FP]C(?![A-Z])|FLAT.?FLEX|FLEXIBLE.?(?:FLAT|PRINTED)", re.I)
+_NOT_LISTING = {"reference", "value", "footprint"}
+# a field (or parts.json attribute) that holds a part number: its text is
+# the part number's own, which never clears a line (G13 review)
+PART_NUMBER_FIELD_RE = re.compile(
+    r"mpn|lcsc|jlc|part[\s_#.-]*(?:number|no\b|num\b|#)|^\s*p/?n\s*#?$|"
+    r"^\s*mf[gr]?\.?\s*(?:#|pn|no\.?|num)|manufacturer[\s_]*part|"
+    r"digi-?key|mouser|farnell|\barrow\b|\btme\b|order[\s_]*(?:code|no)|sku", re.I)
+
+
+def ffc_listing(fp: dict, row: dict | None) -> str | None:
+    """Where a connector's listing says flat-flex ("Description",
+    "parts.json description"...), else None."""
+    for k, v in (fp.get("props") or {}).items():
+        if (k.lower() in _NOT_LISTING or k.startswith("ki_")
+                or PART_NUMBER_FIELD_RE.search(k)):
+            continue
+        if FFC_LISTING_RE.search(str(v)):
+            return k
+    for k in ("description", "category", "datasheet"):
+        if FFC_LISTING_RE.search(str((row or {}).get(k) or "")):
+            return f"parts.json {k}"
+    for a in (row or {}).get("attributes") or []:
+        if (isinstance(a, dict)
+                and not PART_NUMBER_FIELD_RE.search(str(a.get("name") or ""))
+                and FFC_LISTING_RE.search(str(a.get("value") or ""))):
+            return f"parts.json attribute {a.get('name')}"
+    return None
+
+
+def parts_rows(parts_dir: Path | None) -> dict:
+    """ref -> its parts.json row (empty without --parts)."""
+    pj = parts_dir / "parts.json" if parts_dir else None
+    out: dict = {}
+    if pj and pj.is_file():
+        for row in checklib.load_json(pj, "parts.json").get("parts") or []:
+            for r in row.get("refdes") or []:
+                out[r] = row
+    return out
+
+
+# old header names (G7, k2307): KiCad 5's Pin_Headers: library and the
+# PINHEAD family of older libraries. Matched on the library name only.
+# Unlike G1's names, these clear a line only when it does not wire
+# straight to an IC pin: a header pin tied to an MCU pin stays judged.
+OLD_HEADER_RE = re.compile(r"(?:^|:)Pin_Headers:|(?:^|:)Pin_Header_|PINHEAD",
+                           re.I)
+# a soldered-on module's own pins (G7): a ProMicro or a signpost module
+# footprint is the module's pinout on this board, not a cable. Matched on
+# the library / footprint name, never on the ref.
+MODULE_FP_RE = re.compile(r"ProMicro|SIGNPOST_MODULE", re.I)
+# a Tag-Connect programming footprint (G8): TC2030 / TC2050 (and TC2070),
+# matched on the footprint or library name, never on the ref or Value. Its
+# pads are a programming port: a pad that does not wire straight to an IC
+# pin is internal, as G1's header names are; a pad tied straight to an MCU
+# pin is recorded not judged ("programming header"), not cleared: the plug
+# is an exposed path into the MCU, as a debug header's is. It differs from
+# G7 on purpose: an old-name header tied to an IC stays judged, since a
+# header can carry a cable in the field, while a Tag-Connect footprint is a
+# bare pad pattern touched only by a programmer's pogo plug, so whether it
+# needs a clamp is the maker's call (listed in not_judged, not passed).
+TAGCONNECT_RE = re.compile(r"Tag-?Connect|TC20[357]0", re.I)
+# a high-value series resistor (G8). A >= 100 k resistor on its own does
+# not stop an 8 kV discharge: the strike can arc over its body and the pin
+# behind it is still exposed. It clears a line only with a cited rating: the
+# resistors' voltage (pulse) ratings, read from the Value or footprint
+# ("10M 6KV"), summed along a plain series chain, reaching the level asked
+# (esd.level_kv). Unrated, it is recorded not judged ("high series R,
+# rating unknown"). A known high-impedance input with a documented
+# series-R scheme was looked for: the ECG front end in the sample (AD8232)
+# documents its input resistors for patient current and dc overload, and
+# says extreme transients need GDTs and diode clamps as well (datasheet
+# Rev. A, Input Protection, p. 19), so no input kind clears on its own.
+HIGH_R_OHMS = 100e3
+R_RATING_RE = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(k?)V(?![a-z])", re.I)
+# a crystal or oscillator on an X ref (G7) is no connector: matched on the
+# Value, footprint or library (Crystal:, Oscillator:, XTAL, a kHz / MHz
+# Value). An X jack (an RJ45, a USB-C) matches none of these.
+CRYSTAL_RE = re.compile(
+    r"(?:^|:)Crystal|(?:^|:)Oscillator|XTAL|\bXO\b|\bTCXO\b"
+    r"|^\s*\d+(?:\.\d+)?\s*[kM]Hz\b", re.I)
+# a jack's LED leads (G7): pins named for an LED, or the pad numbers the
+# footprint's pad map gives its LEDs. KiCad's Amphenol RJHSE538X family
+# ("Shielded, 2 LED" per port) numbers each port 8 RJ pins then 4 LED
+# pins, so pads 9-12, 21-24, ... (n-1) % 12 >= 8. Cleared only when the
+# pin's net runs through a resistor to a driver (an IC or transistor).
+LED_PIN_RE = re.compile(r"LED|^(?:L|Y|G|O)(?:[AK+-]|ED)\d?$", re.I)
+JACK_LED_PADS = [(re.compile(r"RJHSE538X", re.I),
+                  lambda n: n.isdigit() and (int(n) - 1) % 12 >= 8)]
+DRIVER_REF_RE = re.compile(r"^(U|IC|Q)\d", re.I)
+RES_REF_RE = re.compile(r"^R[N]?\d|^RN\d", re.I)
+CAP_OR_RES_RE = re.compile(r"^(R|C)\d", re.I)
+SHIELD_PIN_RE = re.compile(r"^(SHIELD|SHLD|SH|CHASSIS)\d*$", re.I)
 # a connector whose lines sit behind its own isolation transformer: an RJ45
 # with integrated magnetics (HanRun HR911105A, "magjack"); the cable side is
 # the transformer's, the board side never sees the strike's common mode.
 # constraints esd.barriers adds more
 BARRIER_RE = re.compile(r"HR911105|MAG.?JACK|INTEGRATED.MAGNETICS", re.I)
 FUSE_REF_RE = re.compile(r"^F\d", re.I)
+DIODE_REF_RE = re.compile(r"^D\d", re.I)
+LED_RE = re.compile(r"(?<![A-Z])LED", re.I)
 IC_REF_RE = re.compile(r"^(U|IC)\d", re.I)
 CAP_REF_RE = re.compile(r"^C(?!ONN)[A-Z]*\d", re.I)   # C3, Cin1, CX2
 # a shunt capacitor this large soaks the strike's charge: the IEC 61000-4-2
@@ -194,6 +411,21 @@ CAP_REF_RE = re.compile(r"^C(?!ONN)[A-Z]*\d", re.I)   # C3, Cin1, CX2
 # vendor number)
 SHUNT_MIN_F = 1e-6
 STRIKE_F = 150e-12
+# a rail's decoupling: 10 nF and up to ground (judgement: below it a cap on
+# a rail-named net is more likely a signal's RC filter than decoupling; the
+# usual decoupling is 100 nF, bulk 1 uF and up)
+DECOUPLE_MIN_F = 10e-9
+
+# A two-way TVS (G10): KiCad's D_TVS symbol names its pins A1 / A2 (no K).
+# Those pins with a voltage in the Value ("20V", "5V0"), or a part listing
+# (description or datasheet field) that says bidirectional TVS, make it a
+# clamp, but only when one pin is on ground: the same part between two
+# signals clamps nothing to ground.
+TWO_WAY_PIN_RE = re.compile(r"^A([12])(?:_\d+)?$", re.I)
+VOLT_VALUE_RE = re.compile(r"(?<![A-Z.])\d+(?:[.,]\d+)?V\d*(?![A-Z])", re.I)
+BIDIR_TVS_RE = re.compile(
+    r"bi-?directional.{0,40}(?:TVS|transient[- ]voltage[- ]suppress)|"
+    r"(?:TVS|transient[- ]voltage[- ]suppress).{0,40}bi-?directional", re.I)
 
 # IEC 61000-4-2:2008 Table 3: 3.75 A per kV first peak, 0.8 ns 10-90 rise
 AMPS_PER_KV = 3.75
@@ -207,6 +439,10 @@ VICTIM_ABS_MAX_V = 3.6   # judgement: VDD + 0.3 of 3.3 V CMOS
 CORRIDOR_V = 3.6         # judgement: corridor = where a full-length run gets this
 CORRIDOR_MAX_MM = 10.0
 CORRIDOR_MIN_MM = 0.5
+# A shunt capacitor protects the pin when it is this close along the track
+# (judgement: 5 mm is about 35 ps of delay, a twentieth of the strike's rise,
+# so the pin follows the capacitor)
+TERM_MM = 5.0
 PARALLEL_COS = math.cos(math.radians(30))
 
 
@@ -220,6 +456,49 @@ def is_ground(net: str | None) -> bool:
 
 def is_power(net: str) -> bool:
     return bool(POWER_RE.search(net))
+
+
+def rail_nets(pcb: Path, constraints: dict | None, nets) -> set:
+    """Nets the flow already classes as power apart from the name: the
+    constraints `power` list and the .kicad_pro's Pwr_* netclasses (the
+    rule route_quality.classify uses)."""
+    import json
+    from route_quality import _netclass_of
+    out = {p.get("net") for p in (constraints or {}).get("power") or []
+           if isinstance(p, dict) and p.get("net")}
+    pro_p = Path(pcb).with_suffix(".kicad_pro")
+    try:
+        pro = json.loads(pro_p.read_text(encoding="utf-8")) \
+            if pro_p.is_file() else None
+    except (OSError, ValueError):
+        pro = None
+    if pro:
+        out |= {n for n in nets
+                if (_netclass_of(pro, n) or "").startswith("Pwr_")}
+    return out
+
+
+def decoupling_cap(bg, net: str) -> tuple[str, bool] | None:
+    """A two-pin capacitor of at least DECOUPLE_MIN_F from `net` to ground
+    (the smallest ref, for a stable report) and whether the net's largest
+    such C sits at the floor (the weakest case), or None."""
+    from check_decoupling import parse_farads
+    refs, biggest = [], 0.0
+    for p in bg.pads_of(net):
+        if not CAP_REF_RE.match(p.ref):
+            continue
+        two = bg.pads_of(ref=p.ref)
+        if len(two) != 2 or not any(is_ground(q.net) for q in two
+                                    if q.number != p.number):
+            continue
+        f = parse_farads(bg.footprints.get(p.ref, {}).get("value"))
+        if f is not None and f >= DECOUPLE_MIN_F:
+            refs.append(p.ref)
+            biggest = max(biggest, f)
+    if not refs:
+        return None
+    return (min(refs, key=lambda r: (len(r), r)),
+            biggest <= DECOUPLE_MIN_F * 1.001)
 
 
 def fp_text(fp: dict) -> str:
@@ -260,12 +539,276 @@ def shunt_cap(bg, cp, on_net: list, best: dict) -> dict | None:
     return out
 
 
+# A barrier connector's pin that is not one of its transformer's declared
+# lines (#1587): a magjack's LED leads, and any other pin wired straight
+# through to the board, are not behind the transformer, so the strike lands
+# on them. A clamp, or a shunt C of at least BARRIER_SHUNT_MIN_F to ground,
+# within BARRIER_GUARD_MM of the pin covers it (judgement: 100 pF is the
+# order of the IEC 150 pF source, so it takes a share of the charge; 10 mm
+# is FAR_MM).
+BARRIER_SHUNT_MIN_F = 100e-12
+BARRIER_GUARD_MM = FAR_MM
+
+
+def declared_nets(constraints: dict | None) -> tuple[set, set]:
+    """(diff-pair nets, voltage nets) from constraints.json: diff_pairs
+    [{p, n}], voltages [{net, voltage}] and nets [{net, voltage}]."""
+    pairs, volts = set(), set()
+    for e in (constraints or {}).get("diff_pairs") or []:
+        if isinstance(e, dict):
+            pairs.update(n for n in (e.get("p"), e.get("n")) if n)
+        elif isinstance(e, (list, tuple)):
+            pairs.update(n for n in e if isinstance(n, str))
+    for key in ("voltages", "nets"):
+        for e in (constraints or {}).get(key) or []:
+            if isinstance(e, dict) and e.get("net") and "voltage" in e:
+                volts.add(e["net"])
+    return pairs, volts
+
+
+_POLE = {"P": "N", "N": "P", "+": "-", "-": "+"}
+
+
+def named_pairs(nets: set) -> set:
+    """The nets among one connector's that pair by name: the same name but
+    a last P / N or + / - (ETH_TXP / ETH_TXN), both present."""
+    out = set()
+    for n in nets:
+        last = n[-1:].upper()
+        if last in _POLE and len(n) > 1 and any(
+                m[:-1] == n[:-1] and m[-1:].upper() == _POLE[last]
+                for m in nets):
+            out.add(n)
+    return out
+
+
+def barrier_guard(bg, cp, on_net: list, best: dict, clamps: set
+                  ) -> dict | None:
+    """The nearest clamp pad, or two-pin C of at least BARRIER_SHUNT_MIN_F
+    to ground, on the pin's line within BARRIER_GUARD_MM (along the tracks,
+    else the straight line): {ref, by, mm, routed}."""
+    from check_decoupling import parse_farads
+    out = None
+    for p in on_net:
+        by = None
+        if p.ref in clamps:
+            by = "clamp"
+        elif CAP_REF_RE.match(p.ref):
+            two = bg.pads_of(ref=p.ref)
+            if len(two) != 2 or not any(is_ground(q.net) for q in two
+                                        if q.number != p.number):
+                continue
+            f = parse_farads(bg.footprints.get(p.ref, {}).get("value"))
+            if f is None or not BARRIER_SHUNT_MIN_F <= f < 1.0:
+                continue
+            by = "shunt_c"
+        if by is None:
+            continue
+        n = _pad_node(p)
+        mm, routed = ((best[n][0], True) if n in best else
+                      (math.dist(cp.copper_center, p.copper_center), False))
+        if mm <= BARRIER_GUARD_MM and (out is None or mm < out["mm"]):
+            out = {"ref": p.ref, "by": by, "mm": mm, "routed": routed}
+    return out
+
+
+def open_jumper(fp: dict, ref: str) -> bool:
+    """A jumper that its footprint or Value marks open by default (G11),
+    never one a board's name or a net suggests."""
+    value, lib = fp.get("value") or "", fp.get("lib") or ""
+    if not (JUMPER_RE.search(ref) or JUMPER_RE.search(value)
+            or JUMPER_RE.search(lib)):
+        return False
+    marks = [t for t in (value, lib.split(":")[-1])
+             if JUMPER_RE.search(t) or OPEN_RE.fullmatch(t.strip())]
+    if any(SHUT_RE.search(t) for t in marks):
+        return False
+    return any(OPEN_RE.search(t) for t in marks)
+
+
+def shut_jumper(fp: dict, ref: str) -> bool:
+    """A jumper that its footprint or Value marks closed: Bridged, Closed or
+    Shorted (G12, G11's marking test the other way round); never an open
+    one, and never a part with no jumper marking."""
+    value, lib = fp.get("value") or "", fp.get("lib") or ""
+    if not (JUMPER_RE.search(ref) or JUMPER_RE.search(value)
+            or JUMPER_RE.search(lib)):
+        return False
+    marks = [t for t in (value, lib.split(":")[-1])
+             if JUMPER_RE.search(t) or SHUT_RE.fullmatch(t.strip())]
+    return any(SHUT_RE.search(t) for t in marks)
+
+
+SUPPLY_PIN_TYPES = ("power_in", "power_out")
+
+
+def decoupled_across_jumper(bg, net: str, rails: set
+                            ) -> tuple[str, bool, str, str] | None:
+    """G12: decoupling one hop away, across a closed two-pin jumper onto a
+    supply rail (by name, the rail classes, or a power_in / power_out pin
+    on it): (C ref, at the floor, jumper ref, far net), or None. Only a
+    jumper marked closed is crossed, never an open one, a resistor, a
+    ferrite or a header, and only once."""
+    for p in sorted(bg.pads_of(net), key=lambda q: (len(q.ref), q.ref)):
+        fp = bg.footprints.get(p.ref) or {}
+        two = bg.pads_of(ref=p.ref)
+        if len(two) != 2 or not shut_jumper(fp, p.ref):
+            continue
+        far = next(q.net for q in two if q.number != p.number)
+        if not far or far == net or is_ground(far):
+            continue
+        if not (is_power(_leaf(far)) or far in rails
+                or any(q.pintype in SUPPLY_PIN_TYPES
+                       for q in bg.pads_of(far))):
+            continue
+        dcap = decoupling_cap(bg, far)
+        if dcap:
+            return dcap[0], dcap[1], p.ref, far
+    return None
+
+
+def no_victim(bg, net: str, ref: str, not_victims: set) -> bool:
+    """Whether a strike on `net` (entering at connector `ref`) only runs on
+    to another connector or an LED, with no part it could damage. The line
+    is walked across two-pin resistors, beads, inductors, fuses and LEDs
+    (parts in series with it); the pads of connectors and test points are
+    not victims, nor is ground. Any other part (an IC, a capacitor, a
+    resistor network, a diode that is no LED) is one. A line that ends in a
+    resistor to ground and reaches neither (a USB-C CC pull-down) is left
+    judged. A solder jumper open by default ends the walk (G11): the
+    strike stops at its open pad, as at a connector."""
+    seen, todo, onward = {net}, [net], False
+    while todo:
+        n = todo.pop()
+        for p in bg.pads_of(n):
+            if p.ref == ref:
+                continue
+            if p.ref in not_victims:
+                onward = True
+                continue
+            fp = bg.footprints.get(p.ref) or {}
+            if open_jumper(fp, p.ref):
+                onward = True
+                continue
+            led = (p.ref.upper().startswith("D")
+                   and LED_RE.search(fp_text(fp)))
+            two = (bg.pads_of(ref=p.ref)
+                   if led or SERIES_REF_RE.match(p.ref) else [])
+            if len(two) != 2:
+                return False
+            onward = onward or bool(led)
+            for q in two:
+                if (q.number != p.number and q.net and q.net not in seen
+                        and not is_ground(q.net)):
+                    seen.add(q.net)
+                    todo.append(q.net)
+    return onward
+
+
+# Parts on a neighbour net that cannot be hurt by the volts coupled into it:
+# connectors, test points, jumpers and two-pin passives (#1581 item 2).
+PASSIVE_REF_RE = re.compile(r"^(R|C|L|FB|F|TP)\d", re.I)
+
+
+def _is_victim(bg, ref: str) -> bool:
+    """Whether a part's pin could be hurt by coupled volts: not a connector,
+    test point, jumper, passive or LED."""
+    if (CONNECTOR_RE.match(ref) or JUMPER_RE.search(ref)
+            or PASSIVE_REF_RE.match(ref)):
+        return False
+    return not (ref.upper().startswith("D")
+                and LED_RE.search(fp_text(bg.footprints.get(ref) or {})))
+
+
+def reaches_ic(bg, net: str, skip: tuple = ()) -> bool | None:
+    """Whether neighbour `net` reaches a part the coupled volts could hurt
+    (an IC, a transistor, a diode that is no LED). The net is walked across
+    two-pin series parts (R, FB, L, F) onto other nets, never into ground;
+    connectors, test points, jumpers, passives and LEDs are not victims. A
+    USB-C CC line that reaches only its 5.1k pull-down and the connector
+    reaches none. None when the net has no pads (a bare track: judged).
+    `skip`: nets the walk stays out of."""
+    seen, todo, pads = {net, *skip}, [net], False
+    while todo:
+        n = todo.pop()
+        for p in bg.pads_of(n):
+            pads = True
+            if _is_victim(bg, p.ref):
+                return True
+            if CONNECTOR_RE.match(p.ref) or JUMPER_RE.search(p.ref):
+                continue
+            two = bg.pads_of(ref=p.ref)
+            if SERIES_REF_RE.match(p.ref) and len(two) == 2:
+                for q in two:
+                    if (q.number != p.number and q.net and q.net not in seen
+                            and not is_ground(q.net)):
+                        seen.add(q.net)
+                        todo.append(q.net)
+    return False if pads else None
+
+
+def _far_pad(bg, sp, net: str):
+    """The other pad of two-pin part `sp`, when it leads to another
+    net that is not ground; else None."""
+    two = bg.pads_of(ref=sp.ref)
+    if len(two) != 2:
+        return None
+    other = next((p for p in two if p.number != sp.number), None)
+    if (other is None or not other.net or other.net == net
+            or is_ground(other.net)):
+        return None
+    return other
+
+
+def blocking_diode(bg, sp, net: str):
+    """The cathode pad of a two-pin D whose anode `sp` is on `net` (a
+    series blocking diode, #1578), else None. The anode is the pad named
+    A / anode; with no pin names, KiCad's diode pad order (1 K, 2 A)."""
+    if not DIODE_REF_RE.match(sp.ref):
+        return None
+    other = _far_pad(bg, sp, net)
+    if other is None:
+        return None
+    fn = (sp.pinfunction or "").strip().upper()
+    if fn:
+        anode = fn in ("A", "ANODE", "+")
+    else:
+        anode = str(sp.number) == "2" and str(other.number) == "1"
+    return other if anode else None
+
+
 def is_clamp(fp: dict, extra: set, ref: str) -> bool:
     if ref in extra:
         return True
     text = " ".join([fp.get("value") or "", fp.get("lib") or ""] +
                     [str(v) for v in (fp.get("props") or {}).values()])
     return bool(CLAMP_RE.search(text))
+
+
+def two_way_diode(bg, ref: str) -> dict | None:
+    """A two-pin D part read as a two-way TVS (G10): {"to_ground", "a1a2",
+    "tvs", "by"}, or None when it is no two-pin diode or shows neither A1/A2
+    pins nor a bidirectional-TVS listing. `tvs` is what proves it a TVS:
+    the A1/A2 pins with a voltage in the Value, or the listing."""
+    if not ref.upper().startswith("D"):
+        return None
+    two = bg.pads_of(ref=ref)
+    if len(two) != 2:
+        return None
+    fp = bg.footprints.get(ref) or {}
+    pins = {m.group(1) for m in (TWO_WAY_PIN_RE.match(p.pinfunction or "")
+                                 for p in two) if m}
+    a1a2 = pins == {"1", "2"}
+    listing = " ".join(str(v) for v in (fp.get("props") or {}).values())
+    by = None
+    if a1a2 and VOLT_VALUE_RE.search(fp.get("value") or ""):
+        by = "A1/A2 pins and a voltage in the Value"
+    elif BIDIR_TVS_RE.search(listing):
+        by = "the part listing says bidirectional TVS"
+    if not a1a2 and not by:
+        return None
+    return {"to_ground": sum(is_ground(p.net) for p in two) == 1,
+            "a1a2": a1a2, "tvs": by is not None, "by": by}
 
 
 # ----------------------------------------------------------- the net graph
@@ -478,12 +1021,7 @@ def rated_pins(bg, parts_dir: Path | None, nets: set) -> dict:
                 "kind": (re.match(r"[A-Za-z]*", p.ref).group(0)).upper()})
             ref["pins"][p.number] = {
                 "net": p.net, "fn": sim_board.norm_fn(p.pinfunction, p.number)}
-    parts = {}
-    pj = parts_dir / "parts.json" if parts_dir else None
-    if pj and pj.is_file():
-        for row in checklib.load_json(pj, "parts.json").get("parts") or []:
-            for r in row.get("refdes") or []:
-                parts[r] = row
+    parts = parts_rows(parts_dir)
     rated, _ = sim_inrush.pin_abs_max({"comps": comps}, parts, parts_dir, nets,
                                       library=True)
     out: dict = {}
@@ -504,6 +1042,153 @@ def victim_limit(cfg: dict, net: str, rated: dict) -> tuple[float, str]:
     if net in rated:
         return rated[net]
     return VICTIM_ABS_MAX_V, "default (judgement: VDD + 0.3 of 3.3 V CMOS)"
+
+
+def victim_pads(bg, net: str) -> list:
+    """The pads on `net` that stand for a part the coupled volts could hurt:
+    the part's own pin, or the near pad of a series part that leads to one."""
+    out = []
+    for p in bg.pads_of(net):
+        if _is_victim(bg, p.ref):
+            out.append(p)
+        elif SERIES_REF_RE.match(p.ref) and not CONNECTOR_RE.match(p.ref) \
+                and not JUMPER_RE.search(p.ref):
+            two = bg.pads_of(ref=p.ref)
+            if len(two) == 2 and any(
+                    q.number != p.number and q.net and q.net != net
+                    and not is_ground(q.net)
+                    and reaches_ic(bg, q.net, (net,)) for q in two):
+                out.append(p)
+    return out
+
+
+def shunt_caps(bg, net: str) -> list[tuple]:
+    """[(pad on net, ground pad, farads)] of the fitted two-pad capacitors
+    from `net` to ground with a value that reads."""
+    from check_decoupling import parse_farads  # noqa: PLC0415
+    out = []
+    for p in bg.pads_of(net):
+        fp = bg.footprints.get(p.ref) or {}
+        two = bg.pads_of(ref=p.ref)
+        if (not CAP_REF_RE.match(p.ref) or len(two) != 2
+                or "dnp" in (fp.get("attrs") or ())):
+            continue
+        g = two[1] if two[0].number == p.number else two[0]
+        c = parse_farads(fp.get("value"))
+        if is_ground(g.net) and c and c < 1.0:
+            out.append((p, g, c))
+    return out
+
+
+def lc_peak(v: float, l_line: float, l_sh: float, c: float,
+            t: float = RISE_S) -> float:
+    """Peak volts across l_sh + c when a pulse of v volts and t seconds
+    drives l_line + l_sh + c in series, all at rest, with no loss.
+    During the pulse v (1 - (1 - k) cos wt), k = l_sh / (l_line + l_sh);
+    after it the ringing (1 - k) 2 v sin(wt/2)."""
+    l = l_line + l_sh
+    k, wt = l_sh / l, t / math.sqrt(l * c)
+    during = 1 - (1 - k) * math.cos(min(wt, math.pi))
+    after = 2 * (1 - k) * math.sin(min(wt / 2, math.pi / 2))
+    return v * max(during, after)
+
+
+def worst_lc_peak(v: float, l_min: float, l_sh: float, c: float) -> float:
+    """lc_peak at the worst line inductance from l_min up (it is not
+    monotone: the ringing peaks where the line matches 2 l_sh)."""
+    return max(lc_peak(v, l_min * 10 ** (i / 40), l_sh, c)
+               for i in range(161))
+
+
+def _line_nh(length: float, w: float, t: float, h: float | None) -> float:
+    """Loop inductance (nH) of a track over its plane at height h (by its
+    image), or its partial inductance with no plane."""
+    l = emsolve.bar_partial_inductance(length, w, t)
+    if h:
+        l -= emsolve.filament_mutual(0.0, length, 0.0, length, 2 * h)
+    return max(l * 1e9, 1e-3)
+
+
+def _path_tracks(path: list) -> set:
+    """Indices of the tracks a graph path runs along end to end."""
+    return {a[1] for a, b in zip(path, path[1:])
+            if a[0] == b[0] == "t" and a[1] == b[1]}
+
+
+def terminated(bg, net: str, m_by_track: dict, didt: float,
+               bias_v: float) -> dict | None:
+    """The volts at the worst victim pin of `net` with the capacitors to
+    ground counted: {ref, farads, c_eff_f, pin, mm, shunt_nh, line_nh, v}.
+    None when some pin has none within TERM_MM, or no pin is known.
+    m_by_track: {id(track): M in H} of the coupled pieces."""
+    import pdnlib  # noqa: PLC0415
+    pins, caps = victim_pads(bg, net), shunt_caps(bg, net)
+    if not pins or not caps:
+        return None
+    graph, st = NetGraph(bg, net), bg.stackup
+    coupled = {i: m_by_track[id(t)] for i, t in enumerate(graph.tracks)
+               if id(t) in m_by_track}
+    total = sum(m_by_track.values())
+    seen_from = []
+    for pad, gpad, c in caps:
+        reach = ground_reach(bg, gpad)
+        if reach is None:
+            continue
+        fp = bg.footprints.get(pad.ref) or {}
+        props = fp.get("props") or {}
+        part = pdnlib.cap_from_part(
+            pad.ref, str(fp.get("value") or ""), c, bias_v,
+            footprint=fp.get("lib") or "",
+            mpn=str(props.get("MPN") or props.get("Part") or ""))
+        seen_from.append((pad, c, reach, part,
+                          graph.paths_from(_pad_node(pad))))
+    worst = None
+    for pin in pins:
+        best_cap = None
+        for pad, c, reach, part, best in seen_from:
+            node = _pad_node(pin)
+            if node not in best or best[node][0] > TERM_MM:
+                continue
+            path = NetGraph.walk(best, node)
+            between = _path_tracks(path)
+            lines, held = [], 0.0
+            for i, m in coupled.items():
+                ends = [("t", i, 0), ("t", i, 1)]
+                if i in between or any(e not in best for e in ends):
+                    continue
+                held += m
+                # on to the nearest pad beyond, else the track's far end
+                far = [best[n][0] for n in best if n[0] == "p"
+                       and i in _path_tracks(NetGraph.walk(best, n))]
+                t = graph.tracks[i]
+                mm = max(min(far) if far else max(best[e][0] for e in ends),
+                         t.length)
+                pt = t.shape.interpolate(0.5, normalized=True).coords[0]
+                plane = ground_plane(bg, t.layer, pt)
+                h = st.height_between(t.layer, plane) if plane else None
+                lines.append(_line_nh(
+                    mm, t.width, st.copper_thickness.get(t.layer, 0.035), h))
+            vias = sum(1 for n in path if n[0] == "v") + 1
+            l_sh = (best[node][0] + reach) * NH_PER_MM + vias * NH_PER_VIA \
+                + part.esl_h * 1e9
+            v = (total - held) * didt
+            if lines:
+                v += worst_lc_peak(held * didt, min(lines) * 1e-9,
+                                   l_sh * 1e-9, part.c_f)
+            if best_cap is None or v < best_cap["v"]:
+                best_cap = {
+                    "ref": pad.ref, "farads": c, "c_eff_f": part.c_f,
+                    "pin": f"{pin.ref}.{pin.number}",
+                    "mm": checklib.rnd(best[node][0], 2),
+                    "shunt_nh": checklib.rnd(l_sh, 2),
+                    "line_nh": checklib.rnd(min(lines), 2) if lines else None,
+                    "v": v}
+        if best_cap is None:
+            return None
+        if worst is None or best_cap["v"] > worst["v"]:
+            worst = best_cap
+    worst["v"] = checklib.rnd(worst["v"], 1)
+    return worst
 
 
 def corridor(bg, cfg: dict, net: str, stretch: list, didt: float,
@@ -558,9 +1243,11 @@ def corridor(bg, cfg: dict, net: str, stretch: list, didt: float,
                             e = by_net.setdefault(v.net, {
                                 "net": v.net, "layers": set(), "m": 0.0,
                                 "parallel_mm": 0.0, "gap_mm": math.inf,
-                                "at": q0})
+                                "at": q0, "by_track": {}})
                             e["layers"].add(l)
                             e["m"] += m
+                            e["by_track"][id(v)] = \
+                                e["by_track"].get(id(v), 0.0) + m
                             e["parallel_mm"] += par
                             gap = max(lat - (t.width + v.width) / 2, 0.0) \
                                 if l == t.layer else lat
@@ -571,7 +1258,9 @@ def corridor(bg, cfg: dict, net: str, stretch: list, didt: float,
     for n, e in sorted(by_net.items()):
         m = abs(e["m"])
         lim, lsrc = victim_limit(cfg, n, rated)
-        judged = not (n in clamped_nets or is_power(n))
+        no_ic = (not (n in clamped_nets or is_power(n))
+                 and reaches_ic(bg, n) is False)
+        judged = not (n in clamped_nets or is_power(n) or no_ic)
         out.append({"net": n, "layers": sorted(e["layers"]),
                     "parallel_mm": checklib.rnd(e["parallel_mm"], 2),
                     "gap_mm": checklib.rnd(e["gap_mm"], 3),
@@ -580,8 +1269,12 @@ def corridor(bg, cfg: dict, net: str, stretch: list, didt: float,
                     "limit_source": lsrc, "judged": judged,
                     "why_not": None if judged else
                     ("clamped connector line" if n in clamped_nets
-                     else "power rail (decoupled)"),
+                     else "power rail (decoupled)" if is_power(n)
+                     else "reaches no IC pin"),
                     "_at": e["at"]})
+        if judged and out[-1]["v"] > lim:
+            out[-1]["terminated"] = terminated(bg, n, e["by_track"], didt,
+                                               lim)
     return fact, out
 
 
@@ -601,7 +1294,10 @@ CAP_SOURCE = {"usb_fs": "NXP AN11392 2.6", "usb_hs": "TI SLVAF82",
               "usb_cc": "USB PD 5.8.6 cReceiver"}
 INTERFACES = set(CAP_BUDGET_PF) | {"none"}
 USB_DATA_V = 3.6     # USB 2.0 Table 7-7: VOH max 3.6 V on D+/D-
-VBUS_V = 5.0         # USB default VBUS; a PD contract: pd_source.contract_v
+# USB 2.0 Table 7-7: VBUS at a port is 4.75-5.25 V; with no PD contract the
+# clamp must stand off the maximum, not the 5 V nominal (#1587). A PD
+# contract: pd_source.contract_v
+VBUS_V = 5.25
 PAIR_TOL = 0.10      # USB 2.0 7.1.6.1: D+/D- capacitance matched within 10 %
 ESD_CLAMPS_YAML = HERE.parent / "reference" / "esd_clamps.yaml"
 # the line's leaf name (after the last '/'), fullmatch; group pol = the
@@ -616,6 +1312,67 @@ _CC_RE = re.compile(r"(?:\w*[_-])?CC[12]", re.I)
 _SS_RE = re.compile(r"\w*SS_?(?:TX|RX)\w*", re.I)
 _RAIL_V_RE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)V(\d+)?(?!\d)", re.I)
 _LCSC_RE = re.compile(r"C\d{2,}")
+
+
+# #1659: a header its footprint name clears as internal is still judged,
+# as one warning, up to this many pins. The headers with signal pins straight
+# on an IC on the 42 boards measured were 3-10 pins (cables, breakouts) or
+# 16-40 (board-to-board and module sockets).
+HEADER_MAX_PINS = 10
+_DEBUG_LINE = re.compile(
+    r"^(SW_?(CLK|DIO|O|IO|DCLK|DAT)|SWD_?\w*|JTAG_?\w*|J?T(CK|MS|DI|DO|RST)N?|"
+    r"N?_?(RST|RESET)_?[NB]?|MCLR|BOOT\d?|UPDI|PGE?[CD]|TRACE\w*)$")
+# a module's own enable (ESP32 EN) sits on its programming header beside BOOT
+_ENABLE_LINE = re.compile(r"^(EN|CHIP_?(PU|EN))$")
+_UART_LINE = re.compile(r"^\w*?(UART|USART|DBG|DEBUG)?\d*_?(TXD?|RXD?)\d?$")
+
+
+def _debug_name(net: str) -> str:
+    return re.sub(r"[~{}/+\-. ]", "", _leaf(net)).upper()
+
+
+def debug_only(nets) -> bool:
+    """NETS are a programming header's: SWD / JTAG / reset / boot lines, with
+    or without a UART and an enable beside them."""
+    names = [_debug_name(n) for n in nets]
+    return any(_DEBUG_LINE.match(n) for n in names) and all(
+        _DEBUG_LINE.match(n) or _UART_LINE.match(n) or _ENABLE_LINE.match(n)
+        for n in names)
+
+
+def header_lines(bg, ref: str, exempt: set, rails: set, clamps: set,
+                 graph) -> dict | None:
+    """The signal pins of internal-looking header REF that sit straight on
+    an IC pin: {pins, unclamped: [(pad, net, ic)], clamped: [net]} or
+    {why: the reason it is not judged}; None with no such pin."""
+    pads = list(bg.pads_of(ref=ref))
+    seen, bare, clamped = set(), [], []
+    for cp in pads:
+        net = cp.net
+        if (not net or net in seen or is_ground(net) or net in exempt
+                or "unconnected" in net.lower() or is_power(net)
+                or is_power(_leaf(net)) or net in rails):
+            continue
+        seen.add(net)
+        on_net = [p for p in bg.pads_of(net) if p.ref != ref]
+        ics = sorted({p.ref for p in on_net if IC_REF_RE.match(p.ref)
+                      and p.ref not in clamps})
+        if not ics:
+            continue
+        if any(p.ref in clamps for p in on_net) or shunt_cap(
+                bg, cp, on_net, graph(net).paths_from(_pad_node(cp))):
+            clamped.append(net)
+        else:
+            bare.append((cp, net, ics[0]))
+    if not bare and not clamped:
+        return None
+    if debug_only([b[1] for b in bare] + clamped):
+        return {"why": "programming header"}
+    pins = len({p.number for p in pads if p.number})
+    if pins > HEADER_MAX_PINS:
+        return {"why": f"{pins} pins, read as board-to-board (over "
+                       f"{HEADER_MAX_PINS})"}
+    return {"pins": pins, "unclamped": bare, "clamped": clamped}
 
 
 def load_esd_clamps(path: Path = ESD_CLAMPS_YAML) -> list[dict]:
@@ -680,7 +1437,8 @@ def working_v(net: str, power: bool, iface: str | None, cfg: dict,
         pd = (constraints.get("pd_source") or {}).get("contract_v")
         if pd:
             return float(pd), "pd_source.contract_v"
-        return VBUS_V, "USB default VBUS (a PD contract: pd_source.contract_v)"
+        return VBUS_V, ("USB 2.0 Table 7-7 VBUS max, no PD contract "
+                        "(a PD contract: pd_source.contract_v)")
     m = _RAIL_V_RE.search(_leaf(net))
     if m:
         v = float(m.group(1)) + (float("0." + m.group(2)) if m.group(2) else 0.0)
@@ -921,6 +1679,112 @@ def rate_clamps(bg, lines: list, cfg: dict, constraints: dict,
 
 # --------------------------------------------------------------- the check
 
+def jack_led(bg, fp: dict, cp) -> bool:
+    """Whether connector pad `cp` is a jack LED lead (by pin name or the
+    footprint's pad map) whose net only meets a resistor whose far side
+    reaches a driver (an IC or transistor pin)."""
+    lib = fp.get("lib") or ""
+    named = bool(cp.pinfunction and LED_PIN_RE.search(cp.pinfunction))
+    mapped = any(rx.search(lib) and ok(cp.number or "")
+                 for rx, ok in JACK_LED_PADS)
+    if not (named or mapped):
+        return False
+    others = [p for p in bg.pads_of(cp.net) if p.ref != cp.ref]
+    if not others or not all(RES_REF_RE.match(p.ref) for p in others):
+        return False
+    for p in others:
+        pads = bg.pads_of(ref=p.ref)
+        if len(pads) == 2:
+            far = [q for q in pads if q.number != p.number]
+        else:
+            # a resistor array: element k joins pad k and pad 2N+1-k
+            n = len(pads)
+            k = int(p.number) if (p.number or "").isdigit() else 0
+            far = [q for q in pads if k and q.number == str(n + 1 - k)]
+        if not far or not far[0].net or not any(
+                DRIVER_REF_RE.match(q.ref) for q in bg.pads_of(far[0].net)):
+            return False
+    return True
+
+
+def shield_pin(bg, cp) -> bool:
+    """A pad named SHIELD (or SH, CHASSIS) whose net only meets two-pin
+    resistors and capacitors to ground: the shell's RC to ground."""
+    if not (cp.pinfunction and SHIELD_PIN_RE.match(cp.pinfunction)):
+        return False
+    others = [p for p in bg.pads_of(cp.net) if p.ref != cp.ref]
+    for p in others:
+        two = bg.pads_of(ref=p.ref)
+        if not CAP_OR_RES_RE.match(p.ref) or len(two) != 2 or not any(
+                q.number != p.number and is_ground(q.net) for q in two):
+            return False
+    return bool(others)
+
+
+def r_rating_kv(fp: dict) -> float | None:
+    """A resistor's voltage rating in kV from its Value, else its footprint
+    ("10M 6KV" -> 6.0, "1M 700V" -> 0.7), or None."""
+    for text in (fp.get("value"), fp.get("lib")):
+        m = R_RATING_RE.search(str(text or ""))
+        if m:
+            return float(m.group(1)) * (1.0 if m.group(2) else 1e-3)
+    return None
+
+
+def high_series_r(bg, cp, on_net: list) -> dict | None:
+    """Whether connector pad `cp` sees only high-value series resistors (and
+    resistors / capacitors to ground) on its net: every other pad is a
+    two-pin R or C; a C goes to ground; an R not to ground is at least
+    HIGH_R_OHMS, and there is one or more. Returns {"refs": [...], "kv": the
+    least rated standoff over the series paths, or None when a path has no
+    rating}. Each path's standoff sums the rated resistors of a plain chain
+    (the next net holds only this R and one more two-pin R)."""
+    fps = bg.footprints
+    series = []
+    for p in on_net:
+        two = bg.pads_of(ref=p.ref)
+        if not CAP_OR_RES_RE.match(p.ref) or len(two) != 2:
+            return None
+        far = next((q for q in two if q.number != p.number), None)
+        if far is None:
+            return None
+        if is_ground(far.net):
+            continue
+        if not RES_REF_RE.match(p.ref):
+            return None             # a capacitor not to ground
+        ohms = engcalc.part_value(fps[p.ref].get("value"), "R")
+        if ohms is None or ohms < HIGH_R_OHMS:
+            return None
+        series.append((p, far))
+    if not series:
+        return None
+    least, chains = float("inf"), []
+    for p, far in series:
+        chain, kv, cur, nxt = [p.ref], 0.0, p.ref, far
+        while True:
+            r = r_rating_kv(fps[cur])
+            if r is None:
+                kv = None if len(chain) == 1 else kv
+                break
+            kv += r
+            if not nxt.net or is_ground(nxt.net):
+                break
+            pads = [q for q in bg.pads_of(nxt.net) if q.ref != cur]
+            if (len(pads) != 1 or pads[0].ref in chain
+                    or not RES_REF_RE.match(pads[0].ref)
+                    or len(bg.pads_of(ref=pads[0].ref)) != 2):
+                break
+            cur = pads[0].ref
+            chain.append(cur)
+            nxt = next(q for q in bg.pads_of(ref=cur)
+                       if q.number != pads[0].number)
+        chains.append(chain)
+        if kv is None or kv == 0:
+            return {"refs": chains, "kv": None}
+        least = min(least, kv)
+    return {"refs": chains, "kv": round(least, 3)}
+
+
 def check(pcb: Path, constraints: dict | None = None,
           parts_dir: Path | None = None) -> tuple[list, dict]:
     cfg = (constraints or {}).get("esd") or {}
@@ -932,9 +1796,25 @@ def check(pcb: Path, constraints: dict | None = None,
     exempt = set(cfg.get("exempt_nets") or [])
     extra_clamps = set(cfg.get("clamps") or [])
     bg = geom.load_board(pcb)
+    rails = rail_nets(pcb, constraints, bg.nets)
     fps = bg.footprints
     clamps = {r for r, fp in fps.items() if is_clamp(fp, extra_clamps, r)}
-    conns, skipped, by_fp = [], [], []
+    two_way, two_way_unproven = {}, set()
+    for r in sorted(fps):
+        if r in clamps:
+            continue
+        d = two_way_diode(bg, r)
+        if not d or not d["to_ground"]:
+            continue    # between two signals it clamps nothing to ground
+        if d["tvs"]:
+            two_way[r] = d["by"]
+            clamps.add(r)
+        else:
+            two_way_unproven.add(r)
+    conns, skipped, by_fp, b2b = [], [], [], []
+    ffc_by_listing: dict = {}
+    prow = parts_rows(parts_dir)
+    old_hdr, modules, crystals, tagconnect = [], [], [], []
     for r in sorted(fps):
         if r in clamps or r in internal:
             continue
@@ -944,6 +1824,11 @@ def check(pcb: Path, constraints: dict | None = None,
             continue
         if not CONNECTOR_RE.match(r) or r.upper().startswith("TP"):
             continue
+        if r not in external and r.upper().startswith("X") and any(
+                CRYSTAL_RE.search(fps[r].get(k) or "")
+                for k in ("lib", "value")):
+            crystals.append(r)
+            continue
         if r not in external:
             if INTERNAL_RE.search(fps[r].get("value") or ""):
                 skipped.append(r)
@@ -951,11 +1836,35 @@ def check(pcb: Path, constraints: dict | None = None,
             if INTERNAL_FP_RE.search(fps[r].get("lib") or ""):
                 by_fp.append(r)
                 continue
+            if B2B_RE.search(f'{fps[r].get("lib") or ""} '
+                             f'{fps[r].get("value") or ""}'):
+                b2b.append(r)
+                continue
+            by = ffc_listing(fps[r], prow.get(r))
+            if by:
+                b2b.append(r)
+                ffc_by_listing[r] = by
+                continue
+            if MODULE_FP_RE.search(fps[r].get("lib") or ""):
+                modules.append(r)
+                continue
+            if OLD_HEADER_RE.search(fps[r].get("lib") or ""):
+                old_hdr.append(r)
+            if TAGCONNECT_RE.search(fps[r].get("lib") or ""):
+                tagconnect.append(r)
         conns.append(r)
+    not_victims = {r for r in fps
+                   if r in conns or r in skipped or r in by_fp or r in b2b
+                   or r in modules
+                   or r in internal or r.upper().startswith("TP")
+                   or (CONNECTOR_RE.match(r) and r not in clamps
+                       and r not in crystals)}
     barriers = sorted(r for r in conns if r in set(cfg.get("barriers") or [])
                       or BARRIER_RE.search(fp_text(fps[r])))
+    pair_nets, volt_nets = declared_nets(constraints)
     graphs: dict = {}
     viols, lines = [], []
+    not_judged = []
     pending = []
 
     def graph(net):
@@ -974,30 +1883,92 @@ def check(pcb: Path, constraints: dict | None = None,
             on_net = [p for p in bg.pads_of(net) if p.ref != ref]
             if not on_net:
                 continue        # a pin wired to nothing else
-            power = is_power(net)
+            # the leaf name too, so a sheet's /12V_IN is a rail (#1578),
+            # and the nets the flow already classes as power
+            power = is_power(net) or is_power(_leaf(net)) or net in rails
             fact = {"connector": ref, "pin": cp.number, "net": net,
                     "power": power}
             lines.append(fact)
             if ref in barriers:
                 fact.update(clamp=None, barrier=ref)
+                if net in pair_nets or net in volt_nets or power:
+                    continue    # a transformer line, or a supply pin
+                if net in named_pairs({p.net for p in bg.pads_of(ref=ref)
+                                       if p.net}):
+                    fact["barrier_pair_by_name"] = True
+                    continue    # TXP / TXN: a transformer pair by its names
+                g = graph(net)
+                guard = barrier_guard(bg, cp, on_net,
+                                      g.paths_from(_pad_node(cp)), clamps)
+                if guard:
+                    fact["barrier_guard"] = {
+                        "ref": guard["ref"], "by": guard["by"],
+                        "mm": checklib.rnd(guard["mm"], 2),
+                        "routed": guard["routed"]}
+                    continue
+                fact["barrier_unprotected"] = True
+                viols.append(checklib.violation(
+                    SCRIPT, "warning", cp.copper_center, None, net, [ref],
+                    f"{ref} pin {cp.number} ({net}) is on barrier connector "
+                    f"{ref} but not one of its transformer's declared lines "
+                    "(constraints diff_pairs / voltages), and has no clamp "
+                    f"and no shunt C of {BARRIER_SHUNT_MIN_F * 1e12:g} pF or "
+                    f"more to ground within {BARRIER_GUARD_MM:g} mm: a "
+                    "magjack's LED leads go straight to the board, so add an "
+                    "ESD array or a 100 pF-1 nF C at the pin, or declare the "
+                    "net if it is a transformer line", SOURCE,
+                    kind="magjack_led_unprotected"))
+                continue
+            if ref in old_hdr and not any(IC_REF_RE.match(p.ref)
+                                          for p in on_net):
+                # an old-name pin header whose pin does not wire straight
+                # to an IC: internal, as G1's header names are
+                fact.update(clamp=None, internal_header=True)
+                continue
+            if ref in tagconnect:
+                if any(IC_REF_RE.match(p.ref) for p in on_net):
+                    fact.update(clamp=None, not_judged="programming header")
+                    not_judged.append(f"{ref} pin {cp.number} ({net}): "
+                                      "programming header")
+                else:
+                    fact.update(clamp=None, internal_header=True)
+                continue
+            if jack_led(bg, fps[ref], cp):
+                fact.update(clamp=None, jack_led=True)
+                continue
+            if shield_pin(bg, cp):
+                fact.update(clamp=None, shield_rc=True)
                 continue
             g = graph(net)
             best = g.paths_from(_pad_node(cp))
             cpads = [p for p in on_net if p.ref in clamps]
             series = None
+            chain = []
             if not cpads:
-                # one two-pin series part away
+                # one two-pin series part away, or a blocking diode after
+                # an optional fuse (#1578: F + reverse-polarity D, the TVS
+                # behind the diode so a reversed battery does not drive it)
                 for sp in on_net:
-                    if not SERIES_REF_RE.match(sp.ref):
-                        continue
-                    two = bg.pads_of(ref=sp.ref)
-                    if len(two) != 2:
-                        continue
-                    other = next(p for p in two if p.number != sp.number)
-                    if not other.net or other.net == net or is_ground(other.net):
+                    if SERIES_REF_RE.match(sp.ref):
+                        other = _far_pad(bg, sp, net)
+                    else:
+                        other = blocking_diode(bg, sp, net)
+                    if other is None:
                         continue
                     far = [p for p in bg.pads_of(other.net)
                            if p.ref in clamps]
+                    if not far and FUSE_REF_RE.match(sp.ref):
+                        for dp in bg.pads_of(other.net):
+                            beyond = blocking_diode(bg, dp, other.net)
+                            if beyond is None or beyond.net == net:
+                                continue
+                            far = [p for p in bg.pads_of(beyond.net)
+                                   if p.ref in clamps]
+                            if far:
+                                chain = [sp.ref, dp.ref]
+                                break
+                    elif far and not SERIES_REF_RE.match(sp.ref):
+                        chain = [sp.ref]
                     if far:
                         series, cpads = sp.ref, far
                         break
@@ -1011,6 +1982,58 @@ def check(pcb: Path, constraints: dict | None = None,
                         "routed": shunt["routed"],
                         "est_v": checklib.rnd(STRIKE_F * level_kv * 1e3
                                               / shunt["farads"], 3)})
+                    continue
+                if no_victim(bg, net, ref, not_victims):
+                    # the line runs on to another connector or an LED
+                    # through series parts only: nothing here to hurt
+                    fact.update(clamp=None, no_victim=True)
+                    continue
+                hr = high_series_r(bg, cp, on_net)
+                if hr:
+                    fact.update(clamp=None, series_r=hr["refs"],
+                                series_r_kv=hr["kv"])
+                    if hr["kv"] is not None and hr["kv"] >= level_kv:
+                        fact["series_r_rated"] = True
+                        continue
+                    why = ("high series R, rating unknown" if hr["kv"] is None
+                           else f"high series R, rated {hr['kv']:g} kV, "
+                           f"below the {level_kv:g} kV level")
+                    fact["not_judged"] = why
+                    not_judged.append(f"{ref} pin {cp.number} ({net}): {why}")
+                    continue
+                if power:
+                    dcap = decoupling_cap(bg, net)
+                    via = None
+                    if not dcap:
+                        across = decoupled_across_jumper(bg, net, rails)
+                        if across:
+                            dcap, via = across[:2], across[2:]
+                    if dcap:
+                        dc, floor = dcap
+                        why = f"supply pin, decoupled by {dc}"
+                        if floor:
+                            # the only C is at the floor: say so, so a
+                            # reviewer sees the weakest case
+                            why += (f" {fps[dc].get('value')}, at the "
+                                    f"{DECOUPLE_MIN_F * 1e9:g} nF floor")
+                        if via:
+                            why += f", across closed {via[0]} on {via[1]}"
+                            fact["supply_via"] = list(via)
+                        fact.update(clamp=None, supply_pin=dc, not_judged=why)
+                        not_judged.append(f"{ref} pin {cp.number} ({net}): "
+                                          f"{why}")
+                        continue
+                d2 = sorted(p.ref for p in on_net
+                            if p.ref in two_way_unproven)
+                if d2:
+                    # an A1/A2 diode to ground with no voltage or listing
+                    # that shows it is a TVS: maybe a clamp, not proven
+                    why = (f"two-way diode {d2[0]} to ground, not shown to "
+                           "be a TVS")
+                    fact.update(clamp=None, two_way_diode=d2[0],
+                                not_judged=why)
+                    not_judged.append(f"{ref} pin {cp.number} ({net}): "
+                                      f"{why}")
                     continue
                 sev = "warning" if power else "error"
                 viols.append(checklib.violation(
@@ -1028,11 +2051,27 @@ def check(pcb: Path, constraints: dict | None = None,
                 line = _line_to(bg, g, best, cp, sp)
                 fact.update(clamp=cpads[0].ref, mm=checklib.rnd(line["mm"], 2),
                             routed=line["routed"])
-                if FUSE_REF_RE.match(series) and (
-                        power or is_power(_leaf(net))):
+                if chain:
+                    # behind a blocking diode: on purpose (a TVS ahead of
+                    # it would conduct forward on a reversed supply), but
+                    # the strike still crosses the diode first
+                    fact["series_chain"] = chain
+                    parts = " + ".join(
+                        f"{r} ({'fuse' if FUSE_REF_RE.match(r) else 'blocking diode'})"
+                        for r in chain)
+                    viols.append(checklib.violation(
+                        SCRIPT, "warning", cp.copper_center, None, net,
+                        [ref, *chain, cpads[0].ref],
+                        f"{ref} pin {cp.number} ({net}): the clamp "
+                        f"{cpads[0].ref} sits behind {parts}, so the strike "
+                        "crosses them first (the usual order for a "
+                        "reverse-polarity input; a bidirectional TVS or "
+                        "a second clamp at the connector takes it there)",
+                        SOURCE, kind="esd_behind_series"))
+                    continue
+                if FUSE_REF_RE.match(series) and power:
                     # a rail's input fuse / PPTC ahead of its TVS is the
-                    # usual order (the TVS's fault current opens it); the
-                    # leaf name too, so a sheet's /12V_IN counts as a rail
+                    # usual order (the TVS's fault current opens it)
                     fact["series_fuse"] = True
                     continue
                 viols.append(checklib.violation(
@@ -1123,12 +2162,42 @@ def check(pcb: Path, constraints: dict | None = None,
             nh = (max(stub, 0.0) + (gmm or 0.0)) * NH_PER_MM
             fact["est_extra_nh"] = checklib.rnd(nh, 2)
             fact["est_extra_v"] = checklib.rnd(nh * 1e-9 * didt, 1)
+    headers, headers_nj = {}, {}
+    for ref in by_fp:
+        hl = header_lines(bg, ref, exempt, rails, clamps, graph)
+        if hl is None:
+            continue
+        if "why" in hl:
+            headers_nj[ref] = hl["why"]
+            continue
+        bare = hl["unclamped"]
+        headers[ref] = {"unclamped": [n for _p, n, _i in bare],
+                        "clamped": hl["clamped"]}
+        if not bare:
+            continue
+        what = ", ".join(f"{_leaf(n)} (pin {p.number}, {ic})"
+                         for p, n, ic in bare)
+        viols.append(checklib.violation(
+            SCRIPT, "warning", bare[0][0].copper_center, None, bare[0][1],
+            [ref, *sorted({ic for _p, _n, ic in bare})],
+            f"{ref}: {len(bare)} signal pin(s) of this header go straight to "
+            f"an IC with no ESD clamp: {what}. A cable plugged in by hand "
+            "takes a strike there: add an ESD array at the header, or list "
+            "it as internal (constraints esd.internal) if it stays inside "
+            "a housing", SOURCE, kind="esd_header_unclamped",
+            nets=[n for _p, n, _i in bare]))
     clamped = {f["net"] for f in lines if f.get("clamp")}
     for fact, net, st_tracks, clamp in pending:
         cf, neigh = corridor(bg, cfg, net, st_tracks, didt, clamped, parts_dir)
         for nb in neigh:
             at = nb.pop("_at")
-            if nb["judged"] and nb["v"] > nb["limit_v"]:
+            term = nb.get("terminated")
+            if nb["judged"] and nb["v"] > nb["limit_v"] \
+                    and not (term and term["v"] <= nb["limit_v"]):
+                held = "" if not term else (
+                    f" (~{term['v']:.1f} V at {term['pin']} with "
+                    f"{term['ref']}, {term['farads'] * 1e9:g} nF at "
+                    f"{term['mm']:.1f} mm, {term['shunt_nh']:.1f} nH)")
                 viols.append(checklib.violation(
                     SCRIPT, "warning", at, None, nb["net"],
                     [fact["connector"], clamp.ref],
@@ -1137,22 +2206,34 @@ def check(pcb: Path, constraints: dict | None = None,
                     f"connector-to-clamp stretch ({clamp.ref}), "
                     f"{nb['gap_mm']:.2f} mm away on {'/'.join(nb['layers'])}: "
                     f"an {level_kv:g} kV strike couples ~{nb['v']:.1f} V "
-                    f"(M {nb['m_nh']:.2f} nH, {cf['model']}) against its "
-                    f"{nb['limit_v']:g} V abs max ({nb['limit_source']}): route it outside the "
-                    f"{cf['corridor_mm']:.1f} mm corridor or move the clamp "
-                    "to the connector (SLVA680 2.2)", SOURCE,
+                    f"(M {nb['m_nh']:.2f} nH, {cf['model']}){held} against "
+                    f"its {nb['limit_v']:g} V abs max "
+                    f"({nb['limit_source']}): route it outside the "
+                    f"{cf['corridor_mm']:.1f} mm corridor, move the clamp "
+                    "to the connector (SLVA680 2.2), or put a capacitor to "
+                    "ground right at its pin", SOURCE,
                     kind="esd_corridor_coupled", victim=nb["net"],
                     coupled_v=nb["v"], m_nh=nb["m_nh"],
                     parallel_mm=nb["parallel_mm"], gap_mm=nb["gap_mm"],
                     limit_v=nb["limit_v"], limit_source=nb["limit_source"],
-                    corridor_mm=cf["corridor_mm"]))
+                    corridor_mm=cf["corridor_mm"], terminated=term))
         cf["neighbours"] = neigh
         fact["corridor"] = cf
+    for fact in lines:
+        if fact.get("clamp") in two_way:
+            fact["clamp_two_way"] = two_way[fact["clamp"]]
     viols += rate_clamps(bg, lines, cfg, constraints or {}, load_esd_clamps())
     return viols, {"level_kv": level_kv, "di_dt_a_per_s": didt,
                    "connectors": conns, "internal_by_value": skipped,
-                   "internal_by_footprint": by_fp, "barriers": barriers,
+                   "internal_by_footprint": by_fp,
+                   "headers": headers, "headers_not_judged": headers_nj,
+                   "internal_board_to_board": b2b,
+                   "flat_flex_by_listing": ffc_by_listing,
+                   "internal_module": modules, "old_header_names": old_hdr,
+                   "crystals": crystals, "barriers": barriers,
+                   "tag_connect": tagconnect, "not_judged": not_judged,
                    "clamps": sorted(clamps),
+                   "two_way_tvs": sorted(two_way),
                    "lines": lines}
 
 
@@ -1173,7 +2254,9 @@ def run(argv=None):
     viols, facts = check(pcb, cons, parts if parts.is_dir() else None)
     return checklib.report(
         SCRIPT, pcb, viols, checked=[facts],
-        nothing_to_judge=None if viols or facts["connectors"] else
+        not_judged=facts["not_judged"] or None,
+        nothing_to_judge=None if viols or facts["connectors"]
+        or facts["headers"] else
         "no external connector (a J, P, CN, X or USB ref, or constraints "
         "esd.connectors) on the board"), args.out
 

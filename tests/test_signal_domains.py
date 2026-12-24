@@ -12,16 +12,24 @@ knowledge, each with a quiet twin that differs only in the fault:
   74HC595's RCLK (storage clock, TI SCLS041) tied to a rail or held by a
   pull, a 74HC165's ~PL tied low; a latch pin on an unlisted part is
   not_judged;
-- an active-low ~{CS} into a 74HC573's active-high LE, and an active-low
+- an active-low ~{CS} into a 74HC573's active-high LE (also with its LE
+  drawn under an odd name and placed by the package's pin 11; quiet
+  driven high-true; a package with no pin table or a logic part the
+  table doesn't list is not_judged), and an active-low
   ~{ALERT} (TI TMP102, open drain) into a regulator's active-high EN,
   directly and through a buffer, quiet through a 74HC04;
 - two power-goods through a NAND into an active-high enable (quiet
   through an AND), two fault flags through an AND where the shutdown
-  needs an OR; a gate the table doesn't know is not_judged;
+  needs an OR; the same through 3, 4 and 8-input NAND and NOR gates
+  read by package pin (74HC10/27/20/30, CD4002B/4012B; quiet through a
+  74HC21); a gate the table doesn't know is not_judged;
 - a 5 V 74HC595 output into an RP2040 GPIO (IOVDD + 0.5 V abs max, RP2040
   datasheet 5.5.1, pin_abs_max.yaml);
 - a 3.3 V RP2040 output into a 5 V 74HC input (VIH 3.15 V at 4.5 V, TI
   SN74HC245 recommended operating conditions);
+- a two-bank MCU's 1.8 V port G (VDDIO2, ST DS11585 3.9.1,
+  io_groups.yaml) into a 3.3 V 74HC input, quiet with the bank on 3.3 V;
+  banks on several rails with no group row are not_judged;
 - an I2C line pulled to 5 V into an RP2040."""
 from __future__ import annotations
 
@@ -38,7 +46,7 @@ sys.path.insert(0, str(REPO / "scripts" / "lib"))
 import netlist_audit  # noqa: E402
 import signal_domains  # noqa: E402
 
-KINDS = ("polarity_", "idle_pull_asserted", "io_domain_",
+KINDS = ("polarity_", "idle_pull_asserted", "io_domain_", "io_series_drop",
          "latch_enable_held", "latch_enable_polarity",
          "drive_level_mismatch")
 
@@ -51,14 +59,15 @@ def _m(ref, pin, func="", ptype="passive"):
     return {"ref": ref, "pin": pin, "pintype": ptype, "pinfunction": func}
 
 
-def _audit(comps, nets, io_tolerance=None):
+def _audit(comps, nets, io_tolerance=None, pin_leakage=None):
     parsed = {"components": {r: {"value": v, "footprint": "",
                                  "libsource": ("", "")}
                              for r, v in comps.items()},
               "nets": nets}
     viol, facts = netlist_audit.audit(
         parsed, {}, None, pin_requirements=[], pin_states=[],
-        stock_symbols="", io_tolerance=io_tolerance or [])
+        stock_symbols="", io_tolerance=io_tolerance or [],
+        pin_leakage=pin_leakage)
     return [x for x in viol if x["kind"].startswith(KINDS)], facts
 
 
@@ -434,6 +443,126 @@ def test_a_driver_of_unknown_level_is_not_judged():
     assert any("latch_enable_polarity on LATCH" in x for x in nj), nj
 
 
+
+def test_a_marked_driver_of_any_name_asserts_low():
+    """An overbar, a leading '/' or a trailing '#' on a single-role driver
+    pin says it asserts low even when its stem is no control name (a
+    CPU's address or data strobe): into a transparent-high LE, a fault."""
+    for drv in ("~{AS}", "/DS", "AS#"):
+        hits, facts = _audit(*_drive("74HC573", "LE", drv))
+        assert _kinds(hits) == [("latch_enable_polarity", "error", ["U1"])], drv
+        assert "marked active low" in hits[0]["msg"], drv
+        assert facts["latch_drive_checked"] == 1
+
+
+def test_a_marked_driver_into_a_matching_enable_is_quiet():
+    assert _audit(*_drive("74HC259", "~{LE}", "~{AS}"))[0] == []
+    assert _audit(*_drive("74HC573", "LE", "~{AS}", inverter=True))[0] == []
+    # an overbarred logic or data output is a complement or a bus bit,
+    # not an asserted level: a flip-flop's ~{Q}, a gate's ~{Y} or ~{2Y},
+    # a data pin ~{D0}..~{D7}, a decoder's ~{Y0} (its select level comes
+    # from no table here, so it stays a data line, as before)
+    for drv in ("~{Q}", "~{Y}", "~{2Y}", "~{D0}", "~{D7}", "~{Y0}"):
+        hits, _ = _audit(*_drive("74HC573", "LE", drv))
+        assert hits == [], drv
+    # an inverter whose output pin is drawn ~{Y} turns a low ~{CS} high,
+    # the level a transparent-high LE wants
+    comps, nets = _drive("74HC573", "LE", "~{CS}", inverter=True)
+    nets["LATCH"][1] = _m("U4", "2", "~{Y}", "output")
+    hits, _ = _audit(comps, nets)
+    assert hits == []
+
+
+def test_an_overbarred_enable_driven_the_wrong_way_is_a_fault():
+    """74HC259 LE is active low only through its ~{LE} overbar; a plain
+    ALE asserts high into it."""
+    hits, _ = _audit(*_drive("74HC259", "~{LE}", "ALE"))
+    assert _kinds(hits) == [("latch_enable_polarity", "error", ["U1"])]
+
+
+def test_a_partly_overbarred_driver_is_not_judged():
+    for drv in ("~{A}S", "A~{S}"):
+        hits, facts = _audit(*_drive("74HC573", "LE", drv))
+        assert hits == [], drv
+        nj = facts["not_judged"]
+        assert any("latch_enable_polarity on LATCH" in x and
+                   "part of its name" in x for x in nj), (drv, nj)
+
+
+def test_a_partial_overbar_says_no_level():
+    from signal_domains import name_level, partial_bar
+    assert partial_bar("~{RE}SET") and name_level("~{RE}SET") is None
+    assert not partial_bar("~{CE}2") and name_level("~{CE}2") == ("select", "low")
+    assert not partial_bar("PC6/~{RESET}")
+
+SOIC20 = "Package_SO:SOIC-20W_7.5x12.8mm_P1.27mm"
+
+
+def _odd(value, name, drv, inverter=False, footprint=SOIC20):
+    """_drive with the latch pin (11) named NAME, which isn't a name the
+    family uses, on a symbol whose other pins carry their usual names."""
+    comps, nets = _drive(value, name, drv, inverter=inverter)
+    nets["D0"] = [_m("U1", "2", "D0", "input")]
+    nets["Q0"] = [_m("U1", "19", "Q0", "tri_state")]
+    return comps, nets, {"U1": footprint}
+
+
+def test_an_oddly_named_573_enable_is_placed_by_its_package_pin():
+    # a 573's LE is pin 11 in every leaded package (TI SCLS148); drawn
+    # 'STB' here, it is still the transparent-high enable
+    for name in ("STB", "EN", "LATCH"):
+        hits, facts = _audit_fp(*_odd("74HC573", name, "~{WR}"))
+        assert _kinds(hits) == [("latch_enable_polarity", "error", ["U1"])]
+        assert f"named '{name}' on its symbol, by its package pin table" \
+            in hits[0]["msg"]
+        assert facts["latch_drive_checked"] == 1
+
+
+def test_the_same_odd_enable_driven_high_true_is_quiet():
+    hits, facts = _audit_fp(*_odd("74HC573", "STB", "~{WR}", inverter=True))
+    assert hits == [] and facts["latch_drive_checked"] == 1
+    # WR drawn plain on a symbol that bars its ~{RD}: asserts high
+    hits, facts = _audit_fp(*_odd("74HC573", "STB", "WR"))
+    assert hits == [] and facts["latch_drive_checked"] == 1
+
+
+def test_an_odd_enable_with_no_pin_table_is_not_judged():
+    for value, fp in (("74HC573", "Package_DFN_QFN:QFN-20-1EP_4x4mm_P0.5mm"),
+                      ("74HC594", SOIC20)):
+        hits, facts = _audit_fp(*_odd(value, "STB", "~{WR}", footprint=fp))
+        assert hits == []
+        nj = [n for n in facts["not_judged"] if "can't be placed" in n]
+        assert len(nj) == 1 and "latch_enable_polarity" in nj[0], value
+        assert "none of its pin names" in nj[0]
+
+
+def test_a_latch_pin_on_an_unlisted_logic_part_is_not_judged():
+    hits, facts = _audit_fp(*_odd("74HC9999", "STB", "~{WR}"))
+    assert hits == []
+    assert any(n.startswith("latch_enable_polarity on LATCH") and
+               "no row says the part's enable level" in n
+               for n in facts["not_judged"]), facts["not_judged"]
+    # a port pin's line has no level to compare: nothing to list
+    hits, facts = _audit_fp(*_odd("74HC9999", "STB", "GPIO5"))
+    assert not [n for n in facts.get("not_judged", [])
+                if "no row says" in n]
+
+
+def test_the_package_table_places_a_259_and_a_4094():
+    # 74HC259 ~LE pin 14 (transparent low, TI SCLS134), CD4094B STROBE
+    # pin 1 (transparent high, TI SCHS052), both in 16-pin packages
+    for value, pin, drv in (("74HC259", "14", "WR"),
+                            ("CD4094B", "1", "~{WR}")):
+        comps, nets, fps = _odd(value, "X", drv,
+                                footprint="Package_DIP:DIP-16_W7.62mm")
+        for m in nets["LATCH"]:
+            if m["ref"] == "U1":
+                m["pin"] = pin
+        hits, facts = _audit_fp(comps, nets, fps)
+        assert _kinds(hits) == [("latch_enable_polarity", "error", ["U1"])], \
+            value
+
+
 # ---------------------------------------------------- drive_level_mismatch
 
 def _cross(tgt, via=None, drv="~{ALERT}", drv_type="open_collector",
@@ -442,7 +571,10 @@ def _cross(tgt, via=None, drv="~{ALERT}", drv_type="open_collector",
     driven by U2 (a TMP102) pin DRV, and with TWO by U3 (a second one)
     too. VIA puts a gate U4 between: 'buf' a 74LVC1G17 (A 2, Y 4), 'inv'
     a 74HC04 (1A, 1Y), 'nand'/'and'/'or' a 74HC00/08/32 gate 1 (1A, 1B,
-    1Y), 'unknown' a 74HC10 3-input NAND."""
+    1Y), 'unknown' a 74HC133 13-input NAND; the wide gates by pin number
+    only: 'nand3' a 74HC10, 'nor3' a 74HC27, 'nand4' a 74HC20, 'and4' a
+    74HC21, 'nor4' a CD4002B, 'nand4c' a CD4012B, 'nand8' a 74HC30. Two
+    sources alternate over the inputs."""
     comps = {"U1": "TPS62130", "U2": "TMP102", "U3": "TMP102"}
     nets = _rails(("U1", "1", "+3V3", "VIN"), ("U2", "4", "+3V3", "V+"),
                   ("U3", "4", "+3V3", "V+"))
@@ -458,13 +590,27 @@ def _cross(tgt, via=None, drv="~{ALERT}", drv_type="open_collector",
         "nand": ("74HC00", [("1", "1A"), ("2", "1B")], ("3", "1Y")),
         "and": ("74HC08", [("1", "1A"), ("2", "1B")], ("3", "1Y")),
         "or": ("74HC32", [("1", "1A"), ("2", "1B")], ("3", "1Y")),
-        "unknown": ("74HC10", [("1", "1A"), ("2", "1B")], ("12", "1Y")),
+        "unknown": ("74HC133", [("1", "A"), ("2", "B")], ("9", "Y")),
+        "nand3": ("74HC10", [("1", ""), ("2", ""), ("13", "")], ("12", "")),
+        "nor3": ("74HC27", [("3", ""), ("4", ""), ("5", "")], ("6", "")),
+        "nand4": ("74HC20", [(p, "") for p in ("1", "2", "4", "5")],
+                  ("6", "")),
+        "and4": ("74HC21", [(p, "") for p in ("9", "10", "12", "13")],
+                 ("8", "")),
+        "nor4": ("CD4002B", [(p, "") for p in ("2", "3", "4", "5")],
+                 ("1", "")),
+        "nand4c": ("CD4012B", [(p, "") for p in ("9", "10", "11", "12")],
+                   ("13", "")),
+        "nand8": ("74HC30", [(p, "") for p in
+                             ("1", "2", "3", "4", "5", "6", "11", "12")],
+                  ("8", "")),
     }[via]
     comps["U4"] = part
     nets["+3V3"].append(_m("U4", "14", "VCC", "power_in"))
     nets["CTL"] = [pin, _m("U4", out[0], out[1], "output")]
-    srcs = [a, b] if two else [a, a]
-    for (pn, fn), src in zip(ins, srcs):
+    srcs = [a, b] if two else [a]
+    for i, (pn, fn) in enumerate(ins):
+        src = srcs[i % len(srcs)]
         n = f"SRC_{src['ref']}"
         nets.setdefault(n, []).append(_m("U4", pn, fn, "input"))
         if src not in nets[n]:
@@ -511,8 +657,28 @@ def test_a_gate_the_table_does_not_know_is_not_judged():
     hits, facts = _audit(*_cross("EN", via="unknown"))
     assert hits == []
     nj = facts["not_judged"]
-    assert any("drive_level_mismatch on CTL" in x and "74HC10" in x
+    assert any("drive_level_mismatch on CTL" in x and "74HC133" in x
                for x in nj), nj
+
+
+def test_wide_gates_are_traced_by_their_package_pins():
+    # two power-goods (assert high) into an active-high enable: a NAND or
+    # NOR of any width turns them over, an AND passes them all-high
+    for via in ("nand3", "nand4", "nand4c", "nand8", "nor3", "nor4"):
+        hits, facts = _audit(*_cross("EN", via=via, drv="PG",
+                                     drv_type="output", two=True))
+        assert _kinds(hits) == [("drive_level_mismatch", "error", ["U1"])], via
+        assert not [n for n in facts.get("not_judged", [])
+                    if "drive_level_mismatch" in n], via
+    assert _audit(*_cross("EN", via="and4", drv="PG", drv_type="output",
+                          two=True))[0] == []
+    # an input the table names but the netlist leaves open is not_judged
+    comps, nets = _cross("EN", via="nand4", drv="PG", drv_type="output")
+    nets["SRC_U2"] = [x for x in nets["SRC_U2"] if x["pin"] != "5"]
+    hits, facts = _audit(comps, nets)
+    assert hits == []
+    assert any("input pin 5 isn't connected" in n
+               for n in facts["not_judged"]), facts["not_judged"]
 
 
 def test_a_nand_of_power_goods_into_an_active_high_enable_is_a_fault():
@@ -593,6 +759,19 @@ def test_3v3_output_into_a_5v_hc_input_is_a_warning():
     assert [(h["kind"], h["severity"]) for h in hits] == [
         ("io_domain_underdrive", "warning")]
     assert "3.50 V" in hits[0]["msg"]  # 3.15 * 5 / 4.5
+    assert (hits[0]["driver"], hits[0]["receiver"]) == ("U1", "U2")
+
+
+def test_the_finding_says_who_drives_when_refs_sort_the_other_way():
+    # refs come sorted, so only `driver` says which part is driving
+    comps, nets = _hc_into_rp2040()
+    swap = {"U1": "U9", "U2": "U2"}
+    comps = {swap[r]: v for r, v in comps.items()}
+    nets = {n: [dict(m, ref=swap.get(m["ref"], m["ref"])) for m in ms]
+            for n, ms in nets.items()}
+    (h,) = _audit(comps, nets)[0]
+    assert h["kind"] == "io_domain_overdrive" and h["refs"] == ["U2", "U9"]
+    assert (h["driver"], h["receiver"]) == ("U9", "U2")
     assert _audit(*_rp2040_into_hc("+3V3"), io_tolerance=[HC_ROW])[0] == []
 
 
@@ -619,7 +798,92 @@ def test_a_multi_rail_part_is_not_judged():
     nets["+5V"].append(_m("U2", "3", "VDD_X", "power_in"))
     nets["+3V3"] = [m for m in nets["+3V3"] if m["pin"] != "2"]
     nets["+5V"].append(_m("U2", "2", "IOVDD", "power_in"))
-    assert _audit(comps, nets)[0] == []
+    hits, facts = _audit(comps, nets)
+    assert hits == []
+    assert [n for n in facts["not_judged"] if "several rails" in n] == [
+        "io_domain_overdrive and io_domain_underdrive on U2 (RP2040): I/O "
+        "on several rails (3.3 V, 5 V), no group row says which pins each "
+        "one feeds (reference/io_groups.yaml), so its I/O isn't judged"]
+
+
+# --------------------------------------------- per-group I/O rails (io_groups)
+
+def _two_bank(value="STM32L496VG", bank_rail="+1V8", vdd="VDD",
+              bank="VDDIO2"):
+    """U1's port G pin PG5 (on BANK) and port A pin PA3 (on VDD) each drive
+    a U2 74HC245 input, U2 on +3V3: a 3.3 V-only input at VIH 2.31 V."""
+    comps = {"U1": value, "U2": "74HC245"}
+    nets = _rails(("U1", "11", "+3V3", vdd), ("U2", "20", "+3V3", "VCC"))
+    nets.setdefault(bank_rail, []).append(_m("U1", "12", bank, "power_in"))
+    nets["LINE_G"] = [_m("U1", "40", "PG5", "bidirectional"),
+                      _m("U2", "2", "A1", "input")]
+    nets["LINE_A"] = [_m("U1", "41", "PA3", "bidirectional"),
+                      _m("U2", "3", "A2", "input")]
+    return comps, nets
+
+
+def test_a_1v8_bank_into_a_3v3_only_input_is_reported():
+    hits, facts = _audit(*_two_bank(), io_tolerance=[HC_ROW])
+    assert [(h["kind"], h["severity"], h["driver"], h["receiver"])
+            for h in hits] == [
+        ("io_domain_underdrive", "warning", "U1", "U2")]
+    assert hits[0]["nets"] == ["LINE_G"]  # port A sits on VDD, 3.3 V
+    assert "at 1.8 V (io_groups.yaml STM32L496" in hits[0]["msg"]
+    assert not [n for n in facts.get("not_judged", []) if "several rails" in n]
+
+
+def test_the_same_bank_on_3v3_is_quiet():
+    hits, facts = _audit(*_two_bank(bank_rail="+3V3"),
+                         io_tolerance=[HC_ROW])
+    assert hits == []
+    assert not [n for n in facts.get("not_judged", []) if "several rails" in n]
+
+
+def test_a_two_bank_part_with_no_group_row_is_not_judged():
+    # a bank-numbered VDDIO2 with no row: the main VDD is its first bank
+    hits, facts = _audit(*_two_bank("MCU_TWO_BANK"), io_tolerance=[HC_ROW])
+    assert hits == []
+    assert [n for n in facts["not_judged"] if "several rails" in n] == [
+        "io_domain_overdrive and io_domain_underdrive on U1 (MCU_TWO_BANK): "
+        "I/O on several rails (1.8 V, 3.3 V), no group row says which pins "
+        "each one feeds (reference/io_groups.yaml), so its I/O isn't judged"]
+    # banks numbered from 0, each on its own rail: the same
+    comps, nets = _two_bank("FPGA_BANKS", vdd="VCCIO0", bank="VCCIO1")
+    hits, facts = _audit(comps, nets, io_tolerance=[HC_ROW])
+    assert hits == []
+    assert any("FPGA_BANKS" in n and "several rails" in n
+               for n in facts["not_judged"])
+    # all its banks on one rail: judged by it, no line
+    comps, nets = _two_bank("FPGA_BANKS", bank_rail="+3V3", vdd="VCCIO0",
+                            bank="VCCIO1")
+    hits, facts = _audit(comps, nets, io_tolerance=[HC_ROW])
+    assert hits == []
+    assert not [n for n in facts.get("not_judged", []) if "several rails" in n]
+
+
+def test_a_single_vddio_off_the_main_rail_is_still_its_io_rail():
+    # a part with one unnumbered VDDIO: its I/O swings to it, as before
+    hits, _ = _audit(*_two_bank("SENSOR_IO", bank="VDDIO"),
+                     io_tolerance=[HC_ROW])
+    assert [(h["kind"], sorted(h["nets"])) for h in hits] == [
+        ("io_domain_underdrive", ["LINE_A", "LINE_G"])]
+
+
+def test_every_group_row_cites_its_datasheet():
+    doc = yaml.safe_load((REPO / "reference" / "io_groups.yaml")
+                         .read_text(encoding="utf-8"))
+    assert doc["parts"]
+    for row in doc["parts"]:
+        assert set(row) <= {"mpn", "match", "unless", "groups", "source",
+                            "verified"}, row["mpn"]
+        re.compile(row["match"])
+        assert row["groups"]
+        for g in row["groups"]:
+            assert set(g) == {"supply", "pins"}, row["mpn"]
+            re.compile(g["supply"])
+            re.compile(g["pins"])
+        assert isinstance(row["verified"], bool), row["mpn"]
+        assert re.search(r"\d{4}-\d\d-\d\d", row["source"]), row["mpn"]
 
 
 def _i2c(pull_rail="+5V"):
@@ -768,3 +1032,95 @@ def test_a_nameless_part_reads_only_its_family_pin():
         "74HC166", "Package_DFN_QFN:DHVQFN-16-1EP_2.5x3.5mm_P0.5mm", "GND"))
     assert hits == []
     assert any("no pin names" in n for n in facts.get("not_judged", []))
+
+
+# ------------------------------------------------- series drop (gap 7)
+
+def _leak_row(ipd=50e-6, vih=2.0, verified=True, key="ipd"):
+    return {"mpn": "SENSOR_Y", "match": "^SENSOR_Y$", "verified": verified,
+            "source": "test datasheet table 6",
+            "pins": [{"pin": "^DIN$", key: ipd, "vih": vih,
+                      "source": "test datasheet table 6"}]}
+
+
+def _rp2040_through(ohm, pull=None):
+    """U1 RP2040 GPIO3 (3.3 V) through R3 into U2 SENSOR_Y DIN."""
+    comps = {"U1": "RP2040", "U2": "SENSOR_Y", "R3": ohm}
+    nets = _rails(("U1", "1", "+3V3", "IOVDD"), ("U2", "1", "+3V3", "VDD"))
+    nets["GP3"] = [_m("U1", "5", "GPIO3", "bidirectional"), _m("R3", "1")]
+    nets["DIN"] = [_m("R3", "2"), _m("U2", "3", "DIN", "input")]
+    if pull:
+        comps["R4"] = "100k"
+        nets["DIN"].append(_m("R4", "1"))
+        nets[pull].append(_m("R4", "2"))
+    return comps, nets
+
+
+def test_a_47k_series_resistor_starves_a_50ua_input():
+    # GAPS.md gap 7, RATE-27: ipd is the most the pin draws at any level,
+    # so at VIH it may still draw 50 uA: 3.3 - 47k x 50 uA = 0.95 V < VIH
+    # 2.0; the largest that works is (3.3 - 2.0) / 50 uA = 26k
+    hits, _ = _audit(*_rp2040_through("47k"), pin_leakage=[_leak_row()])
+    assert _kinds(hits) == [("io_series_drop", "warning", ["U1", "U2"])]
+    h = hits[0]
+    assert h["pin_v"] == 0.95 and h["vih_v"] == 2.0
+    assert h["r_max_ohm"] == 26000
+    assert "26 kohm" in h["msg"] and "R3" in h["msg"]
+
+
+def test_a_tpa3116_sdz_on_a_24v_rail_through_100k_warns():
+    # #1561: SDZ from a 3.3 V GPIO through 100k, the amplifier on 24 V.
+    # SLOS708G gives IIH 50 uA at VI = 2 V, so a pull-down scaled from
+    # the 24 V rail (480k) would pass it; the part may draw 50 uA at VIH
+    rows = [r for r in netlist_audit.load_pin_leakage()
+            if r["match"].startswith("^TPA3")]
+    comps, nets = _rp2040_through("100k")
+    comps["U2"] = "TPA3116D2"
+    nets["+3V3"] = [m for m in nets["+3V3"] if m["ref"] != "U2"]
+    nets["+24V"] = [_m("U2", "1", "PVCC", "power_in")]
+    nets["DIN"][-1] = _m("U2", "3", "SDZ", "input")
+    hits, _ = _audit(comps, nets, pin_leakage=rows)
+    assert _kinds(hits) == [("io_series_drop", "warning", ["U1", "U2"])]
+    assert hits[0]["r_max_ohm"] == 26000
+    comps["R3"] = "22k"
+    assert _audit(comps, nets, pin_leakage=rows)[0] == []
+
+
+def test_a_leakage_current_never_drives_the_pin_below_ground():
+    # a 50 uA leak through 100k: 3.3 - 5.0 would be -1.7 V; the pin is at 0
+    hits, _ = _audit(*_rp2040_through("100k"),
+                     pin_leakage=[_leak_row(key="leak")])
+    assert hits[0]["pin_v"] == 0.0 and hits[0]["r_max_ohm"] == 26000
+
+
+def test_a_series_resistor_under_the_limit_is_quiet():
+    assert _audit(*_rp2040_through("22k"),
+                  pin_leakage=[_leak_row()])[0] == []
+
+
+def test_leakage_counts_when_the_row_has_no_pull_down():
+    # 1 uA leakage: 1.3 V of margin allows 1.3 Mohm
+    row = _leak_row(ipd=1e-6, key="leak")
+    assert _audit(*_rp2040_through("100k"), pin_leakage=[row])[0] == []
+    hits, _ = _audit(*_rp2040_through("2.2M"), pin_leakage=[row])
+    assert [h["kind"] for h in hits] == ["io_series_drop"]
+
+
+def test_no_current_row_is_quiet():
+    assert _audit(*_rp2040_through("100k"), pin_leakage=[])[0] == []
+
+
+def test_a_divider_or_pull_on_the_input_is_not_judged():
+    for rail in ("GND", "+3V3"):
+        hits, facts = _audit(*_rp2040_through("100k", pull=rail),
+                             pin_leakage=[_leak_row()])
+        assert hits == []
+        assert any("io_series_drop" in n and "R4" in n
+                   for n in facts["not_judged"])
+
+
+def test_an_unverified_current_row_is_not_judged():
+    hits, facts = _audit(*_rp2040_through("100k"),
+                         pin_leakage=[_leak_row(verified=False)])
+    assert hits == []
+    assert facts.get("unverified_findings", 0) >= 1

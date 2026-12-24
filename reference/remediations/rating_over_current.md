@@ -16,6 +16,9 @@ A part carries more current than it is rated for at the board's ambient:
 ## Is it real?
 - The current is constraints power[].current_a on either of the part's nets: the worst-case
   continuous current, not the inrush. Check it is the current through this part.
+- A branch fuse off a shared rail carries its branch, not the rail: name it in `power[].loads`
+  (`"loads": {"F601": 0.5}`) on each of its nets that has a budget, at the worst-case current
+  of what it feeds. A net that doesn't name the fuse counts at its whole current_a.
 - The PPTC table is typical (Bourns MF-MSMF/MF-NSMF, Littelfuse PolySwitch chip devices).
   The part's own derating table wins: a waiver citing that table's figure at the ambient is
   the right answer when it holds.

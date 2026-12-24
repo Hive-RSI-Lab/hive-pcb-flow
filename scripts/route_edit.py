@@ -163,6 +163,14 @@ files never touched). Any failure leaves the original board byte-identical.
 Re-applying the same op list is idempotent: identical existing items are
 skipped ("exists"), absent removal uuids are no-ops ("absent").
 
+What the verify does NOT check (#1580): it proves each op's own item landed
+or went, nothing about its neighbours. An add_via (or add_track) that lands
+on another net's copper, inside clearance, too near another hole, or with
+nothing of its net to tie to exits 0. One run that added same-net companion
+vias on 57 one-via taps took drc_routed from pass to 51 errors (via_dangling,
+three VIN/GND shorts, clearance, hole-to-hole). Run drc_routed (or --refill
+and read the report's "drc" counts) after any op list that adds copper.
+
 Teardrops (#1144): KiCad keeps a teardrop as a zone with no uuid, rebuilt
 only by a refill, so a rip used to leave the track's drop behind as copper of
 its net. A remove that takes a track also takes each drop that track

@@ -24,6 +24,10 @@ for a digital victim, 1% for an analog one or a crystal.
   sets the margin, `c_in_pf` and `driver_ohm` the ends.
 - `sim_over_estimate` above 1 is normal for a receiver: the estimate takes matched
   ends, and an open far end doubles what arrives.
+- `si_sim_failed` on a pair (and a not_judged line) means a deck put more than
+  the swing on the victim: it ran away, so that orientation drew no hit
+  (#1728). Run `sim_si.py --xtalk --engine both` on the pair to see which
+  engine and orientation it was.
 
 ## Fix ladder
 1. Series-terminate the aggressor (R + R_drv ~ Z0): it launches half the swing,

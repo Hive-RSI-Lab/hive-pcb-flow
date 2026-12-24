@@ -663,6 +663,13 @@ def order_md(ws: Path, prof: dict, rows: list[dict], warn: list[str],
                  f"{', '.join(asm.get('distributors') or ['not published'])}."
                  " Check stock at the quote: hwde's live stock check covers "
                  "JLC/LCSC only.")
+        gs = asm.get("global_sourcing")
+        if gs:
+            L.append(f"- [ ] A part {meta.get('name')} doesn't stock "
+                     "(stock_check `global_sourcing`) comes through its "
+                     f"Global Sourcing or is consigned: {gs.get('terms')} "
+                     f"({gs.get('source')}). Pay only once the lead time "
+                     "suits the build.")
         consigned = [r.get("Designator") for r in rows
                      if "supplied" in (r.get("Instructions") or "").lower()]
         if consigned:

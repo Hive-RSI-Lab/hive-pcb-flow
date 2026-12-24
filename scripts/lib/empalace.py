@@ -430,7 +430,8 @@ def study(geo, ports, f_max, f_min=None, points=201, symmetric=False, excites=No
 def _post(reads, raw, spec, where, excites, freqs, f_max, n, symmetric) -> dict:
     """Palace's probes and port-S to S at the planes, both ways. No solve, so a
     kept run can be read again."""
-    lines = eb.feed_lines(reads, [p["dist"] for p in where["ports"]], freqs, f_max, symmetric)
+    lines = eb.feed_lines(reads, [p["dist"] for p in where["ports"]], freqs, f_max, symmetric,
+                          eb.feed_bounds(where["ports"]))
     vi = {e: [eb.feed_vi(reads[e][k], where["ports"][k]["dist"], freqs, lines[k]) for k in range(n)]
           for e in excites}
     wv = {e: [[((vi[e][k][m]["v"] + eb.ZREF * vi[e][k][m]["i"]) / 2,

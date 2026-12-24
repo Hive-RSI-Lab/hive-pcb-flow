@@ -44,6 +44,7 @@ import argparse
 import difflib
 import glob as globmod
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -72,7 +73,7 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
                      "plane_fed": "bool", "tap_current_a": "num",
                      "overrides": "overrides",
                      # switch-node rules (#924, #923 point 6)
-                     "min_width_mm": "num", "switch_node": "switch_node",
+                     "min_width_mm": "num", "max_length_mm": "num", "max_area_mm2": "num", "switch_node": "switch_node",
                      # check_kelvin sense taps (#936)
                      "sense_pads": "pad_map",
                      # check_current: the parts feeding the rail and each
@@ -88,6 +89,8 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
                      # mlcc_dcbias (#1067): effective output-capacitance
                      # floor, farads, judged on the derated parts
                      "min_cout": "num",
+                     # and its ceiling (gap 10)
+                     "max_cout": "num",
                      "f_max_mhz": "num", "edge_ns": "num",
                      "package": "package", "vrm": "vrm"},
     },
@@ -142,14 +145,31 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
     },
     "voltages": {
         "required": {"net": "str", "voltage": "num"},
-        # check_ratings (#500): a clamp on the rail bounds what a part sees
-        "optional": {"min": "num", "clamp_v": "num", "breakdown_v": "num"},
+        # check_ratings (#500): a clamp on the rail bounds what a part sees;
+        # max: the worst case netlist_audit's rating rules 19/39 judge (#1761)
+        "optional": {"min": "num", "clamp_v": "num", "breakdown_v": "num",
+                     "max": "num"},
     },
     # check_ratings (#1006): a connector pin's signal level where the
     # net carries no voltage (an off-board interface)
     "interface_levels": {
         "required": {"ref": "str", "max": "num"},
         "optional": {"min": "num", "pins": "str_list", "why": "str"},
+    },
+    # netlist_audit rule 41 line_input_headroom (#1572): the highest level
+    # an off-board line input's source sends, judged against an ADC's
+    # full scale
+    "line_inputs": {
+        "required": {"ref": "str"},
+        "optional": {"vrms": "num", "dbv": "num", "dbu": "num",
+                     "pins": "str_list", "why": "str"},
+    },
+    # sim_board (#1618): what an off-board connector's signal pins are
+    # driven with, for the power in a resistor on them
+    "input_drive": {
+        "required": {"ref": "str", "v_high": "num"},
+        "optional": {"v_low": "num", "duty": "num", "pins": "str_list",
+                     "why": "str"},
     },
     "voltage_pairs": {
         "required": {"a": "str", "b": "str", "voltage": "num"},
@@ -158,11 +178,21 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
     "thermal": {
         "required": {"ref": "str", "power_w": "num"},
         "optional": {"net": "str", "dt_c": "num", "min_vias": "num",
+                     "min_vias_in_pad": "num",
                      "airflow_lfm": "num", "airflow_m_s": "num",
                      "rating": "map", "theta_ja_c_w": "num",
                      "theta_source": "str", "slug": "str",
-                     "heatsink": "map", "tj_max_c": "num",
-                     "power_max_w": "num", "governor": "str"},
+                     "heatsink": "heatsink", "tj_max_c": "num",
+                     "power_max_w": "num", "governor": "str",
+                     "near_ok": "map", "rated": "map"},
+    },
+    "fet_switching": {
+        "required": {"refs": "str_or_list", "vds_v": "num",
+                     "current_a": "num", "fsw_khz": "num"},
+        "optional": {"vg_v": "num", "dead_ns": "num", "duty": "num",
+                     "rds_on_mohm": "num", "qg_nc": "num", "tr_ns": "num",
+                     "tf_ns": "num", "vf_v": "num", "theta_ja_c_w": "num",
+                     "tj_max_c": "num", "source": "str"},
     },
     "ripple": {
         "required": {"ref": "str", "irms_a": "num"},
@@ -219,6 +249,12 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
                      "mount": "mount", "mate_pcb": "str", "rotation": "num",
                      "net_map": "str_map", "cable": "cable"},
     },
+    # check_mate_pins (#1590): a single-row unkeyed plug whose shift by one
+    # pin or turn-round is already handled (a polarized housing, a diode)
+    "plug_notes": {
+        "required": {"ref": "str"},
+        "optional": {"shift": "str", "reverse": "str"},
+    },
 }
 # sections whose consumer stops on a key it doesn't know: no note/notes
 # prose there, and the unknown-key warning names the consumer
@@ -251,6 +287,9 @@ PLACEMENT: dict[str, dict[str, dict[str, str]]] = {
     # annealer never flips a pinned cluster.
     "sides": {"required": {"ref": "str", "side": "side"},
               "optional": {"reason": "str"}},
+    # a connector inside its cage: the place gate judges the pair by copper
+    "nested": {"required": {"outer": "str", "inner": "str"},
+               "optional": {"reason": "str"}},
     # a connector whose mate lies on the board (a display's flex tail):
     # check_mating holds it to this corridor instead of the edge rule
     "mates": {"required": {"ref": "str", "mate": "str",
@@ -274,7 +313,10 @@ CONTACTS = {"top", "bottom", "dual"}          # cablelib socket contact side
 ENTRIES = {"tabs", "leads"}                   # cablelib: where a cable enters
 # entries nested inside an entry: spec -> (kind, shape). A "list" holds
 # entries, an "object" is one, a "map" names each ({ref: entry}).
+MICROSTRIP = {"h_mm": "num", "h": "num", "er": "num", "epsilon_r": "num"}
+
 NESTED: dict[str, tuple[str, dict]] = {
+    "microstrip": ("object", {"required": {}, "optional": MICROSTRIP}),
     "overrides": ("list", OVERRIDE),
     # check_irdrop: the parts drawing the rail's current
     "sinks": ("list", {"required": {"ref": "str", "current_a": "num"},
@@ -302,6 +344,8 @@ NESTED: dict[str, tuple[str, dict]] = {
 }
 # object sections at the top level, linted like an entry
 TOP_OBJECTS: dict[str, dict] = {
+    "stackup": {"required": {}, "optional": {
+        **MICROSTRIP, "F.Cu": "microstrip", "B.Cu": "microstrip"}},
     "enclosure": {"required": {}, "optional": {
         "box_mm": "num_list", "stl": "str_or_list", "wall_mm": "num",
         "k_w_mk": "num", "material": "str", "tg_c": "num", "room_c": "num",
@@ -315,9 +359,14 @@ TOP_OBJECTS: dict[str, dict] = {
         "corridor_mm": "num", "corridor_v": "num",
         "victim_abs_max_v": "num_or_map", "interfaces": "str_map",
         "line_v": "num_or_map", "bipolar_v": "num_or_map"}},
+    # check_backfeed: connectors whose far end has no supply of its own
+    "backfeed": {"required": {}, "optional": {"load_only": "str_list"}},
     # check_power_path + sim_inrush: the USB PD contract the input carries
     "pd_source": {"required": {}, "optional": {"contract_a": "num",
                                                "contract_v": "num"}},
+    # sim_inrush: the cable a source is hot-plugged through
+    "hotplug": {"required": {}, "optional": {"cable_r_ohm": "num_or_list",
+                                             "cable_l_uh": "num_or_list"}},
     # teardroplib DEFAULTS: every key it takes, and no other
     "teardrops": {"required": {}, "optional": {
         "enabled": "bool", "required": "opt_bool", "vias": "bool",
@@ -341,7 +390,7 @@ SCHEMA_TOP_KEYS = set(SECTIONS) | set(TOP_OBJECTS) | TOP_NUMBERS | {
     "pin_modes", "io_supply", "ddr", "testpoints", "rf_match", "surge",
     "isolation", "mechanical", "transformers", "pinouts",
     "design_intent", "switched_loads", "rail_budget",
-    "connector_pinouts", "ldo_caps"}
+    "connector_pinouts", "ldo_caps", "mcu_clocks"}
 PROSE_KEYS = {"note", "notes"}
 ENVELOPE_ALIASES = {"power_constraints": "power",
                     "thermal_constraints": "thermal",
@@ -364,6 +413,8 @@ ANNOTATION_SUFFIXES = {"note", "notes", "reason", "comment", "source"}
 # check_mounting.MOUNTS_BY (tests/test_check_mounting.py keeps them equal)
 MOUNTS_BY = ("clip", "adhesive", "stack", "rail", "edge_card", "castellated",
              "cable", "none")
+# check_mounting.ORIGINS, kept equal the same way
+HOLE_ORIGINS = ("top_left", "bottom_left", "file")
 
 
 def _is_num(v) -> bool:
@@ -406,6 +457,8 @@ def _type_ok(spec: str, v) -> bool:
             for p in v)
     if spec == "num_list":
         return isinstance(v, list) and bool(v) and all(_is_num(x) for x in v)
+    if spec == "num_or_list":
+        return _is_num(v) or _type_ok("num_list", v)
     if spec == "str_or_list":
         return isinstance(v, str) or (
             isinstance(v, list) and bool(v)
@@ -418,11 +471,11 @@ def _type_ok(spec: str, v) -> bool:
         return isinstance(v, list) and all(
             isinstance(o, dict) and set(o) <= {"dx", "dy", "rot"}
             and all(_is_num(x) for x in o.values()) for o in v)
-    if spec == "switch_node":   # true, or {ref, layer, keep_away, keep_away_mm}
+    if spec == "switch_node":   # true, or the keys of shape
         if isinstance(v, bool):
             return True
         shape = {"ref": "str", "layer": "str", "keep_away": "str_list",
-                 "keep_away_mm": "num"}
+                 "keep_away_mm": "num", "hot_loop": "str_list"}
         return isinstance(v, dict) and all(
             k in shape and _type_ok(shape[k], x) for k, x in v.items())
     if spec == "pad_map":   # {"R113.1": "C114.1"}: REF.PAD to REF.PAD
@@ -433,6 +486,10 @@ def _type_ok(spec: str, v) -> bool:
         return isinstance(v, dict) and all(     # number/str/bool values
             isinstance(k, str) and (_is_num(x) or isinstance(x, (str, bool)))
             for k, x in v.items())
+    if spec == "heatsink":  # a flat map, and rect: the land it sits on
+        return isinstance(v, dict) and _type_ok(
+            "map", {k: x for k, x in v.items() if k != "rect"}) and (
+            "rect" not in v or _type_ok("rect", v["rect"]))
     if spec == "num_map":   # {ref: amps}
         return isinstance(v, dict) and all(_is_num(x) for x in v.values())
     if spec == "str_map":   # {net: mate net}
@@ -564,6 +621,17 @@ class _FileLint:
         for i, e in enumerate(value):
             self.entry(SECTIONS[name], e, f"{json_path}[{i}]",
                        STRICT.get(name))
+            if name == "voltages" and isinstance(e, dict) \
+                    and _is_num(e.get("max")) \
+                    and _is_num(e.get("voltage")) \
+                    and e["max"] < e["voltage"]:
+                # #1761: `max` is a positive rail's worst case, so one
+                # under `voltage` raises nothing and is likely a slip
+                self.add("warning", "max_below_voltage",
+                         f"{json_path}[{i}].max: {e['max']:g} is under its "
+                         f"voltage {e['voltage']:g}, so the rating rules "
+                         f"ignore it; `max` is for a positive rail's worst "
+                         f"case", f"{json_path}[{i}].max")
 
     def placement(self, value, json_path: str) -> None:
         if not isinstance(value, dict):
@@ -699,6 +767,32 @@ class _FileLint:
                              f"{path}: mechanical.module_standoff must be a "
                              "list of {refs: [A, ...], height_mm: number >= 0,"
                              " why: text}", path)
+                hl = val.get("height_limits", []) \
+                    if isinstance(val, dict) else None
+
+                def num(v):
+                    return (isinstance(v, (int, float))
+                            and not isinstance(v, bool) and math.isfinite(v))
+
+                if not isinstance(hl, list) or not all(
+                        isinstance(e, dict)
+                        and set(e) <= {"side", "max_mm", "rect", "why"}
+                        and e.get("side") in ("top", "bottom")
+                        and num(e.get("max_mm")) and e["max_mm"] >= 0
+                        and isinstance(e.get("why"), str) and e["why"].strip()
+                        and (e.get("rect") is None
+                             or (isinstance(e["rect"], list)
+                                 and len(e["rect"]) == 4
+                                 and all(num(v) for v in e["rect"])
+                                 and e["rect"][0] != e["rect"][2]
+                                 and e["rect"][1] != e["rect"][3]))
+                        for e in hl):
+                    # check_body_clash (#1622): the room an enclosure, a shim
+                    # or a heatsink leaves over each side
+                    self.add("error", "bad_type",
+                             f"{path}: mechanical.height_limits must be a "
+                             "list of {side: top|bottom, max_mm: number >= 0,"
+                             " rect?: [x1, y1, x2, y2], why: text}", path)
                 mnt = val.get("mounting") if isinstance(val, dict) else None
                 if mnt is not None and not (
                         isinstance(mnt, dict)
@@ -711,6 +805,31 @@ class _FileLint:
                              f"{path}: mechanical.mounting must be {{by: one "
                              f"of {', '.join(MOUNTS_BY)}, why: "
                              "text}", path)
+                cap = val.get("outline_max_mm") \
+                    if isinstance(val, dict) else None
+                if cap is not None and not (
+                        isinstance(cap, list) and len(cap) == 2
+                        and all(num(v) and v > 0 for v in cap)):
+                    # check_mounting (#1593): the size the brief caps
+                    self.add("error", "bad_type",
+                             f"{path}: mechanical.outline_max_mm must be "
+                             "[W, H], two numbers > 0", path)
+                pat = val.get("mounting_holes") \
+                    if isinstance(val, dict) else None
+                if pat is not None and not (
+                        isinstance(pat, dict)
+                        and pat.get("origin", "top_left") in HOLE_ORIGINS
+                        and isinstance(pat.get("holes"), list)
+                        and pat["holes"]
+                        and all(isinstance(h, dict) and num(h.get("x"))
+                                and num(h.get("y")) and num(h.get("drill_mm"))
+                                and h["drill_mm"] > 0
+                                for h in pat["holes"])):
+                    # check_mounting (#1593): where the case has its bosses
+                    self.add("error", "bad_type",
+                             f"{path}: mechanical.mounting_holes must be "
+                             "{holes: [{x, y, drill_mm > 0}, ...], origin?: "
+                             f"{'|'.join(HOLE_ORIGINS)}}}", path)
                 mh = val.get("mount_heights") \
                     if isinstance(val, dict) else None
                 if mh is not None and not (isinstance(mh, dict) and all(
@@ -751,7 +870,7 @@ class _FileLint:
                         and (name != "modules" or (
                             isinstance(e.get("is"), str) and e["is"]))
                         and (name != "swaps"
-                             or e.get("pair", "cc") in ("cc", "lr"))
+                             or e.get("pair", "cc") in ("cc", "lr", "bus"))
                         for e in rows)
                 if not isinstance(val, dict) or set(val) - {
                         "modules", "bus_unread", "swaps"} or not (
@@ -762,7 +881,7 @@ class _FileLint:
                              f"{path}: design_intent must be {{modules: "
                              "[{ref: U1, is: <part>, why: text}], "
                              "bus_unread: [{net: N, why: text}], "
-                             "swaps: [{ref: U1, pair?: cc|lr, why: text}]}",
+                             "swaps: [{ref: U1, pair?: cc|lr|bus, why: text}]}",
                              path)
             elif key == "connector_pinouts":
                 # netlist_audit rule 37 (#1217): a connector's own pin
@@ -787,11 +906,18 @@ class _FileLint:
                 if not (isinstance(val, list) and all(
                         isinstance(e, dict)
                         and isinstance(e.get("ref"), str)
-                        and isinstance(e.get("standard"), str)
+                        and (isinstance(e.get("standard"), str)
+                             or ("standard" not in e and "rated_a" in e))
+                        and (e.get("rated_a") is None or (
+                            isinstance(e["rated_a"], (int, float))
+                            and not isinstance(e["rated_a"], bool)
+                            and e["rated_a"] > 0
+                            and isinstance(e.get("source"), str)))
                         for e in val)):
                     self.add("error", "bad_type",
                              f"{path}: pinouts must be a list of "
-                             "{ref: J8, standard: <connector_pinouts row>}",
+                             "{ref: J8, standard: <connector_pinouts row>} "
+                             "or {ref: J1, rated_a: amps, source: text}",
                              path)
             elif key == "testpoints":
                 # check_testpoints (#470): probe rules and the nets in scope
@@ -844,7 +970,8 @@ class _FileLint:
                 if not (isinstance(val, (list, dict))):
                     self.add("error", "bad_type",
                              f"{path}: rf_match must be a list of {{load, "
-                             "zin | s1p, band_hz}}", path)
+                             "zin | s1p, band_hz, z_target, c_shunt}}",
+                             path)
             elif key == "surge":
                 # check_surge (#492): declared cable ports
                 ok = isinstance(val, dict) and isinstance(
@@ -856,6 +983,29 @@ class _FileLint:
                     self.add("error", "bad_type",
                              f"{path}: surge.ports must be {{ref: {{kind: "
                              "dc_power|signal|ethernet|mains, ...}}", path)
+                # #1634: a braking motor's bus; the values exit 2 there
+                regen = val.get("regen") if isinstance(val, dict) else None
+                if regen is not None and not (
+                        isinstance(regen, list) and all(
+                            isinstance(x, dict) and x.get("net")
+                            and "v_bus" in x and ("energy_j" in x or (
+                                "inertia_kgm2" in x and "max_rpm" in x))
+                            for x in regen)):
+                    self.add("error", "bad_type",
+                             f"{path}: surge.regen must be a list of {{net, "
+                             "v_bus, energy_j | inertia_kgm2 + max_rpm, ...}}",
+                             path)
+            elif key == "mcu_clocks":
+                # check_fw (#1643) validates its entries itself (exit 2)
+                if not (isinstance(val, list) and all(
+                        isinstance(x, dict) and x.get("ref")
+                        and x.get("clock") in ("hse", "lse")
+                        and x.get("mode", "crystal") in
+                        ("crystal", "bypass", "internal") for x in val)):
+                    self.add("error", "bad_type",
+                             f"{path}: mcu_clocks must be a list of {{ref, "
+                             "clock: hse|lse, mode: crystal|bypass|internal}}",
+                             path)
             elif key == "isolation":
                 # check_isolation (#353) validates the values itself (exit 2)
                 if not (isinstance(val, dict) and isinstance(

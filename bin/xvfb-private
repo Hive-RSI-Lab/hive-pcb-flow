@@ -39,7 +39,17 @@ cookie=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 : >"$auth"
 xauth -q -f "$auth" add :0 MIT-MAGIC-COOKIE-1 "$cookie" || exit 1
 mkfifo "$dir/displayfd" || exit 1
-Xvfb -displayfd 3 -nolisten tcp -auth "$auth" "${xargs[@]}" \
+# WSL 2 hands /tmp/.X11-unix to WSLg (a read-only link to its own sockets), so
+# Xvfb can't put its socket file there and dies with "Failed to find a socket
+# to listen on". Where that directory isn't the world-writable sticky one Xvfb
+# makes, listen only on Linux's abstract socket, which X clients try first.
+# (XVFB_PRIVATE_SOCKDIR stands in for /tmp/.X11-unix in the tests.)
+sockdir=${XVFB_PRIVATE_SOCKDIR:-/tmp/.X11-unix}
+listen=()
+if [ -L "$sockdir" ] || { [ -e "$sockdir" ] && ! { [ -d "$sockdir" ] && [ -w "$sockdir" ] && [ -k "$sockdir" ]; }; }; then
+	listen=(-nolisten unix)
+fi
+Xvfb -displayfd 3 -nolisten tcp "${listen[@]}" -auth "$auth" "${xargs[@]}" \
 	3>"$dir/displayfd" </dev/null >"$dir/log" 2>&1 &
 pid=$!
 # Xvfb writes the display number once it takes connections; if it dies first,

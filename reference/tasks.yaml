@@ -52,6 +52,8 @@
 #   netlist_exists     the exported netlist must exist
 #   gates_fresh:<g>    gate <g> must be pass AND hash-fresh AND unmarked (T7)
 #   no_open_issues     no open/fixing issues in state.json
+#   picture_ok:<n>     the person's answer to stop <n> (3 placement, 4
+#                      routing) stands for the board as it is
 #
 # Adding a verb: add it here + reference/recipes/<verb>.md. The tests enforce
 # that every script/flag/agent/gate/edit_class named here exists.
@@ -92,7 +94,7 @@ verbs:
           - note: "verify checks reported `skipped` were not run (no constraints
                    sidecar) - say so; do not report them as passes."
           - agent: verify-reviewer
-            tier: fable/high
+            tier: opus/xhigh
             why: "fresh-context judgment over the digest + renders + verify_all.json"
           - note: "A cold design review where the board earns one (your call,
                    never a gate): one fresh domain-reviewer per domain it has,
@@ -123,7 +125,7 @@ verbs:
           - note: "the verify check reports are {checks}/summary.json and
                    {checks}/<check>.json - give the reviewer that directory"
           - agent: verify-reviewer
-            tier: fable/high
+            tier: opus/xhigh
             why: "fresh context over verify_all.json + renders"
           - note: "A cold design review where the board earns one (your call,
                    never a gate): one fresh domain-reviewer per domain it has,
@@ -252,7 +254,7 @@ verbs:
         optional: true
         when: "the replacement part is not already sourced"
       - agent: schematic-block
-        tier: fable/medium
+        tier: opus/high
         why: "edit the symbol's Value/MPN/LCSC fields (schlib.py); footprint field
               too if the package changes - that makes it swap_part_new_fp"
       - gate: erc
@@ -301,7 +303,7 @@ verbs:
         why: "only when the part is not already in the project library"
         optional: true
       - agent: schematic-block
-        tier: fable/medium
+        tier: opus/high
         why: "add the symbol + wiring on the right sheet; keep the refdes free"
       - gate: erc
         why: "a floating pin or missing PWR_FLAG fails here, not later"
@@ -337,7 +339,7 @@ verbs:
       not: ['\bremove\b.*\b(track|trace|copper|via|stub|silk|label)\b']
     steps:
       - agent: schematic-block
-        tier: fable/medium
+        tier: opus/high
         why: "delete the symbol and heal the wiring (a dangling wire is an ERC error)"
       - gate: erc
       - do: "scripts/kc.py netlist {sch} --out {netlist}"
@@ -510,7 +512,7 @@ verbs:
     human_hold: 3
     args:
       qty: {kind: int, required: false, question: "How many boards?"}
-    preconditions: [workspace, board_exists, gates_fresh:dfm, no_open_issues]
+    preconditions: [workspace, board_exists, gates_fresh:dfm, no_open_issues, "picture_ok:4"]
     match:
       any: ['\border\b', '\bbuy\b', '\bpurchase\b', '\bquote\b', '\bcheckout\b',
             '\bsend .* to (jlc|the fab)\b', '\bget .* made\b', '\bplace the order\b']
@@ -596,7 +598,8 @@ verbs:
       - do: "scripts/check_observability.py --workspace {ws} --out {reports}/observability.json"
         why: "what the board can read about itself: the plan's self items come
               from here, the rest are bench items"
-      - note: "Write the bring-up plan before power: one item per first-spin
+      - note: "Write bringup/plan.md before the order (verify_release fails
+               without it), or finish it before power: one item per first-spin
                finding, contingency and could_stop_board fact, each with what is
                read and its limit (reference/first-spin.md, self-observation.md)."
       - note: "Run it unattended where the board allows (reference/remote-bringup.md):
@@ -744,7 +747,7 @@ verbs:
                   templates + commands). status checkpoint = the per-run cap
                   is spent: present it, never silently skip the gap"
           - agent: researcher
-            tier: fable/high
+            tier: opus/xhigh
             why: "web tools ONLY here, allowlisted (domains.yaml) and only
                   through research.py fetch (quarantine + ledger); reads
                   cited pages VISUALLY; writes draft records + envelope_note;
@@ -778,7 +781,7 @@ verbs:
                   the slots the cap left unopened - present those, never
                   silently drop them"
           - agent: researcher
-            tier: fable/high
+            tier: opus/xhigh
             why: "one instance per opened task (parallel is fine - tasks own
                   disjoint records; the ledger is per task)"
           - agent: research-second-reader
@@ -833,7 +836,7 @@ verbs:
         optional: true
         when: "a workspace is bound"
       - agent: learner
-        tier: fable/max
+        tier: opus/max
         why: "owns ONE stage's artifact set; loop = isolated stage agent on
               frozen input -> render -> owner grades -> classed artifact edit
               -> fresh re-run"
@@ -926,8 +929,13 @@ verbs:
               status checkpoint (exit 1) = the per-run cap is spent - present
               the unopened slots at H1, never silently truncate"
         when: "the P2 coverage report exited 1 (gap slots)"
+      - do: "scripts/knowledge.py --select --workspace {ws} --out {log}/select-P3.json"
+        why: "P3 does not wait for P2 research: the researchers below run in
+              the background while P3 starts with this select payload in the
+              part-sourcer's prompt; saved as the snapshot the P2 join's
+              --since compares against (new, changed and dropped records)"
       - agent: researcher
-        tier: fable/high
+        tier: opus/xhigh
         why: "one per opened task: allowlisted acquisition (research.py fetch
               -> research/sources quarantine + ledger), VISUAL page reads,
               page-cited draft records with envelope_note; research.py
@@ -941,15 +949,43 @@ verbs:
       - do: "scripts/research.py close --workspace {ws} --task <task>"
         why: "per task: validate clean + every record ruled -> workspace
               LEARNINGS entry + promotion queue (U6); --abandon --reason for
-              a cap-hit task with nothing usable"
+              a cap-hit task with nothing usable. One revise round only: a
+              record refuted again after one rewrite + re-read closes with
+              --accept-drafts (its decision names it), not a third round"
         when: "research tasks were opened"
       - do: "scripts/knowledge.py --coverage --workspace {ws} --phase P2 --out {log}/coverage-P2.json"
         why: "re-run after research: verified workspace records fold in
               (provisional at the approved floor); the H1 coverage summary is
               this report's covered / provisional / gap per slot"
         when: "research ran"
+      - do: "scripts/knowledge.py --select --workspace {ws} --since {log}/select-P3.json --phase P2 --out {log}/select-P3-join.json"
+        why: "the P2 join, in the BACKGROUND beside P4 (P4 starts once P3's
+              parts and library pass --screen) and before P4's gates and P3
+              exit: wait until every P2 research task is closed, re-run P2 coverage (the step above), then this. Under
+              the snapshot's keys it names new_ids, changed_ids (same id,
+              rewritten) and dropped_ids (refuted, withdrawn or deleted). Exit
+              1 = P2 research tasks still open (since.open_tasks lists them,
+              no records): wait and re-run; exit 2 = unreadable prior or
+              --out equal to --since"
+        when: "research ran"
+      - agent: part-sourcer
+        tier: sonnet/high
+        why: "re-check: the orchestrator writes RE-CHECK in the brief and
+              gives the first-pass inputs (architecture/, constraints,
+              operating points) plus parts.json, with only the join's new and
+              changed records as knowledge (dropped ones listed). Its test:
+              change a pick where, had this record been in your first pass,
+              you would have chosen differently. It ends with CHANGED: <ref/lcsc>, ...
+              or CHANGED: none; the orchestrator re-runs datasheet-extractor +
+              lead librarian pull + per-part librarian + --screen for changed parts, state.py edit --class
+              swap_part_*, and the sheet's agent swaps that one symbol (no
+              redraw), before P4's gates; P4 never waits for this step;
+              pad-geometry still blocks P4"
+        optional: true
+        when: "the --since select named new_ids, changed_ids or dropped_ids"
       - do: "scripts/knowledge.py --coverage --workspace {ws} --phase P3 --out {log}/coverage-P3.json"
-        why: "P3 exit: part slots join (each IC's datasheet extraction - a thin
+        why: "P3 exit, run at --screen beside P4's start (not after the P2
+              join): part slots join (each IC's datasheet extraction - a thin
               or empty layout_notes section is a detectable gap) with the
               blocks' operating points; same exit/mapping protocol as P2"
       - do: "scripts/research.py open --workspace {ws} --gaps {log}/coverage-P3.json --all --phase P3"
@@ -957,19 +993,34 @@ verbs:
               / app note -> part-level records); same caps, same checkpoint"
         when: "the P3 coverage report exited 1 (gap slots)"
       - agent: researcher
-        tier: fable/high
-        why: "per opened P3 task"
+        tier: opus/xhigh
+        why: "per opened P3 task, spawned in the BACKGROUND: P4 starts at
+              once (its part-level records feed P6/P7 spawns, never P4)"
         when: "research tasks were opened at P3"
       - agent: research-second-reader
         tier: opus/high
-        why: "per opened P3 task, fresh context"
+        why: "per opened P3 task, fresh context, background like its researcher"
         when: "research tasks were opened at P3"
-      - do: "scripts/research.py close --workspace {ws} --task <task>"
-        why: "per P3 task; then re-run coverage --phase P3 and record any slot
-              still gap as a state.py decision (designing under a coverage
-              gap is a decision, not an omission)"
-        when: "research tasks were opened at P3"
+      - agent: sim-analyst
+        tier: opus/high
+        why: "P3/P4: testbenches in kicad/sims/ for the analog blocks (values,
+              compensation, ripple, filter range) while a wrong value is
+              cheapest to fix; the P8 sim gate runs them. Run sim_due on the
+              exported netlist; one sim-analyst per regulator/amplifier/
+              analog part (SCOPE: its refs) spawned early when that part's
+              first-pass extractor returns (P3, BACKGROUND, SCOPE by
+              LCSC id, drafts in log/sim-drafts/, then returns) and
+              resumed with its refs after export (else at P4 START),
+              each capped at 2 benches"
+        when: "the board has a regulator, an amplifier or an analog input (sim_due.py)"
       - gate: erc
+      - gate: sim_due
+      - do: "scripts/research.py close --workspace {ws} --task <task>"
+        why: "the P3 join, after the P4 review and before P5: wait for the
+              background P3 research, close per task, then re-run coverage
+              --phase P3 and record any slot still gap as a state.py decision
+              (designing under a coverage gap is a decision, not an omission)"
+        when: "research tasks were opened at P3"
       - gate: place
       - do: "scripts/board_edit.py --pcb {pcb} --outline fit --margin 0.5 --workspace {ws} --out-report {reports}/board_edit-fit.json"
         why: "P6 close at a geometry-OUTPUT binding (U18 canonical / bounded):
@@ -997,5 +1048,15 @@ verbs:
         why: "P9 board guide: the owner-facing PDF at fab/<board>-guide.pdf via
               the pdf-material-builder skill. Non-blocking to gates, but a full
               run is not done without it"
+      - do: "scripts/upkeep.py draft --workspace {ws}"
+        why: "Upkeep: log/upkeep.json with tools_used filled from the reports;
+              never overwrites"
+      - note: "Upkeep (reference/upkeep.md): this board improves the tools
+               it used. Fix or generalise one that was wrong or too narrow,
+               build or file (`gap: ...` issue) the one you wished you had,
+               write the LEARNINGS entry, and record each in log/upkeep.json."
+      - do: "scripts/upkeep.py check --workspace {ws}"
+        why: "run-closing check: exit 1 until the upkeep record names an
+              improved or wished tool with a ref and a LEARNINGS heading"
       - recipe: order
         why: "P10 is the `order` recipe - same steps, same H5, same latch"

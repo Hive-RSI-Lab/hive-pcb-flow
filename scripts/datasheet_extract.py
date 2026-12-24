@@ -236,6 +236,11 @@ DATASHEET_SCHEMA: dict = {
                     # LDO's core pin): the datasheet's typical volts, which
                     # check_ratings puts on a net of decoupling only (#843)
                     "internal_v": {"type": "number"},
+                    # an output pin's own supply: the name of the power_in
+                    # pin its level comes from (an SDO on VSDO, an I/O bank
+                    # on VDDIO). check_ratings takes that pin's rail, not
+                    # the hull of every supply (k2271)
+                    "supply": {"type": "string", "minLength": 1},
                 },
             },
         },
@@ -408,6 +413,26 @@ DATASHEET_SCHEMA: dict = {
                               "enum": ["abs_max", "recommended"]},
                     "min": {"type": ["number", "string"]},
                     "max": {"type": ["number", "string"]},
+                    "ref": {"type": "string"},
+                    "source": {"type": "string"},
+                },
+            },
+        },
+        # check_ratings driver_uvlo_margin: a gate driver's undervoltage
+        # lockouts; check_rail_budget reset_threshold_in_range: any other
+        # part's lockout, brown-out or reset release threshold. rising_max_v: the highest supply (min/typ/max column's
+        # max) at which the lockout releases; ref: the pin it is measured
+        # from when that is not ground (HB's lockout, ref HS).
+        "uvlo": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["pins", "rising_max_v"],
+                "additionalProperties": False,
+                "properties": {
+                    "pins": {"type": "array", "items": {"type": "string"},
+                             "minItems": 1},
+                    "rising_max_v": {"type": "number", "exclusiveMinimum": 0},
                     "ref": {"type": "string"},
                     "source": {"type": "string"},
                 },

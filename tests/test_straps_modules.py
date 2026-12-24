@@ -14,9 +14,17 @@ import check_straps  # noqa: E402
 
 
 def _board(tmp_path, comps: dict, nets: dict) -> dict:
-    """comps {ref: value}; nets {name: [(ref, pin, pinfunction)]}: the
-    check's JSON for that netlist on an empty board."""
-    c = " ".join(f'(comp (ref "{r}") (value "{v}"))' for r, v in comps.items())
+    """comps {ref: value, or (value, lib_id, footprint)}; nets {name:
+    [(ref, pin, pinfunction)]}: the check's JSON for that netlist on an
+    empty board."""
+    def comp(r, v):
+        v, lib, fp = (v, "", "") if isinstance(v, str) else v
+        lib, part = lib.split(":") if lib else ("", "")
+        return (f'(comp (ref "{r}") (value "{v}")'
+                + (f' (footprint "{fp}")' if fp else "")
+                + (f' (libsource (lib "{lib}") (part "{part}"))' if part
+                   else "") + ")")
+    c = " ".join(comp(r, v) for r, v in comps.items())
     n = []
     for i, (name, nodes) in enumerate(nets.items()):
         nd = " ".join(f'(node (ref "{r}") (pin "{p}") (pinfunction "{f}") '
@@ -50,11 +58,13 @@ def _esp8266(tmp_path, value="ESP-WROOM-02", io15_to="GND", en_to="+3V3",
     """An ESP8266 part: IO15 through R1 10k to io15_to, EN through R2 10k
     to en_to, IO0 through R3 10k to io0_to, IO2 bare (None = floating)."""
     io15, io0, io2, en = names
-    comps = {"U1": value, "R1": "10k", "R2": "10k", "R3": "10k"}
+    # TP1 and TP2: a way in to the bootloader and to reset (#1633)
+    comps = {"U1": value, "R1": "10k", "R2": "10k", "R3": "10k",
+             "TP1": "EN", "TP2": "IO0"}
     nets = {"+3V3": [("U1", "1", "3V3")], "GND": [("U1", "9", "GND")],
             "/IO15": [("U1", "15", io15), ("R1", "1", "")],
-            "/EN": [("U1", "3", en), ("R2", "1", "")],
-            "/IO0": [("U1", "18", io0), ("R3", "1", "")],
+            "/EN": [("U1", "3", en), ("R2", "1", ""), ("TP1", "1", "")],
+            "/IO0": [("U1", "18", io0), ("R3", "1", ""), ("TP2", "1", "")],
             "/IO2": [("U1", "17", io2)]}
     for ref, rail, net in (("R1", io15_to, "/IO15"), ("R2", en_to, "/EN"),
                            ("R3", io0_to, "/IO0")):
@@ -81,6 +91,9 @@ def test_planted_wroom02_gpio15_pulled_up_fails(tmp_path):
     (v,) = _kinds(_esp8266(tmp_path, io15_to="+3V3"))["strap_level"]
     assert v["strap"] == "IO15" and v["severity"] == "error"
     assert "SDIO" in v["msg"]
+    # the resistor that sets the level is named apart from the refs, which
+    # stay the controller's (the sweep keys a finding on its refs)
+    assert v["pull_refs"] == ["R1"] and v["refs"] == ["U1"]
 
 
 def test_planted_wroom02_gpio0_pulled_down_fails(tmp_path):
@@ -94,6 +107,8 @@ def test_bare_esp8266ex_floating_gpio15_and_en_fail(tmp_path):
     p = _esp8266(tmp_path, value="ESP8266EX", io15_to=None, en_to=None,
                  names=("MTDO", "GPIO0", "GPIO2", "CHIP_EN"))
     assert {v["strap"] for v in _kinds(p)["strap_level"]} == {"IO15", "EN"}
+    # floating: no resistor sets them
+    assert all(v["pull_refs"] == [] for v in _kinds(p)["strap_level"])
 
 
 def test_esp12f_floating_straps_are_not_judged(tmp_path):
@@ -122,10 +137,14 @@ def test_esp_psram_is_no_mcu(tmp_path):
 
 
 def _s2(tmp_path, io45_to):
-    comps = {"U1": "ESP32-S2-WROOM", "R1": "10k", "R2": "10k"}
+    # EN: 10 k and 1 uF, Espressif's RC delay (enable_rc, #1571)
+    # SW1: the reset button; IO0 isn't drawn (#1633)
+    comps = {"U1": "ESP32-S2-WROOM", "R1": "10k", "R2": "10k", "C1": "1u",
+             "SW1": "RESET"}
     nets = {"+3V3": [("U1", "2", "3V3"), ("R2", "2", "")],
-            "GND": [("U1", "1", "GND")],
-            "/EN": [("U1", "45", "EN"), ("R2", "1", "")],
+            "GND": [("U1", "1", "GND"), ("C1", "2", ""), ("SW1", "2", "")],
+            "/EN": [("U1", "45", "EN"), ("R2", "1", ""), ("C1", "1", ""),
+                    ("SW1", "1", "")],
             "/IO45": [("U1", "38", "IO45"), ("R1", "1", "")]}
     nets[io45_to].append(("R1", "2", ""))
     return _board(tmp_path, comps, nets)
@@ -178,7 +197,8 @@ def test_pico_is_judged_not_unknown(tmp_path):
 def test_pico_2_is_not_taken_for_an_rp2040(tmp_path):
     kb = check_straps.load_kb()
     for val in ("Pico 2", "Pico2", "Pico_2W", "RaspberryPi_Pico2"):
-        assert not any(r["_match"].search(val) for r in kb["mcus"]), val
+        hits = [r["family"] for r in kb["mcus"] if r["_match"].search(val)]
+        assert hits == ["Raspberry Pi Pico 2"], (val, hits)
     for val in ("Pico", "Pico W", "Pico_W", "RaspberryPi_Pico_W",
                 "Pico-1 ROM"):
         assert any(r["family"] == "Raspberry Pi Pico"
@@ -191,3 +211,365 @@ def test_mdbt50q_is_judged_with_no_straps(tmp_path):
     assert p["violations"] == [], p["violations"]
     seen = p["checked"][0]
     assert seen["mcus"] == ["U1"] and seen["mcus_unknown"] == []
+
+
+def _esp_io9(tmp_path, value, io9_to):
+    """An ESP32-H2 / C2 with IO9 (BOOT) through R1 10k to io9_to (None:
+    bare) and EN pulled up."""
+    comps = {"U1": value, "R1": "10k", "R2": "10k"}
+    nets = {"+3V3": [("U1", "1", "VDD3P3"), ("R2", "2", "")],
+            "GND": [("U1", "2", "GND")],
+            "/EN": [("U1", "3", "CHIP_EN"), ("R2", "1", "")],
+            "/IO9": [("U1", "9", "GPIO9"), ("R1", "1", "")]}
+    if io9_to:
+        nets[io9_to].append(("R1", "2", ""))
+    else:
+        del comps["R1"]
+        nets["/IO9"].remove(("R1", "1", ""))
+    return _board(tmp_path, comps, nets)
+
+
+def test_esp32_h2_and_c2_boot_pin_pulled_up_passes(tmp_path):
+    for i, value in enumerate(("ESP32-H2-MINI-1", "ESP32-C2", "ESP8684H2")):
+        d = tmp_path / str(i)
+        d.mkdir()
+        for to in ("+3V3", None):
+            p = _esp_io9(d, value, to)
+            seen = p["checked"][0]
+            assert seen["mcus"] == ["U1"] and seen["mcus_unknown"] == [], \
+                value
+            assert "strap_level" not in _kinds(p), (value, p["violations"])
+
+
+def test_planted_esp32_h2_and_c2_boot_pin_pulled_down_fails(tmp_path):
+    """IO9 low at reset boots the ROM's download mode, not the flash."""
+    for i, value in enumerate(("ESP32-H2", "ESP32-C2")):
+        d = tmp_path / str(i)
+        d.mkdir()
+        (v,) = _kinds(_esp_io9(d, value, "GND"))["strap_level"]
+        assert v["strap"] == "IO9" and v["severity"] == "error", value
+
+
+def _rp2350(tmp_path, value="RP2350A", ss_to=None, ce_part=False,
+            ce_vcc=None):
+    """An RP2350 with QSPI_SS through R1 10k to ss_to (None: bare, the
+    chip's own pull-up holds it) and, with ce_part, GPIO9 on U2's ~CE.
+    ce_vcc wires U2's VCC: "rail" on +3V3; "socket" on /VHOST, which feeds
+    +5V through D1's anode (a host's ROM socket drawn as the EPROM);
+    "cathode" on /VMEM, fed from +5V through D1 (an OR-ed memory supply)."""
+    # TP1 and TP2: a way in to reset and BOOTSEL (#1633)
+    comps = {"U1": value, "R1": "10k", "TP1": "RUN", "TP2": "BOOTSEL"}
+    nets = {"+3V3": [("U1", "1", "IOVDD")], "GND": [("U1", "61", "GND")],
+            "/RUN": [("U1", "26", "RUN"), ("TP1", "1", "")],
+            "/QSPI_SS": [("U1", "60", "QSPI_SS"), ("R1", "1", ""),
+                         ("TP2", "1", "")]}
+    if ss_to:
+        nets[ss_to].append(("R1", "2", ""))
+    else:
+        del comps["R1"]
+        nets["/QSPI_SS"].remove(("R1", "1", ""))
+    if ce_part:
+        comps["U2"] = "AT28C64"
+        nets["/CE"] = [("U1", "13", "GPIO9"), ("U2", "20", "~{CE}")]
+    if ce_vcc == "rail":
+        nets["+3V3"].append(("U2", "28", "VCC"))
+    elif ce_vcc in ("socket", "cathode"):
+        comps["D1"] = "1N5819WS"
+        far, near = ("A", "K") if ce_vcc == "socket" else ("K", "A")
+        pins = {"A": "2", "K": "1"}
+        vnet = "/VHOST" if ce_vcc == "socket" else "/VMEM"
+        nets[vnet] = [("U2", "28", "VCC"), ("D1", pins[far], far)]
+        nets["+5V"] = [("D1", pins[near], near)]
+    return _board(tmp_path, comps, nets)
+
+
+def test_rp2350_qspi_ss_bare_passes(tmp_path):
+    p = _rp2350(tmp_path)
+    assert p["violations"] == [], p["violations"]
+    seen = p["checked"][0]
+    assert seen["mcus"] == ["U1"] and seen["mcus_unknown"] == []
+
+
+def test_planted_rp2350_qspi_ss_pulled_down_fails(tmp_path):
+    """QSPI_SS low at reset enters the BOOTSEL USB boot, not the flash."""
+    (v,) = _kinds(_rp2350(tmp_path, ss_to="GND"))["strap_level"]
+    assert v["strap"] == "QSPI_SS" and v["severity"] == "error"
+
+
+def test_planted_rp2350_gpio_pull_down_enables_a_part(tmp_path):
+    """Every RP2350 GPIO is pulled down from reset: an active-low enable
+    on one reads low and the part is on before firmware runs."""
+    (v,) = _kinds(_rp2350(tmp_path, ce_part=True))["load_on_at_reset"]
+    assert v["pin"] == "IO9"
+
+
+def test_planted_eprom_on_a_rail_with_ce_pulled_low_fails(tmp_path):
+    """A real EPROM powered from a board rail, ~CE on a GPIO the RP2350
+    pulls down at reset: it is selected before firmware runs (#1774's
+    loud twin)."""
+    (v,) = _kinds(_rp2350(tmp_path, ce_part=True,
+                          ce_vcc="rail"))["load_on_at_reset"]
+    assert v["refs"] == ["U1", "U2"]
+
+
+def test_planted_eprom_on_an_ored_supply_still_fails(tmp_path):
+    """A memory fed through a diode's cathode is still a load here."""
+    (v,) = _kinds(_rp2350(tmp_path, ce_part=True,
+                          ce_vcc="cathode"))["load_on_at_reset"]
+    assert v["refs"] == ["U1", "U2"]
+
+
+def test_host_rom_socket_drawn_as_an_eprom_passes(tmp_path):
+    """#1774: the EPROM symbol stands for the host's ROM socket. Its VCC
+    feeds the board through a diode's anode, so the host drives ~CE and
+    nothing on the board is switched on by the RP2350's reset pull."""
+    p = _rp2350(tmp_path, ce_part=True, ce_vcc="socket")
+    assert "load_on_at_reset" not in _kinds(p), p["violations"]
+
+
+def test_pico_2_is_judged_as_an_rp2350(tmp_path):
+    p = _pico(tmp_path, value="RaspberryPi_Pico2")
+    seen = p["checked"][0]
+    assert seen["mcus"] == ["U1"] and seen["mcus_unknown"] == []
+    # GPIO26 pulled down holds Q1 off, as on the Pico
+    assert "load_on_at_reset" not in _kinds(p)
+
+
+# MCUs found past the start of the Value (a type word first, the family
+# only in the symbol or footprint name), and parts with no row named as such
+
+
+def test_planted_module_after_type_word_gpio15_pulled_up_fails(tmp_path):
+    """Planted fault: "WiFi module ESP-12F" is the ESP-12F, so its GPIO15
+    pulled up is judged (it read as no MCU while only the Value's start
+    was matched)."""
+    p = _esp8266(tmp_path, value="WiFi module ESP-12F", io15_to="+3V3")
+    (v,) = _kinds(p)["strap_level"]
+    assert v["strap"] == "IO15" and v["severity"] == "error"
+    assert p["checked"][0]["mcus"] == ["U1"]
+
+
+def test_module_after_type_word_strapped_right_passes(tmp_path):
+    """Quiet twin: the same module with GPIO15 pulled down."""
+    for value in ("WiFi module ESP-12F", "Module, ESP-12F"):
+        d = tmp_path / str(len(value))
+        d.mkdir()
+        p = _esp8266(d, value=value)
+        assert p["violations"] == [], (value, p["violations"])
+        seen = p["checked"][0]
+        assert seen["mcus"] == ["U1"] and seen["mcus_unknown"] == []
+
+
+def test_family_letters_inside_a_longer_word_stay_unmatched(tmp_path):
+    """Quiet twin: a plain part whose Value holds the letters "ESP-12F"
+    inside a longer word is no ESP-12F and no MCU."""
+    p = _board(tmp_path, {"U4": "Buffer PRESP-12F", "R1": "10k"},
+               {"+3V3": [("U4", "5", "VCC"), ("R1", "2", "")],
+                "GND": [("U4", "3", "GND")],
+                "/A": [("U4", "2", "A"), ("R1", "1", "")],
+                "/Y": [("U4", "4", "Y")]})
+    assert p["violations"] == [], p["violations"]
+    seen = p["checked"][0]
+    assert seen["mcus"] == [] and seen["mcus_unknown"] == []
+    assert p["nothing_to_judge"] == "no MCU on the board"
+
+
+def test_module_found_by_symbol_or_footprint_name(tmp_path):
+    """A Value that names no family: the symbol (lib_id) or the footprint
+    says ESP-12F, and the part has its strap pins, so the planted GPIO15
+    pull-up is judged."""
+    for value in (("WiFi", "RF_Module:ESP-12F", ""),
+                  ("WiFi", "", "RF_Module:ESP-12E")):
+        d = tmp_path / ("lib" if value[1] else "fp")
+        d.mkdir()
+        p = _esp8266(d, value=value, io15_to="+3V3")
+        (v,) = _kinds(p)["strap_level"]
+        assert v["strap"] == "IO15", value
+
+
+def test_family_name_without_its_strap_pins_is_no_row_not_a_guess(tmp_path):
+    """A chip named after a family it isn't (a USB-UART "for ESP32-C3")
+    has none of that row's strap pins: not judged as that MCU, and the
+    coverage line says no row rather than no MCU."""
+    p = _board(tmp_path, {"U2": "USB-UART for ESP32-C3"},
+               {"+3V3": [("U2", "16", "VCC")], "GND": [("U2", "1", "GND")],
+                "/TX": [("U2", "2", "TXD")], "/RX": [("U2", "3", "RXD")]})
+    seen = p["checked"][0]
+    assert seen["mcus"] == [] and seen["mcus_unknown"] == ["U2"]
+    assert "strap_level" not in _kinds(p)
+    assert p["nothing_to_judge"].startswith(
+        "reference/reset_states.yaml has no row for U2 (")
+
+
+def test_part_with_boot_pins_and_no_row_is_no_row_not_no_mcu(tmp_path):
+    """A U part with an MCU's boot pins (BOOT0; IO0 with EN) and a Value
+    no row or mcu_like knows is reported as no row; a regulator's EN and a
+    quad-SPI flash's IO0 alone are not boot pins."""
+    p = _board(tmp_path, {"U3": "XY1234", "U5": "AP2112K-3.3",
+                          "U6": "W25Q32JV"},
+               {"+3V3": [("U3", "1", "VDD"), ("U5", "5", "VOUT"),
+                         ("U6", "8", "VCC")],
+                "GND": [("U3", "2", "VSS"), ("U5", "2", "GND"),
+                        ("U6", "4", "GND")],
+                "/B0": [("U3", "3", "BOOT0")],
+                "/EN": [("U5", "3", "EN")],
+                "/D0": [("U6", "5", "DI/IO0")]})
+    seen = p["checked"][0]
+    assert seen["mcus"] == [] and seen["mcus_unknown"] == ["U3"]
+    assert p["nothing_to_judge"] == ("reference/reset_states.yaml has no row "
+                                     "for U3 (XY1234; strap pins BOOT0)")
+    (v,) = _kinds(p)["mcu_unknown"]
+    assert v["refs"] == ["U3"]
+
+
+def test_sam3_sam4_and_arduino_sku_are_no_row_not_no_mcu(tmp_path):
+    """A SAM4L MCU and an Arduino module named by its SKU have no row: the
+    coverage line says so. A SAM2695 (a synth chip, not a SAM3/SAM4) stays
+    out."""
+    p = _board(tmp_path, {"U2": "SAM4LC8A", "U9": "SAM2695",
+                          "A1": "ABX00027"},
+               {"+3V3": [("U2", "1", "VDDIN"), ("U9", "1", "DVDD"),
+                         ("A1", "1", "+3V3")],
+                "GND": [("U2", "2", "GND"), ("U9", "2", "DVSS"),
+                        ("A1", "2", "GND")]})
+    seen = p["checked"][0]
+    assert seen["mcus"] == [] and seen["mcus_unknown"] == ["A1", "U2"]
+    assert p["nothing_to_judge"].startswith(
+        "reference/reset_states.yaml has no row for A1 (ABX00027")
+
+
+# dev-board carriers: the whole board drawn as one part, its pins named as
+# the header prints them (D0.., A0, RX/TX, RST, 3V3/5V/VIN)
+
+def _d1mini(tmp_path, value="WeMos D1 mini", d8_to=None, ohm="10k",
+            lib="", fp=""):
+    """A D1-mini-style carrier A1: D8 (GPIO15) through R1 to d8_to (None:
+    no resistor, D8 left open), D3/D4 bare."""
+    comps = {"A1": (value, lib, fp) if lib or fp else value, "R1": ohm}
+    nets = {"+3V3": [("A1", "8", "3V3")], "GND": [("A1", "9", "GND")],
+            "+5V": [("A1", "10", "5V")],
+            "/RST": [("A1", "1", "RST")], "/A0": [("A1", "2", "A0")],
+            "/D3": [("A1", "13", "D3")], "/D4": [("A1", "14", "D4")],
+            "/D8": [("A1", "16", "D8")], "/D1": [("A1", "5", "D1")],
+            "/TX": [("A1", "22", "TX")], "/RX": [("A1", "21", "RX")]}
+    if d8_to:
+        nets["/D8"].append(("R1", "1", ""))
+        nets[d8_to].append(("R1", "2", ""))
+    else:
+        del comps["R1"]
+    return _board(tmp_path, comps, nets)
+
+
+def test_d1mini_d8_pulled_high_is_strap_level(tmp_path):
+    """D8 is GPIO15 behind the board's 10k pull-down: a 10k pull-up on it
+    leaves the strap mid-rail, and a 1k one pulls it high, so a flash boot
+    is not certain."""
+    for ohm in ("10k", "1k"):
+        d = tmp_path / ohm
+        d.mkdir()
+        p = _d1mini(d, d8_to="+3V3", ohm=ohm)
+        (v,) = _kinds(p)["strap_level"]
+        assert v["strap"] == "IO15" and v["refs"] == ["A1"], ohm
+        assert "pin 16" in v["msg"]
+        assert p["checked"][0]["mcus"] == ["A1"]
+
+
+def test_d1mini_d8_low_or_open_passes(tmp_path):
+    """The quiet twins: D8 pulled low, or left open (the board's own 10k
+    pull-down holds it low); D3/D4 open sit on the board's pull-ups."""
+    for to in ("GND", None):
+        d = tmp_path / (to or "open")
+        d.mkdir()
+        p = _d1mini(d, d8_to=to)
+        assert p["violations"] == [], (to, p["violations"])
+        seen = p["checked"][0]
+        assert seen["mcus"] == ["A1"]
+        assert "nothing_to_judge" not in p
+        io15 = next(f for f in seen["straps"] if f["strap"] == "IO15")
+        assert io15["pin"] == "16"
+
+
+def test_d1mini_found_by_symbol_or_footprint_name(tmp_path):
+    """A Value that names no board ("WiFi"): the symbol or footprint names
+    the D1 mini, so it is found and the planted D8 pull-up judged."""
+    for lib, fp in (("MCU_Module:WeMos_D1_mini", ""),
+                    ("", "Module:WEMOS_D1_mini_light")):
+        d = tmp_path / ("lib" if lib else "fp")
+        d.mkdir()
+        p = _d1mini(d, value="WiFi", d8_to="+3V3", ohm="1k", lib=lib, fp=fp)
+        if fp:   # a D1 mini lite is another board: no row, not a guess
+            assert p["checked"][0]["mcus"] == []
+            assert p["checked"][0]["mcus_unknown"] == ["A1"]
+            continue
+        (v,) = _kinds(p)["strap_level"]
+        assert v["strap"] == "IO15"
+
+
+def test_nodemcu_and_devkitc_carriers_are_found(tmp_path):
+    """A NodeMCU's D8 and an ESP32-DevKitC's IO12 pulled high are judged
+    through the carrier rows; neither is "no MCU"."""
+    d = tmp_path / "nodemcu"
+    d.mkdir()
+    p = _d1mini(d, value="NodeMCU v3", d8_to="+3V3", ohm="1k")
+    (v,) = _kinds(p)["strap_level"]
+    assert v["strap"] == "IO15"
+    d = tmp_path / "devkitc"
+    d.mkdir()
+    p = _board(d, {"U1": "ESP32-DevKitC", "R1": "1k"},
+               {"+3V3": [("U1", "1", "3V3"), ("R1", "2", "")],
+                "GND": [("U1", "14", "GND")],
+                "/EN": [("U1", "2", "EN")], "/IO0": [("U1", "25", "IO0")],
+                "/IO12": [("U1", "13", "IO12"), ("R1", "1", "")]})
+    assert p["checked"][0]["mcus"] == ["U1"]
+    assert "IO12" in {v.get("strap") for v in _kinds(p)["strap_level"]}
+
+
+def test_nano_carrier_is_no_straps_not_no_mcu(tmp_path):
+    """An Arduino Nano (and a Pro Mini): an ATmega328 has no boot-strap
+    pin, so nothing is found and the coverage line says "no straps", not
+    "no MCU" and not "no row"."""
+    for value in ("Arduino_Nano_v3.x", "Arduino Pro Mini"):
+        d = tmp_path / value.replace(" ", "_")
+        d.mkdir()
+        p = _board(d, {"A1": value, "R1": "10k"},
+                   {"+5V": [("A1", "27", "+5V"), ("R1", "2", "")],
+                    "GND": [("A1", "29", "GND")],
+                    "/VIN": [("A1", "30", "VIN")],
+                    "/RST": [("A1", "28", "~{RESET}")],
+                    "/D2": [("A1", "5", "D2"), ("R1", "1", "")],
+                    "/D3": [("A1", "6", "D3")], "/D4": [("A1", "7", "D4")],
+                    "/A0": [("A1", "19", "A0")]})
+        assert p["violations"] == [], (value, p["violations"])
+        assert p["checked"][0]["mcus"] == ["A1"]
+        assert p["nothing_to_judge"].startswith("no straps: A1 ("), value
+        assert "BOOTRST" in p["nothing_to_judge"]
+
+
+def test_carrier_with_no_row_is_no_row_by_its_pins(tmp_path):
+    """A carrier no row names (a DOIT-style ESP32 board: pins D2, D4,
+    D5, RX/TX, RST, VIN) is "no row for carrier", not "no MCU"; a
+    74HC573 latch and an SRAM (D0..D7, A0..) have no RST and no VIN/3V3/5V
+    pin, so they stay out."""
+    p = _board(tmp_path, {"U3": "DOIT DevKit V1", "U4": "74HC573",
+                          "U5": "IS62C256"},
+               {"+3V3": [("U3", "1", "3V3"), ("U4", "20", "VCC"),
+                         ("U5", "28", "VCC")],
+                "GND": [("U3", "2", "GND"), ("U4", "10", "GND"),
+                        ("U5", "14", "GND")],
+                "/VIN": [("U3", "15", "VIN")],
+                "/RST": [("U3", "16", "RST")],
+                "/D2": [("U3", "3", "D2"), ("U4", "2", "D0"),
+                        ("U5", "11", "D0")],
+                "/D4": [("U3", "4", "D4"), ("U4", "3", "D1"),
+                        ("U5", "12", "D1")],
+                "/D5": [("U3", "5", "D5"), ("U4", "4", "D2"),
+                        ("U5", "13", "D2")],
+                "/TX": [("U3", "6", "TX")], "/RX": [("U3", "7", "RX")],
+                "/A0": [("U4", "11", "LE"), ("U5", "10", "A0")]})
+    seen = p["checked"][0]
+    assert seen["mcus"] == [] and seen["mcus_unknown"] == ["U3"]
+    assert p["nothing_to_judge"].startswith(
+        "reference/reset_states.yaml has no row for U3 (carrier DOIT DevKit"), \
+        p["nothing_to_judge"]
+    (v,) = _kinds(p)["mcu_unknown"]
+    assert v["refs"] == ["U3"]

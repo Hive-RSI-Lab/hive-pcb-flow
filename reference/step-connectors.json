@@ -1,0 +1,16 @@
+{
+  "_doc": "goal-to-board G5c: the Hive connectors (accounts and channels the person sets up, not board connectors) each step of a board job needs, keyed by the state.py phase the step runs in. A run asks for one, through a setup card, only when it enters that step: `state.py set-phase` lists them under connectors_needed, `pcb-flow connectors` prints the table. A step not listed needs none. kind is what `h2 approve ask --setup` takes; reach:* means one reach channel, the one the person already reads (reach:telegram, reach:email, ...), named by the run. test is a command that exits 0 once the step is done, for the card's --test, where this module can name one.",
+  "steps": {
+    "P10": [
+      {"kind": "signin:jlcpcb", "at": "the quote (order recipe, step 2)",
+       "why": "The real quote and the order are made in the person's JLCPCB account, so they sign in to it once, from the dashboard.",
+       "test": "node ~/modules/jlc-cart/status.mjs"}
+    ],
+    "done": [
+      {"kind": "reach:*", "at": "the board is out (ordered, at the fab)",
+       "why": "While the board is made and shipped, one way to reach the person for what only they can answer (a hold, a delivery)."},
+      {"kind": "reach:email", "at": "the board is out (ordered, at the fab)",
+       "why": "JLCPCB sends its engineering questions about the order by mail, and an unanswered one holds the board."}
+    ]
+  }
+}

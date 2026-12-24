@@ -29,6 +29,10 @@ footprint can be held to:
      draws from the maker's drawing), fitted as cpl_verify fits it.
   5. The footprint's own name: the pitch (_P1.27mm) and the pin count
      (SOIC-8, PinHeader_2x05) it states.
+  6. With --land, the package land_batch landed for the part: an IC's read
+     from its datasheet when nothing above judges it, and a transistor's,
+     diode's or lamp's listed package (reference/discrete_lands.yaml)
+     always, as the fp_*_vs_discrete kinds below.
 
 Kinds (one per ref and source; the worst first):
   fp_pin_order_vs_drawing  error    pads land on the drawing's only with
@@ -105,6 +109,45 @@ Kinds (one per ref and source; the worst first):
   fp_land_edge_vs_record   warning  a two-terminal SMD land's outer (toe)
                                     edge more than 0.35 mm from the maker's
                                     land (part float or skew, no toe fillet)
+  fp_pads_vs_discrete      warning  a discrete part's copper pads (by
+                                    number) are not its listed package's
+                                    count (a SOT-23 part on a 5-pad land);
+                                    a tab numbered like a lead may count
+                                    as its own pad (SOT-223-3_TabPin2)
+  fp_pitch_vs_discrete     warning  a row of three leads off the package's
+                                    pitch, as fp_pitch_vs_name
+  fp_tab_vs_discrete       error    the largest pad (the tab land) is
+                           or warning  narrower along the lead row than the
+                                    package's tab metal at its smallest (a
+                                    DPAK's 4.57 mm tab on a SOT-223's 3.8
+                                    mm land: an error), or over 1.5 x the
+                                    package's recommended tab land (a
+                                    warning). Judged with two or more lead
+                                    pads and a tab at least twice the
+                                    largest lead's area
+  fp_span_vs_discrete      warning  a two-terminal chip's pads (an 0603
+                                    LED, a DFN1006 diode) more than 0.15
+                                    mm off the maker's recommended land's
+                                    centre-to-centre span (a land for the
+                                    next size: an 0603 LED on an 0805 land)
+  fp_polarity_vs_discrete  error    a cathode-marked part (an LED) whose
+                           or warning  silkscreen marks the anode pad (the
+                                    pad its pinfunction names A, not K):
+                                    an error, the part goes on reversed;
+                                    no clear mark on either pad: a
+                                    warning. The mark is where the silk
+                                    ink sits off the land's middle along
+                                    its two pads (KiCad's "[" outline, a
+                                    bar or dot by the cathode). Judged
+                                    only when a pad's pinfunction names
+                                    K or CATHODE
+  fp_hole_vs_discrete      error    a through-hole lamp's smallest hole is
+                           or warning  under its lead's diagonal + 0.08 mm
+                                    (the plated hole's finish: the lead
+                                    does not go in, an error) or + 0.15 mm
+                                    (IPC-2222A 9.2.1 level C, a warning).
+                                    A part with no listed lead size, or an
+                                    SMD land, is not judged by this
 
 Everything is in the footprint's own frame; a footprint on the bottom is
 compared with its mirror image (the board stores a flipped footprint's pads
@@ -1141,6 +1184,29 @@ def in_holes(fp: FP, common: set, row: dict, worst: float | None) -> bool:
     return worst <= (min(drills) - float(hole)) / 2
 
 
+def _pitch_off(want: float, centres: dict, kind: str, said: str,
+               key: str) -> list[tuple[str, str, dict]]:
+    """A finding when no two pads are `want` apart, or pins numbered in
+    order along a row are not; `said` is who states the pitch."""
+    pts = list(centres.values())
+    d = [math.hypot(a[0] - b[0], a[1] - b[1]) for i, a in enumerate(pts) for b in pts[i + 1:]]
+    # any two pads at the pitch: a footprint with a second, wider pitch
+    # (a connector's tabs, #1066) still holds the one its name states
+    if d and not any(abs(x - want) <= PITCH_TOL_MM for x in d):
+        near = min(d, key=lambda x: abs(x - want))
+        return [(kind, f"{said} a {want:g} mm pitch, but no two of its pads "
+                       f"are {want:g} mm apart (the nearest spacing is {near:.3f} mm)",
+                 {key: want, "nearest_mm": round(near, 3)})]
+    # each run of pins numbered in order along a row holds the pitch:
+    # one side of a QFP drawn at another pitch while the others keep it
+    bad = [x for x in pin_run_gaps(centres) if abs(x - want) > PITCH_TOL_MM]
+    if bad:
+        return [(kind, f"{said} a {want:g} mm pitch, but pins numbered in "
+                       f"order along a row are {bad[0]:.3f} mm apart",
+                 {key: want, "row_pitch_mm": round(bad[0], 3)})]
+    return []
+
+
 def name_findings(fp: FP, centres: dict) -> list[tuple[str, str, dict]]:
     """(kind, msg, extra) from what the footprint's own name states."""
     out = []
@@ -1150,26 +1216,8 @@ def name_findings(fp: FP, centres: dict) -> list[tuple[str, str, dict]]:
     # with its middle pin left out (pins 1 and 3 sit two pitches apart), and
     # a 4-pad land names a body dimension, not two pads
     if m and len(centres) >= 3 and row_gaps(centres):
-        want = float(m.group(1) or m.group(2))
-        pts = list(centres.values())
-        d = [math.hypot(a[0] - b[0], a[1] - b[1]) for i, a in enumerate(pts) for b in pts[i + 1:]]
-        # any two pads at the pitch: a footprint with a second, wider pitch
-        # (a connector's tabs, #1066) still holds the one its name states
-        if d and not any(abs(x - want) <= PITCH_TOL_MM for x in d):
-            near = min(d, key=lambda x: abs(x - want))
-            out.append(("fp_pitch_vs_name",
-                        f"its name states a {want:g} mm pitch, but no two of its pads "
-                        f"are {want:g} mm apart (the nearest spacing is {near:.3f} mm)",
-                        {"name_pitch_mm": want, "nearest_mm": round(near, 3)}))
-        else:
-            # each run of pins numbered in order along a row holds the pitch:
-            # one side of a QFP drawn at another pitch while the others keep it
-            bad = [x for x in pin_run_gaps(centres) if abs(x - want) > PITCH_TOL_MM]
-            if bad:
-                out.append(("fp_pitch_vs_name",
-                            f"its name states a {want:g} mm pitch, but pins numbered in "
-                            f"order along a row are {bad[0]:.3f} mm apart",
-                            {"name_pitch_mm": want, "row_pitch_mm": round(bad[0], 3)}))
+        out += _pitch_off(float(m.group(1) or m.group(2)), centres,
+                          "fp_pitch_vs_name", "its name states", "name_pitch_mm")
     n = None
     g = _GRID.search(fp.name)
     if g:
@@ -1189,6 +1237,268 @@ def name_findings(fp: FP, centres: dict) -> list[tuple[str, str, dict]]:
     return out
 
 
+def landed_findings(fp: FP, centres: dict, landed: dict
+                    ) -> tuple[bool, list[tuple[str, str, dict]]]:
+    """(judged, [(kind, msg, extra)]) from the package land_batch read for
+    the part (lib/landing.py, a kept part, or a shared land every maker's
+    listing states): the pitch its package name
+    states (lib/pkgname), held as a pitch named on the footprint is, and
+    the pad count its datasheet gives: pads 1..N all there, none numbered
+    past N + 1 (a thermal pad). Judged only for what is stated."""
+    import pkgname
+    d = pkgname.describe(landed["package"])
+    if landed.get("pitch"):  # a shared land states its pitch itself
+        d = {**d, "pitch": landed["pitch"]}
+    said = f"{landed['mpn']}'s landed package {landed['package']} ({landed['source']}) has"
+    out, judged = [], False
+    if d.get("pitch") and len(centres) >= 3 and row_gaps(centres):
+        judged = True
+        out += _pitch_off(float(d["pitch"]), centres, "fp_pitch_vs_landed",
+                          said, "landed_pitch_mm")
+    n = landed.get("pad_count")
+    if isinstance(n, int) and n >= 2:
+        ints = {int(k) for k in centres if k.isdigit()}
+        if len(ints) >= 2:
+            judged = True
+            missing = sorted(set(range(1, n + 1)) - ints)
+            extra = sorted(i for i in ints if i > n + 1)
+            if missing or extra:
+                out.append(("fp_pins_vs_landed",
+                            f"{said} {n} pins, but "
+                            + (f"pad(s) {', '.join(map(str, missing[:8]))} are missing"
+                               if missing else
+                               f"it has pad(s) numbered {', '.join(map(str, extra[:8]))}"),
+                            {"landed_pins": n, "missing": missing, "extra": extra}))
+    for i, (kind, msg, extra) in enumerate(out):
+        out[i] = (kind, msg + ". Fix: the footprint of the package landed, or the "
+                  "part that fits these pads",
+                  {**extra, "landed": landed["source"], "package": landed["package"]})
+    return judged, out
+
+
+# a tab land over this many times the package's recommended tab land is a
+# land drawn for a bigger tab (a TO-263's on a TO-252 part): a warning only,
+# as a wide land still holds the tab
+TAB_LAND_OVER = 1.5
+# a lamp's hole against its lead's diagonal: under + PIN_CLEAR_MM (JLC's
+# plated-hole finish, check_connector_fit's) the lead does not go in; under
+# + HOLE_CLEAR_C_MM (IPC-2222A 9.2.1, level C: a plated hole at least 0.15 mm
+# over the lead) it is tight
+PIN_CLEAR_MM = 0.08
+HOLE_CLEAR_C_MM = 0.15
+# a two-terminal chip's pad-centre span off the maker's land by more than
+# this is a land for another size: KiCad's own lands sit within 0.075 of the
+# makers' (LED 0603 1.575 vs 1.65, LED 0402 0.97 vs 0.90, SOD-882 0.70 vs
+# 0.70), and neighbouring sizes are 0.20 apart or more (DFN1006 0.70, LED
+# 0402 0.90)
+SPAN_TOL_MM = 0.15
+# silk ink whose centre sits less than this off the land's middle, along
+# its two pads, marks neither pad
+MARK_OFF_MM = 0.1
+CATHODE_PIN = re.compile(r"^(K|CATHODE)(_\d+)?$", re.I)
+
+
+def _bbox(pads: list[P]) -> tuple[float, float, float, float]:
+    return (min(p.x - p.w / 2 for p in pads), min(p.y - p.h / 2 for p in pads),
+            max(p.x + p.w / 2 for p in pads), max(p.y + p.h / 2 for p in pads))
+
+
+def _pinfunctions(node) -> dict[str, str]:
+    """{pad number: its pinfunction} for a board footprint's pads (the
+    symbol pin each pad is wired as)."""
+    out = {}
+    for pad in _kids(node, "pad") if node is not None else []:
+        f = _kid(pad, "pinfunction")
+        if len(pad) > 1 and f and len(f) > 1:
+            out[str(_t(pad[1]))] = str(_t(f[1]))
+    return out
+
+
+def _silk_ink(node) -> tuple[float, float, float] | None:
+    """(x, y, length): the length-weighted centre of a footprint's
+    silkscreen graphics (lines, rects, polygons, arcs as their chords, a
+    circle at its centre weighted by its rim), in its own frame; text is
+    left out. None when it has none."""
+    segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    dots: list[tuple[float, float, float]] = []
+    for kind in ("fp_line", "fp_rect", "fp_poly", "fp_arc", "fp_circle"):
+        for gr in _kids(node, kind):
+            if not str(_t((_kid(gr, "layer") or [None, ""])[1])).endswith(".SilkS"):
+                continue
+            if kind == "fp_circle":
+                c, e = _nums(_kid(gr, "center")), _nums(_kid(gr, "end"))
+                if len(c) >= 2 and len(e) >= 2:
+                    dots.append((c[0], c[1], max(2 * math.pi * math.hypot(
+                        e[0] - c[0], e[1] - c[1]), 0.1)))
+                continue
+            if kind == "fp_poly":
+                pts = [_nums(xy)[:2] for xy in _kids(_kid(gr, "pts") or [], "xy")]
+                pts = [q for q in pts if len(q) == 2]
+                segs += list(zip(pts, pts[1:] + pts[:1])) if len(pts) > 2 else []
+                continue
+            a, b = _nums(_kid(gr, "start")), _nums(_kid(gr, "end"))
+            if len(a) < 2 or len(b) < 2:
+                continue
+            if kind == "fp_rect":
+                c = [(a[0], a[1]), (b[0], a[1]), (b[0], b[1]), (a[0], b[1])]
+                segs += list(zip(c, c[1:] + c[:1]))
+            elif kind == "fp_arc" and len(m := _nums(_kid(gr, "mid"))) >= 2:
+                segs += [((a[0], a[1]), (m[0], m[1])), ((m[0], m[1]), (b[0], b[1]))]
+            else:
+                segs.append(((a[0], a[1]), (b[0], b[1])))
+    acc = [((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, math.hypot(q[0] - p[0], q[1] - p[1]))
+           for p, q in segs] + dots
+    w = sum(t for _, _, t in acc)
+    if w <= 0:
+        return None
+    return (sum(x * t for x, _, t in acc) / w, sum(y * t for _, y, t in acc) / w, w)
+
+
+def polarity_finding(fp: FP, cen: dict[str, tuple[float, float]], said: str):
+    """(severity, kind, msg, extra) when a cathode-marked two-terminal
+    part's silk marks the anode pad or neither, else None. Judged only
+    when one pad's pinfunction names the cathode (K, CATHODE) and the
+    other does not."""
+    pf = _pinfunctions(fp.node)
+    k = [n for n in cen if CATHODE_PIN.match(pf.get(n, ""))]
+    if len(cen) != 2 or len(k) != 1:
+        return None
+    kpad = k[0]
+    apad = next(n for n in cen if n != kpad)
+    (kx, ky), (ax, ay) = cen[kpad], cen[apad]
+    span = math.hypot(kx - ax, ky - ay)
+    ink = _silk_ink(fp.node)
+    if span <= 0:
+        return None
+    off = None
+    if ink:
+        # along the land from its middle toward the cathode pad
+        off = ((ink[0] - (kx + ax) / 2) * (kx - ax) + (ink[1] - (ky + ay) / 2) * (ky - ay)) / span
+    who = (f"{said} its cathode marked, and the footprint's pad {kpad} is wired "
+           f"as the cathode ({pf[kpad]})")
+    if off is not None and off >= MARK_OFF_MM:
+        return None
+    if off is not None and off <= -MARK_OFF_MM:
+        return ("error", "fp_polarity_vs_discrete",
+                f"{who}, but its silkscreen marks pad {apad} (the ink sits "
+                f"{-off:.2f} mm toward it): the part goes on reversed",
+                {"cathode_pad": kpad, "marked_pad": apad, "mark_off_mm": round(off, 3)})
+    return ("warning", "fp_polarity_vs_discrete",
+            f"{who}, but its silkscreen marks neither pad"
+            + (f" (the ink sits {abs(off):.2f} mm off the middle)" if off is not None
+               else " (it has no silk graphics)"),
+            {"cathode_pad": kpad, "marked_pad": None,
+             "mark_off_mm": None if off is None else round(off, 3)})
+
+
+def discrete_findings(fp: FP, lnd: dict) -> tuple[bool, list[tuple[str, str, dict]]]:
+    """(judged, [(severity, kind, msg, extra)]) against the land of a discrete part's
+    listed package (landing.Landing.discrete, reference/discrete_lands.yaml):
+    the copper pads' count, the lead pitch along a row of three, a tab
+    package's tab land along the lead row, and a lamp's holes against its
+    lead. Each only where the row states it and the pads can show it."""
+    import discrete_lands
+    d = lnd["land"]
+    by: dict[str, list[P]] = {}
+    for p in fp.pads:
+        if p.number:
+            by.setdefault(p.number, []).append(p)
+    said = (f"{lnd['mpn']}'s listed package {lnd['package']} "
+            f"({d.get('source') or 'reference/discrete_lands.yaml'}) has")
+    out: list[tuple[str, str, dict]] = []
+    judged = False
+    span = d.get("span_mm")
+    cen = _centres([p for p in fp.pads if p.number])
+    if span and len(cen) == 2:
+        judged = True
+        (x0, y0), (x1, y1) = cen.values()
+        got = math.hypot(x1 - x0, y1 - y0)
+        if abs(got - float(span)) > SPAN_TOL_MM:
+            out.append(("warning", "fp_span_vs_discrete",
+                        f"{said} a land whose pad centres are {float(span):.2f} mm "
+                        f"apart, but the footprint's are {got:.2f} mm: a land "
+                        f"for {'a larger' if got > span else 'a smaller'} package",
+                        {"discrete_span_mm": span, "span_mm": round(got, 3)}))
+    if d.get("polarity") == "cathode" and fp.node is not None:
+        f = polarity_finding(fp, cen, said)
+        if f:
+            judged = True
+            out.append(f)
+    tab = d.get("tab")
+    tabno = tabpad = None
+    if isinstance(tab, dict) and len(by) >= 3:
+        area = {k: sum(p.w * p.h for p in v) for k, v in by.items()}
+        big = max(area, key=area.get)
+        rest = [c for k, v in by.items() if k != big for c in [_centres(v)[k]]]
+        sx = max(c[0] for c in rest) - min(c[0] for c in rest)
+        sy = max(c[1] for c in rest) - min(c[1] for c in rest)
+        others = sorted(a for k, a in area.items() if k != big)
+        if max(sx, sy) > 0.5 and area[big] >= 2 * others[-1]:
+            judged = True
+            tabno = big
+            # the tab land is the number's largest pad: a SOT-89's lead 2
+            # (its own pad, numbered as the tab) stays in the lead row
+            tabpad = max(by[tabno], key=lambda p: p.w * p.h)
+            x0, y0, x1, y1 = _bbox(by[tabno])
+            along = (x1 - x0) if sx >= sy else (y1 - y0)
+            if along < tab["metal_min_mm"] - 0.05:
+                out.append(("error", "fp_tab_vs_discrete",
+                            f"{said} a tab {tab['metal_min_mm']:g} to "
+                            f"{tab['metal_max_mm']:g} mm wide along its leads, but "
+                            f"the footprint's tab land (pad {tabno}) is {along:.2f} mm: "
+                            "the tab overhangs its land",
+                            {"tab_min_mm": tab["metal_min_mm"], "tab_land_mm": round(along, 3)}))
+            elif along > TAB_LAND_OVER * tab["land_mm"]:
+                out.append(("warning", "fp_tab_vs_discrete",
+                            f"{said} a {tab['land_mm']:g} mm recommended tab land along "
+                            f"its leads, but the footprint's (pad {tabno}) is "
+                            f"{along:.2f} mm: a land drawn for a bigger package",
+                            {"tab_land_rec_mm": tab["land_mm"], "tab_land_mm": round(along, 3)}))
+    n = d.get("pad_count")
+    if isinstance(n, int) and len(by) >= 2:
+        judged = True
+        # a tab numbered like a lead may count as a land of its own
+        # (KiCad's SOT-223-3_TabPin2: 1, 2, 3 and the tab 2, against the
+        # maker's four) or not (SOT-89-3, whose tab is lead 2's metal)
+        x0, y0, x1, y1 = _bbox([tabpad]) if tabpad is not None else (0, 0, 0, 0)
+        shared = tabpad is not None and any(
+            p is not tabpad and not (x0 <= p.x <= x1 and y0 <= p.y <= y1)
+            for p in by[tabno])
+        have = len(by) + (shared and len(by) + 1 == n)
+        if have != n:
+            out.append(("warning", "fp_pads_vs_discrete",
+                        f"{said} {n} pads, but the footprint has {have}",
+                        {"discrete_pads": n, "pads": have}))
+    want = d.get("pitch_mm")
+    leads = _centres([p for p in fp.pads if p.number and p is not tabpad])
+    if want and len(leads) >= 3 and row_gaps(leads):
+        judged = True
+        out += [("warning", *f) for f in _pitch_off(float(want), leads,
+                                                     "fp_pitch_vs_discrete", said,
+                                                     "discrete_pitch_mm")]
+    diag = discrete_lands.lead_diag(d.get("lead"))
+    holes = [p.drill for p in fp.pads if p.number and p.drill]
+    if d.get("lamp") and diag and holes:
+        judged = True
+        h = min(holes)
+        if h < diag + HOLE_CLEAR_C_MM - 1e-6:
+            sev = "error" if h < diag + PIN_CLEAR_MM - 1e-6 else "warning"
+            out.append((sev, "fp_hole_vs_discrete",
+                        f"{said} a {d['lead'].get('square_mm') or d['lead'].get('dia_mm'):g} mm "
+                        f"lead ({diag:.2f} mm across), but the footprint's smallest hole is "
+                        f"{h:.2f} mm, under the lead + {HOLE_CLEAR_C_MM} mm IPC-2222A "
+                        f"(level C) asks" + (f" and under the lead + {PIN_CLEAR_MM} mm a "
+                                             "plated hole needs to take it" if sev == "error" else ""),
+                        {"lead_diag_mm": round(diag, 3), "hole_mm": h,
+                         "min_hole_mm": round(diag + HOLE_CLEAR_C_MM, 3)}))
+    res = []
+    for sev, kind, msg, extra in out:
+        res.append((sev, kind, msg + ". Fix: the footprint of the listed package, or "
+                    "the part that fits these pads",
+                    {**extra, "landed": d.get("source") or "", "package": lnd["package"]}))
+    return judged, res
+
+
 def name_judges(fp: FP, centres: dict) -> bool:
     """True when name_findings can judge something: a pitch with a row of
     three pads to hold it, or a pin count (SOT counts are not judged)."""
@@ -1204,14 +1514,21 @@ def name_judges(fp: FP, centres: dict) -> bool:
 
 def check(pcb: Path, live: bool = False, easyeda_cache: Path | None = None,
           stock: Stock | None = None, rows: list[dict] | None = None,
-          trace: list | None = None, parts: Path | None = None):
+          trace: list | None = None, parts: Path | None = None,
+          land: Path | None = None):
     """(violations, judged by first source, not_judged by why). trace, if a
     list, gets one row per footprint: every source it was judged against, or
     why not (fp_geometry_coverage reads it). parts: the workspace's parts dir
-    (or a file in it), whose part records' land patterns are a source."""
+    (or a file in it), whose part records' land patterns are a source.
+    land: a land_batch output dir; a part it kept is judged by the package
+    it landed when nothing else judges it (`landed_findings`)."""
     stock = stock or Stock(kicad_footprint_dir())
     rows = load_land_patterns() if rows is None else rows
     records = load_records(parts)
+    landing_ = None
+    if land:
+        import landing
+        landing_ = landing.Landing(land)
     viols, judged, not_judged = [], Counter(), {}
 
     def add(fp, sev, kind, msg, **extra):
@@ -1452,7 +1769,16 @@ def check(pcb: Path, live: bool = False, easyeda_cache: Path | None = None,
                             lcsc=lcsc)
         if nm := name_vs_part(fp):
             name_finding(fp, nm, [s for s in sources if s in GEOMETRY], viols[n0:], add)
-        if skip and "record" not in sources:
+        ok = False
+        dl = landing_.discrete(fp.fields, fp.fields.get("Value", "")) if landing_ else None
+        if dl:
+            # a transistor, diode or lamp landed by its listed package: its
+            # land against the package's, whatever else judged it
+            ok, found = discrete_findings(fp, dl)
+            for sev, kind, msg, extra in found:
+                add(fp, sev, kind, msg, **extra)
+        dl_ok = bool(dl) and ok
+        if skip and "record" not in sources and not dl_ok:
             not_judged.setdefault(skip, []).append(fp.ref)
             note(sources, skip)
             continue
@@ -1461,6 +1787,20 @@ def check(pcb: Path, live: bool = False, easyeda_cache: Path | None = None,
                 add(fp, "warning", kind, msg, **extra)
             if name_judges(fp, got):
                 sources.append("name")
+        if not sources and landing_:
+            # no drawing, record, stock footprint, model or name pitch: the
+            # package land_batch read from the part's datasheet
+            lnd = landing_.of(fp.ref, fp.fields, fp.fields.get("Value", ""))
+            # kept: one listing landed; shared: every maker's listing
+            # states the one land (no maker chosen)
+            if lnd and lnd["kind"] in ("kept", "shared"):
+                ok, found = landed_findings(fp, got, lnd)
+                for kind, msg, extra in found:
+                    add(fp, "warning", kind, msg, **extra)
+                if ok:
+                    sources.append("landed")
+        if dl_ok and "landed" not in sources:
+            sources.append("landed")
         if sources:
             judged[sources[0]] += 1
             note(sources)
@@ -1472,7 +1812,8 @@ def check(pcb: Path, live: bool = False, easyeda_cache: Path | None = None,
                    (f"its part record {rnote['record']} could not be read as a land "
                     f"({rnote['record_error'][:100]})") if rnote.get("record_error") else
                    "no land pattern row, part record, stock footprint of its name, "
-                   "LCSC number or pitch in its name")
+                   "LCSC number, pitch in its name"
+                   + (" or package landed" if landing_ else ""))
             not_judged.setdefault(why, []).append(fp.ref)
             note(sources, why)
     return viols, dict(judged), not_judged
@@ -1609,6 +1950,9 @@ def run(argv=None):
     ap.add_argument("--easyeda-cache")
     ap.add_argument("--parts", help="the parts dir (or a file in it) whose part "
                     "records' land patterns to judge footprints against")
+    ap.add_argument("--land", help="a land_batch output dir (report.json and "
+                    "ext/): a part it kept, with nothing else to judge its "
+                    "land by, is judged by the package it landed")
     ap.add_argument("--out", help="write the JSON report here")
     args = ap.parse_args(argv)
     pcb = Path(args.pcb)
@@ -1616,7 +1960,8 @@ def run(argv=None):
         raise checklib.CheckError(f"board not found: {pcb}")
     viols, judged, nj = check(pcb, args.live,
                               Path(args.easyeda_cache) if args.easyeda_cache else None,
-                              parts=Path(args.parts) if args.parts else None)
+                              parts=Path(args.parts) if args.parts else None,
+                              land=Path(args.land) if args.land else None)
     return checklib.report(
         SCRIPT, pcb, viols, judged=judged, not_judged=nj,
         nothing_to_judge=None if viols or sum(judged.values()) else

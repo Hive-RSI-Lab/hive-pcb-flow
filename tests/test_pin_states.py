@@ -191,9 +191,50 @@ def test_a_part_with_no_row_is_not_judged():
     assert _audit(comps, nets)[0] == []
 
 
+def _rc_reset(parts):
+    """A TCA6416A U24 whose RESET net holds PARTS {ref: (value, far net)}
+    besides the pin: an RC reset, a button, a pull."""
+    comps = {"U24": "TCA6416APW", **{r: v for r, (v, _) in parts.items()}}
+    nets = {"+3V3": [_m("U24", "24", "VCCP", "power_in")],
+            "GND": [_m("U24", "12", "GND", "power_in")],
+            "/RESET": [_m("U24", "3", "~{RESET}", "input")]}
+    for r, (_, far) in parts.items():
+        nets["/RESET"].append(_m(r, "1"))
+        nets.setdefault(far, []).append(_m(r, "2"))
+    return comps, nets
+
+
+@pytest.mark.parametrize("parts", [
+    {"C5": ("100n", "GND")},
+    {"C5": ("100n", "GND"), "SW1": ("RESET", "GND")}])
+def test_rc_reset_with_its_pull_dropped_is_the_planted_fault(parts):
+    # forbid: [open] covers a net that holds only a cap or a button: at
+    # rest nothing sets the pin's level (#1677)
+    hits, _ = _audit(*_rc_reset(parts))
+    assert [(h["refs"], h["pin"]) for h in hits] == [(["U24"], "RESET")]
+    assert "dc_open" in str(hits[0])
+
+
+@pytest.mark.parametrize("parts", [
+    {"C5": ("100n", "GND"), "R5": ("10k", "+3V3")},
+    {"C5": ("100n", "GND"), "SW1": ("RESET", "GND"), "R5": ("10k", "+3V3")}])
+def test_rc_reset_with_its_pull_is_quiet(parts):
+    assert _audit(*_rc_reset(parts))[0] == []
+
+
+def test_a_two_throw_switch_is_a_dc_path():
+    # a selector between ground and a rail always sets the level
+    comps, nets = _rc_reset({"C5": ("100n", "GND")})
+    comps["SW2"] = "SPDT"
+    nets["/RESET"].append(_m("SW2", "2"))
+    nets["GND"].append(_m("SW2", "1"))
+    nets["+3V3"].append(_m("SW2", "3"))
+    assert _audit(comps, nets)[0] == []
+
+
 def test_every_row_cites_its_datasheet():
     doc = yaml.safe_load((REPO / "reference" / "pin_states.yaml").read_text())
-    states = {"open", "ground", "rail", "own_supply", "pulled_up",
+    states = {"open", "dc_open", "ground", "rail", "own_supply", "pulled_up",
               "pulled_down", "driven", "external"}
     for part in doc["parts"]:
         assert part["verified"] is True and part["match"], part["mpn"]

@@ -529,6 +529,22 @@ def test_a_footprint_that_does_not_settle_the_package_leaves_it_out(
     assert calls == [] and not (out / "ext" / "SO8X.json").exists()
 
 
+def test_a_chip_led_lands_by_its_category(monkeypatch, tmp_path):
+    """An 0603 listed as an LED lands on the LED row, its maker's span and
+    cathode mark with it; an 0603 TVS diode (same package name, another
+    category) is not landed on it."""
+    _rows(monkeypatch, [{"lcsc": "C2", "mpn": "LTST-C191KRKT", "package": "0603",
+                         "category": "LED Indication - Discrete"}])
+    rep = lb.land_discrete("C2", [_disc("LED1", n=2, lcsc="C2")], tmp_path)
+    assert rep["status"] == "landed_discrete" and rep["package"] == "LED 0603 (1608)"
+    land = rep["discrete_land"]
+    assert land["span_mm"] == 1.65 and land["polarity"] == "cathode"
+    _rows(monkeypatch, [{"lcsc": "C3", "mpn": "ESD9B5V", "package": "0603",
+                         "category": "ESD and Surge Protection (TVS/ESD)"}])
+    rep = lb.land_discrete("C3", [_disc("D1", n=2, lcsc="C3")], tmp_path)
+    assert rep["status"] == "discrete: package not in discrete_lands"
+
+
 @pytest.mark.parametrize("rows, why", [
     ([{**SO8X_ROW, "mpn": "SO8X-TR", "lcsc": "C77"},
       {**SO8X_ROW, "mpn": "SO8X-TR-LONG", "lcsc": "C78"},
@@ -1005,3 +1021,1095 @@ def test_a_usb_c_socket_is_not_routed_to_the_ball_map():
     assert lb.ball_grid([part]) is False
     assert lb.ball_grid([_bga_part("U1")]) is True
     assert lb.ball_grid([_board_part("U7", 8, "C999008")]) is False
+
+
+# ------------------------------------------------- package codes (#1544)
+
+def _two_rows(n1, n2, pitch, span, ep=False):
+    """pad_xy for a two-row package: n1 pads down the left at x = -span/2,
+    n2 up the right, centred, plus a centre pad when ep."""
+    xy = {}
+    for i in range(n1):
+        xy[str(i + 1)] = (-span / 2, (i - (n1 - 1) / 2) * pitch)
+    for i in range(n2):
+        xy[str(n1 + i + 1)] = (span / 2, ((n2 - 1) / 2 - i) * pitch * (n1 - 1) / max(n2 - 1, 1)
+                               if n2 != n1 else ((n2 - 1) / 2 - i) * pitch)
+    if ep:
+        xy[str(n1 + n2 + 1)] = (0.0, 0.0)
+    return xy
+
+
+SOT23_5 = ("Package_TO_SOT_SMD:SOT-23-5", _two_rows(3, 2, 0.95, 2.6))
+SOIC14 = ("Package_SO:SOIC-14_3.9x8.7mm_P1.27mm", _two_rows(7, 7, 1.27, 5.4))
+DIP14 = ("Package_DIP:DIP-14_W7.62mm", _two_rows(7, 7, 2.54, 7.62))
+TI_ROW = {"lcsc": "C7", "mpn": "74AHCT1G125DBVTG4", "brand": "Texas Instruments",
+          "package": "SOT-23-5", "datasheet": "https://example.com/ahct.pdf"}
+HCU_ROW = {"lcsc": "C5", "mpn": "74HCU04D,653", "brand": "Nexperia",
+           "package": "SOIC-14", "datasheet": "https://example.com/hcu.pdf"}
+
+
+@pytest.mark.parametrize("value,mpn,brand,code", [
+    ("74AHCT1G125", "74AHCT1G125DBVTG4", "Texas Instruments", "DBV"),
+    ("74AHCT1G125", "74AHCT1G125DRLR", "Texas Instruments", "DRL"),
+    ("74AHCT1G125", "74AHCT1G125DCKR", "Texas Instruments", None),  # no drawing
+    ("74AHCT1G125", "74AHCT1G125DBVR", "TECH PUBLIC", None),         # not the maker
+    ("74HCU04", "74HCU04D,653", "Nexperia", "D"),
+    ("74HCU04", "74HCU04PW,118", "Nexperia", "PW"),
+    ("74HCU04", "74HCU04DB,118", "Nexperia", None),
+    ("Si7021", "SI7021-A20-GM1R", "Silicon Labs", None),             # filter cover
+    ("Si7021", "SI7021-A20-GMR", "Silicon Labs", "GM"),
+    ("Si7021", "SI7021-A10-GMR", "Silicon Labs", None),
+    ("PCM5102A", "PCM5102APWR", "Texas Instruments", "PW"),
+    ("SST39SF040", "SST39SF040-70-4C-PHE", "Microchip Tech", "P"),
+    ("SST39SF040", "SST39SF040-70-4C-NHE", "Microchip Tech", None),
+    ("TSL2561", "TSL2561T", "ams", "T"),
+    ("TSL2561", "TSL2561FN", "ams", None),
+    ("74HCU04", "74HCU04", "Nexperia", None),                        # nothing added
+])
+def test_only_a_makers_drawn_package_code_is_taken(value, mpn, brand, code):
+    got = lb.code_suffix(value, {"mpn": mpn, "brand": brand})
+    assert (got and got[0]) == code
+
+
+def test_a_package_code_is_kept_only_where_its_drawing_fits_the_pads(no_table, tmp_path):
+    """#1544. Planted fault: 74AHCT1G125 listed only by TI as DRL (the
+    0.5 mm SOT-5X3) on a SOT-23-5 footprint is refused, and so is a DB
+    listing against it (DB has no drawing here); DBVTG4 beside DRL is the
+    one kept. Quiet twin: 74HCU04 listed as D,653 is kept on an SOIC-14
+    footprint and refused on a DIP-14 one (2.54 mm, not SOT108-1's 1.27)."""
+    store = tmp_path / "store"
+    value = "74AHCT1G125"
+    drl = {**TI_ROW, "lcsc": "C6", "mpn": "74AHCT1G125DRLR", "package": "SOT-553"}
+    db = {**TI_ROW, "lcsc": "C4", "mpn": "74AHCT1G125DBR", "package": "SSOP-5"}
+    _value_rows(store, value, [drl, db])
+    hit, why = lb.value_listing(value, store, footprints=[("SOT-23-5", 5)],
+                                lands=[SOT23_5])
+    assert hit is None
+    assert "package code DRL: SOT-23-5's pitch is 0.95 mm, SOT-5X3 (DRL0005A)'s 0.5" in why
+
+    _value_rows(store, value, [drl, db, TI_ROW, {**TI_ROW, "lcsc": "C8"}])
+    hit, why = lb.value_listing(value, store, footprints=[("SOT-23-5", 5)],
+                                lands=[SOT23_5, SOT23_5])
+    assert hit["mpn"] == "74AHCT1G125DBVTG4" and hit["lcsc"] == "C7"
+    assert why == ("SOT-23-5, package code DBV -> SOT-23-5 (DBV0005A), "
+                   "the one of 2 codes its pads fit")
+
+    value = "74HCU04"
+    _value_rows(store, value, [HCU_ROW])
+    hit, why = lb.value_listing(value, store, footprints=[("SOIC-14", 14)],
+                                lands=[SOIC14])
+    assert hit["lcsc"] == "C5" and why.startswith("SOIC-14, package code D -> SO14")
+    hit, why = lb.value_listing(value, store, footprints=[("DIP-14", 14)],
+                                lands=[SOIC14, DIP14])
+    assert hit is None and "DIP-14_W7.62mm's pitch is 2.54 mm" in why
+
+
+def test_a_package_code_needs_the_pads_pins_and_body_of_its_drawing():
+    """land_fit refuses a pin count, row shape, span or body the drawing
+    doesn't give, and takes a thermal pad only where it draws one."""
+    so14 = lb.code_suffix("74HCU04", HCU_ROW)[1]
+    assert lb.land_fit(so14, *SOIC14) == ""
+    assert "has 8 pads" in lb.land_fit(so14, "SOIC-8", _two_rows(4, 4, 1.27, 5.4))
+    assert "rows are 7.00 mm apart" in lb.land_fit(so14, "SO-14", _two_rows(7, 7, 1.27, 7.0))
+    assert "names a 5.3x10.2 body" in lb.land_fit(
+        so14, "SOIC-14_5.3x10.2mm_P1.27mm", _two_rows(7, 7, 1.27, 5.4))
+    dfn = lb.code_suffix("Si7021", {"mpn": "SI7021-A20-GM", "brand": "Silicon Labs"})[1]
+    assert lb.land_fit(dfn, "DFN-6-1EP_3x3mm_P1mm", _two_rows(3, 3, 1.0, 2.8, ep=True)) == ""
+    assert lb.land_fit(dfn, "DFN-6_3x3mm_P1mm", _two_rows(3, 3, 1.0, 2.8)) == ""
+    assert "has 6 pads" in lb.land_fit(so14, "x", _two_rows(3, 3, 1.27, 5.4))
+
+
+def test_a_package_code_row_whose_package_names_other_pins_is_dropped(no_table, tmp_path):
+    """#1544: a D,653 row JLC lists as SOIC-8 is not the 14-pin SO14 the
+    code draws, so it is never taken, however the pads fit."""
+    store = tmp_path / "store"
+    _value_rows(store, "74HCU04", [{**HCU_ROW, "package": "SOIC-8"}])
+    hit, why = lb.value_listing("74HCU04", store, footprints=[("SOIC-14", 14)],
+                                lands=[SOIC14])
+    assert hit is None and "package code" not in why
+
+
+def test_a_package_code_listing_is_marked_in_the_report(stand_ins, no_table):
+    """#1544: the part read through a package code says so."""
+    out, store, reader, calls, pages, readings = stand_ins
+    value = "74HCU04"
+    pages[value], readings[value] = SO8_PAGES, so8_reading()
+    _value_rows(store, value, [HCU_ROW])
+    part = {**_by_value("U7", value), "footprint": SOIC14[0], "pad_xy": SOIC14[1]}
+    rep = lb.read_part("mpn:" + value, [part], out, store, reader)
+    assert rep["listing_from"] == ("pads from listing 74HCU04D,653 (C5), "
+                                   "package code D -> SO14 (SOT108-1)")
+
+
+# ------------------------------------------------- refusal gates (#1695)
+
+def _gate(value, store, rows, footprints=(), lands=()):
+    """value_listing on these search rows: (listing, info)."""
+    _value_rows(store, value, rows)
+    info = {}
+    hit, _ = lb.value_listing(value, store, footprints=footprints, lands=lands,
+                              info=info)
+    return hit, info
+
+
+LM_TI = {"lcsc": "C21", "mpn": "LM358XDR", "brand": "Texas Instruments",
+         "package": "SOIC-8", "datasheet": "https://example.com/lm-ti.pdf"}
+LM_ST = {**LM_TI, "lcsc": "C22", "mpn": "LM358XDT", "brand": "STMicroelectronics",
+         "datasheet": "https://example.com/lm-st.pdf"}
+
+
+@pytest.mark.parametrize("value, planted, twin, fps, lands, gate", [
+    # nothing near the Value; twin: its exact listing
+    ("SO8X", [{**SO8X_ROW, "mpn": "ZZ9000"}], [SO8X_ROW], [(SO8_FP, 8)], [],
+     "no_rows"),
+    # family in no table, rows that add to it under two makers
+    ("LM358X", [LM_TI, {**LM_ST, "package": "TSSOP-14"}],
+     [LM_TI, LM_ST, {**LM_TI, "mpn": "LM358X", "lcsc": "C20"}],
+     [(SO8_FP, 8)], [], "multi_maker"),
+    # NEAR_GRADES family, a grade the table doesn't list
+    ("W25Q128JVS", [{**W25_ROW, "mpn": "W25Q128JVSIX"}], [W25_ROW], [(W25_FP, 8)], [],
+     "grade_not_in_table"),
+    # PACKAGE_CODES family, a code with no drawing there (DCK)
+    ("74AHCT1G125", [{**TI_ROW, "mpn": "74AHCT1G125DCKR"}], [TI_ROW],
+     [("SOT-23-5", 5)], [SOT23_5], "package_code_not_in_table"),
+    # a drawn code whose drawing the pads don't fit (D on DIP-14)
+    ("74HCU04", [HCU_ROW], [HCU_ROW], [("DIP-14", 14)], [DIP14],
+     "code_drawing_misfit"),
+])
+def test_each_refusal_path_sets_its_own_gate(no_table, tmp_path, value, planted,
+                                              twin, fps, lands, gate):
+    """#1695 planted part per gate, and its kept quiet twin with no gate."""
+    store = tmp_path / "store"
+    hit, info = _gate(value, store, planted, fps, lands)
+    assert hit is None and info["gate"] == gate
+    assert gate in lb.GATES
+    twin_lands = [SOIC14] if gate == "code_drawing_misfit" else lands
+    hit, info = _gate(value, store, twin, fps, twin_lands)
+    assert hit is not None and "gate" not in info
+    assert set(lb.FLAGS) <= set(info)
+
+
+@pytest.mark.parametrize("value, rows, fps, lands, gate", [
+    ("74AHCT1G125", [{**TI_ROW, "mpn": "74AHCT1G125DBVR", "brand": "TECH PUBLIC"}],
+     [("SOT-23-5", 5)], [SOT23_5], "other:table_code_other_brand"),
+    ("74AHCT1G125", [{**TI_ROW, "datasheet": ""}], [("SOT-23-5", 5)], [SOT23_5],
+     "other:code_listing_no_datasheet"),
+    ("74AHCT1G125", [TI_ROW], [("SOT-23-5", 5)], [], "other:no_pads"),
+    ("W25Q128JVS", [{**W25_ROW, "datasheet": ""}], [(W25_FP, 8)], [],
+     "other:grade_listing_no_datasheet"),
+    ("W25Q128JVS", [{**W25_ROW, "package": "WSON-8(6x5)"}], [(W25_FP, 8)], [],
+     "other:grade_footprint_misfit"),
+    ("LM358X", [{**LM_TI, "mpn": "LM358XQ9"}], [(SO8_FP, 8)], [],
+     "other:family_in_no_table"),
+    ("SO8X1", [{**SO8X_ROW, "mpn": "SO8X2"}], [(SO8_FP, 8)], [],
+     "other:nearest_not_prefix"),
+])
+def test_a_refusal_outside_the_named_gates_says_its_kind(no_table, tmp_path, value,
+                                                          rows, fps, lands, gate):
+    hit, info = _gate(value, tmp_path / "store", rows, fps, lands)
+    assert hit is None and info["gate"] == gate
+
+
+# ------------------------------------------- maker suffix grammar (K)
+
+ADI = "Analog Devices"
+SOIC16W = "Package_SO:SOIC-16W_7.5x10.3mm_P1.27mm"
+AD_ROWS = [
+    {"lcsc": "C31", "mpn": "AD7245AQ", "brand": ADI, "package": "CDIP-24",
+     "datasheet": "https://example.com/ad7245.pdf"},
+    {"lcsc": "C32", "mpn": "AD724JNZ", "brand": ADI, "package": "PDIP-16",
+     "datasheet": "https://example.com/ad724.pdf"},
+    {"lcsc": "C33", "mpn": "AD724JRZ", "brand": ADI, "package": "SOIC-16-300mil",
+     "datasheet": "https://example.com/ad724.pdf"},
+]
+
+
+def test_the_maker_grammar_lands_the_one_part_its_footprint_fits(no_table, tmp_path):
+    """Quiet twin: AD724 listed as AD7245AQ (another part: a digit follows
+    the Value), AD724JNZ (PDIP) and AD724JRZ (SOIC-16 wide), on a wide
+    SOIC-16 footprint: JR, the one part that fits, is taken, and its
+    packing twin -REEL7 is one part with it."""
+    store = tmp_path / "store"
+    hit, info = _gate("AD724", store, AD_ROWS, [(SOIC16W, 16)])
+    assert hit["mpn"] == "AD724JRZ" and "gate" not in info
+    reel = {**AD_ROWS[2], "lcsc": "C3399", "mpn": "AD724JRZ-REEL7"}
+    hit, info = _gate("AD724", store, AD_ROWS + [reel], [(SOIC16W, 16)])
+    assert hit["mpn"] == "AD724JRZ" and "gate" not in info
+
+
+def test_two_maker_parts_that_both_fit_are_suffix_ambiguous(no_table, tmp_path):
+    """Planted fault 1: JR and AR (two grades) both in a package the
+    footprint fits: no pick."""
+    ar = {**AD_ROWS[2], "lcsc": "C34", "mpn": "AD724ARZ", "package": "SOIC-16W"}
+    hit, info = _gate("AD724", tmp_path / "store", AD_ROWS + [ar], [(SOIC16W, 16)])
+    assert hit is None and info["gate"] == "other:suffix_ambiguous"
+
+
+def test_a_twin_in_a_package_the_footprint_does_not_fit_is_ambiguous(no_table,
+                                                                      tmp_path):
+    """One part (JR) listed once as SOIC and once as a DIP: which package
+    the part is can't be told, so no pick."""
+    dip = {**AD_ROWS[2], "lcsc": "C35", "mpn": "AD724JRZ-REEL", "package": "PDIP-16"}
+    hit, info = _gate("AD724", tmp_path / "store", [AD_ROWS[2], dip], [(SOIC16W, 16)])
+    assert hit is None and info["gate"] == "other:suffix_ambiguous"
+
+
+def test_a_digit_after_the_value_is_another_part(no_table, tmp_path):
+    """Planted fault 2: only AD7245AQ, in a package the footprint fits: 5
+    continues the part number, so the grammar never reads it."""
+    row = {**AD_ROWS[0], "package": "SOIC-16-300mil"}
+    hit, info = _gate("AD724", tmp_path / "store", [row], [(SOIC16W, 16)])
+    assert hit is None and not info["gate"].startswith("other:suffix")
+
+
+@pytest.mark.parametrize("row", [
+    {**AD_ROWS[2], "brand": "TECH PUBLIC"},      # brand is not the maker
+    {**AD_ROWS[2], "datasheet": ""},             # no datasheet named
+    {**AD_ROWS[2], "mpn": "AD724JRZQ"},          # suffix does not parse whole
+])
+def test_the_grammar_needs_maker_brand_datasheet_and_a_whole_suffix(no_table,
+                                                                     tmp_path, row):
+    hit, info = _gate("AD724", tmp_path / "store", [row], [(SOIC16W, 16)])
+    assert hit is None and not info["gate"].startswith("other:suffix")
+
+
+def test_no_fitting_part_is_a_grammar_misfit(no_table, tmp_path):
+    hit, info = _gate("AD724", tmp_path / "store", [AD_ROWS[1]], [(SOIC16W, 16)])
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+
+
+SO8 = (SO8_FP, _two_rows(4, 4, 1.27, 5.4))
+
+
+def test_the_ti_grammar_reads_package_and_packing(no_table, tmp_path):
+    """LM358XDR: D (SOIC) and R (reel) under TI's own brand lands where
+    D0008A fits the pads, and with no pads to fit it nothing is taken;
+    listed under a second maker too, the grammar is no one maker's and it
+    stays multi_maker (the refusal-gate cases above)."""
+    store = tmp_path / "store"
+    _value_rows(store, "LM358X", [LM_TI])
+    hit, why = lb.value_listing("LM358X", store, footprints=[(SO8_FP, 8)], lands=[SO8])
+    assert hit["mpn"] == "LM358XDR"
+    assert why == ("SOIC-8, suffix DR read by its maker's part-number grammar as "
+                   "D -> SOIC-8 (D0008A), the one part its pads fit")
+    hit, info = _gate("LM358X", store, [LM_TI], [(SO8_FP, 8)])
+    assert hit is None and info["gate"] == "other:no_pads"
+
+
+# ------------------------------------------- TI package outlines by code
+
+ZZ = {"lcsc": "C41", "mpn": "74ZZ1G00DBVR", "brand": "Texas Instruments",
+      "package": "SOT-23-5", "datasheet": "https://example.com/zz.pdf"}
+SC70_5 = ("Package_TO_SOT_SMD:SOT-353_SC-70-5", _two_rows(3, 2, 0.65, 2.0))
+SOT23_5_FP = [("SOT-23-5", 5)]
+
+
+def test_db_is_never_read_as_dbv(no_table, tmp_path):
+    """The prefix trap. Planted: a Value ending in DB (74ZZ1G00DB) listed
+    only as 74ZZ1G00DBVR: what it adds (VR) is no TI suffix, so nothing is
+    taken. Planted: 74ZZ1G00 listed as DBR (no drawing here) under a
+    SOT-23-5 package name beside a DBV listing: two parts its footprint
+    fits, no pick. Quiet twin: the DBVR listing alone lands on DBV0005A."""
+    store = tmp_path / "store"
+    hit, info = _gate("74ZZ1G00DB", store, [ZZ], SOT23_5_FP, [SOT23_5])
+    assert hit is None and not info["gate"].startswith(("other:suffix", "other:code"))
+    db = {**ZZ, "lcsc": "C42", "mpn": "74ZZ1G00DBR"}
+    hit, info = _gate("74ZZ1G00", store, [ZZ, db], SOT23_5_FP, [SOT23_5])
+    assert hit is None and info["gate"] == "other:suffix_ambiguous"
+    _value_rows(store, "74ZZ1G00", [ZZ])
+    hit, why = lb.value_listing("74ZZ1G00", store, footprints=SOT23_5_FP, lands=[SOT23_5])
+    assert hit["mpn"] == "74ZZ1G00DBVR" and "-> SOT-23-5 (DBV0005A)" in why
+
+
+def test_a_burr_brown_twin_is_texas_instruments(no_table, tmp_path):
+    """Quiet: 74ZZ1G00 listed by Texas Instruments and again as Burr-Brown,
+    which TI bought, is one maker; it lands on DBV0005A, not multi_maker."""
+    bb = {**ZZ, "lcsc": "C44", "brand": "Burr-Brown"}
+    hit, info = _gate("74ZZ1G00", tmp_path / "store", [ZZ, bb], SOT23_5_FP, [SOT23_5])
+    assert hit["mpn"] == "74ZZ1G00DBVR" and "gate" not in info
+    assert not hit.get("multi_maker")
+
+
+def test_a_code_is_fit_by_its_pads_not_its_name(no_table, tmp_path):
+    """DBV and DCK both listed: SOT-23-5 pads take DBV (0.95 mm), SC-70-5
+    pads take DCK (0.65 mm); planted: DCK alone on SOT-23-5 pads is
+    refused by its pitch."""
+    store = tmp_path / "store"
+    dck = {**ZZ, "lcsc": "C43", "mpn": "74ZZ1G00DCKR", "package": "SC-70-5"}
+    hit, info = _gate("74ZZ1G00", store, [ZZ, dck], SOT23_5_FP, [SOT23_5])
+    assert hit["mpn"] == "74ZZ1G00DBVR" and "gate" not in info
+    hit, info = _gate("74ZZ1G00", store, [ZZ, dck], [("SC-70-5", 5)], [SC70_5])
+    assert hit["mpn"] == "74ZZ1G00DCKR" and "gate" not in info
+    _value_rows(store, "74ZZ1G00", [dck])
+    info = {}
+    hit, why = lb.value_listing("74ZZ1G00", store, footprints=SOT23_5_FP,
+                                lands=[SOT23_5], info=info)
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+    assert "pitch is 0.95 mm, SC-70-5 (DCK0005A)'s 0.65" in why
+
+
+def test_the_same_code_at_another_pin_count_is_another_drawing(no_table, tmp_path):
+    """Planted: LM358X listed as D in an SOIC-14 (D0014A) on an SOIC-8
+    board is refused, pad count against pad count; D at 16 pins has no
+    drawing here and is read by its name instead, and a listing whose
+    package name gives no pin count is not read. Quiet twin: the SOIC-8 D
+    listing lands (above), D in an SOIC-14 on SOIC-14 pads lands, and so
+    does D in an SOIC-16 on SOIC-16 pads, by its name."""
+    store = tmp_path / "store"
+    d14 = {**LM_TI, "package": "SOIC-14"}
+    hit, info = _gate("LM358X", store, [d14], [(SO8_FP, 8)], [SO8])
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+    hit, info = _gate("LM358X", store, [d14], [(SOIC14[0], 14)], [SOIC14])
+    assert hit["mpn"] == "LM358XDR" and "gate" not in info
+    d16 = {**LM_TI, "package": "SOIC-16"}
+    soic16 = ("Package_SO:SOIC-16_3.9x9.9mm_P1.27mm", _two_rows(8, 8, 1.27, 5.4))
+    _value_rows(store, "LM358X", [d16])
+    info = {}
+    hit, why = lb.value_listing("LM358X", store, footprints=[(soic16[0], 16)],
+                                lands=[soic16], info=info)
+    assert hit["mpn"] == "LM358XDR" and "gate" not in info
+    assert why.endswith("(package code D has no cited drawing at 16 pins "
+                        "(drawn at 8, 14): read by its package name)")
+    hit, info = _gate("LM358X", store, [d16], [(SOIC14[0], 14)], [SOIC14])
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+    hit, info = _gate("LM358X", store, [{**LM_TI, "package": "SO"}], [(SO8_FP, 8)], [SO8])
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+
+
+def test_a_code_that_reads_but_has_no_drawing_is_fit_by_its_name(no_table, tmp_path):
+    """DRL reads in TI's grammar but has no drawing in its outlines, so
+    its package name is fit instead. Planted: SOT-553 on SOT-23-5 pads is
+    refused. Quiet twin: on a SOT-553 footprint it lands, by its name."""
+    store = tmp_path / "store"
+    drl = {**ZZ, "lcsc": "C44", "mpn": "74ZZ1G00DRLR", "package": "SOT-553"}
+    hit, info = _gate("74ZZ1G00", store, [drl], SOT23_5_FP, [SOT23_5])
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+    sot553 = ("Package_TO_SOT_SMD:SOT-553", _two_rows(3, 2, 0.5, 1.6))
+    hit, info = _gate("74ZZ1G00", store, [drl], [(sot553[0], 5)], [sot553])
+    assert hit["mpn"] == "74ZZ1G00DRLR" and "gate" not in info
+
+
+def test_each_ti_outline_is_its_cited_drawings_numbers():
+    """Every row names its drawing and is two rows of its pins."""
+    (brands, table, source), = [m for m in lb.MAKER_OUTLINES
+                                if m[0] == ("texas instruments",)]
+    assert "LM358" in source
+    for (code, pins), pkg in table.items():
+        assert f"({code}00{pins:02d}A)" in pkg["name"] and pkg["pins"] == pins
+        assert sum(pkg["rows"]) == pins and pkg["span"][0] < pkg["span"][1]
+
+
+# ------------------------------------------- Nexperia package outlines by code
+
+NX = {"lcsc": "C51", "mpn": "74ZZ14D,653", "brand": "Nexperia",
+      "package": "SOIC-14", "datasheet": "https://example.com/zz14.pdf"}
+SSOP14 = ("Package_SO:SSOP-14_5.3x6.2mm_P0.65mm", _two_rows(7, 7, 0.65, 7.0))
+SOIC16 = ("Package_SO:SOIC-16_3.9x9.9mm_P1.27mm", _two_rows(8, 8, 1.27, 5.4))
+
+
+def test_nexperia_db_is_never_read_as_d(no_table, tmp_path):
+    """The prefix trap. Planted: a Value ending in D (74ZZ14D) listed only
+    as 74ZZ14DB,118: what it adds (B,118) is no Nexperia suffix, so nothing
+    is taken. Planted: DB (SSOP14, 0.65 mm) alone on SO14 pads is refused
+    by its pitch. Quiet twins: D,653 lands on SO14 pads with DB beside it,
+    and DB lands on SSOP14 pads."""
+    store = tmp_path / "store"
+    db = {**NX, "lcsc": "C52", "mpn": "74ZZ14DB,118", "package": "SSOP-14"}
+    hit, info = _gate("74ZZ14D", store, [db], [(SSOP14[0], 14)], [SSOP14])
+    assert hit is None and not info["gate"].startswith(("other:suffix", "other:code"))
+    hit, info = _gate("74ZZ14", store, [db], [(SOIC14[0], 14)], [SOIC14])
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+    hit, info = _gate("74ZZ14", store, [NX, db], [(SOIC14[0], 14)], [SOIC14])
+    assert hit["mpn"] == "74ZZ14D,653" and "gate" not in info
+    hit, info = _gate("74ZZ14", store, [NX, db], [(SSOP14[0], 14)], [SSOP14])
+    assert hit["mpn"] == "74ZZ14DB,118" and "gate" not in info
+    _value_rows(store, "74ZZ14", [NX])
+    hit, why = lb.value_listing("74ZZ14", store, footprints=[(SOIC14[0], 14)],
+                                lands=[SOIC14])
+    assert hit["mpn"] == "74ZZ14D,653" and "-> SO14 (SOT108-1)" in why
+
+
+def test_nexperia_same_code_at_another_pin_count_is_another_drawing(no_table,
+                                                                     tmp_path):
+    """Planted: D listed in an SO16 on SO14 pads, and in an SO14 on SO16
+    pads, is refused pad count against pad count. Quiet twins: D in an
+    SO16 on SO16 pads lands, and D at 8 pins, with no drawing here, lands
+    on SO8 pads by its name."""
+    store = tmp_path / "store"
+    d16 = {**NX, "package": "SOIC-16"}
+    hit, info = _gate("74ZZ14", store, [d16], [(SOIC14[0], 14)], [SOIC14])
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+    hit, info = _gate("74ZZ14", store, [NX], [(SOIC16[0], 16)], [SOIC16])
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+    hit, info = _gate("74ZZ14", store, [d16], [(SOIC16[0], 16)], [SOIC16])
+    assert hit["mpn"] == "74ZZ14D,653" and "gate" not in info
+    hit, info = _gate("74ZZ14", store, [{**NX, "package": "SOIC-8"}],
+                      [(SO8_FP, 8)], [SO8])
+    assert hit["mpn"] == "74ZZ14D,653" and "gate" not in info
+
+
+@pytest.mark.parametrize("mpn, package", [
+    ("74ZZ14GM,132", "XSON-6"),       # GM reads, no drawing
+    ("74ZZ14BQ,115", "DHVQFN-14"),    # BQ: terminals on its ends too
+    ("74ZZ14DP,125", "TSSOP-8"),      # DP: SOT505-1 or -2, a listing can't say
+])
+def test_a_nexperia_code_with_no_drawing_is_fit_by_its_name(no_table, tmp_path,
+                                                             mpn, package):
+    """Planted: a code in Nexperia's grammar with no drawing in its
+    outlines is fit by its package name, and these names fit neither SO14
+    nor SO8 pads; quiet twin D lands (above)."""
+    row = {**NX, "lcsc": "C53", "mpn": mpn, "package": package}
+    for fps, lands in (([(SOIC14[0], 14)], [SOIC14]), ([(SO8_FP, 8)], [SO8])):
+        hit, info = _gate("74ZZ14", tmp_path / "store", [row], fps, lands)
+        assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+
+
+def test_nexperia_packing_twins_and_nxp_brand_are_one_part(no_table, tmp_path):
+    """,653 and ,118 differ only in packing: one part, the lowest LCSC
+    listing; listed once under Nexperia and once under NXP it is still one
+    maker, not multi_maker."""
+    reel = {**NX, "lcsc": "C54", "mpn": "74ZZ14D,118"}
+    hit, info = _gate("74ZZ14", tmp_path / "store", [reel, NX],
+                      [(SOIC14[0], 14)], [SOIC14])
+    assert hit["mpn"] == "74ZZ14D,653" and "gate" not in info
+    nxp = {**reel, "brand": "NXP Semicon"}
+    hit, info = _gate("74ZZ14", tmp_path / "store", [nxp, NX],
+                      [(SOIC14[0], 14)], [SOIC14])
+    assert hit["mpn"] == "74ZZ14D,653" and "gate" not in info
+    assert not hit.get("multi_maker")
+
+
+def test_each_nexperia_outline_is_its_cited_drawings_numbers():
+    """Every row names its SOT drawing and is two rows of its pins."""
+    (brands, table, source), = [m for m in lb.MAKER_OUTLINES
+                                if m[0] == ("nexperia", "nxp")]
+    assert "74HC_HCT14" in source
+    for (code, pins), pkg in table.items():
+        assert "(SOT" in pkg["name"] and pkg["pins"] == pins
+        assert sum(pkg["rows"]) == pins and pkg["span"][0] < pkg["span"][1]
+
+
+# ------------------------------------------- Microchip package outlines by code
+
+MC = {"lcsc": "C61", "mpn": "MCZZ02T-I/SN", "brand": "Microchip Tech",
+      "package": "SOIC-8", "datasheet": "https://example.com/mczz.pdf"}
+DIP8 = ("Package_DIP:DIP-8_W7.62mm", _two_rows(4, 4, 2.54, 7.62))
+DIP14 = ("Package_DIP:DIP-14_W7.62mm", _two_rows(7, 7, 2.54, 7.62))
+
+
+def test_the_microchip_grammar_reads_packing_before_grade():
+    """T (tape and reel) comes before the grade, so the part is the grade
+    and package that follow it: -I/ and SN."""
+    assert lb.grammar_parts("MCZZ02", MC) == ("-I/", "SN")
+    assert lb.grammar_parts("MCZZ02", {**MC, "mpn": "MCZZ02-I/SN"}) == ("-I/", "SN")
+    assert lb.grammar_parts("MCZZ02", {**MC, "mpn": "MCZZ02-I/SNX"}) is None
+
+
+def test_another_pinout_is_never_read_as_the_value(no_table, tmp_path):
+    """The prefix trap. Planted: MCZZ01 listed only as MCZZ01RT-I/OT: R is
+    another pinout in the same SOT-23-5, no part of the grammar, so nothing
+    is taken. Quiet twin: MCZZ01T-I/OT lands on C04-091-OT."""
+    store = tmp_path / "store"
+    r = {**MC, "lcsc": "C62", "mpn": "MCZZ01RT-I/OT", "package": "SOT-23-5"}
+    hit, info = _gate("MCZZ01", store, [r], SOT23_5_FP, [SOT23_5])
+    assert hit is None and not info["gate"].startswith(("other:suffix", "other:code"))
+    ot = {**r, "lcsc": "C63", "mpn": "MCZZ01T-I/OT"}
+    _value_rows(store, "MCZZ01", [ot])
+    hit, why = lb.value_listing("MCZZ01", store, footprints=SOT23_5_FP, lands=[SOT23_5])
+    assert hit["mpn"] == "MCZZ01T-I/OT" and "-> SOT-23-5 (C04-091-OT)" in why
+
+
+def test_microchip_packing_twins_land_and_two_grades_do_not(no_table, tmp_path):
+    """-I/SN and T-I/SN differ only in packing: one part, the lowest LCSC
+    listing. -E/SN beside -I/SN is a second grade: no pick."""
+    store = tmp_path / "store"
+    tube = {**MC, "lcsc": "C64", "mpn": "MCZZ02-I/SN"}
+    hit, info = _gate("MCZZ02", store, [tube, MC], [(SO8_FP, 8)], [SO8])
+    assert hit["mpn"] == "MCZZ02T-I/SN" and "gate" not in info
+    ext = {**MC, "lcsc": "C65", "mpn": "MCZZ02-E/SN"}
+    hit, info = _gate("MCZZ02", store, [MC, ext], [(SO8_FP, 8)], [SO8])
+    assert hit is None and info["gate"] == "other:suffix_ambiguous"
+
+
+def test_microchip_same_family_at_another_pin_count(no_table, tmp_path):
+    """Planted: SL (SOIC-14) on SOIC-8 pads is refused pad count against pad
+    count. SN listed as a SOIC-14 and P as a PDIP-14 have no drawing at 14
+    pins, so their names are fit. Quiet twins: SL on SOIC-14 pads and P on
+    DIP-8 pads land by drawing, SN as SOIC-14 and P as PDIP-14 by name."""
+    store = tmp_path / "store"
+    sl = {**MC, "mpn": "MCZZ02-I/SL", "package": "SOIC-14"}
+    hit, info = _gate("MCZZ02", store, [sl], [(SO8_FP, 8)], [SO8])
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+    hit, info = _gate("MCZZ02", store, [sl], [(SOIC14[0], 14)], [SOIC14])
+    assert hit["mpn"] == "MCZZ02-I/SL" and "gate" not in info
+    hit, info = _gate("MCZZ02", store, [{**MC, "package": "SOIC-14"}],
+                      [(SOIC14[0], 14)], [SOIC14])
+    assert hit["mpn"] == "MCZZ02T-I/SN" and "gate" not in info
+    p = {**MC, "mpn": "MCZZ02-I/P", "package": "PDIP-8"}
+    hit, info = _gate("MCZZ02", store, [p], [(DIP8[0], 8)], [DIP8])
+    assert hit["mpn"] == "MCZZ02-I/P" and "gate" not in info
+    hit, info = _gate("MCZZ02", store, [{**p, "package": "PDIP-14"}],
+                      [(DIP14[0], 14)], [DIP14])
+    assert hit["mpn"] == "MCZZ02-I/P" and "gate" not in info
+
+
+@pytest.mark.parametrize("mpn, package, lands", [
+    ("MCZZ02T-I/MS", "MSOP-8", False),     # MS: listed, not drawn here
+    ("MCZZ02T-E/MC", "DFN-8(2x3)", True),  # MC: listed, not drawn here
+])
+def test_a_microchip_code_with_no_drawing_is_fit_by_its_name(no_table, tmp_path,
+                                                              mpn, package, lands):
+    """Planted: MS and MC, with no drawing here, on SOIC-8 pads are refused
+    by their names. Quiet twin: on a footprint of its own package, MC
+    (DFN-8(2x3), a body) lands by its name; MS's bare MSOP-8 states no
+    pitch or body, so it reads as fitting SOIC pads too and is not taken."""
+    row = {**MC, "lcsc": "C66", "mpn": mpn, "package": package}
+    hit, info = _gate("MCZZ02", tmp_path / "store", [row], [(SO8_FP, 8)], [SO8])
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+    own = ("MSOP-8_3x3mm_P0.65mm" if "MSOP" in package
+           else "DFN-8-1EP_2x3mm_P0.5mm_EP0.61x2.2mm")
+    hit, info = _gate("MCZZ02", tmp_path / "store", [row], [(own, 8)], [])
+    if lands:
+        assert hit["mpn"] == mpn and "gate" not in info
+    else:
+        assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+
+
+def test_each_microchip_outline_is_its_cited_drawings_numbers():
+    (brands, table, source), = [m for m in lb.MAKER_OUTLINES if m[0] == ("microchip",)]
+    assert "DS20001733L" in source
+    for (code, pins), pkg in table.items():
+        assert "(C04-0" in pkg["name"] and pkg["pins"] == pins
+        assert sum(pkg["rows"]) == pins and pkg["span"][0] < pkg["span"][1]
+
+
+def test_a_package_named_short_and_fully_is_one_package():
+    """TQFP-144 and TQFP-144(20x20) on a 20x20 footprint are one package;
+    14x14 and 20x20 differ in what both state and stay two."""
+    short = {"lcsc": "C1", "package": "TQFP-144"}
+    full = {"lcsc": "C2", "package": "TQFP-144(20x20)"}
+    rows, why = lb.by_footprint([short, full], [("LQFP-144_20x20mm_P0.5mm", 144)])
+    assert rows == [short, full] and "named more and less fully" in why
+    small = {"lcsc": "C3", "package": "TQFP-144(14x14)"}
+    rows, why = lb.by_footprint([small, full], [("LQFP-144_P0.5mm", 144)])
+    assert rows == [] and "more than one" in why
+
+
+def test_the_flags_say_prefix_and_maker_brand(no_table, tmp_path):
+    """#1695: value_is_family_prefix when the nearest MPN starts with the
+    Value; maker_brand_listing when such a row is under the maker's brand
+    (None when no table or prefix names the maker)."""
+    store = tmp_path / "store"
+    other = {**TI_ROW, "mpn": "74AHCT1G125DBVR", "brand": "TECH PUBLIC"}
+    _, info = _gate("74AHCT1G125", store, [other], [("SOT-23-5", 5)], [SOT23_5])
+    assert info == {"gate": "other:table_code_other_brand",
+                    "value_is_family_prefix": True, "maker_brand_listing": False}
+    _, info = _gate("74AHCT1G125", store, [other, {**TI_ROW, "mpn": "74AHCT1G125DCKR"}],
+                    [("SOT-23-5", 5)], [SOT23_5])
+    assert info["maker_brand_listing"] is True
+    _, info = _gate("SO8X1", store, [{**SO8X_ROW, "mpn": "SO8X2"}], [(SO8_FP, 8)])
+    assert info["value_is_family_prefix"] is False
+    assert info["maker_brand_listing"] is None
+
+
+def test_a_refused_part_carries_its_gate_into_the_report(stand_ins, no_table):
+    """#1695: read_part's report has the gate and the flags, and the
+    summary counts refused parts by gate (one refused with no gate set
+    gets `other:` and its status); a kept part has neither."""
+    out, store, reader, calls, pages, readings = stand_ins
+    value = "74HCU04"
+    _value_rows(store, value, [HCU_ROW])
+    part = {**_by_value("U7", value), "footprint": DIP14[0], "pad_xy": DIP14[1]}
+    rep = lb.read_part("mpn:" + value, [part], out, store, reader)
+    assert rep["status"] == "not one listing for its Value"
+    assert rep["gate"] == "code_drawing_misfit"
+    assert rep["value_is_family_prefix"] is True and "maker_brand_listing" in rep
+
+    pages[value], readings[value] = SO8_PAGES, so8_reading()
+    part = {**part, "footprint": SOIC14[0], "pad_xy": SOIC14[1]}
+    kept = lb.read_part("mpn:" + value, [part], out, store, reader)
+    assert kept["status"] == "kept" and "gate" not in kept
+
+    late = {"status": "no datasheet found"}
+    summary = lb.summarize([rep, kept, late])
+    assert summary == {"status": {"kept": 1, "no datasheet found": 1,
+                                  "not one listing for its Value": 1},
+                       "gate": {"code_drawing_misfit": 1,
+                                "other:no_datasheet_found": 1}}
+    assert late["gate"] == "other:no_datasheet_found"
+
+
+# ------------------------------------------- multi_maker land (L)
+
+def test_two_makers_in_one_package_land_with_no_maker_chosen(no_table, tmp_path):
+    """Planted pair, the half that lands: TI and ST both list LM358X in
+    SOIC-8, which the footprint fits; the lowest LCSC code's listing gives
+    the land, and the listing names both makers."""
+    hit, info = _gate("LM358X", tmp_path / "store", [LM_ST, LM_TI], [(SO8_FP, 8)])
+    assert hit["lcsc"] == "C21" and "gate" not in info
+    assert hit["multi_maker"] == ["STMicroelectronics", "Texas Instruments"]
+
+
+def test_two_makers_in_two_packages_land_on_the_one_it_fits(no_table, tmp_path):
+    """SOIC-8 under TI, TSSOP-8 under ST, 8 pins each: a part sold in two
+    packages, and the SOIC-8 footprint fits one; it lands as SOIC-8,
+    chosen among several."""
+    hit, info = _gate("LM358X", tmp_path / "store",
+                      [LM_TI, {**LM_ST, "package": "TSSOP-8"}], [(SO8_FP, 8)])
+    assert hit["lcsc"] == "C21" and "gate" not in info
+    assert hit["chosen_among"] == "SOIC-8, TSSOP-8"
+
+
+LM_ON = {**LM_TI, "lcsc": "C25", "mpn": "LM358XMTR", "brand": "onsemi",
+         "datasheet": "https://example.com/lm-on.pdf"}
+
+
+@pytest.mark.parametrize("rows, fp, lcsc", [
+    # gull-wing at two pitches plus no-lead with a pad
+    ([LM_TI, {**LM_ST, "package": "TSSOP-8"}, {**LM_ON, "package": "DFN-8-EP(3x3)"}],
+     SO8_FP, "C21"),
+    ([LM_TI, {**LM_ST, "package": "TSSOP-8"}, {**LM_ON, "package": "DFN-8-EP(3x3)"}],
+     "Package_SO:TSSOP-8_4.4x3mm_P0.65mm", "C22"),
+    ([LM_TI, {**LM_ST, "package": "TSSOP-8"}, {**LM_ON, "package": "DFN-8-EP(3x3)"}],
+     "Package_DFN_QFN:DFN-8-1EP_3x3mm_P0.5mm_EP1.66x2.38mm", "C25"),
+    # through hole, gull-wing and a metal can
+    ([{**LM_TI, "package": "DIP-8"}, LM_ST, {**LM_ON, "package": "TO-99-8"}],
+     "Package_DIP:DIP-8_W7.62mm", "C21"),
+])
+def test_a_part_sold_in_several_packages_lands_as_the_one_it_fits(
+        no_table, tmp_path, rows, fp, lcsc):
+    hit, info = _gate("LM358X", tmp_path / "store", rows, [(fp, 8)])
+    assert hit["lcsc"] == lcsc and "gate" not in info
+    assert hit["chosen_among"] == ", ".join(sorted(r["package"] for r in rows))
+
+
+@pytest.mark.parametrize("rows, fp, said", [
+    # planted: a 0.5 mm footprint pitch fits none of the listed packages
+    ([LM_TI, {**LM_ST, "package": "TSSOP-8"}, {**LM_ON, "package": "DFN-8-EP(3x3)"}],
+     "Package_SO:VSSOP-8_2.3x2mm_P0.5mm", "fits none"),
+    # fits two: a footprint that names no body width fits 150 and 208 mil
+    ([{**LM_TI, "package": "SOIC-8_150mil"}, {**LM_ST, "package": "SOIC-8-208mil"}],
+     "SOIC-8", "more than one"),
+    # fits one, but its name gives no pitch or body: not judged
+    ([LM_TI, {**LM_ST, "package": "VSSOP-8"}], "Package_SO:MSOP-8_3x3mm_P0.65mm",
+     "not judged: the one it fits, VSSOP-8 gives no pitch or body"),
+    # the listings disagree on the pin count
+    ([LM_TI, {**LM_ST, "package": "TSSOP-14"}], SO8_FP, "disagree on the pin count"),
+])
+def test_a_part_sold_in_several_packages_refused(no_table, tmp_path, rows, fp, said):
+    store = tmp_path / "store"
+    _value_rows(store, "LM358X", rows)
+    info = {}
+    hit, why = lb.value_listing("LM358X", store, footprints=[(fp, 8)], info=info)
+    assert hit is None and info["gate"] == "multi_maker"
+    assert said in why, why
+
+
+def test_a_name_with_no_pitch_merged_into_one_package_gives_no_land(no_table, tmp_path):
+    """Planted (adfbe's review of #1787): VSSOP-8 (C20) and SOIC-8 (C21) on
+    SOIC-8 pads. by_footprint keeps both as one package named more and less
+    fully, so the one-package path took C20, VSSOP-8, as the land for SOIC-8
+    pads. The land now comes from the listing whose name fixes it, as on the
+    several-package path; with a TSSOP-8 row as well, that path picks C21."""
+    vssop = {**LM_ST, "lcsc": "C20", "package": "VSSOP-8"}
+    hit, info = _gate("LM358X", tmp_path / "store", [vssop, LM_TI], [(SO8_FP, 8)])
+    assert hit["lcsc"] == "C21" and "gate" not in info
+    assert "chosen_among" not in hit
+    three = [vssop, LM_TI, {**LM_ON, "package": "TSSOP-8"}]
+    hit, info = _gate("LM358X", tmp_path / "store3", three, [(SO8_FP, 8)])
+    assert hit["lcsc"] == "C21" and "gate" not in info
+
+
+def test_one_package_named_only_with_no_pitch_is_not_judged(no_table, tmp_path):
+    """Quiet twin of the above: when every listing kept for the pads is a
+    name with no pitch or body (VSSOP-8 under two makers), nothing fixes
+    the land, so the part stays multi_maker, not judged, rather than landing
+    on a guess; two makers both naming SOIC-8 still land."""
+    rows = [{**LM_TI, "package": "VSSOP-8"}, {**LM_ST, "package": "VSSOP-8"}]
+    store = tmp_path / "store"
+    _value_rows(store, "LM358X", rows)
+    info = {}
+    hit, why = lb.value_listing("LM358X", store, footprints=[(SO8_FP, 8)], info=info)
+    assert hit is None and info["gate"] == "multi_maker"
+    assert "not judged: VSSOP-8 gives no pitch or body" in why, why
+    hit, info = _gate("LM358X", tmp_path / "store2", [LM_TI, LM_ST], [(SO8_FP, 8)])
+    assert hit["lcsc"] == "C21" and "gate" not in info
+
+
+def test_multi_maker_quiet_twin(no_table, tmp_path):
+    """Quiet twin: the same package spelled two ways (SOIC-8, SOIC-8_150mil),
+    a reel code, and a longer part number (LM3580) in another package that
+    is not this family (a digit after the Value) still land."""
+    rows = [LM_TI, {**LM_ST, "package": "SOIC-8_150mil"},
+            {**LM_ST, "lcsc": "C23", "mpn": "LM358XDT-REEL"},
+            {**LM_TI, "lcsc": "C24", "mpn": "LM3580DGK", "package": "VSSOP-8"}]
+    hit, info = _gate("LM358X", tmp_path / "store", rows, [(SO8_FP, 8)])
+    assert hit["lcsc"] == "C21" and "gate" not in info
+
+
+@pytest.mark.parametrize("fps, rows", [
+    # one package, but not the one the copies' footprint is
+    ([("Package_DIP:DIP-8_W7.62mm", 8)], [LM_TI, LM_ST]),
+    # a copy on another footprint: the package must fit every copy
+    ([(SO8_FP, 8), ("Package_SO:TSSOP-8_3x3mm_P0.65mm", 8)], [LM_TI, LM_ST]),
+    # one package, no listing names a datasheet
+    ([(SO8_FP, 8)], [{**LM_TI, "datasheet": ""}, {**LM_ST, "datasheet": ""}]),
+])
+def test_multi_maker_refusals(no_table, tmp_path, fps, rows):
+    hit, info = _gate("LM358X", tmp_path / "store", rows, fps)
+    assert hit is None and info["gate"] == "multi_maker"
+
+
+TSSOP8_FP = "Package_SO:TSSOP-8_3x3mm_P0.65mm"
+
+
+def test_makers_on_one_land_write_it_shared_not_landed(no_table, tmp_path):
+    """Planted: two makers both list the family in SOIC-8 (1.27 mm, 8 pins)
+    and the copies' footprint is a 0.65 mm TSSOP-8: refused as before, the
+    maker not chosen, but the land both state is written for the footprint
+    checks."""
+    hit, info = _gate("LM358X", tmp_path / "store",
+                      [LM_TI, {**LM_ST, "package": "SOP-8"}], [(TSSOP8_FP, 8)])
+    assert hit is None and info["gate"] == "multi_maker"
+    sl = info["shared_land"]
+    assert (sl["pitch"], sl["pad_count"]) == (1.27, 8)
+    assert sl["packages"] == ["SOIC-8", "SOP-8"]
+    assert sl["makers"] == ["STMicroelectronics", "Texas Instruments"]
+    assert [r["lcsc"] for r in sl["listings"]] == ["C21", "C22"]
+
+
+@pytest.mark.parametrize("rows", [
+    # quiet twin: the makers disagree on the pitch (SOIC-8 and TSSOP-8)
+    [LM_TI, {**LM_ST, "package": "TSSOP-8"}],
+    # or on the pin count
+    [LM_TI, {**LM_ST, "package": "SOIC-14"}],
+    # a name that states no pitch (MSOP-8): nothing shared is known
+    [LM_TI, {**LM_ST, "package": "MSOP-8"}],
+    # one maker only, under two listings: not several makers
+    [LM_TI, {**LM_TI, "lcsc": "C29", "mpn": "LM358XDRG4"}],
+])
+def test_makers_that_disagree_share_no_land(no_table, tmp_path, rows):
+    fp = ("Package_SO:VSSOP-8_2.3x2mm_P0.5mm", 8)
+    _, info = _gate("LM358X", tmp_path / "store", rows, [fp])
+    assert "shared_land" not in info
+
+
+def test_a_shared_land_is_on_the_report_line_not_landed(stand_ins, no_table):
+    out, store, reader, calls, pages, readings = stand_ins
+    value = "LM358X"
+    pages[value], readings[value] = SO8_PAGES, so8_reading()
+    _value_rows(store, value, [LM_TI, LM_ST])
+    part = {**_by_value("U7", value), "footprint": TSSOP8_FP}
+    rep = lb.read_part("mpn:" + value, [part], out, store, reader)
+    assert rep["status"] != "kept" and rep["gate"] == "multi_maker"
+    assert rep["shared_land"]["pitch"] == 1.27
+    assert not list(out.rglob("LM358X*.json"))  # no ext record: not landed
+
+
+def test_a_multi_maker_land_says_the_part_to_order_is_unresolved(stand_ins, no_table):
+    out, store, reader, calls, pages, readings = stand_ins
+    value = "LM358X"
+    pages[value], readings[value] = SO8_PAGES, so8_reading()
+    _value_rows(store, value, [LM_TI, LM_ST])
+    part = {**_by_value("U7", value), "footprint": SO8_FP}
+    rep = lb.read_part("mpn:" + value, [part], out, store, reader)
+    assert rep["order_part"] == "unresolved"
+    assert rep["listing_from"] == (
+        "pads from listing LM358XDR (C21): makers STMicroelectronics, Texas "
+        "Instruments all list the Value in this one package; maker not chosen")
+
+
+def test_a_land_chosen_among_several_packages_says_which(stand_ins, no_table):
+    out, store, reader, calls, pages, readings = stand_ins
+    value = "LM358X"
+    pages[value], readings[value] = SO8_PAGES, so8_reading()
+    _value_rows(store, value, [LM_TI, {**LM_ST, "package": "TSSOP-8"}])
+    part = {**_by_value("U7", value), "footprint": SO8_FP}
+    rep = lb.read_part("mpn:" + value, [part], out, store, reader)
+    assert rep["order_part"] == "unresolved"
+    assert rep["chosen_among"] == "SOIC-8, TSSOP-8"
+    assert rep["listing_from"] == (
+        "pads from listing LM358XDR (C21): makers STMicroelectronics, Texas "
+        "Instruments list the Value in several packages (SOIC-8, TSSOP-8); "
+        "landed as SOIC-8, the one its footprint fits, chosen among several; "
+        "maker not chosen")
+
+
+# --------------------------------------------- the lower-case x placeholder
+
+@pytest.mark.parametrize("value, want", [
+    ("STM32H743IGTx", ("STM32H743IGT", "")),
+    ("XC6206P33xMR", ("XC6206P33", "MR")),
+    ("W9825G6KH-x", ("W9825G6KH-", "")),
+    ("STM32H743IGT6", None),     # no x
+    ("XC6206PxxxMR", None),      # three unknowns, not one
+    ("STM32xH7x", None),         # two x
+    ("ATmega32x", None),         # another lower-case letter
+    ("LM3x", None),              # fewer than 4 before the x
+    ("ABCDx", None),             # no digit before the x
+])
+def test_placeholder_reads_one_lowercase_x(value, want):
+    assert lb.placeholder(value) == want
+
+
+LQFP176_FP = ("Package_QFP:LQFP-176_24x24mm_P0.5mm", 176)
+ST_ROW = {"lcsc": "C31", "mpn": "STM32Q901ZGT6", "brand": "STMicroelectronics",
+          "package": "LQFP-176(24x24)", "datasheet": "https://example.com/q901.pdf"}
+
+
+def _placeholder_gate(value, before, store, rows, footprints):
+    _value_rows(store, before, rows)
+    info = {}
+    hit, why = lb.value_listing(value, store, footprints=footprints, info=info)
+    return hit, info, why
+
+
+def test_placeholder_quiet_twin(no_table, tmp_path):
+    """Quiet twin: the maker lists one filling (6). A second-source row with
+    another filling, a packing-code row (T6TR, two characters, not one), a
+    row with no datasheet and the bare prefix do not count; the land comes
+    from the maker's one filling, the grade left unchosen."""
+    rows = [{**ST_ROW, "lcsc": "C30", "mpn": "STM32Q901ZGT6TR"},
+            {**ST_ROW, "lcsc": "C29", "mpn": "STM32Q901ZGT7", "brand": "UMW"},
+            {**ST_ROW, "lcsc": "C28", "mpn": "STM32Q901ZGT3", "datasheet": ""},
+            {**ST_ROW, "lcsc": "C27", "mpn": "STM32Q901ZGT"},
+            ST_ROW]
+    hit, info, why = _placeholder_gate("STM32Q901ZGTx", "STM32Q901ZGT",
+                                       tmp_path / "store", rows, [LQFP176_FP])
+    assert hit["lcsc"] == "C31" and hit["placeholder"] == "6", why
+    assert "gate" not in info
+
+
+@pytest.mark.parametrize("rows, fps, gate", [
+    # planted: the maker lists two fillings, a grade the Value leaves open
+    ([ST_ROW, {**ST_ROW, "lcsc": "C32", "mpn": "STM32Q901ZGT7"}], [LQFP176_FP],
+     "other:placeholder_ambiguous"),
+    # planted: only a second source lists the filling, so no maker row
+    ([{**ST_ROW, "brand": "UMW"}], [LQFP176_FP], "other:placeholder_no_listing"),
+    # the one filling is in a package the copies' footprint is not
+    ([ST_ROW], [("Package_QFP:LQFP-144_20x20mm_P0.5mm", 144)],
+     "other:placeholder_footprint_misfit"),
+])
+def test_placeholder_refusals(no_table, tmp_path, rows, fps, gate):
+    hit, info, _ = _placeholder_gate("STM32Q901ZGTx", "STM32Q901ZGT",
+                                     tmp_path / "store", rows, fps)
+    assert hit is None and info["gate"] == gate
+
+
+def test_placeholder_needs_a_maker(no_table, tmp_path):
+    hit, info, _ = _placeholder_gate("QQ1234x", "QQ1234", tmp_path / "store",
+                                     [{**ST_ROW, "mpn": "QQ12345"}], [LQFP176_FP])
+    assert hit is None and info["gate"] == "other:placeholder_no_maker"
+
+
+# The three training Values, on JLC's rows for what comes before the x
+# (searched 2026-12-03; trimmed to the rows that bear on the call)
+H743 = [{"lcsc": "C730182", "mpn": "STM32H743IGT6", "brand": "STMicroelectronics",
+         "package": "LQFP-176(24x24)", "datasheet": "https://example.com/h743.pdf"}]
+W9825 = [{"lcsc": c, "mpn": m, "brand": "Winbond Elec", "package": p,
+          "datasheet": "https://example.com/w9825.pdf"} for c, m, p in (
+    ("C62246", "W9825G6KH-6", "TSOP-54-10.2mm"),
+    ("C2641238", "W9825G6KH-5", "TSOPII-54-10.2mm"),
+    ("C97572", "W9825G6KH-6I", "TSOPII-54-10.2mm"),
+    ("C2456276", "W9825G6KH-6 TR", "TSOPII-54-10.2mm"))]
+XC6206 = [{"lcsc": c, "mpn": m, "brand": b, "package": p,
+           "datasheet": "https://example.com/xc6206.pdf"} for c, m, b, p in (
+    ("C347376", "XC6206P332MR", "UMW(Youtai Semiconductor Co., Ltd.)", "SOT-23"),
+    ("C5148692", "XC6206P332MR", "HXY MOSFET", "SOT-23"),
+    ("C5446", "XC6206P332MR-G", "Torex Semicon", "SOT-23-3L"),
+    ("C526275", "XC6206P332PR-G", "Torex Semicon", "SOT-89-3"))]
+
+
+@pytest.mark.parametrize("value, before, rows, fp, gate", [
+    ("STM32H743IGTx", "STM32H743IGT", H743, LQFP176_FP, "C730182"),
+    ("W9825G6KH-x", "W9825G6KH-", W9825,
+     ("Package_SO:TSOP-II-54_22.2x10.16mm_P0.8mm", 54), "other:placeholder_ambiguous"),
+    ("XC6206P33xMR", "XC6206P33", XC6206, ("Package_TO_SOT_SMD:SOT-23", 3), "C5446"),
+])
+def test_placeholder_training_values(no_table, tmp_path, value, before, rows, fp, gate):
+    hit, info, why = _placeholder_gate(value, before, tmp_path / "store", rows, [fp])
+    if gate.startswith("C"):
+        assert hit["lcsc"] == gate and "gate" not in info, why
+    else:
+        assert hit is None and info["gate"] == gate, why
+
+
+# Torex's -G says RoHS only (XC6206 datasheet p.2), so XC6206P332MR-G is the
+# one filling of XC6206P33xMR. Planted: a -G under another maker, and another
+# suffix under Torex, are not marks and leave the Value with no filling.
+TOREX_ROW = {"lcsc": "C5446", "mpn": "XC6206P332MR-G", "brand": "Torex Semicon",
+             "package": "SOT-23-3L", "datasheet": "https://example.com/xc6206.pdf"}
+
+
+@pytest.mark.parametrize("value, before, row, lcsc", [
+    ("XC6206P33xMR", "XC6206P33", TOREX_ROW, "C5446"),                  # quiet twin
+    ("XC6206P33xMR", "XC6206P33", {**TOREX_ROW, "mpn": "XC6206P332MR-Q"}, None),
+    ("W9825G6KH-x", "W9825G6KH-",
+     {**W9825[0], "mpn": "W9825G6KH-6-G"}, None),                        # not Torex
+])
+def test_placeholder_drops_only_the_makers_own_rohs_mark(no_table, tmp_path, value,
+                                                         before, row, lcsc):
+    hit, info, why = _placeholder_gate(value, before, tmp_path / "store", [row],
+                                       [("Package_TO_SOT_SMD:SOT-23", 3)] if lcsc
+                                       else [("Package_SO:TSOP-II-54_22.2x10.16mm_P0.8mm", 54)])
+    if lcsc:
+        assert hit["lcsc"] == lcsc and hit["placeholder"] == "2", why
+    else:
+        assert hit is None and info["gate"] == "other:placeholder_no_listing", why
+
+
+def test_a_placeholder_land_leaves_the_part_to_order_unresolved(stand_ins, no_table):
+    out, store, reader, calls, pages, readings = stand_ins
+    value = "STM32Q801Jx"
+    rows = [{"lcsc": "C41", "mpn": "STM32Q801J7", "brand": "STMicroelectronics",
+             "package": "SOIC-8", "datasheet": "https://example.com/so8q.pdf"}]
+    _value_rows(store, "STM32Q801J", rows)
+    pages[value], readings[value] = SO8_PAGES, so8_reading()
+    part = {**_by_value("U7", value), "footprint": SO8_FP}
+    rep = lb.read_part("mpn:" + value, [part], out, store, reader)
+    assert rep["order_part"] == "unresolved", rep
+    assert rep["listing_from"] == (
+        "pads from listing STM32Q801J7 (C41): the Value's x read as 7, the one "
+        "filling STMicroelectronics lists; grade not chosen")
+
+
+def test_widened_names_pick_one_package_and_near_twins_stay_refused():
+    """gaps 300: UFQFPN (ST's QFN) and LQFP listed for one name, on a QFN
+    footprint, is the UFQFPN (it was unread before); a DSBGA listed alone on
+    a TFBGA footprint of the same balls, body and pitch fits none."""
+    qfn = {"lcsc": "C1", "package": "UFQFPN-48(7x7)"}
+    qfp = {"lcsc": "C2", "package": "LQFP-48(7x7)"}
+    rows, why = lb.by_footprint([qfn, qfp],
+                                [("QFN-48-1EP_7x7mm_P0.5mm_EP5.6x5.6mm", 49)])
+    assert rows == [qfn] and "of 2 packages" in why
+    rows, why = lb.by_footprint([qfn, qfp], [("LQFP-48_7x7mm_P0.5mm", 48)])
+    assert rows == [qfp]
+    ds = {"lcsc": "C3", "package": "DSBGA-10"}
+    rows, why = lb.by_footprint([ds], [("TFBGA-10_1.36x1.86mm_P0.5mm", 10)])
+    assert rows == [] and "fits none" in why
+
+
+SOIC20W = ("Package_SO:SOIC-20W_7.5x12.8mm_P1.27mm", _two_rows(10, 10, 1.27, 9.4))
+TSSOP20 = ("Package_SO:TSSOP-20_4.4x6.5mm_P0.65mm", _two_rows(10, 10, 0.65, 5.8))
+
+
+def test_a_gull_wing_name_under_an_undrawn_code_reads_as_on_the_base(no_table, tmp_path):
+    """The regression after the maker outlines: 74ZZ245 listed by TI as DW
+    (no drawing here) under JLC's plain SOIC-20-300mil name read fine by
+    its name before the outlines, and lands so again on SOIC-20W pads.
+    Planted: the same listing on TSSOP-20 pads is refused by its name.
+    Quiet twin: a cited code still wins over the name - PW (PW0020A) listed
+    under the same SOIC-20-300mil name is refused on SOIC-20W pads by its
+    drawing, and beside the DW listing it lands on TSSOP-20 pads."""
+    store = tmp_path / "store"
+    dw = {"lcsc": "C51", "mpn": "74ZZ245DWR", "brand": "Texas Instruments",
+          "package": "SOIC-20-300mil", "datasheet": "https://example.com/zz245.pdf"}
+    hit, info = _gate("74ZZ245", store, [dw], [(SOIC20W[0], 20)], [SOIC20W])
+    assert hit["mpn"] == "74ZZ245DWR" and "gate" not in info
+    hit, info = _gate("74ZZ245", store, [dw], [(TSSOP20[0], 20)], [TSSOP20])
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+    pw = {**dw, "lcsc": "C52", "mpn": "74ZZ245PWR"}
+    hit, info = _gate("74ZZ245", store, [pw], [(SOIC20W[0], 20)], [SOIC20W])
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+    hit, info = _gate("74ZZ245", store, [dw, {**pw, "package": "TSSOP-20"}],
+                      [(TSSOP20[0], 20)], [TSSOP20])
+    assert hit["mpn"] == "74ZZ245PWR" and "gate" not in info
+
+
+def test_several_packages_read_the_land_from_a_name_that_fixes_it(no_table, tmp_path):
+    """A VSSOP-8 listing (lowest LCSC code) reads as a less full SOIC-8 and
+    joins the SOIC-8 group the footprint fits; the land is read from the
+    SOIC-8 listing, whose name fixes it, never from the VSSOP-8 one."""
+    rows = [{**LM_ON, "lcsc": "C19", "package": "VSSOP-8"}, LM_TI,
+            {**LM_ST, "package": "DFN-8-EP(3x3)"}]
+    hit, info = _gate("LM358X", tmp_path / "store", rows, [(SO8_FP, 8)])
+    assert hit["lcsc"] == "C21" and hit["package"] == "SOIC-8"
+
+
+def test_suffix_misfit_writes_the_listings_it_judged(no_table, tmp_path):
+    """check_fp_package --land raises the misfit as a finding from these:
+    each listing with how it was read (name, vague, drawing)."""
+    ts = "Package_SO:TSSOP-16_4.4x5mm_P0.65mm"
+    hit, info = _gate("AD724", tmp_path / "store", [AD_ROWS[2]], [(ts, 16)],
+                      [(ts, _two_rows(8, 8, 0.65, 5.8))])
+    assert hit is None and info["gate"] == "other:suffix_footprint_misfit"
+    assert info["listings"] == [{"mpn": "AD724JRZ", "lcsc": "C33",
+                                 "package": "SOIC-16-300mil", "by": "name"}]
+    # quiet twin: on SOIC pads it lands, no listings written
+    hit, info = _gate("AD724", tmp_path / "store2", [AD_ROWS[2]],
+                      [(SOIC16W, 16)], [(SOIC16W, _two_rows(8, 8, 1.27, 9.3))])
+    assert hit and hit["mpn"] == "AD724JRZ" and "listings" not in info
+
+
+def _disc(ref, n=3, lcsc="", mpn="", value=""):
+    return {**_board_part(ref, n, lcsc), "mpn": mpn, "value": value}
+
+
+@pytest.mark.parametrize("p, want", [
+    (_disc("Q1", value="AOD4184"), True),
+    (_disc("LED3", n=2), True),
+    (_disc("R5", n=2, value="SS34"), True),       # a ref off the list, a diode's number
+    (_disc("U1", value="2N7002"), False),          # an IC ref stays on the IC path
+    (_disc("Q1", n=1), False),                     # one pad: nothing to judge
+    (_disc("R5", n=2, value="10k"), False),
+    ({**_disc("Q1"), "in_bom": False}, False),
+])
+def test_which_parts_take_the_discrete_path(p, want):
+    assert lb.is_discrete(p) is want
+
+
+def _rows(monkeypatch, rows):
+    monkeypatch.setattr(lb.amb, "search_rows", lambda q, store: rows)
+    monkeypatch.setattr(lb.amb, "find_listing",
+                        lambda k, store: next((r for r in rows if r["lcsc"] == k), None))
+
+
+def test_a_discrete_listed_in_one_package_is_landed(monkeypatch, tmp_path):
+    _rows(monkeypatch, [{"lcsc": "C10", "mpn": "AOD4184", "package": "TO-252-2(DPAK)"},
+                        {"lcsc": "C11", "mpn": "AOD4184A", "package": "SOT-223"}])
+    rep = lb.land_discrete("mpn:AOD4184", [_disc("Q1", mpn="AOD4184")], tmp_path)
+    assert rep["status"] == "landed_discrete" and rep["package"] == "TO-252"
+    land = rep["discrete_land"]
+    assert land["tab"]["metal_min_mm"] == 4.57 and "onsemi DPAK-3" in land["source"]
+    rep = lb.land_discrete("C10", [_disc("Q1", lcsc="C10")], tmp_path)
+    assert rep["status"] == "landed_discrete" and rep["package"] == "TO-252"
+
+
+def test_a_discrete_sold_in_several_packages_is_not_landed(monkeypatch, tmp_path):
+    """SS54 is listed as SMA, SMB and SMC: no one land to judge by."""
+    _rows(monkeypatch, [{"lcsc": "C1", "mpn": "SS54", "package": "SMA(DO-214AC)"},
+                        {"lcsc": "C2", "mpn": "SS54", "package": "SMB(DO-214AA)"}])
+    rep = lb.land_discrete("mpn:SS54", [_disc("D1", n=2, value="SS54")], tmp_path)
+    assert rep["status"] == "discrete: listings name several packages"
+    assert "discrete_land" not in rep
+
+
+@pytest.mark.parametrize("rows, why", [
+    ([], "discrete: no exact listing"),
+    ([{"lcsc": "C1", "mpn": "BSS84", "package": "SOT-23-6"}],
+     "discrete: package not in discrete_lands"),
+])
+def test_a_discrete_with_no_known_land_is_not_landed(monkeypatch, tmp_path, rows, why):
+    _rows(monkeypatch, rows)
+    rep = lb.land_discrete("mpn:BSS84", [_disc("Q1", value="BSS84")], tmp_path)
+    assert rep["status"] == why
+
+
+@pytest.mark.parametrize("name, row", [
+    ("SOT-23", "SOT-23"), ("SOT-23-3L", "SOT-23"), ("SOT23-3L", "SOT-23"), ("SC-70", "SOT-323"),
+    ("SOT-223-3L", "SOT-223"), ("TO-252-2(DPAK)", "TO-252"), ("DPAK", "TO-252"),
+    ("TO-263-2(D2PAK)", "TO-263"), ("TO-220-3", "TO-220"), ("TO-92", "TO-92"),
+    ("SOD-123FL", "SOD-123"), ("SOD-323", "SOD-323"), ("SMA(DO-214AC)", "SMA"),
+    ("SMB", "SMB"), ("DO-214AB", "SMC"), ("PDFN-5x6-8L", "DFN5x6"),
+    ("Plugin,D=3mm", "LED T-1 3 mm"), ("Plugin,D=5mm", "LED T-1 3/4 5 mm"),
+    ("SOT-89", "SOT-89"), ("SOT-89-3", "SOT-89"), ("SOT-89-3L", "SOT-89"),
+    ("0603", "LED 0603 (1608)"), ("LED_0603", "LED 0603 (1608)"),
+    ("0402", "LED 0402 (1005)"), ("DFN1006-2(0402)", "DFN1006-2"),
+    ("SOD-882", "DFN1006-2"), ("X1-DFN1006-2", "DFN1006-2"),
+    ("SOT-23-6", None), ("Plugin,D=8mm", None), ("SMD0603", None), ("0805", None),
+])
+def test_each_package_name_names_one_row(name, row):
+    import discrete_lands
+    hits = [r["name"] for r in discrete_lands.rows()
+            if r["_re"].match(name.replace(" ", ""))]
+    assert hits == ([row] if row else [])

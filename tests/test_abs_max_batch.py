@@ -409,6 +409,22 @@ def test_a_grade_listing_is_never_read_for_ratings(stand_ins, monkeypatch):
     assert calls == []
 
 
+def test_a_package_code_listing_is_never_read_for_ratings(stand_ins, monkeypatch):
+    """#1544: land takes pads from the maker's listing with a package code
+    (74HCU04D,653 for 74HCU04) when its drawing fits the pads; abs-max
+    keeps the Value a near miss and reads nothing."""
+    out, reader, calls = stand_ins
+    row = {"lcsc": "C5", "mpn": "74HCU04D,653", "brand": "Nexperia",
+           "package": "SOIC-14", "datasheet": "https://example.com/hcu.pdf"}
+    _no_datasheet(monkeypatch, [row])
+    board = _fp("U1", VALUE_PADS, value="74HCU04")
+    rep = amb.read_part("mpn:74HCU04", [board], out, reader)
+    assert rep["status"] == "not one listing for its Value", rep
+    assert rep["why"].startswith("no JLC listing has exactly that MPN; nearest: "
+                                 "74HCU04D,653 (C5")
+    assert calls == []
+
+
 def test_the_old_labels_stay_where_the_value_rule_does_not_hold(
         stand_ins, monkeypatch):
     """#1521 quiet twins: an exact row with no URL, an MPN field (not a
@@ -610,3 +626,27 @@ def test_batch_work_dir_still_finds_the_other_revision(tmp_path, monkeypatch):
     assert "--other-pcb" in args
     assert args[args.index("--other-repo") + 1] == str(
         ec.repo_dir(cache, b, "rev_b"))
+
+
+@pytest.mark.parametrize("mod", ["abs_max_batch", "land_batch"])
+def test_batch_refuses_a_set_none_of_whose_revisions_is_fetched(
+        tmp_path, monkeypatch, capsys, mod):
+    """Run before the boards are fetched, a batch read 0 parts, wrote an
+    empty report and exited 0, so the sweep after it ran without the
+    ratings or pad data and said nothing. It now stops and says to fetch
+    first, and writes no report; one fetched revision is enough to run."""
+    m = __import__(mod)
+    board = {"id": "b1", "commit": "a" * 40,
+             "rev_a": {"path": "a"}, "rev_b": {"path": "b"}}
+    monkeypatch.setattr(amb, "set_boards", lambda man, rnd, sealed: [board])
+    monkeypatch.setattr(ec, "holdout_rounds", lambda man: {})
+    cache = tmp_path / "cache"
+    assert m.main(["--cache", str(cache)]) == 2
+    err = capsys.readouterr().err
+    assert "none of the set's 2 revisions is fetched" in err
+    assert "errata_corpus.py fetch first" in err
+    assert not list(cache.rglob("report.json"))
+    ec.repo_dir(cache, board, "rev_a").mkdir(parents=True)
+    assert ec.unfetched(cache, [board], 4) == ""
+    assert ec.unfetched(tmp_path / "other", [board], 4).endswith(
+        "fetch --sealed 4 first")

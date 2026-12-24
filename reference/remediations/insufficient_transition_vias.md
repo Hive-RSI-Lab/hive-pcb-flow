@@ -1,6 +1,8 @@
 # insufficient_transition_vias
 
-A via cluster on a budgeted power net holds fewer vias than `ceil(current_a / via_amps)`. check_current unions
+A via cluster on a budgeted power net holds fewer vias than `ceil(current_a / via_amps)`. A `via_amps`
+above the 0.5 A default counts for each via only up to what its plated barrel carries at `dt_c`; the message says so
+when that ceiling set the number. check_current unions
 every via of the net within 2.0 mm into one cluster and charges each cluster the FULL rail budget - net-wide,
 never per-branch.
 
@@ -13,13 +15,22 @@ never per-branch.
   every via is a single-pin leaf tap by construction: lumina-carrier `+3V3` (1.0 A, 0.5 A/via) had 27 clusters of
   exactly ONE via, and a machine-measured sweep placed a companion in only 2 of 44 clusters - 26 had ZERO
   candidates because the outer-layer stub is shorter than the 0.8 mm via-to-via pitch (LEARNINGS line 1588).
-- `overrides` cannot reach this check: `segment_current` feeds only the track-width test, so a bulk-cap or fuse
-  tap carrying milliamps is still charged the whole rail (LEARNINGS line 808; check_current.py:199 uses `budget`).
+- `overrides` do reach this check (check_current.py docstring, "Override reach"): a via cluster whose centroid
+  falls inside a `power[].overrides` circle `{"near": [x, y], "radius_mm": R, "current_a": A}` is judged at `A`,
+  need = ceil(A / via_amps), not at the rail. So a fuse or branch tap carrying well under the rail can be declared
+  as such; base `A` on the load list or a DC solve of the net, never on the via count already placed. Inside an
+  override the leaf rescues are narrower, not wider: a tap whose loads are unknown, a pour island, or a bulk cap
+  with no ripple figure keeps the error at `A` (tests/test_t2_current.py). LEARNINGS 2026-07-28 predates this.
 - Bad-input class that fakes it: an inflated `current_a`. lumina-carrier `V48_RAW` was authored at 1.5 A from a
   transient cap-dump basis and corrected at P8 to 1.0 A (see `_p8_basis` in the board's constraints.json). A
   transient peak is the wrong basis for a continuous IPC-2152/via rating. Report it; do not edit constraints.
 
 ## Fix ladder (cheapest first)
+0. The message contains "looks plane-fed (N of M via clusters are single vias into a pour)" and the violation carries
+   `plane_fed_candidate: true`: the rail has a pour and almost every tap is one via. If each flagged via is a leaf
+   tap off that pour, the lever is in constraints, not copper: declare `"plane_fed": true` for the net (see
+   `agents/board-setup.md`). The via errors then become advisory warnings judged at each stub's loads. Adding
+   companion vias here is the trap that took one run's DRC from pass to 51 errors (#1574).
 1. Measure before acting: find the via(s) near `pos` in the .kicad_pcb text and check whether the same-net outer
    copper around them exceeds ~0.8 mm. If not, no companion fits and steps 2-3 are wasted attempts.
 2. Room exists -> `route_edit.py --pcb <board> --ops <ops.json>` with
@@ -33,7 +44,8 @@ never per-branch.
    the re-route stays inside your cluster's scope.
 5. Escalate: name the geometrically infeasible clusters with their measured candidate counts, state that the
    durable fix is fanning the rail out with 2-via taps at P5/P7 and cannot be retrofitted at P8 (LEARNINGS 1588),
-   and hand back the levers the orchestrator owns: correct `current_a`, or justify a higher `via_amps`.
+   and hand back the levers the orchestrator owns: correct `current_a`, or justify a higher `via_amps`
+   (a bigger drill first: past what the barrels carry, a higher figure changes nothing).
 
 ## Do not
 - Delete a via to tidy a cluster: removing the wrong member of a 3-via cluster splits it into two 1-via clusters
