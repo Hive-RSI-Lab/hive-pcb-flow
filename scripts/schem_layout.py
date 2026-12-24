@@ -3426,11 +3426,14 @@ class _Front(_Monitor):
         self.drop(g, (gr[0] + S, gr[1]), (1, 0))
         self.name(g, (xn + S, yg))
         r, p, far = f["gr"]
-        end = self.put(r, p, (-1, 0), (xg + 2 * S, yg))
-        self.wire(g, (xg, yg), (xg + 2 * S, yg))
-        self.port(far, end, 1)
-        for q in conv.visible_pins():        # and its name at the converter
-            if self.net(conv, q) is far:
+        reads = [q for q in conv.visible_pins() if self.net(conv, q) is far]
+        if len(reads) == 1 and conv.pin_out(reads[0], self.at) == (1, 0):
+            self.read_guard(conv, C, reads[0], f["gr"], g)
+        else:
+            end = self.put(r, p, (-1, 0), (xg + 2 * S, yg))
+            self.wire(g, (xg, yg), (xg + 2 * S, yg))
+            self.port(far, end, 1)
+            for q in reads:                  # and its name at the converter
                 d = conv.pin_out(q, self.at)
                 e = (round(C[q.num][0] + d[0] * S, 4), C[q.num][1])
                 self.wire(far, C[q.num], e)
@@ -3529,7 +3532,54 @@ class _Front(_Monitor):
             ("Voltage buffer", [b["sym"], f["fv"][0], f["fv"][2]]),
             ("Converter", [conv, *self.pull_up(conv, C)]),
         ]
+        self.own_cap(conv, C)
         self.supplies(conv, xa, round(max(e[1] for e in C.values()) + 9 * S, 4))
+
+    def read_guard(self, conv: Sym, tips: dict, q: Pin, gr: tuple, guard: Net) -> None:
+        """The resistor the guard is read through, on the row of the converter
+        pin that reads it, past the names of the other pins there. By the
+        amplifier electrometer's R211 was joined to the converter by name
+        alone, the width of the page away."""
+        r, _p, far = gr
+        x0, y = tips[q.num]
+        names = [text_w(n.name()) for o in conv.visible_pins()
+                 if o is not q and conv.pin_out(o, self.at) == (1, 0)
+                 and (n := self.net(conv, o)) is not None]
+        x = round(x0 + math.ceil((max(names, default=0.0) + 4 * STUB) / STUB) * STUB, 4)
+        near = next(k for k in r.visible_pins() if self.net(r, k) is far)
+        end = self.put(r, near, (-1, 0), (x, y))
+        self.wire(far, (x0, y), (x, y))
+        self.name(far, (round(x0 + STUB, 4), y))
+        self.port(guard, end, 1)
+
+    def own_cap(self, conv: Sym, tips: dict) -> None:
+        """The converter's own capacitor off a supply it shares, wired to that
+        supply's pin on the side the signals come in: the wire goes out past
+        the names there and up, and the capacitor hangs from its top, over the
+        signal's row. Where it does not fit so, `supplies` stands it below."""
+        S = STUB
+        mine = [(n, c) for (n, c), s in self.shared(conv).items() if s is conv]
+        if len(mine) != 1:
+            return
+        rail = next(n for n in self.sheet.nets if n.id == mine[0][0])
+        cap = next(s for s in self.sheet.syms if s.key() == mine[0][1])
+        side = [(q, n) for q in conv.visible_pins() if conv.pin_out(q, self.at) == (-1, 0)
+                and (n := self.net(conv, q)) is not None]
+        pins = [q for q, n in side if n is rail]
+        if len(pins) != 1 or rail.low or cap.key() in self.used:
+            return
+        x0, y = tips[pins[0].num]
+        words = [text_w(n.name()) for q, n in side if tips[q.num][1] < y]
+        x = round(x0 - math.ceil((max(words, default=0.0) + 3 * S) / S) * S, 4)
+        top = round(y - 6 * S, 4)
+        self.wire(rail, (x0, y), (x, y), (x, top))
+        self.hang(rail, cap, next(k for k in cap.visible_pins() if self.net(cap, k) is rail),
+                  round(x - 4 * S, 4), top, top)
+        self.wire(rail, (x, top), (round(x - 4 * S, 4), top))
+        self.wire(rail, (x, top), (x, round(top - S, 4)))
+        self.drop(rail, (x, round(top - S, 4)), (0, -1))
+        self.done.add((conv.key(), pins[0].num))
+        self.groups.append((f"Converter {conv.ref} supply", [cap]))
 
     def pull_up(self, conv: Sym, tips: dict) -> list:
         """The one resistor that holds a converter pin at a supply, stood up

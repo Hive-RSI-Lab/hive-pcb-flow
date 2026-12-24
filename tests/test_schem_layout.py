@@ -3740,6 +3740,7 @@ def _front_board(tmp_path: Path, change: dict | None = None, power: tuple = ()) 
              "SENS": ("1:SDA 2:SCL", "4:VSS 3:VDD"),
              "ADC": ("1:SCLK 2:CS 3:VSS 4:AIN2", "7:VDD 6:AIN0 5:AIN1"),
              "ADC2": ("1:SCLK 2:CS 3:VSS", "7:VDD 6:AIN0 5:AIN1 4:AIN2"),
+             "ADC4": ("1:SCLK 2:CS 3:VSS", "7:VDD 4:AIN2 6:AIN0 5:AIN1"),
              "ADC3": ("1:SCLK 2:CS 3:VSS 4:AIN2", "8:DGND 7:VDD 6:AIN0 5:AIN1")}
     (tmp_path / "front.kicad_sym").write_text(
         "(kicad_symbol_lib (version 20241209) (generator test)\n"
@@ -3799,7 +3800,7 @@ def test_a_guarded_front_end_is_drawn_in_signal_order(tmp_path):
     sheet = sl.Sheet(path)
     at = {s.ref: s.at for s in sheet.syms}
     for row in (("J1", "R2", "U1", "R11", "U3"), ("J2", "R13", "U2", "R12"),
-                ("K1", "CP2", "R10")):               # each row reads left to right
+                ("K1", "CP2", "U3", "R10")):               # each row reads left to right
         assert [at[r][0] for r in row] == sorted(at[r][0] for r in row), row
     assert at["U1"][1] < at["K1"][1] < at["U2"][1]
     assert next(s for s in sheet.syms if s.ref == "U3").mirror == "y"
@@ -3813,6 +3814,25 @@ def test_a_guarded_front_end_is_drawn_in_signal_order(tmp_path):
             "Voltage input", "Input zero check", "Voltage buffer", "Converter"} <= set(got), got
     import schem_lint as sl_
     assert len(sl_.gap_wires(sheet, sl_._segs(sheet))) <= 1
+
+
+@pytest.mark.parametrize("part, beside", [("ADC", True), ("ADC4", False)])
+def test_a_guards_resistor_stands_at_the_converter_pin_that_reads_it(tmp_path, part, beside):
+    """electrometer's R211 stood by the amplifier, joined to the converter by
+    name across the page. A pin among the signals' own has no room for it."""
+    path = _front_board(tmp_path, {"U3": (f"front:{part}", "ADC", [
+        "SCLK", "CS", "GND", "AIN2", "AIN1", "AIN0", "+12V"])})
+    before = sl.netlist(path)
+    path.write_text(sl.redraw(sl.Sheet(path), crossless=True)[0], encoding="utf-8")
+    assert sl.netlist(path) == before
+    sheet = sl.Sheet(path)
+    adc, r = (next(s for s in sheet.syms if s.ref == ref) for ref in ("U3", "R10"))
+    tip = sl._local_pin(adc, next(p for p in adc.pins if p.num == "4"), adc.at)
+    near = min((sl._local_pin(r, p, r.at) for p in r.pins), key=lambda e: e[0])
+    assert (near[1] == tip[1] and 0 < near[0] - tip[0] < 30) is beside
+    joined = any({sl.cell(tip), sl.cell(near)} <= {sl.cell(p) for p in run}
+                 for run in _wire_runs(sheet))
+    assert joined is beside
 
 
 @pytest.mark.parametrize("both", [False, True])   # the converter on both grounds
@@ -3889,7 +3909,12 @@ def test_a_front_ends_pull_up_and_sensor_stand_with_what_they_serve(tmp_path):
     # (by a title of its own: with the amplifiers' it did not say whose it is)
     assert got["Converter U3 supply"] == ["C22"] and got["Humidity sensor"] == ["C23", "U4"]
     assert "Supply capacitors" not in got
-    assert 0 < part["C22"].at[1] - adc.body_box()[3] < 40
+    # wired to the supply's pin, on the side the signals come in
+    c22 = part["C22"]
+    vdd = sl._local_pin(adc, next(p for p in adc.pins if p.num == "7"), adc.at)
+    assert 0 < vdd[0] - c22.at[0] < 40 and 0 < vdd[1] - c22.at[1] < 20
+    assert any({sl.cell(vdd), sl.cell(sl._local_pin(c22, c22.pins[0], c22.at))} <= {
+        sl.cell(p) for p in run} for run in _wire_runs(sheet))
     assert sl._lift_feet(path, path, before) == 0
     # the sensor stands over the converter, its supply's row over its ground,
     # both wired to the capacitor across them
