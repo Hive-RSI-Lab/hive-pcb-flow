@@ -306,6 +306,11 @@ def _row_fsw(bd: Board, c: dict, row: dict):
                  f"(converter_fsw.yaml {row['match']})")
 
 
+# a capacitor this large straight to ground is a supply's; a switch node
+# carries a snubber of a few nF at most
+SW_NODE_C_MAX = 47e-9
+
+
 def find_regulators(bd: Board, skipped: list) -> list[dict]:
     regs = []
     vrefs = sb.load_vrefs()
@@ -332,9 +337,13 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
             return [e for e in bd.on.get(net, []) if e["kind"] == "L" and
                     not e["ref"].upper().startswith("FB")
                     and e["value"] >= 1e-7]
-        if not lx and n_out and coils(n_out):
+        if not lx and n_out and coils(n_out) and not any(
+                e["value"] >= SW_NODE_C_MAX and n_out in e["nets"]
+                for e in bd.caps_to_ground(n_out)):
             # an OUT pin into an inductor is a switch node (LM2596 names
-            # its switch pin OUTPUT): a buck, not an LDO
+            # its switch pin OUTPUT): a buck, not an LDO. A rail with its
+            # own output capacitor is no switch node: that inductor is a
+            # filter to another supply pin (an AP2112K's 3.3 V to an AVDD)
             lx, n_out = n_out, None
         if lx:
             ls = coils(lx)

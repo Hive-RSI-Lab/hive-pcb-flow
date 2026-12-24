@@ -126,7 +126,8 @@ def test_a_buck_with_no_known_network_gets_no_phase_margin_verdict(report):
     assert not any(c["measure"] == "loop_pm_deg" for c in b["checks"])
     c = next(c for c in b["reported_checks"] if c["measure"] == "loop_pm_deg")
     assert c["ok"] is None and "not the board's" in c["note"]
-    assert "rc, cc" in {g["input"] for g in b["missing_inputs"]}
+    gap, = [g for g in b["missing_inputs"] if g["input"] == "rc, cc"]
+    assert "don't pick output capacitors" in gap["say"]
 
 
 
@@ -352,6 +353,32 @@ def _regs(tmp_path, parts_list):
     regs = sim_blocks.find_regulators(
         sim_blocks.Board(board, parts, None, rails), skipped)
     return regs, skipped
+
+
+@pytest.mark.parametrize("snub, topology, out", [
+    (None, "buck", "+3V3A"),       # nothing on the pin: a switch node
+    ("1nF", "buck", "+3V3A"),      # a snubber leaves it one
+    ("10uF", "ldo", "+3V3"),       # an output capacitor: a rail
+])
+def test_an_ldo_feeding_a_filter_inductor_is_an_ldo(tmp_path, snub, topology,
+                                                    out):
+    """A linear regulator whose rail also feeds an analogue supply through
+    an inductor was simulated as a buck onto the filtered rail."""
+    parts = [
+        ("J1", "Barrel_Jack", "BarrelJack", {"1": ("+5V", ""),
+                                            "2": ("GND", "")}),
+        ("U1", "AP2112K-3.3TRG1", "SOT-23-5", {
+            "1": ("+5V", "VIN"), "2": ("GND", "GND"), "3": ("+5V", "EN"),
+            "5": ("+3V3", "VOUT")}),
+        ("L1", "10uH", "L_0805", {"1": ("+3V3", ""), "2": ("+3V3A", "")}),
+        ("C2", "1uF", "C_0402", {"1": ("+3V3A", ""), "2": ("GND", "")}),
+    ]
+    if snub:
+        parts.append(("C1", snub, "C_0805", {"1": ("+3V3", ""),
+                                             "2": ("GND", "")}))
+    regs, skipped = _regs(tmp_path, parts)
+    assert [(r["ref"], r["topology"], r["out"]) for r in regs] == \
+        [("U1", topology, out)], skipped
 
 
 def test_the_output_cap_is_what_dc_bias_leaves(tmp_path):

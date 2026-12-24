@@ -298,7 +298,9 @@ def bench(p: dict) -> dict:
         missing.append({
             "input": "rc, cc", "taken": "a network the bench designed",
             "say": "the loop's compensation; a slower real loop dips more, "
-                   "and no phase margin is judged",
+                   "no phase margin is judged, and the bench designs a new "
+                   "network for each cout, so don't pick output capacitors "
+                   "by this dip",
             "effects": dict.fromkeys(("step_dip", "step_ovs", "loop_pm_deg"),
                                      "either")})
     if top == "ldo" and p.get("ugf") is None:
