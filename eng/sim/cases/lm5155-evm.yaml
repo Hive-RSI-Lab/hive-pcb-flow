@@ -1,0 +1,132 @@
+id: lm5155-evm
+block: regulator
+title: "LM5155 boost, 6 V and 18 V to 24 V, 2 A"
+doc: "TI SNVU608, LM5155EVM-BST"
+url: https://www.ti.com/lit/ug/snvu608/snvu608.pdf
+schematic: "p15 Fig 29, parts p16-18"
+plot: "p12 Fig 15 and 18 (load steps), p12-13 Fig 19 and 22 (loops)"
+qualifies: >-
+  Vendor evaluation-module guide whose test-results chapter shows this board
+  on the bench (oscilloscope and loop-analyzer plots); full schematic and
+  parts list in the same guide.
+group: hold
+spec:
+  topology: boost
+  vin: 6
+  vout: 24.5
+  iout: 2.0
+  vref: 1.0
+  rtop: 47.01e3
+  rbot: 2.0e3
+  l: 6.8e-6
+  dcr: 0.010
+  cout: 210.3e-6
+  esr: 0.0113
+  fsw: 440e3
+  gm: 2e-3
+  ro_ea: 10e6
+  rc: 11.3e3
+  cc: 0.022e-6
+  chf: 220e-12
+  ri: 0.0563
+  ilim: 12.5
+  q_sample: 0.941
+  tss: 22e-3
+  cin: 157e-6
+notes:
+  - >-
+    The guide measures four supplies, 6, 9, 12 and 18 V. The two ends were
+    picked before any prediction or plot was seen.
+  - >-
+    cout is 2 x 100 uF 25 mohm polymer (no DC-bias loss) with 3 x 4.7 uF 50 V
+    X7R 1210 at 24 V, 0.728 left by the repo's own curve (scripts/lib/mlcc.py
+    bias_fraction, typical, 25 C). The block has one capacitor and one esr, so
+    esr is the pair's 12.5 mohm times (200/210.3) squared: what the mixed bank
+    shows below about 100 kHz.
+  - >-
+    ri = 8 mohm sense over the data sheet's 0.142 gain between COMP and the
+    sense voltage (Figure 9-17). ilim = 100 mV / 8 mohm; no slope resistor is
+    fitted, so it does not fall with duty.
+  - >-
+    q_sample from the data sheet's slope ramp (equation 8, 40 mV x fsw)
+    against the sensed inductor slope (Ridley): 0.941 at 6 V in, 0.389 at 18
+    V in. tss is 0.22 uF to 1 V at 10 uA.
+  - >-
+    esr, slew when the guide does not state it, and every other key not given
+    here are the block's own defaults: what a designer gets.
+rows:
+  - key: fc_6v
+    kind: loop_fc
+    metric: loop_fc_hz
+    blind: 2946.1
+    defn: >-
+      0 dB crossover frequency of the measured loop gain, Hz
+  - key: pm_6v
+    kind: loop_pm
+    metric: loop_pm_deg
+    blind: 67.403
+    defn: >-
+      phase margin at that crossover, degrees
+  - key: gm_6v
+    kind: loop_gm
+    metric: loop_gm_db
+    blind: 14.443
+    defn: >-
+      gain margin where the phase margin reaches zero, dB
+  - key: dip_6v
+    kind: step_dv
+    with: {i_lo: 1.0}
+    metric: step_dip
+    blind: 0.19847
+    scale: 24.5
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V
+  - key: ovs_6v
+    kind: step_dv
+    with: {i_lo: 1.0}
+    metric: step_ovs
+    blind: 0.20182
+    scale: 24.5
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its light-load
+      level, V
+  - key: fc_18v
+    kind: loop_fc
+    with: {vin: 18, q_sample: 0.389, cin: 142e-6}
+    metric: loop_fc_hz
+    blind: 8938.9
+    defn: >-
+      0 dB crossover frequency of the measured loop gain, Hz
+  - key: pm_18v
+    kind: loop_pm
+    with: {vin: 18, q_sample: 0.389, cin: 142e-6}
+    metric: loop_pm_deg
+    blind: 76.479
+    defn: >-
+      phase margin at that crossover, degrees
+  - key: gm_18v
+    kind: loop_gm
+    with: {vin: 18, q_sample: 0.389, cin: 142e-6}
+    metric: loop_gm_db
+    blind: 22.123
+    defn: >-
+      gain margin where the phase margin reaches zero, dB
+  - key: dip_18v
+    kind: step_dv
+    with: {vin: 18, q_sample: 0.389, cin: 142e-6, i_lo: 1.0}
+    metric: step_dip
+    blind: 0.07142
+    scale: 24.5
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V
+  - key: ovs_18v
+    kind: step_dv
+    with: {vin: 18, q_sample: 0.389, cin: 142e-6, i_lo: 1.0}
+    metric: step_ovs
+    blind: 0.07303
+    scale: 24.5
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its light-load
+      level, V

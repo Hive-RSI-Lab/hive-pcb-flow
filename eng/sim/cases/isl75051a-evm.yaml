@@ -1,0 +1,79 @@
+id: isl75051a-evm
+block: regulator
+title: "ISL75051ASEH LDO, 3.3 V to 2.5 V, 3 A"
+doc: "Renesas UG148 Rev.1, ISL75051ASEHEV1Z"
+url: https://www.renesas.com/en/document/mat/isl75051asehev1z-evaluation-board-manual
+schematic: "p7 Fig 5, parts p8-9"
+plot: "p14 Fig 17 and 18 (load steps)"
+qualifies: >-
+  Vendor evaluation-board manual with full schematic and parts list; its
+  typical-performance pages show load steps of the part. The reader confirms
+  they are scope captures or the case is dropped.
+group: hold
+spec:
+  topology: ldo
+  vin: 3.3
+  vout: 2.508
+  iout: 3.0
+  i_lo: 0
+  vref: 0.52
+  rtop: 4.32e3
+  rbot: 1.13e3
+  cout: 220e-6
+  esr: 0.025
+  cin: 220e-6
+  vdo: 0.225
+  ilim: 6.4
+notes:
+  - >-
+    Supply, output and output capacitor (220 uF, 25 mohm; 47 uF, 35 mohm) are
+    the plots' own captions. The board is built with the 220 uF one. Tantalum
+    polymer: no DC-bias loss.
+  - >-
+    The captions do not state the load currents. 0 to 3 A was taken from the
+    plots' current scale by the agent that picked the board, who passed on no
+    voltage reading.
+  - >-
+    Neither the manual nor the pages of the data sheet read for this case give
+    a loop bandwidth, so the block's default (ugf 300 kHz) is tested. Slew not
+    stated.
+  - >-
+    vdo at 3 A from the data sheet; ilim from its equation 5 at 511 ohm.
+  - >-
+    esr, slew when the guide does not state it, and every other key not given
+    here are the block's own defaults: what a designer gets.
+rows:
+  - key: dip_220u
+    kind: step_dv
+    metric: step_dip
+    blind: 0.005647
+    scale: 2.508
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V
+  - key: ovs_220u
+    kind: step_dv
+    metric: step_ovs
+    blind: 0.00565
+    scale: 2.508
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its light-load
+      level, V
+  - key: dip_47u
+    kind: step_dv
+    with: {cout: 47e-6, esr: 0.035}
+    metric: step_dip
+    blind: 0.025576
+    scale: 2.508
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V
+  - key: ovs_47u
+    kind: step_dv
+    with: {cout: 47e-6, esr: 0.035}
+    metric: step_ovs
+    blind: 0.024594
+    scale: 2.508
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its light-load
+      level, V
