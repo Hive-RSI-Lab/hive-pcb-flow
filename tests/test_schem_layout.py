@@ -2862,6 +2862,8 @@ def test_a_zero_ohm_supply_link_is_seated_by_its_loads(tmp_path, monkeypatch):
         return turn(path, top, before, fed)
 
     monkeypatch.setattr(sl, "_turn_fed_branch", watch)
+    # the drawing before Q1 is split; the split one has a test of its own
+    monkeypatch.setattr(sl, "_split_if_forward", lambda *a: (None, a[5]))
     shutil.copytree(ROOT / "tests/fixtures/stages/pd_trigger/sch", tmp_path / "b")
     path = tmp_path / "b" / "pd-trigger.kicad_sch"
     report, code = sl.run(path, out_dir=tmp_path / "view")
@@ -2914,6 +2916,105 @@ def test_a_zero_ohm_supply_link_is_seated_by_its_loads(tmp_path, monkeypatch):
     monkeypatch.setattr(lint, "measure", worse)
     assert turn(again, again, before, fed) == [] and len(n) > 1
     assert again.read_text(encoding="utf-8") == was
+
+
+def _pd_sheet(tmp_path: Path) -> Path:
+    shutil.copytree(ROOT / "tests/fixtures/stages/pd_trigger/sch", tmp_path / "pd")
+    return tmp_path / "pd" / "pd-trigger.kicad_sch"
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_a_dual_transistor_is_split_into_units_that_read_left_to_right(tmp_path):
+    """Q1 (BC847BS) has its two halves in one body, one facing each way, so one
+    of them always reads right to left. As two units the nets are the same, and
+    the stage and the one it drives stand in signal order on one row."""
+    path = _pd_sheet(tmp_path)
+    before, errors = sl.netlist(path), sl.erc_errors(path)
+    assert sl._backward_signals(path) == ["Q1.2 faces right"]
+    assert sl._split_duals(path) == ["Q1"]
+    after = sl.netlist(path)
+    assert before != after and sl._same_but_split(before, after, ["Q1"])
+    assert sl.erc_errors(path) <= errors
+    assert sl._split_duals(path) == []           # nothing left to split
+    units = [s for s in sl.Sheet(path).syms if s.ref == "Q1"]
+    assert sorted(sorted(p.num for p in s.pins) for s in units) == [["1", "2", "6"], ["3", "4", "5"]]
+    assert all(sl.q_pins(s) for s in units)
+    text, _rep, _ = sl.redraw(sl.Sheet(path), crossless=True)
+    path.write_text(text, encoding="utf-8")
+    assert sl.netlist(path) == after
+    assert sl._backward_signals(path) == []
+    sheet = sl.Sheet(path)
+    by = {s.ref: s for s in sheet.syms if s.ref != "Q1"}
+    first, second = sorted((s for s in sheet.syms if s.ref == "Q1"), key=lambda s: s.at[0])
+    assert {p.num for p in first.pins} == {"1", "2", "6"}
+    assert by["R6"].at[0] < first.at[0] < by["R9"].at[0] < second.at[0]
+    # each collector's load stands over it, the way current falls
+    for load, q in ((by["R8"], first), (by["D5"], second)):
+        c = q.pin_page(sl.q_pins(q)["drn"][0])
+        assert load.at[1] < c[1] and abs(load.at[0] - c[0]) < 1.27, load.ref
+
+
+def test_only_the_one_stamp_of_a_split_part_may_differ():
+    was = {"A": [("Q1", "1"), ("R1", "2")], "#comp Q1": ["u1", "/s"], "#comp R1": ["u2", "/s"]}
+    now = {**was, "#comp Q1": ["u0", "u1", "/s"]}
+    assert sl._same_but_split(was, was, []) and sl._same_but_split(was, now, ["Q1"])
+    assert not sl._same_but_split(was, now, ["Q2"])
+    assert not sl._same_but_split(was, {**now, "#comp Q1": ["u0", "u3", "/s"]}, ["Q1"])
+    assert not sl._same_but_split(was, {**now, "#comp Q1": ["u0", "u1", "/t"]}, ["Q1"])
+    assert not sl._same_but_split(was, {**now, "A": [("Q1", "1")]}, ["Q1"])
+    assert not sl._same_but_split(was, {k: v for k, v in now.items() if k != "#comp R1"}, ["Q1"])
+
+
+def test_a_dual_symbol_of_another_shape_is_left_in_one_body(tmp_path):
+    path = _pd_sheet(tmp_path)
+    text = path.read_text(encoding="utf-8")
+    # an unknown pin role: nothing says which transistor it belongs to
+    odd = re.sub(r'\(name "B"', '(name "X"', text)
+    assert odd != text
+    path.write_text(odd, encoding="utf-8")
+    assert sl._split_duals(path) == [] and path.read_text(encoding="utf-8") == odd
+
+
+@pytest.mark.parametrize("fault", ["lint", "erc", "nets", "error"])
+def test_a_split_that_makes_anything_worse_is_put_back(tmp_path, monkeypatch, fault):
+    """The drawing in hand stays when the split one counts worse on any
+    schem_lint count or on ERC, changes a net, or cannot be drawn."""
+    import schem_lint as lint
+    path = _pd_sheet(tmp_path)
+    original = path.read_text(encoding="utf-8")
+    drawn = original + "\n"
+    path.write_text(drawn, encoding="utf-8")
+    nets = {"A": [("Q1", "2")], "#comp Q1": ["u1", "/s"]}
+    new_nets = {**nets, "#comp Q1": ["u0", "u1", "/s"]}
+    if fault == "nets":
+        new_nets["A"] = []
+    split_text = []
+
+    def redrawn(p, *_a):
+        if fault == "error":
+            raise sl.LayoutError("no room")
+        split_text.append(p.read_text(encoding="utf-8"))
+        return {"status": "redrawn"}, 9100
+
+    def measure(p, _c):
+        return {"wire_cross": int(fault == "lint" and p.read_text(encoding="utf-8") != drawn)}
+
+    monkeypatch.setattr(sl, "_redraw_sheet", redrawn)
+    monkeypatch.setattr(sl, "netlist", lambda _t: new_nets)
+    monkeypatch.setattr(sl, "erc_errors", lambda _t: int(fault == "erc"))
+    monkeypatch.setattr(sl, "_cli", lambda: "kicad-cli")
+    monkeypatch.setattr(sl, "_backward_signals", lambda p: [] if split_text else ["Q1.2 faces right"])
+    monkeypatch.setattr(lint, "measure", measure)
+    rep = {}
+    got, _base = sl._split_if_forward(path, path, nets, original, rep, 9000, 0)
+    assert got is None and path.read_text(encoding="utf-8") == drawn
+    assert ("duals_unsplit" in rep) == (fault == "error")
+    # with no fault the split drawing is the one kept
+    fault, split_text[:] = "", []
+    new_nets["A"] = nets["A"]
+    got, _base = sl._split_if_forward(path, path, nets, original, rep, 9000, 0)
+    assert got[0]["duals_split"] == ["Q1"] and got[0]["backward_signals"] == [1, 0]
+    assert path.read_text(encoding="utf-8") == split_text[0] != drawn
 
 
 def _flow_groups():
@@ -2980,6 +3081,100 @@ def test_a_name_on_the_wire_to_a_moved_pin_goes_with_it():
     assert left() == {1, 2}
     # at a joint with another wire the name still names that wire
     assert left(("wire", (0, 0), [(2 * G, 0.0), (6 * G, 0.0)], [], None)) == {1}
+
+
+PD_TITLES = {"USB-C power in": ["J1"], "Power out": ["J2"], "Fused power out": ["F1", "J3"],
+             "USB PD controller": ["U1"], "Configuration switch": ["SW1"],
+             "Power LED": ["D3", "R10"], "Voltage indicator": ["D2", "D5", "D6", "Q1", "R6"]}
+
+
+def _titles(path: Path) -> dict:
+    sl._split_duals(path)        # which half switches what is read from its units
+    return {name: sorted({s.ref for s in own}) for name, own in sl._block_titles(sl.Sheet(path))}
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_a_site_copy_splits_the_dual_and_titles_its_blocks(tmp_path):
+    """The whole run on pd-trigger: no signal reads backwards, only Q1's unit
+    stamp differs in the netlist, each block sure of its job has its title, and
+    every schem_lint count is 0."""
+    import schem_lint as lint
+    path = _pd_sheet(tmp_path)
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    rep, view = report["sheets"][path.name], tmp_path / "view" / path.name
+    assert code == 0 and rep["paper"] == "A4", rep
+    assert rep["duals_split"] == ["Q1"] and rep["backward_signals"] == [3, 0], rep
+    assert not sl._backward_signals(view)
+    was, new = sl.netlist(path), sl.netlist(view)
+    assert sl._same_but_split(was, new, ["Q1"]) and len(new["#comp Q1"]) == 3
+    assert sl.diff_netlists(was, new) == [f"#comp Q1: {was['#comp Q1']} -> {new['#comp Q1']}"]
+    assert sorted(rep["titles"]) == sorted(PD_TITLES), rep
+    text = view.read_text(encoding="utf-8")
+    assert all(text.count(f'(text "{name}"') == 1 for name in PD_TITLES)
+    now = lint.measure(view, sl._cli())
+    assert not {k: v for k, v in now.items() if isinstance(v, int) and k != "words" and v}, now
+    assert "(text " not in path.read_text(encoding="utf-8")      # the source keeps its look
+
+
+def test_blocks_are_titled_by_what_the_nets_and_main_parts_settle(tmp_path):
+    assert _titles(_pd_sheet(tmp_path)) == PD_TITLES
+
+
+def test_a_switch_on_boot_pins_alone_is_a_boot_switch(tmp_path):
+    """network-switch's BOOT button sets nothing but how the MCU starts, and
+    read "Configuration switch"; one other setting on the switch keeps that."""
+    path = _pd_sheet(tmp_path)
+    text = path.read_text(encoding="utf-8")
+    for names, title in ((("CFG1", "CFG2", "CFG3"), "Boot switch"),
+                         (("CFG1", "CFG2"), "Configuration switch")):
+        new = text
+        for name in names:
+            new = new.replace(f'"{name}"', f'"BOOT{name[-1]}"')
+        path.write_text(new, encoding="utf-8")
+        got = _titles(path)
+        assert got.get(title) == ["SW1"] and len(got) == len(PD_TITLES), got
+
+
+@pytest.mark.parametrize("old, new, gone", [
+    # an unknown controller: nothing says the port takes power, so no way in or out
+    ("CH224K", "XY1234", {"USB-C power in", "Power out", "Fused power out", "USB PD controller"}),
+    # no zener: the LEDs are switched, by what is not known
+    ("BZX84C6V2", "XY1234", {"Voltage indicator"}),
+])
+def test_a_block_whose_job_is_in_doubt_gets_no_title(tmp_path, old, new, gone):
+    path = _pd_sheet(tmp_path)
+    text = path.read_text(encoding="utf-8")
+    assert old in text
+    path.write_text(text.replace(old, new), encoding="utf-8")
+    got = _titles(path)
+    assert not gone & set(got), got
+    assert set(PD_TITLES) - gone <= set(got), got
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+@pytest.mark.parametrize("fault", ["lint", "nets", "notes"])
+def test_a_title_that_makes_anything_worse_is_left_out(tmp_path, monkeypatch, fault):
+    import schem_lint as lint
+    path = _pd_sheet(tmp_path)
+    before = sl.netlist(path)
+    if fault == "notes":     # the author's own words are there already
+        text = path.read_text(encoding="utf-8").rstrip()
+        path.write_text(text[:-1] + '\t(text "input side" (at 20 20 0) (effects (font (size 1.27 1.27)))'
+                        ' (uuid "7b0f4a55-0000-4000-8000-000000000001"))\n)\n', encoding="utf-8")
+    was = path.read_text(encoding="utf-8")
+    if fault == "lint":
+        real, n = lint.measure, []
+
+        def worse(*a):
+            n.append(1)
+            got = real(*a)
+            return {**got, "text_text": got["text_text"] + len(n)}
+
+        monkeypatch.setattr(lint, "measure", worse)
+    if fault == "nets":
+        monkeypatch.setattr(sl, "diff_netlists", lambda *a: ["moved"])
+    assert sl._title_blocks(path, path, before) == []
+    assert path.read_text(encoding="utf-8") == was
 
 
 @pytest.mark.parametrize("name,ground", [

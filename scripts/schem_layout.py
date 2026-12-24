@@ -26,7 +26,9 @@ that a person drew (real wires already), and root sheets with sheet boxes, are
 not redrawn. On a root sheet the only change is that a label at the outer end
 of a sheet pin's stub is turned to read away from the box, when its text on
 that side is clear of wires, labels, boxes and the page frame; the netlist gate
-holds for that too.
+holds for that too. In a --out-dir copy, a dual transistor drawn in one body may
+be drawn as its two units, when fewer signals then run right to left; its second
+unit adds one stamp to the part's entry, and every net stays as it was.
 
 Contract (SPEC section 6): argparse, JSON to stdout or --out, exit 0/1/2.
   0 = every sheet redrawn or rightly skipped, netlist identical
@@ -1498,6 +1500,188 @@ def _pair_groups(sheet: Sheet, parts: list[Sym]) -> list[list[Sym]]:
     return [sorted(g, key=lambda s: _ref_key(s.ref)) for g in groups.values() if len(g) > 1]
 
 
+def _stage_pairs(sheet: Sheet, parts: list[Sym]) -> list[tuple[Sym, Sym, float]]:
+    """The two units of a dual transistor where one drives the other: the first
+    one's collector or drain reaches the second one's base or gate, straight or
+    through one two-pin part. (driver, driven, how far the driven one is raised
+    so its base row leaves from just above the driver's collector)."""
+    by_ref: dict = defaultdict(list)
+    for s in parts:
+        if q_pins(s):
+            by_ref[s.ref].append(s)
+    out = []
+    for units in by_ref.values():
+        if len(units) != 2:
+            continue
+        for a, b in (units, units[::-1]):
+            drn, ctl = q_pins(a)["drn"][0], q_pins(b)["ctl"][0]
+            na = sheet.pin_net.get((a.key(), drn.num))
+            nb = sheet.pin_net.get((b.key(), ctl.num))
+            if na is None or nb is None or na.rail or nb.rail:
+                continue
+            ends = {s.key() for s, _p in na.pins if passive_like(s)}
+            if na is nb or any(s.key() in ends for s, _p in nb.pins):
+                out.append((a, b, snap(STUB + abs(drn.ly - ctl.ly), 1.27)))
+                break
+    return out
+
+
+def _load_chain(sheet: Sheet, net: Net, s: Sym, p: Pin, used: set) -> list | None:
+    """The two-pin parts in line from a net up to its supply (a resistor, or
+    an indicator and its resistor), nearest first: [(part, near pin, net past
+    it)]. None when the line forks, ends elsewhere or goes to ground."""
+    out: list = []
+    seen = {net.id}
+    while True:
+        if s.key() in used or not passive_like(s):
+            return None
+        _o, far = _other(sheet, s, p)
+        if far is None or far.ground or far.id in seen:
+            return None
+        out.append((s, p, far))
+        if far.rail or _fan_out(sheet, far) >= STRIP_FAN:
+            return out
+        on = [(q, r) for q, r in far.pins if q is not s and not q.is_power]
+        if len(on) != 1:
+            return None
+        seen.add(far.id)
+        s, p = on[0]
+
+
+def _stage_loads(sheet: Sheet, a: Sym, b: Sym, used: set) -> dict | None:
+    """What hangs on the collectors of a stage and the one it drives: the
+    loads of each up to a supply, and the part between them, if there is one.
+    None unless every two-pin part on the first collector is one of these."""
+    if q_polarity(a) != "N" or q_polarity(b) != "N":
+        return None
+    na, nb = (sheet.pin_net[(s.key(), q_pins(s)[r][0].num)]
+              for s, r in ((a, "drn"), (b, "ctl")))
+    nc = sheet.pin_net.get((b.key(), q_pins(b)["drn"][0].num))
+    link, first, second = None, [], []
+    for s, p in _passives_on(na, used):
+        if _other(sheet, s, p)[1] is nb and link is None:
+            link = (s, p)
+            continue
+        chain = _load_chain(sheet, na, s, p, used)
+        if chain is None:
+            return None
+        first.append(chain)
+    if nc is not None and not nc.rail:
+        for s, p in _passives_on(nc, used):
+            chain = _load_chain(sheet, nc, s, p, used)
+            if chain is None:
+                return None
+            second.append(chain)
+    keys = [s.key() for c in first + second for s, _p, _n in c]
+    if len(keys) != len(set(keys)):
+        return None
+    # the shortest line stands over the collector, the next ones to its right
+    for loads in (first, second):
+        loads.sort(key=lambda c: (len(c), _ref_key(c[0][0].ref)))
+    return {"link": link, "first": first, "second": second, "keys": keys}
+
+
+def _stand_loads(block: Block, q: Sym, loads: list, x: float, y: float) -> float:
+    """Stand each load line on row y, the first over x, up to its supply's
+    name. Returns the column after the last."""
+    for chain in loads:
+        at_y, pitch = y, 0.0
+        for s, p, far in chain:
+            at = _turn(s, p, (0, 1), (x, at_y))
+            block.place(s, at)
+            pitch = max(pitch, _shunt_pitch(s))
+            at_y = round(at_y - _span(s) - PART_GAP, 4)
+        top = round(at_y + PART_GAP, 4)
+        if far.rail:
+            block.ops.append(("drop", far, (x, top), (0, -1)))
+        room = 13.97 if far.rail else len(far.name()) * TEXT_W + 2 * STUB
+        block.grow((x - 2.54, top - room, x + pitch, y))
+        x = snap_up(x + pitch)
+    return x
+
+
+def _join_stage(sheet: Sheet, a: Sym, b: Sym, ba: Block, bb: Block, loads: dict) -> Block:
+    """A stage and the one it drives in one block, as a textbook draws them:
+    each collector's loads stand over it up to their supply, and the first
+    collector's row runs right, through the part between, to the second base."""
+    def tip(blk, s, role):
+        at = next(at for q, at in blk.parts if q is s)
+        return s.pin_page(q_pins(s)[role][0], at)
+
+    cx, cy = tip(ba, a, "drn")
+    row = round(cy - STUB, 4)
+    x = _stand_loads(ba, a, loads["first"], cx, row)
+    if loads["link"] is not None:
+        s, p = loads["link"]
+        x = max(x, snap_up(cx + PART_GAP + 2.54))
+        ba.place(s, _turn(s, p, (-1, 0), (x, row)))
+        x = round(x + _span(s), 4)
+    dx, dy = tip(bb, b, "drn")
+    _stand_loads(bb, b, loads["second"], dx, round(dy - STUB, 4))
+    out = Block(ba.title)
+    name = sheet.pin_net[(b.key(), q_pins(b)["ctl"][0].num)].name()
+    bx, by = tip(bb, b, "ctl")
+    # the second base on the row, clear of the first block and its own name
+    sx = snap_up(max(x + text_w(name) + 2 * STUB - bx,
+                     ba.box[0] + PART_GAP - bb.box[0]))
+    sy = round(row - by, 4)
+    for blk, mx, my in ((ba, 0.0, 0.0), (bb, sx, sy)):
+        _put_block(out, blk, mx, my)
+    return out
+
+
+def _feeder(sheet: Sheet, block: Block, by_part: dict) -> tuple[str, float, float] | None:
+    """The small part drawn alone that the block's leftmost part leads to, and
+    nothing else does: (its key, and how far to shift its block to stand just
+    left of that part). Only a part of three pins or fewer whose pin faces down or right."""
+    best = None
+    for s, at in block.parts:
+        if not passive_like(s):
+            continue
+        for p in s.visible_pins():
+            if s.pin_out(p, at) != (-1, 0):
+                continue
+            tx, ty = s.pin_page(p, at)
+            if best is None or tx < best[0]:
+                best = (tx, ty, sheet.pin_net.get((s.key(), p.num)), s)
+    if best is None or best[2] is None or best[2].rail:
+        return None
+    tx, ty, net, near = best
+    on = [(s, p) for s, p in net.pins if s is not near and not s.is_power]
+    if len(on) != 1:
+        return None
+    c, pin = on[0]
+    own = by_part.get(c.key())
+    if own is None or len(own.parts) != 1 or len(c.visible_pins()) > 3 \
+            or c.ref.upper().startswith(("Q", "J", "P")):
+        return None
+    at = own.parts[0][1]
+    way, (px, py) = c.pin_out(pin, at), c.pin_page(pin, at)
+    room = text_w(net.name()) + 2 * STUB
+    if way == (1, 0):
+        dx, dy = tx - room - px, ty - py
+    elif way == (0, 1):
+        dx, dy = min(tx - room - px, tx - 2 * STUB - own.box[2]), ty - STUB - py
+    else:
+        return None
+    return c.key(), round(snap(dx, 2.54), 4), round(dy, 4)
+
+
+def _put_block(out: Block, b: Block, dx: float, dy: float) -> None:
+    """Move a block's parts and wires into another, shifted."""
+    for s, at in b.parts:
+        out.place(s, (round(at[0] + dx, 4), round(at[1] + dy, 4), at[2]))
+    for op in b.ops:
+        if op[0] == "wire":
+            _, net, p, q2 = op
+            out.ops.append(("wire", net, (p[0] + dx, p[1] + dy), (q2[0] + dx, q2[1] + dy)))
+        else:
+            _, net, p, d = op
+            out.ops.append(("drop", net, (p[0] + dx, p[1] + dy), d))
+    out.grow((b.box[0] + dx, b.box[1] + dy, b.box[2] + dx, b.box[3] + dy))
+    out.keys += b.keys
+
+
 def _facing_names(sheet: Sheet, b: Block, side: int) -> float:
     """Width of the longest net name on a pin of this block that points to
     `side` (+1 right, -1 left): the text a neighbour must leave room for."""
@@ -1510,27 +1694,19 @@ def _facing_names(sheet: Sheet, b: Block, side: int) -> float:
     return w
 
 
-def _join_blocks(group: list[Block], sheet: Sheet) -> Block:
+def _join_blocks(group: list[Block], sheet: Sheet, rise: float = 0.0) -> Block:
     """Blocks side by side in one, their parts on one row, so a pair reads as
     a pair and moves as one. Between two halves: PAIR_GAP and the names each
-    side's pins carry toward the other."""
+    side's pins carry toward the other. `rise` sets each block that much higher
+    than the one on its left (a stage and the one it drives)."""
     out = Block(group[0].title)
     x = 0.0
     for i, b in enumerate(group):
+        dy = round(-rise * i, 4)
         if i:
             x += _facing_names(sheet, group[i - 1], 1) + _facing_names(sheet, b, -1)
         dx = snap(x - b.box[0], 2.54)
-        for s, at in b.parts:
-            out.place(s, (round(at[0] + dx, 4), at[1], at[2]))
-        for op in b.ops:
-            if op[0] == "wire":
-                _, net, p, q2 = op
-                out.ops.append(("wire", net, (p[0] + dx, p[1]), (q2[0] + dx, q2[1])))
-            else:
-                _, net, p, d = op
-                out.ops.append(("drop", net, (p[0] + dx, p[1]), d))
-        out.grow((b.box[0] + dx, b.box[1], b.box[2] + dx, b.box[3]))
-        out.keys += b.keys
+        _put_block(out, b, dx, dy)
         x = b.box[2] + dx + PAIR_GAP
     return out
 
@@ -2446,6 +2622,15 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
     for p in parts:
         for k in _feedback(sheet, p):
             kept.setdefault(k, p.key())
+    # a stage's loads are stood over its collectors, not run out from its side
+    stages = []
+    for a, b, rise in _stage_pairs(sheet, parts):
+        loads = _stage_loads(sheet, a, b, used)
+        if loads is not None:
+            used.update(loads["keys"])
+            if loads["link"] is not None:
+                used.add(loads["link"][0].key())
+        stages.append((a, b, rise, loads))
     blocks = []
     for p in parts:
         hold = {k for k, o in kept.items() if o != p.key()} - used
@@ -2461,6 +2646,18 @@ def _redraw_once(sheet: Sheet, power_base: int, fronts: bool,
     for grp in _pair_groups(sheet, parts):
         members = [by_part.pop(s.key()) for s in grp]
         by_part[grp[0].key()] = _join_blocks(members, sheet)
+    # a stage and the one it drives, once one dual part, left to right
+    for a, b, rise, loads in stages:
+        if a.key() in by_part and b.key() in by_part:
+            ba, bb = by_part.pop(a.key()), by_part.pop(b.key())
+            by_part[a.key()] = (_join_blocks([ba, bb], sheet, rise) if loads is None
+                                else _join_stage(sheet, a, b, ba, bb, loads))
+            fed = _feeder(sheet, by_part[a.key()], by_part) if loads is not None else None
+            if fed is not None:
+                key, dx, dy = fed
+                _put_block(by_part[a.key()], by_part.pop(key), dx, dy)
+        elif loads is not None:
+            raise LayoutError(f"{a.ref}: its stage's loads have no block")
     blocks = [by_part[p.key()] for p in parts if p.key() in by_part]
     blocks += _layout_leftovers(sheet, used, banks_left)
     if links is not None:
@@ -3205,6 +3402,530 @@ def _hide_two_pin_numbers(text: str, sheet: Sheet) -> str:
         out.append(block[last:])
         return text[:a] + "".join(out) + text[b:]
     return text
+
+
+# ------------------------------------------------------------------ dual parts
+
+_DUAL_ROLE = {"B": "ctl", "G": "ctl", "C": "drn", "D": "drn", "E": "src", "S": "src"}
+
+
+def _dual_halves(sym) -> list[dict] | None:
+    """The two transistors of a dual part drawn in one body, from its parsed
+    library symbol: each half's pins by role and its own lines, or None when
+    the symbol isn't exactly that. Which pins make one transistor is read off
+    the drawing (the lines that touch), never guessed from pin numbers."""
+    subs = [s for s in sr._kids(sym, "symbol")]
+    held = [s for s in subs if sr._kids(s, "pin")]
+    drawn = [k for s in subs for k in s[2:] if isinstance(k, list)
+             and str(sr._tok(k[0])) not in ("pin", "rectangle")]
+    if len(held) != 1 or any(str(sr._tok(k[0])) != "polyline" for k in drawn):
+        return None
+    pins = []
+    for p in _lib_pins(sym):
+        role = _DUAL_ROLE.get(p.name.strip().upper())
+        if role is None or p.hidden:
+            return None
+        a = math.radians(p.ang)
+        pins.append((p, role, (round(p.lx + p.length * math.cos(a), 3),
+                               round(p.ly + p.length * math.sin(a), 3))))
+    if len(pins) != 6:
+        return None
+    lines = [[tuple(q) for q in sr._pts(k)] for k in drawn]
+
+    def on(c, pts):
+        for a, b in zip(pts, pts[1:]):
+            long = math.dist(a, b)
+            if long < 1e-6:
+                continue
+            t = ((c[0] - a[0]) * (b[0] - a[0]) + (c[1] - a[1]) * (b[1] - a[1])) / long ** 2
+            t = min(1.0, max(0.0, t))
+            if math.dist(c, (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))) < 0.05:
+                return True
+        return False
+
+    group = list(range(len(lines)))
+    for i, a in enumerate(lines):
+        for j in range(i):
+            if any(on(c, lines[j]) for c in a) or any(on(c, a) for c in lines[j]):
+                gi, gj = group[i], group[j]
+                group = [gj if g == gi else g for g in group]
+    halves = []
+    for g in sorted(set(group)):
+        own = [ln for ln, k in zip(lines, group) if k == g]
+        mine = {role: (p, tip) for p, role, tip in pins if any(on(tip, ln) for ln in own)}
+        n = sum(1 for _p, _r, tip in pins if any(on(tip, ln) for ln in own))
+        if n != 3 or set(mine) != {"ctl", "drn", "src"}:
+            return None
+        halves.append({"pins": mine, "lines": own})
+    if len(halves) != 2 or len({h["pins"][r][0].num for h in halves for r in h["pins"]}) != 6:
+        return None
+    halves.sort(key=lambda h: min(_ref_num(h["pins"][r][0].num) for r in h["pins"]))
+    return halves
+
+
+def _dual_unit(half: dict) -> tuple[list, dict] | None:
+    """One half redrawn as a transistor of its own: base or gate on the left,
+    collector or drain at the top, emitter or source at the bottom. (lines,
+    {pin number: (x, y, angle, length)}), or None if its shape isn't known."""
+    ctl, ctl_in = half["pins"]["ctl"]
+    drn, src = half["pins"]["drn"][0], half["pins"]["src"][0]
+    if drn.lx != src.lx or drn.ly * src.ly >= 0 or {drn.ang, src.ang} != {90.0, 270.0}:
+        return None
+    # the bar the base's lead ends on, a plain upright line
+    lead = [ln for ln in half["lines"] if ctl_in in (ln[0], ln[-1])]
+    if len(lead) != 1:
+        return None
+    end = lead[0][-1] if lead[0][0] == ctl_in else lead[0][0]
+    bars = [ln for ln in half["lines"] if len(ln) == 2 and ln[0][0] == ln[1][0] == end[0]
+            and min(ln[0][1], ln[1][1]) <= end[1] <= max(ln[0][1], ln[1][1])]
+    if len(bars) != 1 or bars[0][0][0] == drn.lx:
+        return None
+    sx = 1 if drn.lx > end[0] else -1
+    sy = 1 if drn.ly > src.ly else -1
+
+    def turn(c):
+        return (round(sx * (c[0] - end[0]), 3) + 0.0, round(sy * c[1], 3) + 0.0)
+
+    lines = [[turn(c) for c in ln] for ln in half["lines"] if ln is not lead[0]]
+    lines.append([(-2.54, 0.0), (0.0, 0.0)])
+    out = {ctl.num: (-5.08, 0.0, 0, 2.54)}
+    for p in (drn, src):
+        x, y = turn((p.lx, p.ly))
+        if any(abs(v / G - round(v / G)) > 1e-6 for v in (x, y)):
+            return None
+        out[p.num] = (x, y, 270 if y > 0 else 90, p.length)
+    return lines, out
+
+
+def _split_duals(path: Path) -> list[str]:
+    """Draw each dual transistor that shares one body as its two transistors.
+    In one body the halves face opposite ways, so whichever way the part is
+    turned one of them reads right to left: pd-trigger's HV_OK stage and the
+    stage it drives ran back and forth through Q1. As two units each can have
+    its base on the left. The units are set below the page, each pin tied by a
+    wire to where it was, so the nets stay as they were for the redraw, which
+    places the parts and draws every wire afresh. Returns the parts split;
+    the caller checks the netlist."""
+    text = path.read_text(encoding="utf-8")
+    root = sexpdata.loads(text)
+    block = sr._kid(root, "lib_symbols")
+    units = {}
+    for s in (sr._kids(block, "symbol") if block else []):
+        halves = _dual_halves(s)
+        drawn = [_dual_unit(h) for h in halves] if halves else [None]
+        if None not in drawn:
+            units[str(sr._tok(s[1]))] = drawn
+    sheet = Sheet(path)
+    todo = [s for s in sheet.syms if s.lib_id in units and not s.is_power]
+    if not todo:
+        return []
+    used = {s.lib_id for s in todo}
+    edits, extra = [], []        # (start, end, text) in the sheet, and its new wires
+    low = snap(max(c[1] for s in sheet.syms for c in [s.at]) + 254.0, 2.54)
+    x = 50.8
+    lib = next(f for f in sheet.top_forms if f[0] == "lib_symbols")
+    for h, a, b in forms(text, lib[1] + 1, lib[2] - 1):
+        m = re.match(r'\(symbol\s+"([^"]+)"', text[a:b])
+        if h != "symbol" or not m or m.group(1) not in used:
+            continue
+        short = m.group(1).split(":")[-1]
+        inner = [f for f in forms(text, a + 1, b - 1) if f[0] == "symbol"]
+        pin_text = {}
+        for _h, c, d in inner:
+            for hp, e, f in forms(text, c + 1, d - 1):
+                if hp == "pin":
+                    num = re.search(r'\(number\s+"([^"]*)"', text[e:f]).group(1)
+                    pin_text[num] = text[e:f]
+        new = []
+        for i, (lines, pins) in enumerate(units[m.group(1)], 1):
+            parts = []
+            for ln in lines:
+                pts = " ".join(f"(xy {fmt(px)} {fmt(py)})" for px, py in ln)
+                fill = "outline" if len(ln) > 2 and ln[0] == ln[-1] else "none"
+                parts.append(f"(polyline (pts {pts}) (stroke (width 0) (type default)) "
+                             f"(fill (type {fill})))")
+            for num, (px, py, ang, long) in pins.items():
+                t = re.sub(r'\(at [^)]*\)', f"(at {fmt(px)} {fmt(py)} {ang})",
+                           pin_text[num], count=1)
+                parts.append(re.sub(r'\(length [^)]*\)', f"(length {fmt(long)})", t, count=1))
+            new.append(f'(symbol "{short}_{i}_1" ' + " ".join(parts) + ")")
+        edits.append((inner[0][1], inner[-1][2], "\n".join(new)))
+    spans = [(a, b) for h, a, b in sheet.top_forms if h == "symbol"]
+    moved = {}
+    for s, (a, b) in zip(sheet.syms, spans):
+        if s not in todo:
+            continue
+        old = {p.num: s.pin_page(p) for p in s.pins}
+        forms_ = []
+        for i, (_lines, pins) in enumerate(units[s.lib_id], 1):
+            t = re.sub(r'\(at [^)]*\)', f"(at {fmt(x)} {fmt(low)} 0)", s.text, count=1)
+            t = re.sub(r'\s*\(mirror \S+\)', "", t, count=1)
+            t = re.sub(r'\(unit \d+\)', f"(unit {i})", t)
+            cut = [(c, d) for hp, c, d in forms(t, 1, len(t) - 1) if hp == "pin"
+                   and re.match(r'\(pin\s+"([^"]*)"', t[c:d]).group(1) not in pins]
+            for c, d in reversed(cut):
+                t = t[:c] + t[d:]
+            if i > 1:
+                t = t.replace(f'"{s.uuid}"', f'"{_uuid(s.uuid, "unit", i)}"', 1)
+            forms_.append(t)
+            for num, (px, py, _ang, _long) in pins.items():
+                to = (round(x + px, 4), round(low - py, 4))
+                moved[cell(old[num])] = to
+                extra.append((old[num], to))
+            x += 25.4
+        edits.append((a, b, "\n\t".join(forms_)))
+    # a no-connect flag goes with its pin
+    ncs = set()
+    for h, a, b in sheet.top_forms:
+        if h == "no_connect":
+            c = cell([float(v) for v in re.search(r'\(at (\S+) ([^\s)]+)', text[a:b]).groups()])
+            if c in moved:
+                ncs.add(c)
+                edits.append((a, b, re.sub(r'\(at [^)]*\)', f"(at {fmt(moved[c][0])} "
+                                           f"{fmt(moved[c][1])})", text[a:b], count=1)))
+    wires = "".join(f'\n\t(wire (pts (xy {fmt(p[0])} {fmt(p[1])}) (xy {fmt(t[0])} {fmt(t[1])})) '
+                    f'(stroke (width 0) (type default)) (uuid "{_uuid("dual", p, t)}"))'
+                    for p, t in extra if cell(p) not in ncs)
+    last = max(b for h, a, b in sheet.top_forms if h == "symbol")
+    edits.append((last, last, wires))
+    for a, b, t in sorted(edits, key=lambda e: (e[0], e[1]), reverse=True):
+        text = text[:a] + t + text[b:]
+    path.write_text(text, encoding="utf-8")
+    return sorted((s.ref for s in todo), key=_ref_key)
+
+
+def _backward_signals(path: Path) -> list[str]:
+    """The wires of a sheet that carry a signal right to left into a part, one
+    entry each: a base or gate on the far side of its own collector or drain
+    (its wire comes in from the right), a series part a signal crosses leftward
+    on its way to one, and a stage's output that has to go back left to the
+    part or stage it feeds."""
+    sheet = Sheet(path)
+    block = sr._kid(sexpdata.loads(sheet.text), "lib_symbols")
+    halves = {str(sr._tok(s[1])): _dual_halves(s) for s in
+              (sr._kids(block, "symbol") if block else [])}
+    stages = []                 # (name, symbol, control pin, output pin)
+    for s in sheet.syms:
+        if s.is_power:
+            continue
+        roles = q_pins(s)
+        if roles:
+            stages.append((s, roles["ctl"][0].num, roles["drn"][0].num))
+        elif s.ref.upper().startswith("Q"):
+            stages += [(s, h["pins"]["ctl"][0].num, h["pins"]["drn"][0].num)
+                       for h in halves.get(s.lib_id) or []]
+    out = []
+    at = {(s.key(), p.num): s.pin_page(p) for s, _c, _d in stages for p in s.pins}
+    for s, ctl, drn in stages:
+        if at[(s.key(), ctl)][0] > at[(s.key(), drn)][0] + G / 2:
+            out.append(f"{s.ref}.{ctl} faces right")
+    outs = {}                   # net -> the outputs that drive it
+    for s, _ctl, drn in stages:
+        n = sheet.pin_net.get((s.key(), drn))
+        if n is not None and not n.rail:
+            outs.setdefault(id(n), []).append((s, drn))
+    for s, ctl, drn in stages:
+        n = sheet.pin_net.get((s.key(), ctl))
+        if n is None or n.rail:
+            continue
+        ins = [(n, at[(s.key(), ctl)][0], f"{s.ref}.{ctl}")]
+        for part, pin in n.pins:
+            if not passive_like(part) or len(part.pins) != 2:
+                continue
+            far = next(p for p in part.pins if p.num != pin.num)
+            fed = sheet.pin_net.get((part.key(), far.num))
+            if fed is None or fed is n or fed.rail or _fan_out(sheet, fed) >= STRIP_FAN \
+                    or fed is sheet.pin_net.get((s.key(), drn)):
+                continue
+            x0, x1 = part.pin_page(far)[0], part.pin_page(pin)[0]
+            if x0 > x1 + G / 2:
+                out.append(f"{part.ref} is crossed leftward")
+            ins.append((fed, x0, f"{part.ref}.{far.num}"))
+        for net, x, what in ins:
+            out += [f"{q.ref}.{o} goes back left to {what}" for q, o in outs.get(id(net), [])
+                    if (q.key(), o) != (s.key(), drn)
+                    and x < at[(q.key(), o)][0] - G / 2]
+    return sorted(out)
+
+
+def _same_but_split(before: dict, now: dict, split: list[str]) -> bool:
+    """Whether a netlist is the old one but for one more unit's stamp on each
+    part split: every net, pin and part otherwise as it was."""
+    for k in set(before) | set(now):
+        a, b = before.get(k), now.get(k)
+        if a == b:
+            continue
+        if not k.startswith("#comp ") or k[6:] not in split or not a or not b:
+            return False
+        # the units' stamps, then the sheet's
+        if len(b) != len(a) + 1 or a[-1] != b[-1] or not set(a[:-1]) < set(b[:-1]):
+            return False
+    return True
+
+
+def _split_if_forward(path: Path, top: Path, before, original: str, rep: dict, base: int,
+                      errors: int) -> tuple[tuple[dict, dict] | None, int]:
+    """Redraw a sheet with its dual transistors as two units each, and keep it
+    only where fewer signals then run backwards, the netlist is the same, and
+    no lint count, page or ERC error is worse; else the drawing is left as it
+    was. ((report entry, the netlist to hold it to) or None, next power number)."""
+    drawn = path.read_text(encoding="utf-8")
+    back = _backward_signals(path)
+    if not back:
+        return None, base
+    import schem_lint as lint
+    try:
+        path.write_text(original, encoding="utf-8")
+        split = _split_duals(path)
+        if split:
+            now = netlist(top)
+            if _same_but_split(before, now, split):
+                new, base = _redraw_sheet(path, top, now, base, True)
+                left = _backward_signals(path)
+                text = path.read_text(encoding="utf-8")
+                got = lint.measure(path, _cli())
+                errs = erc_errors(top)
+                path.write_text(drawn, encoding="utf-8")
+                was = lint.measure(path, _cli())
+                worse = [k for k, v in got.items() if isinstance(v, int) and k != "words"
+                         and v > was.get(k, 0)]
+                if len(left) < len(back) and not worse and errs <= errors \
+                        and _paper_area(text) <= _paper_area(drawn):
+                    path.write_text(text, encoding="utf-8")
+                    new["duals_split"] = split
+                    new["backward_signals"] = [len(back), len(left)]
+                    return (new, now), base
+    except Exception as exc:  # noqa: BLE001 - the drawing in hand stands
+        rep["duals_unsplit"] = f"{type(exc).__name__}: {exc}"
+    path.write_text(drawn, encoding="utf-8")
+    return None, base
+
+
+TITLE_SIZE = 2.0         # mm, a block title: bigger than any name on the sheet
+TITLE_AIR = 1.0          # mm kept clear round it
+TITLE_REACH = 15.0       # mm from its block, past which it would name nothing
+_FEEDS_IN = re.compile(r"\bV?IN\b|VIN|DC-?00\d|JACK.*DC|DC.*JACK|BARREL", re.I)
+_USB_C = re.compile(r"USB.?C\b|TYPE.?C|USB4\d{3}", re.I)
+_PD_SINK = re.compile(r"CH224|HUSB238|STUSB4500|AP3377\d|IP2721|CYPD3177", re.I)
+_SETS = re.compile(r"^(CFG|CONF|ADDR|MODE|BOOT|V?SEL)[A-Z]*_?\d*$", re.I)
+_ZENER = re.compile(r"BZ[XTVG]\d|MMSZ|MM3Z|1N47\d\d|ZENER", re.I)
+_LED = re.compile(r"\bLED\b", re.I)
+
+
+def _block_titles(sheet: Sheet) -> list[tuple[str, list[Sym]]]:
+    """(title, its parts) for each block whose job the nets or the main part
+    settle. A block with any doubt gets no title: a wrong one sends the reader
+    the wrong way, and none only leaves them where they were."""
+    parts = [s for s in sheet.syms if not s.is_power]
+    of, on = {}, defaultdict(list)
+    for n in sheet.nets:
+        for s, p in n.pins:
+            of[(id(s), p.num)] = n
+            if not s.is_power:
+                on[n.id].append((s, p))
+    units = defaultdict(list)
+    for s in parts:
+        units[s.ref].append(s)
+
+    def nets(s):
+        got = {of[(id(s), p.num)].id: of[(id(s), p.num)] for p in s.pins if (id(s), p.num) in of}
+        return list(got.values())
+
+    def far(s, n):
+        """The other net of a two-net part."""
+        rest = [m for m in nets(s) if m.id != n.id]
+        return rest[0] if len(rest) == 1 and len(nets(s)) == 2 else None
+
+    def is_r(s):
+        return bool(re.match(r"^R\d", s.ref))
+
+    def is_ic(s):
+        return bool(re.match(r"^(U|IC)\d", s.ref))
+
+    def says(s):
+        return f"{s.value} {s.lib_id}"
+
+    def is_led(s):
+        return bool(re.match(r"^(D|LED)\d", s.ref)) and len(nets(s)) == 2 and bool(_LED.search(says(s)))
+
+    out = []
+    sinks = [s for s in parts if is_ic(s) and _PD_SINK.search(says(s))
+             and {"CC1", "CC2"} <= {p.name for p in s.pins}]
+    ways_in = []
+    for s in parts:
+        if not _CONNECTOR.match(s.ref) or len(units[s.ref]) > 1:
+            continue
+        feeds = [n for n in nets(s) if n.rail and not n.ground]
+        if len(feeds) != 1:
+            continue
+        if _USB_C.search(says(s)):
+            # a USB-C port takes power when each CC pin says so: pulled down
+            # through a resistor, or read by a PD sink part
+            cc = [of.get((id(s), p.num)) for p in s.pins if re.fullmatch(r"CC[12]", p.name)]
+            sure = len(cc) == 2 and all(n is not None and any(
+                x in sinks or (is_r(x) and (m := far(x, n)) is not None and m.ground)
+                for x, _p in on[n.id]) for n in cc)
+        else:
+            sure = bool(_FEEDS_IN.search(s.value)) and all(n.ground or n is feeds[0] for n in nets(s))
+        if sure:
+            ways_in.append((s, feeds[0]))
+    if len(ways_in) == 1:
+        port, trunk = ways_in[0]
+        out.append(("USB-C power in" if _USB_C.search(says(port)) else "Power in", [port]))
+        # what only carries that supply and ground, the supply straight on or
+        # through a series fuse, takes it off the board
+        for s in parts:
+            if s is port or not _CONNECTOR.match(s.ref) or len(units[s.ref]) > 1 \
+                    or _FLOW_IN.search(says(s)):
+                continue
+            hot = [n for n in nets(s) if not n.ground]
+            if len(hot) != 1 or len(nets(s)) != 2:
+                continue
+            if hot[0] is trunk:
+                out.append(("Power out", [s]))
+                continue
+            fuse = [x for x, _p in on[hot[0].id] if re.match(r"^F\d", x.ref) and far(x, hot[0]) is trunk]
+            if len(fuse) == 1 and all(x in (s, fuse[0]) or re.match(r"^C\d", x.ref) for x, _p in on[hot[0].id]):
+                out.append(("Fused power out", [fuse[0], s]))
+    if len(sinks) == 1:
+        out.append(("USB PD controller", sinks))
+    for s in parts:
+        if not re.match(r"^(SW|S|DIP)\d", s.ref) or len(units[s.ref]) > 1:
+            continue
+        sig = [n for n in nets(s) if not n.rail]
+        if sig and all(any(is_ic(x) and _SETS.match(p.name) for x, p in on[n.id])
+                       and all(x is s or is_r(x) or (is_ic(x) and _SETS.match(p.name))
+                               for x, p in on[n.id]) for n in sig):
+            pins = [p.name for n in sig for x, p in on[n.id] if is_ic(x)]
+            boot = all(re.match(r"BOOT", name, re.I) for name in pins)
+            out.append(("Boot switch" if boot else "Configuration switch", [s]))
+    out += _led_titles(parts, on, of, nets, far, is_r, is_led, says)
+    return out
+
+
+def _led_titles(parts, on, of, nets, far, is_r, is_led, says) -> list[tuple[str, list[Sym]]]:
+    """The titles of LEDs: one lit from a supply through a resistor alone, and
+    those a transistor switches (with a zener into its base, by the voltage)."""
+    out, driven, stages, sensed = [], [], [], []
+    # a supply also runs on past a 0 ohm link
+    supply = {n.id for s in parts for n in nets(s) if n.rail and not n.ground}
+    for s in parts:
+        if is_r(s) and re.match(r"^0(R|\s*(ohm|\u03a9))?\b", s.value, re.I) and len(nets(s)) == 2:
+            a, b = nets(s)
+            if a.id in supply or b.id in supply:
+                supply |= {n.id for n in (a, b) if not n.ground}
+    qs = [s for s in parts if q_pins(s)]
+    collectors = {of[(id(q), p.num)].id: q for q in qs
+                  for p in q_pins(q)["drn"] if (id(q), p.num) in of}
+    lone = []
+    for d in (s for s in parts if is_led(s)):
+        q = next((collectors[n.id] for n in nets(d) if n.id in collectors), None)
+        if q is not None:
+            driven.append(d)
+            if q not in stages:
+                stages.append(q)
+            continue
+        for n in nets(d):
+            series = [x for x, _p in on[n.id] if x is not d]
+            other = far(d, n)
+            if other is not None and other.ground and len(series) == 1 and is_r(series[0]) \
+                    and (up := far(series[0], n)) is not None and up.id in supply:
+                lone.append([series[0], d])
+    if len(lone) == 1:       # two would need telling apart
+        out.append(("Power LED", lone[0]))
+    if not driven:
+        return out
+    for q in stages:
+        for p in q_pins(q)["ctl"]:
+            b = of.get((id(q), p.num))
+            for r in [x for x, _p in on[b.id] if is_r(x)] if b is not None else []:
+                mid = far(r, b)
+                if mid is None or mid.ground:
+                    continue
+                for z, _p in on[mid.id]:
+                    top = far(z, mid)
+                    if _ZENER.search(says(z)) and top is not None and top.id in supply:
+                        sensed += [z, r]
+    out.append(("Voltage indicator" if sensed else "LED driver", sensed + stages + driven))
+    return out
+
+
+def _title_box(name: str, x: float, y: float) -> tuple:
+    """A title left-justified with its middle on y, bold."""
+    return (x, y - TITLE_SIZE / 2, x + ink_w(name) * TITLE_SIZE / TEXT_SIZE * 1.08, y + TITLE_SIZE / 2)
+
+
+def _title_spot(name: str, own: list, others: list, ink: list, area: tuple, corner: tuple):
+    """(x, y) for a block's title: clear of all ink, over the block if there
+    is room and under it if not, and nearer to it than to any other part.
+    None when nothing is."""
+    best = None
+    left = min(b[0] for b in own)
+    for b in own:
+        for k in range(2 * int(TITLE_REACH / G)):
+            up = k < int(TITLE_REACH / G)
+            step = (k % int(TITLE_REACH / G)) * G + TITLE_SIZE / 2 + TITLE_AIR
+            y = round((b[1] - step if up else b[3] + step) / G) * G
+            for i in range(-8, 13):
+                x = round(b[0] / G) * G + i * G
+                t = _title_box(name, x, y)
+                w = (t[0] - TITLE_AIR, t[1] - TITLE_AIR, t[2] + TITLE_AIR, t[3] + TITLE_AIR)
+                if w[0] < area[0] or w[1] < area[1] or w[2] > area[2] or w[3] > area[3] \
+                        or _boxes_hit(w, corner) or any(_boxes_hit(w, i_) for i_ in ink):
+                    continue
+                near = min(_box_gap(t, o) for o in own)
+                if near > TITLE_REACH or any(_box_gap(t, o) <= near for o in others):
+                    continue
+                cost = near + 0.3 * abs(x - left) + (0 if up else 4)
+                if best is None or cost < best[0] - 1e-9:
+                    best = (cost, x, y)
+    return best and (best[1], best[2])
+
+
+def _title_blocks(path: Path, top: Path, before) -> list[str]:
+    """On the site's copy, write a short title by each block _block_titles is
+    sure of: three cold readers of pd-trigger each missed them. A title that
+    finds no clear spot is left out, and so is one that raises a schem_lint
+    count; all go if the netlist moves. Returns the titles written."""
+    import schem_lint as lint     # it imports this module: here, not at the top
+    got = _sheet_items(path)
+    size = _paper_size(sexpdata.loads(path.read_text(encoding="utf-8")))
+    if got is None or size is None:
+        return []
+    sheet, items = got
+    if any(head == "text" for head, *_ in items):
+        return []             # its author's notes already say what is what
+    titles = _block_titles(sheet)
+    if not titles:
+        return []
+    # the paper inside the frame lint reads words in, less the title block
+    area = (lint.FRAME, lint.FRAME, size[0] - lint.FRAME, size[1] - lint.FRAME)
+    corner = (size[0] - lint.TITLE_W, size[1] - lint.TITLE_H, size[0], size[1])
+    ink = [b for _h, _sp, _pts, boxes, _s in items for b in boxes]
+    bodies = [(s, s.body_box()) for s in sheet.syms if not s.is_power]
+    was = _measure(lint, path, _cli())
+    kept = []
+    for name, own in titles:
+        ids = {id(s) for s in own}
+        spot = _title_spot(name, [b for s, b in bodies if id(s) in ids],
+                           [b for s, b in bodies if id(s) not in ids], ink, area, corner)
+        if spot is None:
+            continue
+        text = path.read_text(encoding="utf-8")
+        uid = _uuid(path.name, "title", name, own[0].ref)
+        form = (f'\t(text "{name}" (exclude_from_sim no) (at {spot[0]:.2f} {spot[1]:.2f} 0)'
+                f' (effects (font (size {TITLE_SIZE} {TITLE_SIZE}) (bold yes)) (justify left))'
+                f' (uuid "{uid}"))\n')
+        end = text.rstrip().rfind(")")
+        path.write_text(text[:end] + form + text[end:], encoding="utf-8")
+        now = _measure(lint, path, _cli())
+        if any(v > was[k] for k, v in now.items() if isinstance(v, int) and k != "words") \
+                or diff_netlists(before, netlist(top)):
+            path.write_text(text, encoding="utf-8")
+            continue
+        kept.append(name)
+        ink.append(_title_box(name, *spot))
+    return kept
 
 
 # ---------------------------------------------------------------------- netlist
@@ -7057,6 +7778,11 @@ def _paper_size(root) -> tuple[float, float] | None:
     return (wh[1], wh[0]) if "portrait" in rest else wh
 
 
+def _paper_area(text: str) -> float:
+    size = _paper_size(sexpdata.loads(text))
+    return size[0] * size[1] if size else 0.0
+
+
 def _paper_width(root) -> float | None:
     size = _paper_size(root)
     return size and size[0]
@@ -7192,6 +7918,25 @@ COPY_NOTE = ("the board's project libraries were not copied beside this copy, so
              "that the board itself does not have; compare ERC errors only")
 
 
+def _redraw_sheet(path: Path, top: Path, before, base: int, site: bool) -> tuple[dict, int]:
+    """Redraw one sheet in place and run the site passes; LayoutError if the
+    netlist moved. (the sheet's report entry, the next free power number)."""
+    text, rep, base = redraw(Sheet(path), base, crossless=site)
+    path.write_text(text, encoding="utf-8")
+    _fit(path)
+    diff = diff_netlists(before, netlist(top))
+    if diff:
+        raise LayoutError(f"netlist changed: {len(diff)} nets, first: {diff[:3]}")
+    rep = {"status": "redrawn", **rep}
+    if site and rep.get("labelled_nets"):
+        # the site's copy only: the block layout ties a chain that
+        # crosses blocks by labels alone (pd-trigger's HV divider
+        # D2-R6-R7-Q1 was four islands named ZBIAS, HV_B, FB_B);
+        # the drawn-sheet passes wire what has a clear run
+        _site_wire_redrawn(path, top, before, rep)
+    return rep, base
+
+
 def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
     top = Path(top).resolve()
     if out_dir is not None:
@@ -7263,19 +8008,17 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
                     if moved:
                         report["sheets"][name]["text_moved"] = moved
                 continue
-            text, rep, base = redraw(sheet, base, crossless=out_dir is not None)
-            path.write_text(text, encoding="utf-8")
-            _fit(path)
-            diff = diff_netlists(before, netlist(top))
-            if diff:
-                raise LayoutError(f"netlist changed: {len(diff)} nets, first: {diff[:3]}")
-            report["sheets"][name] = {"status": "redrawn", **rep}
-            if out_dir is not None and rep.get("labelled_nets"):
-                # the site's copy only: the block layout ties a chain that
-                # crosses blocks by labels alone (pd-trigger's HV divider
-                # D2-R6-R7-Q1 was four islands named ZBIAS, HV_B, FB_B);
-                # the drawn-sheet passes wire what has a clear run
-                _site_wire_redrawn(path, top, before, report["sheets"][name])
+            rep, base = _redraw_sheet(path, top, before, base, out_dir is not None)
+            report["sheets"][name] = rep
+            if out_dir is not None:
+                split, base = _split_if_forward(path, top, before, original, rep, base, errors)
+                if split:
+                    # its second unit adds a stamp of its own to the part's
+                    # entry, so the sheets after this one are held to that
+                    report["sheets"][name], before = split
+                titled = _title_blocks(path, top, before)
+                if titled:
+                    report["sheets"][name]["titles"] = titled
         except Exception as exc:  # noqa: BLE001 - the original goes back, whatever broke
             path.write_text(original, encoding="utf-8")
             report["sheets"][name] = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
