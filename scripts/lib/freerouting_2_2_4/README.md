@@ -1,8 +1,9 @@
-# Freerouting 2.2.4, two classes patched
+# Freerouting 2.2.4, four classes patched
 
-`app/freerouting/board/BasicBoard.java` and `app/freerouting/Freerouting.java`
-are Freerouting's files at tag v2.2.4 (commit 20f1a72), each with one change
-below, and the `.class` files next to them are those files compiled.
+`app/freerouting/board/BasicBoard.java`, `app/freerouting/Freerouting.java`,
+`app/freerouting/management/RoutingJobScheduler.java` and
+`app/freerouting/autoroute/BatchAutorouter.java` are Freerouting's files at tag
+v2.2.4 (commit 20f1a72), each with one change below, and the `.class` files next to them are those files compiled.
 `routelib.build_fr_cmd` puts this folder ahead of `freerouting-2.2.4.jar` on the
 classpath, so the jar itself stays the upstream one. Freerouting is GPL-3.0
 (https://github.com/freerouting/freerouting); these files are under its licence,
@@ -38,6 +39,35 @@ is written too, with a log line starting `pcb-flow: saved the output file after
 the job timed out`. This is what upstream did in edcecf3 (2.4.1). Jobs that end
 COMPLETED don't change.
 
+## RoutingJobScheduler: the queue thread sleeps while a job runs
+
+**The defect.** The thread that starts queued jobs loops with no pause as long as
+the job list holds a job, and a running job stays in the list. It sorts and copies
+a one-item list for the whole route, using one core that the router can't use.
+
+**The change.** `while` is `if`, so the loop reaches its own 250 ms sleep. A job
+starts at most 250 ms later.
+
+## BatchAutorouter: no recount of every net after every item
+
+**The defect.** After each item `autoroute_pass` built a `RatsNest` of the whole
+board for two numbers in a trace message, and up to four times a second it built
+another plus the board statistics for the GUI's progress. On a 10-layer board with
+770 open connections that was about a third of the routing thread's time.
+
+**The change.** The trace message no longer has the two counts, and progress updates
+come at most every 10 s. Each pass still ends with a full count. Neither number
+feeds the search.
+
+**Measured** with Java Flight Recorder on that board, 3:40 of pass 1: the queue
+thread's half of the processor samples is gone, and the search gets 91 % of the
+routing thread. It ended with 759 open connections against 762, so this frees a
+core more than it joins wires.
+A route that finishes inside its time limit writes the same SES byte for byte: checked
+on three boards; on the largest, one pass of 279 connections, processor time went
+from 13.4 s to 8.3 s. A route cut off by its time limit can differ, as any two
+such runs can.
+
 ## Remove them
 
 when the tools move to a later Freerouting: 2.5.0 has `MAX_NORMALIZE_ITERATIONS`
@@ -46,11 +76,16 @@ and the CLI fix, and `build_fr_cmd` only overlays the 2.2.4 jar.
 ## Rebuild
 
 With a JDK 25, from this folder, the jar copied in for the build only; only the
-two `.class` files are kept:
+`.class` files are kept:
 
     javac -implicit:none -nowarn -proc:none -sourcepath /nonexistent \
       -cp freerouting-2.2.4.jar -d . app/freerouting/board/BasicBoard.java \
-      app/freerouting/Freerouting.java
+      app/freerouting/Freerouting.java \
+      app/freerouting/management/RoutingJobScheduler.java \
+      app/freerouting/autoroute/BatchAutorouter.java
+
+A runtime with no `javac` program often still has the compiler:
+`java -m jdk.compiler/com.sun.tools.javac.Main` takes the same arguments.
 
 Check that `javap -p` lists the same members as the jar's class, so only the
 method bodies changed.
