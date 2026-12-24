@@ -23,7 +23,7 @@ reproducible, and redistributed under their owners' own terms, not under MIT:
 - Footprints and symbols under `<board>/lib/aiee.pretty/` and `<board>/lib/*.kicad_sym`
   in the boards repo that were pulled from LCSC/EasyEDA - derived from manufacturer
   and EasyEDA data.
-- `scripts/lib/freerouting_2_2_4/`: four source files of Freerouting 2.2.4, changed by
+- `scripts/lib/freerouting_2_2_4/`: five source files of Freerouting 2.2.4, changed by
   this project, and their compiled classes - GPL-3.0, Freerouting's own licence
   (https://github.com/freerouting/freerouting). Its README says what changed.
 - `scripts/lib/krb_renderer_0_2_3/linux.patch`: this project's changes to KRB-Renderer
@@ -36,9 +36,9 @@ its own licence; the list, versions and licences are in `docs/tools.md`):
 - KiCadRoutingTools by Andy Haas (https://github.com/drandyhaas/KiCadRoutingTools), MIT:
   called through `scripts/lib/krt_launch.py`, which applies local patches at run time;
   none of its source is copied here.
-- KiCad (GPL-3.0-or-later), Freerouting (GPL-3.0), easyeda2kicad (AGPL-3.0), and the
-  IIC-OSIC-TOOLS image's ngspice, Xyce, openEMS, Palace, gmsh, FastHenry2, FasterCap and
-  OpenVAF; the Python packages in `requirements.lock`.
+- KiCad and Kelvin (GPL-3.0-or-later), Freerouting (GPL-3.0), easyeda2kicad (AGPL-3.0),
+  and the IIC-OSIC-TOOLS image's ngspice, Xyce, openEMS, Palace, gmsh, FastHenry2,
+  FasterCap and OpenVAF; the Python packages in `requirements.lock`.
 
 Rights holders: to have any of this material removed, open an issue on the repository;
 it will be taken down promptly.

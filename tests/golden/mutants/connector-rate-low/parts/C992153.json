@@ -1,0 +1,10 @@
+{
+  "mpn": "SEEDED-CONN",
+  "lcsc": "C992153",
+  "description": "receptacle connector",
+  "lane_rating": {
+    "rated_gbps_per_lane": 5,
+    "modulation": "nrz",
+    "source": "seeded p.1"
+  }
+}

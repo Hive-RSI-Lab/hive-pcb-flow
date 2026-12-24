@@ -33,6 +33,8 @@ from __future__ import annotations
 import cmath
 import math
 
+import numpy as np
+
 
 LF_PHASE_MAX = 135.0   # deg: |angle T| at the sweep's start for a margin
 
@@ -184,3 +186,34 @@ def band_rms(freq: list[float], density: list[float]) -> float:
         df = freq[i + 1] - freq[i]
         s += 0.5 * (density[i] ** 2 + density[i + 1] ** 2) * df
     return math.sqrt(s)
+
+
+def ripple_pp(top: str, vin: float, vout: float, iout: float, l: float,
+              fsw: float, cout: float, esr: float, cfast: float = 0.0,
+              esr_fast: float = 0.0, n: int = 2048) -> float | None:
+    """Peak-to-peak output ripple of a buck or boost in volts: the steady
+    current into the output capacitors over one cycle, times their impedance
+    at each harmonic. Ideal switches, so no switching spikes (they come from
+    layout inductance). None when the inductor current reaches zero, where
+    the duty is no longer the one used here."""
+    boost = top == "boost"
+    duty = 1 - vin / vout if boost else vout / vin
+    if not 0 < duty < 1:
+        return None
+    il = iout / (1 - duty) if boost else iout
+    di = (vin if boost else vin - vout) * duty / (l * fsw)
+    if il <= di / 2:
+        return None
+    # samples sit mid-step, so none falls on a switching edge at n * duty
+    t = (np.arange(n) + 0.5) / n
+    on = t < duty
+    i = il + di * np.where(on, t / duty - 0.5,
+                           0.5 - (t - duty) / (1 - duty))
+    if boost:
+        i = np.where(on, 0.0, i)
+    s = 2j * np.pi * fsw * np.arange(1, n // 2 + 1)
+    y = s * cout / (1 + s * cout * esr)
+    if cfast:
+        y = y + s * cfast / (1 + s * cfast * esr_fast)
+    ac = np.fft.rfft(i)
+    return float(np.ptp(np.fft.irfft(np.concatenate([[0], ac[1:] / y]), n)))

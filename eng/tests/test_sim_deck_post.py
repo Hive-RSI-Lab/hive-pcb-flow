@@ -126,3 +126,20 @@ def test_positive_feedback_has_no_phase_margin():
     # the same loop measured by injection with the sign the bench expects
     m2 = post.loop_margins(f, [-t for t in T], [complex(1, 0)] * len(f))
     assert m2["phase_margin_deg"] is None
+
+
+@pytest.mark.parametrize("esr", [0.0, 2e-3, 20e-3, 0.2])
+def test_ripple_of_a_buck_is_the_closed_form(esr):
+    vin, vout, l, fsw, c = 12.0, 3.3, 3.3e-6, 500e3, 100e-6
+    d, x, want = vout / vin, esr * c, 0.0
+    dil = vout * (1 - d) / (l * fsw)
+    for h in (d / fsw, (1 - d) / fsw):
+        want += dil / c * (h / 8 + x * x / (2 * h) if x < h / 2 else x / 2)
+    got = post.ripple_pp("buck", vin, vout, 5, l, fsw, c, esr)
+    assert got == pytest.approx(want, rel=0.01)
+
+
+def test_ripple_falls_with_ceramics_and_is_none_without_steady_current():
+    a = ("buck", 12, 3.3, 5, 3.3e-6, 500e3, 100e-6, 0.02)
+    assert post.ripple_pp(*a, 50e-6, 2e-3) < 0.5 * post.ripple_pp(*a)
+    assert post.ripple_pp("buck", 12, 3.3, 0.1, *a[4:]) is None

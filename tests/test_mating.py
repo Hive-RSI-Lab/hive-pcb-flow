@@ -100,7 +100,7 @@ def test_family_table_matches_and_skips():
     assert matinglib.family_of("lib:CONN-TH_147053-1000") is None
     # the DO-214AC diode package is called SMA too - not a connector
     assert matinglib.family_of("aiee:SMA_L4.3-W2.6-LS5.2-RD") is None
-    assert matinglib.family_of("aiee:CONN-TH_P5.08_KF128-5.08-2P") is None
+    assert matinglib.family_of("aiee:CONN-TH_P5.08_NOSUCH-5.08-2P") is None
     # BAT Wireless KE = "PCB-end" edge launch (PCB-0023-A), KWE = right
     # angle; both enter parallel to the board. Plain SMA-SMD is vertical.
     for name in ("aiee:SMA-SMD_BWSMA-KE-P001", "aiee:SMA-TH_BWSMA-KWE-Z001"):
@@ -777,6 +777,50 @@ def test_wj500v_mouth_is_minus_y_where_its_silk_arrows_are(tmp_path):
     back.mkdir()
     out = _run(_board(back, wj500v("J1", 5.5, 10, -90, WJ_ARROWS_LIB)))[0]
     assert "mating_faces_inward" in {v["kind"] for v in out}
+
+
+KF128_PADS = "".join(
+    _pad(n, x, 0, 2.6, 2.6, "thru_hole circle", '"*.Cu" "*.Mask"')
+    for n, x in (("1", -5.08), ("2", 0), ("3", 5.08)))
+
+
+def test_kf128_funnels_are_plus_y_and_its_test_slots_are_the_back(tmp_path):
+    """PCB-0024-A had both 8 A terminals with the slots at the edge and the
+    wire funnels facing 84 mm of board: no family row, so only "unjudged"."""
+    def at(ref, angle):
+        return _fp(ref, "CONN-TH_3P-P5.08_KF128-5.08-3P", 20, 2.25, angle,
+                   KF128_PADS, (-8.38, -5.4, 7.62, 5.3))
+    # board top edge at y 0: rot 0 turns the funnels (+y) into the board
+    out, facts = _run(_board(tmp_path, at("J1", 0)))
+    assert "mating_faces_inward" in {v["kind"] for v in out}
+    assert (facts[0]["family"], facts[0]["mouth"]) == \
+        ("screw_terminal_side", "+y")
+    front = tmp_path / "front"
+    front.mkdir()
+    out, facts = _run(_board(front, at("J1", 180)))
+    assert out == []
+    assert (facts[0]["mouth_from"], facts[0]["mouth"]) == ("override", "-y")
+
+
+def test_a_terminal_the_layout_table_turns_is_judged_here_too():
+    """layoutimpl.WIRE_ENTRY_FAMILIES has known KF128 opens to +Y since July;
+    this table did not, and a board went by on it."""
+    import layoutimpl
+    for mpn in ("KF128-5.08-3P", "DB128L-5.08-2P"):
+        said = layoutimpl.wire_entry(mpn, None)
+        fam = matinglib.family_of(f"aiee:CONN-TH_P5.08_{mpn}")
+        assert fam and fam["entry"] == "horizontal", mpn
+        rule = [d for rx, d in matinglib.load_table()["mouth"]
+                if rx.search(mpn)]
+        assert [d.lower() for d in rule] == [said.lower()], mpn
+    assert len(layoutimpl.WIRE_ENTRY_FAMILIES) == 2, "add the new one above"
+
+
+def test_molex_39_30_part_number_is_a_side_entry_header():
+    fam = matinglib.family_of("aiee:CONN-TH_39301100")
+    assert fam["family"] == "wire_to_board_side"
+    # a longer number with those digits inside it is some other part
+    assert matinglib.family_of("aiee:CONN-TH_1393011005") is None
 
 
 def test_bb_adc_j1_has_its_back_to_the_edge():

@@ -631,6 +631,20 @@ the budget knows, whichever is lower, else the nominal. A part with several
 selectable levels is named in `not_judged` until `reset_max_v` says which one
 is set; a gate driver's lockout stays with `driver_uvlo_margin`.
 
+## A connector and the speed of its lane
+
+A connector family comes in speed classes that look alike, and the faster one
+can have different host pads. `check_ratings` (#2153) takes each `diff_pairs`
+entry with a `data_rate_mbps`, follows it through its series parts, and holds
+every connector on it to the extraction's `lane_rating`
+(`{rated_gbps_per_lane, rated_gbd, modulation, source}`):
+`connector_rate_low` (error) when the part is rated under the lane, in bits or
+in symbols, and `connector_rate_unread` (warning) when a lane over 5 Gb/s has
+no rating to compare. Classes are named a little under their line rates (25
+for 25.78), so up to 7 % over passes. `datasheet_extract --screen` does the
+same at P3 for pairs that name their `connectors`, and stops there when one is
+too slow; what it can't judge is in `lane_notes`.
+
 ## A braking motor and its supply
 
 A motor that slows down is a generator, and a supply that can't take current
@@ -1152,6 +1166,16 @@ chooses every via together, because at 1.0 mm pitch with 0.5 mm between holes
 the balls compete for the same spots. A power ball outranks a ground ball, and
 a ball that can't be reached is a `supply_ball_open` warning naming the nets
 in its way. `--dry-run` only plans; `--width NET=MM` sets a net's wire width.
+
+When a part's slow lines are left crossing each other, let them trade pins:
+`pcb-flow pin_swap --pcb ... --ref U1 --group A14,E13,A13`. Each `--group`
+(repeat it) is a list of pins you say are interchangeable: one FPGA bank at
+one I/O voltage, without its clock-capable, configuration and strap pins. The
+tool gives the open lines of a group the pins that leave the least length to
+route, and a pin's stub and via go with the pin. Connected pins, pairs, locked
+copper and other net classes stay out of it. It keeps the board only if DRC
+got no worse. Then make the report's `swaps` in the schematic, and check that
+`board_update` finds nothing to change. `--dry-run` only plans.
 
 Before the planes go in, fan out the power and ground pins that need a via:
 `pcb-flow route_escape --pcb ... --pads U5.3,U5.7,L1.1` puts a via next to

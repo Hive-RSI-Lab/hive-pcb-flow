@@ -1,0 +1,22 @@
+# Seeded faults for check_ratings' connector rate against its lane (#2153).
+mutants:
+  connector-rate-low:
+    board: usbbuck4
+    script: mutations/connector_rate_low.py
+    check: check_ratings
+    defect: >-
+      SIDECAR fault + board edit: the USB pair is declared a 10 Gb/s lane and
+      J1 is extracted as a connector rated 5 Gb/s per lane
+    expect:
+      kind: connector_rate_low
+      ref: J1
+  connector-rate-unread:
+    board: usbbuck4
+    script: mutations/connector_rate_unread.py
+    check: check_ratings
+    defect: >-
+      SIDECAR fault + board edit: the USB pair is declared a 10 Gb/s lane and
+      J1's extraction gives no lane rating
+    expect:
+      kind: connector_rate_unread
+      ref: J1

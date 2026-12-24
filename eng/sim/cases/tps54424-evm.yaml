@@ -20,7 +20,7 @@ spec:
   rbot: 6.04e3
   l: 1.8e-6
   dcr: 0.021
-  cout: 89.2e-6
+  cout: 62.5e-6
   fsw: 701e3
   gm: 1100e-6
   ro_ea: 9.09e6
@@ -33,9 +33,13 @@ spec:
   cin: 20e-6
 notes:
   - >-
-    cout is the fitted ceramics after DC bias by the repo's own curve
-    (scripts/lib/mlcc.py bias_fraction, typical, 25 C): 100 uF 6.3 V 1210 at
-    1.8 V, 0.892 left.
+    cout is the fitted ceramics by a maker's curves
+    (reference/mlcc_dcbias.yaml), typical, 25 C: 100 uF 6.3 V 1210 at 1.8 V,
+    0.880 left by the DC bias and 0.71 of that at 10 mVrms. The curves are
+    Murata's own for the part fitted, GRM32ER60J107ME20. The blind predictions
+    were made with the repo's generic curve, 89.2 uF. The curves were chosen
+    after the plots had been read, by a rule set before any result was
+    computed (eng/sim/MEASURED.md).
   - >-
     tss = 8.2 nF x 0.6 V / 5 uA.
   - >-
@@ -46,16 +50,24 @@ notes:
     low poles). They were predicted after that fix to the sweep, before any
     plot was read. A gm still null means the model's phase does not reach
     zero below half the switching frequency.
+  - >-
+    ripple: esr is 4 mOhm over the number of output ceramics, as
+    eng/sim/MEASURED.md told a designer to enter it before any ripple was
+    predicted. Before the prediction was frozen its author had seen the
+    guide's rounded summary-table figure, not the plot; nothing was changed
+    after that.
 rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
-    err: -0.51647
+    err: -0.32549
     cause: >-
-      The board crosses over higher than the output capacitance we derate
-      to allows. The dip, which follows the same mid-band gain, agrees
-      within 20 %, so the gm, Rc and current gain look right. No factor
-      was added: one made from these boards would be a fit.
+      The maker's curves took the error from -52 to -33 %, nearly all of it by
+      the loss at small AC, as 1.8 V of bias costs this part little. The rest
+      is not explained. The dip is 24 % too deep as well, which would fit a
+      mid-band gain about a quarter higher than the sheet's typical values
+      give; that would not cover all of it. No factor was added: one made from
+      these boards would be a fit.
     meas: 79000
     read: 1500
     blind: 39092
@@ -64,11 +76,11 @@ rows:
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
-    err: 20.609
+    err: 15.921
     cause: >-
-      Model: the block took a sampling Q of 1.0. The default is now 0.45,
-      made from the three find bucks. The rest
-      is read at half the board's crossover, where less lag has built up.
+      Model: the block took a sampling Q of 1.0. The default is now 0.45, made
+      from the three find bucks. The rest is read at two thirds of the board's
+      crossover, where less lag has built up.
     meas: 49.5
     read: 1.5
     blind: 77.677
@@ -77,13 +89,14 @@ rows:
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
-    err: null
+    err: 8.0908
     cause: >-
       Not the averaging: the same circuit stepped cycle by cycle
-      (eng.sim.switched) has no gain margin below fsw/2 either, even
-      with its gain raised to the board's crossover. The board has more
-      phase lag than either circuit, about that of a 240 ns delay, and
-      its loop gain is 2.2 times higher.
+      (eng.sim.switched) has no gain margin below fsw/2, even with its gain
+      raised to the board's crossover. The board has more phase lag than
+      either circuit, about that of a 180 ns delay, and its loop gain is 1.5
+      times higher. The 22 dB the block gives comes from the averaging: the
+      stepped circuit has none.
     meas: 14.15
     read: 0.5
     blind: null
@@ -93,7 +106,7 @@ rows:
     kind: step_dv
     with: {iout: 3, i_lo: 1, slew: 1e6}
     metric: step_dip
-    err: 0.13788
+    err: 0.24055
     meas: 0.0695
     read: 0.003
     blind: 0.075415
@@ -105,7 +118,10 @@ rows:
     kind: step_dv
     with: {iout: 3, i_lo: 1, slew: 1e6}
     metric: step_ovs
-    err: 0.1995
+    err: 0.30691
+    cause: >-
+      Inside the allowed error until cout went from 89 to 62 uF by the maker's
+      curves; it is now just outside. Too deep, as the dip is: see fc.
     meas: 0.066
     read: 0.003
     blind: 0.075386
@@ -122,3 +138,15 @@ rows:
     blind: 0.00088565
     defn: >-
       start-up: from the output starting to rise to 90 % of its final value, s
+  - key: ripple
+    kind: ripple
+    with: {iout: 4, esr: 0.004}
+    metric: ripple
+    err: 0.047509
+    meas: 0.0056
+    read: 0.0007
+    blind: 0.0051998
+    scale: 1.802
+    defn: >-
+      steady output ripple, peak to peak, without the switching spikes
+      (p7 Fig 2-9, 4 A, 12 V in), V

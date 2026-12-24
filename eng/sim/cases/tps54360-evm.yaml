@@ -20,7 +20,7 @@ spec:
   rbot: 10.2e3
   l: 8.2e-6
   dcr: 0.0253
-  cout: 69.8e-6
+  cout: 43.9e-6
   fsw: 597e3
   gm: 350e-6
   ro_ea: 28.6e6
@@ -33,9 +33,13 @@ spec:
   cin: 4.4e-6
 notes:
   - >-
-    cout is the fitted ceramics after DC bias by the repo's own curve
-    (scripts/lib/mlcc.py bias_fraction, typical, 25 C): 2 x 47 uF 10 V 1210 at
-    5 V, 0.742 left.
+    cout is the fitted ceramics by a maker's curves
+    (reference/mlcc_dcbias.yaml), typical, 25 C: 2 x 47 uF 10 V 1210 at 5 V,
+    0.588 left by the DC bias and 0.794 of that at 10 mVrms. The guide names
+    no maker; Samsung CL32A476MPJNNN is the same size, value and rating. The
+    blind predictions were made with the repo's generic curve, 69.8 uF. The
+    curves were chosen after the plots had been read, by a rule set before any
+    result was computed (eng/sim/MEASURED.md).
   - >-
     Error amplifier, COMP to switch current (12 A/V), current limit and soft
     start are the data sheet's typical values; fsw from RT 162k by its
@@ -48,11 +52,17 @@ notes:
     low poles). They were predicted after that fix to the sweep, before any
     plot was read. A gm still null means the model's phase does not reach
     zero below half the switching frequency.
+  - >-
+    ripple: esr is 4 mOhm over the number of output ceramics, as
+    eng/sim/MEASURED.md told a designer to enter it before any ripple was
+    predicted. Before the prediction was frozen its author had seen the
+    guide's rounded summary-table figure, not the plot; nothing was changed
+    after that.
 rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
-    err: -0.21463
+    err: 0.23069
     meas: 25100
     read: 600
     blind: 19881
@@ -61,7 +71,7 @@ rows:
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
-    err: 4.0809
+    err: -1.0615
     meas: 70.8
     read: 1.5
     blind: 79.47
@@ -70,14 +80,14 @@ rows:
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
-    err: 10.289
+    err: 4.4728
     cause: >-
       Not the averaging: the same circuit stepped cycle by cycle
-      (eng.sim.switched) reads 25.3 dB. Of the 10.3 dB, the default 5
-      mOhm ESR is 2.9 (two ceramics are nearer 2 mOhm), the board's
-      higher crossover 2.1, and phase lag that neither circuit has 6.9;
-      the averaging takes 1.6 back. The lag is that of a 610 ns delay.
-      The sheet gives no value that would explain it.
+      (eng.sim.switched) reads 20.6 dB. Of the 4.5 dB, the default 5 mOhm ESR
+      is 1.8 (two ceramics are nearer 2 mOhm) and phase lag that neither
+      circuit has 6.1; the board's lower crossover takes 1.8 back and the
+      averaging 1.6. The lag is that of a 570 ns delay. The sheet gives no
+      value that would explain it.
     meas: 16.3
     read: 0.5
     blind: 22.47
@@ -87,7 +97,7 @@ rows:
     kind: step_dv
     with: {iout: 2.625, i_lo: 0.875, slew: 1e5}
     metric: step_dip
-    err: 0.15039
+    err: 0.20573
     meas: 0.15
     read: 0.004
     blind: 0.16952
@@ -99,7 +109,7 @@ rows:
     kind: step_dv
     with: {iout: 2.625, i_lo: 0.875, slew: 1e5}
     metric: step_ovs
-    err: 0.0405
+    err: 0.090663
     meas: 0.166
     read: 0.004
     blind: 0.16969
@@ -107,3 +117,21 @@ rows:
     defn: >-
       load falls: how far the ripple-averaged output rises above its full-load
       level, V
+  - key: ripple
+    kind: ripple
+    with: {iout: 3.5, esr: 0.002}
+    metric: ripple
+    err: -0.32482
+    cause: >-
+      The output ceramics, in part. The plot shows the inductor current too,
+      0.65 A against 0.60 A computed, and the ripple lags it as a plain
+      capacitor of about 31 uF would. The maker's curves leave 44 of the 94 uF
+      fitted and the loop crossover asks for about 55, so something else adds
+      to the ripple; not known what. No factor was added.
+    meas: 0.0044
+    read: 0.0004
+    blind: 0.0019919
+    scale: 5.004
+    defn: >-
+      steady output ripple, peak to peak, without the switching spikes
+      (p8 Fig 10, 3.5 A, 12 V in), V

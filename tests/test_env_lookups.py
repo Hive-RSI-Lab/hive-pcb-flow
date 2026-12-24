@@ -114,18 +114,23 @@ def test_find_freerouting_jar_picks_newest_by_version(clean):
     assert env.find_freerouting_jar() == d / "freerouting-2.10.0.jar"
 
 
-# ------------------------------------------------------------ KRB-Renderer
+# ------------------------------------------------------------ the picture tools
 
-def test_find_krbr(clean, monkeypatch, tmp_path):
-    assert env.find_krbr() is None
-    exe = touch(clean / "krb-renderer" / "krbr")
-    assert env.find_krbr() == exe
-    pin = touch(tmp_path / "mine" / "krbr")
-    monkeypatch.setenv("HWDE_KRBR", str(pin))
-    assert env.find_krbr() == pin
-    monkeypatch.setenv("HWDE_KRBR", str(tmp_path / "gone"))
-    with pytest.raises(env.EnvError, match="HWDE_KRBR does not exist"):
-        env.find_krbr()
+@pytest.mark.parametrize("find, pin_var, place", [
+    ("find_krbr", "HWDE_KRBR", "krb-renderer/krbr"),
+    ("find_kelvin", "HWDE_KELVIN", "kelvin/kelvin"),
+])
+def test_find_a_picture_tool(clean, monkeypatch, tmp_path, find, pin_var, place):
+    look = getattr(env, find)
+    assert look() is None
+    exe = touch(clean / place)
+    assert look() == exe
+    pin = touch(tmp_path / "mine" / "tool")
+    monkeypatch.setenv(pin_var, str(pin))
+    assert look() == pin
+    monkeypatch.setenv(pin_var, str(tmp_path / "gone"))
+    with pytest.raises(env.EnvError, match=f"{pin_var} does not exist"):
+        look()
 
 
 # ------------------------------------------------------------ KRT

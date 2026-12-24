@@ -105,6 +105,9 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
                      # check_via_stubs (#478)
                      "t_rise_ns": "num", "data_rate_mbps": "num",
                      "f_max_ghz": "num",
+                     # check_ratings + layoutimpl.screen: the connectors the
+                     # lane goes through, held to its data rate (#2153)
+                     "modulation": "str", "connectors": "str_list",
                      # check_diffpair: a sense pair's kind, its limits
                      "kind": "str", "coupling_factor": "num",
                      "max_sense_uncoupled_mm": "num", "max_via_asym": "num",

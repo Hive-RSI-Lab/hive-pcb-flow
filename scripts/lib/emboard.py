@@ -1194,9 +1194,25 @@ def touchstone(freqs, S, comments=()) -> str:
 
 # ================================================================ run
 
+def run_until_quiet(csx, where: dict, work: Path, limit: int) -> float:
+    """Run the deck, doubling its record until the probes rang down (TAIL_MAX)
+    or it is `limit` steps long. Returns the record's tail."""
+    from . import solvers
+    while True:
+        (work / "deck.xml").write_text(csx.xml())
+        r = solvers.run("openems", ["deck.xml"], cwd=work, timeout=4 * 3600)
+        if not (work / "p0u0").exists():
+            raise solvers.SolverError(f"openEMS wrote no probes: {(r.stdout + r.stderr)[-400:]}")
+        tail = record_tail(work, where)
+        steps = csx.fdtd["NumberOfTimesteps"]
+        if tail <= TAIL_MAX or steps >= limit:
+            return tail
+        csx.fdtd["NumberOfTimesteps"] = min(limit, 2 * steps)
+
+
 def study(geo: dict, ports, f_max: float, f_min: float | None = None, points: int = 201,
           symmetric: bool = False, excites=None, keep=None, run=None, feed_alpha=None,
-          pairs=(), **kw) -> dict:
+          pairs=(), steps_max: int | None = None, **kw) -> dict:
     """extract'ed geometry -> openEMS run(s) -> S. run(csx, where, work)
     is the runner (default lib/solvers openEMS); keep=DIR keeps each run.
     pairs: (a, b) port indices whose feeds run side by side as a coupled
@@ -1204,10 +1220,12 @@ def study(geo: dict, ports, f_max: float, f_min: float | None = None, points: in
     two lines. Single-ended S as before, now true for the pair.
     feed_alpha(ports, freqs) -> each port's alpha (Np/m per frequency) for a
     lossy deck: the feed fit holds gamma imaginary, so without it each feed's
-    length between plane and probes stays in S as extra loss (#553)."""
+    length between plane and probes stays in S as extra loss (#553).
+    steps_max: where the record stops growing (default STEPS_MAX). A run still
+    ringing there is marked rang_down False: its S carries the cut as a ripple
+    that can read as gain."""
     import tempfile
     import time
-    from . import solvers
     n = len(ports)
     excites = excites if excites is not None else ([0] if (symmetric and n == 2) or n == 1
                                                    else list(range(n)))
@@ -1220,23 +1238,16 @@ def study(geo: dict, ports, f_max: float, f_min: float | None = None, points: in
         work = Path(keep) / f"port{e}" if keep else Path(ctx.name)
         work.mkdir(parents=True, exist_ok=True)
         t0 = time.time()
-        while True:
+        if run:
             (work / "deck.xml").write_text(csx.xml())
-            if run:
-                run(csx, where, work)
-                tail = None
-                break
-            r = solvers.run("openems", ["deck.xml"], cwd=work, timeout=4 * 3600)
-            if not (work / "p0u0").exists():
-                raise solvers.SolverError(f"openEMS wrote no probes: {(r.stdout + r.stderr)[-400:]}")
-            tail = record_tail(work, where)
-            steps = csx.fdtd["NumberOfTimesteps"]
-            if tail <= TAIL_MAX or steps >= STEPS_MAX:
-                break
-            csx.fdtd["NumberOfTimesteps"] = min(STEPS_MAX, 2 * steps)
+            run(csx, where, work)
+            tail = None
+        else:
+            tail = run_until_quiet(csx, where, work, steps_max or STEPS_MAX)
         reads[e] = [read_feed(work, k, freqs, where["ports"][k]) for k in range(n)]
         info.append({"excite": e, "cells": where["cells"], "mesh": where["mesh"],
                      "steps": csx.fdtd["NumberOfTimesteps"], "tail": tail,
+                     "rang_down": tail is None or tail <= TAIL_MAX,
                      "seconds": round(time.time() - t0, 1)})
         if ctx:
             ctx.cleanup()

@@ -107,6 +107,8 @@ SLOW = {
     "tests/test_hdi_route.py::test_live_plane_balls_join_through_the_stack": "escapes a ball field, refills and runs kicad-cli DRC",
     "tests/test_supply_balls.py::test_live_written_board_is_clean_and_joined": _TOOLS,
     "tests/test_supply_balls.py::test_live_fault_leaves_the_board_as_it_was": _TOOLS,
+    "tests/test_pin_swap.py::test_live_swapped_board_is_clean_and_settled": _TOOLS,
+    "tests/test_pin_swap.py::test_live_fault_leaves_the_board_as_it_was": _TOOLS,
     "tests/test_route_escape.py::test_live_escape_synthetic_bga": "runs KRT bga_fanout and kicad-cli DRC on a synthetic BGA",
     "tests/test_route_escape.py::test_live_power_first_lands_before_the_escape": "runs KRT bga_fanout and kicad-cli DRC on a synthetic BGA",
     "tests/test_route_escape.py::test_live_fault_via_on_a_neighbours_pad_is_ripped": "runs KRT bga_fanout and kicad-cli DRC on a synthetic BGA",
