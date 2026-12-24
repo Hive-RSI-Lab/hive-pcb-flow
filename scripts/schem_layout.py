@@ -2209,6 +2209,7 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
     d = s.pin_out(p)
     c = cell(s.pin_page(p))
     best = near = None
+    best_through = 0
     for n in range(1, 25):
         cur = (c[0] + d[0] * n, c[1] + d[1] * n)
         if not _clear_for(dr, net, cur) or dr.blocked.get(cur) == "body":
@@ -2231,13 +2232,16 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
         mine += 2 * sum(1 for i in range(1, n + 1)
                         if _beside_own(dr, net, (c[0] + d[0] * i, c[1] + d[1] * i), d)
                         and not _beside_wire(dr, net, (c[0] + d[0] * i, c[1] + d[1] * i), d))
-        hits = crossed * 2 + dr.text_hits(box, net.id) + _wire_in_name(dr, net, box) + mine
-        if best is None or hits < best[0]:
-            best = (hits, n, cur, None, mine)
+        through = _wire_in_name(dr, net, box)
+        hits = crossed * 2 + dr.text_hits(box, net.id) + through + mine
+        # of two as crowded, the one with no wire through its letters
+        # (linux-computer storage's SD2_D7)
+        if best is None or (hits, through) < (best[0], best_through):
+            best, best_through = (hits, n, cur, None, mine), through
         if hits == 0:
             break
         if near is None and d[1] == 0 and not crossed and not mine \
-                and not _wire_in_name(dr, net, box) and _clear_as_drawn(dr, net, box):
+                and not through and _clear_as_drawn(dr, net, box):
             near = (0, n, cur, None, 0)
     if near and best[1] > NAME_ROOM[1]:
         # sent far out only by cells the text next door shares, into the room
@@ -2344,8 +2348,15 @@ def _wire_in_name(dr: Drawing, net: Net, box) -> int:
     here, so a step off the row with a little text overlap wins over a stub
     whose name runs across another net's wire (electrometer AIN3_F over the
     ADC_CS port stub)."""
-    return sum(1 for c in _box_cells(box)
-               if dr.hwires.get(c, net.id) != net.id or dr.vwires.get(c, net.id) != net.id)
+    # an upright wire just short of a level name's first letter shares its cell
+    # and not its ink: counted, core mcu's DJ_DIRECT stopped its stub sooner
+    # and the wire went through its C
+    level = box[2] - box[0] > box[3] - box[1]
+
+    def through(c):
+        return not level or box[0] <= pos(c)[0] <= box[2]
+    return sum(1 for c in _box_cells(box) if dr.hwires.get(c, net.id) != net.id
+               or (dr.vwires.get(c, net.id) != net.id and through(c)))
 
 
 def _wire_near(dr: Drawing, net: Net, box) -> bool:
@@ -2543,11 +2554,14 @@ def _label_spot(dr: Drawing, net: Net, name: str):
         # nor in the room a pin's own name takes, drawn after this one, as
         # far out as that name is long: the wired BSTB's label sat where the
         # driver's PHASE_A pin names its stub, with clear wire further along
-        # (bldc-drive gate_driver). A net already wired needs no such room
-        hits += sum(1 for i in range(need) for j in (1, 2)
-                    if (at := (c[0] + i, c[1] - j)) not in dr.blocked
-                    and dr.front_level.get(at) and dr.fronts[at] != net.id
-                    and not dr.wires.get(dr.fronts[at]))
+        # (bldc-drive gate_driver). A net already wired needs no such room.
+        # An upright pin's room counts too: its stub is drawn up through the
+        # letters (hdi-bga dut's LF_PA0_PA1 over F411_VCAP's pin)
+        for at in ((c[0] + i, c[1] - j) for i in range(need) for j in (1, 2)):
+            # a pin's first cells are its own stub, its name's room starts past them
+            of = dr.pin_cells.get(at) if at in dr.stub_cells else dr.fronts.get(at)
+            if at not in dr.blocked and of not in (None, net.id) and not dr.wires.get(of):
+                hits += 1
         # by the pin only where no open wire holds the name clear as drawn:
         # LED_STATUS fits there and nowhere else beside HALL_C's name
         # (bldc-drive mcu), while BLEED_X, moved there for a hit that rounding

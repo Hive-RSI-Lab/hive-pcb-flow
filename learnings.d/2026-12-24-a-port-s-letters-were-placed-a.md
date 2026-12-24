@@ -19,6 +19,14 @@ moved BLEED_X to its pin, and the bridge's wire went all the way round it.
 By a pin the name also has to fit its wire: on two short ones NB started on
 R1's pin number and LED_A ran onto D1's pin (the blinky2 smoke tests found it).
 
+Seventeen other sheets, drawn before and after, then showed wires through four
+names. An upright wire was missed or blamed by its rounded column, so
+`_wire_in_name` now asks whether it meets the letters. Two stubs with equal
+hits go to the one with no wire through its name. A wired net's label also
+counts the first cells past a waiting pin, which live in `stub_cells`.
+`schem_lint` does not count a level wire running along a port's letters, so
+look at the picture before trusting a count of 0 there.
+
 Lesson: measure where the tool prints a word before reasoning about room for
 it. A wrong offset passes every check that uses the same offset.
 

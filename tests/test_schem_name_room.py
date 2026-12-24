@@ -90,6 +90,39 @@ def _row(width: int) -> tuple[sl.Drawing, sl.Net]:
     return dr, net
 
 
+def test_a_wires_label_leaves_the_room_of_an_upright_pin():
+    # hdi-bga dut: F411_VCAP's stub went up through the end of LF_PA0_PA1
+    dr = sl.Drawing(None, 0)
+    dr.add_path(sl.Net(1), [(x, 44) for x in range(10, 31)])
+    for i, y in enumerate((43, 42)):
+        dr.pin_cells[(12, y)], dr.stub_cells[(12, y)] = 2, i
+    assert sl._label_spot(dr, sl.Net(1), "BSTB")[0] > 12
+
+
+def test_a_wire_counts_as_through_a_name_only_where_it_meets_its_letters():
+    # core mcu: a wire just short of DJ_DIRECT's D counted as one through it,
+    # so its stub ended sooner and the wire went through the C
+    dr = sl.Drawing(None, 0)
+    dr.add_path(sl.Net(2), [(20, y) for y in range(30, 50)])
+    x, y = sl.pos((20, 40))
+    for off, hit in ((0.3, 0), (-0.3, 1)):
+        assert sl._wire_in_name(dr, sl.Net(1), (x + off, y - 0.5, x + 9, y + 0.5)) == hit
+
+
+def test_of_two_crowded_stubs_the_one_with_no_wire_through_its_name_wins():
+    # linux-computer storage: SD2_D7 stopped a cell short, a wire through its 7
+    dr = sl.Drawing(None, 0)
+    dr.add_path(sl.Net(2), [(153, y) for y in range(120, 140)])
+    s, p = _pin((157, 128), (-1, 0))
+    # no way up or down off the row, and one cell taken at the far end of the
+    # longer stub's name, so the two count the same
+    for x in (155, 156):
+        dr.blocked[(x, 127)] = dr.blocked[(x, 129)] = "text"
+    far = sl._name_box(PORT, "SD2_D7", sl.pos((154, 128)), (-1, 0))
+    dr.blocked[(sl.cell(far[:2])[0], 128)] = "text"
+    assert sl._plan_stub(dr, sl.Net(1), s, p, PORT, "SD2_D7")[1] == 3
+
+
 def test_a_label_by_a_pin_stays_off_the_next_parts_pin():
     # LED_A ran past its four cells of wire onto D1's pin (blinky2)
     dr, net = _row(4)
