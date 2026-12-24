@@ -2557,6 +2557,15 @@ def _label_spot(dr: Drawing, net: Net, name: str):
         fits = c not in dr.stub_cells and not (
             meets or crossed or any(_overlap(box, b) for b in dr.fixed_text))
         at_tip = dr.stub_cells.get(c, 4) == 0
+        # and only where it can then end on the wire: on a short one it would
+        # start on the pin's own number, NB on R1's (test_schgen's "fit")
+        if at_tip and _seat_name(dr, net, name, c)["just"] == "left":
+            continue
+        # nor from a stub over the next part's pin: LED_A ran past its short
+        # wire onto D1's (blinky2)
+        if c in dr.stub_cells and any(
+                dr.stub_cells.get((c[0] + i, c[1])) == 0 for i in range(1, need)):
+            continue
         score = (not fits, hits, meets, at_tip, c in dr.stub_cells, c[1], c[0])
         if best is None or score < best[0]:
             best = (score, c)

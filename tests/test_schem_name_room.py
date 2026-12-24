@@ -90,6 +90,13 @@ def _row(width: int) -> tuple[sl.Drawing, sl.Net]:
     return dr, net
 
 
+def test_a_label_by_a_pin_stays_off_the_next_parts_pin():
+    # LED_A ran past its four cells of wire onto D1's pin (blinky2)
+    dr, net = _row(4)
+    dr.stub_cells[(14, 44)] = 0
+    assert sl._label_spot(dr, net, "LED_A") is None
+
+
 def test_a_ports_letters_start_where_they_are_drawn():
     # measured off 38 drawn ports: ink from 1.48 mm past the tip, not 2.5
     box = sl._name_box(PORT, "HALL_C", (0.0, 0.0), (1, 0))
@@ -132,3 +139,5 @@ def test_a_label_at_a_pins_tip_starts_clear_of_the_pins_number():
     assert sl._seat_name(dr, net, "LED_STATUS", (14, 44))["just"] == "left"
     dr, net = _row(3)
     assert sl._seat_name(dr, net, "LED_STATUS", (10, 44))["just"] == "left"
+    # and the tip is no spot for it there: NB started on R1's pin number
+    assert sl._label_spot(dr, net, "LED_STATUS") != (10, 44)

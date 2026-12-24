@@ -16,6 +16,8 @@ one takes another pin's room. `_label_spot` counts the rooms of pins not named
 yet, and may use the pin's own stub when no open wire holds the name clear as
 drawn. Counting rounded cells was not enough there: on a mains supply sheet it
 moved BLEED_X to its pin, and the bridge's wire went all the way round it.
+By a pin the name also has to fit its wire: on two short ones NB started on
+R1's pin number and LED_A ran onto D1's pin (the blinky2 smoke tests found it).
 
 Lesson: measure where the tool prints a word before reasoning about room for
 it. A wrong offset passes every check that uses the same offset.
