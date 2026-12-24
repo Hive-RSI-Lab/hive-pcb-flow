@@ -128,6 +128,10 @@ def test_a_label_by_a_pin_stays_off_the_next_parts_pin():
     dr, net = _row(4)
     dr.stub_cells[(14, 44)] = 0
     assert sl._label_spot(dr, net, "LED_A") is None
+    # but D1 hangs down from the wire: the room above its pin is free, and a
+    # name on a second row there left its own wire (a motor driver's LEDs)
+    dr.stub_cells[(14, 43)] = 1
+    assert sl._label_spot(dr, net, "LED_A") is not None
 
 
 def test_a_ports_letters_start_where_they_are_drawn():
