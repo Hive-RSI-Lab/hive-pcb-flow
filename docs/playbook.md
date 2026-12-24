@@ -186,8 +186,9 @@ weighed like any other report:
   no `parts/parts.json`. Then read the import's next steps: they name the
   supply lines whose voltage nothing states, with the rated parts on each.
   Put those voltages in `kicad/constraints.json` (`voltages`) and run the
-  command they give, `gate.py --gate verify <board>`. `verify_all.py` and
-  `check_ratings.py` read that file only when you pass it with `--constraints`.
+  command they give: `gate.py --gate verify <board> --workspace <ws>`.
+  `verify_all.py` and `check_ratings.py` read that file only when you pass it
+  with `--constraints`.
   Until you do, no check compares those parts with their ratings.
 - `scripts/rating_fill.py --parts <ws>/parts [--mpn X] [--write] [--fetch]`: fills
   a two-pin passive record's `pin_ratings` (voltage across its ends, power,

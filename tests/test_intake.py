@@ -640,7 +640,8 @@ def test_import_fetches_ratings_and_asks_for_the_missing_voltage(
     (say,) = [a for a in payload["next_actions"] if "state the voltage" in a]
     assert "/BATT (C46, C48, the lowest rated 10 V)" in say
     pcb = ws / "kicad" / "tiny.kicad_pcb"
-    assert f"`gate.py --gate verify {intake.short_ws(str(pcb))}`" in say
+    assert (f"`gate.py --gate verify {intake.short_ws(str(pcb))} "
+            f"--workspace {intake.short_ws(str(ws))}`") in say
     text = (ws / "reports" / "intake-digest.md").read_text(encoding="utf-8")
     assert "JLC lists 1 of the board's 1 part codes" in text and say in text
 

@@ -1097,7 +1097,8 @@ def run(argv=None):
         baseline["listings"] = fetch_listings(pcb, ws)
         # the gate, not verify_all.py: it reads the constraints.json beside
         # the board without being told to
-        baseline["verify_again"] = f"gate.py --gate verify {short_ws(str(pcb))}"
+        baseline["verify_again"] = (f"gate.py --gate verify {short_ws(str(pcb))} "
+                                    f"--workspace {short_ws(str(ws))}")
 
     # ---- baseline gates ---------------------------------------------------
     if not args.no_gates:
