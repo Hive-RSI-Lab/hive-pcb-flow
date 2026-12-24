@@ -575,6 +575,12 @@ def test_pluggable_cage_is_judged_with_its_mouth_from_the_table(tmp_path):
     good = _board(tmp_path, cage(45.5, 0), w=60, h=80)
     found, facts = _run(good)[:2]
     assert not found and facts[0]["mouth"] == "+y"
+    # the bracket's screw beside the mouth is not in the module's way; a part
+    # in front of the mouth is
+    beside = _board(tmp_path, cage(45.5, 0) + small("H1", 39.5, 79.8), w=60, h=80)
+    assert not _run(beside)[0]
+    front = _board(tmp_path, cage(45.5, 0) + small("R1", 30, 79.8), w=60, h=80)
+    assert "mating_zone_blocked" in {v["kind"] for v in _run(front)[0]}
     # turned round, its back to that edge
     turned = _board(tmp_path, cage(70, 180), w=60, h=80)
     assert "mating_faces_inward" in {v["kind"] for v in _run(turned)[0]}

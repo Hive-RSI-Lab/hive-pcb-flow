@@ -192,6 +192,7 @@
     "corridors": [{"a": "U1", "b": "J2", "width_mm": 3, "net": "/DATA",
                    "reason": "keep clear"}],
     "sides": [{"ref": "U4", "side": "back", "reason": "height"}],
+    "nested": [{"outer": "J3", "inner": "J2", "reason": "SFP connector in its cage"}],
     "mates": [{"ref": "J3", "mate": "U7", "corridor": [[20, 0, 30, 10]],
                "mate_refs": ["U7"], "reason": "flex tail"}]
   },

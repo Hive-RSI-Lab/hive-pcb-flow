@@ -156,7 +156,11 @@ families:
   # 1.4 to 3.5 mm on cages placed at their drawn edge. Only the names in
   # `mouth` below: the pad rule reads a cage's mouth wrong (its pins ring the
   # body), so a cage under another name stays listed as unjudged.
+  # No grip room at the sides: a module is pulled by its bail or tab, in front
+  # of the panel or bracket the cage mouth comes through, and cages stand side
+  # by side. The bracket's own screw may sit beside the mouth.
   - {family: pluggable_cage, entry: horizontal, plug_mm: 75.0, mouth_tol_mm: 4.0,
+     grip_mm: 0.0,
      match: 'SFP(28|-DD)?_CAGE_(RHS_)?1x1_(PF|TH)$'}
   # vertical
   # 47053-: Molex KK 254 vertical header with friction lock (470531000, the
