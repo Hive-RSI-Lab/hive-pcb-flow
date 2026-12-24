@@ -152,7 +152,8 @@ fixes or generalises the tools the run used.
 | `fp_verify` | parts (inferred) | pin-to-pad mapping against the part record (pinout, ball-grid view) | test_fp_verify_board.py, test_connector_fit.py +5 | footprint pad geometry vs. |
 | `netlist_audit` | requirements (inferred) | requirement completeness lint | test_netlist_audit_pcb.py, test_netlist_audit_precision.py +43 | netlist vs constraints.json cross-check (SPEC P4). |
 | `route_quality` | layout (inferred) | routing geometry quality metrics | test_route_quality.py, test_place_replicate.py | how good the routing is, per net class, not only whether it is legal. |
-| `schem_lint` | requirements (inferred) | schematic readability metrics | test_schem_lint.py, test_schem_layout.py +1 | what makes a drawn schematic hard to read, as numbers. |
+| `schem_compare` | layout, requirements (inferred) | regression testing of a drawing program (same input, old code and new code, compared output) | test_schem_compare.py | did a layout change make any schematic sheet worse? |
+| `schem_lint` | requirements (inferred) | schematic readability metrics | test_schem_lint.py, test_schem_class_d.py +3 | what makes a drawn schematic hard to read, as numbers. |
 
 ## sims (scripts)
 
@@ -187,7 +188,7 @@ fixes or generalises the tools the run used.
 | `lib/engcalc` | - (inferred) | closed-form engineering relations | test_engcalc_rf.py, test_capmap.py +3 | deterministic engineering calculations (no engine, no board). |
 | `lib/impedance` | signal-integrity (inferred) | transmission line field solution (2D cross-section) | test_impedance.py, test_board_setup.py +7 | controlled-impedance geometry (SPEC P5; V12, V18). |
 | `lib/isotables` | requirements, safety (inferred) | spacing tables by working voltage (IPC-2221 / IEC 60664-1) | test_check_isolation.py, test_isolation_rules.py | IEC 60664-1 / IEC 62368-1 spacing requirements for check_isolation (#353). |
-| `lib/mlcc` | parts, thermal (inferred) | capacitance vs DC bias of class-II dielectrics | test_check_ratings.py, test_power_paths.py +2 | effective capacitance of a ceramic capacitor at DC bias and temperature, and what kind of capacitor a board part is. |
+| `lib/mlcc` | parts, thermal (inferred) | capacitance vs DC bias of class-II dielectrics | test_check_ratings.py, test_measured_cout.py +3 | effective capacitance of a ceramic capacitor at DC bias and temperature, and what kind of capacitor a board part is. |
 | `lib/netconn` | layout | copper connectivity graph | test_netlist_compare.py, test_pairlaunch.py +1 | per-net copper connectivity graph (tracks + vias + pads + zones). |
 | `lib/pdnlib` | power, signal-integrity (inferred) | target impedance of a power distribution network | test_pdn_target.py | lumped PDN impedance chain and target-impedance mask (#490). |
 | `lib/pdsource` | power, signal-integrity (inferred) | circuit simulation (SPICE) of a power-entry transient | test_power_paths.py | a USB PD source as SPICE, and the scenarios a sink's power path meets from one. |
@@ -299,6 +300,7 @@ shared engine; a family of one is a parent with a single case.
 - **power balance plus a thermal resistance** (1): `eng.calcs:ldo`
 - **propagation of bounded parameter variation through a model (WCCA)** (1): `eng/tolerance`
 - **RC rise time between logic thresholds plus a sink current limit** (1): `eng.calcs:i2c`
+- **regression testing of a drawing program (same input, old code and new code, compared output)** (1): `schem_compare`
 - **rendering a solver input from a template and a parameter point** (1): `eng/sim/deck`
 - **resolving a named artefact via a pinned index to a verified copy** (1): `eng/sim/models`
 - **return current path continuity (reference plane)** (1): `check_return_path`
