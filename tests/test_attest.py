@@ -18,6 +18,7 @@ JLCPCB session is mocked test_jlcapi-style; no network, no kicad-cli.
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
 import json
 import zipfile
 from pathlib import Path
@@ -30,6 +31,7 @@ SCRIPTS = REPO / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 import attest  # noqa: E402
+import attestcause  # noqa: E402
 import checklib  # noqa: E402
 import gate  # noqa: E402
 import order_submit  # noqa: E402
@@ -1323,3 +1325,249 @@ def test_board_older_than_the_upkeep_step_reorders_unchanged(tmp_path,
         "clock past the cutoff: the armed test covers this board")
     assert order_submit.main(_submit_argv(ws)) == 0
     assert order_submit.upkeep_problems(tmp_path / "no-ws" / "fab") == []
+
+
+# ------------------------------------- why a refusal: board or checker
+
+SCH = f"kicad/{BOARD}.kicad_sch"
+NET = f"kicad/{BOARD}.net"
+PCB = f"kicad/{BOARD}.kicad_pcb"
+NET_TEXT = ('(export (version "E") (nets (net (code "1") (name "GND")'
+            ' (node (ref "U1") (pin "2") (pinfunction "VSS")'
+            ' (pintype "power_in")))))')
+
+
+def _sheeted_ws(tmp_path: Path) -> Path:
+    """green_ws with a child sheet, a pin name and a part record: the three
+    things pcb-flow began to hash after boards had been released."""
+    ws = green_ws(tmp_path)
+    (ws / SCH).write_text('(kicad_sch (version 20260101) (sheet '
+                          '(property "Sheetfile" "power.kicad_sch")))',
+                          encoding="utf-8")
+    (ws / "kicad" / "power.kicad_sch").write_text(
+        '(kicad_sch (version 20260101) (symbol "R1"))', encoding="utf-8")
+    (ws / NET).write_text(NET_TEXT, encoding="utf-8")
+    (ws / "parts").mkdir(exist_ok=True)
+    (ws / "parts" / "C1.json").write_text("{}", encoding="utf-8")
+    st = state_mod.State.load(ws / "state.json")
+    for g in ("erc", "sim_due", "place", "drc_routed", "verify", "dfm"):
+        st.record_gate(g, {"status": "pass", "failing_count": 0,
+                           "counts": {"total": 0}})
+    st.save()
+    return ws
+
+
+def _attest(ws: Path, before_december: bool = False) -> dict:
+    """Release `ws`; `before_december` leaves the record as pcb-flow wrote
+    them until 2026-12-21: no parts_dir, no per-file hashes, the schematic
+    and netlist in their past forms."""
+    att, problems = releaselib.build(ws)
+    assert not problems, problems
+    if before_december:
+        for key in ("attestation_sha256", "input_files", "checker_files"):
+            att.pop(key)
+        att["inputs"].pop("parts_dir")
+        att["input_paths"].pop("parts_dir")
+        for kind, rel, norm in (("sch", SCH, "sexpr_no_uuid"),
+                                ("netlist", NET, "netlist_canonical")):
+            past = statelib.PAST_FORMS[norm][-1]["fn"](ws / rel)
+            att["inputs"][kind] = \
+                f"{norm}:{hashlib.sha256(past).hexdigest()}"
+        att["attestation_sha256"] = releaselib.seal(att)
+    releaselib.write_attestation(ws, att)
+    return att
+
+
+def _verify(ws: Path, capsys) -> dict:
+    """attest.py verify as a caller sees it. The refusal is verify's own,
+    whatever the cause says."""
+    capsys.readouterr()
+    rc = attest.main(["verify", "--workspace", str(ws)])
+    out = json.loads(capsys.readouterr().out)
+    v = releaselib.verify(ws)
+    assert (rc, out["valid"], out["problems"]) == (
+        0 if v["valid"] else 1, v["valid"], v["problems"])
+    assert ("cause" in out) is (not v["valid"])
+    return out
+
+
+def _board_files(cause: dict) -> dict:
+    return {f["path"]: f["change"] for f in cause.get("board_files", [])}
+
+
+def test_a_valid_record_carries_no_cause(tmp_path, capsys):
+    ws = _sheeted_ws(tmp_path)
+    att = _attest(ws)
+    assert _verify(ws, capsys)["valid"]
+    assert set(att["input_files"]["sch"]) == {SCH, "kicad/power.kicad_sch"}
+    assert set(att["input_files"]["parts_dir"]) == {"parts/C1.json"}
+    assert set(att["checker_files"]) == set(attestcause.CHECKER_FILES)
+
+
+def test_an_undecodable_schematic_still_builds(tmp_path):
+    """Its hash falls back to raw bytes; listing its sheets must not turn a
+    release that passed into a crash."""
+    ws = green_ws(tmp_path)
+    (ws / SCH).write_bytes(b"(kicad_sch \xff\xfe)")
+    files = attestcause.input_files(ws, {"sch": SCH})
+    assert set(files["sch"]) == {SCH}
+
+
+def test_a_changed_board_file_is_named(tmp_path, capsys):
+    ws = _sheeted_ws(tmp_path)
+    _attest(ws)
+    (ws / "kicad" / "power.kicad_sch").write_text(
+        '(kicad_sch (version 20260101) (symbol "R2"))', encoding="utf-8")
+    (ws / "parts" / "C2.json").write_text("{}", encoding="utf-8")
+    _nudge_pcb(ws)
+    cause = _verify(ws, capsys)["cause"]
+    assert cause["verdict"] == "board"
+    # the sheet and the part, not only the root schematic and the folder
+    assert _board_files(cause) == {"kicad/power.kicad_sch": "changed",
+                                   "parts/C2.json": "added", PCB: "changed"}
+    assert "kicad/power.kicad_sch" in cause["summary"]
+    assert not cause.keys() & {"checker_changes", "checker_files_changed",
+                               "cannot_tell"}
+
+
+def test_a_changed_checker_is_named(tmp_path, capsys, monkeypatch):
+    """The board's files are as released; pcb-flow hashes netlists another
+    way, and nobody wrote the old form down."""
+    ws = _sheeted_ws(tmp_path)
+    _attest(ws)
+    monkeypatch.setitem(statelib.NORMALIZERS, "netlist_canonical",
+                        lambda p: b"v3" + p.read_bytes())
+    real = attestcause.checker_files
+    monkeypatch.setattr(attestcause, "checker_files", lambda: {
+        **real(), "scripts/lib/statelib.py": "text_eol:other"})
+    cause = _verify(ws, capsys)["cause"]
+    assert cause["verdict"] == "checker"
+    assert cause["checker_files_changed"] == ["scripts/lib/statelib.py"]
+    assert NET in cause["checker_changes"][0]
+    assert "board_files" not in cause and "record_needs" not in cause
+
+
+def test_a_new_checker_version_is_the_checker(tmp_path, capsys, monkeypatch):
+    ws = green_ws(tmp_path)
+    _attest(ws)
+    monkeypatch.setattr(checklib, "CHECKER_VERSION", 99)
+    cause = _verify(ws, capsys)["cause"]
+    assert cause["verdict"] == "checker", cause
+    assert "board_files" not in cause
+
+
+def test_board_and_checker_both_named(tmp_path, capsys, monkeypatch):
+    ws = _sheeted_ws(tmp_path)
+    _attest(ws)
+    monkeypatch.setitem(statelib.NORMALIZERS, "netlist_canonical",
+                        lambda p: b"v3" + p.read_bytes())
+    _nudge_pcb(ws)
+    cause = _verify(ws, capsys)["cause"]
+    assert cause["verdict"] == "both"
+    assert _board_files(cause) == {PCB: "changed"}
+    assert any(NET in c for c in cause["checker_changes"])
+
+
+def test_old_record_refused_by_the_checker_alone(tmp_path, capsys):
+    """The 2026-12-21 case: every record refused at once, no board touched.
+    The cause is the checker, and it says what the record can't speak for."""
+    ws = _sheeted_ws(tmp_path)
+    _attest(ws, before_december=True)
+    cause = _verify(ws, capsys)["cause"]
+    assert cause["verdict"] == "checker", cause
+    assert "board_files" not in cause
+    assert {e["input"]: e["files"] for e in cause["not_covered"]} == {
+        "netlist": [NET], "parts_dir": ["parts/"],
+        "sch": ["kicad/power.kicad_sch"]}
+    assert "can't be ruled out" in cause["summary"]
+    assert "input_files" in cause["record_needs"]
+
+
+def test_old_record_edited_child_sheet_is_not_vouched_for(tmp_path, capsys):
+    """An old record hashed only the root sheet, so an edited child can't be
+    found from it: it must be listed as not covered, never as unchanged."""
+    ws = _sheeted_ws(tmp_path)
+    _attest(ws, before_december=True)
+    (ws / "kicad" / "power.kicad_sch").write_text(
+        '(kicad_sch (version 20260101) (symbol "R9"))', encoding="utf-8")
+    cause = _verify(ws, capsys)["cause"]
+    assert cause["verdict"] == "checker"
+    assert "kicad/power.kicad_sch" in cause["summary"]
+    # a real edit to a file the record did hash is still the board's
+    (ws / NET).write_text(NET_TEXT.replace('"GND"', '"VCC"'),
+                          encoding="utf-8")
+    cause = _verify(ws, capsys)["cause"]
+    assert cause["verdict"] == "both"
+    assert _board_files(cause) == {NET: "changed"}
+
+
+def test_neither_board_nor_checker(tmp_path, capsys):
+    ws = green_ws(tmp_path)
+    _attest(ws)
+    st = state_mod.State.load(ws / "state.json")
+    st.record_gate("verify", {"status": "fail", "failing_count": 1,
+                              "counts": {"total": 1}})
+    st.save()
+    cause = _verify(ws, capsys)["cause"]
+    assert cause["verdict"] == "neither"
+    assert any("gate verify" in p for p in cause["other"])
+
+
+def test_a_problem_no_rule_knows_is_not_guessed_at(tmp_path):
+    ws = green_ws(tmp_path)
+    att = _attest(ws)
+    cause = attestcause.explain(ws, att, ["a message from next year"])
+    assert cause["verdict"] == "cannot_tell"
+    assert cause["cannot_tell"] == ["a message from next year"]
+
+
+def test_a_fault_in_the_cause_leaves_the_refusal(tmp_path, capsys,
+                                                 monkeypatch):
+    ws = green_ws(tmp_path)
+    _attest(ws)
+    _nudge_pcb(ws)
+    monkeypatch.setattr(attestcause, "explain",
+                        lambda *a: {}["no such key"])
+    cause = _verify(ws, capsys)["cause"]
+    assert cause["verdict"] == "cannot_tell"
+    assert "KeyError" in cause["summary"]
+
+
+@pytest.mark.parametrize("norm, form, want", [
+    ("text_eol", None, "911169ddaaf146af"),
+    ("sexpr_no_uuid", None, "6893d2b52419a079"),
+    ("sexpr_no_uuid", 0, "f0f8dfe746c11895"),
+    ("json_canonical", None, "63c9663de90ee828"),
+    ("netlist_canonical", None, "8da6d16f4d696048"),
+    ("netlist_canonical", 0, "2e68b03583b4fffa"),
+    ("gerber_design", None, "f72253c73b159e9f"),
+    ("dir_text", None, "e3eb1914d74609b9"),
+])
+def test_a_changed_hash_form_keeps_its_past_form(tmp_path, norm, form, want):
+    """A release record holds hashes in these forms. If this fails you
+    changed what a normalizer returns: every record made before now stops
+    matching, on boards nobody touched. Add the form as it was to
+    statelib.PAST_FORMS with a row here, then update the current row; without
+    it attest.py verify blames the board."""
+    assert _hash_forms(tmp_path, norm, form)[:16] == want
+    assert {n: len(f) for n, f in statelib.PAST_FORMS.items()} == {
+        "sexpr_no_uuid": 1, "netlist_canonical": 1}
+    assert len(statelib.NORMALIZERS) == 6
+
+
+def _hash_forms(tmp_path: Path, norm: str, form: int | None) -> str:
+    ws = _sheeted_ws(tmp_path)
+    (ws / "d").mkdir()
+    (ws / "d" / "a.txt").write_text("a\r\nb\n", encoding="utf-8")
+    (ws / "kicad" / "x.json").write_text('{"b": 1, "a": [2]}',
+                                         encoding="utf-8")
+    path = ws / {"text_eol": "d/a.txt", "sexpr_no_uuid": SCH,
+                 "json_canonical": "kicad/x.json", "netlist_canonical": NET,
+                 "gerber_design": f"fab/{BOARD}_gerbers.zip",
+                 "dir_text": "d"}[norm]
+    if form is None:
+        got = statelib.hash_artifact(path, norm)
+        assert got.startswith(norm + ":"), got
+        return got.split(":", 1)[1]
+    return hashlib.sha256(
+        statelib.PAST_FORMS[norm][form]["fn"](path)).hexdigest()

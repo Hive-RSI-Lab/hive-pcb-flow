@@ -2109,6 +2109,47 @@ def test_the_site_copy_of_a_wired_sheet_moves_text_off_a_part(tmp_path):
     assert path.read_text(encoding="utf-8") == src
 
 
+def _c1_value(path: Path, sheet) -> tuple[dict, tuple, tuple]:
+    """C1's value with its printed words, C1's body on its centre lines, and
+    the same body out to the edge of its lines."""
+    import schem_lint as lint
+    fields = sl._wired_fields(sheet)
+    pdf = path.with_suffix(".pdf")
+    sl.kicad([sl._cli(), "sch", "export", "pdf", "-o", str(pdf), str(path)], check=True)
+    sl._wired_ink(sheet, fields, lint.words(pdf))
+    fd = next(f for f in fields if f["sym"].ref == "C1" and f["name"] == "Value")
+    line = next(b for b, s in sl._wired_fixed(sheet)[1] if s is fd["sym"])
+    return fd, line, sl._own_ink(sheet)[id(fd["sym"])]
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
+def test_a_value_on_the_drawn_edge_of_its_plates_steps_off(tmp_path):
+    # electrometer's C201: "10pF" was clear of its plates' centre lines but
+    # not of the plates as drawn, half a line width further out
+    path = _board(tmp_path / "b")
+    report, code = sl.run(path)
+    assert code == 0, report
+    # beside the plates, then up to 0.1 mm off their centre line's end
+    dx = 6.0
+    for step in range(2):
+        sheet = sl.Sheet(path)
+        fd, line, drawn = _c1_value(path, sheet)
+        c1, (a, b) = fd["sym"], fd["span"]
+        if step:
+            dx = fd["at"][0] - c1.at[0] - (fd["words"][0][0] - line[2] - 0.1)
+        path.write_text(sheet.text[:a] + f'(at {sl.fmt(c1.at[0] + dx)} {sl.fmt(c1.at[1])}'
+                        f'{fd["rest"]})' + sheet.text[b:], encoding="utf-8")
+    fd, line, drawn = _c1_value(path, sl.Sheet(path))
+    assert line[2] < fd["words"][0][0] < drawn[2]
+    before = sl.netlist(path)
+    report, code = sl.run(path, out_dir=tmp_path / "view")
+    assert code == 0, report
+    copy = tmp_path / "view" / path.name
+    fd, _, drawn = _c1_value(copy, sl.Sheet(copy))
+    assert sl._box_gap(fd["words"][0], drawn) >= sl.WIRED_OFF - 0.01
+    assert sl.netlist(copy) == before
+
+
 @pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
 def test_a_text_move_that_changes_the_netlist_is_undone(tmp_path, monkeypatch):
     path, src = _value_on_its_body(tmp_path / "b")

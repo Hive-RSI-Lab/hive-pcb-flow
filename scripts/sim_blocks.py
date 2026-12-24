@@ -17,21 +17,23 @@ reads the board), run side by side through eng.sim.bench, and land in
      is a finding with "unjudged": true)
      "coverage": {"blocks", "simulated", "judged", "skipped", "ratio"},
      (a block that ran with nothing to judge, or with a bound that
-     straddled its range and no finding, is "reported": simulated, not
-     judged; ratio is simulated / blocks)
+     straddled its range and no finding, is "reported"; it counts as
+     judged when its other bounds passed; ratio is simulated / blocks)
      "findings": [failed checks, with the block and its margin; "ends"
      when judged at both ends of a range, eng.sim.bench],
      "reported"?: [checks judged at both ends of a range the board leaves
      open (a pin's ESD r_on) that pass at one end and fail at the other:
      not findings; the note names the end that failed. Also a boost's
      phase margin over its floor: the model's boost loop missed its
-     measurement, so it is never a pass],
+     measurement, so it is never a pass. And any switcher's phase margin,
+     over or under: the netlist does not say which parts are the loop's
+     network or the amp's gm, so the bench designed its own],
      "thin"?: [checks that pass, but by less than the model's own error on
      measured boards (eng/sim/MEASURED.md): not findings; "want" is the
      value that covers it],
      "undecided"?: [checks whose verdict turns on an input the board does
-     not state (a load's edge, an LDO's loop bandwidth, a converter's
-     enable delay): "input", the default "taken", "ok" with it and its
+     not state (a load's edge, an LDO's loop bandwidth, a switcher's
+     compensation, a converter's enable delay): "input", the default "taken", "ok" with it and its
      "margin"; pin the input, then rerun],
      "blocks": [eng.sim.bench results, without decks],
      "skipped": [{"kind", "ref", "why", "finding"?}] (finding: true, e.g. a
@@ -304,6 +306,11 @@ def _row_fsw(bd: Board, c: dict, row: dict):
                  f"(converter_fsw.yaml {row['match']})")
 
 
+# a capacitor this large straight to ground is a supply's; a switch node
+# carries a snubber of a few nF at most
+SW_NODE_C_MAX = 47e-9
+
+
 def find_regulators(bd: Board, skipped: list) -> list[dict]:
     regs = []
     vrefs = sb.load_vrefs()
@@ -330,9 +337,13 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
             return [e for e in bd.on.get(net, []) if e["kind"] == "L" and
                     not e["ref"].upper().startswith("FB")
                     and e["value"] >= 1e-7]
-        if not lx and n_out and coils(n_out):
+        if not lx and n_out and coils(n_out) and not any(
+                e["value"] >= SW_NODE_C_MAX and n_out in e["nets"]
+                for e in bd.caps_to_ground(n_out)):
             # an OUT pin into an inductor is a switch node (LM2596 names
-            # its switch pin OUTPUT): a buck, not an LDO
+            # its switch pin OUTPUT): a buck, not an LDO. A rail with its
+            # own output capacitor is no switch node: that inductor is a
+            # filter to another supply pin (an AP2112K's 3.3 V to an AVDD)
             lx, n_out = n_out, None
         if lx:
             ls = coils(lx)
@@ -1067,6 +1078,15 @@ def collect(bd: Board, store: ModelStore) -> tuple[list, list, list]:
     return specs, skipped, models
 
 
+def _judged(res: dict) -> bool:
+    """Whether a block's bench judged a bound. "reported" covers two cases:
+    every bound was reported (nothing judged), or some were and the rest
+    passed, as a buck's voltage and dip do beside a loop margin that is
+    only reported."""
+    return res.get("status") in ("pass", "finding") or (
+        res.get("status") == "reported" and bool(res.get("checks")))
+
+
 def run(a) -> tuple[dict, str | None]:
     t0 = time.time()
     inp = sb.resolve_inputs(a)
@@ -1141,7 +1161,7 @@ def run(a) -> tuple[dict, str | None]:
                              "measure": None, "why": s_["why"]})
     done = sum(1 for r in blocks if r.get("status") in
                ("pass", "finding", "unjudged", "reported"))
-    judged = sum(1 for r in blocks if r.get("status") in ("pass", "finding"))
+    judged = sum(1 for r in blocks if _judged(r))
     if blocks and not judged and not findings:
         # benches ran, none judged a bound: nothing passed either
         findings.append({"block": None, "kind": None, "measure": None,
