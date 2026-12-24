@@ -909,7 +909,12 @@ def passive_like(s: Sym) -> bool:
 
 
 _Q_ROLE = {"G": "ctl", "B": "ctl", "S": "src", "E": "src", "D": "drn", "C": "drn"}
-_P_TYPE = re.compile(r"PMOS|PNP|P-CH|PCH|P-MOSFET|P-FET|PFET|Q_P", re.I)
+_P_TYPE = re.compile(r"PMOS|PNP|P-CH|PCH|P-MOSFET|P-FET|PFET|_P\b|Q_P", re.I)
+# P parts whose name says nothing of it: pcb-0020-a's AO3401A was judged as an
+# N part, so its battery switch passed upside down and was flagged once upright
+_P_PART = re.compile(
+    r"(?<![A-Z0-9])(?:AO34(?:01|07|15)|AO44(?:07|85)|SI23(?:01|05|23)|BSS84|DMP\d{3,}|IRLML(?:6302|640[12])"
+    r"|BCP5[123]|BC(?:80[78]|85[678])|(?:MMBT|PZT|2N)(?:3906|2907|4403)|S?S8550)", re.I)
 
 
 def q_pins(s: Sym) -> dict | None:
@@ -944,8 +949,18 @@ def q_upright(s: Sym, at=None, mirror="keep") -> bool | None:
     if roles is None:
         return None
     src, drn = (_mean([s.pin_page(p, at, mirror) for p in roles[r]]) for r in ("src", "drn"))
-    p_type = bool(_P_TYPE.search(s.lib_id + " " + s.value))
-    return src[1] < drn[1] if p_type else drn[1] < src[1]
+    return src[1] < drn[1] if q_polarity(s) == "P" else drn[1] < src[1]
+
+
+def q_against(s: Sym) -> bool:
+    """True if the transistor is drawn against the current. One lying in a
+    line, a supply's reverse-polarity switch, has no up: pcb-0008-b's AO4407A,
+    three source pins and four drain pins, was flagged for half a pin's pitch."""
+    if q_upright(s, s.at) is not False:
+        return False
+    roles = q_pins(s)
+    src, drn = (_mean([s.pin_page(p, s.at) for p in roles[r]]) for r in ("src", "drn"))
+    return abs(drn[1] - src[1]) >= abs(drn[0] - src[0])
 
 
 def _upright(s: Sym) -> tuple[float, str | None]:
@@ -1480,8 +1495,9 @@ _PAIR_ROLE = {"G": "ctl", "B": "ctl", "S": "src", "E": "src", "D": "drn", "C": "
 
 
 def q_polarity(s: Sym) -> str:
-    t = (s.lib_id + " " + s.value).upper()
-    return "P" if re.search(r"PMOS|PNP|P-CH|PCH|P-MOSFET|P-FET|PFET|_P\b|Q_P", t) else "N"
+    """P by a word in its library name or value, or by a part number known to be one."""
+    t = s.lib_id + " " + s.value
+    return "P" if _P_TYPE.search(t) or _P_PART.search(t) else "N"
 
 
 def q_roles(sheet: Sheet, s: Sym, where: str = "") -> dict:

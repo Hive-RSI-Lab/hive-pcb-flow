@@ -446,3 +446,29 @@ def test_the_connectors_data_pins_carry_their_names(tmp_path):
 ])
 def test_a_shared_supply_that_is_not_whole_is_left_alone(tmp_path, change):
     assert _power_of(_share(tmp_path, change)) is None
+
+
+@pytest.mark.parametrize("value, want", [
+    ("AO3401A", "P"), ("AO3407A PDSG", "P"), ("AO4407A", "P"), ("AO4485", "P"), ("BCP53-16", "P"),
+    ("MMBT3906", "P"), ("SS8550", "P"), ("NCE01P13K -100V P-MOSFET TO-252", "P"), ("AO3400A", "N"),
+    ("SSM3K2615R 60V 2A N-FET", "N"), ("2N7002", "N"), ("MMBT3904", "N"), ("S8050", "N"),
+    ("BC847BS", "N"), ("CSD17577Q3A", "N"), ("BSS123 100V N-MOSFET SOT-23", "N"), ("EPC2307", "N")])
+def test_a_transistor_is_p_or_n_by_its_part_number_too(tmp_path, value, want):
+    # pcb-0020-a's AO3401A was judged as an N part: upside down it passed the
+    # lint, and drawn right, source on top, it was flagged
+    s = schlib.Sheet("one")
+    s.add_component("Transistor_FET:AO3401A", "Q1", value, (76.2, 76.2))
+    q = next(x for x in sl.Sheet(s.save(tmp_path, readable=False)).syms if x.ref == "Q1")
+    q.lib_id = "aiee:" + value.split()[0]
+    assert sl.q_polarity(q) == want
+    pins = {p.name: q.pin_page(p, q.at)[1] for p in q.visible_pins()}
+    assert sl.q_upright(q, q.at) is ((pins["S"] < pins["D"]) == (want == "P"))
+
+
+@pytest.mark.parametrize("turn, against", [(0, True), (90, False), (180, False), (270, False)])
+def test_a_transistor_lying_in_a_line_is_not_against_the_current(tmp_path, turn, against):
+    # pcb-0008-b's reverse-polarity switch lies in the supply's line
+    s = schlib.Sheet("one")
+    s.add_component("Transistor_FET:AO3401A", "Q1", "AO3401A", (76.2, 76.2), rotation=turn)
+    q = next(x for x in sl.Sheet(s.save(tmp_path, readable=False)).syms if x.ref == "Q1")
+    assert sl.q_against(q) is against
