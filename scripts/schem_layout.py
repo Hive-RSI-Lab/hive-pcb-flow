@@ -573,6 +573,7 @@ class Drawing:
         self.ncs: list[tuple] = []
         self.blocked: dict = {}      # cell -> kind
         self.pin_cells: dict = {}    # cell -> net id (a pin: others may not touch)
+        self.stub_cells: dict = {}   # of those, a pin's own stub -> cells past its tip
         self.fronts: dict = {}       # cell -> net id: room out from a pin for its name
         self.front_level: dict = {}  # cell -> True when that name reads level
         self.front_left: dict = {}   # cell -> cells of that name still to run past it
@@ -652,7 +653,7 @@ class Drawing:
         just = "left" if ang in (0, 90) else "right"
         self.labels.append({"kind": kind, "name": name, "at": at, "ang": ang,
                             "just": just, "shape": shape})
-        off = {"label": 0.0, "hierarchical_label": 2.54, "global_label": 2.54}[kind]
+        off = PORT_TEXT[kind]
         tx = (at[0] + d[0] * off, at[1] + d[1] * off)
         vertical = ang in (90, 270)
         if kind != "label":
@@ -797,6 +798,13 @@ def row_pad(s: str) -> float:
     LVL_OE_N port moved in between RADAR_MOSI and RADAR_RST_N), so those
     keep the rows either side."""
     return 0.0 if "_" in s else -CELL_EDGE
+# how far past its tip a name's text is set. Measured off drawn sheets a port's
+# ink starts 1.48 mm out, past its arrow. Taken as 2.54, the row a port's first
+# letters sit in looked empty, and LED_STATUS ran under HALL_C's H (bldc-drive
+# mcu). A global name's text starts nearer still, but its outline runs on past
+# the last letter, so that one keeps the longer reach
+PORT_TEXT = {"label": 0.0, "hierarchical_label": 1.56, "global_label": 2.54}
+UNDER_ROW = 0.25         # how far an underline's ink hangs below a line of text
 LABEL_LIFT = 1.09        # a net label's text sits this far off its wire, centre to wire
 
 
@@ -1963,9 +1971,11 @@ def _reserve_pins(dr: Drawing, sheet: Sheet) -> None:
                 dr.blocked.pop(nxt, None)
                 continue
             # room for the pin's own stub and name: other nets keep out
+            dr.stub_cells[c] = 0
             for i in (1, 2, 3):
                 nxt = (c[0] + d[0] * i, c[1] + d[1] * i)
                 dr.pin_cells.setdefault(nxt, n.id)
+                dr.stub_cells.setdefault(nxt, i)
                 if dr.blocked.get(nxt) == "body":
                     dr.blocked.pop(nxt, None)
             # past the stub, the room a name would take if the pin ends up
@@ -2083,7 +2093,7 @@ def _name_box(kind: str, name: str, at, d: tuple[int, int]) -> tuple:
     its wire (`label_text_box`); scored on the wire, the text of a label by a
     level part looked clear of the part's body, which reaches a pitch above
     the wire, and was drawn across it."""
-    off = 0.0 if kind == "label" else 2.54
+    off = PORT_TEXT[kind]
     ang = {(1, 0): 0, (-1, 0): 180, (0, -1): 90, (0, 1): 270}[d]
     just = "left" if ang in (0, 90) else "right"
     if kind == "label":
@@ -2144,6 +2154,17 @@ def _box_cells(box) -> list:
     return [(x, y) for x in range(cx0, cx1 + 1) for y in range(cy0, cy1 + 1)]
 
 
+def _clear_as_drawn(dr: Drawing, net: Net, box) -> bool:
+    """Nothing is on this level name's own row, and no other text or part
+    overlaps it. `text_hits` counts whole cells, and a line of text is one cell
+    high with its edges on the half-cell lines: on some rows it rounds to one
+    row of cells and on others to three, so the name of the next pin, clear of
+    it on paper, counts as a hit all along."""
+    inset = (box[0], box[1] + 0.1, box[2], box[3] - 0.1)
+    return dr.text_hits(inset, net.id) == 0 and not any(
+        _overlap(box, b) for b in dr.fixed_text + dr.body_boxes)
+
+
 # what a riser or an upright name adds to a stub's hits: it ranks clear stubs
 # against each other, a straight one winning over a turned one as clear
 RISE_COST = 0.5
@@ -2176,7 +2197,7 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
     read level, as a name along a column of parts would run over them."""
     d = s.pin_out(p)
     c = cell(s.pin_page(p))
-    best = None
+    best = near = None
     for n in range(1, 25):
         cur = (c[0] + d[0] * n, c[1] + d[1] * n)
         if not _clear_for(dr, net, cur) or dr.blocked.get(cur) == "body":
@@ -2204,6 +2225,19 @@ def _plan_stub(dr: Drawing, net: Net, s: Sym, p: Pin, kind: str, name: str,
             best = (hits, n, cur, None, mine)
         if hits == 0:
             break
+        if near is None and d[1] == 0 and not crossed and not mine \
+                and not _wire_in_name(dr, net, box) and _clear_as_drawn(dr, net, box):
+            near = (0, n, cur, None, 0)
+    if near and best[1] > NAME_ROOM[1]:
+        # sent far out only by cells the text next door shares, into the room
+        # another pin needs for its own name: bldc-drive's UART_TX went out 14
+        # cells and the LED_STATUS of the part across the sheet landed on it
+        def taken(plan):
+            way = [(c[0] + d[0] * i, c[1]) for i in range(1, plan[1] + 1)]
+            return _in_rooms(dr, (s.key(), p.num),
+                             way + _box_cells(_name_box(kind, name, pos(plan[2]), d)))
+        if taken(near) < taken(best):
+            best = near
     if d[0] == 0 and (best[0] > 0 or text_w(name) > TURN_NAME):
         for sgn in (1, -1):
             for n in (2, 3, 4):
@@ -2456,6 +2490,15 @@ def _stub_label(dr: Drawing, net: Net, s: Sym, p: Pin) -> None:
     dr.drop(net, at, d)
 
 
+def _meets_name(dr: Drawing, box) -> bool:
+    """A name already placed is on this one, or so near above or below that
+    an underline or a J's tail meets it."""
+    near = (box[0], box[1] - UNDER_ROW, box[2], box[3] + UNDER_ROW)
+    way = {0: (1, 0), 180: (-1, 0), 90: (0, -1), 270: (0, 1)}
+    return any(_overlap(near, _name_box(lb["kind"], lb["name"], lb["at"], way[lb["ang"]]))
+               for lb in dr.labels)
+
+
 def _label_spot(dr: Drawing, net: Net, name: str):
     """The cell on this net's level wires whose label text has the most clear
     room above it: text over a part is what makes a redraw hard to read."""
@@ -2465,7 +2508,7 @@ def _label_spot(dr: Drawing, net: Net, name: str):
     need = math.ceil(label_text_box(name, (0.0, 0.0), "left", False)[2] / G - 1e-6)
     best = None
     for c in sorted({x for st in dr.wires.get(net.id, ()) for x in st}):
-        if c in dr.pin_cells or not _clear_for(dr, net, c):
+        if (c in dr.pin_cells and c not in dr.stub_cells) or not _clear_for(dr, net, c):
             continue
         right = (c[0] + 1, c[1]) in {x for st in dr.wires[net.id] for x in st} or \
             ((c, (c[0] + 1, c[1])) in dr.wires[net.id])
@@ -2478,16 +2521,50 @@ def _label_spot(dr: Drawing, net: Net, name: str):
         # the cells round a word's end off: "SW" ran 0.2 mm past its two
         # cells into a coil set just beyond them (lipo-boost's L1), so the
         # drawn words are checked against the drawn bodies as well
-        if any(_overlap(label_text_box(name, pos(c), "left", False), b)
-               for b in dr.body_boxes):
+        # A name at a pin's tip starts half a pen inside the part's box
+        box = label_text_box(name, pos(c), "left", False)
+        box = (box[0] + INK_PEN, *box[1:])
+        if any(_overlap(box, b) for b in dr.body_boxes):
             continue
         hits = sum(1 for i in range(need) for j in (1, 2)
                    if (c[0] + i, c[1] - j) in dr.blocked
                    or (c[0] + i, c[1] - j) in dr.hwires)
-        score = (hits, c[1], c[0])
+        # nor in the room a pin's own name takes, drawn after this one, as
+        # far out as that name is long: the wired BSTB's label sat where the
+        # driver's PHASE_A pin names its stub, with clear wire further along
+        # (bldc-drive gate_driver). A net already wired needs no such room
+        hits += sum(1 for i in range(need) for j in (1, 2)
+                    if (at := (c[0] + i, c[1] - j)) not in dr.blocked
+                    and dr.front_level.get(at) and dr.fronts[at] != net.id
+                    and not dr.wires.get(dr.fronts[at]))
+        # by the pin only where that is clearer than the open wire: LED_STATUS
+        # fits there and nowhere else beside HALL_C's name (bldc-drive mcu)
+        at_tip = dr.stub_cells.get(c, 4) == 0
+        score = (hits, _meets_name(dr, box), at_tip, c in dr.stub_cells, c[1], c[0])
         if best is None or score < best[0]:
             best = (score, c)
     return best[1] if best else None
+
+
+def _seat_name(dr: Drawing, net: Net, name: str, c: tuple) -> dict:
+    """The label for a name whose best spot is c. At a pin's tip its first
+    letter all but meets the pin's number, "25LED_STATUS" (bldc-drive mcu):
+    there it ends at a point on the wire instead, less than a cell further
+    out, unless it would meet the next word that way."""
+    out = {"kind": "label", "name": name, "at": pos(c), "ang": 0, "just": "left", "shape": ""}
+    if dr.stub_cells.get(c) != 0:
+        return out
+    here = label_text_box(name, pos(c), "left", False)
+    end = c[0]
+    while label_text_box(name, pos((end, c[1])), "right", False)[0] < here[0] + INK_PEN:
+        if (dr.hwires.get((end + 1, c[1]), net.id) != net.id
+                or (end + 1, c[1]) not in dr.hwires):
+            return out
+        end += 1
+    box = label_text_box(name, pos((end, c[1])), "right", False)
+    if _meets_name(dr, box) or any(_overlap(box, b) for b in dr.fixed_text + dr.body_boxes):
+        return out
+    return {**out, "at": pos((end, c[1])), "ang": 180, "just": "right"}
 
 
 def _name_tree(dr: Drawing, net: Net, tree_pins: list) -> None:
@@ -2507,11 +2584,11 @@ def _name_tree(dr: Drawing, net: Net, tree_pins: list) -> None:
         kind, name, shape = names[0]
         if kind == "label":
             names = names[1:]
-            at = pos(spot)
-            dr.nodes[spot] = net.id
-            dr.labels.append({"kind": "label", "name": name, "at": at, "ang": 0,
-                              "just": "left", "shape": ""})
-            dr.block_text(name, (at[0], at[1] - 1.27), "left")
+            lb = _seat_name(dr, net, name, spot)
+            at = lb["at"]
+            dr.nodes[cell(at)] = net.id
+            dr.labels.append(lb)
+            dr.block_text(name, (at[0], at[1] - 1.27), lb["just"])
     pins = sorted(tree_pins, key=lambda sp: _ref_key(sp[0].ref))
     # not off a staircase pull-up's tip while another pin can take it: that
     # tip's one free cell is its turn, and core mcu's PHY_RST stub ran up
@@ -5793,7 +5870,7 @@ def _name_hits(dr: Drawing, sheet: Sheet) -> int:
     on: set = set()
     for k, lb in enumerate(dr.labels):
         d = {0: (1, 0), 180: (-1, 0), 90: (0, -1), 270: (0, 1)}[lb["ang"]]
-        off = {"label": 0.0, "hierarchical_label": 2.54, "global_label": 2.54}[lb["kind"]]
+        off = PORT_TEXT[lb["kind"]]
         at = (lb["at"][0] + d[0] * off, lb["at"][1] + d[1] * off)
         if lb["kind"] == "label":
             # where KiCad draws it, 1.1 mm off the wire: a box centred on the
