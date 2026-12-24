@@ -225,13 +225,15 @@ def _tlp_post(s: str, lim: float) -> list[dict]:
     """The pin's window max, its I2t as a TLP_WIDTH rectangle, and how
     near its window max it still is at the run's end. That last ratio is
     floored at TEND_FLOOR of the pin's limit: a pin whose diodes never
-    turn on carries leakage, flat to the end, and is not rising."""
+    turn on carries leakage, flat to the end, and is not rising. Its I2t
+    is floored at 0: with next to no current ngspice's INTEG rounds to
+    about -1e-29, whose root is no number, so the check read as failed."""
     def rise(pol):
         return (f"abs({s}_iic_end_{pol}) / "
                 f"max(abs({s}_iic_tlp_{pol}), {TEND_FLOOR * lim:.6g})")
     return [{"expr": f"max({s}_iic_tlp_p, -{s}_iic_tlp_n)",
              "name": f"{s}_iic_tlp"},
-            {"expr": f"sqrt(max({s}_iic_i2t_p, {s}_iic_i2t_n) / "
+            {"expr": f"sqrt(max({s}_iic_i2t_p, {s}_iic_i2t_n, 0) / "
                      f"{TLP_WIDTH:g})",
              "name": f"{s}_iic_t100"},
             {"expr": f"max({rise('p')}, {rise('n')})",
