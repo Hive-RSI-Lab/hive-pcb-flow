@@ -48,7 +48,11 @@ relative); scripts emit JSON, exit 0/1/2. Keep output ASCII.
 4. Every single-source IC gets a pin-compatible alternate in `alternates`
    (or an explicit `"alternates": []` + a risk note in the summary).
 5. Connectors/mechanicals: verify the EXACT orderable variant (orientation,
-   mount style).
+   mount style). On a pair with `data_rate_mbps`, pick the speed class that
+   is rated for that rate per lane, at its modulation, from the datasheet:
+   one family often comes in 28, 56 and 112 Gb/s versions with different host
+   pads, so a swap after layout is a redraw. When the pair's `connectors`
+   names a ref, start that part's `role` with it, so `--screen` judges it.
 6. Layout implications (U9): when a slot has a layout need (thermal vias the
    pad must hold, a wire entry that must face an edge, a courtyard budget, a
    stub width), rank the extracted candidates with `scripts/datasheet_extract.py

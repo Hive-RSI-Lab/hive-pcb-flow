@@ -1920,6 +1920,22 @@ modes:
   - optics-traffic
   sources:
   - tests/golden/manifest.d/check_diffpair_uncut_lead.yaml
+- id: SI-15
+  category: SI
+  mode: Connector rated slower than the lane it carries
+  shows: link errors or no link at full rate; the faster part has other pads
+  catch: rated Gb/s and GBd per lane >= the lane's, at part selection
+  coverage:
+    script: check_ratings
+    rule: connector_rate_low
+    level: L2
+  target_level: L2
+  gap: only pairs with data_rate_mbps; an unread rating warns over 5 Gb/s and is
+    silent under it; at part selection only pairs that name their connectors
+    are judged; a card edge is left to the mating socket
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/check_ratings_lane_rate.yaml
 - id: ANA-01
   category: ANA
   mode: ADC reference or analog supply noisy

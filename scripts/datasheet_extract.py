@@ -438,6 +438,22 @@ DATASHEET_SCHEMA: dict = {
                 },
             },
         },
+        # check_ratings connector_rate_low: what a connector is rated to carry
+        # on ONE lane, never the port's total (a 400G port of 8 lanes is 50).
+        # rated_gbd: the symbol rate; a "56G" PAM4 part is 28 GBd.
+        "lane_rating": {
+            "type": "object",
+            "additionalProperties": False,
+            "anyOf": [{"required": ["rated_gbps_per_lane"]},
+                      {"required": ["rated_gbd"]}],
+            "properties": {
+                "rated_gbps_per_lane": {"type": "number",
+                                        "exclusiveMinimum": 0},
+                "rated_gbd": {"type": "number", "exclusiveMinimum": 0},
+                "modulation": {"enum": ["nrz", "pam4"]},
+                "source": {"type": "string"},
+            },
+        },
         # netlist_audit pin_part_missing: a part the datasheet requires
         # between two of the IC's pins (its external-components table:
         # CBK from FB_BK to GND_BK). Copy the rows into

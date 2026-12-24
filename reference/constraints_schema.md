@@ -223,7 +223,14 @@ Consumers per key (script -> phase):
     // within this many nominal pitches; max_via_asym (0): how many more
     // vias one leg may have; impedance_tol_pct (10) on impedance_ohm;
     // max_width_imbalance_pct (10): a pair drawn as zones, its two sides
-    "coupling_factor": 3.0, "max_via_asym": 0, "impedance_tol_pct": 10
+    "coupling_factor": 3.0, "max_via_asym": 0, "impedance_tol_pct": 10,
+    // data_rate_mbps is one lane's bit rate, not the port's. check_ratings
+    // holds every connector on the pair to it (connector_rate_low, #2153),
+    // through the lane's series parts. modulation (nrz | pam4) turns it into
+    // a symbol rate, needed when a part is rated in GBd. connectors: the
+    // refs the lane goes through, so `datasheet_extract --screen` can judge
+    // them at P3, before there is a netlist
+    "data_rate_mbps": 480, "modulation": "nrz", "connectors": ["J1"]
   }, {
     // DC Kelvin / low-frequency shunt-sense pair: "kind" sense|kelvin|
     // dc_sense|low_frequency drops the skew, uncoupled-length and impedance
