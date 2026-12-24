@@ -1,0 +1,13 @@
+# Seeded fault for check_crystal (a crystal far from its chip, ANA-10).
+mutants:
+  crystal-far:
+    board: blinky2
+    script: mutations/crystal_far.py
+    check: check_crystal
+    defect: >-
+      Y2, a 32.768 kHz crystal, sits 13.9 mm from U1's PC14 pin, wired
+      legally; Microchip's limit is 12 mm. The golden's own Y1 is too far as
+      well, so the fault is a crystal of its own
+    expect:
+      kind: crystal_far
+      ref: Y2

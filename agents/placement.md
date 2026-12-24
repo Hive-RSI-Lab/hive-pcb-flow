@@ -41,6 +41,10 @@ returns `status: checkpoint` (exit 1): the dead end goes to the owner.
 - hard constraints (edges, keepouts), satellite clusters (decoupling.json
   pins, placement.groups incl. `template` islands), spring arrangement,
   legalized. Exit 0 + 0 violations expected; exit 2 = too small -> escalate.
+- A crystal needs two entries in `placement.groups`: its load capacitors on
+  it, and it on its chip (`{"name": "xtal-u1", "anchor": "U1", "members":
+  ["Y1"], "pin": "5"}`, the pin being one of the chip's oscillator pads).
+  With only the first, the seed can leave it far from its chip.
 
 ## Stage 2 - anneal (default on; skip only for trivially small boards)
 Keep the start first, once: `scripts/state.py snapshot --workspace <ws> --label
@@ -62,6 +66,10 @@ placement on the board, so another seed is a fair second try only from here.
 - `pair_parts_apart`: the two parts in series with a differential pair (its
   coupling capacitors or resistors) belong side by side. The annealer pays for
   every mm past the limit; `placement.pair_gap_mm` changes it.
+- `crystal_far`: a crystal belongs within 12 mm of the chip it clocks
+  (Microchip's number). The place gate passes with it, but `place_judge.py`
+  does not. Some chips also want a gap: Espressif asks for at least 2.0 mm
+  between an ESP32-S3 and its crystal. The chip's own layout guide wins.
 - BOTH SIDES (U19): the annealer may move a free cluster to the BACK when
   that measurably wins, pricing the second reflow side (40 mm of weighted
   HPWL to open it + 4 mm per part), so it will not do it gratuitously. Read
@@ -117,6 +125,10 @@ stamped part; change the source and re-stamp.
    `scripts/silk_place.py --pcb ... --apply` owns the refdes sweep;
    hand-fix ONLY its residual list, verify silk with `kc.py drc` (never
    check_silk - it is lenient).
+   A part that has to sit close (a decoupler, a crystal) and cannot because
+   another part is in the way: move that part first. Moving parts one at a
+   time, each to its own best spot, never clears it: the move doesn't help
+   the part in the way.
 4. Routability proof on doubt: `scripts/route_auto.py --pcb ... --probe`
    -> facts.completion (>= 0.98 is the bar).
 
