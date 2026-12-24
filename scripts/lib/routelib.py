@@ -255,9 +255,12 @@ def run_freerouting(java: Path, jar: Path, dsn: Path, ses: Path, *,
     """One Freerouting run. Returns parse_fr_log() facts + process info.
 
     `timeout` is the HARD wall-clock cap; `stall_s` kills a run that has
-    produced no output (and no growth of the .ses) for that long. A 4-layer
-    board takes ~5 min per pass, so a run that keeps logging passes is let be
-    until the hard cap; a silent wedged JVM ends after `stall_s`."""
+    produced no output (and no growth of the .ses) for that long, unless its
+    own thread dump shows it routing (_jvm_routing): Freerouting logs a pass
+    only when the pass ends, and pass 1 of a large BGA board takes longer than
+    any sane stall limit. Such a run goes on to its job timeout, where it
+    writes what it has; `still_routing` counts how often it was let be. A JVM
+    wedged elsewhere (the DSN reader) ends after `stall_s`."""
     cmd = cmd or build_fr_cmd(java, jar, dsn, ses, rung,
                               job_timeout_s=fr_job_timeout(timeout))
     # A SIGTERM to the caller (a bench's own timeout) would end Python
@@ -290,6 +293,7 @@ def _run_fr(cmd: list[str], dsn: Path, ses: Path, timeout: int,
     job_s = _cmd_job_timeout(cmd)
     timed_out = False
     kill_reason = None
+    still_routing = 0
     try:
         while proc.poll() is None:
             time.sleep(min(0.2, max(0.01, stall_s / 10)))
@@ -314,7 +318,11 @@ def _run_fr(cmd: list[str], dsn: Path, ses: Path, timeout: int,
             if now - start > timeout:
                 kill_reason = "hard"
             elif now - last[0] > stall_s:
-                kill_reason = "stall"
+                if _jvm_routing(proc, cmd, chunks):
+                    still_routing += 1
+                    last[0] = time.monotonic()
+                elif proc.poll() is None:
+                    kill_reason = "stall"
             if kill_reason:
                 proc.kill()
                 timed_out = True
@@ -336,8 +344,35 @@ def _run_fr(cmd: list[str], dsn: Path, ses: Path, timeout: int,
     facts["heap_mb"] = int(heap) if heap and heap.isdigit() else None
     facts.update({"rc": rc, "timed_out": timed_out,
                   "ses_written": ses.is_file(), "cmd": cmd,
-                  "kill_reason": kill_reason})
+                  "kill_reason": kill_reason,
+                  "still_routing": still_routing})
     return facts
+
+
+_ROUTING_FRAME = "at app.freerouting.autoroute.BatchAutorouter."
+_DUMP_END = "JNI global ref"
+
+
+def _jvm_routing(proc: subprocess.Popen, cmd: list[str], chunks: list[bytes],
+                 wait_s: float = 20.0) -> bool:
+    """Whether a silent Freerouting is inside its autorouter. SIGQUIT makes a
+    JVM print every thread's stack and carry on; the dump lands in `chunks`
+    (so in the run's log too). False for anything that is not a JVM (the
+    signal would end it), and for a JVM too far gone to answer."""
+    import signal
+    import time
+    quit_sig = getattr(signal, "SIGQUIT", None)     # none on Windows
+    if quit_sig is None or not Path(cmd[0]).name.startswith("java"):
+        return False
+    seen = len(chunks)
+    proc.send_signal(quit_sig)
+    end = time.monotonic() + wait_s
+    while time.monotonic() < end and proc.poll() is None:
+        dump = b"".join(chunks[seen:]).decode("utf-8", "replace")
+        if _DUMP_END in dump:
+            return _ROUTING_FRAME in dump
+        time.sleep(0.1)
+    return False
 
 
 FR_SES_GRACE_S = 10

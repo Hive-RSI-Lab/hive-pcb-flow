@@ -713,6 +713,64 @@ def test_run_freerouting_silent_hang_is_killed_on_stall(tmp_path):
     assert facts["timed_out"] and facts["kill_reason"] == "stall"
 
 
+# a fake JVM: silent, and answers SIGQUIT with a thread dump whose main thread
+# is in {frame}
+_SILENT_JVM = (
+    "import signal, time\n"
+    "def dump(*_):\n"
+    "    print('Full thread dump OpenJDK 64-Bit Server VM (25)')\n"
+    "    print('\\tat app.freerouting.{frame}(X.java:1)')\n"
+    "    print('JNI global refs: 86, weak refs: 0', flush=True)\n"
+    "signal.signal(signal.SIGQUIT, dump)\n"
+    "print('start', flush=True)\n"
+    "end = time.monotonic() + {secs}\n"
+    "while time.monotonic() < end:\n"
+    "    time.sleep(0.1)\n"
+    "print('INFO  [X] Auto-router session completed with timeout: started "
+    "with 5 unrouted nets, completed in 5 seconds, final score: 905.0 "
+    "(2 unrouted).')\n"
+    "open('b.ses', 'w').write('ses')\n")
+
+
+def _as_java(tmp_path, cmd):
+    java = tmp_path / "java"
+    java.symlink_to(sys.executable)
+    return [str(java)] + cmd[1:]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no SIGQUIT")
+def test_run_freerouting_silent_first_pass_is_let_be(tmp_path):
+    """optics-traffic (484 opens, a 676-ball FPGA): pass 1 ran past the 900 s
+    stall limit, was killed, and the run came back with nothing routed. A
+    silent JVM that is inside the autorouter goes on to its own end."""
+    cmd, dsn, ses = _fake_fr(tmp_path, _SILENT_JVM.format(
+        frame="autoroute.BatchAutorouter.autoroute_pass", secs=7))
+    facts = routelib.run_freerouting(None, None, dsn, ses, timeout=60, stall_s=2,
+                                     cmd=_as_java(tmp_path, cmd))
+    assert facts["kill_reason"] is None and not facts["timed_out"]
+    assert facts["still_routing"] >= 1 and facts["ses_written"]
+    assert facts["passes"] == [] and facts["unrouted"] == 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no SIGQUIT")
+def test_run_freerouting_silent_jvm_outside_the_autorouter_is_killed(tmp_path):
+    """Quiet twin: wedged in the DSN reader (S11), which no wait mends."""
+    cmd, dsn, ses = _fake_fr(tmp_path, _SILENT_JVM.format(
+        frame="board.PolylineTrace.combine", secs=60))
+    facts = routelib.run_freerouting(None, None, dsn, ses, timeout=60, stall_s=2,
+                                     cmd=_as_java(tmp_path, cmd))
+    assert facts["kill_reason"] == "stall" and facts["still_routing"] == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no SIGQUIT")
+def test_run_freerouting_still_routing_ends_at_the_hard_cap(tmp_path):
+    cmd, dsn, ses = _fake_fr(tmp_path, _SILENT_JVM.format(
+        frame="autoroute.BatchAutorouter.autoroute_pass", secs=60))
+    facts = routelib.run_freerouting(None, None, dsn, ses, timeout=5, stall_s=1,
+                                     cmd=_as_java(tmp_path, cmd))
+    assert facts["kill_reason"] == "hard" and facts["still_routing"] >= 1
+
+
 def test_run_freerouting_hard_cap_ends_a_chatty_run(tmp_path):
     cmd, dsn, ses = _fake_fr(tmp_path, (
         "import time\nfor _ in range(50):\n    print('tick')\n    time.sleep(0.2)\n"))

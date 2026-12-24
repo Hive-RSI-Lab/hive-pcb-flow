@@ -170,11 +170,12 @@ rules as routing constraints; cite the record id when you apply one.
    EACH rung. A rung killed at the cap writes no SES, and Freerouting's log
    is only written when the process ends, so every pass that rung made is
    lost. Time pass 1, size the cap for the passes you need, and use
-   `--max-rungs 1` to try a single rung. The `--stall-s` kill can't tell a
-   slow first pass from a wedged one, and an outer job timeout around
-   route_auto or route_finish has the same all-or-nothing effect: route_finish
-   works on a staged copy and writes the board only at the end, so give it
-   `--plan-seconds` under the job limit or use route_close.
+   `--max-rungs 1` to try a single rung. A rung silent for `--stall-s` is
+   asked for a thread dump: one inside the autorouter goes on (the report's
+   `still_routing` counts how often), any other is killed. An outer job
+   timeout around route_auto or route_finish has the same all-or-nothing
+   effect: route_finish works on a staged copy and writes the board only at
+   the end, so give it `--plan-seconds` under the job limit or use route_close.
    Inputs: `--power-layers auto` takes only inner layers that hold a fill
    and NO tracks, so a plane layer with a single track on it is silently
    routed on; name the layers yourself (and see #628). Pre-drawn RF or
