@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import shapely
 from shapely.geometry import LineString, Point, box
 
 REPO = Path(__file__).resolve().parents[1]
@@ -1186,3 +1187,92 @@ def test_rules_facts_with_a_courtyard_rule_are_json(tmp_path):
     assert rules.pair is not None
     facts = json.loads(json.dumps(rf._rules_facts(rules)))
     assert facts["pair"] == ["aiee_bga_escape_U1"]
+
+
+# -------------------------------------------- the repair after the passes
+
+# ten 0.6 mm pads on one layer, two per net in order: the one-by-one passes
+# leave wires open on each of these, though every net fits (found by random
+# search)
+CROWDED = {
+    "four left open": [(3, 5), (5, 7), (4, 3), (6, 8), (3, 3), (8, 5),
+                       (3, 4), (7, 7), (8, 3), (2, 7)],
+    "one left open": [(2, 3), (6, 2), (2, 2), (5, 8), (2, 7), (6, 4),
+                      (8, 6), (7, 6), (4, 8), (5, 2)],
+}
+
+
+def _crowded(tmp_path, pts, **kw):
+    nets = [f"N{i // 2}" for i in range(len(pts))]
+    pcb = _board(tmp_path, "".join(_pad(f"U{i}", *q, nets[i], 0.6)
+                                   for i, q in enumerate(pts)), size=10.0)
+    bg = geom.BoardGeom.from_file(pcb)
+    rules = rf.board_rules(pcb, bg)
+    pairs = [_pair(nets[i], pts[i], pts[i + 1],
+                   f"Pad 1 [{nets[i]}] of U{i} on F.Cu",
+                   f"Pad 1 [{nets[i]}] of U{i + 1} on F.Cu")
+             for i in range(0, len(pts), 2)]
+    return rules, rf.plan_routes(bg, rules, pairs, ["F.Cu"], **kw)
+
+
+def _copper(pts, jobs):
+    """{net: its pads and tracks as one shape}, from the plan's own numbers."""
+    out = {}
+    for job in jobs:
+        i = 2 * int(job["net"][1:])
+        out[job["net"]] = shapely.union_all(
+            [box(x - 0.3, y - 0.3, x + 0.3, y + 0.3) for x, y in pts[i:i + 2]]
+            + [LineString([o["start"], o["end"]]).buffer(o["width"] / 2)
+               for o in job.get("ops") or []])
+    return out
+
+
+def _legal(pts, jobs, clearance=0.15):
+    cu = _copper(pts, jobs)
+    for job in jobs:
+        whole = cu[job["net"]].geom_type == "Polygon"
+        assert whole == (job["status"] == "routed"), job["net"]
+    nets = sorted(cu)
+    for i, a in enumerate(nets):
+        for b in nets[i + 1:]:
+            assert cu[a].distance(cu[b]) >= clearance - 1e-6, (a, b)
+
+
+@pytest.mark.parametrize("name", sorted(CROWDED))
+def test_the_repair_joins_what_the_passes_left_open(tmp_path, monkeypatch,
+                                                    name):
+    pts = CROWDED[name]
+    _, jobs = _crowded(tmp_path, pts)
+    assert [j["status"] for j in jobs] == ["routed"] * 5
+    assert not any(j.get("reason") for j in jobs)
+    _legal(pts, jobs)
+    # without it the same board stays open
+    monkeypatch.setattr(rf, "REPAIR_REACH_MM", ())
+    _, jobs = _crowded(tmp_path, pts)
+    left = sum(j["status"] == "failed" for j in jobs)
+    assert left == (4 if name.startswith("four") else 1)
+    _legal(pts, jobs)
+
+
+def test_a_repair_that_does_not_help_changes_nothing(tmp_path, monkeypatch):
+    """Two nets that must cross on one layer: whatever the order, one stays
+    open, and the board is the one the passes left."""
+    pts = [(2, 5), (8, 5), (5, 0.8), (5, 9.2)]
+    body = "".join(_pad(f"U{i}", *q, f"N{i // 2}", 0.6)
+                   for i, q in enumerate(pts))
+    body += _seg(0.4, 5, 1.6, 5, 0.6, "F.Cu", "N0")     # no way round the end
+    body += _seg(8.4, 5, 9.6, 5, 0.6, "F.Cu", "N0")
+    pcb = _board(tmp_path, body, size=10.0)
+    bg = geom.BoardGeom.from_file(pcb)
+    rules = rf.board_rules(pcb, bg)
+    pairs = [_pair(f"N{i}", pts[2 * i], pts[2 * i + 1],
+                   f"Pad 1 [N{i}] of U{2 * i} on F.Cu",
+                   f"Pad 1 [N{i}] of U{2 * i + 1} on F.Cu") for i in (0, 1)]
+    said: list = []
+    with_it = rf.plan_routes(bg, rules, pairs, ["F.Cu"], log=said.append)
+    assert any(line.startswith("repair ") for line in said)
+    monkeypatch.setattr(rf, "REPAIR_REACH_MM", ())
+    without = rf.plan_routes(bg, rules, pairs, ["F.Cu"])
+    assert sorted(j["status"] for j in with_it) == ["failed", "routed"]
+    assert [(j["status"], j.get("ops"), j.get("reason")) for j in with_it] \
+        == [(j["status"], j.get("ops"), j.get("reason")) for j in without]
