@@ -137,6 +137,15 @@ rows:
     kind: ripple
     with: {iout: 6, esr: 0.002}
     metric: ripple
+    err: -0.83051
+    cause: >-
+      Not known. The ripple fits 11 mOhm in series with 21 uF; two 100 uF
+      ceramics are fitted, and the loop crossover and load step on the same
+      board need about 100 uF. The plot is the clearest of the six, so it is not
+      the reading. The guide's revision list says C8 and C9 were changed, so
+      the board measured may not have carried the parts now listed.
+    meas: 0.0225
+    read: 0.0008
     blind: 0.0038135
     scale: 3.328
     defn: >-

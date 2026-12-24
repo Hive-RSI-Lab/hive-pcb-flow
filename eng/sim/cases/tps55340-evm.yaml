@@ -213,6 +213,9 @@ rows:
     kind: ripple
     with: {iout: 1.9, esr: 0.001333}
     metric: ripple
+    err: -0.18154
+    meas: 0.192
+    read: 0.005
     blind: 0.15715
     scale: 24.21
     defn: >-
@@ -222,6 +225,9 @@ rows:
     kind: ripple
     with: {vin: 5, iout: 0.8, q_sample: 0.0415, esr: 0.001333}
     metric: ripple
+    err: -0.28478
+    meas: 0.148
+    read: 0.005
     blind: 0.10585
     scale: 24.21
     defn: >-

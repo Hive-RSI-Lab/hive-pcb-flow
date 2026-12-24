@@ -132,6 +132,9 @@ rows:
     kind: ripple
     with: {iout: 4, esr: 0.004}
     metric: ripple
+    err: -0.071461
+    meas: 0.0056
+    read: 0.0007
     blind: 0.0051998
     scale: 1.802
     defn: >-

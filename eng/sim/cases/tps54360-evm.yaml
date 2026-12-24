@@ -117,6 +117,16 @@ rows:
     kind: ripple
     with: {iout: 3.5, esr: 0.002}
     metric: ripple
+    err: -0.54729
+    cause: >-
+      The output ceramics. The plot shows the inductor current too, 0.65 A
+      against 0.60 A computed, and the ripple lags it as a plain capacitor of
+      about 31 uF would, where the derating curve leaves 70 of the 94 uF
+      fitted. The loop crossover asks for about 55 uF, so either a ceramic
+      gives less still at a few millivolts or something else adds to it; not
+      told apart. No factor was added.
+    meas: 0.0044
+    read: 0.0004
     blind: 0.0019919
     scale: 5.004
     defn: >-

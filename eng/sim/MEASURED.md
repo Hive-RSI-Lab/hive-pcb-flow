@@ -19,6 +19,7 @@ after the fixes. Cases marked hold were not used to make a fix.
 | Boost loop | on one board crossover up to 2.2 times too high and phase margin 47 deg too low; on the other, phase margin within 3 deg, gain margin within 2 dB and crossover 8 % low at one supply, 44 % high at the other. Not the averaging (see the boost section) | measure the loop. A report never passes a boost's phase margin; one under the floor is still a finding |
 | Boost load-step dip | within 13 % on two, about 4 times too deep on the third | too deep is the safe side, but don't size from it |
 | LDO load step | too small on all four parts when predicted blind: the real dip or overshoot was 2.6 to 21 times the predicted one, or the block showed none. After the fixes it is still 1.1 to 3.7 times on the three parts they were made from, and 5 and 21 times on the fourth, which was given its capacitor's ESR and its sheet's bandwidth (see the LDO section) | measure the step. A report never passes an LDO's step; one over the limit is still a finding. Enter the part's `ugf`, off the crossover of the sheet's loop plot, the output capacitor's `esr` and the real edge (`slew`): they make the finding better, not a pass |
+| Output ripple, without the switching spikes | the real one was higher on all six plots: 1.1 to 1.4 times on three, 1.7 and 2.2 times on two, 5.9 times on the sixth (see the ripple section) | keep the limit 2.5 times over the predicted ripple, which covers five of the six, and measure it. The spikes are not in the number: they made the plots 1.0 to 7 times taller |
 | Soft-start time | within 11 % | 25 % |
 | Sequencer gap | within 14 %, but it leaves out a converter's own turn-on delay when the spec doesn't give it (60 % short on one gap) | 25 %, and enter each converter's delay (`en.delay`; the report warns when it is left out) |
 | Filter and op-amp gain | within 0.1 dB | 0.3 dB |
@@ -26,8 +27,8 @@ after the fixes. Cases marked hold were not used to make a fix.
 | Op-amp noise, 0.1 to 10 Hz | 8 % low with the sheet's 1/f figure (`en_lf_pp`), 69 % low without it | 20 %, and enter the figure |
 | TVS clamp voltage | a little high on two weak cases, both far under the rated current. Near it the model can read low: compare with the sheet's maximum there | 15 % |
 
-Never checked against a measurement: ESD peaks, inrush current, output
-ripple, anything over temperature.
+Never checked against a measurement: ESD peaks, inrush current, anything
+over temperature.
 
 These are few circuits, one to four of each kind, all from two makers' own
 boards. Treat the margins as the best we have, not as limits.
@@ -52,6 +53,26 @@ driver delay, the error amp's bandwidth and a steeper slope ramp than we assume
 would all add lag; we have not told them apart. Both circuits assume the same
 ramp, so this comparison does not test it. No delay was added to the model: one
 read off these boards would be a fit.
+
+## Output ripple: what is left out
+
+Five boards, six plots, read without the switching spikes. The formula is not
+the cause: it matches the cycle-by-cycle circuit within 5 %. Fitting the
+ripple's size and its delay behind the switch edges gives what the output
+capacitors really were on three bucks:
+
+| Board | Capacitance entered, after DC-bias derating | From the ripple | From the loop crossover |
+|---|---|---|---|
+| TPS54331 | 64 uF | 43 uF, 1.7 mOhm | about 49 uF |
+| TPS54360 | 70 uF | 31 uF, 0.9 mOhm | about 55 uF |
+| TPS54620 | 142 uF | 21 uF, 11 mOhm | about 100 uF |
+
+On the first the ripple and the loop agree: the derating curve leaves too much
+capacitance. On the second they only point the same way. On the third they
+disagree by five times and we don't know why. Nothing was fitted to these
+boards. The TPS54331 guide gives no input voltage for its plot: the prediction
+was frozen for 15 V, the plot turned out to be at about 7.5 V, so the blind
+value is not scored and the 7.5 V row counts as a miss.
 
 ## Boost loop: the model or the boards?
 
@@ -117,7 +138,7 @@ change `blind` or widen `allowed.yaml`. The plots were read by eye; each
 number's reading error is in its case file, with the link to the source.
 
 <!-- table -->
-41 of 72 numbers are inside their allowed error now; 38 were when predicted blind.
+44 of 78 numbers are inside their allowed error now; 41 were when predicted blind.
 
 | case | number | measured | blind | error | now | error | allowed | |
 |---|---|---|---|---|---|---|---|---|
@@ -165,22 +186,26 @@ number's reading error is in its case file, with the link to the source.
 | tps54331-evm | dip | 0.091 | 0.1564 | +72 % | 0.1641 | +80 % | ±30 % | MISS |
 | tps54331-evm | ovs | 0.092 | 0.1564 | +70 % | 0.164 | +78 % | ±30 % | MISS |
 | tps54331-evm | t_ss | 0.00324 | 0.003601 | +11 % | 0.003601 | +11 % | ±25 % | ok |
+| tps54331-evm | ripple_7v5 | 0.003 |  | no value | 0.001775 | -41 % | ±30 % | MISS |
 | tps54360-evm | fc | 2.51e+04 | 1.988e+04 | -21 % | 1.971e+04 | -21 % | ±25 % | ok |
 | tps54360-evm | pm | 70.8 | 79.47 | +8.7 | 74.88 | +4.1 | ±10.0 | ok |
 | tps54360-evm | gm | 16.3 | 22.47 | +6.2 | 26.59 | +10.3 | ±4.0 | MISS |
 | tps54360-evm | dip | 0.15 | 0.1695 | +13 % | 0.1726 | +15 % | ±30 % | ok |
 | tps54360-evm | ovs | 0.166 | 0.1697 | +2 % | 0.1727 | +4 % | ±30 % | ok |
+| tps54360-evm | ripple | 0.0044 | 0.001992 | -55 % | 0.001992 | -55 % | ±30 % | MISS |
 | tps54424-evm | fc | 7.9e+04 | 3.909e+04 | -51 % | 3.82e+04 | -52 % | ±25 % | MISS |
 | tps54424-evm | pm | 49.5 | 77.68 | +28.2 | 70.11 | +20.6 | ±10.0 | MISS |
 | tps54424-evm | gm | 14.15 |  | no value |  | no value | ±4.0 | MISS |
 | tps54424-evm | dip | 0.0695 | 0.07541 | +9 % | 0.07908 | +14 % | ±30 % | ok |
 | tps54424-evm | ovs | 0.066 | 0.07539 | +14 % | 0.07917 | +20 % | ±30 % | ok |
 | tps54424-evm | t_ss | 0.001 | 0.0008856 | -11 % | 0.0008857 | -11 % | ±25 % | ok |
+| tps54424-evm | ripple | 0.0056 | 0.0052 | -7 % | 0.0052 | -7 % | ±30 % | ok |
 | tps54620-evm | fc | 4.37e+04 | 3.21e+04 | -27 % | 3.106e+04 | -29 % | ±25 % | MISS |
 | tps54620-evm | pm | 51.6 | 80.79 | +29.2 | 71.81 | +20.2 | ±10.0 | MISS |
 | tps54620-evm | gm | 31 |  | no value |  | no value | ±4.0 | MISS |
 | tps54620-evm | dip | 0.097 | 0.08651 | -11 % | 0.09114 | -6 % | ±30 % | ok |
 | tps54620-evm | ovs | 0.092 | 0.08663 | -6 % | 0.09129 | -1 % | ±30 % | ok |
+| tps54620-evm | ripple | 0.0225 | 0.003814 | -83 % | 0.003814 | -83 % | ±30 % | MISS |
 | tps55340-evm | fc_12v | 1.164e+04 | 1.832e+04 | +57 % | 1.832e+04 | +57 % | ±25 % | MISS |
 | tps55340-evm | pm_12v | 74.5 | 27.36 | -47.1 | 27.36 | -47.1 | ±10.0 | MISS |
 | tps55340-evm | gm_12v | 11.7 | 5.918 | -5.8 | 5.918 | -5.8 | ±4.0 | MISS |
@@ -191,6 +216,8 @@ number's reading error is in its case file, with the link to the source.
 | tps55340-evm | ovs_12v | 0.566 | 0.5465 | -3 % | 0.5465 | -3 % | ±30 % | ok |
 | tps55340-evm | dip_5v | 0.79 | 0.7314 | -7 % | 0.7314 | -7 % | ±30 % | ok |
 | tps55340-evm | ovs_5v | 0.74 | 0.7176 | -3 % | 0.7176 | -3 % | ±30 % | ok |
+| tps55340-evm | ripple_12v | 0.192 | 0.1572 | -18 % | 0.1571 | -18 % | ±30 % | ok |
+| tps55340-evm | ripple_5v | 0.148 | 0.1058 | -28 % | 0.1059 | -28 % | ±30 % | ok |
 | tps7a47-evm | dip | 0.0198 | 0 | -100 % | 0.009358 | -53 % | ±30 % | MISS |
 | tps7a47-evm | ovs | 0.0217 | 0 | -100 % | 0.009358 | -57 % | ±30 % | MISS |
 
@@ -203,6 +230,7 @@ number's reading error is in its case file, with the link to the source.
 | loop_pm | 8 | 18.4 deg | -47.4 deg | 12.1 deg | -47.4 deg |
 | noise | 1 | 69 % | -69 % | 8 % | -8 % |
 | peaking | 1 | 0.1 dB | -0.1 dB | 0.1 dB | -0.1 dB |
+| ripple | 6 | 28 % | -83 % | 35 % | -83 % |
 | step_dv | 30 | 66 % | +344 % | 27 % | +344 % |
 | t_gap | 3 | 14 % | -60 % | 14 % | -60 % |
 | t_start | 2 | 11 % | -11 % | 11 % | -11 % |
@@ -221,12 +249,15 @@ number's reading error is in its case file, with the link to the source.
 - **smaj33a-surge** v_8a4: Model: the sheet rates the clamp voltage for a 10/1000 us pulse, and the block read it as an 8/20 us one. ipp_wave now says which. The conversion comes from 44 types on Vishay's SM6T and ST's SMAJ sheets, not from this case.
 - **tps54331-evm** gm: Not the averaging: the same circuit stepped cycle by cycle (eng.sim.switched) reads 21.4 dB. Of the 8.0 dB, the default 5 mOhm ESR is 2.0 (two ceramics are nearer 2 mOhm), the board's higher crossover 2.7, and phase lag that neither circuit has 4.6; the averaging takes 1.2 back. The lag is that of a 530 ns delay. The sheet gives no value that would explain it.
 - **tps54331-evm** dip, ovs: Input: the block steps the load at its default 1 A/us. The plot's load has an RC-like edge of about 90 us and goes from 0.5 to 2.45 A. With that edge and those currents the block gives 0.085 V and 0.085 V, 7 % under the plot. The model is not at fault; the default edge is harsher than this board's test.
+- **tps54331-evm** ripple_7v5: Not predicted blind: the input voltage came off the plot (see ripple). The output ceramics: the ripple fits 1.7 mOhm (2 entered) in series with 43 uF, where the derating curve leaves 64 of the 94 uF fitted. The loop crossover on this board asks for about 49 uF. No factor was added.
 - **tps54360-evm** gm: Not the averaging: the same circuit stepped cycle by cycle (eng.sim.switched) reads 25.3 dB. Of the 10.3 dB, the default 5 mOhm ESR is 2.9 (two ceramics are nearer 2 mOhm), the board's higher crossover 2.1, and phase lag that neither circuit has 6.9; the averaging takes 1.6 back. The lag is that of a 610 ns delay. The sheet gives no value that would explain it.
+- **tps54360-evm** ripple: The output ceramics. The plot shows the inductor current too, 0.65 A against 0.60 A computed, and the ripple lags it as a plain capacitor of about 31 uF would, where the derating curve leaves 70 of the 94 uF fitted. The loop crossover asks for about 55 uF, so either a ceramic gives less still at a few millivolts or something else adds to it; not told apart. No factor was added.
 - **tps54424-evm** fc: The board crosses over higher than the output capacitance we derate to allows. The dip, which follows the same mid-band gain, agrees within 20 %, so the gm, Rc and current gain look right. No factor was added: one made from these boards would be a fit.
 - **tps54424-evm** pm: Model: the block took a sampling Q of 1.0. The default is now 0.45, made from the three find bucks. The rest is read at half the board's crossover, where less lag has built up.
 - **tps54424-evm** gm: Not the averaging: the same circuit stepped cycle by cycle (eng.sim.switched) has no gain margin below fsw/2 either, even with its gain raised to the board's crossover. The board has more phase lag than either circuit, about that of a 240 ns delay, and its loop gain is 2.2 times higher.
 - **tps54620-evm** fc: The board crosses over higher than the output capacitance we derate to allows. The dip, which follows the same mid-band gain, agrees within 20 %, so the gm, Rc and current gain look right. No factor was added: one made from these boards would be a fit.
 - **tps54620-evm** pm: Model: the block took a sampling Q of 1.0. The default is now 0.45, made from the three find bucks. This board was held back from that fix, and its error fell from 29 to 20 deg.
 - **tps54620-evm** gm: Not the averaging: the same circuit stepped cycle by cycle (eng.sim.switched) has no gain margin below fsw/2 either, even with its gain raised to the board's crossover. The board has more phase lag than either circuit, about that of a 170 ns delay. The plot's phase also flattens near zero from 250 to 310 kHz, so the reading is loose.
+- **tps54620-evm** ripple: Not known. The ripple fits 11 mOhm in series with 21 uF; two 100 uF ceramics are fitted, and the loop crossover and load step on the same board need about 100 uF. The plot is the clearest of the six, so it is not the reading. The guide's revision list says C8 and C9 were changed, so the board measured may not have carried the parts now listed.
 - **tps55340-evm** fc_12v, pm_12v, gm_12v, fc_5v, pm_5v, gm_5v: Not the averaging: the same circuit stepped cycle by cycle misses the same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.7 deg, 5.6 dB at 5 V). The plot fits a loop with about half the gain, but this board's own load steps fit the full gain: at half they come out about 40 to 60 % too deep. The two measurements disagree with each other about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. Which is right is not known, so no fix was made and a boost's phase margin never counts as a pass.
 - **tps7a47-evm** dip, ovs: Model: the LDO's error amp had a flat gain, so the rail sagged and stayed there, and no dip was left. It now has an integrator. What remains is the generic 300 kHz loop bandwidth, as the sheet gives none, and the plot does not state its input voltage or output capacitor.

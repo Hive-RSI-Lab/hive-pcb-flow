@@ -137,8 +137,30 @@ rows:
     kind: ripple
     with: {iout: 3, esr: 0.002}
     metric: ripple
+    cause: >-
+      Not scored. The guide states no input voltage and 15 V was assumed, but
+      the switch node on the plot swings about 7.6 V at a duty of 0.5: the
+      board ran from about 7.5 V. ripple_7v5 is the same plot at that input.
     blind: 0.0025641
     scale: 3.319
     defn: >-
       steady output ripple, peak to peak, without the switching spikes
       (p8 Fig 2-7, 3 A; the input voltage is not stated, taken as 15 V), V
+  - key: ripple_7v5
+    kind: ripple
+    with: {vin: 7.5, iout: 3, esr: 0.002}
+    metric: ripple
+    err: -0.40849
+    cause: >-
+      Not predicted blind: the input voltage came off the plot (see ripple).
+      The output ceramics: the ripple fits 1.7 mOhm (2 entered) in series
+      with 43 uF, where the derating curve leaves 64 of the 94 uF fitted.
+      The loop crossover on this board asks for about 49 uF. No factor was
+      added.
+    meas: 0.0030
+    read: 0.0004
+    blind: null
+    scale: 3.319
+    defn: >-
+      steady output ripple, peak to peak, without the switching spikes
+      (p8 Fig 2-7, 3 A, about 7.5 V in), V
