@@ -566,6 +566,120 @@ def test_digest_and_next_actions_report_skipped_checks_honestly():
 
 
 # ---------------------------------------------------------------------------
+# what the shop lists for a board that comes with no parts list (#2176)
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def shop(monkeypatch, tmp_path):
+    """JLC's search, faked: C100001 is a 10 V capacitor. No KiCad: the verify
+    gate runs check_ratings alone and the others pass. Set `down` to cut the
+    shop off."""
+    import check_ratings
+    import partslib
+    state = {"down": False, "asked": []}
+
+    def live_search(code, page=1, page_size=25, part_type=None, strict=False):
+        state["asked"].append(code)
+        if state["down"]:
+            raise ConnectionError("no route to host")
+        return [{"lcsc": "C100001", "model": "CAP10", "attributes": [
+            {"name": "Voltage Rated", "value": "10V"}]}], 1
+
+    def gate(name, ws, sch, pcb):
+        raw = {"checks": {}}
+        if name == "verify":
+            rep, _ = check_ratings.run(["--pcb", str(pcb)])
+            intake._write_json(ws / "reports" / "checks" /
+                               "check_ratings.json", rep)
+        return {"status": "pass", "failing_count": 0, "counts": {"total": 0},
+                "gate": name, "failing": []}, raw
+    monkeypatch.setattr(partslib, "live_search", live_search)
+    monkeypatch.setattr(partslib, "endpoint_reachable", lambda timeout=8: True)
+    monkeypatch.setenv("HWDE_LCSC_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setattr(intake.env, "find_kicad_cli", lambda: Path("kicad-cli"))
+    monkeypatch.setattr(intake.env, "kicad_cli_version", lambda cli: (10, 0, 3))
+    monkeypatch.setattr(intake, "run_baseline_gate", gate)
+    return state
+
+
+def _battery_board(tmp_path) -> Path:
+    pdir = make_project(tmp_path, escaping_lib=False)
+    (pdir / "tiny.kicad_sch").unlink()
+    (pdir / "sub.kicad_sch").unlink()
+    caps = "".join(
+        f'\t(footprint "C_0805" (property "Reference" "{ref}") '
+        f'(property "LCSC" "{code}")\n\t\t(pad "1" smd rect (net "{net}"))\n'
+        '\t\t(pad "2" smd rect (net "GND")))\n'
+        for ref, code, net in (("C46", "C100001", "/BATT"),
+                               ("C48", "C100001", "/BATT"),
+                               ("C2", "C100001", "+3V3")))
+    pcb = pdir / "tiny.kicad_pcb"
+    pcb.write_text(pcb.read_text(encoding="utf-8").rstrip()[:-1] + caps
+                   + ")\n", encoding="utf-8")
+    return pdir
+
+
+def _gated(pdir, ws, *extra):
+    return run_intake(["--source", str(pdir), "--workspace", str(ws),
+                       "--no-upgrade", "--no-renders", "--no-report", *extra])
+
+
+def test_import_fetches_ratings_and_asks_for_the_missing_voltage(
+        tmp_path, shop):
+    """The bug: ten capacitors with too low a rating sat on a board from
+    outside, and the import said nothing about any of them."""
+    ws = tmp_path / "ws"
+    payload = _gated(_battery_board(tmp_path), ws)
+    assert payload["baseline"]["listings"] == {
+        "status": "pass", "codes": 1, "filled": 1, "unknown": [],
+        "report": "reports/listings.json"}
+    (row,) = json.loads((ws / "parts" / "listings" / "parts.json").read_text(
+        encoding="utf-8"))["parts"]
+    assert row["refdes"] == ["C2", "C46", "C48"] and row["mpn"] == "CAP10"
+    # the list a board is ordered from is still the owner's to write
+    assert not (ws / "parts" / "parts.json").exists()
+    (say,) = [a for a in payload["next_actions"] if "state the voltage" in a]
+    assert "/BATT (C46, C48, the lowest rated 10 V)" in say
+    pcb = ws / "kicad" / "tiny.kicad_pcb"
+    assert f"`gate.py --gate verify {intake.short_ws(str(pcb))}`" in say
+    text = (ws / "reports" / "intake-digest.md").read_text(encoding="utf-8")
+    assert "JLC lists 1 of the board's 1 part codes" in text and say in text
+
+
+def test_import_goes_on_without_the_shop(tmp_path, shop):
+    shop["down"] = True
+    ws = tmp_path / "ws"
+    payload = _gated(_battery_board(tmp_path), ws)
+    got = payload["baseline"]["listings"]
+    assert got["status"] == "error" and "no route to host" in got["why"]
+    assert {v["kind"] for v in payload["violations"]} == {"no_schematic"}
+    assert payload["status"] == "pass"
+    assert any(got["redo"] in a for a in payload["next_actions"])
+    assert "- not fetched: " in (ws / "reports" / "intake-digest.md") \
+        .read_text(encoding="utf-8")
+
+
+def test_import_without_gates_asks_the_shop_nothing(tmp_path, shop):
+    payload = _gated(_battery_board(tmp_path), tmp_path / "ws", "--no-gates")
+    assert shop["asked"] == [] and "listings" not in payload["baseline"]
+
+
+def test_import_keeps_the_owners_parts_list_as_the_only_one_read(
+        tmp_path, shop):
+    """--keep-foreign leaves a hand-written parts.json where it is."""
+    pdir, ws = _battery_board(tmp_path), tmp_path / "ws"
+    _gated(pdir, ws)
+    mine = ws / "parts" / "parts.json"
+    mine.write_text(json.dumps({"parts": [
+        {"refdes": ["C2", "C46", "C48"], "lcsc": "C100001", "attributes": [
+            {"name": "Voltage Rated", "value": "50V"}]}]}), encoding="utf-8")
+    before = mine.read_text(encoding="utf-8")
+    payload = _gated(pdir, ws, "--force", "--keep-foreign")
+    assert mine.read_text(encoding="utf-8") == before
+    (say,) = [a for a in payload["next_actions"] if "state the voltage" in a]
+    assert "the lowest rated 50 V" in say
+
+
+# ---------------------------------------------------------------------------
 # pure: the gerblib copper fallback intake depends on (user-renamed layers)
 # ---------------------------------------------------------------------------
 def test_gerblib_keys_copper_by_protel_extension_when_layers_are_renamed(

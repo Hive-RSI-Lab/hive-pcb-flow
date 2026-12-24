@@ -174,6 +174,28 @@ def has(fp: dict, kind: str) -> bool:
                for k, v in fp["props"].items())
 
 
+def parts_rows(text: str) -> list[dict]:
+    """parts.json rows for the parts a board's own fields name, one per (LCSC
+    or JLC code, MPN) pair: {refdes, lcsc, mpn}, a number the board does not
+    give left out. A footprint naming neither gets no row."""
+    groups: dict[tuple, list[str]] = {}
+    for fp in footprints(text):
+        got: dict[str, str] = {}
+        for k, v in (fp.get("props") or {}).items():
+            kind = kind_of(k)
+            if kind in ("code", "mpn") and kind not in got:
+                c = clean(kind, v[0])  # (value, start, end)
+                if c:
+                    got[kind] = c
+        if got and fp.get("ref"):
+            groups.setdefault((got.get("code"), got.get("mpn")),
+                              []).append(fp["ref"])
+    return [{"refdes": sorted(refs), **({"lcsc": c} if c else {}),
+             **({"mpn": m} if m else {})}
+            for (c, m), refs in sorted(groups.items(),
+                                       key=lambda kv: sorted(kv[1]))]
+
+
 # ---------------------------------------------------------------- the sources
 
 def from_netlist(path: Path | None) -> dict[str, dict[str, set]]:

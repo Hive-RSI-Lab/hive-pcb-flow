@@ -786,22 +786,7 @@ def _listing_parts(b: dict, rev: str, repo: Path, empty: Path) -> Path | None:
     pcb = _pcb(b, rev, repo, empty)
     out = empty.parent / f"{rev}-listings"
     out.mkdir(exist_ok=True)
-    groups: dict[tuple, list[str]] = {}
-    for fp in pnb.footprints(pcb.read_text(encoding="utf-8", errors="replace")):
-        got: dict[str, str] = {}
-        for k, v in (fp.get("props") or {}).items():
-            kind = pnb.kind_of(k)
-            if kind in ("code", "mpn") and kind not in got:
-                c = pnb.clean(kind, v[0])  # (value, start, end)
-                if c:
-                    got[kind] = c
-        if got and fp.get("ref"):
-            groups.setdefault((got.get("code"), got.get("mpn")),
-                              []).append(fp["ref"])
-    rows = [{"refdes": sorted(refs), **({"lcsc": c} if c else {}),
-             **({"mpn": m} if m else {})}
-            for (c, m), refs in sorted(groups.items(),
-                                       key=lambda kv: sorted(kv[1]))]
+    rows = pnb.parts_rows(pcb.read_text(encoding="utf-8", errors="replace"))
     # written afresh each time: parts_enrich merges into it, from its cache
     (out / "parts.json").write_text(
         json.dumps({"parts": rows}, indent=1, ensure_ascii=False) + "\n",

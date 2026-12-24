@@ -40,7 +40,12 @@ What it does, in order:
  4. MATERIALIZE the workspace (atomic-ish directory rename), then state.py
     init (v2 scaffold) at the phase the design is actually in: P4 schematic
     only, P6 board without copper, P8 routed board.
- 5. BASELINE: netlist export + netlist_audit, gates erc / drc_routed / verify /
+ 5. LISTINGS: a board from outside has no parts list, so what JLC lists for
+    the part codes on its footprints (voltage, power, temperature) goes into
+    parts/listings/parts.json, which is where check_ratings finds it
+    (parts_enrich.py --pcb). Needs the network the first time; offline it is
+    a note in the digest, and the import goes on.
+ 6. BASELINE: netlist export + netlist_audit, gates erc / drc_routed / verify /
     dfm (each recorded into state.json, which is what establishes the T7 input
     hashes), renders, schematic PDF, reports/intake-digest.md and report_gen's
     design document.
@@ -666,6 +671,28 @@ def _write_json(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload, indent=1), encoding="utf-8")
 
 
+def fetch_listings(pcb: Path, ws: Path) -> dict:
+    """parts/listings/parts.json: what JLC lists for the part codes the board
+    itself names. {status, codes, filled, unknown, report}, or {status: error,
+    why, redo}: a shop that can't be reached does not stop the import."""
+    import parts_enrich  # noqa: PLC0415
+    from check_ratings import LISTINGS  # noqa: PLC0415
+    rel = "reports/listings.json"
+    out = ws / "parts" / LISTINGS
+    try:
+        rep = parts_enrich.run(parts_enrich.parser().parse_args(
+            ["--parts", str(out), "--pcb", str(pcb)]))
+    except CheckError as exc:
+        return {"status": "error", "why": str(exc),
+                "redo": f"parts_enrich.py --pcb {short_ws(str(pcb))} "
+                        f"--parts {short_ws(str(out))}"}
+    _write_json(ws / rel, rep)
+    return {"status": "pass", "codes": len(rep["rows"]),
+            "filled": rep["filled"],
+            "unknown": sorted(r["lcsc"] for r in rep["rows"]
+                              if r["status"] == "unknown"), "report": rel}
+
+
 def run_baseline_gate(name: str, ws: Path, sch: Path | None,
                       pcb: Path | None) -> tuple[dict, dict | None]:
     """(gate_result, raw_report). Raises on a gate that cannot run."""
@@ -703,6 +730,16 @@ def run_baseline_gate(name: str, ws: Path, sch: Path | None,
     result = gate.evaluate(name, gdef, raw)
     _write_json(ws / "reports" / f"gate-{name}.json", result)
     return result, raw
+
+
+def supplies_without_volts(ws: Path) -> list[dict]:
+    """The supply lines whose missing voltage kept check_ratings from comparing
+    the rated parts on them, from the report the verify gate just wrote."""
+    f = ws / "reports" / "checks" / "check_ratings.json"
+    if not f.is_file():
+        return []
+    rep = json.loads(f.read_text(encoding="utf-8"))
+    return [r for r in rep.get("lines_needing_volts") or [] if r["supply"]]
 
 
 # -------------------------------------------------------------------- digest
@@ -752,6 +789,18 @@ def build_digest(payload: dict) -> str:
                   f"{len(skipped)} of {len(b['verify_checks'])} checks were "
                   f"SKIPPED ({', '.join(sorted(skipped))}). A pass here means "
                   "'no check had inputs', not 'the board is verified'.", ""]
+
+    li = b.get("listings")
+    if li:
+        lines += ["## Part listings", "", "- " + (
+            f"not fetched: {li['why']}. check_ratings had only the ratings "
+            "the board itself gives" if li["status"] == "error" else
+            "the board names no part codes, so check_ratings had only the "
+            "ratings the board itself gives" if not li["codes"] else
+            f"JLC lists {li['filled']} of the board's {li['codes']} part "
+            f"codes (`{li['report']}`)" + (
+                f"; it does not know {', '.join(li['unknown'][:12])}"
+                if li["unknown"] else "")), ""]
 
     na = b.get("netlist_audit")
     if na:
@@ -816,6 +865,20 @@ def next_actions(payload: dict) -> list[str]:
         out.append(f"author `{ws}/kicad/constraints.json` (+ decoupling.json) "
                    "to switch the skipped verify checks on - see "
                    "reference/constraints_schema.md")
+    if b.get("needs_volts"):
+        out.append(
+            f"state the voltage of these supply lines in `{ws}/kicad/"
+            f"constraints.json` (`voltages`), then run `{b['verify_again']}`; "
+            "until then nothing compared the parts on them with their ratings: "
+            + "; ".join(f"{r['net']} ({', '.join(r['refs'][:8])}"
+                        f"{', ...' if len(r['refs']) > 8 else ''}, the lowest "
+                        f"rated {r['lowest_rated_v']:g} V)"
+                        for r in b["needs_volts"]))
+    if (b.get("listings") or {}).get("status") == "error":
+        out.append(
+            "JLC's part listings were not fetched, so a part whose rating only "
+            f"they give was not compared: run `{b['listings']['redo']}`, then "
+            f"`{b['verify_again']}`")
     if not (payload["source"].get("has_sch")):
         out.append("no schematic in the source: ERC, netlist audit and DRC "
                    "parity are unavailable for this board")
@@ -1029,6 +1092,13 @@ def run(argv=None):
                 "top": [{"severity": v["severity"], "kind": v.get("kind"),
                          "msg": v["msg"]} for v in audit["violations"][:10]]}
 
+    # ---- what the shop lists for its parts --------------------------------
+    if pcb is not None and not args.no_gates:
+        baseline["listings"] = fetch_listings(pcb, ws)
+        # the gate, not verify_all.py: it reads the constraints.json beside
+        # the board without being told to
+        baseline["verify_again"] = f"gate.py --gate verify {short_ws(str(pcb))}"
+
     # ---- baseline gates ---------------------------------------------------
     if not args.no_gates:
         for name in BASELINE_GATES:
@@ -1075,6 +1145,7 @@ def run(argv=None):
                 baseline["verify_checks"] = {
                     n: c.get("status") for n, c in
                     (raw.get("checks") or {}).items()}
+                baseline["needs_volts"] = supplies_without_volts(ws)
             st.record_gate(name, result, result.get("phase"))
 
     # ---- renders + schematic pdf -----------------------------------------
