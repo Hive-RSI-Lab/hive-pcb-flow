@@ -465,7 +465,8 @@ def test_live_route_auto_keeps_out_of_the_gap(tmp_path, barrier, capsys):
     pcb = _route_board(tmp_path, c, "route")
     out = tmp_path / "ra.json"
     code = route_auto.main(["--pcb", str(pcb), "--out-report", str(out), "--timeout-s", "300",
-                            "--no-krt-finish", "--no-maze-finish"])
+                            "--no-krt-finish", "--no-maze-finish",
+                            "--no-planes"])
     rep = json.loads(out.read_text()) if out.is_file() else {}
     said = capsys.readouterr().out
     if code != 0 and any(k in said for k in ("wxEntryStart", "X Display", "importable session")):

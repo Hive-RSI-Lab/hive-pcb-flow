@@ -199,7 +199,8 @@ def run_board(board_dir: Path, work: Path, *, scripts: Path, venv_py: str,
         for tries in range(1, ROUTE_TRIES + 1):
             stages["route"], out = _stage(
                 runner, "route",
-                py("route_auto.py", "--work-dir", str(bdir / "route"),
+                py("route_auto.py", "--no-planes",
+                   "--work-dir", str(bdir / "route"),
                    "--out-report", str(bdir / "route.json")), bdir, env)
             if "wxEntryStart" not in out:
                 break
