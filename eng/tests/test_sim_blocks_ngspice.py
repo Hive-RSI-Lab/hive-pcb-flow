@@ -514,6 +514,18 @@ def test_a_loop_whose_low_poles_sit_under_fc_still_reads_its_margins():
     assert 45 < n["loop_pm_deg"] < 90
 
 
+def test_the_bench_s_own_network_crosses_over_with_a_large_output_bank():
+    """2.8 mF at 5 mohm puts the ESR zero at 11 kHz, far under the 50 kHz
+    crossover: the gain went flat above it and never reached unity, so the
+    phase margin came back empty and a good core rail read as a finding."""
+    r = run("regulator", {
+        "topology": "buck", "vin": 12, "vout": 0.85, "iout": 12,
+        "vref": 0.8, "l": 0.33e-6, "cout": 2.824e-3, "fsw": 500e3})
+    n = r["nominal"]
+    assert n["loop_fc_hz"] == pytest.approx(50e3, rel=0.4)
+    assert n["loop_pm_deg"] > 40
+
+
 @pytest.mark.parametrize("spec", [
     {"vout": 1.8, "iout": 1.0, "i_lo": 0.01, "cout": 48.4e-6},
     {"vout": 3.3, "iout": 0.3, "cout": 10e-6},
