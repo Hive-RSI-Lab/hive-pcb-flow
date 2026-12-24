@@ -105,7 +105,10 @@ rules as routing constraints; cite the record id when you apply one.
    `constraints.json` `power` a `"source"`, the part its current comes in at,
    and gate again. The part in the message is a guess: check it against the
    schematic before you copy it.
-3. `scripts/route_auto.py --pcb <board>` - refill -> DSN export (with the
+3. `scripts/route_auto.py --pcb <board>` - refill -> the planes check (exit 2
+   when a plane from step 0 isn't poured: it names the net, the layer and the
+   `planes_gen.py` command; a board without planes says `"planes": []`;
+   `--no-planes` goes ahead on purpose) -> DSN export (with the
    board's hole rules: vias kept min_hole_to_hole apart, NPTH holes kept
    out by their hole/edge clearance, a keepout band along every board edge
    as wide as min_copper_edge_clearance, and each net's DRU inner-layer

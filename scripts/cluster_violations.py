@@ -115,6 +115,7 @@ FIXER_HINTS = {
     # no room for a power path's copper: a part moves (#1874). Copper that is
     # drawn and too thin is the router's, unless power_width.py says placement
     "power_corridor_narrow": "placement", "power_corridor_shared": "placement",
+    "pair_parts_apart": "placement",
     "path_open": "router", "path_capacity": "router",
     "path_shared": "router", "source_unknown": "review",
     "input_unfused": "review",

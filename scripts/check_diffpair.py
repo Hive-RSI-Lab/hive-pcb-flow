@@ -25,7 +25,12 @@ Per pair (from constraints.json["diff_pairs"], else auto-discovered by name):
    no bigger than the end skew is the end skew itself (diffpair_skew's);
  - IMPEDANCE as drawn: the pair's dominant width and its median edge gap on
    its main layer, solved by lib/impedance.py's 2D field solver against the
-   board's own stackup (coated microstrip outside, stripline inside). Always
+   board's own stackup (coated microstrip outside, stripline inside). An
+   outer pair is solved over the first poured plane that is really under it,
+   so a neighbour plane cut away along the run (a keepout, to let the wires
+   be wide) is skipped; reference_layer and reference_share name the plane
+   and how much of the run it covers. That is read off the saved fill:
+   refill the zones after adding a cut. Always
    reported as zdiff_ohm; when the spec carries impedance_ohm, a miss beyond
    impedance_tol_pct (default 10, JLC's standard tolerance) warns and beyond
    twice that is an error.
@@ -94,6 +99,7 @@ from pathlib import Path
 
 from shapely.geometry import LineString, Point, box
 from shapely.ops import nearest_points, unary_union
+from shapely.prepared import prep
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import checklib  # noqa: E402
@@ -754,9 +760,57 @@ def check_pair(bg: geom.BoardGeom, spec: dict):
     return violations, facts
 
 
-def layer_zdiff(bg, layer: str, w: float, s: float) -> tuple[float | None, str]:
+REF_SHARE = 0.45    # an outer layer's reference is the first plane under this
+                    # much of the two wires (one wire over it: half)
+
+
+def outer_reference(bg, layer: str, tracks) -> tuple[str | None, float]:
+    """(reference layer, share of the run it is under) for a pair on an outer
+    layer. The neighbour, unless its pours are cut away along most of the
+    run (none within half a width plus the dielectric's height of the
+    centreline): then the first pour further in that is under most of it.
+    A neighbour without a filled pour, and a cut with nothing below it, keep
+    the neighbour: the share is 0 and the caller's figure is the stackup's."""
+    order = list(bg.copper_layers)
+    if layer == order[-1]:
+        order.reverse()
+    if layer != order[0] or len(order) < 2:
+        return None, 0.0          # an inner layer
+    near = order[1]
+    pts = []
+    for t in tracks:
+        if t.layer != layer or t.length <= 0:
+            continue
+        k = max(1, round(t.length / SAMPLE_MM))
+        pts += [(t.shape.interpolate((i + 0.5) / k, normalized=True), t.width,
+                 t.length / k) for i in range(k)]
+    total = sum(m for _, _, m in pts)
+    if not total:
+        return near, 0.0
+    reach = bg.stackup.height_between(layer, near)
+    for lay in order[1:]:
+        fills = [f for z in bg.zones_of(layer=lay)
+                 if not (f := z.fill_on(lay)).is_empty]
+        if not fills:
+            if lay == near:
+                return near, 0.0
+            continue
+        pour = prep(unary_union(fills))
+        if lay == near:
+            under = sum(m for q, w, m in pts
+                        if pour.intersects(q.buffer(w / 2 + reach)))
+        else:
+            under = sum(m for q, _, m in pts if pour.intersects(q))
+        if under > REF_SHARE * total:
+            return lay, under / total
+    return near, 0.0
+
+
+def layer_zdiff(bg, layer: str, w: float, s: float,
+                ref: str | None = None) -> tuple[float | None, str]:
     """(Zdiff, model) of a pair of width w and edge gap s on `layer`: an
-    outer layer as coated microstrip over its neighbour, an inner one as
+    outer layer as coated microstrip over `ref` (outer_reference; its
+    neighbour when None), an inner one as
     stripline sitting on the dielectric it was etched on (the core;
     impedance.stripline_sides) and embedded in the other. (None, "") when
     the stackup has no reference plane."""
@@ -765,7 +819,7 @@ def layer_zdiff(bg, layer: str, w: float, s: float) -> tuple[float | None, str]:
     above, below = bg.stackup.adjacent(layer)
     t = bg.stackup.copper_thickness.get(layer, 0.035)
     if above is None or below is None:
-        ref = below or above
+        ref = ref or below or above
         return impedance.field_microstrip(
             w, bg.stackup.height_between(layer, ref), t,
             bg.stackup.epsilon_between(layer, ref), s)["zdiff"], "coated microstrip"
@@ -795,14 +849,21 @@ def pair_impedance(bg, p, n, gap_c2c) -> dict:
         return {**out, "note": "no measurable edge gap; impedance not solved"}
     s = round(gap_c2c - w, 4)
     out["gap_mm"] = s
+    ref, share = outer_reference(bg, sig, tracks)
     try:
-        z, model = layer_zdiff(bg, sig, w, s)
+        z, model = layer_zdiff(bg, sig, w, s, ref)
     except (ValueError, RuntimeError, ZeroDivisionError) as e:
         return {**out, "note": f"impedance not solved: {e}"}
     if z is None:
         return {**out, "note": "no reference plane in the stackup; impedance not solved"}
     return {**out, "zdiff_ohm": checklib.rnd(z), "model": model,
+            **_ref_facts(ref, share),
             "stackup_assumed": bool(bg.stackup.assumed)}
+
+
+def _ref_facts(ref, share) -> dict:
+    return {"reference_layer": ref,
+            "reference_share": round(share, 3)} if ref and share else {}
 
 
 LAYER_MIN_COUPLED_MM = 2.0    # a layer judged on its own carries this much pair
@@ -833,12 +894,14 @@ def layer_impedance(bg, p, n, coupling_max) -> dict:
         row = {"width_mm": w, "gap_mm": checklib.rnd(c2c - w),
                "coupled_mm": checklib.rnd(coupled)}
         if c2c - w > 0.01:
+            ref, share = outer_reference(bg, lay, tp + tn)
             try:
-                z, model = layer_zdiff(bg, lay, w, round(c2c - w, 4))
+                z, model = layer_zdiff(bg, lay, w, round(c2c - w, 4), ref)
             except (ValueError, RuntimeError, ZeroDivisionError):
                 z, model = None, ""
             if z is not None:
-                row.update(zdiff_ohm=checklib.rnd(z), model=model)
+                row.update(zdiff_ohm=checklib.rnd(z), model=model,
+                           **_ref_facts(ref, share))
         out[lay] = row
     return out
 

@@ -162,6 +162,12 @@ families:
   - {family: pluggable_cage, entry: horizontal, plug_mm: 75.0, mouth_tol_mm: 4.0,
      grip_mm: 0.0,
      match: 'SFP(28|-DD)?_CAGE_(RHS_)?1x1_(PF|TH)$'}
+  # A PCI Express card's own fingers (KiCad's Connector_PCBEdge names). The
+  # card is the plug: the tongue has to end the board, with nothing beside it
+  # where the slot's housing stands. plug_mm is the length of the fingers'
+  # tongue below the card (8.40 mm in KiCad's outline, rounded up).
+  - {family: pcie_card_edge, entry: horizontal, plug_mm: 9.0, grip_mm: 0.0,
+     match: 'BUS_PCI-?EXPRESS'}
   # vertical
   # 47053-: Molex KK 254 vertical header with friction lock (470531000, the
   # 4-pin PC fan header; Molex data sheet: orientation vertical). A2501WV:
@@ -210,6 +216,8 @@ mouth:
   # HCSFP01 drawing, OSFP and QSFP-DD from their MSAs, QSFP28 from its
   # vendor's land pattern).
   'SFP(28|-DD)?_CAGE_(RHS_)?1x1_(PF|TH)$': '+y'
+  # KiCad draws the fingers running down to the card's lower edge
+  'BUS_PCI-?EXPRESS': '+y'
   # the pads don't show it; the 3D model's bore is at local +X (LISN review B1)
   '24\.243': '+x'
   # Molex 104031 microSD ("inner lead"): the card goes in at the end with the

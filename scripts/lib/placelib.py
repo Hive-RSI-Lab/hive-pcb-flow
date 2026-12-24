@@ -614,6 +614,89 @@ def class_sets(constraints: dict | None, decoupling: dict | None):
     return gnd, power
 
 
+# ------------------------------------------- the parts in series with a pair
+
+# Free board allowed between the two parts, past what their own size takes.
+# The halves of a pair run apart over that stretch, uncoupled, and seldom
+# turn out the same length. A rule of thumb, not a calculated figure.
+PAIR_GAP_MM = 1.5
+_SLOW_PAIR = ("sense", "kelvin", "dc_sense", "low_frequency")
+
+
+def _two_pad_parts(model: "PlaceModel", net: str, rails) -> list[str]:
+    """Two-pad parts in series with `net`: the far pad is on a signal net."""
+    out = []
+    for ref, fp in model.footprints.items():
+        if len(fp.pads) != 2:
+            continue
+        nets = [p.net for p in fp.pads]
+        if net not in nets:
+            continue
+        far = nets[1 - nets.index(net)]
+        if far and far != net and far not in rails:
+            out.append(ref)
+    return out
+
+
+def series_pairs(model: "PlaceModel", constraints: dict | None,
+                 decoupling: dict | None = None) -> list[dict]:
+    """The two parts in series with each declared pair (AC-coupling caps,
+    series resistors): {refs, base, rate_mbps, limit_mm} once per two parts.
+    limit_mm holds their centres: side by side plus PAIR_GAP_MM, or
+    `placement.pair_gap_mm`. A net with two such parts is left out: which
+    belongs with which is not ours to guess."""
+    con = constraints or {}
+    gap = float((con.get("placement") or {}).get("pair_gap_mm", PAIR_GAP_MM))
+    rails = set().union(*class_sets(con, decoupling))
+    out: dict[tuple, dict] = {}
+    for dp in con.get("diff_pairs") or []:
+        if str(dp.get("kind", "")).lower() in _SLOW_PAIR:
+            continue
+        a = _two_pad_parts(model, dp.get("p"), rails)
+        b = _two_pad_parts(model, dp.get("n"), rails)
+        if len(a) != 1 or len(b) != 1 or a == b:
+            continue
+        refs = tuple(sorted((a[0], b[0])))
+        if refs in out:
+            continue
+        half = 0.0
+        for r in refs:
+            x0, y0, x1, y1 = model.footprints[r].extents_local().bounds
+            half += min(x1 - x0, y1 - y0) / 2.0
+        out[refs] = {"refs": list(refs), "base": dp.get("base") or dp["p"],
+                     "rate_mbps": dp.get("data_rate_mbps"),
+                     "limit_mm": half + gap}
+    return list(out.values())
+
+
+def pair_part_violations(model: "PlaceModel", constraints: dict | None,
+                         decoupling: dict | None = None):
+    """(violations, facts): pairs whose two series parts sit apart. An error,
+    but a warning for a pair stated slower than 1 Gb/s, where a few mm of
+    uncoupled track costs nothing."""
+    out, facts = [], []
+    for sp in series_pairs(model, constraints, decoupling):
+        a, b = (model.footprints[r] for r in sp["refs"])
+        mm = math.dist(a.center_abs(), b.center_abs())
+        same = a.side == b.side
+        facts.append({**sp, "limit_mm": checklib.rnd(sp["limit_mm"]),
+                      "dist_mm": checklib.rnd(mm), "same_side": same})
+        if same and mm <= sp["limit_mm"] + 1e-6:
+            continue
+        slow = sp["rate_mbps"] is not None and sp["rate_mbps"] < 1000
+        what = (f"are {mm:.2f} mm apart, over {sp['limit_mm']:.2f} mm"
+                if same else "are on different sides of the board")
+        out.append(checklib.violation(
+            "place", "warning" if slow else "error", a.center_abs(), None,
+            None, sp["refs"],
+            f"{a.ref} and {b.ref}, in series with pair {sp['base']}, {what}: "
+            "the pair splits up to reach them - put them side by side",
+            "placelib", kind="pair_parts_apart",
+            dist_mm=checklib.rnd(mm), limit_mm=checklib.rnd(sp["limit_mm"])))
+    facts.sort(key=lambda f: -f["dist_mm"])
+    return out, facts
+
+
 # ---------------------------------------------------------------- clusters
 
 @dataclass
@@ -1037,22 +1120,25 @@ def _mst_edges(pts: list[tuple[float, float]]):
     n = len(pts)
     if n < 2:
         return []
-    in_tree = [False] * n
-    best = [(math.inf, -1)] * n
-    in_tree[0] = True
-    for j in range(1, n):
-        best[j] = (math.dist(pts[0], pts[j]), 0)
-    edges = []
-    for _ in range(n - 1):
-        j = min((j for j in range(n) if not in_tree[j]),
-                key=lambda j: (best[j][0], j))
-        edges.append((pts[best[j][1]], pts[j]))
-        in_tree[j] = True
-        for k in range(n):
-            if not in_tree[k]:
-                d = math.dist(pts[j], pts[k])
-                if d < best[k][0]:
-                    best[k] = (d, j)
+    dist, inf = math.dist, math.inf
+    # One pass both relaxes the distances and finds the next nearest point.
+    # `left` stays in index order, so a tie goes to the lowest index.
+    left = list(range(1, n))
+    best, via = [inf] * n, [0] * n
+    edges, j = [], 0
+    while left:
+        pj, near, nxt = pts[j], inf, -1
+        for k in left:
+            d = dist(pj, pts[k])
+            if d < best[k]:
+                best[k], via[k] = d, j
+            else:
+                d = best[k]
+            if d < near or nxt < 0:
+                near, nxt = d, k
+        edges.append((pts[via[nxt]], pts[nxt]))
+        left.remove(nxt)
+        j = nxt
     return edges
 
 

@@ -1498,6 +1498,259 @@ def test_a_bank_that_would_run_past_the_wrap_starts_a_new_row(tmp_path, n, rows)
     assert max(xs) - min(xs) < 120.0
 
 
+def _low_rail(tmp_path: Path, low: str, high: str) -> Path:
+    """U1 with a cap from HIGH to LOW and a divider's foot on LOW, whose
+    symbol is a supply's arrow as KiCad's boards draw a return."""
+    s = schlib.Sheet("low")
+    s.add_component("Regulator_Linear:AMS1117-3.3", "U1", "AMS1117-3.3", (101.6, 76.2))
+    s.wire_pins("U1", {"1": low, "2": "SENSE", "3": high})
+    s.add_component("Device:C", "C1", "100n", (25.4, 25.4))
+    s.wire_pins("C1", {"1": low, "2": high})
+    s.add_component("Device:R", "R1", "10k", (50.8, 25.4))
+    s.wire_pins("R1", {"1": "SENSE", "2": low})
+    s.power_flag(low, (25.4, 127.0), sym="power:VCC")
+    s.power_flag(high, (50.8, 127.0), sym="power:VCC")
+    return s.save(tmp_path, readable=False)
+
+
+@pytest.mark.parametrize("low, high", [("BAT_N", "BAT_P"), ("-2V5A", "+2V5A"),
+                                       ("-2V5A", "GND"), ("GND", "+3V3")])
+def test_a_return_or_negative_supply_hangs_below_its_parts(tmp_path, low, high):
+    """bms-4s drew BAT_N, and electrometer -2V5A, as an arrow up on the top of
+    their parts: every cell cap and shunt stood on its head."""
+    text, _report, _ = sl.redraw(sl.Sheet(_low_rail(tmp_path, low, high)))
+    out = tmp_path / "out.kicad_sch"
+    out.write_text(text, encoding="utf-8")
+    sheet = sl.Sheet(out)
+    for ref in ("C1", "R1"):
+        s = next(x for x in sheet.syms if x.ref == ref)
+        y = {sheet.pin_net[(s.key(), p.num)].name(): s.pin_page(p)[1] for p in s.visible_pins()}
+        assert y.pop(low) > max(y.values()), ref
+
+
+def test_a_net_named_n_with_no_pair_is_not_a_return(tmp_path):
+    sheet = sl.Sheet(_low_rail(tmp_path, "SHDN_N", "+3V3"))
+    assert [n.level for n in sheet.nets if n.name() == "SHDN_N"] == [2]
+
+
+def test_a_bank_of_parts_with_backward_pin_angles_keeps_its_rails_apart(tmp_path):
+    """mains-psu C3: the vendor symbol has both pin angles half a turn out, so
+    the bank stood it upside down and drew the rail and the ground along one
+    row. It is drawn as the same bank with right angles is, and one backward
+    pin alone changes nothing."""
+    good = _two_banks(tmp_path, 2)
+    src = good.read_text(encoding="utf-8")
+    at = src.index('(symbol "Device:C"')
+    end = src.index('(symbol "', src.index('(symbol "C_1_1"', at) + 5)
+    cut = src[at:end]
+    up, down = "(at 0 3.81 270)", "(at 0 -3.81 90)"
+    assert cut.count(up) == cut.count(down) == 1
+    one = cut.replace(up, "(at 0 3.81 90)")
+    both = one.replace(down, "(at 0 -3.81 270)")
+
+    def drawn(name, lib):
+        path = tmp_path / name
+        path.write_text(src[:at] + lib + src[end:], encoding="utf-8")
+        sheet = sl.Sheet(path)
+        assert {s.inward for s in sheet.syms if s.ref.startswith("C")} == {lib is both}
+        assert not any(s.inward for s in sheet.syms if not s.ref.startswith("C"))
+        if lib is one:
+            return None
+        text, _report, _ = sl.redraw(sheet)     # its self-check refuses a short
+        out = tmp_path / ("out-" + name)
+        out.write_text(text, encoding="utf-8")
+        return {s.ref: s.at for s in sl.Sheet(out).syms if not s.is_power}
+
+    drawn("one.kicad_sch", one)
+    assert drawn("both.kicad_sch", both) == drawn("right.kicad_sch", cut)
+
+
+@pytest.mark.parametrize("site", [True, False])
+def test_the_site_copy_turns_backward_pin_lines_to_the_part(tmp_path, site):
+    """mains-psu C3 again: its pin lines ran away from the body, so the drawn
+    capacitor stood in a gap as if it were not connected. In the site's copy
+    each line runs from its wire to the plate; the wire ends and the nets stay.
+    A run on the board itself leaves its symbol as the library drew it."""
+    top = _two_banks(tmp_path, 2)
+    src = top.read_text(encoding="utf-8")
+    at = src.index('(symbol "Device:C"')
+    end = src.index('(symbol "', src.index('(symbol "C_1_1"', at) + 5)
+    lib = src[at:end].replace("(at 0 3.81 270)", "(at 0 3.81 90)") \
+                     .replace("(at 0 -3.81 90)", "(at 0 -3.81 270)")
+    top.write_text(src[:at] + lib + src[end:], encoding="utf-8")
+    before = sl.netlist(top)
+    report, code = sl.run(top, tmp_path / "site" if site else None)
+    assert code == 0
+    out = tmp_path / "site" / top.name if site else top
+    caps = [s for s in sl.Sheet(out).syms if s.ref.startswith("C")]
+    assert caps and {s.inward for s in caps} == {not site}
+    turned = report.get("pins_turned", {}).get(top.name, [])
+    assert sorted(turned) == (sorted(s.ref for s in caps) if site else [])
+    for s in caps:
+        plates = sl.sr.lib_shape(s.geo)
+        assert sorted((p.lx, p.ly) for p in s.pins) == [(0, -3.81), (0, 3.81)]
+        near = [min(g.distance(line) for g in plates) for line in s.geo["pins"]]
+        assert all(d < 0.05 for d in near) if site else all(d > 1 for d in near)
+    assert not sl.diff_netlists(before, sl.netlist(out))
+    if site:
+        assert "(at 0 3.81 90)" in top.read_text(encoding="utf-8")
+
+
+def _mains_in(tmp_path: Path, across: bool = False, value: str = "AC IN") -> Path:
+    """mains-psu's inlet in small: J1 through the fuse F1 to a two-winding
+    choke L1 and on to U1. The choke's windings run up and down, so the line
+    comes in and leaves on the same side; ACROSS: they run left to right."""
+    s = schlib.Sheet("inlet")
+    s.add_component("Connector_Generic:Conn_01x02", "J1", value, (25.4, 50.8))
+    s.wire_pins("J1", {"1": "AC_IN", "2": "AC_N"})
+    s.add_component("Device:Fuse", "F1", "1A", (50.8, 50.8))
+    s.wire_pins("F1", {"1": "AC_IN", "2": "AC_L"})
+    s.add_component("Device:L_Coupled", "L1", "10m", (76.2, 50.8))
+    ends = [("AC_L", "AC_N"), ("AC_LF", "AC_NF")]
+    sides: dict = {}
+    for num in "1234":
+        sides.setdefault(s._pin_out_dir("L1", num)[0], []).append(num)
+    left, right = sides[-1], sides[1]
+    s.wire_pins("L1", dict(zip(left + right, ends[0] + ends[1])) if across else
+                {left[0]: "AC_L", left[1]: "AC_LF", right[0]: "AC_N", right[1]: "AC_NF"})
+    s.add_component("Regulator_Linear:AMS1117-3.3", "U1", "AMS1117-3.3", (127.0, 50.8))
+    s.wire_pins("U1", {"1": "AC_NF", "2": "OUT", "3": "AC_LF"})
+    s.add_component("Device:R", "R1", "1k", (152.4, 50.8))
+    s.wire_pins("R1", {"1": "OUT", "2": "AC_NF"})
+    return s.save(tmp_path, readable=False)
+
+
+@pytest.mark.parametrize("site", [True, False])
+@pytest.mark.parametrize("across", [False, True])
+def test_the_site_copy_reads_from_the_inlet_through_the_fuse_and_choke(
+        tmp_path, site, across):
+    """mains-psu: the connector symbol has its pins on the left, so the fuse
+    was drawn left of the inlet that feeds it, and the choke stood off the
+    line with its input and output on the same side. In the site's copy the
+    line runs J1, F1, L1, U1. Twins: a choke drawn across is not turned, and
+    a run on the board itself leaves both as they were."""
+    top = _mains_in(tmp_path, across)
+    before = sl.netlist(top)
+    drawn = sl.Sheet(top)
+    fed = {p.num for s in drawn.syms if s.ref == "L1" for p in s.visible_pins()
+           if {"AC_L", "AC_N"} & set(drawn.pin_net[(s.key(), p.num)].names())}
+    assert len(fed) == 2
+    _report, code = sl.run(top, tmp_path / "site" if site else None)
+    assert code == 0
+    out = tmp_path / "site" / top.name if site else top
+    assert not sl.diff_netlists(before, sl.netlist(out))
+    sheet = sl.Sheet(out)
+    at = {s.ref: s for s in sheet.syms if not s.is_power}
+    x = {ref: s.at[0] for ref, s in at.items()}
+    assert (x["J1"] < x["F1"]) == site
+    choke = at["L1"]
+    assert (choke.at[2] % 180 == 90) == (site and not across)
+    if site:
+        assert x["F1"] < x["L1"] < x["U1"]
+        px = {p.num: choke.pin_page(p)[0] for p in choke.visible_pins()}
+        assert max(px[n] for n in fed) < min(px[n] for n in px if n not in fed)
+
+
+def _bleed(tmp_path: Path, rail: str = "LINE") -> Path:
+    """mains-psu's bleed pair in small: R2 over R1, wired at MID, and R1's far
+    pin on RAIL by name alone, while RAIL's wire runs by from R3 to R4."""
+    s = schlib.Sheet("bleed")
+    for ref, x, y in (("R2", 50.8, 50.8), ("R1", 50.8, 66.04), ("R3", 76.2, 50.8), ("R4", 101.6, 50.8)):
+        s.add_component("Device:R", ref, "1M", (x, y))
+    top = s.save(tmp_path, readable=False)
+    at = {q.ref: sorted(q.pin_page(p)[::-1] for p in q.visible_pins())
+          for q in sl.Sheet(top).syms}
+    ends = {ref: [(x, y) for y, x in ps] for ref, ps in at.items()}
+
+    def wire(*pts):
+        return "".join(f'(wire (pts (xy {a[0]:g} {a[1]:g}) (xy {b[0]:g} {b[1]:g})) '
+                       '(stroke (width 0) (type default)))\n' for a, b in zip(pts, pts[1:]))
+
+    def label(name, p):
+        return f'(label "{name}" (at {p[0]:g} {p[1]:g} 0) (effects (font (size 1.27 1.27)) (justify left)))\n'
+
+    low = [(x, y + 5.08) for x, y in (ends["R3"][1], ends["R4"][1])]
+    new = (wire(ends["R2"][1], ends["R1"][0]) + wire(ends["R3"][1], *low, ends["R4"][1])
+           + label(rail, low[0]) + label(rail, ends["R1"][1]) + label("TOP", ends["R2"][0])
+           + label("TOP", ends["R3"][0]) + label("END", ends["R4"][0]))
+    t = top.read_text(encoding="utf-8")
+    m = t.rindex("(sheet_instances")
+    top.write_text(t[:m] + new + t[m:], encoding="utf-8")
+    return top
+
+
+@pytest.mark.parametrize("rail", ["LINE", "GND"])
+def test_a_part_in_series_tied_by_a_name_is_seated_by_its_wire(tmp_path, rail):
+    """mains-psu's R1, the second of two bleed resistors, said AC_LF at its
+    far pin and nothing led there. It moves next to that wire and is wired at
+    both ends. Twin: a ground is a name on purpose, so the part stays."""
+    top = path = _bleed(tmp_path, rail)
+    was, before = path.read_text(encoding="utf-8"), sl.netlist(top)
+    assert was.count(f'(label "{rail}"') == 2
+    done = sl._seat_series(path, top, before)
+    now = path.read_text(encoding="utf-8")
+    if rail == "GND":
+        assert done == [] and now == was
+        return
+    assert done == ["R1"]
+    assert now.count(f'(label "{rail}"') == 1
+    assert not sl.diff_netlists(before, sl.netlist(top))
+
+
+def test_a_seat_that_moves_the_netlist_is_undone(tmp_path, monkeypatch):
+    top = path = _bleed(tmp_path)
+    was, before = path.read_text(encoding="utf-8"), sl.netlist(top)
+    monkeypatch.setattr(sl, "diff_netlists", lambda *_a: ["R1.1 moved"])
+    assert sl._seat_series(path, top, before) == []
+    assert path.read_text(encoding="utf-8") == was
+
+
+LONG_TITLE = "mains-psu: PRIMARY, LETHAL (inlet, fuse, MOV, X caps, choke, NTC, bridge, bulk)"
+
+
+def test_a_title_is_cut_where_it_reads_and_fits():
+    """mains-psu's supply sheet: the title ran off the page at "NTC, bri"."""
+    for text in (LONG_TITLE, "one: " + "word " * 40, "a, b, c " * 20):
+        head, rest = sl._title_cut(text, sl.TITLE_ROOM, sl.TITLE_SIZE)
+        assert head and rest and sl.ink_w(head) * sl.TITLE_SIZE / sl.TEXT_SIZE <= sl.TITLE_ROOM
+        assert " ".join((head + " " + rest).replace(":", "").split()) == " ".join(text.replace(":", "").split())
+    assert sl._title_cut("short: one", sl.TITLE_ROOM, sl.TITLE_SIZE) == ("short: one", "")
+    assert sl._title_cut("x" * 200, sl.TITLE_ROOM, sl.TITLE_SIZE) == ("", "x" * 200)
+
+
+@pytest.mark.parametrize("site", [True, False])
+def test_only_the_site_copy_has_its_title_cut(tmp_path, site):
+    """The rest of the title goes on the comment lines. Twin: a run on the
+    board itself leaves the title as its author wrote it."""
+    top = _mains_in(tmp_path)
+    t = re.sub(r'\(title "[^"]*"\)', f'(title "{LONG_TITLE}")', top.read_text(encoding="utf-8"), count=1)
+    assert LONG_TITLE in t
+    top.write_text(t, encoding="utf-8")
+    report, code = sl.run(top, tmp_path / "site" if site else None)
+    assert code == 0 and bool(report.get("titles_fitted")) == site
+    out = (tmp_path / "site" / top.name if site else top).read_text(encoding="utf-8")
+    assert (LONG_TITLE in out) == (not site) and ("(comment 1 " in out) == site
+    assert LONG_TITLE in top.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("value, turned", [
+    ("LINE IN R/GND/L", True), ("VIN 12V", True), ("DC INPUT", True),
+    ("SPK L +/-", False), ("SERVO", False), ("HX PZ2.54-1x7P", False),
+    ("AC IN/OUT", False), ("0.1 in header", False), ("MAIN", False)])
+def test_only_a_connector_that_says_input_is_turned(tmp_path, value, turned):
+    """pcb-0017-a: its speaker outputs J3 and J4 also lead into series parts,
+    and turned like an inlet they stood left of the amplifier that drives
+    them. flex-link's servo output and pcb-0021-a's header the same."""
+    top = _mains_in(tmp_path, value=value)
+    before = sl.netlist(top)
+    _report, code = sl.run(top, tmp_path / "site")
+    assert code == 0
+    out = tmp_path / "site" / top.name
+    assert not sl.diff_netlists(before, sl.netlist(out))
+    x = {s.ref: s.at[0] for s in sl.Sheet(out).syms if not s.is_power}
+    assert (x["J1"] < x["F1"]) == turned
+
+
 @pytest.mark.parametrize("width", [25.4, 50.8, 76.2])
 def test_root_labels_turn_before_the_page_is_fitted(tmp_path, width):
     """esp32c3-node's root: fitted first, the drawing went on an A5 with
@@ -2537,6 +2790,7 @@ def test_a_pulled_tail_is_kept_only_when_the_netlist_holds(tmp_path, monkeypatch
     assert sl._pull_tails(path, path, before) == []
     assert path.read_text(encoding="utf-8") == src
     monkeypatch.setattr(sl, "_pull_texts", lambda p, c: [renamed, src + "\n"])
+    assert sl._pull_tails(path, path, before, keep=["R1"]) == []     # set there on purpose
     assert sl._pull_tails(path, path, before) == ["R1"]
     assert sl.netlist(path) == before
 
@@ -3175,6 +3429,430 @@ def test_a_title_that_makes_anything_worse_is_left_out(tmp_path, monkeypatch, fa
         monkeypatch.setattr(sl, "diff_netlists", lambda *a: ["moved"])
     assert sl._title_blocks(path, path, before) == []
     assert path.read_text(encoding="utf-8") == was
+
+
+def _fed_board(tmp_path: Path, flag: bool = False) -> Path:
+    """rf-load's 12 V entry: jack to fuse to diode, on nets named like rails."""
+    s = schlib.Sheet("feed")
+    s.add_component("Connector_Generic:Conn_01x03", "J3", "12V IN", (50.8, 50.8))
+    s.wire_pins("J3", {"1": "12V_IN", "2": "GND", "3": "GND"})
+    s.add_component("Device:Fuse", "F1", "0.5A", (101.6, 50.8))
+    s.wire_pins("F1", {"1": "12V_IN", "2": "12V_F"})
+    s.add_component("Device:D", "D1", "SS34", (152.4, 50.8))
+    s.wire_pins("D1", {"1": "+12V", "2": "12V_F"})
+    s.add_component("Device:C", "C1", "10u", (203.2, 50.8))
+    s.wire_pins("C1", {"1": "+12V", "2": "GND"})
+    s.power_flag("+12V", (50.8, 127.0), sym="power:+12V")
+    s.power_flag("GND", (76.2, 127.0), sym="power:GND")
+    if flag:
+        s.power_flag("12V_F", (101.6, 127.0), sym="power:VCC")
+    return s.save(tmp_path, readable=False)
+
+
+def test_a_feed_named_like_a_rail_is_a_link_only_between_two_parts(tmp_path):
+    names = {n.name() for n in sl._feed_links(sl.Sheet(_fed_board(tmp_path)))}
+    assert names == {"12V_IN", "12V_F"}         # not +12V, not GND
+
+
+def test_a_feed_with_a_supply_symbol_stays_a_rail(tmp_path):
+    names = {n.name() for n in sl._feed_links(sl.Sheet(_fed_board(tmp_path, True)))}
+    assert names == {"12V_IN"}
+
+
+@pytest.mark.parametrize("site", [True, False])
+def test_the_site_copy_draws_jack_fuse_and_diode_as_one_run(tmp_path, site):
+    """rf-load drew J3, F1 and D1 in three places, joined by names alone."""
+    text, _report, _ = sl.redraw(sl.Sheet(_fed_board(tmp_path)), crossless=site)
+    out = tmp_path / "out.kicad_sch"
+    out.write_text(text, encoding="utf-8")
+    sheet = sl.Sheet(out)
+    d = sl._Drawn(sheet)
+    piece, _names = sl._parts(d.wires, d.joints, [q[0] for q in d.pins], d.labels)
+
+    def on(ref, num):
+        s = next(x for x in sheet.syms if x.ref == ref)
+        return piece[sl.cell(s.pin_page(next(p for p in s.pins if p.num == num)))]
+    assert (on("J3", "1") == on("F1", "1")) is site
+    assert (on("F1", "2") == on("D1", "2")) is site
+
+
+@pytest.mark.parametrize("ref, wired", [("J2", True), ("R9", False)])
+def test_a_name_in_two_pieces_is_wired_to_its_connector(tmp_path, ref, wired):
+    """rf-load's TAP stopped at a label a few rows from its SMA. Between two
+    plain parts with no chip the name is left alone, as before."""
+    s = schlib.Sheet("tap")
+    s.add_component("Device:R", "R7", "49.9", (50.8, 50.8))
+    s.wire_pins("R7", {"1": "TAP", "2": "GND"})
+    lib = "Connector_Generic:Conn_01x02" if ref == "J2" else "Device:R"
+    s.add_component(lib, ref, "x", (88.9, 50.8))
+    s.wire_pins(ref, {"1": "TAP", "2": "GND"})
+    path = s.save(tmp_path, readable=False)
+    ws, steps = [w for w in sl._loop_words(path)], []
+    sl._draw_loops(path, ["TAP"], 0, ws, set(), steps)
+    assert [x[2] for x in steps] == (["TAP"] if wired else [])
+
+
+R, J1, J2 = "Device:R", "Connector_Generic:Conn_01x01", "Connector_Generic:Conn_01x02"
+# rf-load: a jack into a 500 W resistor, a string of resistors off that line to
+# a second jack, a fan, a green LED on the supply, two holes
+LOAD_PARTS = {
+    "J1": (J2, "N female", ["RF", "GND"]), "R1": (R, "50R 500W", ["RF", "GND"]),
+    "R2": (R, "499R 2W", ["RF", "S1"]), "R3": (R, "499R 2W", ["S1", "TAP"]),
+    "R7": (R, "49.9R", ["TAP", "GND"]), "J2": (J2, "SMA TAP", ["TAP", "GND"]),
+    "J3": (J2, "12V IN", ["+12V", "GND"]), "J4": (J2, "FAN", ["+12V", "GND"]),
+    "R8": (R, "4.7k", ["+12V", "LED_A"]), "D3": ("Device:D", "GREEN", ["GND", "LED_A"]),
+    "H1": ("Mechanical:MountingHole_Pad", "M3", ["GND"]),
+    "H2": ("Mechanical:MountingHole_Pad", "M3", ["GND"]),
+}
+LOAD_TITLES = {"Power load": ["J1", "R1"], "Signal tap": ["J2", "R2", "R3", "R7"],
+               "Fan supply": ["J4"], "Power LED": ["D3", "R8"], "Mounting holes": ["H1", "H2"]}
+
+
+def _parts_board(tmp_path: Path, parts: dict) -> Path:
+    s = schlib.Sheet("b")
+    for i, (ref, (lib, value, nets)) in enumerate(parts.items()):
+        s.add_component(lib, ref, value, (50.8 + 38.1 * (i % 5), 50.8 + 38.1 * (i // 5)))
+        s.wire_pins(ref, {str(k + 1): n for k, n in enumerate(nets)})
+    s.power_flag("+12V", (50.8, 177.8), sym="power:+12V")
+    s.power_flag("GND", (76.2, 177.8), sym="power:GND")
+    return s.save(tmp_path, readable=False)
+
+
+def test_a_load_its_tap_a_fan_and_the_holes_are_titled(tmp_path):
+    got = _titles(_parts_board(tmp_path, LOAD_PARTS))
+    assert {k: got.get(k) for k in LOAD_TITLES} == LOAD_TITLES, got
+    assert "Power out" not in got            # the fan's jack has one title
+
+
+@pytest.mark.parametrize("change, gone", [
+    # a resistor of no stated power is not there to take any
+    ({"R1": (R, "50R", ["RF", "GND"])}, {"Power load", "Signal tap"}),
+    ({"R1": (R, "50R 2W", ["RF", "GND"])}, {"Power load", "Signal tap"}),
+    # the string ends on a part that is no connector, or has no foot
+    ({"J2": (R, "1k", ["TAP", "+12V"])}, {"Signal tap"}),
+    ({"R7": (R, "49.9R", ["TAP", "+12V"])}, {"Signal tap"}),
+    # two fans: which is the supply is not known
+    ({"J5": (J2, "FAN", ["+12V", "GND"])}, {"Fan supply"}),
+    ({"J4": (J2, "FANOUT", ["+12V", "GND"])}, {"Fan supply"}),
+    ({"D3": ("Device:D", "1N4148", ["GND", "LED_A"])}, {"Power LED"}),
+    ({"H2": None}, {"Mounting holes"}),
+])
+def test_a_near_miss_of_a_load_board_gets_no_title(tmp_path, change, gone):
+    parts = {k: v for k, v in {**LOAD_PARTS, **change}.items() if v}
+    got = _titles(_parts_board(tmp_path, parts))
+    assert not gone & set(got), got
+    assert set(LOAD_TITLES) - gone <= set(got), got
+
+
+def test_an_led_and_a_transistor_that_share_only_ground_are_no_driver(tmp_path):
+    """lite-main's Q14 and D2 were titled "LED driver"; both only sit on GND."""
+    q = ("Transistor_FET:Q_NMOS_GSD", "2N7002", ["GATE", "GND", "GND"])
+    parts = {**LOAD_PARTS, "Q1": q, "R9": (R, "10k", ["GATE", "+12V"]),
+             "D3": ("Device:LED", "LED", ["GND", "LED_A"])}
+    got = _titles(_parts_board(tmp_path, parts))
+    assert not [k for k in got if "driver" in k.lower()], got
+
+
+@pytest.mark.parametrize("lib, ref, value, port", [
+    ("Device:Fuse", "F1", "0.5A", True), ("Device:D", "D1", "SS34", True),
+    ("Device:L", "L1", "10u", True),
+    (R, "R1", "10k", False), ("Device:LED", "D1", "LED", False),
+])
+def test_a_rail_is_fed_through_series_parts_not_a_pull_up(tmp_path, lib, ref, value, port):
+    parts = {"J1": (J2, "IN", ["FEED", "GND"]), ref: (lib, value, ["FEED", "+12V"]),
+             "J4": (J2, "OUT", ["+12V", "GND"])}
+    sheet = sl.Sheet(_parts_board(tmp_path, parts))
+    net = next(n for n in sheet.nets if n.name() == "+12V")
+    assert {s.ref for s, _p in sl._rail_ports(sheet, net)} == {"J4"} | ({ref} if port else set())
+    assert bool(sl._rail_tie_nets(sheet)) is port
+
+
+def test_an_arrow_is_kept_by_a_run_along_its_foot_only():
+    arrow = dict(pin=(10, 20), mid=(10, 18.5),
+                 cells={(x, y) for x in range(9, 12) for y in range(17, 21)})
+    assert sl._at_foot(arrow, {(x, 20) for x in range(5, 15)})
+    assert not sl._at_foot(arrow, {(x, 19) for x in range(5, 15)})      # through the body
+    side = dict(pin=(10, 20), mid=(12, 20), cells={(x, y) for x in range(10, 14) for y in (19, 20, 21)})
+    assert sl._at_foot(side, {(10, y) for y in range(15, 25)})
+    assert not sl._at_foot(side, {(x, 20) for x in range(5, 15)})
+
+
+def test_a_diode_and_a_cap_with_an_arrow_each_are_tied_and_one_arrow_stays(tmp_path):
+    """rf-load's D1 stopped at its own +12V arrow beside C1's: the only clear
+    run passed the foot of both, and D1's own padding shut its pin in."""
+    s = schlib.Sheet("tie")
+    s.add_component(J2, "J1", "IN", (50.8, 50.8))
+    s.wire_pins("J1", {"1": "FEED", "2": "GND"})
+    s.add_component("Device:D", "D1", "SS34", (101.6, 101.6), rotation=270)
+    s.wire_pins("D1", {"1": "+12V", "2": "FEED"})
+    s.add_component(J2, "J4", "OUT", (152.4, 101.6))
+    s.wire_pins("J4", {"1": "+12V", "2": "GND"})
+    for ref in ("D1", "J4"):
+        s.power_symbol_at_pin(ref, "1", "power:+12V")
+    s.power_flag("GND", (76.2, 177.8), sym="power:GND")
+    path = s.save(tmp_path, readable=False)
+    sheet = sl.Sheet(path)
+    net = next(n for n in sheet.nets if n.name() == "+12V")
+    new = sl._rail_tie_step(path, net, set(), sl.RAIL_TIE_MAX)
+    assert new
+    before = sl.netlist(path)
+    n = path.read_text(encoding="utf-8").count('(lib_id "power:+12V")')
+    path.write_text(new, encoding="utf-8")
+    assert sl.netlist(path) == before
+    assert 1 <= new.count('(lib_id "power:+12V")') < n
+
+
+_CC24 = "Connector_Generic:Conn_02x12_Counter_Clockwise"      # 1-12 down the left, 24-13 the right
+
+
+def _cell_monitor(tmp_path: Path, change: dict | None = None) -> Path:
+    """A three-cell monitor: filters, shunt filter, supply, regulator, switch."""
+    c = "Device:C"
+    parts = {
+        "U1": (_CC24, "MON", ["VC3", "VC2", "VC1", "VC0", "GND", "SP", "SN", "WK", "NC1", "NC2",
+                              "NC3", "NC4", "SDA", "SCL", "SHUT", "GND", "GND", "GND", "GND",
+                              "GND", "GND", "GND", "REG", "VBAT"]),
+        "R1": (R, "20", ["CELL3", "VC3"]), "R2": (R, "20", ["CELL2", "VC2"]),
+        "R3": (R, "20", ["CELL1", "VC1"]), "R4": (R, "20", ["CELL0", "VC0"]),
+        "C1": (c, "220n", ["VC3", "VC2"]), "C2": (c, "220n", ["VC2", "VC1"]),
+        "C3": (c, "220n", ["VC1", "VC0"]),
+        "R5": (R, "100", ["SHP", "SP"]), "R6": (R, "100", ["SHN", "SN"]),
+        "C4": (c, "100n", ["SP", "SN"]),
+        "R7": (R, "100", ["VIN", "VBAT"]), "C5": (c, "1u", ["VBAT", "GND"]),
+        "C6": (c, "2.2u", ["REG", "GND"]), "R8": (R, "100k", ["SHUT", "GND"]),
+        "Q1": ("Transistor_FET:Q_NMOS_GSD", "2N7002", ["WAKE", "GND", "WK"]),
+        "R9": (R, "100k", ["WAKE", "GND"]),
+        "J1": ("Connector_Generic:Conn_01x10", "OUT",
+               ["CELL3", "CELL2", "CELL1", "CELL0", "SHP", "SHN", "VIN", "SPARE", "SDA", "SCL"]),
+        **(change or {})}
+    return _parts_board(tmp_path, parts)
+
+
+def _monitor_of(path: Path):
+    sheet = sl.Sheet(path)
+    return sheet, sl._layout_monitor(sheet, next(s for s in sheet.syms if s.ref == "U1"))
+
+
+def test_a_cell_monitor_is_drawn_with_a_wired_row_per_cell(tmp_path):
+    """bms-4s's AFE had its four cell filters in a bank of capacitors away
+    from the pins, every net joined by name alone."""
+    path = _cell_monitor(tmp_path)
+    before = sl.netlist(path)
+    text, _rep, _base = sl.redraw(sl.Sheet(path), crossless=True)
+    path.write_text(text, encoding="utf-8")
+    assert sl.netlist(path) == before
+    sheet = sl.Sheet(path)
+    at = {s.ref: s.at for s in sheet.syms}
+    rows = [at[f"R{k}"][1] for k in (1, 2, 3, 4)]
+    assert rows == sorted(rows) and len({at[f"R{k}"][0] for k in (1, 2, 3, 4)}) == 1
+    for k in (1, 2, 3):                 # each capacitor stands between its two rows
+        assert rows[k - 1] < at[f"C{k}"][1] < rows[k]
+        assert at[f"R{k}"][0] < at[f"C{k}"][0] < at["U1"][0]
+    for name in ("VC3", "VC2", "VC1", "VC0"):       # one drawing, so one name at most
+        assert len(re.findall(rf'label "{name}"', text)) <= 1, name
+    got = {name: sorted(s.ref for s in own) for name, own in sl._block_titles(sheet)}
+    assert got["Cell filter"] == ["C1", "C2", "C3", "R1", "R2", "R3", "R4"]
+    assert got["Current-sense filter"] == ["C4", "R5", "R6"]
+    assert got["Wake switch"] == ["Q1", "R9"]
+
+
+def test_asking_for_titles_moves_nothing(tmp_path):
+    sheet = sl.Sheet(_cell_monitor(tmp_path))
+    was = [(s.ref, s.new_at, s.mirror, s.body_box()) for s in sheet.syms]
+    sl._block_titles(sheet)
+    assert was == [(s.ref, s.new_at, s.mirror, s.body_box()) for s in sheet.syms]
+
+
+@pytest.mark.parametrize("change", [
+    {"C7": ("Device:C", "1n", ["VC2", "GND"])},             # a cap out of the ladder
+    {"R10": (R, "1M", ["VC1", "SDA"])},                     # a second way in to a cell pin
+    {"C3": ("Device:C", "220n", ["VC1", "GND"])},           # two filters are no string
+])
+def test_a_near_miss_of_a_cell_filter_is_laid_out_as_before(tmp_path, change):
+    path = _cell_monitor(tmp_path, change)
+    assert _monitor_of(path)[1] is None
+    before = sl.netlist(path)
+    path.write_text(sl.redraw(sl.Sheet(path), crossless=True)[0], encoding="utf-8")
+    assert sl.netlist(path) == before
+
+
+def test_a_name_along_a_wire_moves_with_its_block(tmp_path):
+    sheet, mon = _monitor_of(_cell_monitor(tmp_path))
+    net = next(n for n in sheet.nets if n.name() == "VC2")
+    b, out = sl.Block("a"), sl.Block("b")
+    b.ops.append(("name", net, (0.0, 0.0), None))
+    sl._put_block(out, b, 2.54, 5.08)
+    assert mon and out.ops == [("name", net, (2.54, 5.08), None)]
+
+
+def test_the_last_pins_capacitor_stands_at_that_pin(tmp_path):
+    """U301's C310 was drawn at the far end of the thermistor rows, then pulled
+    in under the chip with its ground's name on its own wire."""
+    path = _cell_monitor(tmp_path, {
+        "U1": (_CC24, "MON", ["VC3", "VC2", "VC1", "VC0", "GND", "SP", "SN", "WK", "NC1", "NC2",
+                              "NC3", "REG18", "SDA", "SCL", "SHUT", "GND", "GND", "GND", "GND",
+                              "GND", "GND", "GND", "REG", "VBAT"]),
+        "C8": ("Device:C", "2.2u", ["REG18", "GND"])})
+    before = sl.netlist(path)
+    sheet, mon = _monitor_of(path)
+    assert mon.tucked == ["C8"]
+    text, rep, _base = sl.redraw(sheet, crossless=True)
+    path.write_text(text, encoding="utf-8")
+    assert sl.netlist(path) == before and rep["tucked"] == ["C8"]
+    at = {s.ref: s.at for s in sl.Sheet(path).syms}
+    assert at["Q1"][0] < at["C8"][0] < at["U1"][0]      # the switch's run passes outside it
+    # no filter row or column in line with a pin's own wire
+    import schem_lint as sl_
+    sheet = sl.Sheet(path)
+    assert not sl_.gap_wires(sheet, sl_._segs(sheet))
+
+
+def _box(name: str, left: list, right: list) -> str:
+    """A library symbol: a box with (number, name) pins down each side."""
+    pins = []
+    for x, turn, side in ((-7.62, 0, left), (7.62, 180, right)):
+        for i, pin in enumerate(side):
+            if pin:
+                pins.append(f'(pin passive line (at {x} {round(5.08 - 2.54 * i, 2)} {turn}) (length 2.54)'
+                            f' (name "{pin[1]}" (effects (font (size 1.27 1.27))))'
+                            f' (number "{pin[0]}" (effects (font (size 1.27 1.27)))))')
+    foot = round(2.54 - 2.54 * max(len(left), len(right)), 2)
+    props = "".join(f'(property "{k}" "{v}" (at 0 {y} 0) (effects (font (size 1.27 1.27))))'
+                    for k, v, y in (("Reference", "U", 10.16), ("Value", name, foot - 2.54)))
+    return (f'(symbol "{name}" (exclude_from_sim no) (in_bom yes) (on_board yes) {props}'
+            f'(symbol "{name}_0_1" (rectangle (start -5.08 7.62) (end 5.08 {foot})'
+            f' (stroke (width 0.254) (type default)) (fill (type background))))'
+            f'(symbol "{name}_1_1" {" ".join(pins)}))')
+
+
+def _pinned(names: str) -> list:
+    return [tuple(t.split(":")) if t != "." else None for t in names.split()]
+
+
+def _front_board(tmp_path: Path, change: dict | None = None) -> Path:
+    """A guarded current input, a voltage input, a guard relay with its two
+    test pieces, and the converter both feed: electrometer's analog sheet."""
+    amp = ("1:+IN 2:GRD 3:IC 4:V-", "8:-IN 7:GRD 6:OUT 5:V+")
+    relay = ("1:COIL+ . . 8:COIL-", "3:COM1 2:NC1 4:NO1")
+    boxes = {"AMP": amp, "RLY": relay, "PLAIN": ("1:IN 2:BIAS", "."),
+             "RING": ("1:IN 2:GUARD 3:BIAS", "."), "JACK": (".", "1:SIG"),
+             "ADC": ("1:SCLK 2:CS 3:VSS 4:AIN2", "7:VDD 6:AIN0 5:AIN1"),
+             "ADC2": ("1:SCLK 2:CS 3:VSS", "7:VDD 6:AIN0 5:AIN1 4:AIN2")}
+    (tmp_path / "front.kicad_sym").write_text(
+        "(kicad_symbol_lib (version 20241209) (generator test)\n"
+        + "\n".join(_box(n, *map(_pinned, side)) for n, side in boxes.items()) + ")\n",
+        encoding="utf-8")
+    (tmp_path / "sym-lib-table").write_text(
+        '(sym_lib_table (version 7)\n (lib (name "front") (type "KiCad")'
+        ' (uri "${KIPRJMOD}/front.kicad_sym") (options "") (descr "")))\n', encoding="utf-8")
+    schlib.use_project_libs(tmp_path)
+    c = "Device:C"
+    parts = {
+        "U1": ("front:AMP", "AMP", ["GND", "GRD1", "GND", "GND", "+12V", "OUT1", "GRD1", "SUM"]),
+        "U2": ("front:AMP", "AMP", ["PH", "GRD2", "GND", "GND", "+12V", "OUT2", "GRD2", "OUT2"]),
+        "U3": ("front:ADC", "ADC", ["SCLK", "CS", "GND", "AIN2", "AIN1", "AIN0", "+12V"]),
+        "R1": (R, "100M", ["SUM", "OUT1"]), "C1": (c, "10p", ["SUM", "OUT1"]),
+        "J1": ("front:JACK", "IN", ["SUM_J"]), "R2": (R, "100k", ["SUM_J", "SUM"]),
+        "R3": (R, "100M", ["CAL", "SUM"]), "R4": (R, "100k", ["CAL_EN", "CAL"]),
+        "R5": (R, "100", ["CAL", "GND"]),
+        "CP1": ("front:PLAIN", "coupon", ["SUM", "BIAS_U"]),
+        "R6": (R, "10k", ["BIAS_U_EN", "BIAS_U"]), "R7": (R, "20k", ["BIAS_U", "GND"]),
+        "C2": (c, "1u", ["BIAS_U", "GND"]),
+        "CP2": ("front:RING", "coupon", ["SUM", "GRD_G", "BIAS_G"]),
+        "K1": ("front:RLY", "RLY", ["K1_COIL", "GRD1", "GRD_G", "BIAS_G", None, None, None, "GND"]),
+        "R8": (R, "10k", ["BIAS_G_EN", "BIAS_G"]), "R9": (R, "20k", ["BIAS_G", "GND"]),
+        "C3": (c, "1u", ["BIAS_G", "GND"]), "R10": (R, "10k", ["GRD1", "AIN2"]),
+        "R11": (R, "1k", ["OUT1", "AIN0"]), "C4": (c, "10n", ["AIN0", "GND"]),
+        "R12": (R, "1k", ["OUT2", "AIN1"]), "C5": (c, "10n", ["AIN1", "GND"]),
+        "J2": ("front:JACK", "PH", ["PH_J"]), "R13": (R, "100k", ["PH_J", "PH"]),
+        "C6": (c, "10p", ["PH", "GND"]),
+        "K2": ("front:RLY", "RLY", ["K2_COIL", "NC", "ZERO", "PH", None, None, None, "GND"]),
+        "R14": (R, "20k", ["TEST_EN", "ZERO"]), "R15": (R, "5.1k", ["ZERO", "GND"]),
+        **(change or {})}
+    s = schlib.Sheet("b")
+    for i, (ref, (lib, value, nets)) in enumerate(parts.items()):
+        s.add_component(lib, ref, value, (50.8 + 38.1 * (i % 9), 50.8 + 38.1 * (i // 9)))
+        s.wire_pins(ref, {str(k + 1): n for k, n in enumerate(nets) if n})
+    s.power_flag("+12V", (50.8, 215.9), sym="power:+12V")
+    s.power_flag("GND", (76.2, 215.9), sym="power:GND")
+    return s.save(tmp_path, readable=False)
+
+
+def _front_of(path: Path):
+    sheet = sl.Sheet(path)
+    return next((f for s in sheet.syms if (f := sl._layout_front(sheet, s))), None)
+
+
+def test_a_guarded_front_end_is_drawn_in_signal_order(tmp_path):
+    """electrometer's analog sheet had the follower's loop, the guard relay
+    and the voltage input each in a corner of its own, joined by name."""
+    path = _front_board(tmp_path)
+    before = sl.netlist(path)
+    path.write_text(sl.redraw(sl.Sheet(path), crossless=True)[0], encoding="utf-8")
+    assert sl.netlist(path) == before
+    sheet = sl.Sheet(path)
+    at = {s.ref: s.at for s in sheet.syms}
+    for row in (("J1", "R2", "U1", "R11", "U3"), ("J2", "R13", "U2", "R12"),
+                ("K1", "CP2", "R10")):               # each row reads left to right
+        assert [at[r][0] for r in row] == sorted(at[r][0] for r in row), row
+    assert at["U1"][1] < at["K1"][1] < at["U2"][1]
+    assert next(s for s in sheet.syms if s.ref == "U3").mirror == "y"
+    got = {name: sorted(s.ref for s in own) for name, own in sl._block_titles(sheet)}
+    assert {"Current input", "Current to voltage", "Leakage test pieces", "Guard switch",
+            "Voltage input", "Input zero check", "Voltage buffer", "Converter"} <= set(got), got
+    import schem_lint as sl_
+    assert len(sl_.gap_wires(sheet, sl_._segs(sheet))) <= 1
+
+
+def test_asking_for_a_front_ends_titles_moves_nothing(tmp_path):
+    sheet = sl.Sheet(_front_board(tmp_path))
+    was = [(s.ref, s.new_at, s.mirror, s.body_box()) for s in sheet.syms]
+    assert sl._block_titles(sheet)
+    assert was == [(s.ref, s.new_at, s.mirror, s.body_box()) for s in sheet.syms]
+
+
+@pytest.mark.parametrize("change", [
+    # the second amplifier has a gain, so it follows nothing
+    {"U2": ("front:AMP", "AMP", ["PH", "GRD2", "GND", "GND", "+12V", "OUT2", "GRD2", "FB"]),
+     "R16": (R, "1k", ["FB", "OUT2"])},
+    # one more part on the summing node than the drawing has a place for
+    {"R16": (R, "1G", ["SUM", "GND"])},
+    # the relay's guard contact goes elsewhere
+    {"K1": ("front:RLY", "RLY", ["K1_COIL", "GRD9", "GRD_G", "BIAS_G", None, None, None, "GND"])},
+    # a pin in use under the voltage's own, where its wire climbs
+    {"U3": ("front:ADC2", "ADC", ["SCLK", "CS", "GND", "AIN2", "AIN1", "AIN0", "+12V"])},
+    # nothing zeroes the voltage input
+    {"K2": ("front:RLY", "RLY", ["K2_COIL", "NC", "ZERO", "PH9", None, None, None, "GND"])},
+])
+def test_a_near_miss_of_a_front_end_is_laid_out_as_before(tmp_path, change):
+    assert _front_of(_front_board(tmp_path)) is not None
+    path = _front_board(tmp_path, change)
+    assert _front_of(path) is None
+
+
+def test_a_wired_front_end_is_redrawn_only_where_no_count_is_worse(tmp_path, monkeypatch, capsys):
+    """The site's copy of a sheet somebody wired keeps the old drawing unless
+    the new one is no worse in any count."""
+    path = _front_board(tmp_path)
+    before = sl.netlist(path)
+    was = path.read_text(encoding="utf-8")
+    seen = []
+
+    def measure(_lint, _path, _cli):        # the old drawing, then the new
+        seen.append(1)
+        return {"words": len(seen), "text_wire": 0 if len(seen) == 1 else 1}
+
+    monkeypatch.setattr(sl, "_measure", measure)
+    assert sl._front_redrawn(path, path, before, 9000, 99) == (None, 9000)
+    assert path.read_text(encoding="utf-8") == was
+    assert "text_wire" in capsys.readouterr().err
+    assert len(seen) > 1                    # from here on every count is the same
+    rep, _base = sl._front_redrawn(path, path, before, 9000, 99)
+    assert "Voltage buffer" in rep["titles"]
+    assert path.read_text(encoding="utf-8") != was and sl.netlist(path) == before
+    # a sheet with no such part on it is not touched, or even measured
+    other = _parts_board(tmp_path / "o", {"R1": (R, "1k", ["+12V", "GND"])})
+    assert sl._front_redrawn(other, other, {}, 9000, 0) == (None, 9000)
 
 
 @pytest.mark.parametrize("name,ground", [
