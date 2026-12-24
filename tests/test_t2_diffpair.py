@@ -367,6 +367,72 @@ def test_diffpair_impedance_miss_is_flagged(tmp_path_factory):
     assert len(hit) == 1 and hit[0]["severity"] == "error"
 
 
+def _pour(layer, x0, y0, x1, y1) -> str:
+    pts = f"(pts (xy {x0} {y0}) (xy {x1} {y0}) (xy {x1} {y1}) (xy {x0} {y1}))"
+    return (f'  (zone (net "GND") (layer "{layer}") (hatch edge 0.5)\n'
+            f'    (connect_pads (clearance 0.2)) (min_thickness 0.2)\n'
+            f'    (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3))\n'
+            f'    (polygon {pts})\n'
+            f'    (filled_polygon (layer "{layer}") {pts}))\n')
+
+
+def _four_layer_pair(tmp_path_factory, name, pours):
+    text = f"""(kicad_pcb
+  (version 20260206) (generator "test")
+  (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal)
+    (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (setup (stackup
+    (layer "F.Cu" (type "copper") (thickness 0.035))
+    (layer "dielectric 1" (type "prepreg") (thickness 0.1) (epsilon_r 4.3))
+    (layer "In1.Cu" (type "copper") (thickness 0.015))
+    (layer "dielectric 2" (type "core") (thickness 0.3) (epsilon_r 4.3))
+    (layer "In2.Cu" (type "copper") (thickness 0.015))
+    (layer "dielectric 3" (type "prepreg") (thickness 0.1) (epsilon_r 4.3))
+    (layer "B.Cu" (type "copper") (thickness 0.035))))
+  (gr_rect (start 0 0) (end 20 10) (stroke (width 0.1)) (fill no)
+    (layer "Edge.Cuts"))
+{seg(2, 5, 18, 5, net="/D_P", w=0.3)}{seg(2, 5.6, 18, 5.6, net="/D_N", w=0.3)}{pours})
+"""
+    p = tmp_path_factory.mktemp(name) / f"{name}.kicad_pcb"
+    p.write_text(text, encoding="utf-8")
+    _, facts = check_diffpair.check_pair(geom.load_board(p),
+                                         {"p": "/D_P", "n": "/D_N"})
+    return facts["impedance"]
+
+
+def _z(h):
+    return check_diffpair.impedance.field_microstrip(0.3, h, 0.035, 4.3, 0.3)["zdiff"]
+
+
+def test_diffpair_impedance_uses_the_plane_under_a_cut(tmp_path_factory):
+    below = _pour("In2.Cu", 0, 0, 20, 10)
+    over = _four_layer_pair(tmp_path_factory, "zover",
+                            _pour("In1.Cu", 0, 0, 20, 10) + below)
+    assert over["reference_layer"] == "In1.Cu"
+    assert over["zdiff_ohm"] == pytest.approx(_z(0.1), rel=1e-3)
+    # In1 pours on both sides only: the pair looks through to In2
+    cut = _four_layer_pair(tmp_path_factory, "zcut",
+                           _pour("In1.Cu", 0, 0, 20, 4) + _pour("In1.Cu", 0, 6.6, 20, 10)
+                           + below)
+    assert cut["reference_layer"] == "In2.Cu" and cut["reference_share"] == 1.0
+    assert cut["zdiff_ohm"] == pytest.approx(_z(0.4), rel=1e-3)
+    assert cut["layers"]["F.Cu"]["zdiff_ohm"] == cut["zdiff_ohm"]
+
+
+@pytest.mark.parametrize("name,pours", [
+    ("znone", ""),                                       # nothing poured yet
+    ("zdeep", _pour("In2.Cu", 0, 0, 20, 10)),            # neighbour not poured
+    ("zshort", _pour("In1.Cu", 0, 0, 20, 4.9)            # a cut too narrow
+     + _pour("In2.Cu", 0, 0, 20, 10)),
+    ("zempty", _pour("In1.Cu", 0, 0, 20, 4)),            # a cut over nothing
+    ("zpart", _pour("In1.Cu", 0, 0, 12, 10)              # cut for a third of it
+     + _pour("In2.Cu", 0, 0, 20, 10))])
+def test_diffpair_impedance_keeps_the_neighbour(tmp_path_factory, name, pours):
+    z = _four_layer_pair(tmp_path_factory, name, pours)
+    assert z["zdiff_ohm"] == pytest.approx(_z(0.1), rel=1e-3)
+
+
 # ---- DC Kelvin / low-frequency sense pairs (raised-hwde-model-gaps-pcb0026 c)
 
 def _skewed_pair(tmp_path_factory, name, extra=""):

@@ -197,6 +197,8 @@ Consumers per key (script -> phase):
   "diff_pairs": [{
     "p": "/USB_DP", "n": "/USB_DM", "base": "USB",
     "impedance_ohm": 90,             // differential target
+    // (an outer pair is solved over the first plane poured under it: a
+    // neighbour plane cut away along the run is skipped. Refill zones first)
     // gap_mm is centre to centre, NOT the edge gap: track width + edge gap
     // (0.3132 + 0.2104 here). Leave it out to use the pair rules_gen solves;
     // a smaller one draws the pair under its diff_pair_gap rule (for names
