@@ -296,7 +296,7 @@ def _direct(a, b, surf: Surface, limit: float):
     best: tuple = (None, [])
     for src, dst in ((a, b), (b, a)):
         pts, ds = _near_samples(src, dst, limit)
-        for i in np.argsort(ds)[:MAX_SAMPLES]:
+        for i in np.argsort(ds):        # all: the nearest may all be blocked
             d = float(ds[i])
             if best[0] is not None and d >= best[0]:
                 break

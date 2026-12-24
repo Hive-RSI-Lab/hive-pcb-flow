@@ -730,3 +730,19 @@ def test_near_samples_are_the_boundary_in_reach():
     assert {(10.0, 0.0), (10.0, 10.0), (6.0, 4.0), (6.0, 6.0)} <= {tuple(p) for p in pts}
     assert pts[:, 0].min() >= 5 - 1e-9
     assert not len(ci._near_samples(src, dst, 1.0)[0])
+
+
+def test_a_clear_gap_past_metres_of_slotted_edge_is_found(tmp_path):
+    """Five long pairs 3 mm apart with slots between, and one bare pair 5 mm
+    apart: thousands of nearer points are blocked before the one that counts."""
+    body = ""
+    for y in range(0, 70, 14):
+        body += (zone("GND_A", 0, y, 280, y + 4) + zone("GND_B", 0, y + 7, 280, y + 11)
+                 + slot(-3, y + 5, 283, y + 6) + slot(-3, y + 12, 283, y + 13))
+    body += zone("GND_A", 20, 90, 40, 100) + zone("GND_B", 20, 105, 40, 115)
+    pcb = board(tmp_path, body)
+    pcb.write_text(pcb.read_text(encoding="utf-8").replace(
+        "(start -50 -50) (end 50 50)", "(start -40 -40) (end 320 150)"), encoding="utf-8")
+    viols, facts = ci.check(pcb, iso(barrier={"min_creepage_mm": 6.0, "working_v_rms": 50}))
+    assert facts_layer(facts)["creepage_mm"] == pytest.approx(5.0, abs=0.01)
+    assert "iso_creepage" in kinds(viols)

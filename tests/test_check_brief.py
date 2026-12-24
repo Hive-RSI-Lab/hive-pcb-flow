@@ -691,6 +691,11 @@ def test_repeated_words_take_no_time(tmp_path, said):
     "- 2.0\" TFT on J2. Size 51.8 x 36.2 mm.",
     "- The mounting plate is steel. 6 x M3 holes.",
     "The bracket is steel. 6 x M3 mounting holes.",
+    "- The camera module plugs into J3. Outline 25 x 24 mm, hard.",
+    "- The enclosure is a Hammond 1455. Outline 120 x 80 mm, HARD.",
+    "- The enclosure is a Hammond 1455. Outline 30 x 20 mm, HARD. 6 x M3 mounting holes.",
+    "- No case yet, the box is a Hammond 1455. Size 120 x 80 mm.",
+    "- No-name LCD on J2. Size 51 x 36 mm.",
 ])
 def test_a_size_under_or_after_another_thing_is_listed(tmp_path, lines):
     found, left = judge(tmp_path, lines, sec=5)
@@ -734,3 +739,19 @@ def test_a_part_number_with_a_voltage_in_it(line, fails):
     vios, _, _ = cb.judge_counts({"U2": ["AMS1117-3.3", "SOT-223-3_TabPin2"]},
                                  cb.rows(), at, said, cb.in_place(cb.above(text), at))
     assert [v["kind"] for v in vios] == ["brief_part_count"] * fails
+
+
+@pytest.mark.parametrize("line, values", [
+    ("Two AMS1117-3.3 regulators.", ["AMS1117"]),
+    ("Two AMS1117-3.3 regulators.", ["AMS1117 3.3V"]),
+    ("Two AMS1117-3.3 regulators.", ["AMS1117-5.0"]),
+    ("Two AMS1117-3.3 regulators.", ["AMS1117-3.3", "AMS1117-3V3"]),
+    ("Two AMS1117-3.3 regulators.", ["AMS1117-3.3", "AMS1117-33"]),
+    ("Two TPS7A02-3.3 LDOs.", ["TPS7A0233PDBVR"]),
+    ("AMS1117-3.3, two of them.", ["AMS1117"]),
+])
+def test_a_voltage_written_another_way_is_listed(line, values):
+    parts = {f"U{i}": [v, "SOT-223-3_TabPin2"] for i, v in enumerate(values, 2)}
+    vios, _, left = cb.judge_counts(parts, cb.rows(), 5, line)
+    assert not vios
+    assert left or cb.unread(line, cb.rows(), {}, parts)

@@ -242,13 +242,15 @@ _ABOVE = re.compile(_OVER % (r"|inputs?|outputs?|i/?o|sensors?|sensing|thermocou
 _PART = re.compile(r"\b(?:connectors?|terminals?|chip)\b", re.I)
 # a sentence about another thing: what it opens with, or what the board goes into
 _OTHER = re.compile(
-    r"(?!no\b|without\b|[\w-]+\s*:\s*none\b)(?:(?:the|an?|its|this|our)\s+)?"
+    r"(?!(?:(?:no|without)\s+(?:an?\s+)?(?:[\w-]+\s+)?[\w-]+|[\w-]+\s*:\s*none)[\s.]*$)"
+    r"(?:(?:the|an?|its|this|our)\s+)?"
     r"(?:[\w.\"-]+\s+){0,2}?(?:enclosure|module|plate|bracket|breakout|camera|motor|box|case|housing"
     r"|cabinet|lid|panel|LCD|OLED|TFT|display|screen|heat-?sink|PLC|backplane"
     r"|motherboard|carrier|relay|SSR|transformer|battery|adapter|power\s+supply|PSU"
     r"|fan|antenna|keypad|probe)\b(?!\s+(?:connector|header|terminal|input|output"
     r"|driver|drive|holder)s?\b)|.*\b(?:plugs?|slots?|clips?)\s+(?:in|on)to\b", re.I)
-_OWN = re.compile(r"(?:(?:the|this)\s+)?(?:board|pcb)\b|outline\b.*\bhard\b", re.I)
+_OWN = re.compile(r"(?:(?:the|this)\s+)?(?:board|pcb)\b", re.I)
+_OWN_ITEM = re.compile(_OWN.pattern + r"|outline\b.*\bhard\b", re.I)    # opens an item
 
 
 def above(text: str) -> dict[int, tuple[list[str], list[str]]]:
@@ -334,9 +336,10 @@ def after_other(text: str) -> set[tuple[int, str]]:
         k, words = blocks.get(line, 0), " ".join(re.sub(
             r"^\s*(?:[-*+]|\d+[.)])\s+|[*_]", " ", said).split())
         was = about.get(k, about.get(led.get(k, 0), False))
-        if was and not _OWN.match(words):
+        was = was and not (_OWN if k in about else _OWN_ITEM).match(words)
+        if was:
             out.add((line, said))
-        about[k] = bool(_OTHER.match(words)) or was and not _OWN.match(words)
+        about[k] = bool(_OTHER.match(words)) or was
     return out
 
 
@@ -583,6 +586,17 @@ _MPN = re.compile(_N + r"(?P<adj>(?:[a-z]+\s+)?)(?P<pn>[A-Z][A-Z0-9-]*\d[A-Z0-9-
                   r"(?![\w/]|\.\w|\s*(?:mm|V|A|pins?|ways?)\b)")
 
 
+def valued(parts: dict, pn: str) -> list[str]:
+    """The parts whose value starts with this part number."""
+    return sorted(r for r, names in parts.items()
+                  if names[0].upper().startswith(pn.upper()))
+
+
+def stem(pn: str) -> str:
+    """AMS1117-3.3 -> AMS1117: a board may write the voltage as 3V3 or 33."""
+    return re.sub(r"-\d\.\d+$", "", pn)
+
+
 def counted(said: str, m: re.Match) -> bool:
     return bool(_ADJ.fullmatch(m["adj"])) and plain(said, m, _COUNT_TAIL)
 
@@ -609,9 +623,12 @@ def judge_counts(parts: dict, table: list[dict], line: int, said: str,
     for m in _MPN.finditer(said):
         if len(m["pn"]) < 5:
             continue
-        refs = sorted(r for r, names in parts.items()
-                      if names[0].upper().startswith(m["pn"].upper()))
-        if refs:            # a part the design swapped for another is no count
+        refs, kin = valued(parts, m["pn"]), valued(parts, stem(m["pn"]))
+        if len(refs) < number(m["n"]) and len(kin) > len(refs):
+            left.append(f"requirements.md:{line}: {number(m['n'])} x {m['pn']}: "
+                        f"{', '.join(kin)} may be that part at this or another "
+                        f"voltage: \"{said[:160]}\"")
+        elif refs:          # a part the design swapped for another is no count
             short(m["pn"], number(m["n"]), len(refs), refs,
                   there and counted(said, m))
     for row in table:
@@ -783,7 +800,7 @@ def unread(said: str, table: list[dict], facts: dict, parts: dict) -> list[str]:
     if _SOME.search(rest):
         out += [pn for pn in dict.fromkeys(_PN.findall(said))
                 if pn not in read and re.search(r"\d", pn)
-                and any(n[0].upper().startswith(pn) for n in parts.values())]
+                and valued(parts, stem(pn))]
     return out
 
 
