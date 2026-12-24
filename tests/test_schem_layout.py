@@ -3717,10 +3717,11 @@ def _box(name: str, left: list, right: list) -> str:
                             f' (name "{pin[1]}" (effects (font (size 1.27 1.27))))'
                             f' (number "{pin[0]}" (effects (font (size 1.27 1.27)))))')
     foot = round(2.54 - 2.54 * max(len(left), len(right)), 2)
+    top = 8.13 if name.startswith("ADC") else 7.62      # an outline off the grid
     props = "".join(f'(property "{k}" "{v}" (at 0 {y} 0) (effects (font (size 1.27 1.27))))'
                     for k, v, y in (("Reference", "U", 10.16), ("Value", name, foot - 2.54)))
     return (f'(symbol "{name}" (exclude_from_sim no) (in_bom yes) (on_board yes) {props}'
-            f'(symbol "{name}_0_1" (rectangle (start -5.08 7.62) (end 5.08 {foot})'
+            f'(symbol "{name}_0_1" (rectangle (start -5.08 {top}) (end 5.08 {foot})'
             f' (stroke (width 0.254) (type default)) (fill (type background))))'
             f'(symbol "{name}_1_1" {" ".join(pins)}))')
 
@@ -3739,7 +3740,9 @@ def _front_board(tmp_path: Path, change: dict | None = None, power: tuple = ()) 
              "SENS": ("1:SDA 2:SCL", "4:VSS 3:VDD"),
              "ADC": ("1:SCLK 2:CS 3:VSS 4:AIN2", "7:VDD 6:AIN0 5:AIN1"),
              "ADC2": ("1:SCLK 2:CS 3:VSS", "7:VDD 6:AIN0 5:AIN1 4:AIN2"),
-             "ADC3": ("1:SCLK 2:CS 3:VSS 4:AIN2", "8:DGND 7:VDD 6:AIN0 5:AIN1")}
+             "ADC4": ("1:SCLK 2:CS 3:VSS", "7:VDD 4:AIN2 6:AIN0 5:AIN1"),
+             "ADC3": ("1:SCLK 2:CS 3:VSS 4:AIN2", "8:DGND 7:VDD 6:AIN0 5:AIN1"),
+             "ADC5": ("1:SCLK 2:CS 3:VSS 8:REF 4:AIN2", "7:VDD 6:AIN0 5:AIN1")}
     (tmp_path / "front.kicad_sym").write_text(
         "(kicad_symbol_lib (version 20241209) (generator test)\n"
         + "\n".join(_box(n, *map(_pinned, side)) for n, side in boxes.items()) + ")\n",
@@ -3798,15 +3801,70 @@ def test_a_guarded_front_end_is_drawn_in_signal_order(tmp_path):
     sheet = sl.Sheet(path)
     at = {s.ref: s.at for s in sheet.syms}
     for row in (("J1", "R2", "U1", "R11", "U3"), ("J2", "R13", "U2", "R12"),
-                ("K1", "CP2", "R10")):               # each row reads left to right
+                ("K1", "CP2", "U3", "R10")):               # each row reads left to right
         assert [at[r][0] for r in row] == sorted(at[r][0] for r in row), row
     assert at["U1"][1] < at["K1"][1] < at["U2"][1]
     assert next(s for s in sheet.syms if s.ref == "U3").mirror == "y"
     got = {name: sorted(s.ref for s in own) for name, own in sl._block_titles(sheet)}
-    assert {"Current input", "Current to voltage", "Leakage test pieces", "Guard switch",
+    # a test piece's title is its own, not shared with the parts that bias it
+    assert (got["Guard test"], got["Guard switch"], got["Guard reading"]) \
+        == (["CP2"], ["K1"], ["R10"]), got
+    assert got["Leak test"] == ["CP1"]
+    assert got["Leak test bias"] and got["Guard test bias"]
+    assert {"Current input", "Current to voltage",
             "Voltage input", "Input zero check", "Voltage buffer", "Converter"} <= set(got), got
     import schem_lint as sl_
     assert len(sl_.gap_wires(sheet, sl_._segs(sheet))) <= 1
+
+
+@pytest.mark.parametrize("part, beside", [("ADC", True), ("ADC4", False)])
+def test_a_guards_resistor_stands_at_the_converter_pin_that_reads_it(tmp_path, part, beside):
+    """electrometer's R211 stood by the amplifier, joined to the converter by
+    name across the page. A pin among the signals' own has no room for it."""
+    path = _front_board(tmp_path, {"U3": (f"front:{part}", "ADC", [
+        "SCLK", "CS", "GND", "AIN2", "AIN1", "AIN0", "+12V"])})
+    before = sl.netlist(path)
+    path.write_text(sl.redraw(sl.Sheet(path), crossless=True)[0], encoding="utf-8")
+    assert sl.netlist(path) == before
+    sheet = sl.Sheet(path)
+    adc, r = (next(s for s in sheet.syms if s.ref == ref) for ref in ("U3", "R10"))
+    tip = sl._local_pin(adc, next(p for p in adc.pins if p.num == "4"), adc.at)
+    near = min((sl._local_pin(r, p, r.at) for p in r.pins), key=lambda e: e[0])
+    assert (near[1] == tip[1] and 0 < near[0] - tip[0] < 30) is beside
+    joined = any({sl.cell(tip), sl.cell(near)} <= {sl.cell(p) for p in run}
+                 for run in _wire_runs(sheet))
+    assert joined is beside
+
+
+def _name_gap(sheet, path, at, name: str) -> float:
+    """From a name's text to the nearest wire or part of another net."""
+    import schem_lint as lint
+    w, h = sl.text_w(name), 1.27
+    turned = re.search(rf'\(label "{name}" \(at {at[0]:g} {at[1]:g} (\d+)\)', path.read_text())[1]
+    box = (at[0], at[1] - h, at[0] + w, at[1]) if turned == "0" else (at[0] - h, at[1] - w, *at)
+    own = next(run for run in _wire_runs(sheet) if (round(at[0], 2), round(at[1], 2)) in run)
+    others = [(min(g[0], g[2]), min(g[1], g[3]), max(g[0], g[2]), max(g[1], g[3]))
+              for g in lint._segs(sheet) if (round(g[0], 2), round(g[1], 2)) not in own]
+    others += [s.body_box(s.at) for s in sheet.syms if s.is_power or not s.ref.startswith("R20")]
+    return min(math.hypot(max(o[0] - box[2], box[0] - o[2], 0), max(o[1] - box[3], box[1] - o[3], 0))
+               for o in others)
+
+
+def test_a_front_ends_ground_names_stand_clear_of_what_is_beside_them(tmp_path):
+    """electrometer's GND_S stood against the buffer's wire at the ground link,
+    and under the -2V5A symbol of the next pin at the converter."""
+    path = _front_board(tmp_path, {
+        "U3": ("front:ADC5", "ADC",
+               ["SCLK", "CS", "GND", "AIN2", "AIN1", "AIN0", "+12V", "GND_S"]),
+        "R20": (R, "0R", ["GND_S", "GND"])})
+    before = sl.netlist(path)
+    path.write_text(sl.redraw(sl.Sheet(path), crossless=True)[0], encoding="utf-8")
+    assert sl.netlist(path) == before
+    sheet = sl.Sheet(path)
+    spots = [(float(x), float(y)) for x, y in
+             re.findall(r'\(label "GND_S" \(at (\S+) (\S+) ', path.read_text(encoding="utf-8"))]
+    assert len(spots) == 2
+    assert all(_name_gap(sheet, path, at, "GND_S") >= sl.STUB - 0.01 for at in spots), spots
 
 
 @pytest.mark.parametrize("both", [False, True])   # the converter on both grounds
@@ -3850,6 +3908,19 @@ _SHARED = {"U4": ("front:SENS", "SHT40", ["SDA", "SCL", "+5V", "GND"]),
            "R20": (R, "10k", ["+5V", "CS"])}
 
 
+def _wire_runs(sheet) -> list[set]:
+    """The points of each set of wires that meet end to end."""
+    import schem_lint as lint
+    runs: list[set] = []
+    for g in lint._segs(sheet):
+        run = {(round(g[0], 2), round(g[1], 2)), (round(g[2], 2), round(g[3], 2))}
+        for r in [r for r in runs if r & run]:
+            runs.remove(r)
+            run |= r
+        runs.append(run)
+    return runs
+
+
 def test_a_front_ends_pull_up_and_sensor_stand_with_what_they_serve(tmp_path):
     """electrometer's R213 holds the converter's chip select and stood in the
     humidity sensor's column, with both chips' capacitors under it, untitled."""
@@ -3867,17 +3938,38 @@ def test_a_front_ends_pull_up_and_sensor_stand_with_what_they_serve(tmp_path):
     # one capacitor each: the converter's under it, the sensor's with the sensor
     got = {name: sorted(s.ref for s in own) for name, own in sl._block_titles(sheet)}
     assert got["Converter"] == ["R20", "U3"]
-    assert got["Supply capacitors"] == ["C22"] and got["Humidity sensor"] == ["C23", "U4"]
-    u4, c23 = part["U4"].at, part["C23"].at
-    assert abs(c23[0] - u4[0]) + abs(c23[1] - u4[1]) < 50
+    # (by a title of its own: with the amplifiers' it did not say whose it is)
+    assert got["Converter U3 supply"] == ["C22"] and got["Humidity sensor"] == ["C23", "U4"]
+    assert "Supply capacitors" not in got
+    # wired to the supply's pin, on the side the signals come in
+    c22 = part["C22"]
+    vdd = sl._local_pin(adc, next(p for p in adc.pins if p.num == "7"), adc.at)
+    assert 0 < vdd[0] - c22.at[0] < 40 and 0 < vdd[1] - c22.at[1] < 20
+    assert any({sl.cell(vdd), sl.cell(sl._local_pin(c22, c22.pins[0], c22.at))} <= {
+        sl.cell(p) for p in run} for run in _wire_runs(sheet))
+    assert sl._lift_feet(path, path, before) == 0
+    # the sensor stands over the converter, its supply's row over its ground,
+    # both wired to the capacitor across them
+    u4, c23 = part["U4"], part["C23"]
+    pins = {p.name: sl._local_pin(u4, p, u4.at) for p in u4.pins}
+    ends = sorted((sl._local_pin(c23, p, c23.at) for p in c23.pins), key=lambda p: p[1])
+    assert pins["VDD"][1] == ends[0][1] < pins["VSS"][1] < ends[1][1] < adc.body_box()[1]
+    nodes = [{sl.cell(p) for p in seg} for seg in _wire_runs(sheet)]
+    for pin, end in zip(("VDD", "VSS"), ends):
+        assert any({sl.cell(pins[pin]), sl.cell(end)} <= n for n in nodes), pin
+    # and one supply and one ground symbol there: a second pair on the pins'
+    # own ends stood in those wires
+    near = [q.value for n in sheet.nets for q in n.power
+            if pins["VDD"][0] - 1 < q.at[0] < ends[0][0] + 6 and q.at[1] < ends[1][1] + 6]
+    assert sorted(near) == ["+5V", "GND"]
     import schem_lint as sl_
     # (this small board has one gap at its op amp, with or without the pull-up)
     assert not [g for g in sl_.gap_wires(sheet, sl_._segs(sheet)) if g[2] > adc.at[0]]
 
 
 @pytest.mark.parametrize("change, gone", [
-    ({"C23": ("Device:C", "1u", ["+5V", "GND"])}, "Supply capacitors"),      # whose is whose?
-    ({"C24": ("Device:C", "100n", ["+5V", "GND"])}, "Supply capacitors"),    # one too many
+    ({"C23": ("Device:C", "1u", ["+5V", "GND"])}, "Converter U3 supply"),      # whose is whose?
+    ({"C24": ("Device:C", "100n", ["+5V", "GND"])}, "Converter U3 supply"),    # one too many
     ({"U4": ("front:SENS", "TMP99", ["SDA", "SCL", "+5V", "GND"])}, "Humidity sensor"),
 ])
 def test_a_shared_supply_in_doubt_gets_no_title(tmp_path, change, gone):
@@ -3885,6 +3977,15 @@ def test_a_shared_supply_in_doubt_gets_no_title(tmp_path, change, gone):
     got = {name: sorted(s.ref for s in own) for name, own in sl._block_titles(sl.Sheet(path))}
     assert "Humidity sensor" not in got and "Converter" in got
     assert gone not in got
+
+
+def test_a_sensor_whose_supply_pins_do_not_fit_is_left_to_the_packing(tmp_path):
+    """SCL and VDD swapped: the supply is on the left, so no wires over it."""
+    path = _front_board(tmp_path, {**_SHARED, "U4": ("front:SENS", "SHT40",
+                                                     ["SDA", "+5V", "SCL", "GND"])}, power=("+5V",))
+    front = _front_of(path)
+    assert "Humidity sensor" in [name for name, _own in front.groups]
+    assert not {"U4", "C23"} & {s.ref for s in front.b.syms}
 
 
 def test_asking_for_a_front_ends_titles_moves_nothing(tmp_path):

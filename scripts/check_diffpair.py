@@ -23,9 +23,12 @@ Per pair (from constraints.json["diff_pairs"], else auto-discovered by name):
    +1 mm at one bend and -1 mm at the next ends at skew 0 but carries 1 mm of
    phase error in between. The excursion that runs into the far end and is
    no bigger than the end skew is the end skew itself (diffpair_skew's);
- - IMPEDANCE as drawn: the pair's dominant width and its median edge gap on
-   its main layer, solved by lib/impedance.py's 2D field solver against the
-   board's own stackup (coated microstrip outside, stripline inside). An
+ - IMPEDANCE as drawn on the main layer: each stretch of one width and edge
+   gap solved by lib/impedance.py's 2D field solver against the board's own
+   stackup (coated microstrip outside, stripline inside), and the stretches
+   put in series by length, so spread-out ends count for what they are.
+   width_mm and gap_mm are the longest stretch's; stretches lists them all
+   when there is more than one. An
    outer pair is solved over the first poured plane that is really under it,
    so a neighbour plane cut away along the run (a keepout, to let the wires
    be wide) is skipped; reference_layer and reference_share name the plane
@@ -704,8 +707,7 @@ def check_pair(bg: geom.BoardGeom, spec: dict):
             violations.append(violation(
                 SCRIPT, "error" if abs(miss) > 2 * tol else "warning", rep_pt, None,
                 p, [], f"diff pair {p}/{n} is {zinfo['zdiff_ohm']:.1f} ohm as drawn "
-                f"(width {zinfo['width_mm']} mm, gap {zinfo['gap_mm']} mm on "
-                f"{zinfo['signal_layer']}); target {float(target):g} ohm +/-{tol:g}%",
+                f"({as_drawn(zinfo)}); target {float(target):g} ohm +/-{tol:g}%",
                 SCRIPT, **{**common, "kind": "diffpair_impedance",
                            "target_ohm": float(target), "miss_pct": checklib.rnd(miss),
                            **zinfo}))
@@ -922,12 +924,111 @@ def layer_zdiff(bg, layer: str, w: float, s: float,
     return impedance.field_stripline(w, hb, hf, t, eb, ef, s)["zdiff"], "stripline"
 
 
+STRETCH_GAP_CAP_MM = 3.0      # past this edge gap the two wires no longer couple
+STRETCH_MIN_SHARE = 0.03      # a shorter stretch joins the nearest longer one
+
+
+def _gap_bin(s: float) -> float:
+    return round(s, 2) if s < 0.5 else round(s, 1)
+
+
+def stretches(tracks_p, tracks_n, breakout=None, max_c2c=None) -> list[dict]:
+    """A pair's run on ONE layer cut by local width and edge gap, longest
+    first: [{width_mm, gap_mm, length_mm}], length_mm being the pair's (half
+    of both wires' copper). Copper inside `breakout` or with its partner
+    beyond max_c2c is left out; a stretch under STRETCH_MIN_SHARE of the run
+    (a corner, a neck) counts with the nearest longer one."""
+    bins: dict[tuple, list] = {}
+    for own, other in ((tracks_p, tracks_n), (tracks_n, tracks_p)):
+        partner = unary_union([t.shape for t in other])
+        for t in own:
+            w = round(t.width, 4)
+            for sl, c2c, pt in sample_gaps(t.shape, partner, with_points=True):
+                s = c2c - w
+                if (s <= 0.01 or (max_c2c is not None and c2c > max_c2c)
+                        or (breakout is not None and breakout.contains(pt))):
+                    continue
+                s = min(s, STRETCH_GAP_CAP_MM)
+                row = bins.setdefault((w, _gap_bin(s)), [0.0, 0.0])
+                row[0] += sl / 2.0
+                row[1] += sl / 2.0 * s
+    total = sum(row[0] for row in bins.values())
+    if not total:
+        return []
+    keep = {k: list(v) for k, v in bins.items() if v[0] >= STRETCH_MIN_SHARE * total}
+    if not keep:
+        k = max(bins, key=lambda k: bins[k][0])
+        keep = {k: list(bins[k])}
+    gap = {k: v[1] / v[0] for k, v in keep.items()}
+    for (w, g), row in bins.items():
+        if (w, g) not in keep:
+            keep[min(keep, key=lambda k: abs(k[0] - w) + abs(k[1] - g))][0] += row[0]
+    return [{"width_mm": k[0], "gap_mm": round(gap[k], 4), "length_mm": v[0]}
+            for k, v in sorted(keep.items(), key=lambda kv: -kv[1][0])]
+
+
+def solve_stretches(bg, layer, rows, ref) -> tuple[float | None, str]:
+    """(Zdiff, model) of the whole run, zdiff_ohm written into each row. The
+    stretches are in series, so their inductances (Z x length) and their
+    capacitances (length / Z) add: Z = sqrt(sum(Z l) / sum(l / Z)). One
+    median gap over the run names a cross-section the board may not have: a
+    USB pair tight for half its length and 1.9 mm apart at its protection
+    part read 106 ohm, with 90 in one half and 111 in the other."""
+    ind = cap = 0.0
+    model = ""
+    for r in rows:
+        z, model = layer_zdiff(bg, layer, r["width_mm"], r["gap_mm"], ref)
+        if z is None:
+            return None, ""
+        ind += z * r["length_mm"]
+        cap += r["length_mm"] / z
+        r["zdiff_ohm"] = checklib.rnd(z)
+    return (ind / cap) ** 0.5, model
+
+
+def as_drawn(z: dict) -> str:
+    """"width 0.145 mm, gap 0.13 mm on F.Cu", with the stretch farthest from
+    it when the run has more than one cross-section."""
+    text = f"width {z['width_mm']} mm, gap {z.get('gap_mm')} mm on {z['signal_layer']}"
+    rows = z.get("stretches") or []
+    if len(rows) < 2:
+        return text
+    far = max(rows[1:], key=lambda r: abs(r["zdiff_ohm"] - rows[0]["zdiff_ohm"]))
+    return (f"{text} is {rows[0]['zdiff_ohm']:.1f} ohm over {rows[0]['length_mm']:.1f} mm, "
+            f"width {far['width_mm']} mm, gap {far['gap_mm']} mm is "
+            f"{far['zdiff_ohm']:.1f} ohm over {far['length_mm']:.1f} mm")
+
+
+def _run_impedance(bg, layer, tp, tn, breakout=None, max_c2c=None) -> dict:
+    """width_mm / gap_mm of the longest stretch, zdiff_ohm of the whole run."""
+    rows = stretches(tp, tn, breakout, max_c2c)
+    if not rows:
+        return {"note": "no measurable edge gap; impedance not solved"}
+    out = {"width_mm": rows[0]["width_mm"], "gap_mm": checklib.rnd(rows[0]["gap_mm"])}
+    ref, share = outer_reference(bg, layer, tp + tn)
+    try:
+        z, model = solve_stretches(bg, layer, rows, ref)
+    except (ValueError, RuntimeError, ZeroDivisionError) as e:
+        return {**out, "note": f"impedance not solved: {e}"}
+    if z is None:
+        return {**out, "note": "no reference plane in the stackup; impedance not solved"}
+    for r in rows:
+        r["length_mm"] = checklib.rnd(r["length_mm"])
+        r["gap_mm"] = checklib.rnd(r["gap_mm"])
+    return {**out, "zdiff_ohm": checklib.rnd(z), "model": model,
+            **_ref_facts(ref, share),
+            **({"stretches": rows} if len(rows) > 1 else {})}
+
+
 def pair_impedance(bg, p, n, gap_c2c) -> dict:
     """Zdiff of the pair as drawn on its main layer (the layer carrying most of
-    its length): the length-dominant track width and the median centre-to-
-    centre gap minus that width. An inner layer is solved as stripline with
-    the trace sitting on the dielectric it was etched on (the core;
-    impedance.stripline_sides) and embedded in the other."""
+    its length): each stretch of one width and gap solved on its own, and
+    the stretches put in series (solve_stretches). The spread-out ends count,
+    by their length; the ball field they leave does not (breakout_region).
+    gap_c2c None (the caller found no gap at all) is not solved. An inner
+    layer is solved as stripline with the trace sitting on the dielectric it
+    was etched on (the core; impedance.stripline_sides) and embedded in the
+    other."""
     tracks = bg.tracks_of(p) + bg.tracks_of(n)
     by_layer: dict[str, float] = {}
     for t in tracks:
@@ -937,22 +1038,15 @@ def pair_impedance(bg, p, n, gap_c2c) -> dict:
     for t in tracks:
         if t.layer == sig:
             by_w[round(t.width, 4)] = by_w.get(round(t.width, 4), 0.0) + t.length
-    w = max(by_w, key=by_w.get)
-    out = {"signal_layer": sig, "width_mm": w}
-    if gap_c2c is None or gap_c2c - w <= 0.01:
+    out = {"signal_layer": sig, "width_mm": max(by_w, key=by_w.get)}
+    if gap_c2c is None:
         return {**out, "note": "no measurable edge gap; impedance not solved"}
-    s = round(gap_c2c - w, 4)
-    out["gap_mm"] = s
-    ref, share = outer_reference(bg, sig, tracks)
-    try:
-        z, model = layer_zdiff(bg, sig, w, s, ref)
-    except (ValueError, RuntimeError, ZeroDivisionError) as e:
-        return {**out, "note": f"impedance not solved: {e}"}
-    if z is None:
-        return {**out, "note": "no reference plane in the stackup; impedance not solved"}
-    return {**out, "zdiff_ohm": checklib.rnd(z), "model": model,
-            **_ref_facts(ref, share),
-            "stackup_assumed": bool(bg.stackup.assumed)}
+    out.update(_run_impedance(bg, sig, [t for t in bg.tracks_of(p) if t.layer == sig],
+                              [t for t in bg.tracks_of(n) if t.layer == sig],
+                              breakout_region(bg, p, n)))
+    if "zdiff_ohm" in out:
+        out["stackup_assumed"] = bool(bg.stackup.assumed)
+    return out
 
 
 def _ref_facts(ref, share) -> dict:
@@ -969,6 +1063,7 @@ def layer_impedance(bg, p, n, coupling_max) -> dict:
     so the main-layer figure alone says nothing about the other run).
     {layer: {width_mm, gap_mm, coupled_mm, zdiff_ohm, model}}."""
     out: dict[str, dict] = {}
+    breakout = breakout_region(bg, p, n)
     layers = sorted({t.layer for t in bg.tracks_of(p)} & {t.layer for t in bg.tracks_of(n)})
     for lay in layers:
         tp = [t for t in bg.tracks_of(p) if t.layer == lay]
@@ -980,22 +1075,11 @@ def layer_impedance(bg, p, n, coupling_max) -> dict:
         coupled = sum(sl for sl, _ in samples) / 2.0
         if coupled < LAYER_MIN_COUPLED_MM:
             continue
-        by_w: dict[float, float] = {}
-        for t in tp + tn:
-            by_w[round(t.width, 4)] = by_w.get(round(t.width, 4), 0.0) + t.length
-        w = max(by_w, key=by_w.get)
-        c2c = statistics.median(g for _, g in samples)
-        row = {"width_mm": w, "gap_mm": checklib.rnd(c2c - w),
+        row = {**_run_impedance(bg, lay, tp, tn, breakout, coupling_max),
                "coupled_mm": checklib.rnd(coupled)}
-        if c2c - w > 0.01:
-            ref, share = outer_reference(bg, lay, tp + tn)
-            try:
-                z, model = layer_zdiff(bg, lay, w, round(c2c - w, 4), ref)
-            except (ValueError, RuntimeError, ZeroDivisionError):
-                z, model = None, ""
-            if z is not None:
-                row.update(zdiff_ohm=checklib.rnd(z), model=model,
-                           **_ref_facts(ref, share))
+        row.pop("note", None)
+        if "width_mm" not in row:
+            continue
         out[lay] = row
     return out
 

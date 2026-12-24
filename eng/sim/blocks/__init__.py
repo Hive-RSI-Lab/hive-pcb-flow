@@ -67,6 +67,11 @@ def flat_result(res: dict) -> dict:
         raise RuntimeError("no value for " + "; ".join(lost))
     if res.get("assumed"):
         out["assumed"] = list(res["assumed"])
+    if res.get("missing_inputs"):
+        out["missing_inputs"] = [
+            f"{e['input']} ({e['taken']} taken)" + (
+                " decides " + ", ".join(f["measure"] for f in e["flips"])
+                if e["flips"] else "") for e in res["missing_inputs"]]
     return out
 
 

@@ -16,7 +16,10 @@ p keys (SI units; * = required):
     topology*   "buck" | "boost" | "ldo"
     vin*        input volts; vin_min / vin_max vary it (default +-0)
     vout*       the rail's target; vout_tol its allowed error (0.03)
-    iout*       full load A; i_lo the step's low end (0.1 iout)
+    iout*       full load A; i_lo the step's low end (0.1 iout); slew the
+                step's edge, A/s (1e6)
+    ugf         LDO: the loop's unity-gain frequency, Hz (300e3, generic:
+                the step's dip goes as about 1/ugf)
     vref        feedback reference (0.8, assumed for a fixed-output part);
                 vref_tol; rtop / rbot the divider (from vout/vref when
                 absent: a fixed part's internal divider); r_tol (0.01)
@@ -25,7 +28,8 @@ p keys (SI units; * = required):
     fsw         switching frequency (switchers)*
     gm, ro_ea, rc, cc, chf   transconductance error amp and type II network;
                 when rc/cc are absent the bench designs them for crossover
-                at fsw/10 (boost: below the RHP zero) and says so
+                at fsw/10 (boost: below the RHP zero), says so, and judges
+                no phase margin: it would be the bench's own
     ri          comp volts per inductor amp (1/ilim); ilim (1.6 iout);
                 dmax (0.95 buck, 0.9 boost); q_sample (Q_SAMPLE, Ridley's Q)
     tss, uvlo, vin_ramp, en_delay   start-up timing
@@ -57,11 +61,18 @@ Q_SAMPLE = 0.45
 # What eng/sim/MEASURED.md asks for on top of a pass, said beside the check;
 # WANT_* is where a pass counts as thin.
 WANT_BUCK_PM, WANT_LDO_DIP = 70, 2.5
+_OWN_LOOP = ("the bench designed this compensation (rc and cc not given), so "
+             "the margin is its own design's, not the board's: give rc, cc, "
+             "chf and gm from the sheet and the schematic, or measure the "
+             "loop")
+# tr * 2 pi fc up to this: the edge is an instant to the loop. A faster one
+# dips under 5 % more on a buck, a boost and an LDO; at 3 it is up to 18 %.
+FAST_EDGE = 1.2
 _MARGIN = {
     ("buck", "loop_pm_deg"): "; read up to 20 deg high on measured boards: "
                              "want 70",
-    ("boost", "loop_pm_deg"): "; the boost loop missed its measurement: "
-                              "measure it",
+    ("boost", "loop_pm_deg"): "; the boost loop missed its measurement by "
+                              "47 deg: measure it",
     ("ldo", "step_dip"): "; read half the real dip on the one measured part: "
                          "want 2.5 to 3 times under",
     ("ldo", "step_ovs"): "; read under half the real one on the one measured "
@@ -69,10 +80,12 @@ _MARGIN = {
 }
 
 
-def _design_comp(top, d, vin, vout, vref, iout, l, cout, fsw, gm, ri):
+def _design_comp(top, d, vin, vout, vref, iout, l, cout, fsw, gm, ri, esr):
     """Type II values that put crossover at fsw/10 (and below a quarter of
-    a boost's RHP zero), zero at fc/8, pole at fsw/2: the textbook
-    peak-current-mode design, used only when the design gives none."""
+    a boost's RHP zero), zero at fc/8, pole at fsw/2 or on the output cap's
+    ESR zero when that is lower: the textbook peak-current-mode design, used
+    only when the design gives none. Without the pole on the ESR zero the
+    gain of a large bank goes flat above it and never crosses unity."""
     beta = vref / vout
     fc = fsw / 10
     duty = 1 - vin / vout if top == "boost" else vout / vin
@@ -84,7 +97,8 @@ def _design_comp(top, d, vin, vout, vref, iout, l, cout, fsw, gm, ri):
     else:
         rc = 2 * math.pi * fc * cout * ri / (beta * gm)
     cc = 1 / (2 * math.pi * rc * fc / 8)
-    chf = 1 / (2 * math.pi * rc * fsw / 2)
+    fp = min(fsw / 2, 1 / (2 * math.pi * esr * cout)) if esr else fsw / 2
+    chf = 1 / (2 * math.pi * rc * fp)
     d.assumed.append(f"compensation designed by the bench: Rc {rc:.4g} ohm, "
                      f"Cc {cc:.4g} F, Chf {chf:.4g} F for crossover "
                      f"{fc:.4g} Hz (the part's own network was not given)")
@@ -239,16 +253,17 @@ def bench(p: dict) -> dict:
         body_dut = _LDO
     else:
         fsw, l = float(p["fsw"]), float(p["l"])
+        own_loop = not (p.get("rc") and p.get("cc"))
         gm = d.get("gm", 200e-6, "error amp gm, generic")
         ri = d.get("ri", 1.0 / ilim, "comp 1 V at the current limit")
         duty = vout / vin if top == "buck" else 1 - vin / vout
-        if p.get("rc") and p.get("cc"):
+        if not own_loop:
             rc, cc = p["rc"], p["cc"]
             chf = p.get("chf") or 1 / (2 * math.pi * rc * fsw / 2)
             fc_est = fsw / 10
         else:
             rc, cc, chf, fc_est = _design_comp(top, d, vin, vout, vref, iout,
-                                               l, cout, fsw, gm, ri)
+                                               l, cout, fsw, gm, ri, esr)
         q = d.get("q_sample", Q_SAMPLE,
                   "sampling Q, slope compensation unknown"
                   + ("" if top == "buck" else ", fitted on bucks only"))
@@ -267,9 +282,41 @@ def bench(p: dict) -> dict:
         models[0]["duty_nom"] = round(duty, 4)
     ten = params["vin_ramp"] * min(1, params["uvlo"] / vin) + \
         params["en_delay"]
+    missing = []
+    if p.get("slew") is None:
+        # an edge much faster than the loop is as deep as a dip gets
+        fast = params["tr"] * 2 * math.pi * fc_est < FAST_EDGE
+        say = ("a real edge can only be slower next to this loop, and dips "
+               "less" if fast else "a slower edge dips less, a faster one "
+               "more")
+        missing.append({
+            "input": "slew", "taken": "1 A/us",
+            "say": f"the load step's edge; {say}",
+            "effects": dict.fromkeys(("step_dip", "step_ovs"),
+                                     "high" if fast else "either")})
+    if top != "ldo" and own_loop:
+        missing.append({
+            "input": "rc, cc", "taken": "a network the bench designed",
+            "say": "the loop's compensation; a slower real loop dips more, "
+                   "no phase margin is judged, and the bench designs a new "
+                   "network for each cout, so don't pick output capacitors "
+                   "by this dip",
+            "effects": dict.fromkeys(("step_dip", "step_ovs", "loop_pm_deg"),
+                                     "either")})
+    if top == "ldo" and p.get("ugf") is None:
+        missing.append({
+            "input": "ugf", "taken": "300 kHz", "inverse": 300e3,
+            "say": "the LDO's loop bandwidth, Hz; the dip goes as about "
+                   "1/ugf",
+            "effects": dict.fromkeys(("step_dip", "step_ovs"), "either")})
     thold = max(40 / fc_est, 20 * params["tr"])
     params["thold"] = thold
-    params["tstep"] = ten + 1.5 * params["tss"] + thold
+    rise = params["tss"]
+    if top == "ldo" and ilim > params["i_lo"]:
+        # a small LDO's current limit, not its soft start, can set how long
+        # the output cap takes to charge: wait for it before measuring
+        rise = max(rise, 1.2 * cout * vout / (ilim - params["i_lo"]))
+    params["tstep"] = ten + 1.5 * rise + thold
     params["tstep2"] = params["tstep"] + thold
     params["tstop"] = params["tstep2"] + thold
     params["tmax"] = thold / 400
@@ -323,6 +370,13 @@ def bench(p: dict) -> dict:
             b["want"] = {"max": dv / WANT_LDO_DIP}
         elif top == "buck" and b["measure"] == "loop_pm_deg":
             b["want"] = {"min": WANT_BUCK_PM}
+        elif top == "boost" and b["measure"] == "loop_pm_deg":
+            b["no_pass"] = ("the model's boost loop is not proven (47 deg "
+                            "and 2.2 times in crossover off on the one "
+                            "measured board): measure the loop")
+        if top != "ldo" and own_loop and b["measure"] == "loop_pm_deg":
+            # neither a finding nor a pass
+            b["report"] = b["no_pass"] = _OWN_LOOP
     if p.get("isat"):
         bounds.append({"measure": "il_pk", "max": p["isat"],
                        "why": "inductor peak under its saturation current"})
@@ -353,4 +407,5 @@ def bench(p: dict) -> dict:
         "params": params, "tol": tol,
         "tolerance": p.get("tolerance", {"analysis": "wca"}),
         "bounds": bounds, "models": models, "assumed": d.assumed,
+        "missing": missing,
     }

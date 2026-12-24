@@ -116,9 +116,71 @@ def test_thin_lists_the_passes_the_models_error_could_undo(report):
               for c in b.get("checks") or [] if c["ok"]}
     want = {k for k, c in passed.items() if c.get("thin") is not None}
     assert {(t["block"], t["measure"]) for t in rep.get("thin", [])} == want
-    for (b, m), c in passed.items():
-        if m == "loop_pm_deg" and b == "reg:U1:+5V":  # the buck
-            assert ((b, m) in want) == (c["min"] < 70), c
+
+
+@needs_ngspice
+def test_a_buck_with_no_known_network_gets_no_phase_margin_verdict(report):
+    """The board gives no rc/cc, so the margin is the bench's own design."""
+    _, rep, _ = report
+    b = next(b for b in rep["blocks"] if b["id"] == "reg:U1:+5V")
+    assert not any(c["measure"] == "loop_pm_deg" for c in b["checks"])
+    c = next(c for c in b["reported_checks"] if c["measure"] == "loop_pm_deg")
+    assert c["ok"] is None and "not the board's" in c["note"]
+    gap, = [g for g in b["missing_inputs"] if g["input"] == "rc, cc"]
+    assert "don't pick output capacitors" in gap["say"]
+
+
+
+@needs_ngspice
+def test_a_lone_buck_that_passes_is_judged_though_its_margin_is_not(tmp_path):
+    """Its voltage, dip and start-up were judged: "none judged" is untrue."""
+    keep = {"J1", "C1", "C2", "L1"}  # no divider: the rail's own volts
+    buck = ("U1", "LMR33630A", "SOIC-8", {
+        "1": ("GND", "GND"), "2": ("+12V", "VIN"), "3": ("+12V", "EN"),
+        "5": ("+5V", "FB"), "7": ("/BST", "BOOT"), "8": ("/SW", "SW")})
+    caps = [(f"C{n}", "22uF 25V", "C_1210_3225Metric",
+             {"1": ("+5V", ""), "2": ("GND", "")}) for n in range(10, 14)]
+    (tmp_path / "net").mkdir()
+    net = write_net(tmp_path / "net" / "b.net",
+                    [r for r in BOARD if r[0] in keep] + [buck] + caps)
+    sim_blocks.main(["--net", str(net), "--no-fetch", "--workers", "2",
+                     "--model-cache", str(tmp_path / "models")])
+    rep = json.loads((tmp_path / "reports" / "sim_blocks.json").read_text())
+    [b] = rep["blocks"]
+    assert b["status"] == "reported" and b["checks"]
+    assert rep["coverage"]["judged"] == 1
+    assert rep["findings"] == [] and rep["status"] == "pass"
+    assert [c["measure"] for c in rep["reported"]] == ["loop_pm_deg"]
+
+
+@pytest.mark.parametrize("res, judged", [
+    ({"status": "pass", "checks": [{"ok": True}]}, True),
+    ({"status": "finding", "checks": [{"ok": False}]}, True),
+    ({"status": "reported", "checks": [{"ok": True}]}, True),
+    ({"status": "reported", "checks": []}, False),
+    ({"status": "unjudged", "checks": [{"ok": None}]}, False),
+    ({"status": "error"}, False),
+])
+def test_a_block_is_judged_when_a_bound_was(res, judged):
+    assert sim_blocks._judged(res) is judged
+
+
+@needs_ngspice
+def test_undecided_lists_the_verdicts_a_missing_input_could_change(report):
+    _, rep, _ = report
+    want = {(b["id"], g["input"], f["measure"]) for b in rep["blocks"]
+            for g in b.get("missing_inputs") or [] for f in g["flips"]}
+    got = {(u["block"], u["input"], u["measure"])
+           for u in rep.get("undecided", [])}
+    assert got == want
+    # a board doesn't state the load's edge, so every regulator says so; its
+    # sequence has no required order here, so no limit a delay could break
+    for b in rep["blocks"]:
+        named = " ".join(g["input"] for g in b.get("missing_inputs") or [])
+        if b["kind"] == "regulator":
+            assert "slew" in named, b["id"]
+        if b["kind"] == "sequence":
+            assert not named, b["id"]
 
 
 @needs_ngspice
@@ -291,6 +353,32 @@ def _regs(tmp_path, parts_list):
     regs = sim_blocks.find_regulators(
         sim_blocks.Board(board, parts, None, rails), skipped)
     return regs, skipped
+
+
+@pytest.mark.parametrize("snub, topology, out", [
+    (None, "buck", "+3V3A"),       # nothing on the pin: a switch node
+    ("1nF", "buck", "+3V3A"),      # a snubber leaves it one
+    ("10uF", "ldo", "+3V3"),       # an output capacitor: a rail
+])
+def test_an_ldo_feeding_a_filter_inductor_is_an_ldo(tmp_path, snub, topology,
+                                                    out):
+    """A linear regulator whose rail also feeds an analogue supply through
+    an inductor was simulated as a buck onto the filtered rail."""
+    parts = [
+        ("J1", "Barrel_Jack", "BarrelJack", {"1": ("+5V", ""),
+                                            "2": ("GND", "")}),
+        ("U1", "AP2112K-3.3TRG1", "SOT-23-5", {
+            "1": ("+5V", "VIN"), "2": ("GND", "GND"), "3": ("+5V", "EN"),
+            "5": ("+3V3", "VOUT")}),
+        ("L1", "10uH", "L_0805", {"1": ("+3V3", ""), "2": ("+3V3A", "")}),
+        ("C2", "1uF", "C_0402", {"1": ("+3V3A", ""), "2": ("GND", "")}),
+    ]
+    if snub:
+        parts.append(("C1", snub, "C_0805", {"1": ("+3V3", ""),
+                                             "2": ("GND", "")}))
+    regs, skipped = _regs(tmp_path, parts)
+    assert [(r["ref"], r["topology"], r["out"]) for r in regs] == \
+        [("U1", topology, out)], skipped
 
 
 def test_the_output_cap_is_what_dc_bias_leaves(tmp_path):
