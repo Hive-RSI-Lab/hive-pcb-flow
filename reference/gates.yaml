@@ -80,6 +80,8 @@ gates:
       (state.applicable_gate_order), so one bench for one block does not
       cover the rest. A purely digital board passes n/a. A part that truly
       needs no sim takes a human-approved waiver.
+      It also warns, and never fails, when a bench's copy of an R, C or L
+      value differs from the schematic's (bench_value_drift).
 
   drc:
     phase: P6
