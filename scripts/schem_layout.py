@@ -3140,6 +3140,9 @@ def _pin_named(s: Sym, rx: str) -> list[Pin]:
                             .replace("~", "").strip().upper())]
 
 
+_FRONT_ROWS = ("Supply capacitors", "Ground link")   # what _Front.supplies titles
+
+
 class _Front(_Monitor):
     """The front end of an instrument that measures very small currents: an
     amplifier with guard pins that turns the current into a voltage, a second
@@ -3522,8 +3525,8 @@ class _Front(_Monitor):
 
     def supplies(self, conv: Sym, x: float, y: float) -> None:
         """Under the converter, a row for each supply that only the front end
-        uses: its capacitors. Then the 0 ohm link from the converter's ground
-        to the board's. Left to the packing, electrometer's -2V5A row stood
+        uses: its capacitors. Then the 0 ohm link between the converter's ground
+        and the board's. Left to the packing, electrometer's -2V5A row stood
         across the page from what it serves, and the link alone beside it."""
         sheet = self.sheet
         ours = set(self.used)
@@ -3540,8 +3543,9 @@ class _Front(_Monitor):
             if n is None or m is None or n is m or not (n.rail and m.rail):
                 continue
             if n.ground and m.ground:
-                if (n.id in read) != (m.id in read) and s.value.upper() in ("0", "0R", "0Ω"):
-                    links.append((s, p, q, n, m) if n.id in read else (s, q, p, m, n))
+                if read & {n.id, m.id} and s.value.upper() in ("0", "0R", "0Ω"):
+                    # the board's ground, the one with more on it, at the bottom
+                    links.append((s, p, q, n, m) if len(n.pins) <= len(m.pins) else (s, q, p, m, n))
             elif s.ref[:1].upper() == "C" and n.ground != m.ground:
                 if n.ground:
                     p, q, n, m = q, p, m, n
@@ -3553,9 +3557,9 @@ class _Front(_Monitor):
             self.used |= {t[0].key() for t in row}
             y = snap_up(max(_local_pin(s, q, s.new_at)[1] for s, _p, q, *_ in row) + 8 * STUB)
         if caps:
-            self.groups.append(("Supply capacitors", [t[0] for row in caps for t in row]))
+            self.groups.append((_FRONT_ROWS[0], [t[0] for row in caps for t in row]))
         if links:
-            self.groups.append(("Ground link", [t[0] for t in links]))
+            self.groups.append((_FRONT_ROWS[1], [t[0] for t in links]))
 
 
 def _layout_front(sheet: Sheet, chip: Sym) -> _Front | None:
@@ -7580,8 +7584,13 @@ def _lift_feet(path: Path, top: Path, before) -> int:
         marks.append((ms, named and parts))
     # a group named by a label keeps its place unless it holds nothing but
     # supply flags (pd-trigger's VDD PWR_FLAG on a lone label at the foot)
+    # and a front end's supply rows stay under its converter, in their order
+    # (electrometer's -2V5A row left the +2V5A one and its title behind)
+    rows = {s.ref for name, own in _block_titles(Sheet(path)) if name in _FRONT_ROWS for s in own}
     order = sorted((k for k, (ms, named) in enumerate(marks)
-                    if ms and not named and len(groups[k][1]) < GATHER_SHARE * total),
+                    if ms and not named and len(groups[k][1]) < GATHER_SHARE * total
+                    and not any(f'(property "Reference" "{ref}"' in text[a:b]
+                                for a, b in groups[k][0] for ref in rows)),
                    key=lambda k: -len(groups[k][1]))
     movers = set(order)   # marks on groups that may move are no target: they chase each other
     ink = {k: set(c) for k, (_s, c) in enumerate(groups)}

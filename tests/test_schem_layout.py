@@ -3737,7 +3737,8 @@ def _front_board(tmp_path: Path, change: dict | None = None, power: tuple = ()) 
     boxes = {"AMP": amp, "RLY": relay, "PLAIN": ("1:IN 2:BIAS", "."),
              "RING": ("1:IN 2:GUARD 3:BIAS", "."), "JACK": (".", "1:SIG"),
              "ADC": ("1:SCLK 2:CS 3:VSS 4:AIN2", "7:VDD 6:AIN0 5:AIN1"),
-             "ADC2": ("1:SCLK 2:CS 3:VSS", "7:VDD 6:AIN0 5:AIN1 4:AIN2")}
+             "ADC2": ("1:SCLK 2:CS 3:VSS", "7:VDD 6:AIN0 5:AIN1 4:AIN2"),
+             "ADC3": ("1:SCLK 2:CS 3:VSS 4:AIN2", "8:DGND 7:VDD 6:AIN0 5:AIN1")}
     (tmp_path / "front.kicad_sym").write_text(
         "(kicad_symbol_lib (version 20241209) (generator test)\n"
         + "\n".join(_box(n, *map(_pinned, side)) for n, side in boxes.items()) + ")\n",
@@ -3807,12 +3808,14 @@ def test_a_guarded_front_end_is_drawn_in_signal_order(tmp_path):
     assert len(sl_.gap_wires(sheet, sl_._segs(sheet))) <= 1
 
 
-def test_a_front_ends_supply_capacitors_stand_under_its_converter(tmp_path):
+@pytest.mark.parametrize("both", [False, True])   # the converter on both grounds
+def test_a_front_ends_supply_capacitors_stand_under_its_converter(tmp_path, both):
     """electrometer's -2V5A capacitors stood across the page from the converter
     and amplifiers they serve, and R218, its ground link, alone beside them."""
     c = "Device:C"
     path = _front_board(tmp_path, {
-        "U3": ("front:ADC", "ADC", ["SCLK", "CS", "GND_S", "AIN2", "AIN1", "AIN0", "+5V"]),
+        "U3": ("front:ADC3" if both else "front:ADC", "ADC",
+               ["SCLK", "CS", "GND_S", "AIN2", "AIN1", "AIN0", "+5V", *["GND"] * both]),
         "C20": (c, "100n", ["+5V", "GND"]), "C21": (c, "1u", ["+5V", "GND"]),
         "C22": (c, "100n", ["+12V", "GND"]), "C23": (c, "1u", ["+12V", "GND"]),
         "R20": (R, "0R", ["GND_S", "GND"])}, power=("+5V", "GND_S"))
@@ -3830,6 +3833,10 @@ def test_a_front_ends_supply_capacitors_stand_under_its_converter(tmp_path):
     got = {name: sorted(s.ref for s in own) for name, own in sl._block_titles(sheet)}
     assert got["Supply capacitors"] == ["C20", "C21", "C22", "C23"]
     assert got["Ground link"] == ["R20"]
+    # the pass that brings a small supply group beside a mark of its own leaves them
+    assert sl._lift_feet(path, path, before) == 0
+    assert {s.ref: s.at for s in sl.Sheet(path).syms if s.ref in ("C20", "C22", "R20")} \
+        == {r: at[r] for r in ("C20", "C22", "R20")}
 
 
 def test_asking_for_a_front_ends_titles_moves_nothing(tmp_path):
