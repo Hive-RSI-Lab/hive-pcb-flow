@@ -50,6 +50,7 @@ rows:
   - key: vn_pp
     kind: noise
     metric: noise_rms
+    blind: 0.0083495
     scale: 6.6
     defn: >-
       peak-to-peak noise at the filter's output with the op-amp under test at

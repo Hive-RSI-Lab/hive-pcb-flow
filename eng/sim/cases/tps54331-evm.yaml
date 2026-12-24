@@ -46,22 +46,26 @@ rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
+    blind: null
     defn: >-
       0 dB crossover frequency of the measured loop gain, Hz
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
+    blind: null
     defn: >-
       phase margin at that crossover, degrees
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
+    blind: null
     defn: >-
       gain margin where the phase margin reaches zero, dB
   - key: dip
     kind: step_dv
     with: {iout: 2.25, i_lo: 0.75}
     metric: step_dip
+    blind: 0.15642
     scale: 3.319
     defn: >-
       load rises: how far the ripple-averaged output falls below its full-load
@@ -70,6 +74,7 @@ rows:
     kind: step_dv
     with: {iout: 2.25, i_lo: 0.75}
     metric: step_ovs
+    blind: 0.15639
     scale: 3.319
     defn: >-
       load falls: how far the ripple-averaged output rises above its full-load
@@ -77,5 +82,6 @@ rows:
   - key: t_ss
     kind: t_start
     metric: t_start
+    blind: 0.0036007
     defn: >-
       start-up: from the output starting to rise to 90 % of its final value, s

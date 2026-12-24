@@ -31,6 +31,7 @@ rows:
     kind: v_clamp
     with: {surge: {kv: 0.255, z: 42}}
     metric: surge_vline_max
+    blind: 45.475
     defn: >-
       only if the plotted pulse current is near 5 A: the highest voltage
       across the clamp, V; otherwise give the plot's own current and voltage
@@ -39,6 +40,7 @@ rows:
     kind: v_clamp
     with: {surge: {kv: 0.475, z: 42}}
     metric: surge_vline_max
+    blind: 54.592
     defn: >-
       only if the plotted pulse current is near 10 A: the highest voltage
       across the clamp, V; otherwise give the plot's own current and voltage
@@ -47,6 +49,7 @@ rows:
     kind: v_clamp
     with: {surge: {kv: 0.7, z: 42}}
     metric: surge_vline_max
+    blind: 63.313
     defn: >-
       only if the plotted pulse current is near 15 A: the highest voltage
       across the clamp, V; otherwise give the plot's own current and voltage
@@ -55,6 +58,7 @@ rows:
     kind: v_clamp
     with: {surge: {kv: 0.92, z: 42}}
     metric: surge_vline_max
+    blind: 71.696
     defn: >-
       only if the plotted pulse current is near 20 A: the highest voltage
       across the clamp, V; otherwise give the plot's own current and voltage
@@ -63,6 +67,7 @@ rows:
     kind: v_clamp
     with: {surge: {kv: 1.1, z: 42}}
     metric: surge_vline_max
+    blind: 78.515
     defn: >-
       only if the plotted pulse current is near 24 A: the highest voltage
       across the clamp, V; otherwise give the plot's own current and voltage
@@ -71,29 +76,34 @@ rows:
     kind: i_surge
     with: {surge: {kv: 0.255, z: 42}}
     metric: surge_d1_ipk
+    blind: 5.6405
     defn: >-
       the clamp's peak current that goes with it, A
   - key: i_10a
     kind: i_surge
     with: {surge: {kv: 0.475, z: 42}}
     metric: surge_d1_ipk
+    blind: 10.523
     defn: >-
       the clamp's peak current that goes with it, A
   - key: i_15a
     kind: i_surge
     with: {surge: {kv: 0.7, z: 42}}
     metric: surge_d1_ipk
+    blind: 15.516
     defn: >-
       the clamp's peak current that goes with it, A
   - key: i_20a
     kind: i_surge
     with: {surge: {kv: 0.92, z: 42}}
     metric: surge_d1_ipk
+    blind: 20.399
     defn: >-
       the clamp's peak current that goes with it, A
   - key: i_24a
     kind: i_surge
     with: {surge: {kv: 1.1, z: 42}}
     metric: surge_d1_ipk
+    blind: 24.394
     defn: >-
       the clamp's peak current that goes with it, A

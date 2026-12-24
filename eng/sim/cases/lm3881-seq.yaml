@@ -19,6 +19,7 @@ spec:
     - {name: v3v3, vout: 3.3, input: vin5, tss: 900e-6, pg_delay: 40e-6, en: {node: vin5, th: 2.9, delay: 30.6e-3}}
     - {name: v1v1, vout: 1.1, input: vin5, tss: 900e-6, en: {node: "PG:v3v3", th: 0.5}}
     - {name: v1v325, vout: 1.325, input: vin5, tss: 900e-6, en: {node: "PG:v3v3", th: 0.5}}
+  order: [[v1v8, v1v35], [v1v35, v3v3], [v3v3, v1v1]]
 notes:
   - >-
     TADJ 10 nF x 120 us/nF = 1.2 ms per count; the first flag after 9 to 10
@@ -33,15 +34,18 @@ rows:
   - key: gap_1v8_1v35
     kind: t_gap
     metric: gap_v1v8_v1v35
+    blind: 0.0088218
     defn: >-
       1.8 V rail at 90 % to 1.35 V rail at 10 %, s
   - key: gap_1v35_3v3
     kind: t_gap
     metric: gap_v1v35_v3v3
+    blind: 0.0087559
     defn: >-
       1.35 V rail at 90 % to 3.3 V rail at 10 %, s
   - key: gap_3v3_1v1
     kind: t_gap
     metric: gap_v3v3_v1v1
+    blind: 0.0001386
     defn: >-
       3.3 V rail at 90 % to 1.1 V rail at 10 %, s

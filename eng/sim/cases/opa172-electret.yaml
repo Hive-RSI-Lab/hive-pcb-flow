@@ -41,16 +41,19 @@ rows:
   - key: g_1k
     kind: gain
     metric: g_g1k
+    blind: -4.4319
     defn: >-
       gain at 1 kHz, output volts over generator volts, dB (generator 1.008
       Vrms if the axis is a level)
   - key: g_20
     kind: gain
     metric: g_g20
+    blind: -4.8117
     defn: >-
       the same at 20 Hz, dB
   - key: g_20k
     kind: gain
     metric: g_g20k
+    blind: -4.4801
     defn: >-
       the same at 20 kHz, dB

@@ -37,16 +37,19 @@ rows:
   - key: f_hi
     kind: corner
     metric: ac_f_hi_hz
+    blind: 1.4434e+06
     defn: >-
       -3 dB frequency relative to the low-frequency gain, Hz
   - key: peak
     kind: peaking
     metric: ac_peak_db
+    blind: 0
     defn: >-
       highest gain above the low-frequency gain, dB (0 if none)
   - key: g_1k
     kind: gain
     metric: g_g1k
+    blind: -18.539
     defn: >-
       gain at 1 kHz as output volts over analyzer source volts, dB (leave
       empty if the axis is in other units, and say which)

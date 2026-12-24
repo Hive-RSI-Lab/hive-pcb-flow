@@ -29,20 +29,24 @@ rows:
   - key: g_100
     kind: gain
     metric: g_g100
+    blind: -0.00045472
     defn: >-
       gain at 100 Hz, dB
   - key: f_hi
     kind: corner
     metric: ac_f_hi_hz
+    blind: 997.7
     defn: >-
       -3 dB frequency, Hz
   - key: g_10k
     kind: gain
     metric: g_g10k
+    blind: -40.026
     defn: >-
       gain at 10 kHz, dB
   - key: g_100k
     kind: gain
     metric: g_g100k
+    blind: -76.846
     defn: >-
       gain at 100 kHz, dB

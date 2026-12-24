@@ -47,40 +47,47 @@ rows:
   - key: fc_12v
     kind: loop_fc
     metric: loop_fc_hz
+    blind: 18320
     defn: >-
       0 dB crossover frequency of the measured loop gain, Hz
   - key: pm_12v
     kind: loop_pm
     metric: loop_pm_deg
+    blind: 27.364
     defn: >-
       phase margin at that crossover, degrees
   - key: gm_12v
     kind: loop_gm
     metric: loop_gm_db
+    blind: 5.9176
     defn: >-
       gain margin where the phase margin reaches zero, dB
   - key: fc_5v
     kind: loop_fc
     with: {vin: 5, iout: 0.8, q_sample: 0.0415}
     metric: loop_fc_hz
+    blind: 8373.3
     defn: >-
       0 dB crossover frequency of the measured loop gain, Hz
   - key: pm_5v
     kind: loop_pm
     with: {vin: 5, iout: 0.8, q_sample: 0.0415}
     metric: loop_pm_deg
+    blind: 30.371
     defn: >-
       phase margin at that crossover, degrees
   - key: gm_5v
     kind: loop_gm
     with: {vin: 5, iout: 0.8, q_sample: 0.0415}
     metric: loop_gm_db
+    blind: 5.7753
     defn: >-
       gain margin where the phase margin reaches zero, dB
   - key: dip_12v
     kind: step_dv
     with: {iout: 1.425, i_lo: 0.475, slew: 1e4}
     metric: step_dip
+    blind: 0.54289
     scale: 24.21
     defn: >-
       load rises: how far the ripple-averaged output falls below its full-load
@@ -89,6 +96,7 @@ rows:
     kind: step_dv
     with: {iout: 1.425, i_lo: 0.475, slew: 1e4}
     metric: step_ovs
+    blind: 0.54648
     scale: 24.21
     defn: >-
       load falls: how far the ripple-averaged output rises above its full-load
@@ -97,6 +105,7 @@ rows:
     kind: step_dv
     with: {vin: 5, iout: 0.6, i_lo: 0.2, slew: 1e4, q_sample: 0.0415}
     metric: step_dip
+    blind: 0.73138
     scale: 24.21
     defn: >-
       load rises: how far the ripple-averaged output falls below its full-load
@@ -105,6 +114,7 @@ rows:
     kind: step_dv
     with: {vin: 5, iout: 0.6, i_lo: 0.2, slew: 1e4, q_sample: 0.0415}
     metric: step_ovs
+    blind: 0.71758
     scale: 24.21
     defn: >-
       load falls: how far the ripple-averaged output rises above its full-load
