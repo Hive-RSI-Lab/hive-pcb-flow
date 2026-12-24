@@ -980,7 +980,11 @@ class _FileLint:
                     isinstance(val.get(sec) or {}, dict) and all(
                         isinstance(e, dict)
                         for e in (val.get(sec) or {}).values())
-                    for sec in ("sources", "series", "loads"))
+                    for sec in ("sources", "series", "loads")) and all(
+                    isinstance(e.get("rails", {}), dict) and all(
+                        isinstance(x, dict)
+                        for x in e.get("rails", {}).values())
+                    for e in (val.get("loads") or {}).values())
                 if not ok:
                     self.add("error", "bad_type",
                              f"{path}: rail_budget must be {{sources|series|"

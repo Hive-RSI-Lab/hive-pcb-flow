@@ -1861,9 +1861,12 @@ def pin_name(nets, ref: str, pin: str, net: str) -> str:
                   na._norm_pin(na._pin_func(nets, ref, pin, net)))
 
 
-def stated_loads(cons: dict) -> dict[str, float]:
+def stated_loads(cons: dict, on: dict | None = None) -> dict[str, float]:
     """{ref: amps} the constraints state: rail_budget.loads[REF].current_a
-    and power[].sinks[{ref, current_a}] (the larger when both give one)."""
+    and power[].sinks[{ref, current_a}] (the larger when both give one). A
+    part on several `rails` draws their sum; with ON ({ref: its nets that
+    one converter feeds}) the sum over those. A rail with no current, or a
+    net of ON the entry leaves out, makes the part's draw unknown."""
     out: dict[str, float] = {}
 
     def put(ref, amps):
@@ -1877,7 +1880,16 @@ def stated_loads(cons: dict) -> dict[str, float]:
     if isinstance(loads, dict):
         for ref, ent in loads.items():
             if isinstance(ent, dict):
-                put(ref, ent.get("current_a"))
+                rails = ent.get("rails")
+                if isinstance(rails, dict):     # a part on several rails
+                    amps = [{**ent, **(rails.get(n) or {})}.get("current_a")
+                            if n in rails else None
+                            for n in (rails if on is None
+                                      else on.get(ref, ()))]
+                    put(ref, sum(amps) if amps and all(
+                        isinstance(a, (int, float)) for a in amps) else None)
+                else:
+                    put(ref, ent.get("current_a"))
     for ent in cons.get("power") or []:
         for s in (ent.get("sinks") or []) if isinstance(ent, dict) else []:
             if isinstance(s, dict):
@@ -1940,7 +1952,7 @@ class NetCtx:
         self.nets, self.comps, self.comp_pins = board_netlist(bg)
         self.rails = na._rail_volts(cons, self.nets)
         self.table = na.load_source_limits()
-        self.given = stated_loads(cons)
+        self.cons = cons
 
     def rail_reach(self, ref: str, out: str) -> tuple[list[str], set]:
         """The nets OUT's current flows on to (module doc): OUT, then
@@ -2000,11 +2012,16 @@ class NetCtx:
         reach, via = self.rail_reach(ref, out)
         ld = {"peak": 0.0, "cont": 0.0, "known": [], "unknown": [],
               "rows": [], "refs": []}
+        fed: dict[str, list] = {}
+        for n in reach:
+            for r in {m["ref"] for m in self.nets.get(n, [])}:
+                fed.setdefault(r, []).append(n)
+        stated = stated_loads(self.cons, fed) if given else None
         counted = {ref} | via
         for n in reach:
             sub = na._sl_rail_load(n, self.nets, self.comps, self.comp_pins,
                                    self.table, self.rails, set(counted),
-                                   given=self.given if given else None)
+                                   given=stated)
             for k in ld:
                 ld[k] += sub[k]
             counted |= set(sub["refs"])

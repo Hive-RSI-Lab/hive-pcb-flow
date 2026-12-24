@@ -609,6 +609,16 @@ the message says no minimum was stated. Fact `driver_uvlo` lists every supply
 judged; a driver that could not be judged is named in `not_judged` with what
 to add.
 
+## Where a regulator senses its output
+
+A regulator holds the voltage where its feedback is taken, not at the load. A
+sense resistor beside the inductor leaves the plane's whole drop to the load;
+one at the load takes it out. `check_rail_budget` reads that from
+`rail_budget.sources.<ref>.sense`, the refdes of the sense resistor or of the
+divider's top one: what lies before that point, the inductor included, costs
+the load nothing, and only the copper beyond it does. The ground's drop is not
+counted.
+
 ## A part that holds itself in reset
 
 A supervisor or a brown-out reset lets go once its rail passes a threshold, and
