@@ -21,14 +21,21 @@ For each load pin with a minimum supply this check adds it up:
   4. each series part's max DCR (rail_budget.series {"FB2":
      {"dcr_max_ohm": 0.25}}; a value string is never read as DCR) times the
      current through it;
+     Where the source's feedback is taken off the rail (`sense`, the refdes
+     of the feedback or sense resistor: {"U202": {"sense": "R218"}}), the
+     source holds that point: the series parts and copper before it don't
+     count, and a load loses only what it drops beyond the sense point;
   5. the margin at the load against its minimum: reference/rail_budget.yaml
      `loads` (supply pin regex, vmin) or rail_budget.loads {"U5": {"pins":
-     "VDDA", "vmin_v": 1.71, "current_a": 0.13}}. A load's current is its
-     constraints current_a, else source_limits.yaml's i_supply.
+     "VDDA", "vmin_v": 1.71, "current_a": 0.13}}. A part on several rails
+     (an FPGA) gives them by net: {"U5": {"rails": {"0V85": {"vmin_v":
+     0.825, "current_a": 12}, "1V8": {...}}}}; only the nets it lists are
+     judged. A load's current is its constraints current_a, else
+     source_limits.yaml's i_supply.
 
 What it leaves out makes the drop a lower bound: a load with no current, a
 bead with no DCR, copper it could not solve (zones not filled), other parts
-on the rail it has no current for, load regulation. So a shortfall is an
+on the rail it has no current for, load regulation, the ground's own drop. So a shortfall is an
 error whatever is missing, and a margin with something missing is a warning
 that says what, never a pass.
 
@@ -120,6 +127,19 @@ def _pins(part: dict, net: str | None, rx: str | None) -> list[str]:
         if (fn and re.search(rx, fn, re.I)) or re.fullmatch(rx, num, re.I):
             out.append(num)
     return out
+
+
+def _load_terms(c_load: dict, ref: str, net: str) -> dict:
+    """What constraints say of REF's supply on NET. An entry with `rails` is
+    a part on several rails: only the nets it lists, each over the entry's
+    own terms."""
+    given = c_load.get(ref) or {}
+    if "rails" not in given:
+        return given
+    one = (given["rails"] or {}).get(net)
+    if one is None:
+        return {}
+    return {**{k: v for k, v in given.items() if k != "rails"}, **one}
 
 
 def _num(d: dict, key: str) -> float | None:
@@ -220,7 +240,16 @@ def thresholds(parts: list[dict], c_load: dict, parts_dir: Path):
             else None
         ext = ext if isinstance(ext, dict) else {}
         found = []
-        if _num(given, "reset_max_v") is not None:
+        for net in given.get("rails") or {}:
+            one = _load_terms(c_load, ref, net)
+            if _num(one, "reset_max_v") is not None:
+                found.append((_num(one, "reset_max_v"),
+                              _pins(part, net, one.get("pins")),
+                              f"constraints rail_budget.loads.{ref}.rails."
+                              f"{net}"))
+        if found:
+            pass
+        elif _num(given, "reset_max_v") is not None:
             pins = _pins(part, None, given["pins"]) if given.get("pins") \
                 else _supply_pins(part, ext, "")
             found.append((_num(given, "reset_max_v"), pins,
@@ -327,14 +356,19 @@ class Copper:
         except Exception as exc:  # noqa: BLE001
             self.why = f"board geometry did not load ({exc})"
 
-    def drops(self, net: str, source_ref: str, sinks: dict[str, float]):
-        """({ref: volts}, None) or (None, why)."""
+    def drops(self, net: str, source_ref: str, sinks: dict[str, float],
+              probe: str | None = None):
+        """({ref: volts}, None) or (None, why). PROBE: a part on NET that
+        draws nothing and whose drop is wanted too (a sense point)."""
         import check_irdrop  # noqa: PLC0415
         if self.bg is None:
             return None, self.why
         live = {r: a for r, a in sinks.items() if a > 0}
+        want = dict(sinks)
+        if probe is not None and probe != source_ref:
+            want.setdefault(probe, 0.0)
         if not live:
-            return {r: 0.0 for r in sinks}, None
+            return {r: 0.0 for r in want}, None
         try:
             layers = [l for l in self.bg.copper_layers
                       if self.bg.net_area(net, l) > 0]
@@ -344,15 +378,17 @@ class Copper:
                      "sinks": [{"ref": r, "current_a": a}
                                for r, a in sorted(live.items())]}
             cell, _ = check_irdrop.pick_cell_mm(self.bg, net, layers, entry)
-            res = check_irdrop.solve_grid(self.bg, entry, net, layers, cell)
+            res = check_irdrop.solve_grid(
+                self.bg, entry, net, layers, cell,
+                probe_refs=sorted(set(want) - set(sinks)))
         except checklib.CheckError as exc:
             return None, f"{net}: {exc}"
-        got = res["sink_drops"]
-        missing = sorted(set(live) - set(got))
+        got = {**res["probe_drops"], **res["sink_drops"]}
+        missing = sorted((set(live) | (set(want) - set(sinks))) - set(got))
         if missing:
             return None, (f"{net}: {', '.join(missing)} not connected to "
                           f"{source_ref} on the solver grid")
-        return {r: got.get(r, 0.0) for r in sinks}, None
+        return {r: got.get(r, 0.0) for r in want}, None
 
 
 def check(pcb: Path, cons: dict | None, table: dict | None = None,
@@ -380,9 +416,9 @@ def check(pcb: Path, cons: dict | None, table: dict | None = None,
 
     def load_spec(part: dict, net: str):
         ref = part["ref"]
-        given = c_load.get(ref) or {}
+        given = _load_terms(c_load, ref, net)
         row = _row(table["loads"], part)
-        if not given and not row:
+        if not given and (not row or "rails" in (c_load.get(ref) or {})):
             return None
         rx = given.get("pins") or (row["supply"] if row else None)
         pins = _pins(part, net, rx)
@@ -401,6 +437,13 @@ def check(pcb: Path, cons: dict | None, table: dict | None = None,
                 rows.append(crow)
         return {"ref": ref, "pins": pins, "vmin": vmin, "amps": amps,
                 "rows": rows}
+
+    for ref, ent in sorted(c_load.items()):
+        nets = set(by_ref[ref]["pads"].values()) if ref in by_ref else set()
+        for net in (ent or {}).get("rails") or {}:
+            if net not in nets:
+                not_judged.append(f"load {ref}: rail_budget.loads.{ref}.rails "
+                                  f"names {net}, which none of its pins is on")
 
     sources_seen = 0
     loads_seen = 0
@@ -475,11 +518,25 @@ def check(pcb: Path, cons: dict | None, table: dict | None = None,
                 return amps, miss
 
             through(nodes[0])
+            sense = given.get("sense")
+            held = None
+            if sense is not None:
+                on = set((by_ref.get(sense) or {"pads": {}})["pads"].values())
+                # a series part (the inductor) sits on two: its far side
+                held = next((n for n in reversed(nodes) if n["net"] in on),
+                            None)
+                if held is None:
+                    not_judged.append(
+                        f"source {src['ref']}: its sense part {sense!r} is "
+                        f"not on {root_net} or a net fed from it, so the "
+                        "budget counts from the source's own pad")
+                else:
+                    held["sense"] = sense
             if low is not None and all(r.get("verified") is True
                                        for r in src_rows):
                 for node in nodes:
                     drop, n = 0.0, node
-                    while n["parent"] is not None:
+                    while n["parent"] is not None and not n.get("sense"):
                         drop += (_num(c_ser.get(n["via"]) or {},
                                       "dcr_max_ohm") or 0.0) * n["amps"]
                         n = n["parent"]
@@ -498,7 +555,7 @@ def check(pcb: Path, cons: dict | None, table: dict | None = None,
                 sinks.update({ch["via"]: ch["amps"]
                               for ch in node["children"]})
                 node["drops"], node["copper_why"] = copper.drops(
-                    node["net"], node["up"], sinks)
+                    node["net"], node["up"], sinks, node.get("sense"))
                 node["unrouted"] = (node["drops"] is None
                                     and unrouted(node["copper_why"]))
 
@@ -534,7 +591,7 @@ def viols_for_load(viols, not_judged, budgets, src, root_net, low, why_low,
     n = node
     while n is not None:
         chain.append(n)
-        n = n["parent"]
+        n = None if n.get("sense") else n["parent"]
     chain.reverse()
     steps, missing, rows = [], [], list(src_rows) + list(ld["rows"])
     total = 0.0
@@ -550,6 +607,12 @@ def viols_for_load(viols, not_judged, budgets, src, root_net, low, why_low,
             total += d
             steps.append({"what": f"{n['net']} copper {n['up']}->{sink}",
                           "mv": checklib.rnd(d * 1e3)})
+            if n.get("sense") and n["sense"] != n["up"]:
+                back = n["drops"][n["sense"]]
+                total -= back
+                steps.append({"what": "made up by the source, which holds "
+                              f"{n['net']} at {n['sense']}",
+                              "mv": checklib.rnd(-back * 1e3)})
         if i + 1 < len(chain):
             ser = chain[i + 1]
             dcr = _num(c_ser.get(ser["via"]) or {}, "dcr_max_ohm")
@@ -561,7 +624,9 @@ def viols_for_load(viols, not_judged, budgets, src, root_net, low, why_low,
                 steps.append({"what": f"{ser['via']} {dcr:g} ohm x "
                               f"{ser['amps'] * 1e3:.0f} mA",
                               "mv": checklib.rnd(d * 1e3)})
-    path = [src["ref"]] + [n["via"] for n in chain[1:]] + [ld["ref"]]
+    held = chain[0].get("sense")
+    path = [src["ref"]] + ([held] if held else []) + \
+        [n["via"] for n in chain[1:]] + [ld["ref"]]
     pins = ",".join(ld["pins"])
     where = f"{ld['ref']}.{pins} on {node['net']}"
     rec = {"load": ld["ref"], "pins": ld["pins"], "net": node["net"],
@@ -595,7 +660,8 @@ def viols_for_load(viols, not_judged, budgets, src, root_net, low, why_low,
             not_judged.append(body + f" [unverified: {', '.join(unverified)}]")
             return
         if missing:
-            body += "; and the drop is a lower bound: " + "; ".join(missing)
+            body += ("; it leaves out: " if held else
+                     "; and the drop is a lower bound: ") + "; ".join(missing)
         viols.append(checklib.violation(
             SCRIPT, "error", None, None, node["net"], path, body, SOURCE,
             kind="rail_budget_short", load=ld["ref"],

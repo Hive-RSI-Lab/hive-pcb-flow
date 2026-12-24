@@ -63,6 +63,7 @@ CLEARANCE = 0.254          # gap a field must keep from every other item, mm
 STEP = 1.27                # candidate ladder pitch, mm
 PIN_TEXT_BAND = 0.7        # half-height of the pin-number text band, mm
 GAP = 1.27                 # field-to-body gap for the primary candidate, mm
+PEN_DEFAULT = 0.1524       # the line KiCad draws where a graphic gives width 0, mm
 
 _FIELDS = ("Reference", "Value")
 
@@ -161,14 +162,23 @@ def _sub_unit(sub) -> tuple[int, int] | None:
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
+def _pen_half(g) -> float:
+    """Half the width of the line that draws a symbol's graphic. Width 0 is
+    KiCad's default line; a negative one is no line at all."""
+    w = _nums(_kid(_kid(g, "stroke") or [], "width"))
+    return max(0.0, (w[0] if w else 0.0) or PEN_DEFAULT) / 2
+
+
 def _lib_graphics(sym, unit: int | None = None,
-                  notes: list | None = None) -> tuple[list, list]:
+                  notes: list | None = None,
+                  pens: list | None = None) -> tuple[list, list]:
     """(graphic geometries, pin segments) of a lib symbol, in library coords.
 
     With `unit`, only what that unit draws: its own sub-symbol plus the unit-0
     one common to all units (body style 1 only). Text drawn in the symbol is
     in the graphics; given `notes`, its boxes go there too, so a caller can
-    tell the drawn part from a note written beside it."""
+    tell the drawn part from a note written beside it. Given `pens`, half the
+    width of the pen that draws each graphic goes there, in the same order."""
     graphics, pins = [], []
     for sub in [sym] + _kids(sym, "symbol"):
         if unit is not None and sub is not sym:
@@ -178,7 +188,7 @@ def _lib_graphics(sym, unit: int | None = None,
         for g in sub[1:] if isinstance(sub, list) else []:
             if not isinstance(g, list) or not g:
                 continue
-            h = _tok(g[0])
+            h, known = _tok(g[0]), len(graphics)
             if h == "rectangle":
                 s, e = _nums(_kid(g, "start")), _nums(_kid(g, "end"))
                 if len(s) >= 2 and len(e) >= 2:
@@ -214,6 +224,8 @@ def _lib_graphics(sym, unit: int | None = None,
                     pins.append(LineString([(a[0], a[1]),
                                             (a[0] + ln[0] * math.cos(ang),
                                              a[1] + ln[0] * math.sin(ang))]))
+            if pens is not None and len(graphics) > known:
+                pens.append(0.0 if h == "text" else _pen_half(g))
     return graphics, pins
 
 
@@ -227,16 +239,18 @@ def parse_lib_symbols(root) -> dict:
             continue
         lib_id = str(_tok(sym[1]))
         notes: list = []
-        graphics, pins = _lib_graphics(sym, notes=notes)
-        out[lib_id] = {"graphics": graphics, "pins": pins, "notes": notes,
+        pens: list = []
+        graphics, pins = _lib_graphics(sym, notes=notes, pens=pens)
+        out[lib_id] = {"graphics": graphics, "pins": pins, "notes": notes, "pens": pens,
                        "power": _yes(sym, "power") or lib_id.startswith("power:")}
         nums = {ub[0] for ub in map(_sub_unit, _kids(sym, "symbol")) if ub and ub[0]}
         if len(nums) > 1:
             units = {}
             for u in nums:
                 un: list = []
-                g, pn = _lib_graphics(sym, u, notes=un)
-                units[u] = {"graphics": g, "pins": pn, "notes": un}
+                up: list = []
+                g, pn = _lib_graphics(sym, u, notes=un, pens=up)
+                units[u] = {"graphics": g, "pins": pn, "notes": un, "pens": up}
             out[lib_id]["units"] = units
     return out
 
@@ -245,6 +259,20 @@ def lib_shape(lib: dict) -> list:
     """The graphics a symbol draws as its part, without text written in it."""
     notes = lib.get("notes") or []
     return [g for g in lib["graphics"] if not any(g is n for n in notes)]
+
+
+def lib_ink(lib: dict, at, mirror) -> list:
+    """Page boxes of what lib_shape draws, out to the edge of each line: a
+    capacitor's plates are drawn 0.5 mm thick, and a value held to their
+    centre line sat on them."""
+    notes = lib.get("notes") or []
+    pens = lib.get("pens") or [0.0] * len(lib["graphics"])
+    out = []
+    for g, half in zip(lib["graphics"], pens):
+        if not any(g is n for n in notes):
+            x0, y0, x1, y1 = _xform_geom(g, at, mirror).bounds
+            out.append((x0 - half, y0 - half, x1 + half, y1 + half))
+    return out
 
 
 def lib_unit(lib: dict, unit: int) -> dict:
