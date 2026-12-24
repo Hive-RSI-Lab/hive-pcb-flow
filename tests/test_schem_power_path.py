@@ -402,6 +402,16 @@ def test_a_load_sharing_supply_is_one_wired_path(tmp_path):
     assert sl._partition(sl.Sheet(path)).keys() == sl._partition(new).keys()
 
 
+def test_the_drawn_shared_supply_still_has_its_titles(tmp_path):
+    """The redraw turns the charger and flips the transistor; the titles are read off its drawing."""
+    _out, drawn = _drawn(_share(tmp_path), tmp_path)
+    was = [(s.ref, s.at, s.mirror) for s in drawn.syms]
+    assert any(a[2] for r, a, _m in was if r == "U2") and any(m for r, _a, m in was if r == "Q1")
+    assert {"Battery charger", "Charge lamp", "Battery", "USB or battery", "Regulator"} \
+        <= {t for t, _own in sl._block_titles(drawn)}
+    assert [(s.ref, s.at, s.mirror) for s in drawn.syms] == was
+
+
 def test_without_the_rule_the_shared_path_is_cut(tmp_path, monkeypatch):
     path = _share(tmp_path)
     monkeypatch.setattr(sl, "_layout_power", lambda *_a: None)

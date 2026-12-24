@@ -6502,7 +6502,7 @@ def _block_titles(sheet: Sheet) -> list[tuple[str, list[Sym]]]:
     holes = [s for s in parts if "mountinghole" in s.lib_id.lower() and len(s.pins) <= 1]
     if len(holes) >= 2:
         out.append(("Mounting holes", holes))
-    was = [(s, s.new_at, s.mirror) for s in sheet.syms]
+    was = [(s, s.at, s.new_at, s.mirror) for s in sheet.syms]
     for s in parts:
         mon = _layout_monitor(sheet, s) or _layout_front(sheet, s)
         if mon is None:
@@ -6510,8 +6510,13 @@ def _block_titles(sheet: Sheet) -> list[tuple[str, list[Sym]]]:
                 if _CONNECTOR.match(j.ref):
                     j.mirror = None
             mon = _layout_power(sheet, s)
-        for j, at, mirror in was:    # only asked what it is, not to move it
-            j.new_at, j.mirror = at, mirror
+        if mon is None:
+            for j in parts:          # and a shared supply its charger and transistor
+                if not passive_like(j):
+                    j.at, j.mirror = (*j.at[:2], 0.0), None
+            mon = _layout_power(sheet, s)
+        for j, at, new_at, mirror in was:    # only asked what it is, not to move it
+            j.at, j.new_at, j.mirror = at, new_at, mirror
         for name, own in mon.groups if mon else []:
             if not any(own == had for _t, had in out):       # named already
                 out.append((name, own))
