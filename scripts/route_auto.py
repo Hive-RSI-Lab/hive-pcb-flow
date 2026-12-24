@@ -1322,6 +1322,7 @@ def _timeout_report(pcb: Path, rungs: list[dict], limit: int, work: Path,
     last = [{"rung": r["rung"], "passes": r.get("passes"),
              "unrouted_at_kill": r.get("unrouted"),
              "kill_reason": r.get("kill_reason"),
+             "still_routing": r.get("still_routing"),
              "job_timeout_hit": r.get("job_timeout_hit")} for r in rungs]
     if all(r.get("job_timeout_hit") for r in rungs):
         kind = "route_session_unwritten"
@@ -1659,8 +1660,9 @@ def run(argv: list[str] | None = None):
     ap.add_argument("--timeout-s", type=int, default=3600,
                     help="per-rung Freerouting HARD wall-clock cap")
     ap.add_argument("--stall-s", type=int, default=900,
-                    help="kill a rung with no output/.ses growth this long "
-                         "(a 4-layer pass takes ~5 min)")
+                    help="kill a rung with no output/.ses growth this long, "
+                         "unless its thread dump shows it routing (a pass is "
+                         "logged only when it ends)")
     ap.add_argument("--work-dir", default=None)
     ap.add_argument("--out-report", default=None)
     ap.add_argument("--probe", action="store_true")
@@ -1784,6 +1786,7 @@ def run(argv: list[str] | None = None):
                  "passes": len(facts.get("passes", [])),
                  "timed_out": facts.get("timed_out"),
                  "kill_reason": facts.get("kill_reason"),
+                 "still_routing": facts.get("still_routing"),
                  "ses_written": facts.get("ses_written"),
                  "session_completed": facts.get("session_completed"),
                  "job_timeout_hit": facts.get("job_timeout_hit")}
@@ -1805,7 +1808,9 @@ def run(argv: list[str] | None = None):
             # The DSN wedges Freerouting's reader (S11-verified: KRT guide
             # wires can drive PolylineTrace.combine into infinite recursion
             # before pass 1). Every rung parses the same DSN - skip the rest.
-            entry["wedged"] = True
+            # One still in pass 1 at the hard cap is slow, not wedged, but the
+            # next rung's pass 1 is as slow.
+            entry["wedged"] = not facts.get("still_routing")
             break
 
     sch = work / (pcb.stem + ".kicad_sch")
