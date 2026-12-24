@@ -305,6 +305,26 @@ def test_a_net_the_clock_cut_off_is_not_a_pass(tmp_path, monkeypatch):
         power_width.run(["--pcb", str(pcb)])
 
 
+@pytest.mark.parametrize("given, passed", [([], None), (["--time-budget",
+                                                         "0"], "0.0")])
+def test_the_time_budget_reaches_check_current(tmp_path, monkeypatch, given,
+                                               passed):
+    """The timeout message names --time-budget, and this gate had no such
+    option to give."""
+    import check_current
+    real, seen = check_current.run, []
+
+    def spy(argv):
+        seen.append(argv)
+        return real(argv)
+    monkeypatch.setattr(check_current, "run", spy)
+    pcb = _board(tmp_path, 9.4, copper=_strap(9.1, y=20))
+    power_width.run(["--pcb", str(pcb), *given])
+    argv, = seen
+    assert (argv[argv.index("--time-budget") + 1]
+            if "--time-budget" in argv else None) == passed
+
+
 def test_the_gate_fails_and_passes(tmp_path):
     rc, res = _gate(_board(tmp_path, 3.0, copper=_strap(2.8, y=20)))
     assert rc == 1
