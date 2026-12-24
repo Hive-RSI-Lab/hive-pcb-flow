@@ -36,6 +36,7 @@ Three concerns, used by route_edit.py / route_auto.py / planes_gen.py:
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -127,6 +128,15 @@ _SESSION_RE = re.compile(
 
 
 WORK_MARKER = ".aiee_route_work"
+
+
+def net_stem(net: str) -> str:
+    """`net` as part of a file name. A net on a sheet has a slash inside its
+    name ("/ddr/A2"), which would make the name a path into a folder nobody
+    made (#2092). Every net gets its own stem, whatever the file system:
+    the hash keeps "a/b" from "a_b" and "EN" from "en"."""
+    plain = re.sub(r"[^A-Za-z0-9_.+-]", "_", net.strip("/"))[:60]
+    return f"{plain}-{hashlib.sha256(net.encode()).hexdigest()[:8]}"
 
 
 def fresh_work_dir(work: Path) -> Path:
