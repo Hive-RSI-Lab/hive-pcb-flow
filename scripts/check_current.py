@@ -7,7 +7,9 @@ Per net in constraints.json["power"] with a budgeted current:
  - pour neckdowns: each zone fill is eroded by required_width/2 - if the
    net's via attachment points then fall in separate components, the pour
    necks below the requirement between them (polygon-erosion equivalent of
-   the spec's medial-axis min-width);
+   the spec's medial-axis min-width). An entry that names who feeds the net
+   (source_ref) and who draws the whole budget (sinks) gets these necks
+   judged by the current that really crosses them instead (below);
  - layer transitions: net vias are clustered (<= 2 mm) and each cluster needs
    ceil(I / via_amps) vias (default 0.5 A per via, per spec).
 
@@ -126,6 +128,16 @@ widths, making the via rule net-wide and unsatisfiable for branch taps):
    neck position may itself land outside the region (the reported point is a
    representative sample of the split, not the whole neck).
 
+Solved necks (#2087: one card had 21 necks of a few tenths of a mm between
+via holes, each asked to carry the rail's whole current, which many of them
+share). When a net's pour fails the full-budget test and its entry has
+source_ref and sinks adding up to the budget, check_irdrop solves the net and
+its strips take the place of the full-budget necks: an error or warning per
+strip that is over its rating at its own current and gets warm, nothing for a
+short one its ends keep cool. facts["solved_necks"] lists what was replaced.
+When the solve can't be trusted (its two grids over 25% apart, a sink not reached, sinks
+short of the budget) the full-budget findings stay and "why_not" says so.
+
 Every undersized_track violation carries extras "bridge": true|false - true
 when the segment is a cut edge of the net's connectivity graph (tracks + vias
 + pads + zone fills, lib/netconn.py), i.e. the sole path: the whole judged
@@ -157,7 +169,8 @@ net-wide budget is unattributable per cluster/segment (LEARNINGS 2026-07-29:
 27 one-via clusters on +3V3, doubling infeasible). Semantics:
  - no zone fill anywhere on the net -> error "plane_missing", then the entry
    is checked as if plane_fed were false;
- - pour necks: unchanged, error at the full budget (a trunk neck is real);
+ - pour necks: unchanged, error at the full budget unless solved (a trunk
+   neck is real);
  - via clusters / track segments OUTSIDE any override region: still checked
    at the full budget but downgraded to severity "warning" with extras
    advisory=true (a labeled worst-case screen);
@@ -2790,6 +2803,51 @@ def _entry_number(net: str, name: str, raw) -> float:
     return value
 
 
+SOLVED_NECK_DELTA = 0.25     # the solve's two grids may differ by this much
+
+
+def solved_pour_necks(bg: geom.BoardGeom, entry: dict, budget: float):
+    """The net's pour necks judged at the current that crosses them (#2087):
+    (findings, facts). Only an entry that says who feeds and who draws the
+    whole budget (source_ref, and sinks adding up to it) is solved, by
+    check_irdrop. findings is None, and facts says why, when that answer
+    can't stand in for the full-budget test."""
+    sinks = entry.get("sinks")
+    if not entry.get("source_ref") or not sinks:
+        return None, None
+    import check_irdrop                 # numpy/scipy only when needed
+    try:
+        drawn = sum(max(0.0, float(s["current_a"])) for s in sinks)
+    except (KeyError, TypeError, ValueError) as e:
+        return None, {"why_not": f"sinks can't be read: {e!r}"}
+    if drawn < budget * (1.0 - 1e-6):
+        return None, {"why_not": f"sinks draw {drawn:g} A of the "
+                                 f"{budget:g} A budget"}
+    try:
+        got, solved = check_irdrop.check_net(bg, entry)
+    except CheckError as e:
+        return None, {"why_not": str(e)}
+    bad = [v["msg"] for v in got if v["kind"] == "sink_disconnected"]
+    if solved["richardson_delta"] > SOLVED_NECK_DELTA:
+        bad += [v["msg"] for v in got if v["kind"] == "grid_unconverged"]
+    if bad:
+        return None, {"why_not": bad[0]}
+    out = []
+    for v in got:
+        if v["kind"] == "strip_over_current":
+            out.append(violation(
+                SCRIPT, v["severity"], v["pos"], v["layer"], entry["net"],
+                [], v["msg"], SCRIPT, kind="pour_neckdown",
+                neck_mm=v["width_mm"], current_a=v["current_a"],
+                required_mm=checklib.rnd(required_width_mm(
+                    v["current_a"], float(entry.get("dt_c", 10.0)),
+                    bg.stackup.copper_thickness[v["layer"]])),
+                rise_c=v["rise_c"], solved=True))
+    return out, {"cell_mm": solved["grid"]["cell_mm"],
+                 "strips_cool": solved["strips_cool"],
+                 "strips": solved["strips"]}
+
+
 def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
               plating_mm: float | None = None):
     _tick()
@@ -3065,6 +3123,7 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
         return {l: (bg.zone_fill(net, l), required_width_mm(amps, dt_c, cu[l]))
                 for l in zone_layers if l != layer}
 
+    necks_at = len(violations)
     clean: list = []                 # fills the via-to-via test passed
     for z in bg.zones_of(net):
         for layer in z.fills:
@@ -3153,6 +3212,14 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
                     net, [], msg, SCRIPT,
                     kind="pour_neckdown", neck_mm=checklib.rnd(width),
                     required_mm=checklib.rnd(req), current_a=amps, **extras))
+    solved_necks = None
+    if len(violations) > necks_at and not derived:
+        found, solved_necks = solved_pour_necks(bg, entry, budget)
+        if found is not None:
+            solved_necks["replaced"] = [
+                {"layer": v["layer"], "pos": v["pos"],
+                 "neck_mm": v["neck_mm"]} for v in violations[necks_at:]]
+            violations[necks_at:] = found
 
     # ---- transition via count (per-cluster override via centroid);
     # all-stitch clusters are judged per pour pair instead (docstring)
@@ -3419,6 +3486,8 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
              "min_track_mm_by_layer": {l: checklib.rnd(w)
                                        for l, w in min_seen.items()},
              "via_clusters": len(clusters)}
+    if solved_necks:
+        facts["solved_necks"] = solved_necks
     if stitch_ids:
         facts["stitch_vias"] = len(stitch_ids)
         facts["stitch_bundles"] = sum(1 for _, b in judged if b)
