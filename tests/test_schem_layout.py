@@ -3850,6 +3850,19 @@ _SHARED = {"U4": ("front:SENS", "SHT40", ["SDA", "SCL", "+5V", "GND"]),
            "R20": (R, "10k", ["+5V", "CS"])}
 
 
+def _wire_runs(sheet) -> list[set]:
+    """The points of each set of wires that meet end to end."""
+    import schem_lint as lint
+    runs: list[set] = []
+    for g in lint._segs(sheet):
+        run = {(round(g[0], 2), round(g[1], 2)), (round(g[2], 2), round(g[3], 2))}
+        for r in [r for r in runs if r & run]:
+            runs.remove(r)
+            run |= r
+        runs.append(run)
+    return runs
+
+
 def test_a_front_ends_pull_up_and_sensor_stand_with_what_they_serve(tmp_path):
     """electrometer's R213 holds the converter's chip select and stood in the
     humidity sensor's column, with both chips' capacitors under it, untitled."""
@@ -3867,17 +3880,28 @@ def test_a_front_ends_pull_up_and_sensor_stand_with_what_they_serve(tmp_path):
     # one capacitor each: the converter's under it, the sensor's with the sensor
     got = {name: sorted(s.ref for s in own) for name, own in sl._block_titles(sheet)}
     assert got["Converter"] == ["R20", "U3"]
-    assert got["Supply capacitors"] == ["C22"] and got["Humidity sensor"] == ["C23", "U4"]
-    u4, c23 = part["U4"].at, part["C23"].at
-    assert abs(c23[0] - u4[0]) + abs(c23[1] - u4[1]) < 50
+    # (by a title of its own: with the amplifiers' it did not say whose it is)
+    assert got["Converter supply"] == ["C22"] and got["Humidity sensor"] == ["C23", "U4"]
+    assert "Supply capacitors" not in got
+    assert 0 < part["C22"].at[1] - adc.body_box()[3] < 40
+    assert sl._lift_feet(path, path, before) == 0
+    # the sensor stands over the converter, its supply's row over its ground,
+    # both wired to the capacitor across them
+    u4, c23 = part["U4"], part["C23"]
+    pins = {p.name: sl._local_pin(u4, p, u4.at) for p in u4.pins}
+    ends = sorted((sl._local_pin(c23, p, c23.at) for p in c23.pins), key=lambda p: p[1])
+    assert pins["VDD"][1] == ends[0][1] < pins["VSS"][1] < ends[1][1] < adc.body_box()[1]
+    nodes = [{sl.cell(p) for p in seg} for seg in _wire_runs(sheet)]
+    for pin, end in zip(("VDD", "VSS"), ends):
+        assert any({sl.cell(pins[pin]), sl.cell(end)} <= n for n in nodes), pin
     import schem_lint as sl_
     # (this small board has one gap at its op amp, with or without the pull-up)
     assert not [g for g in sl_.gap_wires(sheet, sl_._segs(sheet)) if g[2] > adc.at[0]]
 
 
 @pytest.mark.parametrize("change, gone", [
-    ({"C23": ("Device:C", "1u", ["+5V", "GND"])}, "Supply capacitors"),      # whose is whose?
-    ({"C24": ("Device:C", "100n", ["+5V", "GND"])}, "Supply capacitors"),    # one too many
+    ({"C23": ("Device:C", "1u", ["+5V", "GND"])}, "Converter supply"),      # whose is whose?
+    ({"C24": ("Device:C", "100n", ["+5V", "GND"])}, "Converter supply"),    # one too many
     ({"U4": ("front:SENS", "TMP99", ["SDA", "SCL", "+5V", "GND"])}, "Humidity sensor"),
 ])
 def test_a_shared_supply_in_doubt_gets_no_title(tmp_path, change, gone):
@@ -3885,6 +3909,15 @@ def test_a_shared_supply_in_doubt_gets_no_title(tmp_path, change, gone):
     got = {name: sorted(s.ref for s in own) for name, own in sl._block_titles(sl.Sheet(path))}
     assert "Humidity sensor" not in got and "Converter" in got
     assert gone not in got
+
+
+def test_a_sensor_whose_supply_pins_do_not_fit_is_left_to_the_packing(tmp_path):
+    """SCL and VDD swapped: the supply is on the left, so no wires over it."""
+    path = _front_board(tmp_path, {**_SHARED, "U4": ("front:SENS", "SHT40",
+                                                     ["SDA", "+5V", "SCL", "GND"])}, power=("+5V",))
+    front = _front_of(path)
+    assert "Humidity sensor" in [name for name, _own in front.groups]
+    assert not {"U4", "C23"} & {s.ref for s in front.b.syms}
 
 
 def test_asking_for_a_front_ends_titles_moves_nothing(tmp_path):
