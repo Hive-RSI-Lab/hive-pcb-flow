@@ -715,3 +715,22 @@ def test_a_count_after_another_thing_is_listed(tmp_path):
 ])
 def test_the_boards_own_size_still_fails(tmp_path, lines):
     assert judge(tmp_path, lines, sec=5)[0] == ["brief_fact_off"]
+
+
+@pytest.mark.parametrize("line, fails", [
+    ("Rails: two AMS1117-3.3 regulators, one for the MCU and one for the sensor.", True),
+    ("Two AMS1117-3.3 regulators, one per rail.", True),
+    ("2x AMS1117-3.3.", True),
+    ("One AMS1117-3.3 regulator.", False),
+    ("Up to two AMS1117-3.3 regulators.", False),
+    ("Two AMS1117-3.3 regulators, one as a spare.", False),
+    ("Two AMS1117-3.3 regulators, one for the MCU and one for the sensor board.", False),
+    ("Two AMS1117-5.0 regulators.", False),      # swapped for another: no count
+])
+def test_a_part_number_with_a_voltage_in_it(line, fails):
+    """The planted board brief-part-short, whose heading is "2. Power"."""
+    text = f"# Requirements\n\n## 2. Power\n\n- {line}\n"
+    (at, said), = [x for x in cb.demands(text)[0] if "AMS1117" in x[1]]
+    vios, _, _ = cb.judge_counts({"U2": ["AMS1117-3.3", "SOT-223-3_TabPin2"]},
+                                 cb.rows(), at, said, cb.in_place(cb.above(text), at))
+    assert [v["kind"] for v in vios] == ["brief_part_count"] * fails

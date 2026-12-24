@@ -114,7 +114,7 @@ _LABEL = re.compile(
     r"(?:(?:thermocouples?|(?:TC|[UJH])\d+(?:\s?(?:-|\.\.|to)\s?(?:TC|[UJH])?\d+)?"
     r"|inputs?|sensors?|temperature|converters?|connectors?|mounting|holes?"
     r"|mechanical|outline|size|dimensions|board|pcb|layers?|binding|hard|firm"
-    r"|requirements?|interfaces?|RTDs?|USB(?:-C)?|network|ethernet|fixings?"
+    r"|requirements?|interfaces?|rails?|regulators?|LDOs?|RTDs?|USB(?:-C)?|network|ethernet|fixings?"
     r"|channels?|and|the|must|have)(?:[\s/&]+|$))*", re.I)
 _SAID_FIRM = r"(?:(?:(?:are|is|must\s+be|shall\s+be)\s+)?(?:hard|required" \
              r"|mandatory|fitted|isolated)\b)"
@@ -125,6 +125,8 @@ _KNOWN = (r"(?:(?:\d+(?:\.\d+)?\s*(?:mm|k?V|m?A|m?W|[kM]?Hz|oz|C)\b"
           r"|(?:\d+|two|four|six)[\s-]*layers?\b|\d-wire\b"
           r"|one\s+(?:at|in|on)\s+(?:the\s+)?(?:each|every)\s+corner\b"
           r"|(?:one\s+)?(?:near|per)\s+(?:(?:the\s+)?(?:each|every)\s+)?corner\b"
+          r"|one\s+(?:for|per)\s+(?:(?:the|each|every)\s+)?(?:MCU|sensors?|rail"
+          r"|input|output|channel)\b"
           r"|(?:on|along)\s+one\s+(?:long\s+|short\s+)?edge\b"
           r"|(?=[A-Z0-9+-]*\d)(?!REV|VER)[A-Z]{2,}[A-Z0-9+-]*(?:-class)?(?![\w-])"
           r"|type[\s-]?[KJTNESRB]\b|[KJTNESRB]-type\b|FR-?4\b"
@@ -146,7 +148,7 @@ _AND = (r"and\s+(?:(?:\d{1,3}|" + "|".join(_NUMS) + r")\s+(?:x\s+)?"
         r"|all\b.*\bhard\b)")
 _COUNT_TAIL = re.compile(
     r"(?:\+[A-Z0-9]*)?\s*(?:(?:inputs?|channels?|converters?|chips?|ICs?|devices?"
-    r"|amplifiers?|connectors?|ports?|jacks?|sockets?|receptacles?)\b\s*)?"
+    r"|amplifiers?|regulators?|LDOs?|connectors?|ports?|jacks?|sockets?|receptacles?)\b\s*)?"
     r"(?:" + _SAID_FIRM + r"|on\s+(?:the|this)\s+(?:board|pcb)\b"
     r"|(?:over|via)\s+(?:SPI|I2C)\b|with\s+" + _KNOWN + r"|" + _AND + r")?\s*", re.I)
 _CORNERS = (r"(?:one\s+)?(?:at|in|near|on)\s+(?:(?:the|all|each|every|its|board"
@@ -236,7 +238,7 @@ _OVER = (r"(?:(?:the|this|and|of|for|on|a|is|are|has|must|have|be|shall|followin
 _ABOVE_BOARD = re.compile(_OVER % "", re.I)
 _ABOVE = re.compile(_OVER % (r"|inputs?|outputs?|i/?o|sensors?|sensing|thermocouples?"
                              r"|temperature|measurement|converters?|channels?"
-                             r"|connectors?"), re.I)
+                             r"|connectors?|power|rails?"), re.I)
 _PART = re.compile(r"\b(?:connectors?|terminals?|chip)\b", re.I)
 # a sentence about another thing: what it opens with, or what the board goes into
 _OTHER = re.compile(
@@ -576,7 +578,8 @@ def channels(row: dict, parts: dict) -> tuple[int, list[str], list[str]]:
 _ADJ = re.compile(r"(?:(?:isolated|differential|separate|independent|individual"
                   r"|identical|universal|analog|sensor|shielded|\d-wire"
                   r"|[KJTNESRB]-type|vertical|horizontal)\s+)*", re.I)
-_MPN = re.compile(_N + r"(?P<adj>(?:[a-z]+\s+)?)(?P<pn>[A-Z][A-Z0-9-]*\d[A-Z0-9-]*)"
+_MPN = re.compile(_N + r"(?P<adj>(?:[a-z]+\s+)?)(?P<pn>[A-Z][A-Z0-9-]*\d[A-Z0-9-]*"
+                  r"(?:(?<=-\d)\.\d+)?)"            # AMS1117-3.3
                   r"(?![\w/]|\.\w|\s*(?:mm|V|A|pins?|ways?)\b)")
 
 
@@ -756,7 +759,7 @@ _ANY_NUMBER = re.compile(r"\d|\b(?:" + "|".join(_NUMS) + r"|quad|each|every)\b",
                          re.I)
 
 
-_PN = re.compile(r"(?<![\w-])[A-Z][A-Z0-9-]{4,}(?![\w-])")
+_PN = re.compile(r"(?<![\w-])[A-Z][A-Z0-9-]{4,}(?:(?<=-\d)\.\d+)?(?![\w-])")
 _SOME = re.compile(r"(?<![\w.,/+-])(?:(?!1\b)\d{1,2}|(?!one\b)(?:" + "|".join(_NUMS)
                    + r")|quad)(?:(?=[x\u00d7])|\b)(?![.,]\d|\s*(?:%|\u00b0"
                    r"|[mkun\u00b5]?[VAWFHs]\b|mm\b|C\b"

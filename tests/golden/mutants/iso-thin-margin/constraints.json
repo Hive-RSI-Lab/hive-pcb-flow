@@ -49,12 +49,11 @@
         ],
         "standard": "iec60664-1",
         "grade": "basic",
-        "working_v_rms": 250,
+        "working_v_rms": 2600,
         "impulse_v": 2500,
         "pollution_degree": 2,
         "material_group": "IIIa",
-        "altitude_m": 2000,
-        "min_creepage_mm": 26.0
+        "altitude_m": 2000
       }
     ]
   }
