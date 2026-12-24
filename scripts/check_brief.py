@@ -244,7 +244,7 @@ _PART = re.compile(r"\b(?:connectors?|terminals?|chip)\b", re.I)
 _OTHER = re.compile(
     r"(?!(?:(?:no|without)\s+(?:an?\s+)?(?:[\w-]+\s+)?[\w-]+|[\w-]+\s*:\s*none)[\s.]*$)"
     r"(?:(?:the|an?|its|this|our)\s+)?"
-    r"(?:[\w.\"-]+\s+){0,2}?(?:enclosure|module|plate|bracket|breakout|camera|motor|box|case|housing"
+    r"(?:[\w.\"'\u2019-]+\s+){0,2}?(?:enclosure|module|plate|bracket|breakout|camera|motor|box|case|housing"
     r"|cabinet|lid|panel|LCD|OLED|TFT|display|screen|heat-?sink|PLC|backplane"
     r"|motherboard|carrier|relay|SSR|transformer|battery|adapter|power\s+supply|PSU"
     r"|fan|antenna|keypad|probe)\b(?!\s+(?:connector|header|terminal|input|output"
@@ -315,6 +315,7 @@ def after_other(text: str) -> set[tuple[int, str]]:
     in: "The enclosure is a Hammond 1455. Size 120 x 80 mm."."""
     lines = headed(text).splitlines()
     block, blocks, para, gap = 0, {}, 0, True
+    inside = None                       # the indent of the item we are in
     led: dict[int, int] = {}            # a list's or table's block -> its paragraph
     for i, ln in enumerate(lines, 1):
         row = ln.strip()
@@ -322,14 +323,16 @@ def after_other(text: str) -> set[tuple[int, str]]:
             gap = True
             continue
         listed = re.match(r"(?:[-*+]|\d+[.)])\s|\|", row)
+        indent = len(ln) - len(ln.lstrip())
         if row.startswith("#"):
-            block, para = block + 1, 0
+            block, para, inside = block + 1, 0, None
         elif listed:
             block += 1
             led[block] = para
-        elif gap:
+            inside = None if row[0] == "|" else indent
+        elif gap and (inside is None or indent <= inside):
             block += 1
-            para = block
+            para, inside = block, None
         blocks[i], gap = block, row.startswith("#")
     out, about = set(), {}
     for line, said in _lines(text, 0):
@@ -592,9 +595,16 @@ def valued(parts: dict, pn: str) -> list[str]:
                   if names[0].upper().startswith(pn.upper()))
 
 
-def stem(pn: str) -> str:
-    """AMS1117-3.3 -> AMS1117: a board may write the voltage as 3V3 or 33."""
-    return re.sub(r"-\d\.\d+$", "", pn)
+def akin(parts: dict, pn: str) -> list[str]:
+    """The parts that may be this one with its voltage written another way:
+    AMS1117 at any voltage for AMS1117-3.3, -3V3 or -33; TPS7A02-3.3 or -3V3
+    for TPS7A0233, whose last digits could also be no voltage."""
+    base = re.sub(r"-(?:\d\.\d+|\dV\d+|\d\d)$", "", pn, flags=re.I)
+    names = [base]
+    if base == pn and (m := re.fullmatch(r"(.+)(\d)V?(\d)", pn, re.I)):
+        names += [f"{m[1]}{sep}{m[2]}{dot}{m[3]}" for sep in ("-", " ", "")
+                  for dot in (".", "V")]
+    return sorted({r for name in names for r in valued(parts, name)})
 
 
 def counted(said: str, m: re.Match) -> bool:
@@ -623,8 +633,8 @@ def judge_counts(parts: dict, table: list[dict], line: int, said: str,
     for m in _MPN.finditer(said):
         if len(m["pn"]) < 5:
             continue
-        refs, kin = valued(parts, m["pn"]), valued(parts, stem(m["pn"]))
-        if len(refs) < number(m["n"]) and len(kin) > len(refs):
+        refs, kin = valued(parts, m["pn"]), akin(parts, m["pn"])
+        if kin and not refs or len(refs) < number(m["n"]) <= len(kin):
             left.append(f"requirements.md:{line}: {number(m['n'])} x {m['pn']}: "
                         f"{', '.join(kin)} may be that part at this or another "
                         f"voltage: \"{said[:160]}\"")
@@ -800,7 +810,7 @@ def unread(said: str, table: list[dict], facts: dict, parts: dict) -> list[str]:
     if _SOME.search(rest):
         out += [pn for pn in dict.fromkeys(_PN.findall(said))
                 if pn not in read and re.search(r"\d", pn)
-                and valued(parts, stem(pn))]
+                and akin(parts, pn)]
     return out
 
 

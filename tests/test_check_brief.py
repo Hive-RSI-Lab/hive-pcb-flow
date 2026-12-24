@@ -696,6 +696,8 @@ def test_repeated_words_take_no_time(tmp_path, said):
     "- The enclosure is a Hammond 1455. Outline 30 x 20 mm, HARD. 6 x M3 mounting holes.",
     "- No case yet, the box is a Hammond 1455. Size 120 x 80 mm.",
     "- No-name LCD on J2. Size 51 x 36 mm.",
+    "- The enclosure is a Hammond 1455.\n\n  Size 120 x 80 mm.",
+    "- The board's enclosure is a Hammond 1455. Size 120 x 80 mm.",
 ])
 def test_a_size_under_or_after_another_thing_is_listed(tmp_path, lines):
     found, left = judge(tmp_path, lines, sec=5)
@@ -716,6 +718,7 @@ def test_a_count_after_another_thing_is_listed(tmp_path):
     "The enclosure is a Hammond 1455.\n\nOutline 30 x 20 mm, HARD.",
     "The enclosure is a Hammond 1455.\n\n- Outline 30 x 20 mm, HARD.",
     "No enclosure. Outline 30 x 20 mm.",
+    "- The enclosure is a Hammond 1455.\n\nOutline 30 x 20 mm.",
     "Case: none. Outline 30 x 20 mm.",
 ])
 def test_the_boards_own_size_still_fails(tmp_path, lines):
@@ -749,9 +752,26 @@ def test_a_part_number_with_a_voltage_in_it(line, fails):
     ("Two AMS1117-3.3 regulators.", ["AMS1117-3.3", "AMS1117-33"]),
     ("Two TPS7A02-3.3 LDOs.", ["TPS7A0233PDBVR"]),
     ("AMS1117-3.3, two of them.", ["AMS1117"]),
+    ("Two AMS1117-3V3 regulators.", ["AMS1117-3.3"]),
+    ("Two AMS1117-33 regulators.", ["AMS1117-3.3"]),
+    ("AMS1117-3V3, two of them.", ["AMS1117-3.3"]),
+    ("Two AMS1117-3V3 regulators.", ["AMS1117-3.3", "AMS1117-3V3"]),
+    ("Two AMS1117-33 regulators.", ["AMS1117-33", "AMS1117-3.3"]),
+    ("Two TPS7A0233 LDOs.", ["TPS7A02-3.3"]),
+    ("Two TPS7A0233 LDOs.", ["TPS7A0233PDBVR", "TPS7A02-3.3"]),
 ])
 def test_a_voltage_written_another_way_is_listed(line, values):
     parts = {f"U{i}": [v, "SOT-223-3_TabPin2"] for i, v in enumerate(values, 2)}
     vios, _, left = cb.judge_counts(parts, cb.rows(), 5, line)
     assert not vios
     assert left or cb.unread(line, cb.rows(), {}, parts)
+
+
+@pytest.mark.parametrize("line, values", [
+    ("Four AMS1117-3.3 regulators.", ["AMS1117-3.3", "AMS1117-5.0"]),
+    ("Two MAX31856 converters.", ["MAX31856", "MAX31855"]),
+])
+def test_too_few_however_the_voltage_is_written_still_fails(line, values):
+    parts = {f"U{i}": [v, "SOIC-8"] for i, v in enumerate(values, 2)}
+    vios, _, _ = cb.judge_counts(parts, [], 5, line)
+    assert [v["kind"] for v in vios] == ["brief_part_count"]
