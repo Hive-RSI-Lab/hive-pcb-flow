@@ -488,6 +488,36 @@ def test_live_escape_synthetic_bga(tmp_path):
     assert b["teardrops"] == 0
 
 
+def test_power_first_drops_only_the_via_a_fault_names():
+    """One ground via at the board edge used to throw out all 510 power vias
+    of a 528-part card, and the escape then took their spots."""
+    def via(x, net):
+        return [{"op": "add_via", "at": [x, 5.0], "size": 0.6, "drill": 0.3,
+                 "net": net},
+                {"op": "add_track", "start": [x, 7.0], "end": [x, 5.0],
+                 "width": 0.3, "layer": "B.Cu", "net": net}]
+    ops = via(1.0, "GND") + via(9.0, "GND") + via(20.0, "3V3")
+
+    def report(*found):
+        return {"violations": [
+            {"check": c, "severity": "error",
+             "items": [{"msg": m, "pos": p, "uuid": u}]}
+            for c, m, p, u in found]}
+    old = ("copper_edge_clearance", "Track [GND] on B.Cu", [20.0, 5.0], "u0")
+    before = report(old)
+    # at the via, or at the far end of its stub: the pair goes either way
+    for spot, msg in (([9.0, 5.0], "Via [GND] on F.Cu - B.Cu"),
+                      ([9.0, 7.0], "Track [GND] on B.Cu, length 2 mm")):
+        after = report(old, ("copper_edge_clearance", msg, spot, "u1"))
+        kept, n = re_.power_first_faulty(ops, before, after)
+        assert n == 1
+        assert kept == via(1.0, "GND") + via(20.0, "3V3")
+    # an error that names no new copper leaves the choice to the caller
+    after = report(old, ("starved_thermal", "Zone [GND] on In1.Cu",
+                         [9.0, 5.0], "u2"))
+    assert re_.power_first_faulty(ops, before, after) == (ops, 0)
+
+
 def test_live_power_first_lands_before_the_escape(tmp_path):
     """#923 point 1 live: U5's +3V3 pin gets its plane via, DRC-clean, and
     the field still escapes in full around it."""
