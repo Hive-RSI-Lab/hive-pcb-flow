@@ -3141,6 +3141,7 @@ def _pin_named(s: Sym, rx: str) -> list[Pin]:
 
 
 _FRONT_ROWS = ("Supply capacitors", "Ground link")   # what _Front.supplies titles
+_HUMIDITY = re.compile(r"\bSHT[34]\d", re.I)          # parts that are humidity sensors
 
 
 class _Front(_Monitor):
@@ -3519,13 +3520,62 @@ class _Front(_Monitor):
             ("Voltage input", [f["jv"][3], f["jv"][0], f["cin"][0]]),
             ("Input zero check", [zs, f["zt"][0], *(s for s, _ in f["zt"][3])]),
             ("Voltage buffer", [b["sym"], f["fv"][0], f["fv"][2]]),
-            ("Converter", [conv]),
+            ("Converter", [conv, *self.pull_up(conv, C)]),
         ]
         self.supplies(conv, xa, round(max(e[1] for e in C.values()) + 9 * S, 4))
 
+    def pull_up(self, conv: Sym, tips: dict) -> list:
+        """The one resistor that holds a converter pin at a supply, stood up
+        from that pin's own wire, past the names of the pins over it.
+        electrometer's R213 stood in the sensor's column, a page away from the
+        chip select it holds. Two would cross each other's wires: left alone."""
+        side = [q for q in conv.visible_pins() if conv.pin_out(q, self.at) == (1, 0)]
+        got = []
+        for q in side:
+            n = self.net(conv, q)
+            if n is None or n.rail or len(n.pins) != 2 or n.id in self.drawn:
+                continue
+            got += [(q, n, s, p, up) for s, p, up in self.twos(n, "R")
+                    if s.key() not in self.used and up is not None
+                    and up.rail and not (up.ground or up.low)]
+        if len(got) != 1:
+            return []
+        q, n, s, p, up = got[0]
+        x0, y = tips[q.num]
+        over = [text_w(m.name()) for o in side if tips[o.num][1] < y
+                and (m := self.net(conv, o)) is not None]
+        x = snap_up(x0 + max(over, default=0.0) + 4 * STUB)
+        x = round(x0 + math.ceil((x - x0) / STUB) * STUB, 4)
+        top = self.put(s, p, (0, 1), (x, round(y - STUB, 4)))
+        self.wire(n, (x, y), (x, round(y - STUB, 4)))
+        e = (top[0], round(top[1] - STUB, 4))
+        self.wire(up, top, e)
+        self.drop(up, e, (0, -1))
+        end = (round(x + 2 * STUB, 4), y)
+        self.wire(n, (x0, y), (x, y), end)
+        self.drop(n, end, (1, 0))
+        self.drawn.add(n.id)
+        return [s]
+
+    def shared(self, conv: Sym) -> dict:
+        """The capacitor of each chip on a supply the converter shares with
+        chips outside the front end, {(net, capacitor): chip}: only when there
+        is one alike for each, given out in the order they are numbered."""
+        got = {}
+        for n in {m.id: m for q in conv.visible_pins()
+                  if (m := self.net(conv, q)) is not None and m.rail and not m.ground}.values():
+            chips = {s.key(): s for s, _p in n.pins if not passive_like(s) and not s.is_power}
+            if len(chips) < 2 or any(k in self.used and s is not conv for k, s in chips.items()):
+                continue
+            caps = [t[0] for t in self.twos(n, "C") if t[2] is not None and t[2].ground]
+            if len(caps) == len(chips) and len({c.value for c in caps}) == 1:
+                order = sorted(chips.values(), key=lambda s: _ref_key(s.ref))
+                got |= {(n.id, c.key()): s for c, s in zip(caps, order)}
+        return got
+
     def supplies(self, conv: Sym, x: float, y: float) -> None:
         """Under the converter, a row for each supply that only the front end
-        uses: its capacitors. Then the 0 ohm link between the converter's ground
+        uses, and its own capacitor off one it shares. Then the 0 ohm link between the converter's ground
         and the board's. Left to the packing, electrometer's -2V5A row stood
         across the page from what it serves, and the link alone beside it."""
         sheet = self.sheet
@@ -3534,6 +3584,7 @@ class _Front(_Monitor):
                and any(s.key() in ours and not passive_like(s) for s, _p in n.pins)
                and all(s.key() in ours or s.is_power or passive_like(s) for s, _p in n.pins)}
         read = {n.id for q in conv.visible_pins() if (n := self.net(conv, q)) is not None}
+        shared = self.shared(conv)
         rows: dict = defaultdict(list)
         links = []
         for s in sorted((s for s in sheet.syms if passive_like(s) and not s.is_power
@@ -3549,7 +3600,7 @@ class _Front(_Monitor):
             elif s.ref[:1].upper() == "C" and n.ground != m.ground:
                 if n.ground:
                     p, q, n, m = q, p, m, n
-                if n.id in fed:          # the lower of the two at the bottom
+                if n.id in fed or shared.get((n.id, s.key())) is conv:    # the lower of the two at the bottom
                     rows[n.low, n.name(), m.id].append((s, q, p, m, n) if n.low else (s, p, q, n, m))
         caps = [rows[k] for k in sorted(rows)]
         for row in caps + [[t] for t in links]:
@@ -3560,6 +3611,9 @@ class _Front(_Monitor):
             self.groups.append((_FRONT_ROWS[0], [t[0] for row in caps for t in row]))
         if links:
             self.groups.append((_FRONT_ROWS[1], [t[0] for t in links]))
+        for (_n, c), s in shared.items():        # drawn by the packing, with its capacitor
+            if s is not conv and _HUMIDITY.search(s.value):
+                self.groups.append(("Humidity sensor", [s, *(t for t in sheet.syms if t.key() == c)]))
 
 
 def _layout_front(sheet: Sheet, chip: Sym) -> _Front | None:
