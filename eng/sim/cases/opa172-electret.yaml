@@ -41,6 +41,8 @@ rows:
   - key: g_1k
     kind: gain
     metric: g_g1k
+    meas: -4.49
+    read: 0.08
     blind: -4.4319
     defn: >-
       gain at 1 kHz, output volts over generator volts, dB (generator 1.008
@@ -48,12 +50,16 @@ rows:
   - key: g_20
     kind: gain
     metric: g_g20
+    meas: -4.94
+    read: 0.08
     blind: -4.8117
     defn: >-
       the same at 20 Hz, dB
   - key: g_20k
     kind: gain
     metric: g_g20k
+    meas: -4.6
+    read: 0.08
     blind: -4.4801
     defn: >-
       the same at 20 kHz, dB

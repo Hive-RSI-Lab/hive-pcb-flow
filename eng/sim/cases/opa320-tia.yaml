@@ -37,18 +37,26 @@ rows:
   - key: f_hi
     kind: corner
     metric: ac_f_hi_hz
+    meas: 1.59e+06
+    read: 30000
     blind: 1.4434e+06
     defn: >-
       -3 dB frequency relative to the low-frequency gain, Hz
   - key: peak
     kind: peaking
     metric: ac_peak_db
+    meas: 0.116
+    read: 0.01
     blind: 0
     defn: >-
       highest gain above the low-frequency gain, dB (0 if none)
   - key: g_1k
     kind: gain
     metric: g_g1k
+    cause: >-
+      not scored: the plot is in dB of V/A, and turning it into V/V with the case's own 453 kohm would test our arithmetic, not the simulator (it lands 0.03 dB away)
+    meas: null
+    read: null
     blind: -18.539
     defn: >-
       gain at 1 kHz as output volts over analyzer source volts, dB (leave

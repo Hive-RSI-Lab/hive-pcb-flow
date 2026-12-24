@@ -29,24 +29,36 @@ rows:
   - key: g_100
     kind: gain
     metric: g_g100
+    meas: 0
+    read: 0.15
     blind: -0.00045472
     defn: >-
       gain at 100 Hz, dB
   - key: f_hi
     kind: corner
     metric: ac_f_hi_hz
+    meas: 1086
+    read: 15
     blind: 997.7
     defn: >-
       -3 dB frequency, Hz
   - key: g_10k
     kind: gain
     metric: g_g10k
+    cause: >-
+      not scored: the plot ends at 5 kHz
+    meas: null
+    read: null
     blind: -40.026
     defn: >-
       gain at 10 kHz, dB
   - key: g_100k
     kind: gain
     metric: g_g100k
+    cause: >-
+      not scored: the plot ends at 5 kHz
+    meas: null
+    read: null
     blind: -76.846
     defn: >-
       gain at 100 kHz, dB

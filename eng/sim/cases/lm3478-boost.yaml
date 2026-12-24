@@ -52,6 +52,8 @@ rows:
   - key: dip
     kind: step_dv
     metric: step_dip
+    meas: 0.085
+    read: 0.01
     blind: 0.33289
     scale: 11.96
     defn: >-
@@ -60,6 +62,8 @@ rows:
   - key: ovs
     kind: step_dv
     metric: step_ovs
+    meas: 0.078
+    read: 0.008
     blind: 0.34665
     scale: 11.96
     defn: >-

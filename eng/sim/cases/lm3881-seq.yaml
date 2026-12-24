@@ -34,18 +34,24 @@ rows:
   - key: gap_1v8_1v35
     kind: t_gap
     metric: gap_v1v8_v1v35
+    meas: 0.0101
+    read: 0.00015
     blind: 0.0088218
     defn: >-
       1.8 V rail at 90 % to 1.35 V rail at 10 %, s
   - key: gap_1v35_3v3
     kind: t_gap
     metric: gap_v1v35_v3v3
+    meas: 0.0102
+    read: 0.00015
     blind: 0.0087559
     defn: >-
       1.35 V rail at 90 % to 3.3 V rail at 10 %, s
   - key: gap_3v3_1v1
     kind: t_gap
     metric: gap_v3v3_v1v1
+    meas: 0.00035
+    read: 0.0001
     blind: 0.0001386
     defn: >-
       3.3 V rail at 90 % to 1.1 V rail at 10 %, s

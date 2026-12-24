@@ -51,18 +51,24 @@ rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
+    meas: 25100
+    read: 600
     blind: 19047
     defn: >-
       0 dB crossover frequency of the measured loop gain, Hz
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
+    meas: 56.1
+    read: 1.5
     blind: 63.188
     defn: >-
       phase margin at that crossover, degrees
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
+    meas: 14.15
+    read: 0.5
     blind: 23.325
     defn: >-
       gain margin where the phase margin reaches zero, dB
@@ -70,6 +76,8 @@ rows:
     kind: step_dv
     with: {iout: 2.25, i_lo: 0.75}
     metric: step_dip
+    meas: 0.091
+    read: 0.004
     blind: 0.15642
     scale: 3.319
     defn: >-
@@ -79,6 +87,8 @@ rows:
     kind: step_dv
     with: {iout: 2.25, i_lo: 0.75}
     metric: step_ovs
+    meas: 0.092
+    read: 0.004
     blind: 0.15639
     scale: 3.319
     defn: >-
@@ -87,6 +97,8 @@ rows:
   - key: t_ss
     kind: t_start
     metric: t_start
+    meas: 0.00324
+    read: 0.0001
     blind: 0.0036007
     defn: >-
       start-up: from the output starting to rise to 90 % of its final value, s

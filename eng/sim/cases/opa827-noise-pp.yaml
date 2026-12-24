@@ -50,6 +50,8 @@ rows:
   - key: vn_pp
     kind: noise
     metric: noise_rms
+    meas: 0.027
+    read: 0.001
     blind: 0.0083495
     scale: 6.6
     defn: >-

@@ -26,84 +26,19 @@ notes:
   - >-
     The plot does not state its test level, so the clamp voltage is predicted
     at five currents and interpolated at the current the reader reports.
+  - >-
+    The one plotted pulse is 8.38 A. The blind value below is the straight line
+    between the frozen predictions 45.475 V at 5.6405 A and 54.592 V at
+    10.523 A (commit ac6bcec4 holds all ten). The surge is set to put 8.38 A
+    in the clamp. The TPS7A4901 on the node failed during this very test, and
+    33 V was on the node before the pulse.
 rows:
-  - key: v_5a
+  - key: v_8a4
     kind: v_clamp
-    with: {surge: {kv: 0.255, z: 42}}
+    with: {surge: {kv: 0.3784, z: 42}}
     metric: surge_vline_max
-    blind: 45.475
+    meas: 42.16
+    read: 0.4
+    blind: 50.59
     defn: >-
-      only if the plotted pulse current is near 5 A: the highest voltage
-      across the clamp, V; otherwise give the plot's own current and voltage
-      pair
-  - key: v_10a
-    kind: v_clamp
-    with: {surge: {kv: 0.475, z: 42}}
-    metric: surge_vline_max
-    blind: 54.592
-    defn: >-
-      only if the plotted pulse current is near 10 A: the highest voltage
-      across the clamp, V; otherwise give the plot's own current and voltage
-      pair
-  - key: v_15a
-    kind: v_clamp
-    with: {surge: {kv: 0.7, z: 42}}
-    metric: surge_vline_max
-    blind: 63.313
-    defn: >-
-      only if the plotted pulse current is near 15 A: the highest voltage
-      across the clamp, V; otherwise give the plot's own current and voltage
-      pair
-  - key: v_20a
-    kind: v_clamp
-    with: {surge: {kv: 0.92, z: 42}}
-    metric: surge_vline_max
-    blind: 71.696
-    defn: >-
-      only if the plotted pulse current is near 20 A: the highest voltage
-      across the clamp, V; otherwise give the plot's own current and voltage
-      pair
-  - key: v_24a
-    kind: v_clamp
-    with: {surge: {kv: 1.1, z: 42}}
-    metric: surge_vline_max
-    blind: 78.515
-    defn: >-
-      only if the plotted pulse current is near 24 A: the highest voltage
-      across the clamp, V; otherwise give the plot's own current and voltage
-      pair
-  - key: i_5a
-    kind: i_surge
-    with: {surge: {kv: 0.255, z: 42}}
-    metric: surge_d1_ipk
-    blind: 5.6405
-    defn: >-
-      the clamp's peak current that goes with it, A
-  - key: i_10a
-    kind: i_surge
-    with: {surge: {kv: 0.475, z: 42}}
-    metric: surge_d1_ipk
-    blind: 10.523
-    defn: >-
-      the clamp's peak current that goes with it, A
-  - key: i_15a
-    kind: i_surge
-    with: {surge: {kv: 0.7, z: 42}}
-    metric: surge_d1_ipk
-    blind: 15.516
-    defn: >-
-      the clamp's peak current that goes with it, A
-  - key: i_20a
-    kind: i_surge
-    with: {surge: {kv: 0.92, z: 42}}
-    metric: surge_d1_ipk
-    blind: 20.399
-    defn: >-
-      the clamp's peak current that goes with it, A
-  - key: i_24a
-    kind: i_surge
-    with: {surge: {kv: 1.1, z: 42}}
-    metric: surge_d1_ipk
-    blind: 24.394
-    defn: >-
-      the clamp's peak current that goes with it, A
+      the highest voltage across the clamp in the plotted 8.38 A pulse, V

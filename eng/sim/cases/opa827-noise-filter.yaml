@@ -44,24 +44,34 @@ rows:
   - key: g_1
     kind: gain
     metric: g_g1
+    meas: 39.85
+    read: 0.15
     blind: 39.971
     defn: >-
       gain at 1 Hz, dB
   - key: f_lo
     kind: corner
     metric: ac_f_lo_hz
+    meas: 0.1035
+    read: 0.003
     blind: 0.099476
     defn: >-
       lower -3 dB frequency relative to 1 Hz, Hz
   - key: f_hi
     kind: corner
     metric: ac_f_hi_hz
+    meas: 9.7
+    read: 0.2
     blind: 9.9596
     defn: >-
       upper -3 dB frequency relative to 1 Hz, Hz
   - key: g_100
     kind: gain
     metric: g_g100
+    cause: >-
+      not scored: the measured data end at 50 Hz
+    meas: null
+    read: null
     blind: -40.041
     defn: >-
       gain at 100 Hz, dB
