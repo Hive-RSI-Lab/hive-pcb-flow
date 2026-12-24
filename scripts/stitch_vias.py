@@ -14,8 +14,10 @@ Three jobs (SPEC P7.4: "GND stitching at rise-time-derived pitch"):
    track_width rules ask there: the net's floor, or its neck minimum in a
    part's courtyard (#1978). A pad with no clear spot is SKIPPED
    with a note, never forced; one whose spots only fail for that width is
-   skipped as no_room_at_rule_width. Pads already within 0.2 mm of a same-net via
-   are skipped as already stitched. THT/NPTH pads are never stitched (their
+   skipped as no_room_at_rule_width. A pad that copper on its own layer
+   already joins to a same-net via within 0.2 mm is skipped as already
+   stitched; one with such a via beside it and no copper between gets the
+   missing track (pads.to_near_via) before a second via is tried. THT/NPTH pads are never stitched (their
    barrel reaches every layer; a co-located via trips hole_to_hole).
 2. AREA STITCHING: extra same-net vias on a pitch grid across the net's
    plane fill - grid points inside the fill, >= 1 mm from the board edge,
@@ -619,6 +621,41 @@ def power_plane_nets(constraints: dict | None,
     return out
 
 
+def _joined(bg: geom.BoardGeom, scene: Scene, pad, net: str,
+            near: list[tuple]) -> bool:
+    """True if copper of `net` on the pad's layer (the board's and what this
+    run laid) links the pad to one of the `near` vias. A via beside a pad
+    with a gap between them is no connection, whatever the distance."""
+    layer = pad.layers[0]
+    parts = [t.poly for t in bg.tracks_of(net=net, layer=layer)]
+    parts += [p.poly for p in bg.pads_of(net=net, layer=layer)]
+    parts += [v.poly for v in bg.vias_of(net=net, layer=layer)]
+    parts += [g for n, ly, g in scene.new if n == net and ly in (None, layer)]
+    blob = unary_union(parts)
+    return any(g.intersects(pad.poly) and g.distance(Point(at)) < 1e-6
+               for g in getattr(blob, "geoms", [blob]) for _gap, at, _d in near)
+
+
+def _pad_track(scene: Scene, pad, at, via_d: float, net: str,
+               min_track: float, width_rules: dict | None):
+    """(add_track op from the pad's centre to a via at `at`, None), or
+    (None, the rule width there was no room for, or None when even the plain
+    track doesn't fit)."""
+    w = round(max(min_track, min(min(pad.size), MAX_TRACK_W)), 3)
+    start = (round(pad.center[0], 3), round(pad.center[1], 3))
+    if not scene.track_ok(start, at, w, net, pad.layers[0]):
+        return None, None
+    need = round(necklib.rule_width(width_rules or {}, net,
+                                    LineString([start, at]), w), 4)
+    if need > w and not scene.track_ok(
+            start, at, need, net, pad.layers[0],
+            wide=need > min(*pad.size, via_d)):
+        return None, need
+    return {"op": "add_track", "start": list(start), "end": list(at),
+            "width": need if need > w else w, "layer": pad.layers[0],
+            "net": net}, None
+
+
 def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
                    via_size: float, via_drill: float, max_vias: int,
                    min_track: float, area: bool = True,
@@ -652,13 +689,30 @@ def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
     requested = placed = 0
     impossible_refs: list[str] = []
     on_pad: list[str] = []
+    to_via: list[str] = []
     for pad in pads:
         label = f"{pad.ref}.{pad.number}"
-        if any(pad.poly.distance(Point(at)) <= NEAR_VIA_MM + dia / 2.0
-               for at, dia in same_vias):
+        near = sorted((round(pad.poly.distance(Point(at)), 6), at, dia)
+                      for at, dia in same_vias
+                      if pad.poly.distance(Point(at))
+                      <= NEAR_VIA_MM + dia / 2.0)
+        if near and _joined(bg, scene, pad, net, near):
             skipped.append({"ref": label, "reason": "already_stitched"})
             continue
         requested += 1
+        # a via this close with no copper between is not a connection: draw
+        # the missing track to it before looking for a spot for another via
+        track = next((t for _gap, at, dia in near if fill.covers(Point(at))
+                      for t in [_pad_track(scene, pad, at, dia, net,
+                                           min_track, width_rules)[0]]
+                      if t), None)
+        if track is not None:
+            ops.append(track)
+            scene.commit_track(tuple(track["start"]), tuple(track["end"]),
+                               track["width"], net, track["layer"])
+            to_via.append(label)
+            placed += 1
+            continue
         bearing = outward_deg(pad.center, cents.get(pad.ref, pad.center))
         hit = None
         tight = None        # the least rule width that a spot had no room for
@@ -678,26 +732,13 @@ def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
                 # hairline contact is not a reliable connection: require the
                 # via disc to bite >= PAD_BITE_MM into the pad, else a track
                 if not disc.buffer(-PAD_BITE_MM).intersects(pad.poly):
-                    w = round(max(min_track,
-                                  min(min(pad.size), MAX_TRACK_W)), 3)
-                    start = (round(pad.center[0], 3),
-                             round(pad.center[1], 3))
-                    if not scene.track_ok(start, (x, y), w, net,
-                                          pad.layers[0]):
+                    track_op, need = _pad_track(
+                        scene, pad, (x, y), via_size, net, min_track,
+                        width_rules)
+                    if track_op is None:
+                        if need:
+                            tight = min(tight or need, need)
                         continue
-                    need = round(necklib.rule_width(
-                        width_rules or {}, net,
-                        LineString([start, (x, y)]), w), 4)
-                    if need > w and not scene.track_ok(
-                            start, (x, y), need, net, pad.layers[0],
-                            wide=need > min(*pad.size, via_size)):
-                        tight = min(tight or need, need)
-                        continue
-                    w = need
-                    track_op = {"op": "add_track",
-                                "start": [start[0], start[1]], "end": [x, y],
-                                "width": w, "layer": pad.layers[0],
-                                "net": net}
                 hit = ((x, y), track_op)
                 break
             if hit is not None:
@@ -737,6 +778,8 @@ def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
                      "skipped": requested - placed}
     if on_pad:
         facts["pads"]["on_pad"] = on_pad
+    if to_via:
+        facts["pads"]["to_near_via"] = to_via
 
     # ---- job 2: pitch grid across the plane fill
     keepouts = via_keepouts(bg.rule_areas)
