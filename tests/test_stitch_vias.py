@@ -494,6 +494,42 @@ def test_dry_run_deterministic(tmp_path):
     assert json.dumps(p1["ops"]) == json.dumps(p2["ops"])
 
 
+def test_a_via_beside_a_pad_without_copper_between_is_not_a_stitch(tmp_path):
+    """Pads with a same-net via in the next gap were reported
+    already_stitched with nothing joining the two (30 supply pads of one
+    network card, all open in DRC)."""
+    via = ('  (via (at 10.95 10) (size 0.6) (drill 0.3)'
+           ' (layers "F.Cu" "B.Cu") (net "GND") (uuid "v1"))\n')
+    base = _fp("U1", 10, 10, _pad("1", 0, 0, "GND"))
+    base += _zone(1, "GND", "B.Cu", 1, 1, 29, 29) + via
+
+    def go(name, extra):
+        payload, _ = stitch_vias.run(
+            ["--pcb", str(_board(tmp_path, name, base + extra)), "--dry-run",
+             "--pads-only"])
+        return payload
+
+    # no copper between: the missing track, not a second via
+    gap = go("gap", "")
+    assert [(o["op"], o["start"], o["end"]) for o in gap["ops"]] == [
+        ("add_track", [10.0, 10.0], [10.95, 10.0])]
+    assert gap["nets"]["GND"]["pads"]["to_near_via"] == ["U1.1"]
+    assert not gap["skipped"]
+    # joined the long way round on the pad's layer: nothing to do
+    way = [(10, 10, 10, 12), (10, 12, 10.95, 12), (10.95, 12, 10.95, 10)]
+    long = go("long", "".join(_seg(*w, 0.2, "F.Cu", "GND") for w in way))
+    assert not long["ops"]
+    assert long["skipped"] == [
+        {"ref": "U1.1", "reason": "already_stitched", "net": "GND"}]
+    # the same track on another layer joins nothing
+    other = go("other", _seg(10, 10, 10.95, 10, 0.2, "B.Cu", "GND"))
+    assert [o["op"] for o in other["ops"]] == ["add_track"]
+    # a foreign wire through the gap: another via, never a skip
+    cut = go("cut", _seg(10.6, 9, 10.6, 11, 0.05, "F.Cu", "SIG"))
+    assert "already_stitched" not in str(cut["skipped"])
+    assert [o["op"] for o in cut["ops"]][:1] == ["add_via"]
+
+
 def test_already_stitched_pad_is_skipped(tmp_path):
     body = _fp("U1", 10, 10, _pad("1", 0, 0, "GND"))
     body += _zone(1, "GND", "B.Cu", 1, 1, 29, 29)
