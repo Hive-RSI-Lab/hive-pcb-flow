@@ -1,0 +1,46 @@
+id: tps25210-evm
+block: sequence
+title: "TPS25210 eFuse, 5 V into 690 uF"
+doc: "TI SLVUC34 (TPS25210EVM)"
+url: https://www.ti.com/lit/pdf/slvuc34
+schematic: "p5 Fig 3-1"
+plot: "p11 Fig 5-3"
+qualifies: >-
+  TI's evaluation module guide shows it as an oscilloscope capture of the
+  built board, with the test steps beside it.
+group: find
+spec:
+  vin: 5
+  rsrc: 0.05
+  cin: 0.1e-6
+  rails:
+    - {name: out, vout: 5, linear: true, dropout: 0.02, tss: 10e-3, cout: 700e-6, en: {delay: 0.97e-3}, pg_delay: 0}
+notes:
+  - >-
+    Slew rate rule, fixed for all four boards before any plot was opened: the
+    data sheet's switching table where it lists the capacitor fitted, its
+    equation where not.
+  - >-
+    The table at 3300 pF: 0.5 V/ms, 10 ms for 5 V, and 0.97 ms to turn on. It
+    is stated at 2.7 V in, and the sheet calls the rate constant over the
+    input range. The equation gives 0.61.
+  - >-
+    The caption's 690 uF plus the board's 10 uF ceramic (C4), at its nominal
+    value. No load is named.
+  - >-
+    Fig 5-2 (220 uF, dVdt pin open) is left out: at 12 V/ms the current limit
+    may act, and the guide does not say how it was set.
+rows:
+  - key: inrush
+    kind: i_inrush
+    metric: iin_pk
+    blind: 0.35
+    defn: >-
+      input current while the output rises, along the ramp's plateau,
+      noise averaged; not the short spike when the supply first connects, A
+  - key: rise
+    kind: t_start
+    metric: out_rise
+    blind: 0.0080001
+    defn: >-
+      output from 10 to 90 % of its final value, s

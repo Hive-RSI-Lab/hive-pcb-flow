@@ -13,8 +13,9 @@ timing, so it runs in milliseconds and sweeps every timing tolerance.
 Each rail is an averaged source: after its enable passes threshold (and an
 optional fixed delay) its output ramps linearly over tss to vout, limited
 to its input less the dropout, into its output capacitance and a resistive
-load; its input draws the output power over the efficiency, so the input
-ramp and its source resistance see every rail's inrush. Power-good is the
+load; its input draws the output power over the efficiency or, for a linear
+part (an LDO, a load switch, an eFuse), the output current itself, so the
+input ramp and its source resistance see every rail's inrush. Power-good is the
 output above pg_th vout for pg_delay. Not modelled: power-down order, the
 regulator's own loop (the regulator block covers start-up overshoot), and
 enable hysteresis.
@@ -31,7 +32,9 @@ p keys (SI units; * = required):
                   UVLO), "th_tol" (0.05), "rc" (an RC delay on the pin, s),
                   "delay" (enable to first switching, s; 0 with a warning)}, "dropout" (0.1),
                   "cout" (10 uF), "iout" (load at vout; 0 = none), "eff"
-                  (0.9), "pg_th" (0.9), "pg_delay" (rising;
+                  (0.9), "linear" (true for an LDO, load switch or
+                  eFuse: input current is output current, eff unused),
+                  "pg_th" (0.9), "pg_delay" (rising;
                   0 with a warning)}]
     order       [[a, b] or [a, b, gap_min]]: rail a is at its pg_th level
                 before rail b reaches 10 % (gap_min s, default 0)
@@ -43,7 +46,8 @@ p keys (SI units; * = required):
     tolerance   eng.sim.bench "tolerance" (default {"analysis": "wca"})
 
 Measures: <rail>_t10, <rail>_t90 (its 10 % and pg_th crossings, s from
-the input's ramp start), <rail>_tpg (power good), gap_<a>_<b> =
+the input's ramp start), <rail>_rise = t90 - t10, <rail>_tpg (power good),
+gap_<a>_<b> =
 b_t10 - a_t90, dv_<a>_<b> (the maximum of v(a) - v(b)), t_all (the last
 power good), iin_pk.
 """
@@ -173,8 +177,13 @@ def bench(p: dict) -> dict:
         params.update({f"vo_{k}": vout, f"tss_{k}": tss,
                        f"drop_{k}": get("dropout", 0.1),
                        f"co_{k}": get("cout", 10e-6),
-                       f"eff_{k}": get("eff", 0.9),
                        f"pgth_{k}": float(r.get("pg_th") or 0.9) * vout})
+        # a pass element carries its output current; a switcher's input
+        # current is its output power over the input voltage
+        i_in = f"max(i(vo{k}),0)"
+        if not r.get("linear"):
+            params[f"eff_{k}"] = get("eff", 0.9)
+            i_in += f"*v(o_{k}_s)/max(v({n_src}),0.2)/eff_{k}"
         tol[f"tss_{k}"] = tol_entry(r.get("tss_tol") or 0.2,
                                     "soft-start current", not r.get("tss_tol"))
         tol[f"co_{k}"] = tol_entry(0.2, "output capacitance", True)
@@ -224,8 +233,7 @@ def bench(p: dict) -> dict:
                   f"max(v({n_src})-drop_{k},0))}}",
                   f"Vo{k} o_{k}_s o_{k}_m 0", f"Ro{k} o_{k}_m {o} 0.01",
                   f"Co{k} {o} 0 {{co_{k}}}",
-                  f"Bp{k} {n_src} 0 I={{max(i(vo{k}),0)*v(o_{k}_s)/"
-                  f"max(v({n_src}),0.2)/eff_{k}}}"]
+                  f"Bp{k} {n_src} 0 I={{{i_in}}}"]
         if r.get("iout"):
             params[f"rl_{k}"] = vout / float(r["iout"])
             lines.append(f"Rl{k} {o} 0 {{rl_{k}}}")
@@ -241,7 +249,7 @@ def bench(p: dict) -> dict:
                  f".meas tran {k}_t90 WHEN v({o})={{pgth_{k}}} RISE=1",
                  f".meas tran {k}_tpg WHEN v(pg_{k})=0.5 RISE=1"]
         t_end += 1.3 * t_ramp + pgd
-    post = []
+    post = [{"expr": f"{k}_t90 - {k}_t10", "name": f"{k}_rise"} for k in by]
     bounds = []
     for pair in p.get("order") or []:
         a, b = ident(pair[0]), ident(pair[1])
