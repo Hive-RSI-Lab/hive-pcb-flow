@@ -81,6 +81,10 @@
   ],
   "length_match": [{"nets": ["/CLK", "/DATA"], "tol_mm": 1,
                     "reason": "snap-only leaves them as routed"}],
+  "detours_ok": [
+    {"net": "/LOOP*", "reason": "open-circuit loop round the board edge",
+     "max_mm": 320, "note": "prose"}
+  ],
   "length_groups": [
     {"name": "DQ0", "nets": ["/DQ*"], "ref_net": "/DQS0", "ref_stat": "max",
      "tol_mm": 0.5, "window_mm": [0.1, 1.0], "max_mm": 40, "min_mm": 5,

@@ -66,7 +66,8 @@ with the repo venv python. Keep output ASCII.
   others are errors past 2 on a net and layer). Do not recount those. Look at the
   renders for what geometry cannot see: a trace wandering round a part it
   could pass straight, a bus whose members do not run parallel, a detour
-  far longer than the gap it clears, staircases of 45s where one diagonal
+  under the limit `check_detours` fails (twice the shortest route and 20 mm)
+  but longer than the gap it clears, staircases of 45s where one diagonal
   would do. Warning severity, `kind: route_style_visual`, domain router.
   The owner's U11 routing teaching may later turn this into rules.
 - Checks that judged nothing: in `summary.json`, a check under

@@ -29,6 +29,19 @@ octilinear (0/45/90 degree) minimum spanning tree over its pads.
 the verify suite or in `bin/pcb-flow score`, because it measures taste, not
 failure. The router acts on it (agents/router.md step 4a).
 
+## `check_detours.py`: the part that is failure
+
+A net at over twice its shortest route, and 20 mm or more past it, isn't
+taste. `check_detours` (verify, P8) fails it (`trace_detour`), and warns from
+twice and 10 mm, or 1.5 times and 20 mm. Matched nets are held to their set's
+longest member, so length tuning passes. Long power nets are only listed
+(`rails_long`). A net that is long on purpose goes into constraints `detours_ok` with the reason;
+route_improve then leaves it as routed.
+
+On 8 public boards the errors are 0 on six, 13 of 290 nets on ButterStick
+and 5 of 315 on HackRF One (control lines at 190 to 227 mm where 76 to
+100 would do).
+
 Scores on the pinned boards as they stand:
 
 | board | board score | diff_pair | power | signal |

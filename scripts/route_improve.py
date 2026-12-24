@@ -30,7 +30,8 @@ Classes it touches by default: signal, power, high_speed. diff_pair,
 matched and rf nets are left alone (--classes adds them): their geometry is
 intent - a coupled pair, a meander to a length target, an impedance trace -
 which the maze router does not reproduce. Plane nets are never touched.
---keep-net NET (repeatable) protects a net by name.
+--keep-net NET (repeatable) protects a net by name, and constraints.json
+detours_ok protects every net it names (long on purpose: check_detours).
 
 Everything runs on a staged copy (route_auto's staging: the board with its
 .kicad_pro/.kicad_dru/.kicad_sch); the board is swapped in only when a
@@ -59,6 +60,7 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
+import check_detours  # noqa: E402
 import checklib  # noqa: E402
 import env  # noqa: E402
 import geom  # noqa: E402
@@ -286,10 +288,13 @@ def run(argv: list[str] | None = None):
                                    else pcb.parent / "route_improve")
     staged = route_auto._stage_board(pcb, work)
     parity = staged.with_suffix(".kicad_sch").is_file()
-    refill = bool(geom.BoardGeom.from_file(staged).zones_of())
+    bg = geom.BoardGeom.from_file(staged)
+    refill = bool(bg.zones_of())
+    declared = check_detours.declared_nets(cons, bg.nets)
     log = (lambda s: print(s, file=sys.stderr)) if args.verbose else None
     facts = improve_staged(
-        cli, staged, cons, pro, classes=classes, keep=args.keep_net,
+        cli, staged, cons, pro, classes=classes,
+        keep=[*args.keep_net, *declared],
         batch=args.batch, rounds=args.rounds, min_gain=args.min_gain,
         patience=args.patience, below=args.below, grid=args.grid,
         parity=parity, refill=refill, log=log)

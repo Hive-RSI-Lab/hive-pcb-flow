@@ -246,6 +246,15 @@ Consumers per key (script -> phase):
   // changes its length.
   "length_match": [{"nets": ["/DQ0", "/DQ1", "/DQS"], "tol_mm": 1.0}],
 
+  // check_detours (P8): a net whose tracks run over twice its shortest
+  // route, and 20 mm or more longer, fails verify. A net that is long on
+  // purpose (a test coupon, a printed heater, a loop) is named here with the
+  // reason; net is a name or a glob, optional max_mm still caps its length.
+  // route_improve (P7) leaves these nets as routed. An entry whose nets
+  // aren't long is a warning.
+  "detours_ok": [{"net": "/monitor/LOOP*",
+                  "reason": "break-detect loop round the flex tail"}],
+
   // check_length_groups (P8) and route_tune (P7): each net's routed length
   // (track + via barrel, pad to pad) held to its group's reference. nets,
   // ref_nets, not_longer_than take fnmatch globs, with or without the

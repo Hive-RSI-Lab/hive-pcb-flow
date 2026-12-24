@@ -1,0 +1,22 @@
+# Seeded detour for check_detours: a trace that takes the long way round.
+mutants:
+  trace-detour:
+    board: blinky2
+    script: mutations/trace_detour.py
+    check: check_detours
+    defect: >-
+      /SWDIO turns back halfway and crosses the board again, 43 mm of track
+      between pads 14 mm apart. Every joint and clearance is legal.
+    expect:
+      kind: trace_detour
+      net: /SWDIO
+  detour-entry-stale:
+    board: blinky2
+    script: mutations/detour_entry_stale.py
+    check: check_detours
+    defect: >-
+      CONSTRAINTS fault: detours_ok excuses /SWCLK as long on purpose, and its
+      track is only 1.2 times the shortest route. The entry excuses nothing.
+    expect:
+      kind: detour_entry_stale
+      net: /SWCLK

@@ -60,6 +60,7 @@ CHECK_AREA = {
     "check_return_path": "signal_integrity",
     "check_diffpair": "signal_integrity",
     "check_route_style": "signal_integrity",
+    "check_detours": "signal_integrity",
     "check_current": "power",
     "check_decoupling": "power",
     "check_pdn": "power",

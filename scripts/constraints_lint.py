@@ -17,8 +17,8 @@ prompt used to carry that trap as prose; lumina-carrier's P1 close validated
     ad-hoc envelope prose at the top level and entry extras (the power.json
     thermal_constraints role class); scout candidates lists over the
     6-entry contract (research-component-scout.md). planes[],
-    length_groups[] and teardrops stop their consumer on an unknown key,
-    and the warning says so. A "<word>_note(s)" key is prose, never a
+    length_groups[], detours_ok[] and teardrops stop their consumer on an
+    unknown key, and the warning says so. A "<word>_note(s)" key is prose, never a
     misspelling (esd's exempt_notes beside exempt_nets).
   keys starting with '_' are the comment convention (_comment, _p8_basis,
     _p2_original_*) and are allowed at every level, never reported.
@@ -146,6 +146,12 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
                      "not_longer_than": "str_list", "terminals": "str_list",
                      "severity": "str", "note": "str"},
     },
+    # check_detours (P8) + route_improve (P7): nets (globs) routed long on
+    # purpose, with the reason
+    "detours_ok": {
+        "required": {"net": "str", "reason": "str"},
+        "optional": {"max_mm": "num", "note": "str", "notes": "str"},
+    },
     "voltages": {
         "required": {"net": "str", "voltage": "num"},
         # check_ratings (#500): a clamp on the rail bounds what a part sees;
@@ -263,7 +269,7 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
 # sections whose consumer stops on a key it doesn't know: no note/notes
 # prose there, and the unknown-key warning names the consumer
 STRICT = {"planes": "planes_gen", "length_groups": "check_length_groups",
-          "teardrops": "teardroplib"}
+          "teardrops": "teardroplib", "detours_ok": "check_detours"}
 PLACEMENT: dict[str, dict[str, dict[str, str]]] = {
     "edges": {"required": {"ref": "str", "edge": "edge"},
               "optional": {"pos": "num", "rot": "num"}},

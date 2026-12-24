@@ -222,7 +222,10 @@ rules as routing constraints; cite the record id when you apply one.
    stop gaining (`stopped`). It leaves diff_pair, matched and rf nets alone
    unless `--classes` names them. Report score_before -> score_after per
    class in SUMMARY. A net still low after it is a placement question (a
-   detour around a part), not a reason to hand-route.
+   detour around a part), not a reason to hand-route. Then run
+   `scripts/check_detours.py --pcb <board> --constraints <board
+   dir>/constraints.json`: each `trace_detour` error left would fail verify
+   (`reference/remediations/trace_detour.md`).
 5. Mandatory snap45: `scripts/route_cleanup.py --pcb <board> --snap-only
    --constraints <board dir>/constraints.json` (drop `--constraints` only
    when the board has none) rewrites each off-angle segment (cut at any mid-length joint) as 0/90

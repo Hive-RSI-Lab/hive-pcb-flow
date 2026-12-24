@@ -1,0 +1,8 @@
+# check_detours: a net whose track runs over twice its shortest route and
+# 20 mm or more past it (a power net only warns). A net that is long on
+# purpose is declared, with why, in constraints.json detours_ok. Board only.
+name: check_detours
+needs: []
+args: []
+optional:
+  constraints: [--constraints, "{constraints}"]

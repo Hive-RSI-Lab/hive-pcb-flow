@@ -99,6 +99,7 @@ fixes or generalises the tools the run used.
 | `check_current` | layout, power (inferred) | conductor temperature rise vs current (IPC-2152) | test_attest.py, test_check_registry.py +26 | trace width vs current per power net (SPEC 6.3). |
 | `check_ddr_timing` | signal-integrity (inferred) | timing budget (setup/hold against flight time) | test_constraints_consumer_keys.py, test_ddr_timing.py +3 | DDR timing budget from routed flight times (hive-hwde #487). |
 | `check_decoupling` | power (inferred) | loop inductance of a current path | test_checks.py, test_checks_s5.py +4 | decoupling proximity + loop inductance (SPEC 6.3). |
+| `check_detours` | layout | routing geometry quality metrics | test_check_detours.py, test_false_pass.py +1 | Traces that take the long way round: each net's track against its shortest route. |
 | `check_diffpair` | signal-integrity (inferred) | coupled transmission lines (odd/even mode) | test_bench_scorecard.py, test_checks_s5.py +11 | differential-pair skew / coupling / symmetry (SPEC 6.3). |
 | `check_dru_probe` | layout, manufacturing | mutation testing of a rule set (seed a breach, see it caught) | test_check_dru_probe.py, test_gate_strict.py +1 | every named rule in the board's .kicad_dru can fire (P8 verify suite; board only; #2003). |
 | `check_ep_paste` | manufacturing (inferred) | solder volume and wetting area (stencil aperture rules) | test_check_ep_paste.py, test_check_wicking.py +3 | solder paste on exposed pads, and paste over holes (P8 verify suite). |
@@ -151,8 +152,8 @@ fixes or generalises the tools the run used.
 | `dfm_check` | manufacturing (inferred) | fabrication capability limits (minimum feature rules) | test_assembly.py, test_attest.py +34 | gerber-level DFM against jlc_capabilities.yaml (SPEC P9). |
 | `fp_verify` | parts (inferred) | pin-to-pad mapping against the part record (pinout, ball-grid view) | test_fp_verify_board.py, test_connector_fit.py +5 | footprint pad geometry vs. |
 | `netlist_audit` | requirements (inferred) | requirement completeness lint | test_netlist_audit_pcb.py, test_netlist_audit_precision.py +43 | netlist vs constraints.json cross-check (SPEC P4). |
-| `route_quality` | layout (inferred) | routing geometry quality metrics | test_route_quality.py, test_place_replicate.py | how good the routing is, per net class, not only whether it is legal. |
-| `schem_lint` | requirements (inferred) | schematic readability metrics | test_schem_lint.py, test_schem_layout.py +1 | what makes a drawn schematic hard to read, as numbers. |
+| `route_quality` | layout (inferred) | routing geometry quality metrics | test_route_quality.py, test_check_detours.py +1 | how good the routing is, per net class, not only whether it is legal. |
+| `schem_lint` | requirements (inferred) | schematic readability metrics | test_schem_lint.py, test_schem_class_d.py +2 | what makes a drawn schematic hard to read, as numbers. |
 
 ## sims (scripts)
 
@@ -187,7 +188,7 @@ fixes or generalises the tools the run used.
 | `lib/engcalc` | - (inferred) | closed-form engineering relations | test_engcalc_rf.py, test_capmap.py +3 | deterministic engineering calculations (no engine, no board). |
 | `lib/impedance` | signal-integrity (inferred) | transmission line field solution (2D cross-section) | test_impedance.py, test_board_setup.py +7 | controlled-impedance geometry (SPEC P5; V12, V18). |
 | `lib/isotables` | requirements, safety (inferred) | spacing tables by working voltage (IPC-2221 / IEC 60664-1) | test_check_isolation.py, test_isolation_rules.py | IEC 60664-1 / IEC 62368-1 spacing requirements for check_isolation (#353). |
-| `lib/mlcc` | parts, thermal (inferred) | capacitance vs DC bias of class-II dielectrics | test_check_ratings.py, test_power_paths.py +2 | effective capacitance of a ceramic capacitor at DC bias and temperature, and what kind of capacitor a board part is. |
+| `lib/mlcc` | parts, thermal (inferred) | capacitance vs DC bias of class-II dielectrics | test_check_ratings.py, test_measured_cout.py +3 | effective capacitance of a ceramic capacitor at DC bias and temperature, and what kind of capacitor a board part is. |
 | `lib/netconn` | layout | copper connectivity graph | test_netlist_compare.py, test_pairlaunch.py +1 | per-net copper connectivity graph (tracks + vias + pads + zones). |
 | `lib/pdnlib` | power, signal-integrity (inferred) | target impedance of a power distribution network | test_pdn_target.py | lumped PDN impedance chain and target-impedance mask (#490). |
 | `lib/pdsource` | power, signal-integrity (inferred) | circuit simulation (SPICE) of a power-entry transient | test_power_paths.py | a USB PD source as SPICE, and the scenarios a sink's power path meets from one. |
@@ -212,6 +213,7 @@ shared engine; a family of one is a parent with a single case.
 - **3D solid intersection** (3): `check_body_clash`, `check_mating`, `check_model_fit`
 - **cross-artifact consistency (one fact, many files)** (3): `check_bom_sync`, `check_brief`, `check_fp_attr`
 - **impedance matching network (Smith chart / ABCD)** (3): `check_rf_match`, `lib/rfmatch`, `rf_synth`
+- **routing geometry quality metrics** (3): `check_detours`, `check_route_style`, `route_quality`
 - **solder volume and wetting area (stencil aperture rules)** (3): `check_ep_paste`, `check_paste`, `check_wicking`
 - **spacing tables by working voltage (IPC-2221 / IEC 60664-1)** (3): `check_creepage`, `check_isolation`, `lib/isotables`
 - **stress vs rating derating (each pin, each part)** (3): `abs_max_batch`, `check_ratings`, `lib/diode_vr`
@@ -229,7 +231,6 @@ shared engine; a family of one is a parent with a single case.
 - **loop inductance of a current path** (2): `check_decoupling`, `check_pin_caps`
 - **network parameter passivity and causality** (2): `lib/sparam`, `sparam`
 - **resistive network solve (DC current flow in copper)** (2): `check_irdrop`, `check_power_path`
-- **routing geometry quality metrics** (2): `check_route_style`, `route_quality`
 - **stackup as a manufacturable layer build** (2): `check_stackup`, `check_vias`
 - **test and debug access (controllability/observability)** (2): `check_observability`, `check_testpoints`
 - **timing budget (setup/hold against flight time)** (2): `check_ddr_timing`, `check_length_groups`

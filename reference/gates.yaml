@@ -148,7 +148,9 @@ gates:
       owner's straight-and-45 rule, rounded corners allowed; needless jogs,
       split pieces and hair-width steps are warnings up to 2 per net and
       layer and errors past it, or past 5 % of the board; an RF or
-      length-matched net that needs its geometry is waived per net), connector mating
+      length-matched net that needs its geometry is waived per net), detours
+      (check_detours: a net over twice its shortest route and 20 mm longer
+      than it is an error unless constraints detours_ok says why), connector mating
       (check_mating: the place gate's mating rules again, so a later edit
       cannot turn a connector round unnoticed), plus every check a
       scripts/checks.d/<name>.yaml fragment registers. Fails on any error-severity

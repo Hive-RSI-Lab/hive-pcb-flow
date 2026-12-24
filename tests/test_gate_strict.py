@@ -992,7 +992,7 @@ def test_verify_all_strict_with_declared_na_passes(tmp_path, monkeypatch,
         == {"check_connector_fit", "check_ldo_esr", "check_mate_pins", "check_mounting"} | ({"netlist_audit"} if audit else set()) \
         | {"check_straps"}
     cov = summary["coverage"]
-    board_only = ["check_diffpair", "check_silk", "check_courtyard", "check_route_style",
+    board_only = ["check_diffpair", "check_silk", "check_courtyard", "check_route_style", "check_detours",
                   "check_connector_fit", "check_ep_paste",
                   "check_mating", "check_mate_pins", "check_bom_sync",
                   "check_model_paths", "check_antenna", "check_straps",
