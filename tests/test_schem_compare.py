@@ -63,6 +63,7 @@ def test_a_pair_split_over_two_sheets_counts_once():
     ([_entry()], [], True),
     ([_entry(to=1)], [], False),                 # the count went past what was accepted
     ([_entry(drawing="board")], [], False),      # the other drawing
+    ([_entry(drawing="both")], [], True),
     ([_entry()], [_entry()], False),             # merged with an earlier change
 ])
 def test_accept_holds_for_one_rise_of_the_change_that_adds_it(entry, spent, kept):
@@ -98,9 +99,64 @@ def test_a_board_that_would_not_draw_is_an_error_not_a_pass(monkeypatch, tmp_pat
     def broken(*_a):
         raise sc.CompareError("schem_layout.py (exit 2): boom")
     monkeypatch.setattr(sc, "draw", broken)
+    (tmp_path / "b.kicad_sch").touch()
     rises, _sums, errors = sc.compare((tmp_path, tmp_path), {"b": tmp_path / "b.kicad_sch"}, tmp_path,
                                       jobs=1, limit=1)
     assert rises == [] and len(errors) == 2 and "boom" in errors[0]
+
+
+def test_a_crash_on_one_board_keeps_the_other_boards_rises(monkeypatch, tmp_path):
+    def pair(_trees, name, *_a):
+        if name == "a":
+            raise KeyError("x")
+        return [_rise(drawing=_a[1])], {}
+    monkeypatch.setattr(sc, "pair", pair)
+    rises, _sums, errors = sc.compare((tmp_path, tmp_path), {"a": tmp_path, "b": tmp_path}, tmp_path,
+                                      jobs=1, limit=1)
+    assert rises == [_rise(drawing="both")]      # the same rise in both drawings is said once
+    assert len(errors) == 2 and "KeyError" in errors[0]
+
+
+def test_a_crash_is_exit_2_not_a_rise(monkeypatch, capsys):
+    def boom(_args):
+        raise KeyError("x")
+    monkeypatch.setattr(sc, "run", boom)
+    assert sc.main([]) == 2
+    assert "KeyError" in capsys.readouterr().out
+
+
+def test_a_board_taken_off_the_list_is_still_drawn(monkeypatch, tmp_path):
+    root, cfg = tmp_path / "now", "boards: [{}]\n"
+    for d in ("now", "base"):
+        (tmp_path / d / "reference").mkdir(parents=True)
+    for b in ("a", "b"):
+        (root / f"{b}.kicad_sch").touch()
+    (root / sc.CONFIG).write_text(cfg.format("a.kicad_sch"))
+    (tmp_path / "base" / sc.CONFIG).write_text(cfg.format("a.kicad_sch, b.kicad_sch, deleted.kicad_sch"))
+    drawn = []
+    monkeypatch.setattr(sc, "ROOT", root)
+    monkeypatch.setattr(sc, "commit", lambda *_a: "base")
+    monkeypatch.setattr(sc, "unpack", lambda *_a: tmp_path / "base")
+    monkeypatch.setattr(sc, "changed_files", lambda *_a: [sc.LAYOUT])
+    monkeypatch.setattr(sc, "compare", lambda _t, boards, *_a, **_k: (drawn.extend(boards), ([], {}, []))[1])
+    assert sc.main(["--base", "x"]) == 0
+    assert drawn == ["a.kicad_sch", "b.kicad_sch"]
+
+
+def test_a_missing_sheet_and_two_of_one_name_are_errors(tmp_path):
+    def sheet(path, *subs):
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("".join(f'(property "Sheetfile" "{s}")' for s in subs))
+    top = tmp_path / "top.kicad_sch"
+    sheet(top, "a/x.kicad_sch", "a/x.kicad_sch")   # one file used twice is one sheet
+    with pytest.raises(sc.CompareError, match="no sheet file .*x.kicad_sch"):
+        sc.whole(top)
+    sheet(tmp_path / "a/x.kicad_sch")
+    sc.whole(top)
+    sheet(top, "a/x.kicad_sch", "b/x.kicad_sch")
+    sheet(tmp_path / "b/x.kicad_sch")
+    with pytest.raises(sc.CompareError, match="two sheets are called x.kicad_sch"):
+        sc.whole(top)
 
 
 def test_before_takes_two_files_with_different_names(monkeypatch, tmp_path, capsys):

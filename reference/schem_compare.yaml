@@ -25,8 +25,9 @@ boards:
   - boards/hwde-led-test/kicad/hwde-led-test.kicad_sch
 
 # A sheet you mean to make worse, and why it is worth it:
-#   - {board: pinned/core/kicad/core.kicad_sch, drawing: site, sheet: dac.kicad_sch,
+#   - {board: pinned/core/kicad/core.kicad_sch, drawing: both, sheet: dac.kicad_sch,
 #      count: text_wire, to: 3, why: "the wire is 40 mm shorter"}
+# `drawing` is board, site or both, as the report says it.
 # `to` is the most the count may reach. An entry covers the PR that adds it;
 # once merged it is spent, so take old ones out when you add one.
 accept: []

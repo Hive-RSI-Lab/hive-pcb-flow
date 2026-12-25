@@ -7,7 +7,8 @@ went from 6 names on wires to 11 in one merged change. The total over all boards
 hid others, because it still went down. Each author who did sweep the boards wrote
 a script for it and threw it away.
 
-`scripts/schem_compare.py` draws every board in the repo with the layout before and
+`scripts/schem_compare.py` draws the boards listed in
+`reference/schem_compare.yaml` with the layout before and
 after the change and compares the lint sheet by sheet. CI runs it on each PR that
 touches the scripts. A sheet that got worse fails the PR by board, sheet and count,
 unless the PR writes down why it is worth it.
