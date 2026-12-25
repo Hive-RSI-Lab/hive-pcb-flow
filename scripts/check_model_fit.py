@@ -81,12 +81,13 @@ Findings, one per footprint per kind, kind:
                      footprint's LCSC field. A part whose row states no
                      such height is not judged (counted in facts), nor is a
                      model already found floating or in the board.
-  model_step_off     warning (#1657), one per model file: the board names a
+  model_step_off     error (#1657), one per model file: the board names a
                      .wrl and the .step of the same name beside it, which
-                     the STEP export swaps in, stands MIN_SHIFT_MM or more
-                     elsewhere, is turned, or is another body, so the
-                     enclosure is fitted to a part that isn't there.
-                     step_refit.py moves it. KiCad's own library is not
+                     the STEP export and the 3D viewer swap in, stands
+                     MIN_SHIFT_MM or more elsewhere or is turned, so they
+                     show a part that isn't there and an enclosure is
+                     fitted to it. step_refit.py moves it. A warning when
+                     the STEP is another body, which can stand right. KiCad's own library is not
                      judged; a pair that can't be compared is in facts
                      step_not_judged.
   model_case_mismatch
@@ -1026,6 +1027,8 @@ def step_twins(named: dict[Path, list], facts: dict) -> list[dict]:
         if got["state"] == "ok" or (got["state"] == "off" and not got["turn"]
                                     and got["off_mm"] < MIN_SHIFT_MM):
             continue
+        # the same body somewhere else is proven wrong; another body is a doubt
+        severity = "error" if "off_mm" in got else "warning"
         fix = "run step_refit.py --lib on the footprint library" \
             if got["state"] == "off" else \
             "put the right STEP beside the .wrl, standing where it does"
@@ -1033,9 +1036,9 @@ def step_twins(named: dict[Path, list], facts: dict) -> list[dict]:
         some = ", ".join(refs[:6]) + (f" and {len(refs) - 6} more"
                                       if len(refs) > 6 else "")
         out.append(checklib.violation(
-            SCRIPT, "warning", pos, layer, None, refs,
-            f"{some}: {step.name}, which the STEP export draws in place of "
-            f"the .wrl: {got['msg']}. Fix: {fix}", SOURCE,
+            SCRIPT, severity, pos, layer, None, refs,
+            f"{some}: {step.name}, which the STEP export and the 3D viewer "
+            f"draw in place of the .wrl: {got['msg']}. Fix: {fix}", SOURCE,
             kind="model_step_off", model_path=path, fix=fix,
             **{k: got[k] for k in ("off_mm", "shift_mm", "turn") if k in got}))
     return out

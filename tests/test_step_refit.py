@@ -247,11 +247,11 @@ def _twins(wrl, *refs):
     return cmf.step_twins({wrl: ["m/p.wrl", [1, 2], "F.Cu", list(refs)]}, facts), facts
 
 
-def test_a_board_whose_step_stands_elsewhere_is_warned_once_per_model(tmp_path):
+def test_a_board_whose_step_stands_elsewhere_fails_once_per_model(tmp_path):
     wrl, _ = _pair(tmp_path, shift=(1.33, 4.96, 0))
     (v,), facts = _twins(wrl, "Q2", "Q1")
     assert (v["kind"], v["severity"], v["refs"]) == \
-        ("model_step_off", "warning", ["Q1", "Q2"])
+        ("model_step_off", "error", ["Q1", "Q2"])
     assert v["off_mm"] == pytest.approx(5.135, abs=0.01) and "step_refit.py" in v["fix"]
     assert facts["steps_checked"] == 1
 
