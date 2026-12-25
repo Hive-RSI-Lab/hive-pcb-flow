@@ -259,6 +259,13 @@ def test_power_net_by_constraints_or_an_unnamed_supply_pin(tmp_path):
                         "warning")):
         assert [v["severity"] for v in _check(tmp_path, body, cons)[0]] == \
             [want]
+    # a pour on one pad makes the net's class `plane`: still declared power
+    poured = body + _zone("/HOT", -1, -1, 1, 1)
+    for cons, want in ((None, "error"),
+                       ({"power": [{"net": "/HOT", "current_a": 1}]},
+                        "warning")):
+        assert [v["severity"] for v in _check(tmp_path, poured, cons)[0]] == \
+            [want]
     auto = _net("Net-(U1-VDDA)", 0, 0, 10, 15)
     assert _check(tmp_path, auto)[0][0]["severity"] == "error"
     pin = auto.replace('(net "Net-(U1-VDDA)"))',
