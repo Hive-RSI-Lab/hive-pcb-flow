@@ -178,6 +178,11 @@ page covers how an agent runs it inside the Hive.
   (`bus_incomplete`): on SCL and not on SDA, on both SPI data lines and not on
   the clock, or a flash with a data pin that goes nowhere. It pairs nets by
   name, so give both lines of a bus the same prefix.
+- `netlist_audit` also warns when a line needs a pull resistor and has none
+  (`pull_missing`): an ESP32's EN, a power-good output another chip reads, or
+  a 74-series buffer's output enable set only by an MCU or FPGA. It says
+  nothing about sleep, reset and chip-select lines set only by an MCU, so
+  check those against the datasheet.
 - A board that runs firmware gets `pcb-flow check_fw --board boards/<name>`,
   run at every schematic change, not first at bring-up. It runs hive-fw's
   `fw constraints` (with `fw pins` inside it) for each firmware target whose

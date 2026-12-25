@@ -2224,6 +2224,20 @@ modes:
   hit_on: []
   sources:
   - tests/golden/manifest.d/netlist_audit_prelayout.yaml
+- id: ANA-17
+  category: ANA
+  mode: A line that needs a pull resistor has none
+  shows: an ESP32 doesn't start, a power-good line never goes high, or a buffer drives its outputs before firmware runs
+  catch: check an ESP32's EN, each power-good output and each 74-series output enable for a pull resistor
+  coverage:
+    script: netlist_audit
+    rule: pull_missing
+    level: L2
+  target_level: L2
+  gap: warns only; doesn't judge sleep, reset or chip-select lines set only by an MCU, because the part may have its own pull
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: FAB-01
   category: FAB
   mode: Track width or spacing below fab minimum

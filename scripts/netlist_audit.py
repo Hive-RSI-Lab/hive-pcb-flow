@@ -451,6 +451,10 @@ schematic-level structural problems BEFORE board work starts:
    the rest: on SCL and not on SDA, on both SPI data lines and not on the
    clock, or a flash with a data pin that goes nowhere. Fact
    serial_bus_lines_checked (lib/bus_lines.py).
+ - pull_missing (warning): an ESP32's EN, a power-good output or a 74-series
+   buffer's output enable has no pull resistor and nothing that holds it. Not
+   raised where pin_state, pin_open or pin_undriven already names the pin. Fact
+   pull_lines_checked (lib/missing_pull.py).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
    rail+gnd); value drift cap-vs-netlist is a warning.
@@ -7214,6 +7218,24 @@ def audit(parsed: dict, constraints: dict,
           f"{ref} ({comps[ref].get('value')}) is on part of a bus only: "
           f"{hit['why']}", at=[f"{ref}.{p}" for p in at], case=hit["case"])
 
+    # 52. a line that needs a pull resistor and has none (lib/missing_pull.py)
+    import missing_pull  # noqa: PLC0415
+    mp_checked = 0
+    for hit in missing_pull.findings(nets, comps, comp_pins, fb_h):
+        if "checked" in hit:
+            mp_checked = hit["checked"]
+            continue
+        ref = hit["ref"]
+        # the part's own contract row already names this pin
+        if any(x["kind"] in ("pin_state", "pin_open", "pin_undriven")
+               and x["net"] == hit["net"] and ref in x["refs"]
+               for x in violations):
+            continue
+        v("warning", "pull_missing", hit["net"], [ref],
+          f"{ref} ({comps[ref].get('value')}) pin {hit['pin']} "
+          f"({hit['name']}) on '{hit['net']}' {hit['why']}",
+          at=[f"{ref}.{hit['pin']}"], case=hit["case"])
+
     facts = {
         "nets": len(nets),
         "components": len(comps),
@@ -7282,6 +7304,7 @@ def audit(parsed: dict, constraints: dict,
         "transistor_pins_checked": tp_checked,
         "polarized_parts_checked": rp_checked,
         "serial_bus_lines_checked": bl_checked,
+        "pull_lines_checked": mp_checked,
         "usb_device_ports_checked": vb_ports,
     }
     if swaps_as_stated:

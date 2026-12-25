@@ -1,9 +1,9 @@
 # Seeded schematic faults netlist_audit judges before layout (#2236): one per
 # rule module in lib/pin_functions, ldo_dropout, opamp_feedback, flyback and
-# vbus_bulk, transistor_pins, reversed_parts and bus_lines. Each mutant ships a
-# changed usbbuck4.net beside the board and no schematic. Quiet twins:
-# tests/test_prelayout_rules.py, test_transistor_pins.py,
-# test_reversed_parts.py and test_bus_lines.py.
+# vbus_bulk, transistor_pins, reversed_parts, bus_lines and missing_pull. Each
+# mutant ships a changed usbbuck4.net beside the board and no schematic. Quiet
+# twins: tests/test_prelayout_rules.py, test_transistor_pins.py,
+# test_reversed_parts.py, test_bus_lines.py and test_missing_pull.py.
 mutants:
   pin-function-absent:
     board: usbbuck4
@@ -85,3 +85,13 @@ mutants:
     expect:
       kind: bus_incomplete
       ref: U93
+  pull-missing:
+    board: usbbuck4
+    script: mutations/pull_missing.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: a regulator's open-drain power-good output goes to an MCU
+      with no pull-up
+    expect:
+      kind: pull_missing
+      ref: U92

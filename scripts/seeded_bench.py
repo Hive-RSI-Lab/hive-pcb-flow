@@ -253,7 +253,7 @@ CLASS_KINDS = {
     "pin_floating": ["dangling_net", "pin_state", "pin_open", "pin_level",
                      "pin_undriven", "idle_pull_asserted"],
     "pull_missing": ["dangling_net", "pin_state", "pin_open", "pin_undriven",
-                     "pin_level", "idle_pull_asserted"],
+                     "pin_level", "idle_pull_asserted", "pull_missing"],
     "strap_wrong_rail": ["dangling_net", "pin_state", "pin_level",
                          "pin_undriven", "strap_wrong_rail"],
     "external_missing": ["dangling_net", "pin_part_missing", "pin_open",
