@@ -11901,8 +11901,16 @@ def _paper_size(root) -> tuple[float, float] | None:
 
 
 def _paper_area(text: str) -> float:
+    """The page's area in mm2, to tell which of two pages is bigger. A page
+    longer than an A0 counts as bigger than one whatever its own area:
+    hv-inverter's redraw on an A0 lost to a 1523 x 626 mm drawing, as that
+    strip is 5% less paper, though no printer takes it."""
     size = _paper_size(sexpdata.loads(text))
-    return size[0] * size[1] if size else 0.0
+    if not size:
+        return 0.0
+    longest, shortest = _PAPER["A0"]
+    over = longest * shortest if max(size) > longest else 0.0
+    return size[0] * size[1] + over
 
 
 def _paper_width(root) -> float | None:
