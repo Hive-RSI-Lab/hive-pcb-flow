@@ -46,6 +46,7 @@ import argparse
 import ast
 import collections
 import concurrent.futures
+import contextlib
 import json
 import os
 import re
@@ -153,6 +154,19 @@ def locate(target: Path) -> dict:
     return {"sch": sch, "net": None if sch else src, "kdir": kdir,
             "stem": src.stem,
             "ws": kdir.parent if kdir.name == "kicad" else None}
+
+
+@contextlib.contextmanager
+def leaves_no_prl(kdir: Path):
+    """kicad-cli drops a <project>.kicad_prl (its own window settings) beside a
+    schematic that has none. The ones a run made go again, whatever way it
+    ends; one that was there stays (mcp_server does the same)."""
+    before = set(kdir.glob("*.kicad_prl"))
+    try:
+        yield
+    finally:
+        for prl in set(kdir.glob("*.kicad_prl")) - before:
+            prl.unlink(missing_ok=True)
 
 
 def mirror(loc: dict, tmp: Path) -> Path:
@@ -547,7 +561,8 @@ def main(argv=None) -> int:
     os.environ["HWDE_LEDGER_WRITE"] = "0"
     try:
         loc = locate(a.target)
-        with tempfile.TemporaryDirectory(prefix="prelayout-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="prelayout-") as tmp, \
+                leaves_no_prl(loc["kdir"]):
             rep = build(loc, judge(a, loc, Path(tmp)))
     except (checklib.CheckError, OSError) as exc:
         print(f"prelayout: {exc}", file=sys.stderr)

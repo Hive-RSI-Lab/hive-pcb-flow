@@ -230,6 +230,17 @@ def test_flagged_checks_need_no_layout(tmp_path, monkeypatch, name):
         assert _found(res[1]) == _found(res[0]), job["item"]
 
 
+def test_kicad_settings_file_goes_only_when_the_run_made_it(tmp_path):
+    """The .kicad_prl kicad-cli drops is removed, after a crash too; the
+    person's own stays as it was."""
+    mine, made = tmp_path / "a.kicad_prl", tmp_path / "b.kicad_prl"
+    mine.write_text("mine", "utf-8")
+    with pytest.raises(RuntimeError), prelayout.leaves_no_prl(tmp_path):
+        made.write_text("made", "utf-8")
+        raise RuntimeError("a check crashed")
+    assert mine.read_text("utf-8") == "mine" and not made.exists()
+
+
 # ------------------------------------------------------------ smoke: KiCad
 
 @pytest.mark.smoke
@@ -239,7 +250,8 @@ def test_led_board_live(tmp_path, capsys):
     if env.find_kicad_cli() is None:
         pytest.skip("no kicad-cli")
     ws = tmp_path / LED.name
-    shutil.copytree(LED, ws)
+    # as in a fresh clone: kicad-cli makes a .kicad_prl where there is none
+    shutil.copytree(LED, ws, ignore=shutil.ignore_patterns("*.kicad_prl"))
     before = _files(ws)
     code, rep = _run(capsys, ws)
     assert code == 0, rep["violations"]
