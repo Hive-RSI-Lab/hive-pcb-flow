@@ -470,7 +470,9 @@ def gap_wires(sheet: sl.Sheet, segs: list[tuple]) -> list[tuple]:
                     continue
                 lo, hi = (a, b) if a[along] < b[along] else (b, a)
                 gap = hi[along] - lo[along + 2]
-                if not 0 < gap < GAP_MM:
+                # a gap of just GAP_MM must read the same wherever the sheet is
+                # shifted to: core's amp_a gained one by rounding, 1.27 mm lower
+                if not 0 < gap < GAP_MM - 0.01:
                     continue
                 y = a[across]
                 box = [0.0] * 4

@@ -5,6 +5,7 @@ import json
 import shutil
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -420,3 +421,17 @@ def test_part_move_gate_keeps_stray_power_names():
 
     lint = NS(measure=lambda path, cli: {"mark_stray": 1})
     assert sl._measure(lint, Path("drawing"), "cli") == {"mark_stray": 1}
+
+
+def test_a_gap_of_just_the_limit_counts_nowhere_on_the_page():
+    """core's amp_a kept every wire and moved down 1.27 mm: two bars 7.62 mm
+    apart became a sixth gap, by the last digit of a float."""
+    x = 269.24
+
+    def count(top: float, gap: float) -> int:
+        segs = [(x, top, x, top + 2.54), (x, top + 2.54 + gap, x, top + 5.08 + gap)]
+        return len(schem_lint.gap_wires(SimpleNamespace(seg_net=[object(), object()], syms=[]), segs))
+
+    tops = [round(1.27 * n, 2) for n in range(200)]
+    assert {count(t, 7.62) for t in tops} == {0}
+    assert {count(t, 6.35) for t in tops} == {1}
