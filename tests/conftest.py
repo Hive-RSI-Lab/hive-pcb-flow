@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+import _shard
+
 RECORDED_KICAD = (10, 0, 6)
 # the LCSC models the boards under tests/ use (#1254; _easyeda_offline)
 EASYEDA_PINNED = Path(__file__).resolve().parent / "fixtures" / "easyeda_pinned"
@@ -265,6 +267,14 @@ def _test_limit(request):
         return
     with time_limit(limit, request.node.nodeid):
         yield
+
+
+def pytest_addoption(parser):
+    _shard.add_options(parser)
+
+
+def pytest_configure(config):
+    _shard.register(config)
 
 
 @pytest.hookimpl(tryfirst=True)  # before -m deselects by mark
