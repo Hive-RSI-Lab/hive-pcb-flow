@@ -80,7 +80,8 @@ rows:
     cause: >-
       Model: the block took a sampling Q of 1.0. The default is now 0.45, made
       from the three find bucks. The rest is read at two thirds of the board's
-      crossover, where less lag has built up.
+      crossover, where less lag has built up. The chip's own slope ramp was not
+      tried: no sheet or model we could read gives it.
     meas: 49.5
     read: 1.5
     blind: 77.677

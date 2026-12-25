@@ -21,6 +21,9 @@ board is not.
                                    switched, averaged (about 10 s)
     python -m eng.sim.switched boost   the same for the two boosts, with
                                    their load steps (about 20 s)
+    python -m eng.sim.switched ramp    every measured buck's phase margin
+                                   error with the assumed slope ramp and
+                                   with the ones in TI's own models (20 s)
 
 The last row of a board, "at its fc", is the switched circuit with its gain
 raised to the crossover the board really had. What still separates it from the
@@ -29,7 +32,8 @@ measured row is phase lag, not gain.
 Not modelled: comparator and driver delay, minimum on-time, the error amp's
 own bandwidth, switch resistance. The slope ramp is the one that gives the
 sampling Q asked for (Ridley 1991), since data sheets rarely state it, so both
-models share that input and neither tests it. A boost's diode has no drop.
+models share that input and neither tests it; `ramp` does. A boost's diode has
+no drop.
 """
 from __future__ import annotations
 
@@ -45,6 +49,17 @@ BOARDS = {"tps54331-evm": 2, "tps54360-evm": 2, "tps54424-evm": 1,
           "tps54620-evm": 2}
 BOOSTS = {"tps55340-evm": 3, "lm3478-boost": 3}
 DCR = 0.03            # the block's own default
+ESR = 5e-3            # likewise
+# Slope ramp in A of switch current per whole cycle, as TI's own models of the
+# chip have it: (average model, switching model), None where there is no
+# readable one. Files and stand-ins: MEASURED.md, "Buck phase margin". They
+# were looked up after the plots were read, but none is chosen by its result.
+RAMPS = {"tps54218-evm": (5, None), "tps54618-evm": (8.56, 5.76),
+         "tps54388-evm": (8.56, 5.82), "tps57114-evm": (8.56, 5.82),
+         "tps54424-evm": (None, None), "tps54620-evm": (9, 3.75),
+         "tps54331-evm": (None, 6.1), "tps54360-evm": (None, None),
+         "tps54340q-evm": (None, None), "tps54361-evm": (None, None),
+         "tps54561-evm": (None, None), "tps54622-evm": (9, 3.75)}
 
 
 class _Cell:
@@ -196,6 +211,13 @@ def margins(f, t) -> dict:
             "gm": gm}
 
 
+def q_of_ramp(spec: dict, amps: float) -> float:
+    """A buck's sampling Q (`q_sample`) for a slope ramp of `amps` of switch
+    current per whole cycle (Ridley 1991)."""
+    return 1 / (math.pi * (0.5 - spec["vout"] / spec["vin"]
+                           + amps * spec["fsw"] * spec["l"] / spec["vin"]))
+
+
 def at_crossover(f, t, fc: float):
     return t / np.exp(np.interp(np.log(fc), np.log(f), np.log(np.abs(t))))
 
@@ -227,9 +249,43 @@ def boosts() -> int:
     return 0
 
 
+def ramps() -> int:
+    """Every measured buck: phase margin error with the assumed slope ramp,
+    then with TI's own, in the averaged block and in this circuit."""
+    from eng.sim import measured
+    runs = []  # (board, column, measured margin, the block's, spec)
+    for cid, amps in RAMPS.items():
+        c = measured.load_case(cid)
+        c["rows"] = [r for r in c["rows"] if r["key"] == "pm"]
+        row = c["rows"][0]
+        s = {**c["spec"], **row.get("with", {})}
+        s = {"esr": ESR, "ro_ea": 10e6,
+             "chf": 1 / (math.pi * s["rc"] * s["fsw"]), **s}
+        for col, a in enumerate((0, *amps)):
+            if a is not None:
+                q = {"q_sample": q_of_ramp(s, a)} if a else {}
+                block = measured.predict({**c, "spec": {**c["spec"], **q}})
+                runs.append((cid, col, row["meas"], block["pm"], {**s, **q}))
+    ref = loop_gain([r[4] for r in runs], [r[4]["esr"] for r in runs])
+    got = {r[:2]: (r[3] - r[2], margins(*x)["pm"] - r[2])
+           for r, x in zip(runs, ref)}
+    print("phase margin error, simulated less measured, deg: "
+          "averaged block / switched")
+    print(f"{'board':14}{'measured':>9}{'assumed ramp':>16}"
+          f"{'average model':>16}{'switching model':>17}")
+    for cid in RAMPS:
+        meas = next(r[2] for r in runs if r[0] == cid)
+        print(f"{cid:14}{meas:9.1f}" + "".join(
+            format("{:+.1f} / {:+.1f}".format(*got[cid, i])
+                   if (cid, i) in got else "-", f">{w}")
+            for i, w in enumerate((16, 16, 17))))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
-    if (sys.argv[1:] if argv is None else argv) == ["boost"]:
-        return boosts()
+    what = sys.argv[1:] if argv is None else argv
+    if what in (["boost"], ["ramp"]):
+        return boosts() if what == ["boost"] else ramps()
     from eng.sim import measured
     cases = [measured.load_case(c) for c in BOARDS]
     esr = [ESR_ONE / n for n in BOARDS.values()]

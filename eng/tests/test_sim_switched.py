@@ -55,6 +55,17 @@ def test_a_boosts_phase_margin_is_never_a_pass():
     assert pm("tps54331-evm", 5)[1] is True
 
 
+def test_a_chips_ramp_in_amps_is_the_ramp_the_circuit_gets():
+    for case, (average, _) in switched.RAMPS.items():
+        if average:
+            spec = measured.load_case(case)["spec"]
+            q = switched.q_of_ramp(spec, average)
+            cell = switched._Cell([{"chf": 0, "ro_ea": 10e6, **spec,
+                                    "q_sample": q}], [5e-3], 1, None, 100)
+            assert cell.ramp[0] / cell.ri[0] / spec["fsw"] == \
+                pytest.approx(average)
+
+
 def test_the_ripple_agrees_with_the_switched_circuit():
     todo = [("tps54331-evm", {"iout": 3}, 2), ("tps54360-evm", {}, 2),
             ("tps54424-evm", {"iout": 4}, 1), ("tps54620-evm", {}, 2),
