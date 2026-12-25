@@ -175,6 +175,19 @@ class _Board:
                 return m["ref"]
         return None
 
+    def signal(self, net):
+        """An IC's pin that isn't a supply is on NET, or one resistor away.
+        A load fed through a diode, with a second diode to ground against
+        reverse voltage, has the same two diodes as a clamp and no such
+        pin."""
+        near = [net] + [f for m in self.on(net)
+                        if self.h["part_kind"](m["ref"]) == "R"
+                        and (f := self.far(m["ref"], net))
+                        and not self.ground(f) and not self.supply(f)]
+        return any(_IC.match(m["ref"]) and self.ptype(m) != "power_in"
+                   and not _VIN.match(m.get("pinfunction") or "")
+                   for n in near for m in self.on(n))
+
     def sense(self, net):
         """A small resistor joins NET to ground."""
         return any(self.h["part_kind"](m["ref"]) == "R"
@@ -283,6 +296,8 @@ def _diode(b, ref, a, k):
     for sig, far, bad in ((a, k, b.ground), (k, a, b.supply)):
         if b.ground(sig) or b.supply(sig) or not bad(far):
             continue
+        if sig == k and not b.signal(sig):
+            continue  # a supply feeds it through this diode
         for d, e in b.diodes.items():
             if d == ref or sig not in e:
                 continue

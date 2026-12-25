@@ -141,6 +141,18 @@ def test_a_back_to_back_mute_switch_is_quiet():
     assert len(_run(comps, nets)[0]) == 2
 
 
+def test_a_clamp_driven_by_another_transistor_is_quiet():
+    """Q1 holds an op-amp's output low until Q2 lets go of its gate."""
+    comps = {"Q1": "2N7002", "Q2": "2N7002", "R1": "100k", "R2": "1k",
+             "R3": "10k", "U1": "OPA2188", "J1": "Conn"}
+    nets = {"/CLAMP_G": "Q1.G Q2.D R1.1", "+12V": "R1.2 U1.V+:power_in",
+            "/OUT": "U1.OUT:output R2.1", "/GATE": "R2.2 Q1.D J1.1",
+            "/ARMED": "Q2.G R3.1 J1.2",
+            "GND": "Q1.S Q2.S R3.2 J1.3 U1.V-:power_in"}
+    hits, facts = _run(comps, nets)
+    assert hits == [] and facts["transistor_pins_checked"] == 2
+
+
 def test_reverse_supply_protection_is_quiet():
     """Both FETs sit drain to the supply on purpose."""
     n = _run({"Q1": "AO3400 N-Channel", "J1": "Conn_01x02", "R1": "100k",

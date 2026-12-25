@@ -186,6 +186,15 @@ def test_wirings_that_look_backwards_and_are_not(circuit):
     assert facts["polarized_parts_checked"] == 1
 
 
+def test_a_supply_through_a_diode_with_one_to_ground_is_not_a_clamp():
+    """The same two diodes as a clamp, but the net feeds a load."""
+    hits, facts = _run(
+        {"D1": "SS14", "D2": "SS14", "J1": "Conn", "J2": "Conn"},
+        {"+12V": "J1.1 D1.A", "/MOTOR": "D1.K D2.K J2.1",
+         "GND": "D2.A J1.2 J2.2"})
+    assert hits == [] and facts["polarized_parts_checked"] == 2
+
+
 @pytest.mark.parametrize("value", ["LED red", "SMBJ12A TVS", "BZT52C15"])
 def test_parts_that_are_left_out(value):
     comps, nets = BOOST
