@@ -52,3 +52,10 @@ def test_output_limit_that_does_not_follow_vin_is_silent(tmp_path):
 def test_no_rating_row_is_not_judged(tmp_path):
     found, payload = _board(tmp_path, _ldo(None))
     assert found == [] and "was not judged" in payload
+
+
+def test_unrecognised_pin_names_are_not_judged(tmp_path):
+    ext = _ldo()
+    ext["pinout"][0]["name"], ext["pinout"][2]["name"] = "INPUT", "OUTPUT"
+    found, payload = _board(tmp_path, ext)
+    assert found == [] and "input or output pin not recognised" in payload

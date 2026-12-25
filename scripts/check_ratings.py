@@ -2470,11 +2470,17 @@ def ldo_reverse_path(board: list, exts: dict, bom_by_lcsc: dict, diodes: dict,
         vout = [n for n, name in pins.items() if re.match(r"^V?OUT\d?$|^VO$", name)]
         src = {b["pads"].get(n) for n in vin} - {None}
         dst = {b["pads"].get(n) for n in vout} - {None}
+        if not ext:
+            not_judged.append(f"{b['ref']}: linear regulator with no "
+                              "extraction, so its output-above-input "
+                              "limit is unknown")
+            continue
+        if not vin or not vout:
+            not_judged.append(f"{b['ref']}: input or output pin not "
+                              "recognised, so reverse current from its output "
+                              "was not judged")
+            continue
         if len(src) != 1 or len(dst) != 1 or src == dst:
-            if not ext:
-                not_judged.append(f"{b['ref']}: linear regulator with no "
-                                  "extraction, so its output-above-input "
-                                  "limit is unknown")
             continue
         (net_in,), (net_out,) = src, dst
         ratings = part_ratings(ext)
