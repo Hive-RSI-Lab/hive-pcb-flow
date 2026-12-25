@@ -6,7 +6,7 @@ copper than the shortest 0/45/90 route between its pads.
 - Emitted by: scripts/check_detours.py via verify_all.py (`kind: "trace_detour"`).
   Error: over 2 times the shortest route and 20 mm or more past it. Warning: over
   2 times and 10 mm, or over 1.5 times and 20 mm. A power net past the error limit is a
-  warning (none if its zone lies under half its pads), and every long one is listed under
+  warning (none if half its pads are joined to one plane), and every long one is listed under
   `rails_long` in the report. Nets it could
   not judge are under `unjudged` with the reason.
 - Fixer domain: router   Scripts you may use: route_improve.py, route_edit.py,

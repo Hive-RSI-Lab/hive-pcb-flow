@@ -112,13 +112,53 @@ def _zone(net, x0, y0, x1, y1, fill=None, layer="F.Cu"):
             f'(polygon {ring(x0, y0, x1, y1)}){filled})\n')
 
 
+def _via(net, x, y):
+    return (f'(via (at {x} {y}) (size 0.6) (drill 0.3) '
+            f'(layers "F.Cu" "B.Cu") (net "{net}") (uuid "v{net}{x}{y}"))\n')
+
+
 @pytest.mark.parametrize("layer", ["F.Cu", "B.Cu"])
 def test_quiet_on_a_net_its_zones_carry(tmp_path, layer):
-    vs, facts = _check(tmp_path, _net("A", 0, 0, 10, 15)
+    vias = _via("A", 0, 0) + _via("A", 10, 0) if layer == "B.Cu" else ""
+    vs, facts = _check(tmp_path, _net("A", 0, 0, 10, 15) + vias
                        + _zone("A", -5, -5, 20, 20, layer=layer))
     assert vs == [] and facts["judged"] == 0
     assert facts["unjudged"] == [{"net": "A", "length_mm": 40.0,
-                                  "reason": "its zones reach every pad"}]
+                                  "reason": "its zones reach or lie "
+                                            "under every pad"}]
+
+
+@pytest.mark.parametrize("vias, ideal", [((), 10), ((0,), 10)])
+def test_zone_on_the_other_side_joins_no_pad_without_a_via(
+        tmp_path, vias, ideal):
+    """A top pad over a bottom zone is joined to it by a via, not by lying
+    over it."""
+    vs, facts = _check(tmp_path, _net("A", 0, 0, 10, 40)
+                       + "".join(_via("A", x, 0) for x in vias)
+                       + _zone("A", -5, -5, 20, 50, layer="B.Cu"))
+    assert [(v["severity"], v["length_mm"], v["ideal_mm"]) for v in vs] == \
+        [("error", 90, ideal)]
+    assert facts["unjudged"] == []
+
+
+def test_pads_in_a_row_over_a_plane_are_no_detour(tmp_path):
+    """Five pads chained by 4 mm tracks to one via: the plane right under them
+    is no distance away, but the chain is the shortest way along the pads."""
+    row = "".join(_fp(f"R{i}", 4 * i, 0, "A") for i in range(5))
+    body = (row + _path([(0, 0), (16, 0)], "A") + _via("A", 0, 0)
+            + _fp("U1", 60, 0, "A") + _via("A", 60, 0)
+            + _zone("A", -5, -5, 65, 5, layer="B.Cu"))
+    assert _check(tmp_path, body)[0] == []
+
+
+def test_through_pad_joins_zones_on_every_layer(tmp_path):
+    body = _net("A", 0, 0, 10, 40).replace(
+        "smd rect", "thru_hole rect").replace(
+        '(size 1 1) (layers "F.Cu")',
+        '(size 1 1) (drill 0.5) (layers "*.Cu")')
+    vs, facts = _check(tmp_path, body
+                       + _zone("A", -5, -5, 20, 50, layer="B.Cu"))
+    assert vs == [] and len(facts["unjudged"]) == 1
 
 
 def test_zone_on_one_pad_hides_nothing(tmp_path):
@@ -235,13 +275,25 @@ def test_power_net_on_a_plane_is_only_listed(tmp_path):
     assert [(v["severity"], v["net"]) for v in vs] == [("warning", "+3V3")]
 
 
+def test_a_pour_on_each_pad_is_no_plane(tmp_path):
+    """Two small pours, one per pad: the track is still the rail. Vias from
+    both pours to one plane make it a plane."""
+    body = (_net("+5V", 0, 0, 10, 40) + _zone("+5V", -1, -1, 1, 1)
+            + _zone("+5V", 9, -1, 11, 1))
+    vs, facts = _check(tmp_path, body)
+    assert [(v["severity"], v["net"]) for v in vs] == [("warning", "+5V")]
+    vs, _ = _check(tmp_path, body + _via("+5V", 0, 0) + _via("+5V", 10, 0)
+                   + _zone("+5V", -2, -2, 12, 2, layer="B.Cu"))
+    assert vs == []
+
+
 def test_zone_stubs_are_not_added_up(tmp_path):
     """Pads tied to the plane under them by 5 mm tracks: 12 of them are no
     60 mm detour for the one pad 6 mm off the plane. A 68 mm loop is."""
     plane = _zone("A", -5, -1, 100, 9, layer="B.Cu")
     body = plane + _fp("FAR", 0, -7, "A") + "".join(
         _fp(f"R{i}", 8 * i, 0, "A") + _path([(8 * i, 0), (8 * i, 5)], "A")
-        for i in range(12))
+        + _via("A", 8 * i, 5) for i in range(12))
     assert _check(tmp_path, body)[0] == []
     vs, _ = _check(tmp_path, body + _path(
         [(0, -7), (0, -37), (8, -37), (8, 0)], "A"))

@@ -744,6 +744,9 @@ GOLDEN_WARNINGS = {
     "check_mounting": ({"mlcc_flex_zone"}, {"C5", "C6"}),
     # #1627: +5V comes in at J1 and meets the AMS1117 with no fuse or limit
     "check_power_path": ({"input_unfused"}, {"J1", "U2"}),
+    # check_detours: +3V3 is a rail with no pour, routed round the board
+    "check_detours": ({"trace_detour"}, {"C1", "C2", "C3", "C4", "C5", "J2",
+                                        "U1", "U2"}),
     # #1633: NRST reaches only its 100 nF; J2 carries SWDIO and SWCLK alone
     "check_straps": ({"reset_unreachable"}, {"U1"}),
 }

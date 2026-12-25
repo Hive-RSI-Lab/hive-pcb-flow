@@ -12,8 +12,10 @@ length_groups group) is held to the set's longest member, so tuning to length
 is not a detour. On a net with zones the tree runs over the pads and the zone
 pieces, and neither track inside its own zone nor a run under WARN_MM outside
 it (a pad's tie to its plane) counts: a zone on one pad changes little, and
-only zones that reach every pad take the net out. Each net of two
-pads or more that is not judged is listed in `unjudged` with the reason.
+only zones that reach every pad take the net out. A pad is joined to a zone on
+its own layer, or through a via or a tie to one: a surface pad over a plane on
+another layer isn't. Each net of two pads or more that is not judged is listed
+in `unjudged` with the reason.
 
   - error    over FAIL_RATIO times the shortest route AND FAIL_MM or more
              longer than it
@@ -21,8 +23,9 @@ pads or more that is not judged is listed in `unjudged` with the reason.
              FAIL_MM or more
   - a power net past the error limits is a warning, and every long one is
     listed in the report's `rails_long`: a rail's second path in parallel adds
-    length on purpose. One whose zones lie under half its pads is only listed:
-    its tracks run beside a plane that already carries it. A net is power when
+    length on purpose. One with half its pads joined to one plane is only
+    listed: its tracks run beside a plane that already carries it. A small
+    pour on each pad is no plane. A net is power when
     constraints or its `Pwr_` netclass say so, when its whole name is a rail's
     (`+3V3`, `VDD_IO`, not `SDIO_3V3_D0` or `VBUS_DET`), or when it feeds two
     chip supply pins (`VDD`, `VCCIO`, `GND`; a regulator's `VOUT` or an
@@ -59,6 +62,7 @@ from pathlib import Path
 
 from shapely.geometry import MultiPoint, Point, Polygon
 from shapely.ops import nearest_points, unary_union
+from shapely.strtree import STRtree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
@@ -209,12 +213,12 @@ def _zone_pieces(bg, net: str) -> list[tuple[str, Polygon]]:
 
 
 def _plane_fed(bg, net: str) -> bool:
-    """At least half the net's pads (two or more) lie over its own zones."""
-    pieces = [g for _l, g in _zone_pieces(bg, net)]
-    pads = {(p.ref, p.number, p.copper_center): p.poly
-            for p in bg.pads_of(net=net)}.values()
-    over = sum(any(g.intersects(p) for g in pieces) for p in pads)
-    return over >= 2 and 2 * over >= len(pads)
+    """At least half the net's pads (two or more) are joined to one plane:
+    one zone piece, or pieces the net's own copper joins."""
+    pads = {(p.ref, p.number, p.copper_center) for p in bg.pads_of(net=net)}
+    most = max((len(g["pads"]) for g in _groups(bg, net)[2] if g["pieces"]),
+               default=0)
+    return most >= 2 and 2 * most >= len(pads)
 
 
 def _tree(shapes: list) -> float:
@@ -233,58 +237,98 @@ def _tree(shapes: list) -> float:
     return total
 
 
-def _runs(bg, net: str, copper: dict) -> list[float]:
-    """Length of each connected run of track outside the zones (copper: layer
-    -> their area). Vias and pads join layers."""
-    parts = []
-    for t in bg.tracks_of(net=net):
-        g = t.shape.difference(copper[t.layer]) if t.layer in copper \
-            else t.shape
-        parts += [(t.layer, p, p.buffer(t.width / 2)) for p in
-                  getattr(g, "geoms", [g]) if p.length > 1e-6]
-    root = list(range(len(parts)))
+def _joined(n: int, pairs) -> list[int]:
+    """The group number of each of n items, given the pairs that touch."""
+    root = list(range(n))
 
     def find(i):
         while root[i] != i:
+            root[i] = root[root[i]]
             i = root[i]
         return i
-    for i, (layer, _g, shape) in enumerate(parts):
-        for j in range(i):
-            if parts[j][0] == layer and shape.intersects(parts[j][2]):
-                root[find(i)] = find(j)
-    for link in [*bg.vias_of(net=net), *bg.pads_of(net=net)]:
-        hit = [i for i, (layer, _g, s) in enumerate(parts)
-               if layer in link.layers and s.intersects(link.poly)]
-        for i in hit[1:]:
-            root[find(i)] = find(hit[0])
-    runs: dict[int, float] = {}
-    for i, (_l, g, _s) in enumerate(parts):
-        runs[find(i)] = runs.get(find(i), 0.0) + g.length
-    return list(runs.values())
+    for i, j in pairs:
+        root[find(i)] = find(j)
+    return [find(i) for i in range(n)]
+
+
+def _groups(bg, net: str) -> tuple[float, float, list[dict]]:
+    """(track outside the net's zones, the shortest route between the pads each
+    run of it joins, what the rest of the net's copper joins).
+
+    A run of track under WARN_MM is left out of the length: it ties a pad to
+    its plane and can't be a detour, and a plane has hundreds of them. Such a
+    run joins what it touches, as a via or a through pad does. Copper on two
+    layers that only overlaps is not joined. Each group has its pads, its zone
+    pieces and its shapes."""
+    pieces = _zone_pieces(bg, net)
+    copper = {layer: unary_union([g for ly, g in pieces if ly == layer])
+              for layer in {ly for ly, _g in pieces}}
+    # (kind, layers, shape, track length or pad key)
+    items = [("zone", {ly}, g, None) for ly, g in pieces]
+    items += [("pad", set(p.layers), p.poly, p) for p in
+              {(p.ref, p.number, p.copper_center): p
+               for p in bg.pads_of(net=net)}.values()]
+    items += [("via", set(v.layers), v.poly, None) for v in bg.vias_of(net=net)]
+    for t in bg.tracks_of(net=net):
+        g = t.shape.difference(copper[t.layer]) if t.layer in copper \
+            else t.shape
+        items += [("run", {t.layer}, p.buffer(t.width / 2), p.length)
+                  for p in getattr(g, "geoms", [g]) if p.length > 1e-6]
+    if not items:
+        return 0.0, 0.0, []
+    shapes = [it[2] for it in items]
+    pairs = [(i, j) for i, j in STRtree(shapes).query(
+        shapes, predicate="intersects").T.tolist()
+        if i < j and items[i][1] & items[j][1]]
+    run = _joined(len(items), [(i, j) for i, j in pairs
+                               if "zone" not in (items[i][0], items[j][0])])
+    length: dict[int, float] = {}
+    ends: dict[int, list] = {}
+    for k, it in zip(run, items):
+        if it[0] == "run":
+            length[k] = length.get(k, 0.0) + it[3]
+        elif it[0] == "pad":
+            ends.setdefault(k, []).append(Point(it[3].copper_center))
+    long = [it[0] == "run" and length[k] >= WARN_MM
+            for k, it in zip(run, items)]
+    groups: dict[int, dict] = {}
+    for i, k in enumerate(_joined(len(items), [
+            (i, j) for i, j in pairs if not (long[i] or long[j])])):
+        kind, _ly, shape, pad = items[i]
+        if long[i]:
+            continue
+        g = groups.setdefault(k, {"pads": [], "pieces": 0, "shapes": []})
+        if kind == "pad":
+            g["pads"].append(pad)
+            shape = Point(pad.copper_center)
+        g["pieces"] += kind == "zone"
+        g["shapes"].append(shape)
+    runs = [k for k, n in length.items() if n >= WARN_MM]
+    return (sum(length[k] for k in runs),
+            sum(_tree(ends[k]) for k in runs if len(ends.get(k, [])) > 1),
+            list(groups.values()))
 
 
 def _with_zones(bg, net: str) -> tuple[float, float]:
     """(track outside the net's own zones, shortest route) for a net with
-    zones. A run of track under WARN_MM is left out: it ties a pad to its
-    plane and can't be a detour, and a plane has hundreds of them. A pad over
-    a zone piece, on any layer, counts as joined to it. A piece no pad touches
-    is a way across, used when it makes the route shorter."""
-    pieces = _zone_pieces(bg, net)
-    pads = list({(p.ref, p.number, p.copper_center): p
-                 for p in bg.pads_of(net=net)}.values())
-    on = [[i for i, (_l, g) in enumerate(pieces) if g.intersects(p.poly)]
-          for p in pads]
-    touched = sorted({i for hit in on for i in hit})
-    must = [Point(p.copper_center) for p, hit in zip(pads, on) if not hit] + \
-        [pieces[i][1] for i in touched]
-    ideal = _tree(must)
-    if ideal > 0 and len(touched) < len(pieces):
-        ideal = min(ideal, _tree([Point(p.copper_center) for p, hit
-                                  in zip(pads, on) if not hit]
-                                 + [g for _l, g in pieces]))
-    copper = {layer: unary_union([g for ly, g in pieces if ly == layer])
-              for layer in {ly for ly, _g in pieces}}
-    return sum(n for n in _runs(bg, net, copper) if n >= WARN_MM), ideal
+    zones. The route joins the groups that hold a pad. A zone no pad is joined
+    to is a way across, used when it makes the route shorter. A plane under a
+    pad is no distance away, but the pad needs a via to reach it, so the route
+    between the groups is never shorter than the one between the pads each run
+    joins."""
+    outside, least, groups = _groups(bg, net)
+    must = [g for g in groups if g["pads"]]
+    if len(must) < 2:
+        return outside, 0.0
+
+    def tree(gs):
+        return _tree([unary_union(g["shapes"]) for g in gs])
+    ideal = max(tree(must), least)
+    spare = [g for g in groups if g["pieces"] and not g["pads"]]
+    across = tree(must + spare) if spare else 0.0
+    if across > 1e-6:       # nothing: it lies under them all, joined to none
+        ideal = min(ideal, across)
+    return outside, ideal
 
 
 def _lengths(bg, net: str, f: dict) -> tuple[float, float, str | None]:
@@ -299,7 +343,7 @@ def _lengths(bg, net: str, f: dict) -> tuple[float, float, str | None]:
         return length, ideal, why
     outside, own = _with_zones(bg, net)
     if own <= 1e-6:
-        return length, 0.0, "its zones reach every pad"
+        return length, 0.0, "its zones reach or lie under every pad"
     if outside < rq.PARTIAL * own:
         return length, own, "tracks cover under half the shortest route"
     if f.get("group"):

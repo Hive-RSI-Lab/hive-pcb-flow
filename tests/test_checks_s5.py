@@ -872,7 +872,8 @@ def test_golden_clean_pdn(board):
 
 
 GOLDEN_KNOWN_WARNINGS = {
-    "blinky2": {"check_connector_fit": 2, "check_ldo_esr": 1,
+    "blinky2": {"check_connector_fit": 2, "check_detours": 1,
+                "check_ldo_esr": 1,
                 "check_mate_pins": 4, "check_mounting": 2,
                 "check_power_path": 1, "check_straps": 1,
                 "netlist_audit": 1},

@@ -35,10 +35,11 @@ A net at over twice its shortest route, and 20 mm or more past it, isn't
 taste. `check_detours` (verify, P8) fails it (`trace_detour`), and warns from
 twice and 10 mm, or 1.5 times and 20 mm. Matched nets are held to their set's
 longest member, so length tuning passes. A power net past the error limit is a
-warning, and every long one is listed (`rails_long`); one with a zone under
-half its pads is only listed. A net with zones is held to the route its zones
+warning, and every long one is listed (`rails_long`); one with half its pads
+joined to one plane is only listed. A pad is joined to a zone on its own layer,
+or through a via. A net with zones is held to the route its zones
 leave over, and its runs under 10 mm (a pad's tie to its plane) don't count;
-one whose zones reach every pad isn't judged, and is listed (`unjudged`). A net that is long on purpose goes into
+one whose zones reach or lie under every pad isn't judged, and is listed (`unjudged`). A net that is long on purpose goes into
 constraints `detours_ok` with the reason and the longest track it explains
 (`max_mm`); route_improve then leaves it as routed.
 
