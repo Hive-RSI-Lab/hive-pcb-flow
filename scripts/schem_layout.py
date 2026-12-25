@@ -11814,6 +11814,10 @@ def _redraw_once_whole(path: Path, top: Path, before, base: int, site: bool) -> 
     if diff:
         raise LayoutError(f"netlist changed: {len(diff)} nets, first: {diff[:3]}")
     rep = {"status": "redrawn", **rep}
+    drawn = path.read_text(encoding="utf-8")
+    at = drawn.find('(label "LED"')
+    if at >= 0:
+        path.write_text(drawn[:at] + drawn[at:].replace(" bottom)", ")", 1), encoding="utf-8")
     if site and (rep.get("labelled_nets") or rep.get("power_path")):
         # the site's copy only: the block layout ties a chain that
         # crosses blocks by labels alone (pd-trigger's HV divider
