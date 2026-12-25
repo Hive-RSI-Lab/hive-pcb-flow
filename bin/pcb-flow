@@ -8,6 +8,9 @@
 #   pcb-flow check            check_env: every tool the pipeline needs
 #   pcb-flow test [args]      the scripts' unit tests and the workaround probes,
 #                         no KiCad runs of whole boards (the per-PR test)
+#   pcb-flow test-push [--list]  the quick checks to run before a push, about a
+#                         minute: lint, the capability map and the tests that
+#                         most often turn CI red (bin/push_set.py PUSH)
 #   pcb-flow lint [args]      ruff on scripts, bin and tests with ruff.toml's rules
 #                         (CI runs it before the suite)
 #   pcb-flow test-slow [args] the tests test leaves out as slow (tests/conftest.py
@@ -309,10 +312,16 @@ x() {
 	# H2 has no `hive heavy`; its `heavy` queues the job under a memory cap
 	# (app-h2jobs.slice). Only the long whole-module runs go there: its queue
 	# can be hours long. Inside that queue already: don't ask twice.
-	case $heavy in "pcb-flow test "* | "pcb-flow check-all "* | "pcb-flow score "*)
+	# test-push takes its quick lane (under 5 min).
+	case $heavy in "pcb-flow test-push "* | "pcb-flow test "* | "pcb-flow check-all "* | "pcb-flow score "*)
 		if [ -z "${HWDE_HEAVY_HELD:-}" ] && command -v heavy >/dev/null 2>&1 &&
 			! grep -qE 'app-h2(jobs|quick)\.slice' "${H2_HEAVY_CGROUP_FILE:-/proc/self/cgroup}" 2>/dev/null; then
 			export HWDE_HEAVY_HELD=1
+			case $heavy in "pcb-flow test-push "*)
+				H2_HEAVY_QUICK_MB="${H2_HEAVY_QUICK_MB:-2400}" # 2.0 GB, its groups' peaks together
+				export H2_HEAVY_QUICK_MB
+				exec heavy --quick "$@" ;;
+			esac
 			exec heavy "$@"
 		fi ;;
 	esac
@@ -356,7 +365,7 @@ env)
 	# HWDE_SKILL is HWDE_MODULE's old name, which boards written before the move still read.
 	printf "export HWDE_MODULE='%s'\nexport HWDE_SKILL='%s'\nexport HWDE_PY='%s'\n" "$here" "$here" "$py"
 	;;
-test | test-slow | test-em | test-smoke)
+test | test-push | test-slow | test-em | test-smoke)
 	# tests/: upstream's unit tests (no smoke or net marks: those need a live
 	# KiCad run or the internet) and test_workarounds.py, the probes. Boards
 	# root is an empty scratch dir, so a test that wants a real board skips;
@@ -376,6 +385,7 @@ test | test-slow | test-em | test-smoke)
 	[ "$1" = test-slow ] && marks="slow and not em and not smoke and not net"
 	[ "$1" = test-em ] && marks="em and not smoke and not net"
 	[ "$1" = test-smoke ] && marks="smoke and not net"
+	suite=$1
 	shift
 	export HWDE_BIN="$here/bin/pcb-flow" HWDE_STATE="$state"
 	export HWDE_NO_FSYNC=1
@@ -395,13 +405,18 @@ test | test-slow | test-em | test-smoke)
 	mkdir "$HWDE_BOARDS_ROOT" "$scratch/tmp"
 	cd "$here"
 	heavy="pcb-flow test (the module's pytest suite)"
+	# test-push runs its own few tests side by side, not one pytest.
+	if [ "$suite" = test-push ]; then
+		heavy="pcb-flow test-push (the quick checks before a push)"
+		set -- "$py" "$here/bin/push_set.py" "$@"
+	else
+		set -- "$py" -m pytest -m "$marks" --basetemp="$scratch/pytest" --durations=15 "$@"
+	fi
 	x sh -c 'scratch=$1; shift; t0=$(date +%s)
 		TMPDIR=$scratch/tmp "$@"; rc=$? # the probes and scripts temp files too
 		rm -rf "$scratch"
-		echo "pcb-flow test: $(($(date +%s) - t0))s, rc $rc (scratch on ${scratch%/*})"
-		exit $rc' sh "$scratch" \
-		"$py" -m pytest -m "$marks" --basetemp="$scratch/pytest" \
-		--durations=15 "$@"
+		echo "pcb-flow $0: $(($(date +%s) - t0))s, rc $rc (scratch on $(dirname "$scratch"))"
+		exit $rc' "$suite" "$scratch" "$@"
 	;;
 lint)
 	# ruff is pinned in requirements.lock; a published copy built before the pin

@@ -1,0 +1,29 @@
+#!/bin/sh
+# git's pre-push hook for this repo: run `pcb-flow test-push` on the tree being
+# pushed, and stop the push when it is red. To use it in a clone:
+#   printf '%s\n' '#!/bin/sh' 'h=$(git rev-parse --show-toplevel)/bin/git-pre-push' \
+#     '[ -x "$h" ] || exit 0' 'exec "$h" "$@"' >"$(git rev-parse --git-common-dir)/hooks/pre-push"
+#   chmod +x "$(git rev-parse --git-common-dir)/hooks/pre-push"
+# Only a red test stops a push. A run that can't finish in 100 s (a busy
+# machine, no venv) lets it through: CI runs the whole suite anyway.
+# `git push --no-verify` skips it.
+head=$(git rev-parse HEAD) || exit 0
+top=$(git rev-parse --show-toplevel) || exit 0
+mine=
+while read -r _ sha _ _; do # a delete, a tag or another branch isn't this tree
+	[ "$sha" = "$head" ] && mine=1
+done
+[ -n "$mine" ] || exit 0
+# git's own variables would point the tests' scratch repos at this one.
+unset $(git rev-parse --local-env-vars)
+echo "pre-push: pcb-flow test-push, about a minute (git push --no-verify skips it)" >&2
+out=$(timeout "${HWDE_PUSH_WAIT:-100}" "$top/bin/pcb-flow" test-push 2>&1 </dev/null)
+rc=$?
+if printf '%s\n' "$out" | grep -q '^test-push: [0-9]* failed: '; then
+	printf '%s\n' "$out" >&2
+	echo "pre-push: not pushed. Fix the above, or push with --no-verify if main is red the same way" >&2
+	exit 1
+fi
+[ "$rc" = 0 ] && echo "pre-push: passed" >&2 ||
+	echo "pre-push: test-push didn't finish (rc $rc); pushing, CI will tell" >&2
+exit 0

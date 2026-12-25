@@ -24,7 +24,7 @@ shift; while [ "$1" != -- ]; do shift; done; shift
 exec "$@"
 """)
     h2 = bin_ / "heavy"  # H2's queue, never the machine's real one
-    h2.write_text(f'#!/bin/sh\necho "heavy $*" >>"{log}"\nexec "$@"\n')
+    h2.write_text(f'#!/bin/sh\necho "heavy $*" >>"{log}"\n[ "$1" = --quick ] && shift\nexec "$@"\n')
     cg = tmp_path / "cgroup"
     cg.write_text(f"0::/user.slice/{cgroup}/x.scope\n")
     venv = tmp_path / "venv"
