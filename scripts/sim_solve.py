@@ -664,8 +664,9 @@ def board_study(pcb, region, ports, parts=None, f_max=6e9, f_min=None, points=20
     geo = eb.extract(pcb, region, parts)
     kw = {}
     if loss == "deck":
-        kw = {"dielectric": board_dielectric(pcb, f_min or f_max / 20, f_max),
-              "feed_alpha": board_feed_alpha(pcb, geo)}
+        kw = {"dielectric": board_dielectric(pcb, f_min or f_max / 20, f_max)}
+        if not deck_only:       # read with the probes, after a run: eb.deck doesn't take it
+            kw["feed_alpha"] = board_feed_alpha(pcb, geo)
     if steps_max and not deck_only:
         kw["steps_max"] = steps_max
     if deck_only:

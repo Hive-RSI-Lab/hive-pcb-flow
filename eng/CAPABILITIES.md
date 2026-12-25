@@ -97,7 +97,7 @@ fixes or generalises the tools the run used.
 | `check_courtyard` | manufacturing, parts (inferred) | polygon containment | test_checks_s5.py, test_errata_corpus.py +5 | every footprint's courtyard covers its own pads (P8 verify suite). |
 | `check_creepage` | safety (inferred) | spacing tables by working voltage (IPC-2221 / IEC 60664-1) | test_attest.py, test_board_setup.py +11 | same-layer clearance for high-voltage nets (SPEC 6.3, P8). |
 | `check_crystal` | analog, layout | series capacitors plus stray; negative-resistance oscillator start-up | test_check_crystal.py, test_checks_s5.py +2 | does each crystal sit close to the chip it clocks? |
-| `check_current` | layout, power (inferred) | conductor temperature rise vs current (IPC-2152) | test_attest.py, test_check_registry.py +26 | trace width vs current per power net (SPEC 6.3). |
+| `check_current` | layout, power (inferred) | conductor temperature rise vs current (IPC-2152) | test_attest.py, test_check_registry.py +27 | trace width vs current per power net (SPEC 6.3). |
 | `check_ddr_timing` | signal-integrity (inferred) | timing budget (setup/hold against flight time) | test_constraints_consumer_keys.py, test_ddr_timing.py +3 | DDR timing budget from routed flight times (hive-hwde #487). |
 | `check_decoupling` | power (inferred) | loop inductance of a current path | test_checks.py, test_checks_s5.py +4 | decoupling proximity + loop inductance (SPEC 6.3). |
 | `check_diffpair` | signal-integrity (inferred) | coupled transmission lines (odd/even mode) | test_bench_scorecard.py, test_checks_s5.py +11 | differential-pair skew / coupling / symmetry (SPEC 6.3). |
@@ -153,7 +153,8 @@ fixes or generalises the tools the run used.
 | `fp_verify` | parts (inferred) | pin-to-pad mapping against the part record (pinout, ball-grid view) | test_fp_verify_board.py, test_connector_fit.py +5 | footprint pad geometry vs. |
 | `netlist_audit` | requirements (inferred) | requirement completeness lint | test_netlist_audit_pcb.py, test_netlist_audit_precision.py +43 | netlist vs constraints.json cross-check (SPEC P4). |
 | `route_quality` | layout (inferred) | routing geometry quality metrics | test_route_quality.py, test_place_replicate.py | how good the routing is, per net class, not only whether it is legal. |
-| `schem_lint` | requirements (inferred) | schematic readability metrics | test_schem_lint.py, test_schem_class_d.py +2 | what makes a drawn schematic hard to read, as numbers. |
+| `schem_compare` | layout, requirements (inferred) | regression testing of a drawing program (same input, old code and new code, compared output) | test_schem_compare.py | did a layout change make any schematic sheet worse? |
+| `schem_lint` | requirements (inferred) | schematic readability metrics | test_schem_lint.py, test_schem_class_d.py +4 | what makes a drawn schematic hard to read, as numbers. |
 
 ## sims (scripts)
 
@@ -301,6 +302,7 @@ shared engine; a family of one is a parent with a single case.
 - **power balance plus a thermal resistance** (1): `eng.calcs:ldo`
 - **propagation of bounded parameter variation through a model (WCCA)** (1): `eng/tolerance`
 - **RC rise time between logic thresholds plus a sink current limit** (1): `eng.calcs:i2c`
+- **regression testing of a drawing program (same input, old code and new code, compared output)** (1): `schem_compare`
 - **rendering a solver input from a template and a parameter point** (1): `eng/sim/deck`
 - **resolving a named artefact via a pinned index to a verified copy** (1): `eng/sim/models`
 - **return current path continuity (reference plane)** (1): `check_return_path`
