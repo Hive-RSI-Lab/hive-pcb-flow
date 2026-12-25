@@ -42,9 +42,10 @@ Styles counted per copper track (geom.load_board, every copper layer):
           rounding remnant (0.2 into 0.201 mm), not a neck-down.
 
 A fast net is one whose trace impedance matters: a differential pair
-(check_diffpair.resolve_pairs: constraints.json diff_pairs, else by name; not
-a sense pair, nor by name a net that is poured), an rf net, or a high_speed
-net with an impedance_ohm. On every other net a square corner and a bare neck
+(check_diffpair.resolve_pairs: constraints.json diff_pairs; without that key, a
+pair named after a fast interface, FAST_NAME, that is not poured: OPL_P/OPL_N is
+as likely audio; never a sense pair), an rf net, or a high_speed net with an
+impedance_ohm. On every other net a square corner and a bare neck
 do no harm: they are only counted (`square_slow`, `necks_slow`).
 
 Severity: `arc`, `angle`, `fold`, `square` and `neck` findings are ERRORS
@@ -77,6 +78,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -107,6 +109,11 @@ CORNER_CHAIN = 2      # arcs in a row before it is a curve, not a corner
 FOLD_DEG = 89.0       # two pieces closer than this turn back on themselves ...
 FOLD_GAP_MM = 0.02    # ... if the board is bare this far past the inner corner
 SQUARE_TOL_DEG = 1.0  # a turn this near 90 degrees is a square corner
+# a pair found by name only: its own name (no sheet path) says what it carries
+FAST_NAME = re.compile(
+    r"(?:^|_)(?:USB|SS[TR]X|ETH|MDI|TRD|LVDS|HDMI|TMDS|PCI|PE[TR]|SATA|MIPI|CSI|DSI"
+    r"|[QR]?S?GMII|Q?SFP|XAUI|GT[HPXY]|MGT|SERDES|JESD|LANE|DQS|[TR]X|\w*CLK"
+    r"|(?:CK|[TR]?D)\d*_?[PNM+-])", re.I)
 NECK_RATIO = 1.5      # a trace this many times wider past a joint is a neck
 NECK_BEND_DEG = 50.0  # ... where it bends by less than this
 NECK_STEP_MM = 0.02   # look for a fillet this far past the wide one's round end
@@ -375,7 +382,8 @@ def fast_nets(bg, cons: dict) -> set[str]:
              if not check_diffpair.is_sense(s)]
     if "diff_pairs" not in cons:        # OUT+ and OUT- may be a power output
         poured = {z.net for z in bg.zones_of() if z.net and not z.teardrop}
-        pairs = [s for s in pairs if not {s["p"], s["n"]} & poured]
+        pairs = [s for s in pairs if not {s["p"], s["n"]} & poured
+                 and FAST_NAME.search(s["p"].rsplit("/", 1)[-1])]
     fast = {n for s in pairs for n in (s["p"], s["n"])}
     fast |= {r["net"] for r in cons.get("rf") or [] if r.get("net")}
     return fast | {h["net"] for h in cons.get("high_speed") or []

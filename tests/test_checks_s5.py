@@ -1078,6 +1078,20 @@ def test_non_target_mutants_stay_clean(mutant):
                 and vs[0]["refs"] == ["C14"], \
                 f"{script} fired on {mutant}: {json.dumps(vs)}"
             continue
+        if script == "check_route_style" and board == "usbbuck4":
+            # usbbuck4-derived mutants inherit the golden's true square corners
+            # on its USB pair (GOLDEN_KNOWN_ERRORS), pinned exactly; the two
+            # that redraw the pair add their own
+            want = {("/USB_DM", "square"): 4, ("/USB_DP", "square"): 4}
+            want |= {"diffpair-skew": {("/USB_DM", "square"): 8},
+                     "diffpair-uncut-lead": {("/USB_DM", "neck"): 2,
+                                             ("/USB_DP", "neck"): 1},
+                     }.get(mutant, {})
+            got = {(v["net"], v["style"]): len(v["items"])
+                   for v in payload["violations"]}
+            assert got == want, \
+                f"{script} fired on {mutant}: {json.dumps(payload['violations'])}"
+            continue
         assert payload["status"] == "pass", \
             f"{script} fired on {mutant}: {json.dumps(payload['violations'])}"
 

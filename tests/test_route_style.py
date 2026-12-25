@@ -447,6 +447,29 @@ def test_square_found_on_a_pair_known_by_name_unless_poured(tmp_path):
     assert p["violations"] == [] and p["style"]["square_slow"] == SQUARE_0 + 2
 
 
+@pytest.mark.parametrize("pair, fast", [
+    (("/USB_DP", "/USB_DM"), True), (("USB_D+", "USB_D-"), True),
+    (("D+", "D-"), True), (("/mcu/D_P", "/mcu/D_N"), True),
+    (("/ethernet/ETH_RXP", "/ethernet/ETH_RXN"), True),
+    (("PCIE_TX0_P", "PCIE_TX0_N"), True), (("PERP", "PERN"), True),
+    (("REFCLK_P", "REFCLK_N"), True), (("CK_P", "CK_N"), True),
+    (("/dac/OPL_P", "/dac/OPL_N"), False), (("/dac/DACL_P", "/dac/DACL_N"), False),
+    (("/linein/ADC_LP", "/linein/ADC_LN"), False), (("/EAR_P", "/EAR_N"), False),
+    (("/AMP_R_INP", "/AMP_R_INN"), False), (("/OUT_L_P", "/OUT_L_N"), False),
+    (("/amp_b/B_SPK_L+", "/amp_b/B_SPK_L-"), False),
+    (("/usb/HP_P", "/usb/HP_N"), False)])       # the sheet's name says nothing
+def test_a_pair_found_by_name_is_fast_only_if_the_name_says_so(pair, fast):
+    class Board:
+        nets = {i: n for i, n in enumerate(pair, 1)}
+        zones_of = staticmethod(lambda: [])
+    found = {"p": pair[0], "n": pair[1]}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("check_diffpair.resolve_pairs", lambda bg, cons: [found])
+        assert check_route_style.fast_nets(Board, {}) == (set(pair) if fast else set())
+        # listed in the constraints, the name does not matter
+        assert check_route_style.fast_nets(Board, {"diff_pairs": [found]}) == set(pair)
+
+
 def test_verify_all_hands_it_the_constraints():
     spec, = [c for c in verify_all.BUILTIN_CHECKS
              if c["name"] == "check_route_style"]
