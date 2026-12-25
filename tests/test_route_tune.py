@@ -33,6 +33,11 @@ def seg(x1, y1, x2, y2, net, layer="F.Cu", w=0.15) -> str:
             f'(layer "{layer}") (net "{net}") (uuid "{_uid()}"))\n')
 
 
+def via(x, y, net) -> str:
+    return (f'  (via (at {x} {y}) (size 0.6) (drill 0.3) '
+            f'(layers "F.Cu" "B.Cu") (net "{net}") (uuid "{_uid()}"))\n')
+
+
 def fp(ref, x, y, pads) -> str:
     out = [f'  (footprint "t:{ref}" (at {x} {y}) (layer "F.Cu")\n'
            f'    (property "Reference" "{ref}" (at 0 0 0) (layer "F.SilkS"))\n']
@@ -212,6 +217,32 @@ def test_pair_members_are_tuned_as_a_pair(tmp_path):
     paths = {o["net"]: o["points"] for o in ops if o["op"] == "add_path"}
     assert all(q[1] <= 5 + 1e-9 for q in paths["/D0"])     # D2 is below
     assert all(q[1] >= 17 - 1e-9 for q in paths["/D2"])
+
+
+def test_a_track_with_a_via_on_its_body_is_left_alone(tmp_path):
+    # /D0 is one 40 mm segment with a via halfway: the path reads it as two
+    # pieces, and taking a piece out by its uuid would take the whole segment
+    pcb = board(tmp_path, {"/DQS": 3.0}, other=via(25, 5, "/D0"))
+    cons = cons_file(tmp_path, [{"name": "B", "nets": ["/D0", "/D1", "/D2"],
+                                 "ref_net": "/DQS", "tol_mm": 0.635}])
+    payload, ops = plan(pcb, cons)
+    assert {t["net"]: t["added_mm"] > 0 for t in payload["tuned"]} == {
+        "/D0": False, "/D1": True, "/D2": True}
+    assert {o["net"] for o in ops if o["op"] == "add_path"} == {"/D1", "/D2"}
+    assert [v["kind"] for v in payload["violations"]] == ["tune_no_room"]
+    kept = {t.uuid for t in geom.load_board(pcb).tracks_of("/D0")}
+    assert not kept & {o.get("uuid") for o in ops}
+
+
+def test_a_pair_leg_with_a_via_on_its_body_is_left_alone(tmp_path):
+    pcb = board(tmp_path, {"/D1": 2.0}, other=via(25, 5, "/D0"))
+    cons = cons_file(tmp_path, [{"name": "B", "nets": ["/D0", "/D1", "/D2"],
+                                 "tol_mm": 0.3}],
+                     {"diff_pairs": [{"p": "/D0", "n": "/D2"}]})
+    _, ops = plan(pcb, cons, **{"no-skew": ""})
+    kept = {t.uuid for t in geom.load_board(pcb).tracks_of("/D0")}
+    assert not kept & {o.get("uuid") for o in ops}
+    assert "/D0" not in {o.get("net") for o in ops if o["op"] == "add_path"}
 
 
 def test_reference_groups_go_first():

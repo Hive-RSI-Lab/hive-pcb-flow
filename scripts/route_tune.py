@@ -238,7 +238,12 @@ def _neighbours(bg, track) -> set:
 def tapped(bg, track) -> bool:
     """True when same-net copper joins `track` along its BODY, not at its
     ends (a T into a stub, a via on the run): a meander there would cut the
-    tap off, so the run is not a candidate."""
+    tap off, so the run is not a candidate. A path read with netconn's
+    cut_vias holds pieces of a track with a via on it; a piece ends at its
+    via and removing its uuid takes the whole track, so any track that isn't
+    one of the board's own is tapped."""
+    if not any(t is track for t in bg.tracks_of(track.net)):
+        return True
     a, b = track.shape.coords[0], track.shape.coords[-1]
     body = track.shape
 
