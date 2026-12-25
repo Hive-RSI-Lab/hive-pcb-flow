@@ -12,7 +12,8 @@ left, #994; room for each power path's copper at its IPC-2152 width,
 lib/power_corridor.py: power_corridor_narrow when no route could carry it,
 power_corridor_shared when two paths want the same room, #1874;
 pair_parts_apart when the two parts in series with a differential pair do not
-sit side by side, limit in placement.pair_gap_mm; crystal_far when a crystal
+sit side by side, limit in placement.pair_gap_mm; pinned_side_wrong when a part is on
+the other side of the board than placement.sides says; crystal_far when a crystal
 sits over 12 mm from the chip it clocks, lib/crystallib.py) plus decoupler DISTANCE violations (reusing S4
 check_decoupling's association logic, filtered to kind=decoupler_distance -
 loop/via inductance stays P8's job because it needs routing), and a `metrics`
@@ -49,7 +50,7 @@ S10/S11 route feedback.
 
 U2 (codex C7): the payload carries a `coverage` matrix over the legality
 families {courtyard, outline, edges, keepouts, decoupler_distance, mating,
-ball_via_sites, power_corridor, crystal} (mating, ball_via_sites and crystal need only
+ball_via_sites, power_corridor, pair_parts, sides, crystal} (mating, ball_via_sites and crystal need only
 the board, so they always run). A missing
 sidecar lands its families in coverage.skipped_error in BOTH modes (visible
 coverage hole); --strict additionally makes that a status "error" (exit 2) -
@@ -132,6 +133,7 @@ PLACE_FAMILIES = {
     "ball_via_sites": ("pad_under_ball",),
     "power_corridor": ("power_corridor_narrow", "power_corridor_shared"),
     "pair_parts": ("pair_parts_apart",),
+    "sides": ("pinned_side_wrong",),
     "crystal": crystallib.KINDS,
 }
 
@@ -143,6 +145,7 @@ def coverage_matrix(violations: list[dict], have_constraints: bool,
         skipped["edges"] = skipped["keepouts"] = "no constraints.json"
         skipped["power_corridor"] = "no constraints.json"
         skipped["pair_parts"] = "no constraints.json"
+        skipped["sides"] = "no constraints.json"
     if not have_decoupling:
         skipped["decoupler_distance"] = "no decoupling.json"
     ran = [f for f in PLACE_FAMILIES if f not in skipped]
@@ -252,6 +255,7 @@ def collect(pcb: Path, constraints_path: Path | None,
             if decoupling_path else {})
 
     violations = placelib.legality_violations(model, placement)
+    violations.extend(placelib.side_violations(model, placement))
     # the board's parts dir, as check_mating reads it, so a connector known
     # by its LCSC category or extraction is judged the same here (#953)
     parts = pcb.parent.parent / "parts"

@@ -479,6 +479,44 @@ def test_outline_and_edge_rules(tmp_path_factory):
     assert not any(r == ("H1",) for _k, r in kinds)   # board_only exempt
 
 
+def test_a_part_on_the_other_side_than_its_pin_is_an_error(tmp_path_factory):
+    """placement.sides pins J2 to the front. It sat on the back, the annealer
+    said so in a warning, and the place gate passed."""
+    body = _fp("J2", 8, 10, layer="B.Cu") + _fp("U1", 20, 10)
+    m = _model(tmp_path_factory, "sides", body)
+
+    def judged(*sides):
+        v = placelib.side_violations(m, {"sides": [
+            {"ref": r, "side": s} for r, s in sides]})
+        return [(x["kind"], x["severity"], x["refs"], x["want"]) for x in v]
+    assert judged(("J2", "front"), ("U1", "front")) == [
+        ("pinned_side_wrong", "error", ["J2"], "front")]
+    assert judged(("J2", "back"), ("U1", "front")) == []
+    # not on the board, or a side that is none: constraints_lint's to report
+    assert judged(("J9", "front"), ("J2", "top")) == []
+    assert placelib.side_violations(m, None) == []
+
+
+def test_place_gate_fails_on_a_part_pinned_to_the_other_side(
+        tmp_path_factory, tmp_path):
+    m = _model(tmp_path_factory, "sidesgate",
+               _fp("J2", 8, 10, layer="B.Cu") + _fp("U1", 20, 10))
+    cons = tmp_path / "constraints.json"
+
+    def gate(side):
+        cons.write_text(json.dumps({"placement": {"sides": [
+            {"ref": "J2", "side": side}]}}), encoding="utf-8")
+        payload, _ = place_metrics.run(["--pcb", str(m.path),
+                                        "--constraints", str(cons)])
+        return payload, [v["kind"] for v in payload["violations"]]
+    bad, kinds = gate("front")
+    assert "pinned_side_wrong" in kinds
+    assert "sides" in bad["coverage"]["failed"]
+    good, kinds = gate("back")
+    assert "pinned_side_wrong" not in kinds
+    assert "sides" in good["coverage"]["passed"]
+
+
 def _rule_area(name: str, footprints: str) -> str:
     return (f'  (zone (net 0) (net_name "") (layers "F.Cu") (name "{name}")\n'
             f'    (keepout (tracks allowed) (vias allowed) (pads allowed)\n'

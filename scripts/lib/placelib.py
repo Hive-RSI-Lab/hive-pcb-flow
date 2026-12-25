@@ -857,6 +857,39 @@ def build_clusters(model: PlaceModel, decoupling: dict | None,
 
 # ---------------------------------------------------------------- legality
 
+def side_pins(placement: dict | None) -> dict[str, str]:
+    """constraints placement.sides -> {ref: "front"|"back"} (U19).
+
+    Declares the side a part MUST be assembled on: a connector that mates from
+    the top, a part under a heatsink, anything the enclosure fixes. First
+    ruling per ref wins; malformed entries are ignored here and reported by
+    constraints_lint."""
+    out: dict[str, str] = {}
+    for e in (placement or {}).get("sides", []):
+        ref, side = (e or {}).get("ref"), (e or {}).get("side")
+        if isinstance(ref, str) and side in ("front", "back"):
+            out.setdefault(ref, side)
+    return out
+
+
+def side_violations(model: PlaceModel, placement: dict | None) -> list[dict]:
+    """An error per part that sits on the other side of the board than
+    placement.sides says. The annealer never flips such a part, but it leaves
+    one that starts out wrong where it is, and a person or a script can flip
+    one later."""
+    out = []
+    for ref, want in sorted(side_pins(placement).items()):
+        fp = model.footprints.get(ref)
+        if fp is None or fp.side == want:
+            continue                # a ref the board lacks: constraints_lint
+        out.append(checklib.violation(
+            "place", "error", [checklib.rnd(v) for v in fp.pos], None,
+            None, [ref], f"{ref} is on the {fp.side}, and placement.sides "
+            f"puts it on the {want}: flip it (place_edit) and place again",
+            "placelib", kind="pinned_side_wrong", side=fp.side, want=want))
+    return out
+
+
 def _forbidden(model: PlaceModel, placement: dict | None, side: str):
     """Keepout polygons for footprints on side: constraints keepouts + board
     rule areas that forbid footprints and whose layers include that side's

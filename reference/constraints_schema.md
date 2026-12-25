@@ -942,6 +942,8 @@ Consumers per key (script -> phase):
     //        (it prices the second reflow side, so it will not do it
     //        gratuitously); a pinned ref is never flipped. Declare it for
     //        anything the enclosure, a mating direction or a heatsink fixes.
+    //        A pinned ref found on the other side fails the place gate
+    //        (pinned_side_wrong); the annealer won't move it over
     "nested": [{"outer": "J3", "inner": "J2", "reason": "SFP connector in its cage"}]
     //        a part that belongs inside another's ring of pins (a pluggable
     //        connector in its cage). The place gate then judges the pair by

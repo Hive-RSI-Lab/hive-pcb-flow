@@ -254,21 +254,6 @@ def _other(side: str) -> str:
     return "back" if side == "front" else "front"
 
 
-def side_pins(placement: dict | None) -> dict[str, str]:
-    """constraints placement.sides -> {ref: "front"|"back"} (U19).
-
-    Declares the side a part MUST be assembled on: a connector that mates from
-    the top, a part under a heatsink, anything the enclosure fixes. First
-    ruling per ref wins; malformed entries are ignored here and reported by
-    constraints_lint."""
-    out: dict[str, str] = {}
-    for e in (placement or {}).get("sides", []):
-        ref, side = (e or {}).get("ref"), (e or {}).get("side")
-        if isinstance(ref, str) and side in ("front", "back"):
-            out.setdefault(ref, side)
-    return out
-
-
 def _mirror_variant(v: Variant) -> Variant:
     """The same cluster flipped: mirror the cluster frame the same way
     placelib.Footprint.mirror mirrors a part (in y - see the note there).
@@ -467,7 +452,7 @@ class Engine:
         # U19 placement.sides: a ruled side is a PIN - the annealer never
         # flips that cluster. A ref already sitting on the wrong side is
         # surfaced, never silently "fixed" (the annealer is not the fixer).
-        pins = side_pins(placement)
+        pins = placelib.side_pins(placement)
         self.side_unknown_refs = sorted(r for r in pins
                                         if r not in model.footprints)
         self.side_conflicts = sorted(
