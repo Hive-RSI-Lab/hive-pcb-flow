@@ -53,6 +53,11 @@ Findings, one per pair or part, kind:
                     or a heatsink sets, stated in constraints
                     `mechanical.height_limits` (#1622), one per part and side.
 
+Board stacks (#2105). `mechanical.board_stack` holds the spacers against the
+mated height of the connector pair between two boards: stack_height_mismatch
+(error when shorter, warning when over the contacts' lift), and warnings for a
+height with no source or a model whose plastic differs from the stated body.
+
 Height limits (#1622). `mechanical.height_limits`: [{side: top|bottom,
 max_mm: 8.0, rect: [x1, y1, x2, y2], why: "..."}]. max_mm is measured outward
 from that side's board face. Every body is held to both sides' limits, so a
@@ -134,6 +139,8 @@ VOX_MM = 0.1               # the lattice; finer sees nothing a model is good to
 VOX_MAX_CELLS = 30_000_000  # a part bigger than this drops to 2x, 4x the pitch
 CLASH_MM = 0.25            # thinner shared material is two faces touching
 TALL_MM = 5.0              # both bodies this tall: body_tight applies
+STACK_LIFT_MM = 0.5      # spacers this much over the mated height still mate
+STACK_MODEL_TOL_MM = 0.2
 TIGHT_MM = 0.3             # hand-placed tall parts closer than this
 COURTYARD_SLACK_MM = 0.25  # a lead's toe or a model's rounding
 SEAT_MM = 0.3              # z above the part's own side that is leads, not body
@@ -526,6 +533,92 @@ def _standoffs(constraints: dict | None) -> dict[str, tuple[float, str]]:
         for r in refs:
             out[r] = (float(h), why)
     return out
+
+
+def board_stack(constraints: dict | None) -> list[dict]:
+    """mechanical.board_stack, checked (#2105)."""
+    entries = ((constraints or {}).get("mechanical") or {}).get(
+        "board_stack") or []
+    if not isinstance(entries, list):
+        raise checklib.CheckError(
+            f"mechanical.board_stack is a list of connector pairs, not {entries}")
+    for e in entries:
+        if not (isinstance(e, dict) and e.get("ref") and e.get("mate")
+                and _num(e.get("mated_height_mm")) and e["mated_height_mm"] > 0
+                and _num(e.get("spacer_mm")) and e["spacer_mm"] > 0
+                and all(_num(e.get(k, 0)) and e.get(k, 0) >= 0
+                        for k in ("body_mm", "lift_mm"))):
+            raise checklib.CheckError(
+                "mechanical.board_stack entries need ref, mate, "
+                f"mated_height_mm > 0 and spacer_mm > 0: {e}")
+    return entries
+
+
+def plastic_height(tris: np.ndarray) -> float | None:
+    """How high a connector's moulded body stands above its board face: the
+    highest level whose flat faces cover half the model's plan. Pin tips
+    cover a few percent of it, the body's top most of it. Faces of either
+    winding count: a model's frame can mirror them."""
+    pts = tris.reshape(-1, 3)
+    span = np.ptp(pts[:, :2], axis=0)
+    plan = float(span[0] * span[1])
+    cross = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    flat = (np.ptp(tris[:, :, 2], axis=1) < 0.02) & (cross[:, 2] != 0)
+    if plan <= 0 or not flat.any():
+        return None
+    levels: dict[float, float] = {}
+    for z, area in zip(tris[flat, 0, 2], np.abs(cross[flat, 2]) / 2):
+        key = round(float(z), 1)
+        levels[key] = levels.get(key, 0.0) + float(area)
+    top = [z for z, a in levels.items() if z > 0 and a >= plan / 2]
+    return max(top) if top else None
+
+
+def stacked(entries: list[dict], footprints, local: dict):
+    """(violations, fact rows): spacers against the mated connectors' height."""
+    viols, rows = [], []
+    for e in entries:
+        ref = e["ref"]
+        if ref not in footprints:
+            raise checklib.CheckError(
+                f"mechanical.board_stack: {ref} is not on this board")
+        high, spacer = float(e["mated_height_mm"]), float(e["spacer_mm"])
+        lift = float(e.get("lift_mm", STACK_LIFT_MM))
+        pair = f"{ref} mated with {e['mate']} stands {high:g} mm"
+
+        def add(sev, kind, msg, **extra):
+            viols.append(checklib.violation(
+                SCRIPT, sev, None, None, None, [ref], msg, SCRIPT,
+                kind=kind, **extra))
+
+        if spacer < high - 1e-6:
+            add("error", "stack_height_mismatch",
+                f"{pair} and the spacers are {spacer:g} mm: the screws pull the "
+                "boards together and load the solder joints. Fix: spacers at "
+                "least as long as the mated pair, or a lower pair",
+                mated_height_mm=high, spacer_mm=spacer)
+        elif spacer > high + lift + 1e-6:
+            add("warning", "stack_height_mismatch",
+                f"{pair} and the spacers are {spacer:g} mm: the contacts can "
+                f"lift {lift:g} mm and still mate, not {spacer - high:.2f} mm",
+                mated_height_mm=high, spacer_mm=spacer)
+        if not str(e.get("source") or "").strip():
+            add("warning", "stack_height_unsourced",
+                f"{pair}, with no source. Fix: give board_stack a source (the "
+                "datasheet page, or what was measured)")
+        parts = local[ref][4] if ref in local else []
+        seen = plastic_height(np.concatenate([p for _, p in parts])) \
+            if parts else None
+        body = e.get("body_mm")
+        if body is not None and seen is not None \
+                and abs(seen - body) > STACK_MODEL_TOL_MM:
+            add("warning", "stack_height_model",
+                f"{ref}'s 3D model has {seen:g} mm of plastic and board_stack "
+                f"states {body:g} mm. Fix: check the datasheet, then correct "
+                "the figure or the model", model_mm=seen, body_mm=float(body))
+        rows.append({"ref": ref, "mate": e["mate"], "mated_height_mm": high,
+                     "spacer_mm": spacer, "model_body_mm": seen})
+    return viols, rows
 
 
 def _num(v) -> bool:
@@ -937,6 +1030,7 @@ def check(pcb: Path, constraints: dict | None = None, model_dirs=(),
     allow = allowed_pairs(constraints)
     off_ok = allowed_off_board(constraints)
     limits = height_limits(constraints)
+    stack = board_stack(constraints)
     values = _values(pcb)
     drawn = drawn_edges(pcb, parts_dir)
     place = placelib.PlaceModel(pcb)
@@ -1051,6 +1145,9 @@ def check(pcb: Path, constraints: dict | None = None, model_dirs=(),
                     f"up to {HEAD_HEIGHT_MM:g} mm). Fix: move the part or the "
                     "hole", SCRIPT, kind="body_over_hole"))
 
+    stack_viols, stack_rows = stacked(stack, place.footprints, local[0])
+    viols += stack_viols
+
     over, limit_rows = over_height(parts, limits, thickness, raised)
     viols += over
 
@@ -1075,6 +1172,7 @@ def check(pcb: Path, constraints: dict | None = None, model_dirs=(),
         "tallest_mm": round(max((b.height(thickness) for b in parts),
                                 default=0.0), 2),
         "not_judged": no_model,
+        **({"board_stack": stack_rows} if stack else {}),
         **({"height_limits": limit_rows,
             "height_not_judged": sorted({*no_model, *synthetic})}
            if limits else {}),

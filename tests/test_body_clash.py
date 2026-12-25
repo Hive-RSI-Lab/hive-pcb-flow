@@ -686,3 +686,48 @@ def test_a_height_limit_it_cant_read_is_an_error(tmp_path, bad):
     rep = tmp_path / "lint.json"
     constraints_lint.main(["--file", str(f), "--out", str(rep)])
     assert "mechanical.height_limits" in rep.read_text()
+
+
+# ---- #2105: spacers against the mated height of a connector pair ----
+
+def _stack(tmp_path, *, plastic=2.5, **entry):
+    # a pin header: a 2.54 x 10 mm plastic strip and one 0.64 mm pin to 8.5 mm
+    hdr = _wrl(tmp_path / "hdr.wrl", [(-1.27, -5, 0, 1.27, 5, plastic),
+                                      (-0.32, -0.32, plastic, 0.32, 0.32, 8.5)])
+    pcb = _board(tmp_path, _fp("J1", 50, 50, hdr, cy=6))
+    e = {"ref": "J1", "mate": "main J5", "mated_height_mm": 11.6,
+         "spacer_mm": 11.7, "source": "datasheet p.1", **entry}
+    viols, facts = cbc.check(pcb, {"mechanical": {"board_stack": [e]}})
+    return [(v["kind"], v["severity"]) for v in viols
+            if v["kind"].startswith("stack_")], facts
+
+
+def test_short_spacers_are_an_error(tmp_path):
+    assert _stack(tmp_path, spacer_mm=11.0)[0] == [
+        ("stack_height_mismatch", "error")]
+
+
+def test_spacers_within_the_contacts_lift_are_clean(tmp_path):
+    found, facts = _stack(tmp_path, body_mm=2.5)
+    assert found == []
+    assert facts["board_stack"][0]["model_body_mm"] == 2.5
+
+
+def test_spacers_far_longer_than_the_pair_warn(tmp_path):
+    assert _stack(tmp_path, spacer_mm=14)[0] == [
+        ("stack_height_mismatch", "warning")]
+
+
+def test_a_height_with_no_source_warns(tmp_path):
+    assert _stack(tmp_path, source="")[0] == [
+        ("stack_height_unsourced", "warning")]
+
+
+def test_a_model_taller_than_the_stated_body_is_reported(tmp_path):
+    assert _stack(tmp_path, body_mm=2.0)[0] == [
+        ("stack_height_model", "warning")]
+
+
+def test_a_ref_that_is_not_on_the_board_is_refused(tmp_path):
+    with pytest.raises(cbc.checklib.CheckError):
+        _stack(tmp_path, ref="J9")

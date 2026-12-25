@@ -365,6 +365,15 @@ Consumers per key (script -> phase):
     // in standoff_unstated and judged as drawn. height_mm 0: soldered flat.
     "module_standoff": [{"refs": ["U1"], "height_mm": 11.0,
                          "why": "Pico on 8.5 mm female headers"}],
+    // check_body_clash (#2105): a board held off another on spacers, plugged
+    // in through a connector pair. mated_height_mm: board face to board face
+    // with the pair seated, source: where that came from (datasheet page or
+    // measured). Spacers shorter: stack_height_mismatch, error; longer by more
+    // than lift_mm (default 0.5): warning. body_mm, optional: the plastic of
+    // ref alone, compared with its 3D model (stack_height_model, 0.2 mm).
+    "board_stack": [{"ref": "J1", "mate": "main board J5",
+                     "mated_height_mm": 11.0, "spacer_mm": 11.0,
+                     "source": "datasheet p.1", "body_mm": 2.5}],
     // check_body_clash (#1622): the room an enclosure, a shim or a heatsink
     // leaves. side top | bottom; max_mm outward from that side's board face;
     // why required. Every 3D body is held to both sides' limits, so a
