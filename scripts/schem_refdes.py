@@ -397,9 +397,10 @@ class Sheet:
                 if hidden:
                     continue
                 ang = a[2] if len(a) >= 3 else 0.0
-                # an unjustified label hangs off its anchor along its own angle
-                j = just or ("left" if ang in (0.0, 90.0) else "right")
+                j = just    # a note with no justification is centred on its anchor
                 if kind != "text":
+                    # an unjustified label hangs off its anchor along its own angle
+                    j = just or ("left" if ang in (0.0, 90.0) else "right")
                     # A label's angle is its spin, not a turn of the text:
                     # it reads level at 0/180 and upright at 90/270, and the
                     # justification says which side of the anchor it hangs
