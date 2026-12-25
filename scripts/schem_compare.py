@@ -359,7 +359,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--force", action="store_true", help="draw even when no layout file changed")
     ap.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1),
                     help="drawings at once (default: a core each, at most 4)")
-    ap.add_argument("--limit", type=int, default=2400, help="seconds one drawing may take (default 2400)")
+    ap.add_argument("--limit", type=int, default=5400, help="seconds one drawing may take (default 5400)")
     ap.add_argument("--out", help="write JSON here instead of stdout")
     args = ap.parse_args(argv)
     try:
