@@ -8,8 +8,9 @@ loop gain and driven by large steps for its transient. The switching
 regulators use the averaged peak-current-mode model (Ridley 1991): the
 inductor current follows the control voltage through the sampling double
 pole at fsw/2, so the model is exact below about fsw/3 and says nothing about
-subharmonics; the output ripple is worked out beside it, from the inductor
-current and the output capacitors. The LDO is an output-pole-compensated error amp and
+subharmonics. A buck's current loop has its output resistance, pi * Q * l * fsw,
+behind the inductor's own; a boost's is left out. The output ripple is worked
+out beside the model, from the inductor current and the output capacitors. The LDO is an output-pole-compensated error amp and
 pass element. Both run in milliseconds per point, so the bench can sweep
 tolerances.
 
@@ -145,11 +146,11 @@ Rc comp cz {rc}
 Cc cz 0 {cc}
 Chf comp 0 {chf}
 Dhi comp chi dclamp
-Vchi chi 0 {1.2*ri*ilim}
+Vchi chi 0 {ri*(1.2*ilim+(vout+dcr*ilim)*k_out/l)}
 Dlo clo comp dclamp
 Vclo clo 0 0
 .model dclamp D(IS=1e-12 N=0.05)
-Bicr icr 0 V=min({ilim}, max(0, V(comp)/{ri}))
+Bicr icr 0 V=min({ilim}, max(0, V(comp)/{ri}-V(lx)*{k_out/l}))
 Rf icr icn {rf}
 Lf icn icf {lf}
 Cf icf 0 {cf}
@@ -325,7 +326,11 @@ def bench(p: dict) -> dict:
                       dmax=d.get("dmax", 0.95 if top == "buck" else 0.9,
                                  "max duty"),
                       kp=2 * math.pi * 4 * fsw * l / vk,
-                      rf=math.sqrt(lf / cf) / q, lf=lf, cf=cf)
+                      rf=math.sqrt(lf / cf) / q, lf=lf, cf=cf,
+                      # l over the current loop's output resistance: it
+                      # holds a peak, and the ripple and the ramp under the
+                      # peak grow with V(lx), the output plus the DCR's drop
+                      k_out=1 / (math.pi * q * fsw) if top == "buck" else 0)
         body_dut = _SW_COMMON + (_BUCK if top == "buck" else _BOOST)
         models[0]["duty_nom"] = round(duty, 4)
     if cfast:

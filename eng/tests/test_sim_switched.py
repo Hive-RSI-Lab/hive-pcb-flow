@@ -20,8 +20,31 @@ def test_the_averaged_buck_agrees_with_the_switched_circuit():
         [case["spec"]], [2e-3], points=14, steps=120, cycles=500)[0])
     got = measured.predict(case)
     assert got["fc"] == pytest.approx(ref["fc"], rel=0.05)
-    assert got["pm"] == pytest.approx(ref["pm"], abs=4)
+    assert got["pm"] == pytest.approx(ref["pm"], abs=2)
     assert got["gm"] == pytest.approx(ref["gm"], abs=2)
+
+
+@needs_ngspice
+def test_every_buck_agrees_with_the_switched_circuit_at_every_ramp():
+    """Without its current loop's output resistance the block read up to
+    8 deg low with a steep ramp. No board's measurement is used here."""
+    got = switched.every_ramp(points=16, steps=100, cycles=500)
+    assert {cid for cid, _ in got} == set(switched.RAMPS)
+    assert len(got) == 14 + sum(a is not None for v in
+                                switched.RAMPS.values() for a in v)
+    for key, (block, ref) in got.items():
+        assert block["pm"] == pytest.approx(ref["pm"], abs=2), key
+        assert block["fc"] == pytest.approx(ref["fc"], rel=0.02), key
+
+
+def test_the_switched_circuit_does_not_depend_on_its_step_or_tone():
+    """The TPS54620's switch turns off on a step's edge; its margin moved
+    by 4 deg with the size of the tone."""
+    spec = {"ro_ea": 10e6, **measured.load_case("tps54620-evm")["spec"]}
+    pm = [switched.margins(*switched.loop_gain(
+        [spec], [5e-3], points=14, steps=n, cycles=500, amp=a,
+        low=0.05)[0])["pm"] for n, a in ((100, 7e-4), (200, 2e-4))]
+    assert pm[0] == pytest.approx(pm[1], abs=0.5)
 
 
 @needs_ngspice
