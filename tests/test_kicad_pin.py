@@ -44,6 +44,7 @@ def test_another_kicad_names_the_recorded_tests_it_skips(tmp_path):
         "@pytest.mark.kicad_recorded\n"
         "def test_recorded():\n    pass\n"
         "def test_plain():\n    pass\n")
+    (tmp_path / "_shard.py").write_text((ROOT / "tests" / "_shard.py").read_text())
     (tmp_path / "conftest.py").write_text(
         f"import sys\nsys.path.insert(0, {str(ROOT / 'scripts' / 'lib')!r})\n"
         + (ROOT / "tests" / "conftest.py").read_text())

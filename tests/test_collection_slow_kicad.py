@@ -31,6 +31,7 @@ def test_a_pin_whose_probe_times_out_skips_recorded_tests(tmp_path):
         "def test_plain():\n    pass\n")
     # run this repo's conftest on the scratch tests, with the version probe
     # cut short so a hang reads as a timeout in a second, not two minutes
+    (tmp_path / "_shard.py").write_text((ROOT / "tests" / "_shard.py").read_text())
     (tmp_path / "conftest.py").write_text(
         f"import sys\nsys.path.insert(0, {str(env.__file__.rsplit('/', 1)[0])!r})\n"
         "import env\nenv._VERSION_TIMEOUT = 1\n"

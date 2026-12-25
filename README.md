@@ -51,7 +51,9 @@ pcb-flow stands on other people's open-source tools: [KiCad](https://www.kicad.o
   (`HWDE_NO_FSYNC`), because on a loaded disk the suite's file writes, not
   its CPU, set its time; it prints its time and its slowest 15 tests at
   the end. A few minutes; pytest arguments pass through
-  (`bin/pcb-flow test tests/test_fab.py -x`).
+  (`bin/pcb-flow test tests/test_fab.py -x`). `bin/pcb-flow test --shard 2/8` runs
+  the second of eight parts; CI runs the parts side by side and fails unless they
+  covered every test once (`tests/_shard.py`, `.github/workflows/ci.yml`).
 - **Boards**, `bin/pcb-flow check-all`, not the per-change test: copies every
   board under `boards/` to a scratch dir and re-runs its gate steps there
   through `bin/pcb-flow`: `erc`, `drc_routed`, `verify`, `fab` (gerbers, drill,
