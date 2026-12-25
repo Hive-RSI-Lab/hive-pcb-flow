@@ -38,7 +38,9 @@ p keys (SI units; * = required):
                 at fsw/10 (boost: below the RHP zero), says so, and judges
                 no phase margin: it would be the bench's own
     ri          comp volts per inductor amp (1/ilim); ilim (1.6 iout);
-                dmax (0.95 buck, 0.9 boost); q_sample (Q_SAMPLE, Ridley's Q)
+                dmax (0.95 buck, 0.9 boost)
+    q_sample    Ridley's sampling Q. Without it a buck whose mpn is in RAMP_A
+                gets its chip's own slope ramp, any other switcher Q_SAMPLE
     tss, uvlo, vin_ramp, en_delay   start-up timing
     isat        inductor saturation current: bounds the start-up peak
     pm_min (45), step_dv (0.05), overshoot (0.05), settle_band (0.01)
@@ -55,18 +57,35 @@ deltas, so load regulation and reference error are not counted twice.
 from __future__ import annotations
 
 import math
+import re
 
 from eng.sim.blocks._common import Defaults, tol_entry
 
 
-# Ridley's sampling Q when the slope compensation is not known. This is a fit:
+# Ridley's sampling Q when the chip's slope ramp is not known. This is a fit:
 # three buck evaluation boards with a measured Bode plot (eng/sim/cases, group
 # "find") lag as a Q of 0.41, 0.45 and 0.53 would, and it is the middle one.
 # Compensation equal to the inductor's own downslope would give 2/pi. 1.0 read
 # 7 to 28 deg too much phase margin on them. No boost was used, and it does
-# not explain why the crossover reads low. TI's models of six other chips have
-# a steeper ramp; they disagree, so this stays (MEASURED.md, the slope ramp).
+# not explain why the crossover reads low. The chips in RAMP_A have a steeper
+# ramp than this gives them.
 Q_SAMPLE = 0.45
+# The slope ramp of a buck chip, in A of switch current per whole cycle, and the
+# chip whose TI average model it was read in: its own, or its nearest relative's.
+# Files, and why these and not the switching models': MEASURED.md, "Buck phase
+# margin". Add a chip only with its model in hand.
+RAMP_A = {
+    "TPS54218": (5, "TPS54418"),
+    "TPS54318": (8.56, "TPS54318"),
+    "TPS54319": (11, "TPS54319"),
+    "TPS54388": (8.56, "TPS54388-Q1"),
+    "TPS54418": (5, "TPS54418"),
+    "TPS54618": (8.56, "TPS54618"),
+    "TPS54620": (9, "TPS54623"),
+    "TPS54622": (9, "TPS54623"),
+    "TPS54623": (9, "TPS54623"),
+    "TPS57114": (8.56, "TPS54388-Q1"),
+}
 # What eng/sim/MEASURED.md asks for on top of a pass, said beside the check;
 # WANT_BUCK_PM is where a pass counts as thin.
 WANT_BUCK_PM = 90
@@ -88,6 +107,28 @@ _MARGIN = {
     ("ldo", "step_dip"): _LDO_STEP,
     ("ldo", "step_ovs"): _LDO_STEP,
 }
+
+
+def q_of_ramp(p: dict, amps: float) -> float:
+    """A buck's sampling Q for a slope ramp of `amps` of switch current per
+    whole cycle (Ridley 1991)."""
+    x = 0.5 - p["vout"] / p["vin"] + amps * p["fsw"] * p["l"] / p["vin"]
+    if x <= 0:
+        raise ValueError(f"a slope ramp of {amps:g} A per cycle is too small "
+                         f"for {p['l']:g} H at this duty: the current loop "
+                         "oscillates at half the switching frequency")
+    return 1 / (math.pi * x)
+
+
+def sampling_q(p: dict) -> tuple[float, str]:
+    """(Q, where it comes from) for a switcher whose p has no q_sample."""
+    chip = re.match(r"TPS5\d{4}(?!\d)", str(p.get("mpn") or "").strip().upper())
+    if p["topology"] == "buck" and chip and chip[0] in RAMP_A:
+        amps, model = RAMP_A[chip[0]]
+        return q_of_ramp(p, amps), (f"slope ramp of {amps:g} A per cycle, "
+                                    f"TI's average model of the {model}")
+    return Q_SAMPLE, "sampling Q, slope compensation unknown" + (
+        "" if p["topology"] == "buck" else ", fitted on bucks only")
 
 
 def _two_banks(cout, esr, cfast, esr_fast, f, fmax):
@@ -313,9 +354,7 @@ def bench(p: dict) -> dict:
             rc, cc, chf, fc_est = _design_comp(top, d, vin, vout, vref, iout,
                                                l, cout, fsw, gm, ri, esr,
                                                cfast, esr_fast)
-        q = d.get("q_sample", Q_SAMPLE,
-                  "sampling Q, slope compensation unknown"
-                  + ("" if top == "buck" else ", fitted on bucks only"))
+        q = p.get("q_sample") or d.get("q_sample", *sampling_q(p))
         wn = math.pi * fsw
         cf = 1e-9
         lf = 1 / (wn * wn * cf)

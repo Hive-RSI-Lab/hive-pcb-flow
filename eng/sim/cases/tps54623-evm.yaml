@@ -19,6 +19,7 @@ dc_only:
   pm: 60.91
 spec:
   topology: buck
+  mpn: TPS54623
   vin: 12
   vout: 3.329
   iout: 6

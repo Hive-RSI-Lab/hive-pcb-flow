@@ -56,7 +56,7 @@ rows:
     err: 0.57389
     cause: >-
       Not the averaging: the same circuit stepped cycle by cycle misses the
-      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.7 deg, 5.6
+      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.8 deg, 5.6
       dB at 5 V). The plot fits a loop with about half the gain, but this
       board's own load steps fit the full gain: at half they come out about
       40 to 60 % too deep. The two measurements disagree with each other
@@ -74,7 +74,7 @@ rows:
     err: -47.136
     cause: >-
       Not the averaging: the same circuit stepped cycle by cycle misses the
-      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.7 deg, 5.6
+      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.8 deg, 5.6
       dB at 5 V). The plot fits a loop with about half the gain, but this
       board's own load steps fit the full gain: at half they come out about
       40 to 60 % too deep. The two measurements disagree with each other
@@ -92,7 +92,7 @@ rows:
     err: -5.7823
     cause: >-
       Not the averaging: the same circuit stepped cycle by cycle misses the
-      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.7 deg, 5.6
+      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.8 deg, 5.6
       dB at 5 V). The plot fits a loop with about half the gain, but this
       board's own load steps fit the full gain: at half they come out about
       40 to 60 % too deep. The two measurements disagree with each other
@@ -111,7 +111,7 @@ rows:
     err: 1.2006
     cause: >-
       Not the averaging: the same circuit stepped cycle by cycle misses the
-      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.7 deg, 5.6
+      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.8 deg, 5.6
       dB at 5 V). The plot fits a loop with about half the gain, but this
       board's own load steps fit the full gain: at half they come out about
       40 to 60 % too deep. The two measurements disagree with each other
@@ -130,7 +130,7 @@ rows:
     err: -47.43
     cause: >-
       Not the averaging: the same circuit stepped cycle by cycle misses the
-      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.7 deg, 5.6
+      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.8 deg, 5.6
       dB at 5 V). The plot fits a loop with about half the gain, but this
       board's own load steps fit the full gain: at half they come out about
       40 to 60 % too deep. The two measurements disagree with each other
@@ -149,7 +149,7 @@ rows:
     err: -8.6248
     cause: >-
       Not the averaging: the same circuit stepped cycle by cycle misses the
-      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.7 deg, 5.6
+      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.8 deg, 5.6
       dB at 5 V). The plot fits a loop with about half the gain, but this
       board's own load steps fit the full gain: at half they come out about
       40 to 60 % too deep. The two measurements disagree with each other

@@ -19,6 +19,7 @@ dc_only:
   pm: 86.46
 spec:
   topology: buck
+  mpn: TPS54388-Q1
   vin: 5
   vout: 1.200
   iout: 3
@@ -65,14 +66,15 @@ rows:
     kind: loop_fc
     with: {iout: 2.25}
     metric: loop_fc_hz
-    err: 0.26133
+    err: -0.0036595
     blind: 1.4188e+05
     meas: 88200
     read: 1000
     cause: >-
-      the 0.77 assumed for the capacitors' small-ripple loss, since taken out:
-      with the DC-bias loss alone the block gives 111 kHz. The rest goes with
-      the lag under pm: the real gain also falls faster than the block's.
+      the 0.77 assumed for the capacitors' small-ripple loss, since taken out,
+      and the assumed slope ramp. With the DC-bias loss alone the block gave
+      111 kHz; with the ramp in TI's average model too it gives 87.9
+      (MEASURED.md, the slope ramp).
     defn: >-
       0 dB crossover frequency of the measured loop gain at 5 V in and 2.25 A,
       Hz
@@ -80,14 +82,14 @@ rows:
     kind: loop_pm
     with: {iout: 2.25}
     metric: loop_pm_deg
-    err: 44.665
+    err: 19.117
     blind: 80.752
     meas: 41.8
     read: 0.7
     cause: >-
-      in part the chip's own slope ramp, steeper than the block assumes. The
-      ones in TI's two models of it leave 17 and 25 deg (MEASURED.md, the slope
-      ramp). Neither is put in, as they disagree. The rest is not found.
+      in part the slope ramp: the block assumed a less steep one than the chip
+      has. It now takes the one in TI's average model, and the error went from
+      45 to 19 deg (MEASURED.md, the slope ramp). The rest is not found.
     defn: >-
       phase margin at that crossover, degrees
   - key: gm

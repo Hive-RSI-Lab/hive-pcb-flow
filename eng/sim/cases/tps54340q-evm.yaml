@@ -19,6 +19,7 @@ dc_only:
   pm: 69.73
 spec:
   topology: buck
+  mpn: TPS54340-Q1
   vin: 12
   vout: 5.008
   iout: 3.5
@@ -59,20 +60,20 @@ rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
-    err: 0.17493
+    err: 0.17579
     blind: 20218
     meas: 13400
     read: 200
     cause: >-
       the 0.77 assumed for the capacitors' small-ripple loss, since taken out:
-      with the DC-bias loss alone the block gives 15.7 kHz.
+      with the DC-bias loss alone the block gives 15.8 kHz.
     defn: >-
       0 dB crossover frequency of the measured loop gain at 12 V in and 3.5 A,
       Hz
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
-    err: -5.273
+    err: -4.0134
     blind: 67.237
     meas: 75
     read: 0.5
@@ -81,7 +82,7 @@ rows:
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
-    err: 1.2295
+    err: 1.2549
     blind: 20.565
     meas: 22.4
     read: 0.2

@@ -19,6 +19,7 @@ dc_only:
   pm: 60.91
 spec:
   topology: buck
+  mpn: TPS54622
   vin: 12
   vout: 3.329
   iout: 6
@@ -62,7 +63,11 @@ rows:
     kind: loop_fc
     with: {iout: 1.9}
     metric: loop_fc_hz
-    err: -0.051515
+    err: -0.1518
+    cause: >-
+      the block takes the slope ramp of TI's average model of the TPS54623
+      now; with the assumed one it was 42.9 kHz, 5 % low (MEASURED.md, the
+      slope ramp).
     blind: 53862
     meas: 45000
     read: 300
@@ -73,7 +78,7 @@ rows:
     kind: loop_pm
     with: {iout: 1.9}
     metric: loop_pm_deg
-    err: 7.0132
+    err: -3.8501
     blind: 55.137
     meas: 53.9
     read: 0.5
@@ -83,7 +88,10 @@ rows:
     kind: loop_gm
     with: {iout: 1.9}
     metric: loop_gm_db
-    err: -0.10437
+    err: 3.8708
+    cause: >-
+      the slope ramp, as for fc: with the assumed one it was 19.2 dB
+      (MEASURED.md, the gain margin).
     blind: 15.996
     meas: 19.3
     read: 0.2

@@ -19,6 +19,7 @@ dc_only:
   pm: 75.24
 spec:
   topology: buck
+  mpn: TPS54361
   vin: 12
   vout: 5.008
   iout: 3.5
@@ -62,7 +63,7 @@ rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
-    err: 0.086312
+    err: 0.084146
     blind: 24098
     meas: 17200
     read: 200
@@ -75,7 +76,7 @@ rows:
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
-    err: -1.0559
+    err: -0.071551
     blind: 73.058
     meas: 76.3
     read: 0.5

@@ -30,8 +30,8 @@ raised to the crossover the board really had. What still separates it from the
 measured row is phase lag, not gain.
 
 Not modelled: comparator and driver delay, minimum on-time, the error amp's
-own bandwidth, switch resistance. The slope ramp is the one that gives the
-sampling Q asked for (Ridley 1991), since data sheets rarely state it, so both
+own bandwidth, switch resistance. The slope ramp is the block's (the chip's in
+RAMP_A, else the one that gives the assumed sampling Q, Ridley 1991), so both
 models share that input and neither tests it; `ramp` does. A boost's diode has
 no drop.
 """
@@ -41,6 +41,9 @@ import math
 import sys
 
 import numpy as np
+
+from eng.sim.blocks.regulator import (Q_SAMPLE, RAMP_A, q_of_ramp,
+                                      sampling_q)
 
 # Body ESR of one ceramic of 10 uF or more, and how many are fitted on each
 # board: scripts/lib/pdnlib.py ESR_CERAMIC, which predates these comparisons.
@@ -52,16 +55,17 @@ DCR = 0.03            # the block's own default
 ESR = 5e-3            # likewise
 # Slope ramp in A of switch current per whole cycle, as TI's own models of the
 # chip have it: (average model, switching model), None where there is no
-# readable one. Files and stand-ins: MEASURED.md, "Buck phase margin". They
-# were looked up after the plots were read, but none is chosen by its result; the
-# last two boards were predicted with their average model's ramp before that.
-RAMPS = {"tps54218-evm": (5, None), "tps54618-evm": (8.56, 5.76),
-         "tps54388-evm": (8.56, 5.82), "tps57114-evm": (8.56, 5.82),
-         "tps54424-evm": (None, None), "tps54620-evm": (9, 3.75),
-         "tps54331-evm": (None, 6.1), "tps54360-evm": (None, None),
-         "tps54340q-evm": (None, None), "tps54361-evm": (None, None),
-         "tps54561-evm": (None, None), "tps54622-evm": (9, 3.75),
-         "tps54318-evm": (8.56, 5.25), "tps54319-evm": (11, None)}
+# readable one. The block takes the average model's (RAMP_A). Files and
+# stand-ins: MEASURED.md, "Buck phase margin". They were looked up after the
+# plots were read, but none is chosen by its own board's result; the last two
+# boards were predicted with their average model's ramp before that.
+RAMPS = {f"{chip.lower()}-evm": (RAMP_A.get(chip[:8], (None,))[0], switching)
+         for chip, switching in {
+             "TPS54218": None, "TPS54618": 5.76, "TPS54388": 5.82,
+             "TPS57114": 5.82, "TPS54424": None, "TPS54620": 3.75,
+             "TPS54331": 6.1, "TPS54360": None, "TPS54340Q": None,
+             "TPS54361": None, "TPS54561": None, "TPS54622": 3.75,
+             "TPS54318": 5.25, "TPS54319": None}.items()}
 
 
 class _Cell:
@@ -69,8 +73,6 @@ class _Cell:
     stepped together. start: each column's load current at t = 0."""
 
     def __init__(self, specs, esr, n: int, q, steps: int, start=None):
-        from eng.sim.blocks.regulator import Q_SAMPLE
-
         def col(vals):
             return np.repeat(np.array(vals, float), n)
 
@@ -83,7 +85,7 @@ class _Cell:
         self.chf, self.ri, self.vref = key("chf"), key("ri"), key("vref")
         self.fsw, self.re = key("fsw"), col(esr)
         self.dcr = col([s.get("dcr", DCR) for s in specs])
-        q = col([q or s.get("q_sample") or Q_SAMPLE for s in specs])
+        q = col([q or s.get("q_sample") or sampling_q(s)[0] for s in specs])
         self.beta, self.steps = self.vref / self.vout, steps
         self.dt = 1 / self.fsw / steps
         load = self.iout if start is None else col(start)
@@ -215,13 +217,6 @@ def margins(f, t) -> dict:
             "gm": gm}
 
 
-def q_of_ramp(spec: dict, amps: float) -> float:
-    """A buck's sampling Q (`q_sample`) for a slope ramp of `amps` of switch
-    current per whole cycle (Ridley 1991)."""
-    return 1 / (math.pi * (0.5 - spec["vout"] / spec["vin"]
-                           + amps * spec["fsw"] * spec["l"] / spec["vin"]))
-
-
 def at_crossover(f, t, fc: float):
     return t / np.exp(np.interp(np.log(fc), np.log(f), np.log(np.abs(t))))
 
@@ -256,7 +251,8 @@ def boosts() -> int:
 def every_ramp(points: int = 20, steps: int = 200, cycles: int = 1500,
                ) -> dict:
     """{(board, i): (block, switched)}, each {fc, pm, gm}, for every measured
-    buck with the assumed slope ramp (i = 0) and its own in RAMPS (1, 2)."""
+    buck with the assumed slope ramp (i = 0) and its own in RAMPS (1, 2),
+    whichever of them the block takes by itself."""
     from eng.sim import measured
     runs, want = {}, {"fc": "loop_fc_hz", "pm": "loop_pm_deg",
                       "gm": "loop_gm_db"}
@@ -268,7 +264,7 @@ def every_ramp(points: int = 20, steps: int = 200, cycles: int = 1500,
              "chf": 1 / (math.pi * s["rc"] * s["fsw"]), **s}
         for i, a in enumerate((0, *amps)):
             if a is not None:
-                spec = {**s, **({"q_sample": q_of_ramp(s, a)} if a else {})}
+                spec = {**s, "q_sample": q_of_ramp(s, a) if a else Q_SAMPLE}
                 runs[cid, i] = spec, measured.predict(
                     {**c, "spec": spec, "rows": [
                         {"key": k, "metric": m} for k, m in want.items()]})

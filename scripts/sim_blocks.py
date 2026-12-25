@@ -624,7 +624,7 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
 
 
 def regulator_spec(r: dict) -> dict:
-    p = dict(r["p"], id=r["id"])
+    p = dict(r["p"], id=r["id"], mpn=r["mpn"])
     spec = eng_blocks.bench("regulator", p)
     spec.setdefault("assumed", [])
     for k in ("vout_src", "iout_src", "fsw_src", "cout_src", "esr_src"):
