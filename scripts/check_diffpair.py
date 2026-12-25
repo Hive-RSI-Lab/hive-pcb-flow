@@ -226,7 +226,7 @@ def trunk_length(bg, net, terminals):
     Falls back to total track length (branch_free False) when the graph cannot
     connect any terminal pair; `unreachable` then names the terminal pads
     ("REF.pin") so the caller can report the open trunk."""
-    g = netconn.build(bg, net)
+    g = netconn.build(bg, net, cut_vias=True)
     total = sum(t.length for t in bg.tracks_of(net))
     if len(terminals) < 2:
         return total, False, sorted(f"{t.ref}.{t.number}" for t in terminals)
@@ -307,7 +307,8 @@ def tied_ways(bg, p, n, term, ties) -> list[dict] | None:
     (p, n) per tied part): the active terminals, both trunk lengths, the
     skew and each net's longest stub to an idle contact. None when a way
     leaves either trunk open."""
-    gp, gn = netconn.build(bg, p), netconn.build(bg, n)
+    gp = netconn.build(bg, p, cut_vias=True)
+    gn = netconn.build(bg, n, cut_vias=True)
     fixed = [pr for pr in term if pr[0].ref not in ties]
     out = []
     for pick in itertools.product(*ties.values()):
@@ -350,7 +351,8 @@ def pair_trunks(bg, p, n, term):
     """The two trunks between the SAME matched terminal pairs (the pair of
     pairs giving the longest P path), each as trunk_pieces; None when either
     net cannot connect them."""
-    gp, gn = netconn.build(bg, p), netconn.build(bg, n)
+    gp = netconn.build(bg, p, cut_vias=True)
+    gn = netconn.build(bg, n, cut_vias=True)
     best = None
     for i in range(len(term)):
         for j in range(i + 1, len(term)):
@@ -1267,7 +1269,7 @@ def zone_trunk_length(bg, net, terminals):
     None, with why, when a zone on the path is not a strip."""
     if len(terminals) < 2 or not bg.zones_of(net):
         return None
-    g = netconn.build(bg, net, include_zones=True)
+    g = netconn.build(bg, net, include_zones=True, cut_vias=True)
     polys, j = {}, 0
     for z in bg.zones_of(net):          # netconn's ("zone", j) numbering
         for layer, ps in z.fills.items():

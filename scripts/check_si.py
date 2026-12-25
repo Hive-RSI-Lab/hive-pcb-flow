@@ -347,7 +347,7 @@ def longest_path(bg, net) -> tuple[float | None, netconn.NetGraph, tuple | None]
     """(length, graph, (pad node, pad node)) of the longest pad-to-pad path;
     length and ends None when fewer than two pads connect."""
     pads = bg.pads_of(net)
-    g = netconn.build(bg, net)
+    g = netconn.build(bg, net, cut_vias=True)
     nodes = list(dict.fromkeys(n for n in (netconn.pad_node(g, p) for p in pads) if n))
     best = ends = None
     for i, a in enumerate(nodes):

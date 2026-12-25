@@ -2515,3 +2515,58 @@ def test_a_board_plus_text_by_an_electrolytic_is_read(tmp_path):
             f'(gr_text "+" (at {x} 18.4) (layer "F.SilkS"))')
         row, _ = _mark_row(pcb, "C1")
         assert (row["silk_mark"], row["silk_source"]) == (want, "board")
+
+
+# a 1x1 SFP cage's tabs, one number on the board; the origin is the connector's
+_CAGE = [(-7.12, -1.6), (-7.12, 8.1), (-7.12, 20.9), (7.12, -4.1), (7.12, 5.9),
+         (7.12, 25.9), (-1.45, 10.9), (3.96, 10.9)]
+
+
+def _cage(turn, lands=()):
+    """The LCSC model of that cage: its own centre, its own numbers, `turn`
+    away from the board footprint, plus connector lands the cage doesn't have."""
+    pads = [cv.rot(x, y - 12.35, -turn) for x, y in [*_CAGE, *lands]]
+    return _model([(str(i), x, y) for i, (x, y) in enumerate(pads, 1)])
+
+
+@pytest.mark.parametrize("side", ["top", "bottom"])
+@pytest.mark.parametrize("lands", [(), [(-7 + 0.8 * i, -9.0) for i in range(19)]])
+def test_a_shield_cage_is_placed_by_its_hole_pattern(side, lands):
+    """The 100G card's SFP cages went out 90 deg and 12.35 mm off: every tab is
+    pad 1 on the board, so nothing fitted by number and the CPL kept the
+    footprint's own origin and turn."""
+    tabs = _CAGE if side == "top" else [(x, -y) for x, y in _CAGE]
+    fp = replace(_kfp("J702", [("1", x, y) for x, y in tabs], rot=-90.0), side=side)
+    model = _cage(90.0, lands)
+    a = cv.analyse(fp, model)
+    assert a["verdict"] == "ok" and a["corrections"] == [90.0]
+    assert "hole pattern" in a["basis"]
+    want = cv.derive_rotation(fp, model)
+    dx, dy = cv.placement_offset(fp, model, want)
+    assert math.hypot(dx, dy) == pytest.approx(12.35, abs=0.01)
+    at = {"rot": want, "x": fp.x + dx, "y": fp.y + dy}
+    row = cv.check_part(fp, model, at)
+    assert row["verdict"] == "ok" and row["offset_mm"] < 0.01
+    # every tab of the placed part is in its own hole
+    for p, (tx, ty) in zip(model.pads, tabs):
+        mx, my = cv.rot(p.x, p.y, want)
+        if side == "bottom":
+            mx = -mx
+        kx, ky = cv.rot(tx, ty, fp.rot)
+        assert math.hypot(at["x"] + mx - fp.x - kx, at["y"] + my - fp.y - ky) < 0.01
+    # the footprint's own origin and turn is what it used to send, and fails
+    assert cv.check_part(fp, model, {"rot": 270.0, "x": fp.x, "y": fp.y})[
+        "verdict"] == ("wrong_rotation" if want != 270.0 else "wrong_offset")
+
+
+def test_a_cage_whose_holes_do_not_match_or_do_not_say_the_front_stays_no_fit():
+    fp = _kfp("J702", [("1", x, y) for x, y in _CAGE])
+    moved = _cage(0.0)
+    moved.pads[3].x += 0.6                      # one tab in another place
+    assert cv.analyse(fp, moved)["verdict"] == "no_fit"
+    mirrored = _model([(str(i), -x, y) for i, (x, y) in enumerate(_CAGE)])
+    assert cv.analyse(fp, mirrored)["verdict"] == "no_fit"
+    ring = [(x, y) for x in (-5.0, 0.0, 5.0) for y in (-8.0, 8.0)]
+    can = _kfp("SH1", [("1", x, y) for x, y in ring])
+    assert cv.analyse(can, _model([(str(i), x, y) for i, (x, y) in enumerate(ring)]))[
+        "verdict"] == "no_fit"

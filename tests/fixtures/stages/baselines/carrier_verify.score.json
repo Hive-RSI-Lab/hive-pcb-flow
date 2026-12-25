@@ -4,8 +4,8 @@
  "fixture": "carrier_verify",
  "board": "lumina-carrier",
  "metrics": {
-  "errors": 269,
-  "warnings": 187,
+  "errors": 270,
+  "warnings": 186,
   "by_check": {
    "check_return_path": 5,
    "check_current": 30,
@@ -110,15 +110,15 @@
   "si": {
    "decap_worst_loop_nh": 13.6834,
    "decap_worst_manhattan_mm": 15.0125,
-   "diffpair_worst_skew_ps": 30.2347,
+   "diffpair_worst_skew_ps": 36.5603,
    "diffpair_worst_uncoupled_mm": 3.5213,
    "return_corridor_voids": 4
   }
  },
  "metrics_live": null,
  "penalties": {
-  "errors": 269.0,
-  "warnings": 187.0,
+  "errors": 270.0,
+  "warnings": 186.0,
   "known_answer_missed": 0.0,
   "forbidden_errors": 0.0
  },
@@ -132,7 +132,7 @@
  },
  "e2e": null,
  "_baseline": {
-  "created": "2026-12-24",
+  "created": "2026-12-25",
   "kicad_version": null
  }
 }

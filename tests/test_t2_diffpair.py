@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -121,6 +122,77 @@ def test_netconn_via_join_endpoint_mismatch(tmp_path_factory):
     assert L == pytest.approx(8.242, abs=0.01)    # 6.15 + 0 + 0.1414 + 1.9506
     # both segments are still cut edges of the joined chain
     assert netconn.bridge_tracks(g) == {0, 1}
+
+
+def test_netconn_via_on_a_track_body(tmp_path_factory):
+    # one 10 mm segment with a via 4 mm along it and a B.Cu tail from the via:
+    # KiCad has that wired, though no F.Cu end is near the via
+    body = seg(2, 5, 12, 5) + via(6, 5) + seg(6, 5, 6, 8, layer="B.Cu")
+    bg = _board(tmp_path_factory, "viabody", body)
+    assert netconn.shortest_path_len(
+        netconn.build(bg, "N"), pt(2, 5), pt(6, 8)) is None
+    g = netconn.build(bg, "N", cut_vias=True)
+    assert netconn.shortest_path_len(g, pt(2, 5), pt(6, 8)) == pytest.approx(7.0)
+    assert netconn.shortest_path_len(g, pt(2, 5), pt(12, 5)) == pytest.approx(10.0)
+    assert sum(t.length for t in g.tracks.values()) == pytest.approx(13.0)
+
+
+@pytest.mark.parametrize("x, layers, cut", [
+    (2.2, ("F.Cu", "B.Cu"), False),   # the track's end is already in the via
+    (6.0, ("B.Cu",), False),          # a via that misses the track's layer
+    (6.0, ("F.Cu", "B.Cu"), True)])
+def test_netconn_cuts_only_where_the_end_join_misses(tmp_path_factory, x, layers, cut):
+    bg = _board(tmp_path_factory, "viacut", seg(2, 5, 12, 5) + via(x, 5))
+    tracks = bg.tracks_of("N")
+    vias = [replace(v, layers=layers) for v in bg.vias_of("N")]
+    out = netconn.cut_at_vias(tracks, vias)
+    assert len(out) == (2 if cut else 1)
+    assert cut or out[0] is tracks[0]
+
+
+@pytest.mark.parametrize("w, off, wired", [
+    (0.2, 0.36, True), (0.2, 0.38, True), (0.2, 0.42, False),
+    (1.0, 0.79, True), (1.0, 0.82, False)])
+@pytest.mark.parametrize("x", [6.0, 12.0])
+def test_netconn_joins_a_via_as_far_out_as_copper_overlaps(
+        tmp_path_factory, w, off, wired, x):
+    # a 0.6 mm via beside a trace, halfway along it or square to its end:
+    # KiCad 10.0.6 joins them up to 0.3 mm + half the trace width
+    bg = _board(tmp_path_factory, "viaoff", seg(2, 5, 12, 5, w=w)
+                + via(x, 5 + off) + seg(x, 5 + off, x, 9, layer="B.Cu"))
+    g = netconn.build(bg, "N", cut_vias=True)
+    got = netconn.shortest_path_len(g, pt(2, 5), pt(x, 9))
+    assert got == (pytest.approx(x - 2 + 4) if wired else None)
+    assert sum(t.length for t in g.tracks.values()) == pytest.approx(10 + 4 - off)
+
+
+def test_netconn_path_keeps_the_pieces_between_close_vias(tmp_path_factory):
+    # eight vias 0.3 mm apart on a 1.5 mm trace: the end caps of the pieces
+    # overlap past each other, and a path over those joins has the right
+    # length but leaves the pieces out
+    bg = _board(tmp_path_factory, "viarow", seg(2, 5, 12, 5, w=1.5)
+                + "".join(via(6 + 0.3 * i, 5, size=0.3, drill=0.15)
+                          for i in range(8)))
+    g = netconn.build(bg, "N", cut_vias=True)
+    total, steps = netconn.shortest_path(g, pt(2, 5), pt(12, 5))
+    assert total == pytest.approx(10.0)
+    assert sum(g.tracks[e].length for *_, e in steps if e in g.tracks) \
+        == pytest.approx(10.0)
+
+
+def test_diffpair_reads_through_a_via_on_a_track_body(tmp_path_factory):
+    # N runs under the connector pad to a via mid-segment and back up to its
+    # pad; unread, the trunk was open and total copper stood in for its length
+    body = _rx_body(False).replace(
+        seg(96, 82.6, 98, 84, net="/ETH_RXN"),
+        seg(96, 82.6, 97, 82.6, net="/ETH_RXN") + via(96, 82.6, net="/ETH_RXN")
+        + seg(96, 82.6, 98, 84, net="/ETH_RXN", layer="B.Cu")).replace(
+        seg(82, 82.6, 96, 82.6, net="/ETH_RXN")
+        + seg(96, 82.6, 97, 82.6, net="/ETH_RXN"),
+        seg(82, 82.6, 97, 82.6, net="/ETH_RXN"))
+    bg = _board(tmp_path_factory, "rxbody", body, outline=(78, 76, 104, 96))
+    _, facts = check_diffpair.check_pair(bg, {"p": "/ETH_RXP", "n": "/ETH_RXN"})
+    assert facts["length_n_mm"] == pytest.approx(16.441, abs=0.01)
 
 
 def test_netconn_no_via_disconnected(tmp_path_factory):
