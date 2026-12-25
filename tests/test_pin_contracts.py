@@ -271,6 +271,44 @@ def test_a_supply_pin_flagged_no_connect_is_a_warning():
     assert _sev(_find(nets, kinds={"pin_open"})) == [("pin_open", "warning")]
 
 
+def _open_ctl(func="EN", ptype="input", extra=None, comps=None, skip=()):
+    nets = {"+5V": [_m("U2", "1", "VIN", "power_in"), _m("C1", "1")],
+            "GND": [_m("U2", "2", "GND", "power_in"), _m("C1", "2")],
+            "unconnected-(U2-Pad3)": [_m("U2", "3", func, ptype)]}
+    for net, ms in (extra or {}).items():
+        nets[net] = nets.get(net, []) + ms
+    parsed = {"components": {"U2": {"value": "x", **(comps or {})},
+                             "C1": {"value": "1u"}}, "nets": nets}
+    return [(f["kind"], f["severity"], f["at"])
+            for f in pc.open_controls(parsed, set(skip))]
+
+
+def test_a_control_input_left_open_without_a_flag_is_a_warning():
+    want = [("pin_open", "warning", ["U2.3"])]
+    for func in ("EN", "~{CS}", "NSLEEP", "ON/~{OFF}", "~{ON}/OFF", "RUN",
+                 "~OE"):
+        assert _open_ctl(func) == want, func
+    assert _open_ctl("EN", "passive") == want
+    # findings() carries it
+    nets = {"unconnected-(U2-Pad3)": [_m("U2", "3", "EN", "input")]}
+    assert _sev(_find(nets, kinds={"pin_open"})) == [("pin_open", "warning")]
+
+
+def test_a_control_input_open_on_purpose_is_quiet():
+    # the designer's no-connect flag
+    assert _open_ctl("EN", "input+no_connect") == []
+    # not a control input, or an output that shares the name
+    assert _open_ctl("INT") == [] and _open_ctl("RUN", "output") == []
+    # a second EN pin of the part is wired
+    assert _open_ctl(extra={"+5V": [_m("U2", "4", "EN", "input")]}) == []
+    # not fitted, a module with its own pulls, or a pin a datasheet row
+    # speaks for; a reset is the reset contracts' to say
+    assert _open_ctl(comps={"dnp": True}) == []
+    assert _open_ctl(comps={"footprint": "RF_Module:ESP32"}) == []
+    assert _open_ctl(skip=[("U2", "3")]) == []
+    assert _open_ctl("~{RESET}") == []
+
+
 def _en_via(jp_lib):
     nets = {"+3V3": [_m("U2", "1", "VIN", "power_in"), _m("JP1", "1"),
                      _m("C1", "1")],
