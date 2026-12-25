@@ -196,6 +196,7 @@ def test_a_single_unit_part_is_one_symbol(tmp_path):
 def test_a_sheet_with_one_unit_of_a_dual_is_refused(tmp_path):
     """The planted fault: unit 1 alone, placed past add_component."""
     s = schlib.Sheet("half")
+    schlib._stock_lib(LM358)  # add_component's own first step, skipped here
     with schlib._quiet():
         s.sch.components.add(LM358, reference="U1", value="LM358",
                              position=(50.8, 50.8))

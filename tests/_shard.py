@@ -1,7 +1,8 @@
 """`bin/hwde test --shard K/N`: part K of N of the suite, so CI runs the parts side by side.
 
 A test's part comes from a checksum of its name, so a new test lands in one with no list to
-keep; the cases of a parametrized test are dealt out in turn. With `--shard-record FILE` each
+keep; the cases of a parametrized test are dealt out in turn, and a file in WHOLE stays in
+one part. With `--shard-record FILE` each
 part writes what it collected and what it kept, and `python3 tests/_shard.py N FILE...` (CI's
 last job) fails unless the N parts saw the same suite and between them kept every test once.
 """
@@ -13,6 +14,14 @@ import sys
 import zlib
 from collections import Counter
 from pathlib import Path
+
+# Files whose tests share a set-up of 8 s or more (a module or session fixture): split up, every
+# part would do it again. Only speed hangs on this list.
+WHOLE = {
+    "tests/test_constraints_consumer_keys.py",
+    "tests/test_sim_blocks.py",
+    "tests/test_strength.py",
+}
 
 
 def parse(text: str) -> tuple[int, int]:
@@ -27,9 +36,11 @@ def part_of(nodeids: list[str], n: int) -> list[int]:
     seen: Counter[str] = Counter()
     out = []
     for nodeid in nodeids:
-        name = nodeid.split("[")[0]
+        file = nodeid.split("::")[0]
+        name = file if file in WHOLE else nodeid.split("[")[0]
         out.append((zlib.crc32(name.encode()) + seen[name]) % n + 1)
-        seen[name] += 1
+        if file not in WHOLE:
+            seen[name] += 1
     return out
 
 
