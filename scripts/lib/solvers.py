@@ -48,11 +48,14 @@ openEMS are the open stand-ins, each validated against closed-form answers
 """
 from __future__ import annotations
 
+import functools
 import glob
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -205,9 +208,38 @@ def python_command(script, args, root: Path | None = None) -> tuple[list[str], d
     return [str(ld), "--library-path", _libpath(t), str(t / "usr/bin/python3"), str(script), *map(str, args)], env
 
 
+# A network of its own with only loopback in it, files and user unchanged. A
+# time limit kills bwrap alone: setpriv makes mpirun die with it, and the ranks
+# follow mpirun. Not --unshare-pid: Open MPI names its shared memory by mpirun's
+# process number, which would then be the same in every job, and two jobs at
+# once crash.
+OWN_NET = ("--dev-bind", "/", "/", "--unshare-net", "--die-with-parent", "--",
+           "setpriv", "--pdeathsig", "KILL", "--")
+
+
+@functools.lru_cache(maxsize=1)
+def own_net() -> tuple[str, ...]:
+    """The prefix that runs a command in a loopback-only network, or () where
+    bwrap (or setpriv) is missing or not allowed (macOS, some containers), said once."""
+    exe = shutil.which("bwrap")
+    if exe:
+        try:
+            if subprocess.run([exe, *OWN_NET, "true"], capture_output=True, timeout=30).returncode == 0:
+                return (exe, *OWN_NET)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    print("solvers: bwrap can't give mpirun a network of its own, so it listens on "
+          "every interface while it runs", file=sys.stderr)
+    return ()
+
+
 def mpi_command(tool: str, args: list[str], np: int, root: Path | None = None) -> tuple[list[str], dict]:
     """argv and environment for `np` ranks of `tool`, each started through the
-    image's loader, by the image's mpirun (itself through the loader)."""
+    image's loader, by the image's mpirun (itself through the loader).
+
+    mpirun listens on every interface whatever oob_tcp_if_include says, and
+    won't start without its TCP channel, so it runs in own_net(). The ranks
+    talk through shared memory (btl self,vader) and lose nothing."""
     t = root or toolchain_root()
     argv, env = command(tool, args, t)
     for k in ("OMPI_MCA_ess_singleton_isolated", "OMPI_MCA_plm"):
@@ -216,7 +248,7 @@ def mpi_command(tool: str, args: list[str], np: int, root: Path | None = None) -
     env["OMPI_MCA_hwloc_base_binding_policy"] = "none"
     env["OMP_NUM_THREADS"] = "1"
     ld = t / "lib64/ld-linux-x86-64.so.2"
-    return [str(ld), "--library-path", _libpath(t), str(t / "usr/bin/orterun"), "-np", str(np),
+    return [*own_net(), str(ld), "--library-path", _libpath(t), str(t / "usr/bin/orterun"), "-np", str(np),
             "--oversubscribe", *argv], env
 
 
