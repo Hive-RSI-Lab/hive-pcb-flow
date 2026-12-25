@@ -19,10 +19,11 @@ concurrency:
 permissions:
   contents: read
 env:
-  # Both jobs leave out hdi_maze's two live mazes (see linux-aarch64's smoke step).
+  # Both jobs leave out hdi_maze's two live mazes (see linux-aarch64's smoke step),
+  # by prefix: each name ends in a count that changes when it is re-recorded.
   HDI_MAZE: >-
-    --deselect=tests/test_hdi_maze.py::test_live_wlcsp49_maze_stops_at_3_of_49
-    --deselect=tests/test_hdi_maze.py::test_live_fbga153_maze_stops_at_42_of_153
+    --deselect=tests/test_hdi_maze.py::test_live_wlcsp49_maze
+    --deselect=tests/test_hdi_maze.py::test_live_fbga153_maze
 jobs:
   linux-aarch64:
     runs-on: ubuntu-24.04-arm
