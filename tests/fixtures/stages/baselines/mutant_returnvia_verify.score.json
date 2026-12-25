@@ -4,7 +4,7 @@
  "fixture": "mutant_returnvia_verify",
  "board": "usbbuck4",
  "metrics": {
-  "errors": 1,
+  "errors": 3,
   "warnings": 12,
   "by_check": {
    "check_return_path": 2,
@@ -14,7 +14,7 @@
    "check_creepage": 0,
    "check_thermal": 0,
    "check_silk": 0,
-   "check_route_style": 0,
+   "check_route_style": 2,
    "check_mating": 0,
    "check_pdn": 0,
    "check_ratings": 0,
@@ -78,6 +78,7 @@
    "mlcc_flex_zone": 3,
    "no_netlist": 1,
    "plane_edge_near": 1,
+   "route_style": 2,
    "tht_hole_ipc2222": 2,
    "wick_via_in_pad": 1
   },
@@ -91,12 +92,12 @@
  },
  "metrics_live": null,
  "penalties": {
-  "errors": 1.0,
+  "errors": 3.0,
   "warnings": 12.0,
   "known_answer_missed": 0.0,
   "forbidden_errors": 0.0
  },
- "composite": 98.3,
+ "composite": 97.3,
  "composite_inputs": "full",
  "known_answer": {
   "status": "ok",
@@ -106,7 +107,7 @@
  },
  "e2e": null,
  "_baseline": {
-  "created": "2026-12-24",
+  "created": "2026-12-25",
   "kicad_version": null
  }
 }
