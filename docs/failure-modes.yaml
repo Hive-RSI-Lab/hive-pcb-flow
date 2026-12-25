@@ -2179,6 +2179,22 @@ modes:
   sources:
   - '#2236'
   - tests/golden/manifest.d/netlist_audit_prelayout.yaml
+- id: ANA-14
+  category: ANA
+  mode: A transistor is drawn with two of its pins exchanged
+  shows: the load never turns on, never turns off, or the part overheats
+  catch: read which net has the drive, the load and the pull, and compare with the pin each one is on
+  coverage:
+    script: netlist_audit
+    rule: transistor_pins_swapped, power_switch_reversed, power_path_body_diode
+    level: L2
+  target_level: L2
+  gap: warns only; needs pin names and a part whose value or library name says N
+    or P; a source and drain exchanged between two supplies looks like a
+    reverse-protection FET and isn't caught, nor are arrays, JFETs and depletion parts
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: FAB-01
   category: FAB
   mode: Track width or spacing below fab minimum

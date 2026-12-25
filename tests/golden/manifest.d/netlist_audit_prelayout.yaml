@@ -1,7 +1,8 @@
 # Seeded schematic faults netlist_audit judges before layout (#2236): one per
 # rule module in lib/pin_functions, ldo_dropout, opamp_feedback, flyback and
-# vbus_bulk. Each mutant ships a changed usbbuck4.net beside the board and no
-# schematic. Quiet twins: tests/test_prelayout_rules.py.
+# vbus_bulk, and transistor_pins. Each mutant ships a changed usbbuck4.net
+# beside the board and no schematic. Quiet twins: tests/test_prelayout_rules.py
+# and tests/test_transistor_pins.py.
 mutants:
   pin-function-absent:
     board: usbbuck4
@@ -53,3 +54,13 @@ mutants:
     expect:
       kind: vbus_bulk_cap
       ref: J91
+  transistor-pins-swapped:
+    board: usbbuck4
+    script: mutations/transistor_pins_swapped.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: a 2N7002 that switches an LED has its gate on ground and
+      the drive on its source
+    expect:
+      kind: transistor_pins_swapped
+      ref: Q91
