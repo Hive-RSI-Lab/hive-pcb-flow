@@ -33,8 +33,8 @@ CLI:
 
 Refusals before anything is written: a board that changed after a release
 gate passed (StaleBoardError, --allow-stale), and an upload zip while a
-release gate is recorded failing in state.json (ReleaseGateFailing,
---allow-unreleased; --no-zip scratch exports are not refused). The manifest
+release gate or a design gate (erc, sim_due, sim) is recorded failing in
+state.json (ReleaseGateFailing, --allow-unreleased; --no-zip scratch exports are not refused). The manifest
 records the override used.
 """
 from __future__ import annotations
@@ -419,6 +419,10 @@ def sha256(path: Path) -> str:
 # `place`/`drc` are earlier-stage gates that a routed board legitimately
 # outgrows (drc_routed supersedes drc).
 RELEASE_GATES = ("drc_routed", "verify", "dfm", "verify_release", "dfm_release")
+# Gates of the design itself. A routed board does not outgrow them, so one
+# recorded failing stops the upload zip too (#2257). Their digests are of the
+# schematic and the benches, so the board-changed check does not read them.
+DESIGN_GATES = ("erc", "sim_due", "sim")
 
 
 class StaleBoardError(RuntimeError):
@@ -426,16 +430,16 @@ class StaleBoardError(RuntimeError):
 
 
 class ReleaseGateFailing(RuntimeError):
-    """A release gate is recorded failing: no upload zip without an override
-    (#1604). The stale check only reads gates that passed, so a board whose
+    """A release or design gate is recorded failing: no upload zip without an
+    override (#1604, #2257). The stale check only reads gates that passed, so a board whose
     verify had stayed 'fail' exported a release zip unchallenged."""
 
 
 def stale_gates(pcb: Path) -> dict:
     """{board_digest, workspace, checked, stale, failing} for `pcb`. Compares
     the pcb digest each passed release gate recorded in the workspace's
-    state.json with the board on disk, and lists in `failing` each release
-    gate whose recorded status is anything but pass ({gate: status}). No
+    state.json with the board on disk, and lists in `failing` each release or
+    design gate whose recorded status is anything but pass ({gate: status}). No
     workspace above the board (a corpus board, a scratch export) or no
     state.json gate record = nothing to compare."""
     import statelib
@@ -449,13 +453,13 @@ def stale_gates(pcb: Path) -> dict:
         data = json.loads((ws / "state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return out
-    for g in RELEASE_GATES:
+    for g in RELEASE_GATES + DESIGN_GATES:
         entry = (data.get("gates") or {}).get(g) or {}
         last = entry.get("last") or {}
         rec = (last.get("inputs") or {}).get("pcb")
         if entry.get("status") not in (None, "pass"):
             out["failing"][g] = entry["status"]
-        if entry.get("status") != "pass" or not rec:
+        if g in DESIGN_GATES or entry.get("status") != "pass" or not rec:
             continue
         out["checked"].append(g)
         if rec != out["board_digest"]:
@@ -476,10 +480,10 @@ def run(pcb: Path, out_dir: Path, name: str | None = None,
             f"re-run those gates, or pass --allow-stale to export anyway")
     if make_zip and fresh["failing"] and not allow_unreleased:
         raise ReleaseGateFailing(
-            f"{pcb.name}: release gate(s) "
+            f"{pcb.name}: gate(s) "
             + ", ".join(f"{g} ({s})" for g, s in sorted(fresh["failing"].items()))
             + " recorded failing in state.json, so no upload zip is written: "
-            "fix the board and re-run those gates until they pass (the dfm "
+            "fix the design and re-run those gates until they pass (the dfm "
             "gate audits its own scratch export, so it needs no zip; "
             "--no-zip still exports), or pass --allow-unreleased to zip "
             "anyway (the manifest records it)")
