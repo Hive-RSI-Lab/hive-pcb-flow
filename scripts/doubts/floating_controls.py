@@ -6,26 +6,20 @@ Some parts pull it to the working level and say so; many don't, and the
 part then starts or not by chance, or switches with a finger near it. ERC
 lets an open passive pin through and nothing else looks.
 """
-import re
-
 import doubtlib
+import pin_contracts
 
 QUESTION = ("Is any IC control pin (enable, reset, shutdown, mute, select, "
             "address, mode) left unconnected?")
 DOMAIN = "digital"
 WHY = "an open enable or reset reads its leakage: the part starts by chance"
 
-CONTROL_RE = re.compile(
-    r"^N?(EN|ENA|ENABLE|CE|SHDN|SD|SDZ|SDB|STBY|STANDBY|PDN|PD|PWDN|RESET|"
-    r"RST|NRST|MR|MUTE|SMUTE|CMUTE|OE|CS|SEL|S\d|A\d|ADDR\d*|AD\d|MODE\d*|"
-    r"M\d|BOOT\d*|SYNC|FMT|DEMP|GAIN|UVLO|ON|OFF|CTRL)$")
-
 
 def controls(board):
     out = []
     for ref in board.ics():
         for pin, meta in board.pins[ref].items():
-            if CONTROL_RE.match(meta["name"]):
+            if pin_contracts.is_control(meta["name"], pin):
                 out.append((ref, pin, meta))
     return out
 
