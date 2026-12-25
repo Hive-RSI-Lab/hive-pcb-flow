@@ -383,13 +383,12 @@ def deck(model, b, entry, sc, corner: tuple[str, float] | None = None,
 
 # ------------------------------------------------------------- hot-plug
 
-def _lcsc_parts(parts_dir: Path | None) -> dict[str, dict]:
-    """ref -> its parts.json row (the lcsc an extraction is filed under)."""
-    pj = parts_dir / "parts.json" if parts_dir else None
-    if not pj or not pj.is_file():
-        return {}
-    return {r: p for p in checklib.load_json(pj, "parts.json").get("parts")
-            or [] for r in p.get("refdes") or []}
+def _lcsc(board: dict, parts: dict, ref: str) -> str:
+    """The LCSC number `ref`'s extraction is filed under: its parts.json row
+    (sim_board.load_parts, which also matches a row that names no refdes, as
+    the part-sourcer writes them), else the part's own LCSC field."""
+    return str((parts.get(ref) or {}).get("lcsc")
+               or board["comps"][ref].get("lcsc") or "").strip()
 
 
 def pin_abs_max(board: dict, parts: dict, parts_dir: Path | None,
@@ -403,7 +402,6 @@ def pin_abs_max(board: dict, parts: dict, parts_dir: Path | None,
     max_v, source}], unrated [{ref, pin, fn, net}])."""
     import check_ratings
     table = [r for r in sim_board.load_pin_ratings() if r.get("abs_max_v")]
-    raw = _lcsc_parts(parts_dir)
     rated, unrated = [], []
     for ref in sorted(board["comps"], key=sim_board._natural):
         c = board["comps"][ref]
@@ -412,7 +410,7 @@ def pin_abs_max(board: dict, parts: dict, parts_dir: Path | None,
         pins = {k: p for k, p in c["pins"].items() if p["net"] in nets}
         if not pins:
             continue
-        lcsc = (raw.get(ref) or {}).get("lcsc")
+        lcsc = _lcsc(board, parts, ref)
         ext_r = {}
         ext = parts_dir / f"{lcsc}.json" if parts_dir and lcsc else None
         if ext and ext.is_file():
@@ -804,12 +802,11 @@ def plug_in(plug, a, ctx, vios, unknowns) -> dict:
     judge_hotplug(fwd, rated, vc, vios)
     judge_reversed_pins(fwd, rev, rated, vios)
     judge_caps(fwd + rev, board, parts, vios, unknowns)
-    lcsc = _lcsc_parts(ctx["parts_dir"])
     rating = {}
     for e in fets:
         comp = e.get("comp", e["ref"])
         rating[e["ref"]] = fet_ratings(
-            e["ref"], (lcsc.get(comp) or {}).get("lcsc"), ctx["parts_dir"],
+            e["ref"], _lcsc(board, parts, comp), ctx["parts_dir"],
             fet_row(board, parts, comp, table))
     judge_fets(fwd, rev, fets, rating, vc, vios, unknowns)
     unknowns += [u for u in b["unknowns"] if u not in unknowns]
