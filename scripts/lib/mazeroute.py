@@ -570,6 +570,9 @@ class Router:
         lk = [[self.layers.index(ly) for ly in gr.layers] for gr in grids]
         base = [[np.frombuffer(c, np.float64).reshape(ny, nx).copy()
                  for c in gr.cost] for gr in grids]
+        # search() blocks the spots of its own too-close vias in the grid; the
+        # next round's prices give another route, so it starts without them
+        blk = [list(gr.blk) for gr in grids]
         hist = [np.zeros((ny, nx)) for _ in range(K)]
         g = self.g
         size, drill = (max(gr.via[q] for gr in grids) for q in (0, 1))
@@ -638,6 +641,7 @@ class Router:
                         for k in range(K):
                             occ[k] += tracks[k]
                 gr = grids[n]
+                gr.blk = list(blk[n])
                 gr.cost = [array("d", (base[n][kk] * (1 + hist[k])
                                        * (1 + pres * occ[k])).tobytes())
                            for kk, k in enumerate(lk[n])]
@@ -652,6 +656,7 @@ class Router:
                     vblk = gr.vblk
                     gr.vblk = (np.frombuffer(vblk, np.uint8)
                                | no_via.ravel()).tobytes()
+                    gr.blk = list(blk[n])
                     path = self.search(gr, a, b) or path
                     gr.vblk = vblk
                 # as path_to_ops lays it, close vias merged
