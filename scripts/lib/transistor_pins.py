@@ -305,10 +305,9 @@ def _control_and_output(b, q, pol, r):
                 and b.h["part_kind"](m["ref"]) != "R"]
         if len(ics) == 1 and not rest \
                 and b.h["base_type"](ics[0].get("pintype")) == "output" \
-                and not any(b.is_ic_drive(m) for x in b.reach(ctl, q)
-                            for m in b.on(x, (q,))):
+                and not b.driven(ctl, q, conns=False):
             return f"{ics[0]['ref']}'s output drives only the {{out}}, and " \
-                   f"no IC drives the {{ctl}}"
+                   f"nothing drives the {{ctl}}"
     return ""
 
 
