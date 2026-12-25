@@ -443,6 +443,10 @@ schematic-level structural problems BEFORE board work starts:
    emitter, ...). Not raised where power_switch_reversed or
    power_path_body_diode already names the part. Fact
    transistor_pins_checked (lib/transistor_pins.py).
+ - part_backwards (warning): the circuit around a diode or polarized
+   capacitor needs it the other way round. Not raised where
+   polarized_cap_reverse or diode_forward_short already names the part. Fact
+   polarized_parts_checked (lib/reversed_parts.py).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
    rail+gnd); value drift cap-vs-netlist is a warning.
@@ -7174,6 +7178,24 @@ def audit(parsed: dict, constraints: dict,
           at=[f"{ref}.{p}" for p, n in sorted(comp_pins[ref].items())],
           case=hit["case"])
 
+    # 50. a diode or polarized capacitor backwards (lib/reversed_parts.py)
+    import reversed_parts  # noqa: PLC0415
+    rp_checked = 0
+    rp_h = dict(fb_h, polcap=lambda r: _polcap_pins(r, comps[r], nets,
+                                                    comp_pins))
+    for hit in reversed_parts.findings(nets, comps, comp_pins, rp_h):
+        if "checked" in hit:
+            rp_checked = hit["checked"]
+            continue
+        ref = hit["ref"]
+        if any(x["kind"] in ("polarized_cap_reverse", "diode_forward_short")
+               and ref in x["refs"] for x in violations):
+            continue
+        v("warning", "part_backwards", hit["net"], [ref],
+          f"{ref} ({comps[ref].get('value')}) looks backwards: {hit['why']}",
+          at=[f"{ref}.{p}" for p, n in sorted(comp_pins[ref].items())],
+          case=hit["case"])
+
     facts = {
         "nets": len(nets),
         "components": len(comps),
@@ -7240,6 +7262,7 @@ def audit(parsed: dict, constraints: dict,
         "opamp_feedbacks_checked": of_amps,
         "switched_coils_checked": fb_coils,
         "transistor_pins_checked": tp_checked,
+        "polarized_parts_checked": rp_checked,
         "usb_device_ports_checked": vb_ports,
     }
     if swaps_as_stated:

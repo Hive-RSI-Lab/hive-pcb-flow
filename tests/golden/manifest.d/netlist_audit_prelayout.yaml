@@ -1,8 +1,9 @@
 # Seeded schematic faults netlist_audit judges before layout (#2236): one per
 # rule module in lib/pin_functions, ldo_dropout, opamp_feedback, flyback and
-# vbus_bulk, and transistor_pins. Each mutant ships a changed usbbuck4.net
-# beside the board and no schematic. Quiet twins: tests/test_prelayout_rules.py
-# and tests/test_transistor_pins.py.
+# vbus_bulk, transistor_pins and reversed_parts. Each mutant ships a changed
+# usbbuck4.net beside the board and no schematic. Quiet twins:
+# tests/test_prelayout_rules.py, test_transistor_pins.py and
+# test_reversed_parts.py.
 mutants:
   pin-function-absent:
     board: usbbuck4
@@ -64,3 +65,13 @@ mutants:
     expect:
       kind: transistor_pins_swapped
       ref: Q91
+  part-backwards:
+    board: usbbuck4
+    script: mutations/part_backwards.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: a boost converter's output diode has its cathode on the
+      switch node and its anode on the output
+    expect:
+      kind: part_backwards
+      ref: D91

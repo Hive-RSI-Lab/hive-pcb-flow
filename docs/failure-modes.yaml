@@ -2195,6 +2195,21 @@ modes:
   hit_on: []
   sources:
   - tests/golden/manifest.d/netlist_audit_prelayout.yaml
+- id: ANA-15
+  category: ANA
+  mode: A diode or a polarized capacitor is drawn backwards
+  shows: a supply that never comes up, a shorted switch node, or a capacitor that vents
+  catch: follow which way the current has to go through the part, from the source to the load, and compare with its anode or + pin
+  coverage:
+    script: netlist_audit
+    rule: part_backwards, polarized_cap_reverse, diode_forward_short
+    level: L2
+  target_level: L2
+  gap: warns only; needs pins named A and K (or C); LEDs, zeners, TVS parts and bridges
+    are left out, and so is a diode between two logic signals
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: FAB-01
   category: FAB
   mode: Track width or spacing below fab minimum
