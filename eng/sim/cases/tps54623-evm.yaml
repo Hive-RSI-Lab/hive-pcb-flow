@@ -62,7 +62,9 @@ rows:
     with: {iout: 1.9}
     metric: loop_fc_hz
     blind: 53862
-    cause: not read yet
+    cause: >-
+      not counted: this guide prints the TPS54622 guide's plot again, the same
+      curve at every point read, so it is no second measurement.
     defn: >-
       0 dB crossover frequency of the measured loop gain at 12 V in and 1.9 A,
       Hz
@@ -71,7 +73,9 @@ rows:
     with: {iout: 1.9}
     metric: loop_pm_deg
     blind: 55.137
-    cause: not read yet
+    cause: >-
+      not counted: this guide prints the TPS54622 guide's plot again, the same
+      curve at every point read, so it is no second measurement.
     defn: >-
       phase margin at that crossover, degrees
   - key: gm
@@ -79,6 +83,8 @@ rows:
     with: {iout: 1.9}
     metric: loop_gm_db
     blind: 15.996
-    cause: not read yet
+    cause: >-
+      not counted: this guide prints the TPS54622 guide's plot again, the same
+      curve at every point read, so it is no second measurement.
     defn: >-
       gain margin where the phase margin reaches zero, dB

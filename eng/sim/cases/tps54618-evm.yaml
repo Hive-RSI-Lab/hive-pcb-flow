@@ -58,8 +58,13 @@ rows:
     kind: loop_fc
     with: {iout: 5.2}
     metric: loop_fc_hz
+    err: -0.35241
     blind: 39114
-    cause: not read yet
+    meas: 60400
+    read: 1500
+    cause: >-
+      not found. The real loop is faster than the block makes it with either
+      capacitance; it would take about half the fitted capacitance.
     defn: >-
       0 dB crossover frequency of the measured loop gain at 5 V in and 5.2 A,
       Hz
@@ -67,15 +72,25 @@ rows:
     kind: loop_pm
     with: {iout: 5.2}
     metric: loop_pm_deg
+    err: 14.756
     blind: 72.756
-    cause: not read yet
+    meas: 58
+    read: 1.5
+    cause: >-
+      phase lag on the real board that the block has no input for, as on the
+      TPS54424 and TPS54620. Cause not found (MEASURED.md, the 77 % section).
     defn: >-
       phase margin at that crossover, degrees
   - key: gm
     kind: loop_gm
     with: {iout: 5.2}
     metric: loop_gm_db
+    err: null
     blind: null
-    cause: not read yet
+    meas: 19.9
+    read: 0.6
+    cause: >-
+      the block's phase never reaches zero, so it gives no gain margin; the
+      lag it misses is the one under pm.
     defn: >-
       gain margin where the phase margin reaches zero, dB

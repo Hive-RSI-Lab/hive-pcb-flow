@@ -57,22 +57,31 @@ rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
+    err: 0.50882
     blind: 20218
-    cause: not read yet
+    meas: 13400
+    read: 200
+    cause: >-
+      the 0.77 assumed for the capacitors' small-ripple loss, since taken out:
+      with the DC-bias loss alone the block gives 15.7 kHz.
     defn: >-
       0 dB crossover frequency of the measured loop gain at 12 V in and 3.5 A,
       Hz
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
+    err: -7.7627
     blind: 67.237
-    cause: not read yet
+    meas: 75
+    read: 0.5
     defn: >-
       phase margin at that crossover, degrees
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
+    err: -1.8351
     blind: 20.565
-    cause: not read yet
+    meas: 22.4
+    read: 0.2
     defn: >-
       gain margin where the phase margin reaches zero, dB

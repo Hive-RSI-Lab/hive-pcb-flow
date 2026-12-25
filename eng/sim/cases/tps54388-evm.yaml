@@ -63,8 +63,14 @@ rows:
     kind: loop_fc
     with: {iout: 2.25}
     metric: loop_fc_hz
+    err: 0.60859
     blind: 1.4188e+05
-    cause: not read yet
+    meas: 88200
+    read: 1000
+    cause: >-
+      the 0.77 assumed for the capacitors' small-ripple loss, since taken out:
+      with the DC-bias loss alone the block gives 111 kHz. The rest goes with
+      the lag under pm: the real gain also falls faster than the block's.
     defn: >-
       0 dB crossover frequency of the measured loop gain at 5 V in and 2.25 A,
       Hz
@@ -72,15 +78,25 @@ rows:
     kind: loop_pm
     with: {iout: 2.25}
     metric: loop_pm_deg
+    err: 38.952
     blind: 80.752
-    cause: not read yet
+    meas: 41.8
+    read: 0.7
+    cause: >-
+      phase lag on the real board that the block has no input for, as on the
+      TPS54424 and TPS54620. Cause not found (MEASURED.md, the 77 % section).
     defn: >-
       phase margin at that crossover, degrees
   - key: gm
     kind: loop_gm
     with: {iout: 2.25}
     metric: loop_gm_db
+    err: null
     blind: null
-    cause: not read yet
+    meas: 15.2
+    read: 0.3
+    cause: >-
+      the block's phase never reaches zero, so it gives no gain margin; the
+      lag it misses is the one under pm.
     defn: >-
       gain margin where the phase margin reaches zero, dB

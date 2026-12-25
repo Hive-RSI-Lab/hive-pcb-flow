@@ -60,8 +60,10 @@ rows:
     kind: loop_fc
     with: {iout: 1.9}
     metric: loop_fc_hz
+    err: 0.19693
     blind: 53862
-    cause: not read yet
+    meas: 45000
+    read: 300
     defn: >-
       0 dB crossover frequency of the measured loop gain at 12 V in and 1.9 A,
       Hz
@@ -69,15 +71,19 @@ rows:
     kind: loop_pm
     with: {iout: 1.9}
     metric: loop_pm_deg
+    err: 1.2367
     blind: 55.137
-    cause: not read yet
+    meas: 53.9
+    read: 0.5
     defn: >-
       phase margin at that crossover, degrees
   - key: gm
     kind: loop_gm
     with: {iout: 1.9}
     metric: loop_gm_db
+    err: -3.304
     blind: 15.996
-    cause: not read yet
+    meas: 19.3
+    read: 0.2
     defn: >-
       gain margin where the phase margin reaches zero, dB
