@@ -504,6 +504,27 @@ def test_a_custom_pad_is_its_drawn_shape(tmp_path, angle):
     assert tab == pytest.approx((-5.15, -8.25, 5.15, 0.25), abs=0.01)
 
 
+# a SOT-89: three leads, the middle one's tab under and past the body
+SOT89 = [(-2.25, y - 0.2, 0.0, -0.75, y + 0.2, 0.2) for y in (-1.5, 0.0, 1.5)] \
+    + [(-0.75, -0.65, 0.0, 1.25, 0.65, 0.2), (1.25, -0.8, 0.0, 1.75, 0.8, 0.2),
+       (-1.25, -2.25, 0.05, 1.25, 2.25, 1.5)]
+
+
+@pytest.mark.parametrize("off, kinds", [(0.0, []), (1.0, ["model_offset"])])
+def test_a_body_over_a_drawn_tab_pad_is_no_lead(tmp_path, off, kinds):
+    """Planted: KiCad's SOT-89-3, right on its pads. Its tab pad's drawn size
+    let the body's underside count as a lead, and a half turn then won."""
+    import shapely
+    tab = shapely.union_all([shapely.box(-2.6, -0.45, -1.125, 0.45),
+                             shapely.box(-1.125, -0.8665, 2.0, 0.8665)])
+    pads = [cmf._Pad((n, False, p)) for n, p in (
+        ("1", shapely.box(-2.6, -1.95, -1.3, -1.05)), ("2", tab),
+        ("3", shapely.box(-2.6, 1.05, -1.3, 1.95)))]
+    pads[1].anchor = shapely.box(-2.6, -0.45, -1.125, 0.45)
+    found = cmf.fit_model(_mesh(tmp_path, SOT89), (off, 0, 0), ONE, Z, False, pads)
+    assert _kinds(found) == kinds
+
+
 def test_a_model_off_a_custom_pad_is_still_found(tmp_path):
     payload, _ = cmf.run(["--pcb", str(_dpak_board(tmp_path, off=2.0))])
     assert [v["kind"] for v in payload["violations"]] == ["model_offset"]

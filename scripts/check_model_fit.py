@@ -205,6 +205,11 @@ def _hidden(node) -> bool:
     return any(not isinstance(t, list) and _tok(t) == "hide" for t in node[2:])
 
 
+class _Pad(tuple):
+    """(number, through, polygon), and a custom pad's anchor polygon."""
+    anchor = None
+
+
 def _pads(fp, angle: float) -> list[tuple[str, bool, object]]:
     """(number, through, copper or hole polygon in the footprint's file
     frame) of every pad with copper or a hole. An SMD pad with neither a
@@ -236,10 +241,13 @@ def _pads(fp, angle: float) -> list[tuple[str, bool, object]]:
         # a custom pad's size is only its anchor's: its copper is the shapes
         shape = _custom_pad(pad, w, h) if not through and len(pad) > 3 \
             and _tok(pad[3]) == "custom" else None
-        if shape is None:
-            shape = box(-w / 2, -h / 2, w / 2, h / 2)
-        poly = affinity.rotate(shape, -rel, origin=(0, 0))
-        out.append((number, through, affinity.translate(poly, at[0], at[1])))
+        plain = box(-w / 2, -h / 2, w / 2, h / 2)
+        placed = [affinity.translate(affinity.rotate(g, -rel, origin=(0, 0)),
+                                     at[0], at[1])
+                  for g in (shape or plain, plain)]
+        out.append(_Pad((number, through, placed[0])))
+        if shape is not None:
+            out[-1].anchor = placed[1]
     return out
 
 
@@ -283,7 +291,9 @@ def _features(faces, pads):
     LEAD_SPAN_X pads (the thin ring of a body's rounded bottom edge)."""
     from shapely.geometry import MultiPoint
     from shapely.ops import unary_union
-    smd = [p for _, t, p in pads if not t]
+    # a drawn tab pad runs under the body: its anchor sets the limits, or the
+    # body's underside passes for a lead
+    smd = [getattr(p, "anchor", None) or p[2] for p in pads if not p[1]]
     big = max((p.area for p in smd), default=1.0) * LEAD_AREA_X
     span = max((max(p.bounds[2] - p.bounds[0], p.bounds[3] - p.bounds[1])
                 for p in smd), default=1.0) * LEAD_SPAN_X
