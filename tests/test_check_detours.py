@@ -128,7 +128,7 @@ def test_quiet_on_a_net_its_zones_carry(tmp_path, layer):
                                             "under every pad"}]
 
 
-@pytest.mark.parametrize("vias, ideal", [((), 10), ((0,), 10)])
+@pytest.mark.parametrize("vias, ideal", [((), 10), ((0,), 9.7)])
 def test_zone_on_the_other_side_joins_no_pad_without_a_via(
         tmp_path, vias, ideal):
     """A top pad over a bottom zone is joined to it by a via, not by lying
@@ -149,6 +149,32 @@ def test_pads_in_a_row_over_a_plane_are_no_detour(tmp_path):
             + _fp("U1", 60, 0, "A") + _via("A", 60, 0)
             + _zone("A", -5, -5, 65, 5, layer="B.Cu"))
     assert _check(tmp_path, body)[0] == []
+
+
+def test_zone_that_carries_the_net_past_a_pad_is_the_way_to_it(tmp_path):
+    """A pour joins A to B, and C sits 10 mm above B: a track from C all the
+    way back to A is a detour, whatever the distance from C to A. The way there is
+    from the edge of C's via to the edge of the pour."""
+    body = (_fp("A1", 0, 0, "A") + _fp("B1", 100, 0, "A")
+            + _fp("C1", 100, 10, "A") + _zone("A", -1, -2, 101, 2)
+            + _via("A", 100, 10) + _via("A", 0, 0)
+            + _path([(100, 10), (0, 10), (0, 0)], "A").replace(
+                "F.Cu", "B.Cu"))
+    vs, _ = _check(tmp_path, body)
+    assert [(v["severity"], v["length_mm"], v["ideal_mm"]) for v in vs] == \
+        [("error", 110, 7.7)]
+
+
+@pytest.mark.parametrize("x, ideal", [(-20, 20), (6, 6)])
+def test_zone_under_a_pad_is_as_far_as_its_nearest_via(tmp_path, x, ideal):
+    """The plane lies under both pads; the way to it is where it comes up."""
+    body = (_fp("A1", -20, 0, "A") + _via("A", -20, 0)
+            + (_via("A", x, 0) if x > 0 else "") + _fp("B1", 0, 0, "A")
+            + _path([(0, 0), (0, 30), (-20, 30), (-20, 0)], "A")
+            + _zone("A", -25, -5, 10, 5, layer="B.Cu"))
+    vs, _ = _check(tmp_path, body)
+    assert [(v["severity"], v["length_mm"]) for v in vs] == [("error", 80)]
+    assert vs[0]["ideal_mm"] == pytest.approx(ideal, abs=0.35)
 
 
 def test_through_pad_joins_zones_on_every_layer(tmp_path):
@@ -216,7 +242,8 @@ def test_power_net_past_the_error_limit_warns(tmp_path):
 @pytest.mark.parametrize("name, rail", [
     ("+3V3", 1), ("/psu/+12V", 1), ("+5V_USB", 1), ("3V3_SW", 1), ("+1.8V", 1),
     ("VDD", 1), ("/AVDDL", 1), ("VDD_IO", 1), ("VBUS_F", 1), ("VIN", 1),
-    ("VCC3V3", 0), ("GND", 1), ("AGND", 1), ("PGND1", 1), ("VBAT", 1),
+    ("VCC3V3", 0), ("GND", 1), ("AGND", 1), ("PGND1", 1), ("VBAT", 1), ("VDC", 1),
+    ("/VDC_SENSE", 0),
     ("/SDIO_3V3_D0", 0), ("/ADC_1V8_CLK", 0), ("/VREF_DAC_CS", 0),
     ("/VIN_SENSE", 0), ("/VBUS_DET", 0), ("/V1_EN", 0), ("/LVL_3V3_TX", 0),
     ("+IN", 0), ("/OUT_A", 0), ("/power/SCL", 0), ("SW", 0), ("VGA_R", 0),
