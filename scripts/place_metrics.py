@@ -12,7 +12,8 @@ left, #994; room for each power path's copper at its IPC-2152 width,
 lib/power_corridor.py: power_corridor_narrow when no route could carry it,
 power_corridor_shared when two paths want the same room, #1874;
 pair_parts_apart when the two parts in series with a differential pair do not
-sit side by side, limit in placement.pair_gap_mm) plus decoupler DISTANCE violations (reusing S4
+sit side by side, limit in placement.pair_gap_mm; crystal_far when a crystal
+sits over 12 mm from the chip it clocks, lib/crystallib.py) plus decoupler DISTANCE violations (reusing S4
 check_decoupling's association logic, filtered to kind=decoupler_distance -
 loop/via inductance stays P8's job because it needs routing), and a `metrics`
 facts block for the annealer/agent:
@@ -30,6 +31,7 @@ facts block for the annealer/agent:
     power_corridors: {cell_mm, clearance_mm, paths}, # per power path: need_mm,
                                                      # room, lanes, corridor
     pair_parts: [{refs, base, dist_mm, limit_mm}],   # parts in series
+    crystals: [crystallib facts...],                 # per crystal, to its chip
     channel_symmetry: {score, channels: [...]}       # only with constraints
                                                      # `channels` (#482)
   }
@@ -47,8 +49,8 @@ S10/S11 route feedback.
 
 U2 (codex C7): the payload carries a `coverage` matrix over the legality
 families {courtyard, outline, edges, keepouts, decoupler_distance, mating,
-ball_via_sites, power_corridor} (mating and ball_via_sites need only the board, so they
-always run). A missing
+ball_via_sites, power_corridor, crystal} (mating, ball_via_sites and crystal need only
+the board, so they always run). A missing
 sidecar lands its families in coverage.skipped_error in BOTH modes (visible
 coverage hole); --strict additionally makes that a status "error" (exit 2) -
 release contexts must not read "pass" when the edge/keepout/decoupler legs
@@ -66,6 +68,7 @@ sys.path.insert(0, str(SCRIPTS / "lib"))
 sys.path.insert(0, str(SCRIPTS))
 
 import checklib  # noqa: E402
+import crystallib  # noqa: E402
 import geom  # noqa: E402
 import matinglib  # noqa: E402
 import placelib  # noqa: E402
@@ -129,6 +132,7 @@ PLACE_FAMILIES = {
     "ball_via_sites": ("pad_under_ball",),
     "power_corridor": ("power_corridor_narrow", "power_corridor_shared"),
     "pair_parts": ("pair_parts_apart",),
+    "crystal": crystallib.KINDS,
 }
 
 
@@ -262,6 +266,8 @@ def collect(pcb: Path, constraints_path: Path | None,
     pair_v, pair_facts = placelib.pair_part_violations(model, constraints,
                                                        meta)
     violations.extend(pair_v)
+    crystal_v, crystal_facts, _ = crystallib.judge(model.bg)
+    violations.extend(crystal_v)
     decoupling_facts: list[dict] = []
     if decoupling_path:
         import check_decoupling
@@ -290,6 +296,7 @@ def collect(pcb: Path, constraints_path: Path | None,
         "mating": mating_facts,
         "power_corridors": corridor_facts,
         "pair_parts": pair_facts,
+        "crystals": crystal_facts,
         "utilization": {"component_mm2": checklib.rnd(comp),
                         "board_mm2": checklib.rnd(model.outline.area),
                         "ratio": checklib.rnd(
