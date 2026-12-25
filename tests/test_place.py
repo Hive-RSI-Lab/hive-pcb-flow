@@ -1120,8 +1120,10 @@ def test_usbbuck4_model_parses_all():
 def test_place_metrics_clean_on_golden():
     payload, _ = place_metrics.run(
         ["--pcb", str(GOLDEN / "usbbuck4" / "usbbuck4.kicad_pcb")])
-    assert payload["status"] == "pass"
-    assert payload["counts"]["total"] == 0
+    # one true warning: Y1 is 15.9 mm from U1, over the 12 mm limit (ANA-10)
+    assert [(v["kind"], v["severity"], v["refs"])
+            for v in payload["violations"]] == [
+        ("crystal_far", "warning", ["U1", "Y1"])]
     met = payload["metrics"]
     assert met["counts"]["footprints"] == 23
     assert len(met["decoupling"]) == 8
@@ -1141,7 +1143,8 @@ def test_place_metrics_flags_moved_decoupler(tmp_path_factory):
          "--decoupling", str(GOLDEN / "blinky2" / "decoupling.json")])
     assert payload["status"] == "violations"
     kinds = {v["kind"] for v in payload["violations"]}
-    assert kinds == {"decoupler_distance"}
+    # crystal_far is the golden's own Y1, 15.9 mm from U1 (ANA-10)
+    assert kinds == {"decoupler_distance", "crystal_far"}
     v = next(x for x in payload["violations"]
              if x["kind"] == "decoupler_distance")
     assert "C1" in v["refs"]
@@ -1415,9 +1418,38 @@ def test_seed_acceptance_usbbuck4(init_board, tmp_path):
         "--pcb", str(init_board),
         "--constraints", str(GOLDEN / "usbbuck4" / "constraints.json"),
         "--decoupling", str(GOLDEN / "usbbuck4" / "decoupling.json")])
-    assert payload_m["status"] == "pass"
+    # the golden's groups tie Y1 to its load caps only, so the seed leaves it
+    # far from U1; the next test ties it to its chip too
+    assert [(v["kind"], v["refs"]) for v in payload_m["violations"]] == [
+        ("crystal_far", ["U1", "Y1"])]
     for f in payload_m["metrics"]["decoupling"]:
         assert f["manhattan_mm"] < 10.0, f
+
+
+@pytest.mark.smoke
+def test_seed_ties_crystal_to_its_chip(init_board, tmp_path):
+    """One more group, the chip as anchor and the crystal as member, brings
+    the crystal inside the 12 mm limit with its load caps still beside it."""
+    shutil.copytree(init_board.parent, tmp_path / "kicad")
+    pcb = tmp_path / "kicad" / init_board.name
+    cons = json.loads(
+        (GOLDEN / "usbbuck4" / "constraints.json").read_text("utf-8"))
+    cons["placement"]["groups"].insert(
+        0, {"name": "xtal-u1", "anchor": "U1", "members": ["Y1"], "pin": "5"})
+    cpath = tmp_path / "constraints.json"
+    cpath.write_text(json.dumps(cons), encoding="utf-8")
+    deco = str(GOLDEN / "usbbuck4" / "decoupling.json")
+    payload, _ = place_seed.run([
+        "--pcb", str(pcb), "--constraints", str(cpath), "--decoupling", deco,
+        "--ops-out", str(tmp_path / "ops.json"), "--apply"])
+    assert payload["status"] == "pass", payload["violations"]
+    payload_m, _ = place_metrics.run([
+        "--pcb", str(pcb), "--constraints", str(cpath), "--decoupling", deco])
+    assert payload_m["violations"] == []
+    fps = placelib.PlaceModel(pcb).footprints
+    for cap in ("C7", "C8"):
+        gap = fps[cap].extents_abs().distance(fps["Y1"].extents_abs())
+        assert gap < 2.0, (cap, gap)
 
 
 @pytest.mark.smoke

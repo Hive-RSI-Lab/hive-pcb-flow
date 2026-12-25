@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -72,6 +73,12 @@ def test_accept_holds_for_one_rise_of_the_change_that_adds_it(entry, spent, kept
     assert unused == ([] if kept or spent else entry)
 
 
+def test_a_rise_in_both_drawings_takes_an_entry_for_each_or_one_for_both():
+    rise, board, site = _rise(drawing="both"), _entry(drawing="board", why="a"), _entry(drawing="site", why="b")
+    assert sc.judge([rise], [board], []) == ([rise], [], [board])
+    assert sc.judge([rise], [board, site], []) == ([], [{**rise, "why": "a; b"}], [])
+
+
 @pytest.mark.parametrize("entry", [_entry(why=" "), _entry(to=True), _entry(to="2"),
                                    {k: v for k, v in _entry().items() if k != "why"}])
 def test_accept_needs_a_reason_and_a_number(entry):
@@ -105,6 +112,21 @@ def test_a_board_that_would_not_draw_is_an_error_not_a_pass(monkeypatch, tmp_pat
     assert rises == [] and len(errors) == 2 and "boom" in errors[0]
 
 
+def test_the_old_and_the_new_layout_draw_at_the_same_time(monkeypatch, tmp_path):
+    met = threading.Barrier(2, timeout=30)     # breaks unless two drawings are under way at once
+
+    def draw(tree, top, _drawing, dest, _limit):
+        met.wait()
+        if tree.name == "old":
+            raise sc.CompareError("boom")
+        return dest / top.name, []
+    monkeypatch.setattr(sc, "draw", draw)
+    (tmp_path / "b.kicad_sch").touch()
+    rises, _sums, errors = sc.compare((tmp_path / "old", tmp_path / "new"), {"b": tmp_path / "b.kicad_sch"},
+                                      tmp_path, jobs=2, limit=1)
+    assert errors == [] and [(r["count"], r["drawing"], r["examples"]) for r in rises] == [("no_base", "both", ["boom"])]
+
+
 def test_a_crash_on_one_board_keeps_the_other_boards_rises(monkeypatch, tmp_path):
     def pair(_trees, name, *_a):
         if name == "a":
@@ -125,7 +147,7 @@ def test_a_crash_is_exit_2_not_a_rise(monkeypatch, capsys):
     assert "KeyError" in capsys.readouterr().out
 
 
-def test_a_board_taken_off_the_list_is_still_drawn(monkeypatch, tmp_path):
+def test_a_board_taken_off_the_list_is_still_drawn(monkeypatch, tmp_path, capsys):
     root, cfg = tmp_path / "now", "boards: [{}]\n"
     for d in ("now", "base"):
         (tmp_path / d / "reference").mkdir(parents=True)
@@ -141,6 +163,7 @@ def test_a_board_taken_off_the_list_is_still_drawn(monkeypatch, tmp_path):
     monkeypatch.setattr(sc, "compare", lambda _t, boards, *_a, **_k: (drawn.extend(boards), ([], {}, []))[1])
     assert sc.main(["--base", "x"]) == 0
     assert drawn == ["a.kicad_sch", "b.kicad_sch"]
+    assert "not compared: deleted.kicad_sch" in capsys.readouterr().err
 
 
 def test_a_missing_sheet_and_two_of_one_name_are_errors(tmp_path):

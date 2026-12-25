@@ -5,7 +5,7 @@
  "board": "usbbuck4",
  "metrics": {
   "errors": 1,
-  "warnings": 11,
+  "warnings": 12,
   "by_check": {
    "check_return_path": 2,
    "check_current": 0,
@@ -23,11 +23,13 @@
    "check_backfeed": 0,
    "check_body_clash": 1,
    "check_bom_sync": 0,
+   "check_brief": 0,
    "check_calcs": 0,
    "check_cap_load": 0,
    "check_connector_fit": 2,
    "check_converter": 0,
    "check_courtyard": 0,
+   "check_crystal": 1,
    "check_ddr_timing": 0,
    "check_dru_probe": 0,
    "check_ep_paste": 0,
@@ -68,6 +70,7 @@
   },
   "by_kind": {
    "body_unjudged": 1,
+   "crystal_far": 1,
    "mate_reverse_hazard": 1,
    "mate_shift_hazard": 1,
    "missing_return_via": 1,
@@ -88,11 +91,11 @@
  "metrics_live": null,
  "penalties": {
   "errors": 1.0,
-  "warnings": 11.0,
+  "warnings": 12.0,
   "known_answer_missed": 0.0,
   "forbidden_errors": 0.0
  },
- "composite": 98.4,
+ "composite": 98.3,
  "composite_inputs": "full",
  "known_answer": {
   "status": "ok",
@@ -102,7 +105,7 @@
  },
  "e2e": null,
  "_baseline": {
-  "created": "2026-12-23",
+  "created": "2026-12-24",
   "kicad_version": null
  }
 }

@@ -103,6 +103,25 @@ def test_sequence_follows_power_good():
     assert out["status"] == "pass"
 
 
+def test_a_linear_rail_draws_its_output_current():
+    """Two eFuses charging 1 mF at 1 V/ms, the second as the first ends: each
+    draws C dv/dt from its first volt, where a switcher at a tenth of its
+    output would draw a tenth of it."""
+    def rail(name, **kw):
+        return {"name": name, "vout": 10.0, "tss": 10e-3, "cout": 1e-3,
+                "dropout": 0.0, "eff": 1.0, "en": {"th": 8.0}, **kw}
+    spec = {"vin": 10.0, "rsrc": 1e-3, "cin": 1e-7, "rails": [
+        rail("a"), rail("b", en={"th": 8.0, "delay": 8e-3})]}
+    power = run("sequence", spec)["nominal"]
+    for r in spec["rails"]:
+        r["linear"] = True
+    linear = run("sequence", spec)["nominal"]
+    assert linear["a_rise"] == pytest.approx(8e-3, rel=0.02)
+    # overlap at t = 8 to 10 ms: 1 A + 1 A, against 1 A + 0.2 A by power
+    assert linear["iin_pk"] == pytest.approx(2.0, rel=0.03)
+    assert power["iin_pk"] == pytest.approx(1.2, rel=0.05)
+
+
 RC = "* rc\nV1 a 0 PULSE(0 1 0 1n 1n 1 2)\nR1 a b 1k\nC1 b 0 1u\n"
 
 

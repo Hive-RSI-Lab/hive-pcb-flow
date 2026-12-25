@@ -1,0 +1,57 @@
+id: tps1641-evm
+block: sequence
+title: "TPS16410 eFuse, 12 V hot-plug into 470 uF"
+doc: "TI SLVUCH1A (TPS1641EVM, channel 1)"
+url: https://www.ti.com/lit/pdf/slvuch1
+schematic: "p4 Fig 3-1"
+plot: "p8 Fig 5-2"
+qualifies: >-
+  TI's evaluation module guide shows it as an oscilloscope capture of the
+  built board, with the test steps beside it.
+group: find
+spec:
+  vin: 12
+  rsrc: 0.05
+  cin: 0.1e-6
+  rails:
+    - {name: out, vout: 12, linear: true, dropout: 0.02, tss: 18e-3, cout: 471.1e-6, en: {delay: 0.5e-3}, pg_delay: 0}
+notes:
+  - >-
+    Slew rate rule, fixed for all four boards before any plot was opened: the
+    data sheet's switching table where it lists the capacitor fitted, its
+    equation where not.
+  - >-
+    No table, so the equation: 2 uA x 50 / 150 nF = 0.667 V/ms, 18 ms for 12
+    V.
+  - >-
+    J3 is open, so the board's own 100 uF (C3) is out; 470 uF is added at the
+    terminal and C4 and C5 stay (1.1 uF). No load.
+  - >-
+    The data sheet says of this design that it keeps the inrush below 350 mA.
+    Read before the prediction and not used in it.
+  - >-
+    The block has no current limit. The bench supply is set to 2 A.
+  - >-
+    Seen on the plot afterwards: input and output both read about 13.8 V on the
+    screen, not the caption's 12 V. The prediction keeps the caption's 12 V;
+    at 13.8 V the rise would be 15 % longer, nearer the plot.
+rows:
+  - key: inrush
+    kind: i_inrush
+    metric: iin_pk
+    err: 0.046916
+    meas: 0.3
+    read: 0.01
+    blind: 0.31407
+    defn: >-
+      input current while the output rises, along the ramp's plateau,
+      noise averaged; not the short spike when the supply first connects, A
+  - key: rise
+    kind: t_start
+    metric: out_rise
+    err: -0.16763
+    meas: 0.0173
+    read: 0.0003
+    blind: 0.0144
+    defn: >-
+      output from 10 to 90 % of its final value, s

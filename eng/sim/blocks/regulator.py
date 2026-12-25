@@ -82,7 +82,7 @@ _MARGIN = {
     ("buck", "loop_pm_deg"): "; read up to 20 deg high on measured boards: "
                              "want 70",
     ("boost", "loop_pm_deg"): "; the boost loop missed its measurement by "
-                              "47 deg on one of two boards: measure it",
+                              "47 deg on one of three boards: measure it",
     ("ldo", "step_dip"): _LDO_STEP,
     ("ldo", "step_ovs"): _LDO_STEP,
 }
@@ -437,7 +437,7 @@ def bench(p: dict) -> dict:
             b["want"] = {"min": WANT_BUCK_PM}
         elif top == "boost" and b["measure"] == "loop_pm_deg":
             b["no_pass"] = ("the model's boost loop is not proven (47 deg "
-                            "and 2.2 times in crossover off on one of two "
+                            "and 2.2 times in crossover off on one of three "
                             "measured boards): measure the loop")
         if top != "ldo" and own_loop and b["measure"] == "loop_pm_deg":
             # neither a finding nor a pass

@@ -42,6 +42,11 @@ relative); scripts emit JSON, exit 0/1/2. Keep output ASCII.
 1. Passives: `parts_search --pick basic-passive --qty N` picks them (Basic,
    0402/0603/0805, stock >= 5x qty, cheapest; E24 default) - spend your
    judgment on ICs, connectors, mechanicals, and on REJECTING bad picks.
+   A capacitor in an audio filter or an RF match is C0G (NP0): an X7R's
+   value moves with the signal, which distorts it. The pick takes X7R at
+   1 nF and up, and finds nothing with C0G in the query, so search
+   `1nF 50V C0G` and choose the row yourself. If the value has no C0G in
+   stock, say so in SUMMARY.
 2. Stock >= 5x build quantity for every part; higher for Extended parts.
 3. Not PCBA (hand solder)? No packages below 0402, no leadless (QFN/DFN)
    without a stated exception the human approved.
