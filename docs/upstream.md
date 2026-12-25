@@ -222,6 +222,10 @@ What moved where:
   reset, need a defined level each (`want: defined`), VIL/VIH from the
   bank's rail, and a net tie's copper joining the nets it bridges
   (`tests/test_antenna_straps.py`).
+- `reference/reset_states.yaml` has a WCH CH32V003 row: no boot pin (the start
+  area is an option bit), reset on PD7, loading over PD1 (SWIO), so
+  `check_straps.py` judges the chip where it said `mcu_unknown`
+  (`tests/test_straps_modules.py`).
 - Every script that imports a `scripts/` module, at the top or lazily inside
   a function, puts `scripts/` on `sys.path` itself, and every one that
   imports a `scripts/lib` module puts `lib/` there, so each runs under

@@ -202,7 +202,10 @@ def test_every_way_in_names_pins_its_row_can_resolve():
         spec = row["way_in"]
         aliases = row.get("aliases") or {}
         assert set(spec) <= {"boot", "reset", "debug", "usb"}, row["family"]
-        assert spec["reset"] and spec["boot"] in row["straps"], row["family"]
+        assert spec["reset"], row["family"]
+        # a chip with no boot pin (CH32V003) is loaded over its debug port
+        assert spec["boot"] in row["straps"] if "boot" in spec \
+            else spec["debug"], row["family"]
         # a name the aliases map away would never be found
         for n in spec["reset"] + spec.get("debug", []) + spec.get("usb", []):
             assert aliases.get(n, n) in spec["reset"] + spec.get(
