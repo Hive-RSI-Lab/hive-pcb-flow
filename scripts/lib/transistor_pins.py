@@ -222,9 +222,24 @@ def _control_on_rail(b, q, pol, r):
     return held
 
 
+def _back_to_back(b, q, pol, r):
+    """Another FET of the same type has its source on this source net and its
+    drain elsewhere: an AC switch (an audio mute), where the grounded drain
+    is what blocks the other half of the signal."""
+    for m in b.on(r["ref"], (q,)):
+        if b.polarity(m["ref"]) != (pol, True):
+            continue
+        o = b.roles(m["ref"])
+        if o and o["ref"] == r["ref"] and o["out"] != r["out"]:
+            return True
+    return False
+
+
 def _output_on_rail(b, q, pol, fet, r):
     if pol == "N":
         if not b.ground(r["out"]):
+            return False
+        if fet and _back_to_back(b, q, pol, r):
             return False
         # a FET turned round on purpose blocks a reversed supply: its source
         # is then on a connector, a pack's minus or the load's ground pins
