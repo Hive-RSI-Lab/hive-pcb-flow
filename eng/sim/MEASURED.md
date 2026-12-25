@@ -244,6 +244,26 @@ What this does and doesn't say:
   It has no output resistance in its current loop. The same loop worked out by hand
   matches the block without it and the stepped circuit with it, within 1 deg.
 
+### The current loop's output resistance
+
+A buck with peak current control holds a peak, not an average. When the output rises,
+the ripple and the ramp under that peak change, and the average current falls a little. So
+the current loop acts like a source with a resistance across it: pi * Q * l * fsw, Q being
+`q_sample` (Ridley 1991). The block left it out. The steeper the ramp, the lower
+that resistance.
+
+This rule was committed before the term was run on any board:
+
+- The term has no number to fit, and `Q_SAMPLE` is not fitted again.
+- It is judged against the stepped circuit only. What the boards measured has no say.
+- It stays if the block's phase margin is within 2 deg of the stepped circuit's on all fourteen
+  bucks with every ramp in `RAMPS`, and its crossover and gain margin are no further from the
+  stepped circuit's than without it, or within the 5 % and 2 dB the test allows. If not, it
+  comes out.
+- Then the blind test above is printed again. It is a second look, not a blind one: both plots
+  have been read. The assumed ramp stays unless the average model's is nearer on both boards in
+  both circuits.
+
 Other causes, and what the six boards would need from each:
 
 | Cause | Needed to close the miss | Against it |
