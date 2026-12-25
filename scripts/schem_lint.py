@@ -11,7 +11,8 @@ what the layout code thinks it placed. Counts per sheet:
               than TOUCH: one name's letters on the next's read as one smudge
               (electrometer U203: GND_S 0.02 mm under -2V5A counted nowhere;
               a part's ref beside its value, 0.06 mm and more, reads fine)
-  text_wire   a wire runs through a word
+  text_wire   a wire runs through a word, or through the arrow a port's name
+              hangs on (a wire that ends on the arrow's tip is its own)
   text_part   a word sits on a two-pin part's body
   close_wires two parallel wires less than MIN_PITCH apart
   not_upright a transistor drawn against the current: an N part's drain or
@@ -366,6 +367,31 @@ def text_wire(ws: list[tuple], segs: list[tuple], joins: list = ()) -> list[tupl
     return bad
 
 
+PORT_NAME = 1.16  # text sizes from a port's tip to its first letter: 1.48 mm at 1.27, measured
+
+
+def port_arrows(sheet: sl.Sheet) -> list[tuple]:
+    """The arrow each hierarchical or global label draws between its tip and
+    its name, as (x0, y0, x1, y1, name). KiCad prints it one text size wide and
+    long; the box runs on to the first letter, because a wire one grid step from
+    the tip lies on the arrow's back. It is no word, so vna mcu's upright wire
+    down the backs of RX_LF and SW_SRC_BAND counted nowhere."""
+    out = []
+    for kind in ("hierarchical_label", "global_label"):
+        for lb in sr._kids(sheet.root, kind):
+            at = sr._nums(sr._kid(lb, "at"))
+            size, _thick, _just, hidden = sr._effects(lb)
+            if hidden or len(at) < 2:
+                continue
+            x, y, long, half = at[0], at[1], size[0] * PORT_NAME, size[0] / 2
+            box = {0: (x, y - half, x + long, y + half),
+                   90: (x - half, y - long, x + half, y),
+                   180: (x - long, y - half, x, y + half),
+                   270: (x - half, y, x + half, y + long)}[int(at[2] if len(at) > 2 else 0) % 360]
+            out.append((*box, str(sr._tok(lb[1]))))
+    return out
+
+
 def _near(box: tuple, s: tuple, pad: float) -> bool:
     """A wire run (x0, y0, x1, y1) within PAD of BOX."""
     return (s[0] - pad < box[2] and s[2] + pad > box[0]
@@ -653,7 +679,7 @@ def measure(sch: Path, cli: str) -> dict:
                               max(tip[0], inner[0]) + 0.13, max(tip[1], inner[1]) + 0.13), own))
     tp = [w[4] for w in ws if any(_hit(w, b) for b in bodies)
           or any(w[4] not in own and _hit(w, g, 0.1) for g, own in legs)]
-    tw = text_wire(ws, segs, joins)
+    tw = text_wire(ws, segs, joins + port_arrows(sheet))
     cw = close_wires(segs)
     dt = detours(sheet.wires, (s.pin_page(p) for s in sheet.syms for p in s.visible_pins()))
     xw = wire_cross(segs)

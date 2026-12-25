@@ -187,6 +187,36 @@ def test_text_wire_counts_a_wire_through_the_space_of_a_phrase(tmp_path):
     assert m["text_wire"] == 0, m["examples"]
 
 
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None or shutil.which("pdftotext") is None,
+                    reason="no kicad-cli or pdftotext")
+@pytest.mark.parametrize("kind", ["hierarchical_label", "global_label"])
+@pytest.mark.parametrize("ang, out", [(0, (1, 0)), (90, (0, -1)), (180, (-1, 0)), (270, (0, 1))])
+def test_text_wire_counts_a_wire_through_a_ports_arrow(tmp_path, kind, ang, out):
+    # vna mcu: an upright wire ran down the backs of the arrows of RX_LF and
+    # SW_SRC_BAND, one grid step past their tips and clear of both names: count 0
+    tip, (ox, oy) = (101.6, 101.6), out
+    port = (f'({kind} "RX_LF" (shape input) (at {tip[0]} {tip[1]} {ang}) (effects'
+            f' (font (size 1.27 1.27)) (justify {"left" if ang < 180 else "right"})) (uuid "p1"))')
+    own = _wire((tip[0] - 10.16 * ox, tip[1] - 10.16 * oy), tip, "p2")
+
+    def across(d):
+        """A wire square to the port, D mm out from its tip."""
+        x, y = tip[0] + d * ox, tip[1] + d * oy
+        return _wire((x - 5.08 * oy, y - 5.08 * ox), (x + 5.08 * oy, y + 5.08 * ox), "p3")
+
+    def count(*forms):
+        _labelled(tmp_path, [port, *forms])
+        m = schem_lint.measure(tmp_path / "twin.kicad_sch", sl._cli())
+        return m["text_wire"], m["examples"]["text_wire"]
+
+    for d in (0.6, 1.27):
+        n, seen = count(own, across(d))
+        assert n == 1 and seen[0][0] == "RX_LF", d
+    assert count(own)[0] == 0               # its own wire ends on the tip
+    assert count(own, across(0.0))[0] == 0  # a port straight on an upright wire
+    assert count(own, across(-1.27))[0] == 0
+
+
 def test_cuts_sees_a_run_across_the_way_only_inside_both():
     way = ((10.0, 5.0), (4.0, 5.0))                 # arrow right, name left
     assert schem_lint._cuts(way, (7.0, 0.0, 7.0, 10.0))       # a wire between them
