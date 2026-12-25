@@ -1,0 +1,86 @@
+id: tps563201-ds
+block: regulator
+title: "TPS563201 buck (D-CAP2), 12 V to 1.05 V, 3 A"
+doc: "TI SLVSD90B, TPS563201 data sheet"
+url: https://www.ti.com/lit/ds/symlink/tps563201.pdf
+schematic: "p13 Fig 7-1, parts Tables 7-1 and 7-2"
+plot: "Fig 7-9 (ripple at 2 A), Fig 7-12 (load step), Fig 7-15 (start-up)"
+qualifies: >-
+  Oscilloscope plots of the reference design in the maker's data sheet, with
+  its schematic and parts in the same section. No loop plot, so phase margin
+  is not tested.
+group: hold
+# This chip has no error amplifier and no clock: D-CAP2 fires a fixed on-time as
+# soon as the output is low. The block knows only peak current mode, and a report
+# on one of our boards puts this chip through it without saying so. These rows test
+# that. No loop beats the inductor: when the load falls by 1.5 A the output
+# rises at least 1.5^2 x l / (2 x cout x vout), 55 mV here, less what the load's
+# edge gives back. Near that the chip is as fast as it can be.
+spec:
+  topology: buck
+  mpn: TPS563201
+  vin: 12
+  vout: 1.05
+  iout: 3
+  vref: 0.768
+  l: 2.2e-6
+  cout: 43.05e-6
+  fsw: 580e3
+  ilim: 4.2
+  tss: 1.0e-3
+  cin: 20.0e-6
+notes:
+  - >-
+    cout is what sim_blocks.py gives capacitors with no curve in
+    reference/mlcc_dcbias.yaml: 2 x 22 uF 6.3 V X5R 1206 (TDK C3216X5R0J226M),
+    0.978 left at 1.05 V by the repo's generic curve. The sheet states their
+    ESR, 2 mOhm each.
+  - >-
+    rc, cc and gm are left out, as a report on one of our boards leaves them
+    out: the bench then designs its own network for a crossover at fsw/10.
+  - >-
+    fsw, current limit, soft start and reference are the sheet's typical
+    values. It gives no input voltage on these figures: 12 V is taken,
+    which its other curves state. dcr and slew are not
+    given either and are the block's defaults.
+  - >-
+    The sheet prints 3.09 kohm for the upper resistor in the schematic and 3.74
+    kohm for 1.05 V in its table; the output is taken as the 1.05 V it states.
+  - >-
+    The author had seen the design target for the load step (5 %) before this
+    was predicted, not a plot or a result.
+rows:
+  - key: dip
+    kind: step_dv
+    with: {iout: 2.25, i_lo: 0.75}
+    metric: step_dip
+    blind: 0.10173
+    scale: 1.05
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V (Fig 7-12, 0.75 to 2.25 A)
+  - key: ovs
+    kind: step_dv
+    with: {iout: 2.25, i_lo: 0.75}
+    metric: step_ovs
+    blind: 0.10115
+    scale: 1.05
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its full-load
+      level, V (Fig 7-12, 0.75 to 2.25 A)
+  - key: ripple
+    kind: ripple
+    with: {iout: 2, esr: 0.001}
+    metric: ripple
+    blind: 0.0038765
+    scale: 1.05
+    defn: >-
+      steady output ripple, peak to peak, without the switching spikes
+      (Fig 7-9, 2 A), V
+  - key: t_ss
+    kind: t_start
+    metric: t_start
+    blind: 0.00090098
+    defn: >-
+      start-up: from the output starting to rise to 90 % of its final value, s
+      (Fig 7-15, enable)

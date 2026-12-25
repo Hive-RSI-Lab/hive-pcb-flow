@@ -590,6 +590,22 @@ def test_a_second_branch_split_from_one_bank_changes_nothing(top):
         assert two[k] == pytest.approx(one[k], rel=0.03), k
 
 
+def test_a_feed_forward_capacitor_speeds_the_loop_up():
+    """Across the upper divider resistor it passes fast changes whole, so the
+    loop crosses higher and dips less; one too small to matter does nothing."""
+    p = {"topology": "buck", "vin": 24, "vout": 5.077, "iout": 3,
+         "vref": 0.596, "rtop": 100e3, "rbot": 13.3e3, "l": 10e-6,
+         "cout": 40e-6, "fsw": 400e3, "gm": 240e-6, "rc": 44.8e3,
+         "cc": 1.22e-9, "temps": [25]}
+    none = run("regulator", p)["nominal"]
+    tiny = run("regulator", {**p, "cff": 1e-15})["nominal"]
+    some = run("regulator", {**p, "cff": 75e-12})["nominal"]
+    for k in ("step_dip", "loop_fc_hz"):
+        assert tiny[k] == pytest.approx(none[k], rel=0.01), k
+    assert some["loop_fc_hz"] > 1.5 * none["loop_fc_hz"]
+    assert some["step_dip"] < 0.9 * none["step_dip"]
+
+
 def test_a_ceramic_beside_a_tantalum_takes_the_edge():
     p = {"topology": "ldo", "vin": 5, "vout": 3.3, "iout": 0.3,
          "cout": 22e-6, "esr": 2.3, "temps": [25]}

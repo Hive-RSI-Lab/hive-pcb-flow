@@ -1,0 +1,49 @@
+id: ap63203-evm
+block: regulator
+title: "AP63203 buck, 12 V to 3.3 V, 2 A"
+doc: "Diodes AP63203WU-EVM user guide, Rev. 2"
+url: https://www.diodes.com/assets/Evaluation-Boards/AP63203WU-EVM-User-Guide.pdf
+schematic: "p5 Fig 3, parts p6"
+plot: "p7 Fig 5 (ripple at 2 A)"
+qualifies: >-
+  Vendor evaluation-module guide with an oscilloscope plot of this board and
+  its schematic and parts list. The ripple is the only plot the simulator
+  can be held to: no load step, start-up or loop plot.
+group: hold
+spec:
+  topology: buck
+  mpn: AP63203WU
+  vin: 12
+  vout: 3.3
+  iout: 2
+  l: 6.8e-6
+  cout: 39.66e-6
+  fsw: 1100e3
+  ilim: 2.8
+  tss: 4.0e-3
+  cin: 10.1e-6
+notes:
+  - >-
+    cout is what sim_blocks.py gives capacitors with no curve in
+    reference/mlcc_dcbias.yaml: 2 x 22 uF 25 V 1206, 0.901 left at 3.3 V by the
+    repo's generic curve (the same for X5R and X7R; the guide says either).
+  - >-
+    rc, cc and gm are left out, as a report on one of our boards leaves them
+    out: the bench then designs its own network for a crossover at fsw/10.
+  - >-
+    fsw, current limit and soft start are the data sheet's typical values
+    (DS41326 Rev. 3-2). The guide gives no resistance for the inductor: dcr is
+    the block's default.
+  - >-
+    Written and predicted before anybody here had seen the plot or any figure
+    for its result.
+rows:
+  - key: ripple
+    kind: ripple
+    with: {iout: 2, esr: 0.002}
+    metric: ripple
+    blind: 0.0010564
+    scale: 3.3
+    defn: >-
+      steady output ripple, peak to peak, without the switching spikes
+      (p7 Fig 5, 2 A), V
