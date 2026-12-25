@@ -78,7 +78,7 @@
       "level": "abs_max",
       "min": -0.3,
       "max": 6,
-      "source": "TI LP5907 datasheet (ZHCSD40H, Rev. H Nov 2014) p.4 6.1 Absolute Maximum Ratings: 'VEN Enable input voltage ... 6 V'"
+      "source": "TI LP5907 datasheet (ZHCSD40H, Rev. H Nov 2014) p.4 6.1 Absolute Maximum Ratings: 'VEN Enable input voltage -0.3 to (VIN + 0.3 V), 6 V'"
     },
     {
       "pins": [
@@ -98,7 +98,7 @@
       "level": "abs_max",
       "min": -0.3,
       "max": 6,
-      "source": "TI LP5907 datasheet (ZHCSD40H, Rev. H Nov 2014) p.4 6.1 Absolute Maximum Ratings: 'VOUT Output voltage ... 6 V'"
+      "source": "TI LP5907 datasheet (ZHCSD40H, Rev. H Nov 2014) p.4 6.1 Absolute Maximum Ratings: 'VOUT Output voltage -0.3 to (VIN + 0.3 V), 6 V'"
     }
   ],
   "source_pdf": "TI LP5907 ultra-low-noise 250mA LDO (ZHCSD40H, Rev. H Nov 2014), 34 pages, pin map p.3 SOT-23 (DBV) 'IN 1, GND 2, EN 3, N/C 4, OUT 5'; https://datasheet.lcsc.com/datasheet/pdf/d894ffb2f5e2411caf5da6ae9a5fdf7d.pdf?productCode=C80670 sha256 b45948d0449ab80b7a44039ac2862605389b7ecf6e8c317e5d80692dc205a39d"
