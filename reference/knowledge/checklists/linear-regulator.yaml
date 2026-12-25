@@ -47,6 +47,13 @@ requires:
       tantalum on input and output (LM1117 p14/p15, AMS p4), which is a fact
       about what those pages specify, not a claim about any dielectric's
       properties
+  - class: protection
+    min_level: topology
+    note: >
+      output above input. Read the part's VOUT-to-VIN absolute maximum. If it
+      is limited (often VIN+0.3 V) and the output capacitance is much larger
+      than the input capacitance, or another load pulls the input down faster,
+      choose a part with reverse protection or put a Schottky from OUT to IN
 maturity: approved
 sources:
   - file: reference/knowledge/sources/2304140030_Advanced-Monolithic-Systems-AMS1117-3-3_C6186.pdf

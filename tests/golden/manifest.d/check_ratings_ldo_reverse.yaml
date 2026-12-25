@@ -1,0 +1,14 @@
+# Seeded fault for check_ratings' LDO reverse path (#2098).
+# Quiet twin: tests/test_check_ratings_2098.py (ordinary capacitors, a diode).
+mutants:
+  ldo-output-cap-no-diode:
+    board: blinky2
+    script: mutations/ldo_output_cap_no_diode.py
+    check: check_ratings
+    defect: >-
+      SIDECAR fault (+ an LCSC property on U2, + C6 at 100 nF): parts/C6187.json
+      limits VOUT to VIN+0.3 V, +3V3 holds 100 times the capacitance of +5V and
+      no diode goes from OUT to IN
+    expect:
+      kind: ldo_reverse_path
+      ref: U2
