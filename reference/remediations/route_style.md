@@ -33,7 +33,8 @@ chopped-up pieces (owner, from the g0-sense render and the 2026-12-21 review).
 - angle: flagged only when the heading is more than 1 degree off a multiple of 45 AND
   the far end lands more than 0.01 mm off that heading, so coordinate rounding on a short
   stub is not a finding. A short escape into a rotated part's pad can be at the pad's
-  angle on purpose; check the render before you move it.
+  angle on purpose; check the render before you move it. A bend or taper drawn as three
+  or more short pieces passes, and so does a piece wholly inside a pad or via.
 - fold: two pieces meet at less than 89 degrees with bare board in the notch between
   them, so the trace runs back beside itself. Usual cause: a trace leaves a pad at 45
   and then goes back past it. On a fast net the notch is also a short stub of extra

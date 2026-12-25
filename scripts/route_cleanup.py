@@ -35,8 +35,9 @@ emits route_edit ops:
      3). Both are counted in `loops_kept`. Without --constraints no current
      is known, so a widened rail loses its second track: pass it.
   3. SNAP (skip with --no-snap): every straight segment check_route_style
-     calls off-angle (its own `off_angle` helper) is rerouted between the
-     same endpoints on 0/90 and 45-degree legs. A segment is first cut at
+     calls off-angle (its own `off_grid` helper, so a bend drawn as short
+     chords is left alone) is rerouted between the same endpoints on 0/90
+     and 45-degree legs. A segment is first cut at
      its joints: KiCad joins two items when an anchor of one (track or arc
      end, via centre, pad centre) lies inside the other's copper, so a
      same-net anchor on the segment's centreline, away from its end caps,
@@ -139,7 +140,7 @@ sys.path.insert(0, str(SCRIPTS / "lib"))
 import sexpdata  # noqa: E402
 from shapely.geometry import LineString, Point  # noqa: E402
 
-import check_route_style as crs  # noqa: E402  (off_angle: one definition)
+import check_route_style as crs  # noqa: E402  (off_grid: one definition)
 import checklib  # noqa: E402
 import geom  # noqa: E402
 import kc  # noqa: E402
@@ -1170,8 +1171,27 @@ def find_snaps(segs, vias, pads, arcs, env: SnapEnv,
     snaps: list[dict] = []
     left: dict[str, dict] = {}
     todo = []
+    anchors: dict[tuple, list] = {}
+    for v in vias:
+        for layer in v.layers:
+            anchors.setdefault((v.net, layer), []).append(
+                Point(v.at).buffer(v.size / 2.0))
+    for pd in pads:
+        for layer in pd.layers:
+            anchors.setdefault((pd.net, layer), []).append(pd.poly)
+    for net, layer, aline, _aw in arcs:      # a joint an arc shares is taken
+        for e in (aline.coords[0], aline.coords[-1]):
+            anchors.setdefault((net, layer), []).append(
+                Point(e[0], e[1]).buffer(1e-3))
+    lines: dict[tuple, list] = {}
+    for s in segs:
+        lines.setdefault((s.net, s.layer), []).append(s)
+    # what the checker calls off-angle: not a bend drawn as short chords
+    off = {id(group[n]) for key, group in lines.items()
+           for n in crs.off_grid([(s.a, s.b, s.width, s.uuid) for s in group],
+                                 anchors.get(key, []))}
     for s in sorted(segs, key=lambda s: (s.uuid, s.layer, s.a, s.b)):
-        if not s.uuid or not crs.off_angle(s.a, s.b):
+        if not s.uuid or id(s) not in off:
             continue
         item = {"uuid": s.uuid, "net": s.net, "layer": s.layer,
                 "pos": _r4(((s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2))}
@@ -1194,19 +1214,6 @@ def find_snaps(segs, vias, pads, arcs, env: SnapEnv,
         g = fillfn(net, layer) if fillfn else None
         return [] if g is None else [p for p in getattr(g, "geoms", [g])
                                      if not p.is_empty]
-
-    anchors: dict[tuple, list] = {}
-    for v in vias:
-        for layer in v.layers:
-            anchors.setdefault((v.net, layer), []).append(
-                Point(v.at).buffer(v.size / 2.0))
-    for pd in pads:
-        for layer in pd.layers:
-            anchors.setdefault((pd.net, layer), []).append(pd.poly)
-    for net, layer, aline, _aw in arcs:      # a joint an arc shares is taken
-        for e in (aline.coords[0], aline.coords[-1]):
-            anchors.setdefault((net, layer), []).append(
-                Point(e[0], e[1]).buffer(1e-3))
 
     def jogs_made(s: Seg, path) -> int:
         """Needless jogs the legs of `path` form with the tracks at its ends."""
