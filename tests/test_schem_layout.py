@@ -2461,8 +2461,10 @@ def test_a_notes_lines_move_as_one_group(tmp_path):
 
 
 @pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
-@pytest.mark.parametrize("spoil", [None, "lint", "netlist"])
+@pytest.mark.parametrize("spoil", [None, "words", "lint", "netlist"])
 def test_closing_gaps_is_undone_on_a_lint_rise_or_a_netlist_change(tmp_path, monkeypatch, spoil):
+    """A word more is no fault: hv-inverter's smaller page printed one more
+    border letter, and that alone kept its empty columns open."""
     import schem_lint as lint
     path = _wired_tia(tmp_path / "b")
     src, before = path.read_text(encoding="utf-8"), sl.netlist(path)
@@ -2474,20 +2476,19 @@ def test_closing_gaps_is_undone_on_a_lint_rise_or_a_netlist_change(tmp_path, mon
                         [0] + [1 if axis == 0 else 0] * (len(groups) - 1))
     if spoil == "netlist":
         monkeypatch.setattr(sl, "diff_netlists", lambda a, b: ["changed"])
-    if spoil == "lint":
+    if spoil in ("lint", "words"):
         real, calls = lint.measure, []
 
         def measure(p, cli):
             m = dict(real(p, cli))
             calls.append(1)
             if len(calls) > 1:
-                k = next(k for k, v in m.items() if isinstance(v, int))
-                m[k] += 1
+                m["words" if spoil == "words" else "wire_cross"] += 1
             return m
         monkeypatch.setattr(lint, "measure", measure)
     closed = sl._close_gaps(path, path, before)
     assert sl.netlist(path) == before
-    if spoil:
+    if spoil in ("lint", "netlist"):
         assert closed == [] and path.read_text(encoding="utf-8") == src
     else:
         assert closed == ["x"] and path.read_text(encoding="utf-8") != src
