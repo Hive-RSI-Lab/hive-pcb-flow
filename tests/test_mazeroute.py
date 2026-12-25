@@ -328,6 +328,33 @@ def test_group_refuses_vias_with_no_room():
                 iterations=4)
 
 
+def test_group_rounds_do_not_add_up_via_blocks(monkeypatch):
+    """A search blocks the spot of a via too near its own route's last one.
+    The group kept those blocks from round to round, until a net with a clear
+    way was refused with "no path even with the other nets ignored"."""
+    near, search = mazeroute.rf.too_close_via, mazeroute.Router.search
+    first = []
+
+    def counted(self, gr, a, b):
+        first[:] = [True]
+        return search(self, gr, a, b)
+
+    def once_a_search(gr, path, rules):
+        if first:
+            first.clear()
+            i, j, k = path[len(path) // 2]
+            return k, j * gr.nx + i
+        return near(gr, path, rules)
+
+    monkeypatch.setattr(mazeroute.Router, "search", counted)
+    monkeypatch.setattr(mazeroute.rf, "too_close_via", once_a_search)
+    r = mazeroute.Router(_bg("group"), margin=0.2)
+    with pytest.raises(CheckError, match="still share"):    # their ends do
+        r.group([{"net": "A", "from": "3,1.5@F.Cu", "to": "3.6,1.5@B.Cu"},
+                 {"net": "B", "from": "3,1.8@F.Cu", "to": "3.6,1.8@F.Cu"}],
+                iterations=12)
+
+
 def test_ops_in_one_list_route_around_each_other():
     """A route op after a route_group sees the group's tracks."""
     flat, spans = route_edit.resolve_ops(_bg("group"), [
