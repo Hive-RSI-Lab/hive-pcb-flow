@@ -81,7 +81,9 @@ rows:
       Model: the block took a sampling Q of 1.0. The default is now 0.45, made
       from the three find bucks. This board was held back from that fix, and
       its error fell from 29 to 20 deg, then to 15 with the ceramics' own
-      curves. The rest is lag the block does not have (see gm).
+      curves. The slope ramp in TI's average model of the TPS54623 would take
+      it to 1 deg, the one in its switching model would leave it at 15
+      (MEASURED.md, the slope ramp).
     meas: 51.6
     read: 1.5
     blind: 80.788

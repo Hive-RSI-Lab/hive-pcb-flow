@@ -84,8 +84,10 @@ rows:
     meas: 42.7
     read: 0.7
     cause: >-
-      phase lag on the real board that the block has no input for, as on the
-      TPS54424 and TPS54620. Cause not found (MEASURED.md, the 77 % section).
+      in part the chip's own slope ramp, steeper than the block assumes. The
+      ones in TI's models of it and of the TPS54388 leave 16 and 24 deg
+      (MEASURED.md, the slope ramp). Neither is put in, as they disagree. The
+      rest is not found.
     defn: >-
       phase margin at that crossover, degrees
   - key: gm
