@@ -181,6 +181,7 @@ def test_the_place_gate_reports_it_and_the_judge_fails_on_it():
     assert set(_far(payload)) == {"Y1", "Y2"}
     assert {v["severity"] for v in payload["violations"]} == {"warning"}
     assert [c["ref"] for c in payload["metrics"]["crystals"]] == ["Y1", "Y2"]
-    legal = place_judge.judge_metrics(MUTANT, None, None)[0]
+    bg = place_judge.placelib.PlaceModel(MUTANT).bg
+    legal = place_judge.judge_metrics(MUTANT, None, None, bg, {})[0]
     assert legal["verdict"] == "fail" and legal["value"] == 2
     assert [w["parts"] for w in legal["worst"]] == [["U1", "Y1"], ["U1", "Y2"]]
