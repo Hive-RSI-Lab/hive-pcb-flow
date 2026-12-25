@@ -1,0 +1,139 @@
+id: tps43061-evm
+block: regulator
+title: "TPS43061 synchronous boost, 9 V to 15 V, 2 A"
+doc: "TI SLVU799A, TPS43061EVM-198"
+url: https://www.ti.com/lit/pdf/slvu799
+schematic: "p11 Fig 17, parts p12"
+plot: "p7 Fig 5 (load step) and Fig 6 (loop), p8 Fig 7 (ripple)"
+qualifies: >-
+  Vendor evaluation-module guide whose test-results chapter shows this board
+  on the bench (oscilloscope and loop-analyzer plots); full schematic and
+  parts list in the same guide.
+group: hold
+spec:
+  topology: boost
+  vin: 9
+  vout: 14.98
+  iout: 2.0
+  vref: 1.22
+  rtop: 124.05e3
+  rbot: 11.0e3
+  l: 3.3e-6
+  dcr: 0.040
+  cout: 28.15e-6
+  fsw: 750e3
+  gm: 1.1e-3
+  ro_ea: 10e6
+  rc: 7.5e3
+  cc: 0.015e-6
+  chf: 150e-12
+  ri: 0.1333
+  ilim: 7.14
+  q_sample: 1.07
+  tss: 24.4e-3
+  cin: 17.4e-6
+notes:
+  - >-
+    cout is 4 x 10 uF 25 V X5R 1210 at 15 V, 0.704 left by the repo's own
+    generic curve (scripts/lib/mlcc.py bias_fraction, typical, 25 C); cin is
+    2 of the same at 9 V, 0.868 left. The parts list names no maker, so no
+    maker's curve applies and no small-AC loss is counted. The data sheet's
+    own estimate for these four is 22 uF; it was seen and not used.
+  - >-
+    ri = 10 mohm sense (two 20 mohm in parallel) over 3/40, the gain from
+    COMP to the sense voltage in the data sheet's equation 37. ilim is the
+    71.4 mV its Figure 20 gives at 40 % duty, over 10 mohm. The sense
+    resistor is in series with the inductor, so dcr is 30 + 10 mohm.
+  - >-
+    q_sample (Ridley): the data sheet gives no slope ramp, but its Figure 20
+    shows the ramp as the fall of the current limit with duty, 12 mV per
+    period around 40 % duty (72.4 mV at 30 %, 70.0 at 50 %). Against the
+    sensed inductor slope of 27.3 mV/us at 9 V in that is mc = 1.33, Q 1.07.
+  - >-
+    esr and every other key not given here are the block's own defaults:
+    what a designer gets. ripple: esr is 4 mOhm over the number of output
+    ceramics, as eng/sim/MEASURED.md says to enter it. The step's 0.1 A/us
+    is the guide's own.
+  - >-
+    Written before the predictions: this board alone cannot take a boost's
+    phase margin off the don't-rely-on list, because the TPS55340's 47 deg
+    miss has no known cause. It can only say how often the model is right.
+  - >-
+    Not predicted: start-up (a boost's output already sits near the input
+    voltage before it starts), and the ripple in discontinuous and
+    pulse-skip mode, which the block does not model.
+  - >-
+    Written after the plots were read: the plot's load edge is 0.033 A/us,
+    not the text's 0.1; with it the block gives 0.279 and 0.284 V, so it
+    hardly matters here. The guide does not define its phase axis; it was
+    read as the phase margin.
+rows:
+  - key: fc_9v
+    kind: loop_fc
+    metric: loop_fc_hz
+    err: -0.15114
+    meas: 19300
+    read: 400
+    blind: 16383
+    defn: >-
+      0 dB crossover frequency of the measured loop gain, Hz
+  - key: pm_9v
+    kind: loop_pm
+    metric: loop_pm_deg
+    err: 3.2708
+    meas: 68.6
+    read: 1.5
+    blind: 71.871
+    defn: >-
+      phase margin at that crossover, degrees
+  - key: gm_9v
+    kind: loop_gm
+    metric: loop_gm_db
+    err: 2.9234
+    meas: 12.4
+    read: 0.4
+    blind: 15.323
+    defn: >-
+      gain margin where the phase margin reaches zero, dB
+  - key: dip_9v
+    kind: step_dv
+    with: {iout: 1.5, i_lo: 0.5, slew: 0.1e6}
+    metric: step_dip
+    err: 0.066333
+    meas: 0.27
+    read: 0.012
+    blind: 0.28791
+    scale: 14.98
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V
+  - key: ovs_9v
+    kind: step_dv
+    with: {iout: 1.5, i_lo: 0.5, slew: 0.1e6}
+    metric: step_ovs
+    err: 0.14183
+    meas: 0.257
+    read: 0.012
+    blind: 0.29345
+    scale: 14.98
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its light-load
+      level, V
+  - key: ripple_9v
+    kind: ripple
+    with: {iout: 2.0, esr: 0.001}
+    metric: ripple
+    err: -0.37841
+    meas: 0.065
+    read: 0.004
+    cause: >-
+      Input: the output capacitance. The repo's generic DC-bias curve leaves
+      28 of the 40 uF fitted; the data sheet's own design example takes 22
+      uF for the same four capacitors. With 22 the block gives 0.051 V here
+      (-22 %) and the other five numbers stay inside, with 21.0 kHz, 68.3 deg
+      and 13.1 dB. The crossover alone fits about 24 uF, the ripple about
+      17. The parts list names no maker, so no curve settles it.
+    blind: 0.040403
+    scale: 14.98
+    defn: >-
+      steady output ripple, peak to peak, without the switching spikes

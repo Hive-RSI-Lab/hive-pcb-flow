@@ -12,6 +12,8 @@ loop_fc:      {how: rel, max: 0.25, why: "fc is placed at fsw/10 with a factor o
 loop_pm:      {how: abs, max: 10.0, unit: deg, why: "45 deg is the floor, 55 the usual target"}
 loop_gm:      {how: abs, max: 4.0, unit: dB, why: "6 dB is the floor, 10 the usual target"}
 step_dv:      {how: rel, max: 0.30, why: "output capacitance is bought with about 30 % in hand"}
+# ripple was added on 2026-12-24, before any ripple was predicted or read
+ripple:       {how: rel, max: 0.30, why: "same output capacitors as step_dv, same 30 % in hand"}
 t_start:      {how: rel, max: 0.25, why: "soft-start current sources are +-20 to 30 % parts"}
 t_gap:        {how: rel, max: 0.25, why: "a rail order is set with RC or timer parts of the same spread"}
 i_inrush:     {how: rel, max: 0.30, why: "fuses and supplies are picked with at least this in hand"}

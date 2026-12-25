@@ -1,0 +1,53 @@
+id: tps25980-evm
+block: sequence
+title: "TPS25980 eFuse, 12 V hot-plug into 2 mF"
+doc: "TI SLUUCB4 (TPS25980EVM)"
+url: https://www.ti.com/lit/pdf/sluucb4
+schematic: "p3 Fig 1"
+plot: "p7 Fig 3"
+qualifies: >-
+  TI's evaluation module guide shows it as an oscilloscope capture of the
+  built board, with the test steps beside it.
+group: find
+spec:
+  vin: 12
+  rsrc: 0.05
+  cin: 0.1e-6
+  rails:
+    - {name: out, vout: 12, linear: true, dropout: 0.02, tss: 26.09e-3, cout: 2.02e-3, en: {delay: 3.0e-3}, pg_delay: 0}
+notes:
+  - >-
+    Slew rate rule, fixed for all four boards before any plot was opened: the
+    data sheet's switching table where it lists the capacitor fitted, its
+    equation where not.
+  - >-
+    Not in the table (which stops at 6800 pF), so the equation: 4600/10000 pF
+    = 0.46 V/ms, 26.1 ms for 12 V. The guide's text says 0.5 V/ms.
+  - >-
+    1800 uF added across C16 to the board's 220 uF (C3). Tolerance not given.
+    No load.
+  - >-
+    The block has no current limit. The bench supply is set to 5 A.
+  - >-
+    Seen on the plot afterwards: the plateau droops from 0.95 to 0.81 A. The
+    value scored is the middle.
+rows:
+  - key: inrush
+    kind: i_inrush
+    metric: iin_pk
+    err: 0.043927
+    meas: 0.89
+    read: 0.03
+    blind: 0.92909
+    defn: >-
+      input current while the output rises, along the ramp's plateau,
+      noise averaged; not the short spike when the supply first connects, A
+  - key: rise
+    kind: t_start
+    metric: out_rise
+    err: -0.068213
+    meas: 0.0224
+    read: 0.0003
+    blind: 0.020872
+    defn: >-
+      output from 10 to 90 % of its final value, s

@@ -7,7 +7,42 @@
 #        ComponentLibrary, TDK SEAT...), interpolated linearly, flat past
 #        the ends.
 # source: where the points came from, with the date read.
+# ac_10mv: optional, the fraction also left at 10 mVrms AC on the maker's AC
+#        curve (makers rate at 0.5 Vrms). It is what a loop, ripple or small
+#        load step sees. c_eff leaves it out; sim_blocks.py applies it to a
+#        regulator's output ceramics (mlcc.ac_fraction), and takes 0.77 for a
+#        part with no figure here. Multiplying it by the DC fraction takes
+#        the two losses as independent, which the makers do not say.
 #
 # Add a row when a review reads a part's real curve: the generic curve is a
 # +-25 % screen (lib/mlcc.py docstring), a row here is the part itself.
-parts: []
+parts:
+  # Murata 100 uF 6.3 V X5R 1210 (points digitised from the plot, p2)
+  - match: GRM32ER60J107ME20
+    curve:
+      [[0, 1.0], [0.5, 0.988], [1, 0.955], [1.5, 0.913], [1.8, 0.88], [2,
+       0.857], [2.5, 0.797], [3, 0.732], [3.3, 0.692], [4, 0.611], [5, 0.502],
+       [6, 0.417], [6.25, 0.4]]
+    ac_10mv: 0.71
+    source: https://www.farnell.com/datasheets/2048637.pdf, read 2026-12-24
+  # Samsung 47 uF 6.3 V X5R 1206
+  - match: CL31A476MQHNNN
+    curve:
+      [[0, 1.0], [0.5, 1.004], [1, 0.965], [1.8, 0.831], [2.5, 0.709], [3.3,
+       0.583], [4, 0.495], [5, 0.399], [6.3, 0.311]]
+    ac_10mv: 0.772
+    source: https://weblib.samsungsem.com/mlcc/mlcc-ec-data-sheet.do?partNumber=CL31A476MQHNNN, read 2026-12-24
+  # Samsung 100 uF 6.3 V X5R 1210
+  - match: CL32A107MQVNNN
+    curve:
+      [[0, 1.0], [0.5, 1.004], [1, 0.973], [1.8, 0.86], [2.5, 0.751], [3.3,
+       0.632], [4, 0.545], [5, 0.447], [6.3, 0.353]]
+    ac_10mv: 0.791
+    source: https://weblib.samsungsem.com/mlcc/mlcc-ec-data-sheet.do?partNumber=CL32A107MQVNNN, read 2026-12-24
+  # Samsung 47 uF 10 V X5R 1210
+  - match: CL32A476MPJNNN
+    curve:
+      [[0, 1.0], [0.5, 1.014], [1, 1.006], [1.8, 0.942], [2.5, 0.866], [3.3,
+       0.769], [4, 0.689], [5, 0.588], [6.3, 0.483], [8, 0.381], [10, 0.297]]
+    ac_10mv: 0.794
+    source: https://weblib.samsungsem.com/mlcc/mlcc-ec-data-sheet.do?partNumber=CL32A476MPJNNN, read 2026-12-24

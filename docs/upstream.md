@@ -296,6 +296,10 @@ What moved where:
   `RoutingJobScheduler.class` and `BatchAutorouter.class` too. The routes are
   the same, byte for byte, when they finish inside their time limit
   (`tests/test_fr_fixed_overlap.py`).
+- Freerouting 2.2.4 gives each tidy-up after a connection 1 s of wall clock, so
+  a slow or busy machine cuts ordinary ones short and routes the same file to a
+  different board. The overlay patches `PullTightAlgo.class` to 30 s and logs a
+  line when a tidy-up still reaches it (`tests/test_fr_fixed_overlap.py`).
 - `scripts/first_spin.py` exits 0 with `nothing_to_judge`, not 2, while a
   workspace has no `reports/first-spin/` review yet. The schematic and
   board reviewers' `reports/review-*.json`, if there, are still classed and
@@ -391,6 +395,9 @@ What moved where:
 - `scripts/board_diff.py` draws and lists what changed between two versions of
   a board. Kelvin does both (fetched by `scripts/lib/kelvin_0_2_3/fetch.sh`;
   `tests/test_board_diff.py`).
+- `scripts/check_crystal.py` and the place gate's `crystal` family
+  (`scripts/lib/crystallib.py`): a crystal over 12 mm from the chip it clocks
+  (`tests/test_check_crystal.py`).
 
 `requirements.lock`, `LICENSE` and `NOTICE` came from upstream's repo root,
 and so did `docs/failure-modes.yaml` (`bench --scorecard-corpus` maps
