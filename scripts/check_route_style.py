@@ -18,6 +18,11 @@ Styles counted per copper track (geom.load_board, every copper layer):
           multiple of 45 degrees AND whose far end lands more than LATERAL_MM
           off that nearest 45 heading (so coordinate rounding on a short
           segment is not a finding). Segments shorter than MIN_LEN_MM skip.
+ - fold:  two straight pieces that leave one joint less than FOLD_DEG apart
+          with bare board in the notch between them: the trace doubles back
+          on itself. A branch off a trace that runs on is no fold, nor are two
+          traces that fan out of one pad or via, nor a notch that other
+          copper of the net covers.
  - jog:   segments s1, s2, s3 chained through two bare joints (exactly two
           tracks of the net meet there, no pad or via) where s3 resumes s1's
           heading and the sidestep between their lines is under
@@ -29,9 +34,9 @@ Styles counted per copper track (geom.load_board, every copper layer):
  - width: a bare joint where the width changes by less than WIDTH_STEP_MM - a
           rounding remnant (0.2 into 0.201 mm), not a neck-down.
 
-Severity: `arc` and `angle` findings are ERRORS (owner, 2026-10-08: straight
-and 45-degree copper is a rule, not a preference), so they fail the verify
-gate until they are fixed or waived. `jog`, `split` and `width` are warnings
+Severity: `arc`, `angle` and `fold` findings are ERRORS (owner, 2026-10-08:
+straight and 45-degree copper is a rule, not a preference), so they fail the
+verify gate until they are fixed or waived. `jog`, `split` and `width` are warnings
 up to FEW of them on one net and layer and an ERROR past it (owner,
 2026-12-21: "lots of tiny zig zags and individual segments ... and weird
 sizes" had only ever been warnings, so a board full of them passed). Many nets with
@@ -46,8 +51,8 @@ long curve, a diff-pair net's meander - is waived per net in
 reports/verify-waivers.json ({"check": "check_route_style", "kind":
 "route_style", "net": ..., "reason": ..., "approved": ...}).
 
-Report facts: `style` = {segments, arcs, corners, off_angle, jogs, splits,
-width_steps, flagged, score}; `arcs` counts every arc and `corners` the ones
+Report facts: `style` = {segments, arcs, corners, off_angle, folds, jogs,
+splits, width_steps, flagged, score}; `arcs` counts every arc and `corners` the ones
 let through; score = 1 - flagged / (segments + arcs), 1.0 on a board with no
 tracks.
 
@@ -60,7 +65,7 @@ import math
 import sys
 from pathlib import Path
 
-from shapely.geometry import Point
+from shapely.geometry import LineString, Point
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import checklib  # noqa: E402
@@ -83,17 +88,20 @@ RADIUS_SLACK = 1.01   # a radius read back from rounded points is this near
 TANGENT_DEG = 5.0     # an arc end within this of its neighbour is tangent
 UTURN_DEG = 170.0     # past this an arc's end tangents no longer meet nearby
 CORNER_CHAIN = 2      # arcs in a row before it is a curve, not a corner
+FOLD_DEG = 89.0       # two pieces closer than this turn back on themselves ...
+FOLD_GAP_MM = 0.02    # ... if the board is bare this far past the inner corner
 FEW = 2               # jogs, splits or width steps a net may keep per layer
 BOARD_SHARE = 0.05    # of all pieces, across the board ...
 BOARD_MIN = 10        # ... and at least this many
 
-ALWAYS = ("arc", "angle")               # an error at one
+ALWAYS = ("arc", "angle", "fold")       # an error at one
 COUNTED = ("jog", "split", "width")     # an error past FEW
 
 MSG = {
     "arc": "curved track(s) that are not a rounded corner - traces run "
            "straight and at 45 degrees",
     "angle": "segment(s) off the 45-degree grid",
+    "fold": "place(s) where a trace turns back on itself",
     "jog": "needless jog(s): a sidestep smaller than the track clears nothing",
     "split": "place(s) where one straight trace is chopped into pieces",
     "width": "width change(s) too small to be meant",
@@ -241,6 +249,55 @@ def find_splits(segs: list, blocked: list, also=()) -> tuple[list, list]:
                 splits.append((k, f"a {math.dist(a, b):.2f} mm piece",
                                segs[i][3]))
     return splits, steps
+
+
+def _turn(h1: float, h2: float) -> float:
+    """Degrees between two headings, 0 to 180."""
+    return abs((h1 - h2 + 180.0) % 360.0 - 180.0)
+
+
+def find_folds(segs: list, blocked: list, fills: list, also=(),
+               bends: list = ()) -> list[tuple]:
+    """Where a trace turns back on itself: two straight pieces that leave one
+    joint less than FOLD_DEG apart, with bare board in the notch between them.
+    [(pos, detail, uuid of the shorter piece)].
+
+    A branch off a trace that runs on is no fold: some other piece leaves the
+    joint FOLD_DEG or more from both. Nor are two traces that fan out of one
+    pad or via. `fills` is the net's poured copper and `bends` the shapes
+    of its arcs; a notch they cover is no notch."""
+    jt = _Joints(segs, blocked, also)
+    out = []
+    for k, idx in jt.ends.items():
+        legs = [(i, *jt.away(i, k)) for i in dict.fromkeys(idx)]
+        legs = [(i, _heading(a, b), math.dist(a, b))
+                for i, a, b in legs if math.dist(a, b) >= MIN_LEN_MM]
+        if len(legs) < 2 or any(p.covers(Point(k)) for p in blocked):
+            continue
+        for m, (i, hi, li) in enumerate(legs):
+            for j, hj, lj in legs[:m]:
+                ang = _turn(hi, hj)
+                if not ANGLE_TOL_DEG < ang < FOLD_DEG:
+                    continue
+                if any(_turn(h, hi) >= FOLD_DEG and _turn(h, hj) >= FOLD_DEG
+                       for n, h, _l in legs if n not in (i, j)):
+                    continue
+                half = math.radians(ang / 2)
+                w = max(segs[i][2], segs[j][2]) / 2
+                d = w / math.sin(half) + FOLD_GAP_MM    # just past the corner
+                if d * math.cos(half) > min(li, lj) + w:
+                    continue        # one leg ends before the notch opens
+                ui, uj = math.radians(hi), math.radians(hj)
+                bx, by = math.cos(ui) + math.cos(uj), math.sin(ui) + math.sin(uj)
+                n = math.hypot(bx, by)
+                q = Point(k[0] + bx / n * d, k[1] + by / n * d)
+                if (any(p.covers(q) for p in (*blocked, *fills, *bends))
+                        or any(LineString(s[:2]).distance(q) <= s[2] / 2
+                               for s in segs if s[0] != s[1])):
+                    continue
+                short = i if li <= lj else j
+                out.append((k, f"turns back at {ang:.0f} deg", segs[short][3]))
+    return out
 
 
 def _circle(p0, mid, p1):
@@ -401,8 +458,11 @@ def score_board(bg) -> tuple[dict, list[dict]]:
         also = [p for pts, _w, _u in bends for p in (pts[0], pts[-1])]
         splits, steps = find_splits(segs, blocked, also)
         square, turns = square_corners(segs, bends, blocked)
+        poured = [bg.zone_fill(net, layer)]
+        round_ = [LineString(pts).buffer(w / 2) for pts, w, _u in bends]
         for style, hits in (
                 ("arc", find_curves(bends, segs, blocked)),
+                ("fold", find_folds(segs, blocked, poured, also, round_)),
                 ("jog", [(p, f"sidestep {side:.3f} mm", u)
                          for p, side, u in find_jogs(square, blocked, turns)]),
                 ("split", splits), ("width", steps)):
@@ -437,6 +497,7 @@ def score_board(bg) -> tuple[dict, list[dict]]:
     flagged = len({u or p for hits in found.values() for p, _d, u in hits})
     style = {"segments": segments, "arcs": arcs,
              "corners": arcs - counts["arc"], "off_angle": counts["angle"],
+             "folds": counts["fold"],
              "jogs": counts["jog"], "splits": counts["split"],
              "width_steps": counts["width"], "flagged": flagged,
              "score": checklib.rnd(1.0 - flagged / total, 3) if total else 1.0}

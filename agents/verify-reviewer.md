@@ -60,10 +60,11 @@ with the repo venv python. Keep output ASCII.
 - Routing style (owner: straight and 45-degree traces, rounded corners
   allowed, no zigzags or chopped-up pieces).
   `reports/checks/check_route_style.json` already scores the geometry: its
-  `style` block counts arcs, off-45 segments, needless jogs, split pieces and
-  hair-width steps, and each `route_style` finding lists the tracks (curved
-  runs and off-45 segments are errors that fail verify unless waived; the
-  others are errors past 2 on a net and layer). Do not recount those. Look at the
+  `style` block counts arcs, off-45 segments, folds (a trace that turns back
+  on itself), needless jogs, split pieces and hair-width steps, and each
+  `route_style` finding lists the tracks (curved runs, off-45 segments and
+  folds are errors that fail verify unless waived; the others are errors past
+  2 on a net and layer). Do not recount those. Look at the
   renders for what geometry cannot see: a trace wandering round a part it
   could pass straight, a bus whose members do not run parallel, a detour
   under the limit `check_detours` fails (twice the shortest route and 20 mm)

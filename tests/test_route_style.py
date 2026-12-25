@@ -9,7 +9,8 @@ one at a time and errors in number (2026-12-21); rounded corners pass:
     scores exactly 4 off-angle segments + 2 jogs      -> test_frozen_*
   - each style is caught on its own synthetic board, and its look-alike that
     must NOT be caught sits on the same board         -> test_arc_*, test_angle_*,
-                                                        test_jog_*, test_split_*
+                                                        test_jog_*, test_split_*,
+                                                        test_fold_*
   - rounded corners and tuning bumps pass, curves do not -> test_corner_*,
                                                         test_curve_*
   - small features fail in number, per net and per board -> test_few_*,
@@ -69,14 +70,14 @@ def test_frozen_golden_is_clean():
     p = _score(BLINKY)
     assert p["status"] == "pass"
     assert p["style"] == {"segments": 79, "arcs": 0, "corners": 0,
-                          "off_angle": 0, "jogs": 0, "splits": 0,
+                          "off_angle": 0, "folds": 0, "jogs": 0, "splits": 0,
                           "width_steps": 0, "flagged": 0, "score": 1.0}
 
 
 def test_frozen_bb_adc_scores_exactly():
     p = _score(BB_ADC)
     assert p["style"] == {"segments": 73, "arcs": 0, "corners": 0,
-                          "off_angle": 4, "jogs": 2, "splits": 0,
+                          "off_angle": 4, "folds": 0, "jogs": 2, "splits": 0,
                           "width_steps": 0, "flagged": 6, "score": 0.918}
     assert {(v["style"], v["severity"]) for v in p["violations"]} == {
         ("angle", "error"), ("jog", "warning")}
@@ -266,6 +267,87 @@ def test_corner_radius_at_the_limit_passes(tmp_path):
                       + _arc((210, 200), mid, at, 0.3, "limit")
                       + _seg(at, end, 0.3, "out")))
     assert _hits(p, "arc") == []
+
+
+def _fold(x, y, uid, w=0.2):
+    """Two 2 mm pieces meeting at 45 degrees at (x, y), both going left: the
+    bend a trace makes when it leaves a pad and runs back past it."""
+    return (_seg((x - 2, y - 2), (x, y), w, uid + "1")
+            + _seg((x, y), (x - 3, y), w, uid + "2"))
+
+
+def _via(x, y, uid, net="+5V"):
+    return (f'\t(via (at {x} {y}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu")'
+            f' (net "{net}") (uuid "{uid}"))\n')
+
+
+def test_fold_is_an_error_at_one(tmp_path):
+    p = _score(_board(tmp_path, _fold(205, 300, "f")))
+    v, = [v for v in p["violations"] if v["style"] == "fold"]
+    assert (v["severity"], v["kind"], v["net"]) == ("error", "route_style", "+5V")
+    assert v["items"] == [{"msg": "turns back at 45 deg", "pos": [205.0, 300.0],
+                           "uuid": "f1"}]
+    assert p["style"]["folds"] == 1 and p["status"] == "violations"
+
+
+def test_fold_sharper_and_near_square_are_caught(tmp_path):
+    # 30 degrees, and 80 degrees; both are off-angle pieces as well
+    def leg(x, y, deg, uid):
+        t = math.radians(deg)
+        return _seg((x, y), (round(x + 3 * math.cos(t), 4),
+                             round(y + 3 * math.sin(t), 4)), 0.2, uid)
+    p = _score(_board(tmp_path, leg(205, 310, 0, "a") + leg(205, 310, 30, "b")
+                      + leg(215, 310, 0, "c") + leg(215, 310, 80, "d")))
+    assert [(it["pos"], it["msg"]) for it in _hits(p, "fold")] == [
+        ([205.0, 310.0], "turns back at 30 deg"),
+        ([215.0, 310.0], "turns back at 80 deg")]
+
+
+def test_fold_look_alikes_pass(tmp_path):
+    square = (_seg((200, 320), (205, 320), uid="q1")
+              + _seg((205, 320), (205, 325), uid="q2"))
+    obtuse = (_seg((210, 320), (215, 320), uid="o1")
+              + _seg((215, 320), (218, 323), uid="o2"))
+    # a 45-degree branch off a trace that runs straight on
+    branch = (_seg((220, 320), (225, 320), uid="b1")
+              + _seg((225, 320), (230, 320), uid="b2")
+              + _seg((225, 320), (228, 323), uid="b3"))
+    # two traces that fan out of one via
+    fan = _fold(240, 320, "v") + _via(240, 320, "via1")
+    # the second piece never gets out from under the first
+    stub = (_seg((245, 320), (250, 320), 0.5, "s1")
+            + _seg((250, 320), (249.8, 320.2), 0.5, "s2"))
+    p = _score(_board(tmp_path, square + obtuse + branch + fan + stub))
+    assert _hits(p, "fold") == [] and p["style"]["folds"] == 0
+
+
+def test_fold_filled_by_other_copper_of_the_net_passes(tmp_path):
+    zone = ('\t(zone (net "{net}") (layer "B.Cu") (uuid "{uid}")\n'
+            '\t\t(connect_pads yes (clearance 0.2)) (min_thickness 0.2)\n'
+            '\t\t(fill yes)\n'
+            '\t\t(polygon (pts (xy {x0} 325) (xy {x1} 325) (xy {x1} 332)'
+            ' (xy {x0} 332)))\n'
+            '\t\t(filled_polygon (layer "B.Cu") (pts (xy {x0} 325)'
+            ' (xy {x1} 325) (xy {x1} 332) (xy {x0} 332))))\n')
+    own = _fold(205, 330, "p") + zone.format(net="+5V", uid="z1", x0=200, x1=207)
+    by_track = _fold(215, 330, "t") + _seg((214.7, 329.7), (212, 329.7), 0.6, "t3")
+    by_via = _fold(225, 330, "h") + _via(224.5, 329.8, "via2")
+    p = _score(_board(tmp_path, own + by_track + by_via))
+    assert _hits(p, "fold") == []
+    # the same pour on another net fills nothing: the notch is still there
+    p = _score(_board(tmp_path, _fold(205, 330, "p") + zone.format(
+        net="GND", uid="z2", x0=200, x1=207)))
+    assert [it["uuid"] for it in _hits(p, "fold")] == ["p1"]
+
+
+def test_fold_rounded_corners_and_bumps_pass(tmp_path):
+    p = _score(_board(tmp_path, _corner(205, 340, 1.0)
+                      + _seg((220, 340), (222, 340), uid="m1")
+                      + _seg((222, 340), (222, 341), uid="m2")
+                      + _seg((222, 341), (223, 341), uid="m3")
+                      + _seg((223, 341), (223, 340), uid="m4")
+                      + _seg((223, 340), (225, 340), uid="m5")))
+    assert _hits(p, "fold") == []
 
 
 def _stairs(n, y, x=200.0, w=0.25, net="+5V"):
