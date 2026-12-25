@@ -118,7 +118,7 @@ def test_a_lossy_deck_has_sheets_and_a_conductivity():
     xml = csx.xml()
     assert "<ConductingSheet" in xml and 'Conductivity="58000000.0"' in xml
     kappa = 2 * math.pi * 2.4e9 * em.EPS0 * 4.4 * 0.02
-    assert f'Kappa="{round(kappa, 12)!r}"' in xml
+    assert f'Kappa="{em._val(kappa)}"' in xml
 
 
 def test_a_feed_with_no_ground_under_it_is_refused():
