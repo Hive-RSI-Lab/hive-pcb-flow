@@ -22,7 +22,14 @@ Active level (polarity):
    only pull at the level that turns the part off (an ESP32 module's EN
    with its pull-up drawn to ground). One pulled on is an always-on strap
    and is quiet. So is a part with a second enable pin (a spare channel is
-   often held off on purpose) and a plain PD or SHDN pulled high.
+   often held off on purpose) and a plain PD or SHDN pulled high. An
+   input pin tied straight to the rail or ground that turns its part off
+   counts too, and so does pin 19 of a 20-pin 74x245 or 74x3245 tied to a
+   supply: it is an active-low output enable whatever the symbol calls it.
+ - idle_pull_asserted also covers a line something does drive, when its
+   only pull is to ground and low is the level it must not rest at: an
+   active-low chip select (the part is selected until firmware runs), or
+   an I2C line two parts share (it can never go high).
  - latch_enable_held: a latch or shift register's latch-enable, strobe
    or storage clock held where its outputs never update: tied to a rail,
    or held by its only pull with nothing to drive it. The level comes
@@ -448,8 +455,9 @@ def polarity(nets, comps, comp_pins, rails, h):
         nets_here = sorted({n for n, _ in ms})
         yield from _pin_mismatch(root, pins, how.get(root, []), nets_here)
         yield from _name_mismatch(pins, nets_here)
-    for hit in _idle_pull(nets, comps, comp_pins, rails, h):
-        yield hit
+    yield from _idle_pull(nets, comps, comp_pins, rails, h)
+    yield from _tied_off(nets, comps, comp_pins, rails, h)
+    yield from _driven_pull_down(nets, comps, comp_pins, rails, h)
     yield {"checked": checked}
 
 
@@ -647,6 +655,76 @@ def _idle_pull(nets, comps, comp_pins, rails, h):
                    "level": level, "pin": m,
                    "pulls": pulls_dn if idle == "low" else pulls_up,
                    "ods": ods}
+
+
+# 20-pin bus transceivers and switches: pin 19 is the output enable, active
+# low (TI SN74HC245 SCLS131, SN74CB3T3245 SCDS136 pin tables). The stock
+# symbols draw it as a plain CE.
+_XCVR = re.compile(r"74[A-Z]{1,6}(?:3T)?3?245(?![0-9])", re.I)
+
+
+def _tied_off(nets, comps, comp_pins, rails, h):
+    """An enable input tied straight to the level that turns its part off."""
+    for net, ms in sorted(nets.items()):
+        ground = h["is_ground"](net)
+        if not ground and not rails.get(net, 0) > 0:
+            continue
+        idle = "low" if ground else "high"
+        for m in ms:
+            comp = comps.get(m["ref"]) or {}
+            if h["base_type"](m.get("pintype")) != "input" or comp.get("dnp"):
+                continue
+            if m["pin"] == "19" and len(comp_pins.get(m["ref"], {})) <= 20 \
+                    and _XCVR.search(str(comp.get("value") or "")):
+                kind, level = "oe", "low"
+            else:
+                full = name_level_full(m.get("pinfunction") or "")
+                if not full or full[0] != "enable" or (
+                        full[1] == "low" and not full[2]) or \
+                        not _only_enable(m, comp_pins, nets):
+                    continue
+                kind, level = full[:2]
+            if level != idle:
+                yield {"rule": "enable_held_off", "net": net, "kind": kind,
+                       "level": level, "idle": idle, "pin": m, "ods": [],
+                       "pulls": []}
+
+
+def _driven_pull_down(nets, comps, comp_pins, rails, h):
+    """A chip select or I2C line whose only pull is to ground, on a line a
+    chip drives."""
+    for net, ms in sorted(nets.items()):
+        if net in rails or h["is_ground"](net):
+            continue
+        down, up = [], False
+        for m in ms:
+            rp = comp_pins.get(m["ref"], {})
+            if h["part_kind"](m["ref"]) != "R" or len(rp) != 2 or \
+                    (comps.get(m["ref"]) or {}).get("dnp"):
+                continue
+            far = next((n for p, n in rp.items() if p != m["pin"]), None)
+            if far and h["is_ground"](far):
+                down.append((m["ref"], far))
+            elif far in rails:
+                up = True
+        if not down or up:
+            continue
+        chips = [m for m in ms if re.match(r"(U|IC)\d", m["ref"])]
+        i2c = [m for m in chips if any(
+            re.fullmatch(r"(SDA|SCL)\d?", n.upper())
+            for n, _ in _segments(m.get("pinfunction") or ""))]
+        hit = {"rule": "idle_pull_asserted", "net": net, "level": "low",
+               "pulls": down, "ods": [], "probes": [], "driven": True}
+        if len({m["ref"] for m in i2c}) > 1:
+            yield {**hit, "kind": "i2c", "pin": i2c[0]}
+            continue
+        for m in chips:
+            full = name_level_full(m.get("pinfunction") or "")
+            if full and full[:2] == ("select", "low") and \
+                    h["base_type"](m.get("pintype")) == "input" and any(
+                        h["base_type"](x.get("pintype")) in _DRIVE_TYPES
+                        for x in chips if x["ref"] != m["ref"]):
+                yield {**hit, "kind": "select", "pin": m}
 
 
 # ------------------------------------------------------- latch enables

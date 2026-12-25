@@ -285,12 +285,13 @@ schematic-level structural problems BEFORE board work starts:
    judged. Fact switched_loads_checked.
  - polarity_mismatch (error; a warning for interrupts and for a reset or
    power-good into an enable), polarity_net_name (warning),
-   idle_pull_asserted (error), enable_held_off (warning): a
+   idle_pull_asserted (error; a warning for a driven chip select or I2C
+   line pulled to ground), enable_held_off (warning): a
    control signal's active level across a connection (a reset output
    asserting low into a reset input asserting high, directly, through a
    0 ohm rename or a translator channel; a net named active-low on pins
    that assert high; a reset held asserted, or an enable held off, by its
-   only pull). Class 14
+   only pull or tied there). Class 14
    of the gaps list; lib/signal_domains.py; fact polarity_pins_checked.
  - latch_enable_held (error): a latch or shift register's latch-enable,
    strobe or storage clock (74x573 LE, 74x595 RCLK, 4094 STR, 74x165
@@ -5273,6 +5274,17 @@ def _signal_rules(v, vt, not_judged, nets, comps, comp_pins, rails,
               f"the name or the part is wrong; firmware or the next "
               f"designer reading the name will get the level backwards",
               kind_of=hit["kind"])
+        elif hit["rule"] == "idle_pull_asserted" and hit.get("driven"):
+            m = hit["pin"]
+            pulls = ", ".join(f"{r} to {n}" for r, n in hit["pulls"])
+            why = ("an I2C line has to rest high, so no part can use the bus"
+                   if hit["kind"] == "i2c" else "low selects the part, so it "
+                   "is selected until firmware drives the line")
+            v("warning", "idle_pull_asserted", hit["net"], [m["ref"]],
+              f"the only pull on '{hit['net']}' ({pulls}) holds {m['ref']} "
+              f"{m.get('pinfunction')} (pin {m['pin']}) low: {why}. Pull it "
+              f"up to the part's supply", at=[f"{m['ref']}.{m['pin']}"],
+              kind_of=hit["kind"])
         elif hit["rule"] == "idle_pull_asserted":
             m = hit["pin"]
             pulls = ", ".join(f"{r} to {n}" for r, n in hit["pulls"])
@@ -5291,11 +5303,13 @@ def _signal_rules(v, vt, not_judged, nets, comps, comp_pins, rails,
         elif hit["rule"] == "enable_held_off":
             m = hit["pin"]
             pulls = ", ".join(f"{r} to {n}" for r, n in hit["pulls"])
+            held = (f"nothing on '{hit['net']}' can take it there: its only "
+                    f"pull ({pulls}) holds it {hit['idle']}" if pulls else
+                    f"it is tied to '{hit['net']}'")
             v("warning", "enable_held_off", hit["net"], [m["ref"]],
               f"{m['ref']} {m.get('pinfunction')} (pin {m['pin']}) turns the "
-              f"part on when it is {hit['level']}, but nothing on "
-              f"'{hit['net']}' can take it there: its only pull ({pulls}) "
-              f"holds it {hit['idle']}, so the part never turns on. Pull it "
+              f"part on when it is {hit['level']}, but {held}, so the part "
+              f"never turns on. {'Pull' if pulls else 'Tie'} it "
               f"to the other side, or say in the design notes that it is off "
               f"on purpose", at=[f"{m['ref']}.{m['pin']}"],
               kind_of=hit["kind"])
