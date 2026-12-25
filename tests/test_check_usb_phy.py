@@ -214,6 +214,53 @@ def test_bare_typec_sink_needs_5k1_on_each_cc(tmp_path):
     assert _kinds(p) == ["usb_cc_rd_tolerance", "usb_cc_rd_value"]
 
 
+def _tied(rd="5.1k", to="GND", link=None):
+    """The bare sink with CC1 and CC2 on one net and one resistor, or with
+    a `link` part between two CC nets and the resistor on the first."""
+    comps, nets = _typec(rd=(rd, None))
+    nets["GND"].remove(("R10", "2", ""))
+    nets[to].append(("R10", "2", ""))
+    if link:
+        ref, value = link
+        comps[ref] = value
+        nets["/CC1"].append((ref, "1", ""))
+        nets["/CC2"].append((ref, "2", ""))
+    else:
+        nets["/CC1"] += nets.pop("/CC2")
+    return comps, nets
+
+
+def test_cc_pins_sharing_one_rd_fail(tmp_path):
+    # #2232: one 5.1 k read right twice, and a marked cable gets no VBUS
+    p = _run(tmp_path, *_tied())
+    assert _kinds(p) == ["usb_cc_tied"]
+    v = p["violations"][0]
+    assert v["severity"] == "error" and v["refs"] == ["J1", "R10"]
+    assert "CC1 and CC2 are joined (/CC1) and share R10" in v["msg"]
+    # a source's one Rp for both pins, and a 0R between two CC nets
+    assert _kinds(_run(tmp_path, *_tied("56k", "VBUS"))) == ["usb_cc_tied"]
+    p = _run(tmp_path, *_tied(link=("R30", "0R")))
+    assert _kinds(p) == ["usb_cc_tied"]
+    # joined with no resistor at all is one finding, not two missing Rd
+    comps, nets = _typec(rd=None)
+    nets["/CC1"] += nets.pop("/CC2")
+    assert _kinds(_run(tmp_path, comps, nets)) == ["usb_cc_tied"]
+
+
+def test_cc_pins_not_joined_are_not_tied(tmp_path):
+    # both open on a data-only port, two pads of one CC pin, and a solder
+    # jumper that may be left open
+    comps, nets = _typec(rd=None)
+    for i, pin in ((1, "A5"), (2, "B5")):
+        nets[f"unconnected-(J1-CC{i}-Pad{pin})"] = nets.pop(f"/CC{i}")
+    assert "usb_cc_tied" not in _kinds(_run(tmp_path, comps, nets))
+    comps, nets = _typec()
+    nets["/CC1"].append(("J1", "A5B", "CC1_A5B"))
+    assert "usb_cc_tied" not in _kinds(_run(tmp_path, comps, nets))
+    p = _run(tmp_path, *_tied(link=("JP1", "SolderJumper_2_Open")))
+    assert "usb_cc_tied" not in _kinds(p)
+
+
 def test_ch224_internal_rd_and_doubled_rd(tmp_path):
     assert _kinds(_run(tmp_path, *_typec("CH224K", rd=None))) == []
     p = _run(tmp_path, *_typec("CH224A", rd=("5.1k", "5.1k")))

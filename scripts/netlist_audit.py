@@ -553,7 +553,8 @@ def parse_netlist(path: Path | str) -> dict:
     formatting both parse (sexpdata, not regex - kicad-cli 10 pretty-prints
     netlists). unit_pins (kicad 10 per-comp units block) is the placed
     instance's own pin inventory; libparts is the shared per-symbol union
-    (all units) used as the fallback."""
+    (all units) used as the fallback. A part of several units also carries
+    units, [(name, [pin])] from the same block."""
     p = Path(path)
     try:
         with open(p, encoding="utf-8") as fh:
@@ -614,12 +615,13 @@ def parse_netlist(path: Path | str) -> dict:
                                            _atom(src[0], "part") or "")
                 if _atom(src[0], "description"):
                     comps[ref]["libdesc"] = _atom(src[0], "description")
-            unit_pins: set[str] = set()
-            for ub in _kids(c, "units"):
-                for u in _kids(ub, "unit"):
-                    unit_pins |= _pin_nums(u)
+            groups = [(_atom(u, "name") or "", sorted(_pin_nums(u)))
+                      for ub in _kids(c, "units") for u in _kids(ub, "unit")]
+            unit_pins = {p for _, pins in groups for p in pins}
             if unit_pins:
                 comps[ref]["unit_pins"] = sorted(unit_pins)
+            if len(groups) > 1:
+                comps[ref]["units"] = groups
     libparts: dict[tuple, set] = {}
     libpart_pins: dict[tuple, dict] = {}
     for blk in _kids(data, "libparts"):
@@ -764,6 +766,13 @@ def _symmetric_swaps(nets: dict) -> dict[tuple[str, str], list[dict]]:
             for m in nets[name]:
                 func = m.get("pinfunction") or ""
                 other = read(func)
+                # both of the part's CC pins on this net: joined, not
+                # crossed (check_usb_phy usb_cc_tied names it, #2232)
+                if pair == "cc" and any(
+                        n["ref"] == m["ref"]
+                        and read(n.get("pinfunction") or "") == side
+                        for n in nets[name]):
+                    continue
                 if other and other != side:
                     out.setdefault((m["ref"], pair), []).append(
                         {"net": name, "pin": m["pin"], "function": func})

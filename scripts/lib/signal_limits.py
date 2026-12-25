@@ -83,26 +83,53 @@ def _pin_role(p) -> tuple[str, str] | None:
     return None
 
 
+_KEY = {"+": "inp", "-": "inn", "out": "out"}
+
+
+def has_amp_inputs(c) -> bool:
+    """The part has a + and a - input pin, paired with an output or not."""
+    return {"+", "-"} <= {(_pin_role(p) or ("",))[0]
+                          for p in c["pins"].values()}
+
+
+def amp_unit_pins(c) -> list[dict]:
+    """[{unit, inp, inn, out}] (pin numbers) of an op-amp-shaped part.
+
+    KiCad names every amplifier's pins + and - and leaves the output's name
+    empty, so a dual's or quad's pins are told apart by the symbol's units
+    (`c["units"]`, [(name, [pin])], written by KiCad 10's export), and by the
+    standard package pin numbers in a netlist without them."""
+    roles = {pin: r for pin, p in c["pins"].items() if (r := _pin_role(p))}
+    clash = len(set(roles.values())) < len(roles)
+    units: dict[str, dict] = {}
+    groups = [(name, [p for p in pins if p in roles])
+              for name, pins in c.get("units") or []]
+    groups = [(name, pins) for name, pins in groups if pins]
+    if len(groups) > 1 and not any(u for _, u in roles.values()):
+        for name, pins in groups:
+            got = {_KEY[roles[p][0]]: p for p in pins}
+            if len(got) == len(pins) == 3:
+                units[name] = got
+    if units:
+        pass
+    elif clash:
+        top = max((int(p) for p in c["pins"] if p.isdigit()), default=0)
+        # an exposed pad is numbered one past the package's own pins
+        for i, trio in enumerate(STD_UNITS.get(top) or
+                                 STD_UNITS.get(top - 1) or []):
+            if [roles.get(p, ("",))[0] for p in trio] == ["+", "-", "out"]:
+                units["ABCD"[i]] = dict(zip(("inp", "inn", "out"), trio))
+    else:
+        for pin, (role, u) in roles.items():
+            units.setdefault(u, {})[_KEY[role]] = pin
+    return [{"unit": u, **d} for u, d in sorted(units.items()) if len(d) == 3]
+
+
 def amp_units(c) -> list[dict]:
     """[{unit, inp, inn, out}] (nets) of an op-amp-shaped part."""
-    roles = {pin: _pin_role(p) for pin, p in c["pins"].items()}
-    units: dict[str, dict] = {}
-    named = [(pin, r) for pin, r in roles.items() if r]
-    clash = len({r for _, r in named}) < len(named)
-    if clash:
-        # KiCad's dual: every unit's pins are + - and ~, told apart by number
-        for i, trio in enumerate(STD_UNITS.get(max(
-                (int(p) for p in c["pins"] if p.isdigit()), default=0), [])):
-            if [((roles.get(p) or ("",))[0]) for p in trio] == \
-                    ["+", "-", "out"]:
-                units["ABCD"[i]] = dict(zip(
-                    ("inp", "inn", "out"),
-                    (c["pins"][p]["net"] for p in trio)))
-    else:
-        for pin, (role, u) in named:
-            key = {"+": "inp", "-": "inn", "out": "out"}[role]
-            units.setdefault(u, {})[key] = c["pins"][pin]["net"]
-    return [{"unit": u, **d} for u, d in sorted(units.items()) if len(d) == 3]
+    return [{"unit": u["unit"], **{k: c["pins"][u[k]]["net"]
+                                   for k in ("inp", "inn", "out")}}
+            for u in amp_unit_pins(c)]
 
 
 def _supply(c, ctx) -> tuple[float, float, str, str] | None:

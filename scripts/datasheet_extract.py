@@ -67,8 +67,12 @@ reads the PDF pages); this script owns the deterministic half:
   --render-all      with --render: render every page with a drawing word,
                     general or not (the rule before #1333); --part is then
                     ignored.
-  --validate FILE   validate a candidate extraction against the schema.
-                    exit 0 = valid, 1 = schema violations, 2 = unreadable.
+  --validate FILE   validate a candidate extraction against the schema, and
+                    hold each limit in pin_ratings and uvlo to the datasheet
+                    line its own `source` quotes: a number the line does not
+                    print is an error (#2234). A limit whose source quotes no
+                    line is listed under not_judged.
+                    exit 0 = valid, 1 = violations, 2 = unreadable.
   --schema          print the JSON Schema (single source of truth).
   --app-note FILE   U4 variant: same PDF handling, but the grounding payload
                     carries the KNOWLEDGE RECORD schema + template
@@ -107,6 +111,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 _POS = {"type": "number", "exclusiveMinimum": 0}
@@ -1508,6 +1513,64 @@ def do_implications(args) -> tuple[dict, int]:
             "status": "pass", "needs": needs, "candidates": ranked}, 0
 
 
+# A record's `source` cites the page, then copies the row in quotes. Judged
+# from the first quote mark on, so a table read column by column can name its
+# number after the row ("'CL05B104KO5NNN' 100nF, Rated Voltage column 16"),
+# while the page and revision in front can't stand in for the number.
+_QUOTE_FROM = re.compile(r"(?<!\w)['\"\u2018\u201c](?=\S).*", re.S)
+_LIMIT_FIELDS = {"pin_ratings": ("min", "max"), "uvlo": ("rising_max_v",)}
+_LIMIT_UNITS = {"voltage": "V", "current": "A", "power": "W"}
+
+
+def _limit_number(v) -> float | None:
+    """The number a limit prints: 42, "42 V", or the offset in "VIN+0.3".
+    None for a pin's name alone, a zero (rarely printed) and a non-number."""
+    if isinstance(v, (int, float)):
+        return abs(float(v)) or None
+    m = re.fullmatch(r"\s*[-+\u00b1]?\s*(\d+(?:\.\d+)?)\s*[VAW]?\s*", str(v)) \
+        or re.search(r"[-+]\s*(\d+(?:\.\d+)?)\s*[VAW]?\s*$", str(v))
+    return (float(m.group(1)) or None) if m else None
+
+
+def _line_prints(num: float, line: str, unit: str) -> bool:
+    """Does the quoted line print num, in unit or in a prefix of it the line
+    itself uses (0.3 is in "300 mV", 300 is not in "0.3 V")?"""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from part_rows import numbers
+    t = unicodedata.normalize("NFKC", line)
+    seen = {n for s in (t, re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", t),
+                        re.sub(r"(?<=\d),(?=\d)", ".", t)) for n in numbers(s)}
+    scales = [1.0] + [s for p, s in (("k", 1e-3), ("m", 1e3), ("[u\u03bc]", 1e6),
+                                     ("n", 1e9))
+                      if re.search(rf"(?<![A-Za-z]){p}{unit}(?![A-Z]*[a-z])", t)]
+    return any(abs(num * s - n) <= 1e-9 * max(1.0, n)
+               for s in scales for n in seen)
+
+
+def unquoted_limits(data: dict) -> tuple[list[dict], list[str]]:
+    """(errors, not judged): each limit whose number its own quoted line does
+    not print, and the paths of the limits whose source quotes no line."""
+    errors, silent = [], []
+    for table, fields in _LIMIT_FIELDS.items():
+        for i, row in enumerate(data.get(table) or []):
+            unit = _LIMIT_UNITS.get(row.get("kind") or "voltage", "V")
+            line = _QUOTE_FROM.search(row.get("source") or "")
+            for f in fields:
+                num = _limit_number(row[f]) if f in row else None
+                if num is None:
+                    continue
+                if line is None:
+                    silent.append(f"{table}/{i}/{f}")
+                elif not _line_prints(num, line.group(0), unit):
+                    errors.append({
+                        "path": f"{table}/{i}/{f}",
+                        "msg": f"{f} {row[f]} of {', '.join(row['pins'])} is "
+                               f"not in the line it quotes: {line.group(0)[:200]}"
+                               f" - read the row again, or quote the line that "
+                               f"gives it"})
+    return errors, silent
+
+
 def do_validate(args) -> tuple[dict, int]:
     import jsonschema
     path = Path(args.validate)
@@ -1520,19 +1583,27 @@ def do_validate(args) -> tuple[dict, int]:
         return {"script": "datasheet_extract", "status": "error",
                 "error": f"{path} is not valid JSON: {exc}"}, 2
     validator = jsonschema.Draft202012Validator(DATASHEET_SCHEMA)
-    errors = sorted(validator.iter_errors(data), key=lambda e: list(e.path))
+    errors = [{"path": "/".join(str(p) for p in e.path), "msg": e.message}
+              for e in sorted(validator.iter_errors(data),
+                              key=lambda e: list(e.path))]
+    silent: list[str] = []
+    if not errors:
+        errors, silent = unquoted_limits(data)
+    not_judged = {"not_judged": [{
+        "check": "limit_in_its_quote", "at": silent,
+        "why": "the row's source quotes no datasheet line to hold the number "
+               "to: add the line, in quotes, after the page"}]} if silent else {}
     if not errors:
         return {"script": "datasheet_extract", "status": "pass",
                 "file": str(path), "mpn": data.get("mpn"),
                 "pins": len(data.get("pinout", [])),
-                "has_land_pattern": "land_pattern" in data}, 0
+                "has_land_pattern": "land_pattern" in data, **not_judged}, 0
     return {
         "script": "datasheet_extract",
         "status": "invalid",
         "file": str(path),
         "error_count": len(errors),
-        "errors": [{"path": "/".join(str(p) for p in e.path), "msg": e.message}
-                   for e in errors],
+        "errors": errors, **not_judged,
     }, 1
 
 

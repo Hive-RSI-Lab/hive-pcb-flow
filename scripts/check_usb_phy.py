@@ -66,6 +66,10 @@ Findings:
                          in parallel, or a wrong value)
   usb_cc_rd_tolerance    warning: CC's Rd inside +/-20% but outside +/-10%
                          (attaches, but can't read the source's current)
+  usb_cc_tied            error: CC1 and CC2 of one connector joined on one
+                         net (one Rd for both): a cable with a chip in it
+                         loads the other CC pin, so the source never sees a
+                         sink. A source's two Rp joined fail the same way
   usb_cc_unknown         warning: an IC on CC the file doesn't know, so its
                          internal Rd can't be counted
   usb_pd_sink_switch_unused  warning: a PD sink controller's power-path
@@ -131,6 +135,11 @@ USB_SRC = ("USB 2.0 Pull-up/pull-down resistors ECN, section 7.1.5.1: "
 TYPEC_SRC = ("USB Type-C R2.5 Table 4-28: Rd 5.1 kohm +/-20% to attach, "
              "+/-10% to read the source's current, the total into the CC "
              "pin including internal resistance")
+
+CC_TIED_SRC = ("USB Type-C figure 4-5 (a sink's Rd on each CC pin, a powered "
+               "cable's Ra on the other); the Raspberry Pi 4's first boards: "
+               "hackaday.com/2019/07/16/"
+               "exploring-the-raspberry-pi-4-usb-c-issue-in-depth")
 
 
 def load_kb(path: Path = KB_YAML) -> dict:
@@ -605,6 +614,22 @@ def check_data(board, bg, kb, conns) -> tuple[list, list]:
     return viols, facts
 
 
+def cc_tied(board, cref, reads) -> tuple[list, str] | None:
+    """([pins], net group) when two CC pins of one connector are the same
+    net, or are joined through a series resistor or 0R link; None when each
+    has its own. Two pads of one CC pin (same name) aren't two pins, and a
+    solder jumper between the two isn't read as closed."""
+    live = [r for r in reads if not board.unconnected(r[2])]
+    for i, a in enumerate(live):
+        for b in live[i + 1:]:
+            if a[1] == b[1] and a[1] != "CC":
+                continue
+            if a[2] == b[2] or (b[2] in a[3]["groups"]
+                                and not a[3]["jumpers"]):
+                return [a[0], b[0]], a[2]
+    return None
+
+
 def check_cc(board, bg, kb, cref, c) -> tuple[list, list]:
     bus = kb["usb_bus"]
     nominal = bus["cc_rd_ohm"]
@@ -627,6 +652,27 @@ def check_cc(board, bg, kb, cref, c) -> tuple[list, list]:
             elif row["rd"] == "internal":
                 inside.append((ent, row))
         reads.append((pin, name, g, w, rp, rd, inside, unknown))
+    tied = cc_tied(board, cref, reads)
+    if tied:
+        # the Rd arithmetic below reads each pin alone, so one resistor
+        # looks right twice: the joined pins are the whole finding (#2232)
+        pins, g = tied
+        label = " and ".join(board.pins[cref][p]["name"] or p for p in pins)
+        w = next(r[3] for r in reads if r[0] == pins[0])
+        rs = sorted({p["ref"] for p in w["pulls"]})
+        one = f" and share {', '.join(rs)}" if rs else ""
+        viols.append(checklib.violation(
+            SCRIPT, "error", pad_pos(bg, cref, pins[0]), None,
+            board.label(g), [cref, *rs],
+            f"{cref} {label} are joined ({board.label(g)}){one}. A plain "
+            "cable uses one CC pin and works. A cable with a marker chip "
+            "has its own Ra (about 1 k to ground) on the other pin, in "
+            "parallel with the 5.1 k, so the source reads an audio adapter "
+            "and keeps VBUS off. Give each CC pin its own net and its own "
+            f"resistor (5.1 k to GND on a sink). {CC_TIED_SRC}", SOURCE,
+            kind="usb_cc_tied", pin=label, pins=pins))
+        return viols, [{"connector": cref, "pins": pins,
+                        "net": board.label(g), "tied": True}]
     if any(r[4] for r in reads):
         return [], [{"connector": cref, "role": "source or DRP (Rp on CC)"}]
     for pin, name, g, w, rp, rd, inside, unknown in reads:

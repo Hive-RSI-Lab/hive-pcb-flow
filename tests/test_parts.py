@@ -806,6 +806,66 @@ def test_datasheet_validate_pitches_mm(tmp_path, capsys):
     assert code == 1
 
 
+def _limit(tmp_path, capsys, name="v", table="pin_ratings", **row):
+    row = {"pins": ["VIN"], **row}
+    ds = {"mpn": "X", "pinout": [], table: [row]}
+    return run_main(datasheet_extract, ["--validate", str(write_ds(tmp_path, ds))],
+                    tmp_path, capsys, name=name)
+
+
+def test_datasheet_validate_holds_a_limit_to_its_own_quote(tmp_path, capsys):
+    # #2234: 42 V recorded beside a line that says 30 V passed. The page
+    # number and the revision in front of the quote don't count as the 42
+    src = "ACME X1 Rev 42 p.42 Absolute Maximum Ratings: 'VIN -0.3 30 V'"
+    code, p = _limit(tmp_path, capsys, min=-0.3, max=42, source=src)
+    assert code == 1 and p["status"] == "invalid" and p["error_count"] == 1
+    assert p["errors"][0]["path"] == "pin_ratings/0/max"
+    assert "42" in p["errors"][0]["msg"] and "VIN -0.3 30 V" in p["errors"][0]["msg"]
+    code, p = _limit(tmp_path, capsys, name="ok", min=-0.3, max=30, source=src)
+    assert code == 0 and "not_judged" not in p
+    # an undervoltage threshold is held to its line the same way
+    src = "ACME X1 p.6: 'VDD UVLO rising 3.8 4.2 4.6 V'"
+    assert _limit(tmp_path, capsys, name="u1", table="uvlo",
+                  rising_max_v=4.6, source=src)[0] == 0
+    assert _limit(tmp_path, capsys, name="u2", table="uvlo",
+                  rising_max_v=6.4, source=src)[0] == 1
+
+
+@pytest.mark.parametrize("ok, row", [
+    (True, {"max": "VIN+0.3", "source": "p.4: 'VEN -0.3 to (VIN + 0.3 V)'"}),
+    (False, {"max": "VIN+0.7", "source": "p.4: 'VEN -0.3 to (VIN + 0.3 V)'"}),
+    (True, {"max": "3V3+0.3", "source": "p.4: 'VIH VDD+0.3 V'"}),
+    (True, {"min": -20, "max": 20, "source": "p.1: 'VGS \u00b120 V'"}),
+    (True, {"max": 0.3, "source": "p.1: 'CSP to CSN 300 mV'"}),
+    (False, {"max": 300, "source": "p.1: 'CSP to CSN 0.3 V'"}),
+    (True, {"kind": "current", "max": 0.025, "source": "p.1: 'IO 25mA'"}),
+    (True, {"kind": "current", "max": 1.2, "source": "p.1: 'IO 1,200 mA'"}),
+    (True, {"max": 0.3, "source": "p.1: 'VIN 0 . 3 V'"}),
+    (True, {"min": 0, "max": "AVCC", "source": "p.1: 'GND < VOUT < AVCC'"}),
+    # a table read column by column names its number after the quoted row
+    (True, {"max": 16, "source": "p.25: row 32 'CL05B104KO5NNN' 100nF, "
+                                 "Rated Voltage (Vdc) column 16"}),
+])
+def test_datasheet_validate_reads_a_limit_as_its_line_writes_it(
+        tmp_path, capsys, ok, row):
+    code, p = _limit(tmp_path, capsys, **row)
+    assert (code == 0) is ok, p
+
+
+def test_datasheet_validate_names_a_limit_that_quotes_no_line(tmp_path, capsys):
+    code, p = _limit(tmp_path, capsys, max=42, source="ACME X1 p.4")
+    assert code == 0
+    assert p["not_judged"][0]["at"] == ["pin_ratings/0/max"]
+
+
+def test_every_library_limit_is_in_the_line_it_quotes():
+    lib = Path(datasheet_extract.__file__).parents[1] / "reference/extractions"
+    bad = {f.stem: got for f in sorted(lib.glob("*.json"))
+           if any(got := datasheet_extract.unquoted_limits(
+               json.loads(f.read_text(encoding="utf-8"))))}
+    assert not bad
+
+
 def test_datasheet_validate_rejects_prose_pin1(tmp_path, capsys):
     ds = {**CAP_DS, "land_pattern": {**CAP_DS["land_pattern"],
                                      "pin1": "top-left in land pattern view"}}

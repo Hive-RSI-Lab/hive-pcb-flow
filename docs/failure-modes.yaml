@@ -1903,7 +1903,7 @@ modes:
   catch: separate 5.1k Rd per CC; D+ pull-up
   coverage:
     script: check_usb_phy
-    rule: usb_dp_dm_swapped, usb_c_orientation, usb_cc_rd_missing, usb_cc_rd_value
+    rule: usb_dp_dm_swapped, usb_c_orientation, usb_cc_rd_missing, usb_cc_rd_value, usb_cc_tied
     level: L2
   target_level: L2
   gap: a PHY with no row in reference/usb_phys.yaml is only named (usb_phy_unknown)
@@ -3544,7 +3544,7 @@ modes:
   catch: Rd on each CC; negotiation
   coverage:
     script: check_usb_phy
-    rule: usb_cc_rd_missing, usb_cc_rd_value; sim_inrush:switch_on_fw_off; sim_inrush:pd_overcurrent
+    rule: usb_cc_rd_missing, usb_cc_rd_value, usb_cc_tied; sim_inrush:switch_on_fw_off; sim_inrush:pd_overcurrent
     level: L1
   target_level: L2
   gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet

@@ -102,7 +102,10 @@ venv python; JSON out, exit 0/1/2. Keep output ASCII.
   pins a row covers as the pinout names them; where a row cannot (a pin
   class the free text does not say, a pin pair), add `pin_ratings`
   entries: {pins, kind voltage|current, level abs_max|recommended,
-  min/max (a number or "VDD+0.3"), ref (pair pin), source page}.
+  min/max (a number or "VDD+0.3"), ref (pair pin), source}. `source` is the
+  page and the row copied in quotes ("p.5 Absolute Maximum Ratings: 'VIN
+  -0.3 30 V'"): --validate fails a min or max its own quoted row does not
+  print.
 - uvlo (gate drivers): one entry per undervoltage lockout, {pins,
   rising_max_v, ref, source}. rising_max_v is the rising (turn-on)
   threshold's max column, never the typical or the falling one; ref is the
