@@ -41,10 +41,6 @@ import yaml
 A_TYP = 13.0
 A_LOW = 10.0
 K = 2.0
-# What a class-II ceramic keeps at 10 mVrms of its value at the makers' rating
-# level (0.5 Vrms), for a part with no `ac_10mv` in the table: the mean of the
-# four parts that have one (0.71 to 0.79, all X5R of 47 and 100 uF).
-AC_10MV_TYP = 0.77
 REF_YAML = Path(__file__).resolve().parents[2] / "reference" / "mlcc_dcbias.yaml"
 
 # L x W x T in mm; T is the thick (high-capacitance) body of the size.
@@ -161,14 +157,17 @@ def table_row(mpn: str, table: list[dict] | None = None) -> dict | None:
 
 def ac_fraction(kind: str, mpn: str = "",
                 table: list[dict] | None = None) -> tuple[float, str]:
-    """(fraction left at 10 mVrms, "table" | "assumed" | "none"): what a loop
+    """(fraction left at 10 mVrms, "table" | "unknown" | "none"): what a loop
     or ripple sees of a class-II part on top of `c_eff`, which leaves it out
     because an inrush, a surge or a hold-up swings the part by volts.
-    Multiplying the two takes them as independent, which no maker says."""
+    Multiplying the two takes them as independent, which no maker says.
+    A class-II part with no `ac_10mv` in the table gets 1.0, "unknown": one
+    typical figure for all of them (0.77) made the crossover of nine measured
+    bucks worse, not better (eng/sim/MEASURED.md)."""
     if kind != "class2":
         return 1.0, "none"
     got = (table_row(mpn, table) or {}).get("ac_10mv")
-    return (float(got), "table") if got else (AC_10MV_TYP, "assumed")
+    return (float(got), "table") if got else (1.0, "unknown")
 
 
 def c_eff(c_f: float, vdc: float, *, footprint: str = "", value: str = "",
