@@ -756,8 +756,8 @@ isn't the body's underside. Pins, shell legs and pegs are geometry below the
 board, scored at each hole's centre. The fit is a pad-coverage score,
 worked out at once for every slide within ±5 mm on a 0.05 mm grid by
 cross-correlating rasters, at the model's own turn and at +90/180/270°.
-A slide or turn that covers clearly more pads, and meets no fewer, is a
-`model_offset` or `model_rotation` error. The finding gives the
+A slide or turn that covers clearly more pads, meets no fewer and keeps the
+leads on copper, is a `model_offset` or `model_rotation` error. The finding gives the
 `(offset)`/`(rotate)` to write in the footprint library. `model_scale`
 (not 1 1 1), `model_floats` (lowest point above the board) and
 `model_in_board` (geometry inside the board's material, within the outline,

@@ -28,7 +28,9 @@ raster with the pad weights; at the model's own turn and at +90/180/270 deg.
 When some placement covers more than the model as placed, by GAIN_MIN pads
 and GAIN_REL of its own score, and meets (MET_FRAC) no fewer pads, the model
 is off, and the finding gives the (offset)/(rotate) of that placement (the
-middle of its plateau nearest the model as placed). Symmetric parts can't
+middle of its plateau nearest the model as placed). A placement that takes
+more than FEET_LOSS of the leads' area off copper is no fit: a tab laid over
+two lead pads covers them whole. Symmetric parts can't
 show a 180 deg turn (or a 90 deg one if square): only their marking differs.
 Findings, one per footprint per kind, kind:
   model_offset       error: a slide of >= MIN_SHIFT_MM fits better
@@ -127,7 +129,8 @@ sys.path.insert(0, str(HERE / "lib"))
 import checklib  # noqa: E402
 import kc  # noqa: E402
 import modelgeom  # noqa: E402
-from geom import _kid, _kids, _nums, _strs, _tok, fp_field  # noqa: E402
+from geom import (_custom_pad, _kid, _kids, _nums, _strs, _tok,  # noqa: E402
+                  fp_field)
 
 SCRIPT = "check_model_fit"
 SOURCE = SCRIPT
@@ -144,6 +147,7 @@ HOLE_CORE = 0.25         # a hole scores over this share of its width
 PLATEAU = 0.02           # pads' worth: scores this close tie
 GAIN_MIN = 0.3           # pads' worth a slide or turn must win by ...
 GAIN_REL = 0.15          # ... and this share of its own score
+FEET_LOSS = 0.05         # a move may take this share of the feet off copper
 TURN_PENALTY_MM = 0.2    # mm: a turn must beat a plain slide by this much
 MIN_SHIFT_MM = 0.2       # mm: a shorter slide is no finding
 FLOAT_MM = 0.15          # mm: a model this far above the board floats
@@ -201,6 +205,11 @@ def _hidden(node) -> bool:
     return any(not isinstance(t, list) and _tok(t) == "hide" for t in node[2:])
 
 
+class _Pad(tuple):
+    """(number, through, polygon), and a custom pad's anchor polygon."""
+    anchor = None
+
+
 def _pads(fp, angle: float) -> list[tuple[str, bool, object]]:
     """(number, through, copper or hole polygon in the footprint's file
     frame) of every pad with copper or a hole. An SMD pad with neither a
@@ -229,9 +238,16 @@ def _pads(fp, angle: float) -> list[tuple[str, bool, object]]:
         if w <= 0 or h <= 0:
             continue
         rel = (at[2] if len(at) > 2 else 0.0) - angle
-        poly = affinity.rotate(box(-w / 2, -h / 2, w / 2, h / 2), -rel,
-                               origin=(0, 0))
-        out.append((number, through, affinity.translate(poly, at[0], at[1])))
+        # a custom pad's size is only its anchor's: its copper is the shapes
+        shape = _custom_pad(pad, w, h) if not through and len(pad) > 3 \
+            and _tok(pad[3]) == "custom" else None
+        plain = box(-w / 2, -h / 2, w / 2, h / 2)
+        placed = [affinity.translate(affinity.rotate(g, -rel, origin=(0, 0)),
+                                     at[0], at[1])
+                  for g in (shape or plain, plain)]
+        out.append(_Pad((number, through, placed[0])))
+        if shape is not None:
+            out[-1].anchor = placed[1]
     return out
 
 
@@ -275,7 +291,9 @@ def _features(faces, pads):
     LEAD_SPAN_X pads (the thin ring of a body's rounded bottom edge)."""
     from shapely.geometry import MultiPoint
     from shapely.ops import unary_union
-    smd = [p for _, t, p in pads if not t]
+    # a drawn tab pad runs under the body: its anchor sets the limits, or the
+    # body's underside passes for a lead
+    smd = [getattr(p, "anchor", None) or p[2] for p in pads if not p[1]]
     big = max((p.area for p in smd), default=1.0) * LEAD_AREA_X
     span = max((max(p.bounds[2] - p.bounds[0], p.bounds[3] - p.bounds[1])
                 for p in smd), default=1.0) * LEAD_SPAN_X
@@ -402,6 +420,19 @@ class _Fit:
                 hit.append(number)
         return hit
 
+    def feet_on_copper(self, i: int = 0, j: int = 0) -> float:
+        """The share of the leads' area that lies on an SMD pad, slid (j, i)."""
+        import numpy as np
+        n, u = self.frame.n, self.u[False]
+        if not u.any():
+            return 0.0
+        on = np.zeros((self.frame.h, self.frame.w), dtype=bool)
+        for _, through, rows, cols in self.frame.masks:
+            if not through:
+                on[rows, cols] = True
+        rows, cols = np.nonzero(on)
+        return float(u[rows + n - i, cols + n - j].sum() / u.sum())
+
     def best(self):
         """(score, i, j): the best slide, in pixels; on a plateau (within
         PLATEAU of the top) the middle of the part of it nearest no slide."""
@@ -469,17 +500,21 @@ def fit_model(mesh, offset, scale, rotate, back, pads) -> list[dict]:
     if not fit.usable:
         return out
     s0, met0 = max(0.0, fit.at(0, 0)), fit.met()
+    feet = fit.feet_on_copper() - FEET_LOSS
     best = None   # (score, turn, i, j, fit)
     for turn in (0, 90, 180, 270):
         rot = (rotate[0], rotate[1], (rotate[2] + turn) % 360)
         f = fit if not turn else _Fit(
             modelgeom.place(mesh, offset, scale, rot, back), pads, frame)
         sc, i, j = f.best()
+        # a tab laid over two lead pads covers them whole, and hangs off them
+        if f.feet_on_copper(round(i), round(j)) < feet:
+            continue
         cand = (sc, turn, i, j, f)
         if best is None or _better(cand, best):
             best = cand
-    gain = best[0] - s0
-    if gain < max(GAIN_MIN, GAIN_REL * best[0]) or (
+    gain = best[0] - s0 if best else 0.0
+    if best is None or gain < max(GAIN_MIN, GAIN_REL * best[0]) or (
             not best[1] and math.hypot(best[2], best[3]) * RES_MM
             < MIN_SHIFT_MM - 1e-9):
         best = None

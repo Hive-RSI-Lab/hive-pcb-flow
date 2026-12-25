@@ -63,11 +63,12 @@ from eng.sim.blocks._common import Defaults, tol_entry
 # "find") lag as a Q of 0.41, 0.45 and 0.53 would, and it is the middle one.
 # Compensation equal to the inductor's own downslope would give 2/pi. 1.0 read
 # 7 to 28 deg too much phase margin on them. No boost was used, and it does
-# not explain why the crossover reads low.
+# not explain why the crossover reads low. TI's models of six other chips have
+# a steeper ramp; they disagree, so this stays (MEASURED.md, the slope ramp).
 Q_SAMPLE = 0.45
 # What eng/sim/MEASURED.md asks for on top of a pass, said beside the check;
 # WANT_BUCK_PM is where a pass counts as thin.
-WANT_BUCK_PM = 70
+WANT_BUCK_PM = 90
 _OWN_LOOP = ("the bench designed this compensation (rc and cc not given), so "
              "the margin is its own design's, not the board's: give rc, cc, "
              "chf and gm from the sheet and the schematic, or measure the "
@@ -79,8 +80,8 @@ _ESR_SETS = ("step_dip", "step_ovs", "loop_pm_deg")
 FAST_EDGE = 1.2
 _LDO_STEP = "; the LDO's step missed its measurement: measure it"
 _MARGIN = {
-    ("buck", "loop_pm_deg"): "; read up to 20 deg high on measured boards: "
-                             "want 70",
+    ("buck", "loop_pm_deg"): "; read up to 45 deg high on measured boards: "
+                             "want 90",
     ("boost", "loop_pm_deg"): "; the boost loop missed its measurement by "
                               "47 deg on one of three boards: measure it",
     ("ldo", "step_dip"): _LDO_STEP,
