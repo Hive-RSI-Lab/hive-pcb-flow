@@ -303,7 +303,8 @@ def test_through_via_route_merges_its_close_layer_changes():
     warning. Both layer changes now happen at the first via and the hop
     rides the next layer; where that layer is shut along the hop, the
     spacing check names the second via so the search goes round it."""
-    rules = SimpleNamespace(spans=[], hole_to_hole=0.25, margin=0.02)
+    rules = SimpleNamespace(spans=[], hole_to_hole=0.25, margin=0.02,
+                            h2h=lambda *_: 0.25)
     # 0.1 mm cells, 0.3 mm drill: vias 0.2 mm apart are 0.1 mm hole to hole
     hop = [(0, 0, 0), (1, 0, 0), (1, 0, 1), (2, 0, 1), (3, 0, 1),
            (3, 0, 0), (4, 0, 0), (4, 1, 0)]
@@ -346,3 +347,11 @@ def test_a_loose_end_counts_only_when_the_maze_drew_it():
         {"check": "track_dangling", "items": [{"msg": "maze", "uuid": "b-2"}]},
         {"check": "clearance", "items": [{"msg": "other", "uuid": "c-3"}]}]}
     assert _own_ends(payload, '(segment (uuid "a-1"))') == ["maze"]
+
+
+def test_platforms_workflow_deselects_tests_that_exist():
+    """A renamed maze left platforms.yml skipping the old name, so its jobs ran
+    the live maze and failed."""
+    text = (REPO / ".github" / "workflows" / "platforms.yml").read_text(encoding="utf-8")
+    skipped = re.findall(r"--deselect=tests/test_hdi_maze\.py::(\w+)", text)
+    assert skipped and all(name in globals() for name in skipped), skipped

@@ -1140,6 +1140,16 @@ shortest route). `no path` is within the search window, which `--margin` sets
 and the board's outline limits, so a large margin costs search time, not a
 grid over empty space.
 
+When a pin stays open because several finished tracks box it in, use
+`pcb-flow route_spot --pcb ... --window x0,y0,x1,y1` on a window of 10 to 50 mm
+round it. It searches the open connections and every movable track in the
+window together, so the tracks in the way find another path instead of being
+ripped a few at a time. It swaps the board only when fewer connections are
+open and there is no new DRC error, and it names the copper round a pin it
+couldn't get out. For two vias both routers use the `.kicad_dru`'s own
+`hole_to_hole` figure when a rule holds `A.Type == 'via' && B.Type == 'via'`
+alone; a plain floor after it wins again.
+
 When a single `route_finish` run can't finish in the time you have, or stalls
 on the same failures, use `pcb-flow route_close --pcb ... --budget 3600` with the
 same routing options, and no loop of your own. It runs `route_finish` in chunks
