@@ -16,7 +16,13 @@ Active level (polarity):
  - idle_pull_asserted: a reset or hold input nothing on its line can
    drive, held by its pull resistors at the level that asserts it (an
    active-low reset pulled down, an open-drain reset line with only a
-   pull-down). Enables are left out: one pulled on is an always-on strap.
+   pull-down). A push button to the same side, or a debug probe's
+   connector, doesn't count as a driver.
+ - enable_held_off: an enable nothing on its line can drive, held by its
+   only pull at the level that turns the part off (an ESP32 module's EN
+   with its pull-up drawn to ground). One pulled on is an always-on strap
+   and is quiet. So is a part with a second enable pin (a spare channel is
+   often held off on purpose) and a plain PD or SHDN pulled high.
  - latch_enable_held: a latch or shift register's latch-enable, strobe
    or storage clock held where its outputs never update: tied to a rail,
    or held by its only pull with nothing to drive it. The level comes
@@ -396,8 +402,8 @@ def _joined_groups(nets, comps, comp_pins, rails, parse_value, part_kind,
 
 
 def polarity(nets, comps, comp_pins, rails, h):
-    """Yield polarity_mismatch / polarity_net_name / idle_pull_asserted
-    findings; the last item is {'checked': n} (control pins judged). h
+    """Yield polarity_mismatch / polarity_net_name / idle_pull_asserted /
+    enable_held_off findings; the last item is {'checked': n} (control pins judged). h
     holds netlist_audit's helpers (norm_pin, part_kind, parse_value,
     is_ground, base_type)."""
     groups, how = _joined_groups(nets, comps, comp_pins, rails,
@@ -522,8 +528,8 @@ def _name_mismatch(pins, nets_here):
                "level": level, "pins": own}
 
 
-# not enable: an enable tied on through a pull (EN to VIN) is the usual
-# always-on strap, not a fault
+# an enable pulled on (EN to VIN) is the usual always-on strap, so an enable
+# is judged only for a pull that holds it off (enable_held_off)
 _IDLE_KINDS = {"reset", "hold"}
 _DRIVE_TYPES = {"output", "bidirectional", "tri_state", "power_out",
                 "passive", "unspecified", "free", "open_emitter"}
@@ -531,17 +537,56 @@ _EXTERNAL = re.compile(r"^(J|P|CN|CON|X|SW|S|K|BT|TP|JP|SJ|Q|T|D|LED|U\d*A?"
                        r"|Y|F)\d")
 
 
+# a debug probe's connector: it drives the line only while a probe is on it
+_DEBUG_CONN = re.compile(r"SWD|JTAG|J-?LINK|ST-?LINK|TC20[35]0|TAG-?CONNECT",
+                         re.I)
+_BUTTON = re.compile(r"(^|[ _:])SW_|button|\btact", re.I)
+
+
+def _button_far(m, net, comps, comp_pins):
+    """The nets on the other side of M's part if it is a push button, else
+    None."""
+    comp = comps.get(m["ref"]) or {}
+    text = " ".join(str(x) for x in (
+        comp.get("value"), comp.get("mpn"), *(comp.get("libsource") or ()))
+        if x)
+    if re.match(r"(J|P|X|CN|CON|U)\d", m["ref"]) or not (
+            _BUTTON.search(text) or re.match(r"(BTN|KEY)\d", m["ref"])):
+        return None
+    return set(comp_pins.get(m["ref"], {}).values()) - {net}
+
+
+def _only_enable(m, comp_pins, nets):
+    """True when the part has no other enable pin. The spare channel of a
+    dual part is often held off on purpose."""
+    return not any(
+        x["ref"] == m["ref"] and x["pin"] != m["pin"]
+        and (name_level(x.get("pinfunction") or "") or ("",))[0] == "enable"
+        for n in set(comp_pins.get(m["ref"], {}).values())
+        for x in nets.get(n, []))
+
+
 def _idle_pull(nets, comps, comp_pins, rails, h):
-    """A control input that nothing can drive, held asserted by its pulls."""
+    """A control input that nothing can drive, held asserted by its pulls,
+    or an enable held off by them."""
     for net, ms in sorted(nets.items()):
         if net in rails or h["is_ground"](net) or net.startswith(
                 "unconnected-"):
             continue
         targets, ods, pulls_up, pulls_dn, other = [], [], [], [], []
+        buttons, probes = set(), []
         for m in ms:
             ref = m["ref"]
             k = h["part_kind"](ref)
             if k == "C":
+                continue
+            far = _button_far(m, net, comps, comp_pins)
+            if far is not None:
+                buttons |= far
+                continue
+            if re.match(r"(J|P|CN|CON)\d", ref) and _DEBUG_CONN.search(
+                    str((comps.get(ref) or {}).get("value") or "")):
+                probes.append(ref)
                 continue
             if k == "R":
                 rp = comp_pins.get(ref, {})
@@ -558,7 +603,8 @@ def _idle_pull(nets, comps, comp_pins, rails, h):
                 continue
             t = h["base_type"](m.get("pintype"))
             lv = name_level(m.get("pinfunction") or "")
-            if t == "input" and lv and lv[0] in _IDLE_KINDS:
+            if t == "input" and lv and lv[0] in _IDLE_KINDS | {
+                    "enable"}:
                 targets.append((m, lv))
             elif t == "open_collector":
                 ods.append(m)
@@ -576,10 +622,28 @@ def _idle_pull(nets, comps, comp_pins, rails, h):
             idle = "high"
         else:
             continue
+        # a button to the same side as the pull can't release the line
+        if any((n not in rails or rails[n] <= 0) if idle == "high"
+               else not h["is_ground"](n) for n in buttons):
+            continue
         for m, (kind, level) in targets:
+            if kind == "enable":
+                # a plain PD or SHDN is often active-low with its bar left
+                # off the symbol, so only a marked low level is believed
+                marked = name_level_full(m.get("pinfunction") or "")[2]
+                if level == idle or probes or \
+                        (level == "low" and not marked) or \
+                        (comps.get(m["ref"]) or {}).get("dnp") or \
+                        not _only_enable(m, comp_pins, nets):
+                    continue
+                yield {"rule": "enable_held_off", "net": net, "kind": kind,
+                       "level": level, "idle": idle, "pin": m, "ods": ods,
+                       "pulls": pulls_dn if idle == "low" else pulls_up}
+                continue
             if level != idle:
                 continue
             yield {"rule": "idle_pull_asserted", "net": net, "kind": kind,
+                   "probes": probes,
                    "level": level, "pin": m,
                    "pulls": pulls_dn if idle == "low" else pulls_up,
                    "ods": ods}

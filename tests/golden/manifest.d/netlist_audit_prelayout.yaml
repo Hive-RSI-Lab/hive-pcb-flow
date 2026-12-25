@@ -1,9 +1,11 @@
 # Seeded schematic faults netlist_audit judges before layout (#2236): one per
 # rule module in lib/pin_functions, ldo_dropout, opamp_feedback, flyback and
-# vbus_bulk, transistor_pins, reversed_parts, bus_lines and missing_pull. Each
+# vbus_bulk, transistor_pins, reversed_parts, bus_lines, missing_pull and
+# signal_domains (enable-held-off). Each
 # mutant ships a changed usbbuck4.net beside the board and no schematic. Quiet
 # twins: tests/test_prelayout_rules.py, test_transistor_pins.py,
-# test_reversed_parts.py, test_bus_lines.py and test_missing_pull.py.
+# test_reversed_parts.py, test_bus_lines.py, test_missing_pull.py and
+# test_signal_domains.py.
 mutants:
   pin-function-absent:
     board: usbbuck4
@@ -95,3 +97,13 @@ mutants:
     expect:
       kind: pull_missing
       ref: U92
+  enable-held-off:
+    board: usbbuck4
+    script: mutations/enable_held_off.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: an ESP32 module's EN has its pull-up drawn to ground, so
+      the module never starts
+    expect:
+      kind: enable_held_off
+      ref: U91

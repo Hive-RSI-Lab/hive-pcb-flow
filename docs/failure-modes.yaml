@@ -2238,6 +2238,20 @@ modes:
   hit_on: []
   sources:
   - tests/golden/manifest.d/netlist_audit_prelayout.yaml
+- id: ANA-18
+  category: ANA
+  mode: An enable pin's only pull holds the part off
+  shows: the part never turns on
+  catch: check which side each enable's pull goes to when nothing else drives the line
+  coverage:
+    script: netlist_audit
+    rule: enable_held_off
+    level: L2
+  target_level: L2
+  gap: warns only; says nothing about a part with a second enable pin, or a plain PD or SHDN pulled high
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: FAB-01
   category: FAB
   mode: Track width or spacing below fab minimum

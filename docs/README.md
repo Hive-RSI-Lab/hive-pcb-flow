@@ -183,6 +183,11 @@ page covers how an agent runs it inside the Hive.
   a 74-series buffer's output enable set only by an MCU or FPGA. It says
   nothing about sleep, reset and chip-select lines set only by an MCU, so
   check those against the datasheet.
+- `netlist_audit` also warns when an enable pin's only pull holds the part off
+  and nothing else drives the line (`enable_held_off`), such as an ESP32's EN
+  pulled to ground. The same fault on a reset pin is the error
+  `idle_pull_asserted`; a debug probe's connector doesn't count as a driver
+  there.
 - A board that runs firmware gets `pcb-flow check_fw --board boards/<name>`,
   run at every schematic change, not first at bring-up. It runs hive-fw's
   `fw constraints` (with `fw pins` inside it) for each firmware target whose

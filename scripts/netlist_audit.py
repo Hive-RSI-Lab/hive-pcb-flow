@@ -285,11 +285,12 @@ schematic-level structural problems BEFORE board work starts:
    judged. Fact switched_loads_checked.
  - polarity_mismatch (error; a warning for interrupts and for a reset or
    power-good into an enable), polarity_net_name (warning),
-   idle_pull_asserted (error): a
+   idle_pull_asserted (error), enable_held_off (warning): a
    control signal's active level across a connection (a reset output
    asserting low into a reset input asserting high, directly, through a
    0 ohm rename or a translator channel; a net named active-low on pins
-   that assert high; a reset held asserted by its only pull). Class 14
+   that assert high; a reset held asserted, or an enable held off, by its
+   only pull). Class 14
    of the gaps list; lib/signal_domains.py; fact polarity_pins_checked.
  - latch_enable_held (error): a latch or shift register's latch-enable,
    strobe or storage clock (74x573 LE, 74x595 RCLK, 4094 STR, 74x165
@@ -5277,12 +5278,27 @@ def _signal_rules(v, vt, not_judged, nets, comps, comp_pins, rails,
             pulls = ", ".join(f"{r} to {n}" for r, n in hit["pulls"])
             od = (f" (the open-drain {', '.join(x['ref'] for x in hit['ods'])}"
                   f" can only pull it low too)" if hit["ods"] else "")
+            if hit["probes"]:
+                od += (f" (a debug probe on {', '.join(hit['probes'])} drives "
+                       f"it only while it is plugged in)")
             v("error", "idle_pull_asserted", hit["net"], [m["ref"]],
               f"{m['ref']} {m.get('pinfunction')} (pin {m['pin']}) is a "
               f"{hit['kind']} input asserting {hit['level']}, and nothing "
               f"on '{hit['net']}' drives it: its only pull ({pulls}) holds "
               f"it {hit['level']}{od}, so it stays asserted for good. Pull "
-              f"it to the other side", kind_of=hit["kind"])
+              f"it to the other side", at=[f"{m['ref']}.{m['pin']}"],
+              kind_of=hit["kind"])
+        elif hit["rule"] == "enable_held_off":
+            m = hit["pin"]
+            pulls = ", ".join(f"{r} to {n}" for r, n in hit["pulls"])
+            v("warning", "enable_held_off", hit["net"], [m["ref"]],
+              f"{m['ref']} {m.get('pinfunction')} (pin {m['pin']}) turns the "
+              f"part on when it is {hit['level']}, but nothing on "
+              f"'{hit['net']}' can take it there: its only pull ({pulls}) "
+              f"holds it {hit['idle']}, so the part never turns on. Pull it "
+              f"to the other side, or say in the design notes that it is off "
+              f"on purpose", at=[f"{m['ref']}.{m['pin']}"],
+              kind_of=hit["kind"])
     latch = 0
     what = {"high": "is transparent (takes new data) while it is high",
             "low": "is transparent (takes new data) while it is low",

@@ -8,6 +8,7 @@ knowledge, each with a quiet twin that differs only in the fault:
   directly, through a 0 ohm rename and through a TXB0104 channel;
 - a regulator's power-good into a shutdown input that asserts high;
 - a reset input asserting low with only a pull-down on it;
+- an ESP32 module's EN (it turns on high) with only a pull-down on it;
 - a 74HC573's LE (transparent while high, TI SCLS147) tied to ground, a
   74HC595's RCLK (storage clock, TI SCLS041) tied to a rail or held by a
   pull, a 74HC165's ~PL tied low; a latch pin on an unlisted part is
@@ -42,11 +43,13 @@ import yaml
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 sys.path.insert(0, str(REPO / "scripts" / "lib"))
+sys.path.insert(0, str(REPO / "tests" / "golden" / "mutations"))
 
+import enable_held_off  # noqa: E402
 import netlist_audit  # noqa: E402
 import signal_domains  # noqa: E402
 
-KINDS = ("polarity_", "idle_pull_asserted", "io_domain_", "io_series_drop",
+KINDS = ("polarity_", "idle_pull_asserted", "enable_held_off", "io_domain_", "io_series_drop",
          "latch_enable_held", "latch_enable_polarity",
          "drive_level_mismatch")
 
@@ -303,6 +306,72 @@ def test_open_drain_reset_line_with_only_a_pull_down():
     hits, _ = _audit(comps, nets)
     assert [h["kind"] for h in hits] == ["idle_pull_asserted"]
     assert "open-drain" in hits[0]["msg"]
+
+
+def test_a_debug_probe_does_not_release_a_reset_pulled_down():
+    comps, nets = _pulled("GND")
+    comps["J1"] = "SWD"
+    nets["CODEC_RST"].append(_m("J1", "1"))
+    hits, _ = _audit(comps, nets)
+    assert [h["kind"] for h in hits] == ["idle_pull_asserted"]
+    assert "J1" in hits[0]["msg"]
+
+
+# --------------------------------------------------------- enable_held_off
+
+def _enable(to, func="EN", button=None):
+    """U1's enable FUNC with one pull to TO, a capacitor, and a push button
+    to BUTTON."""
+    comps = {"U1": "ESP32-S3-WROOM-1", "R1": "10k", "C1": "100n"}
+    nets = _rails(("U1", "2", "+3V3", "3V3"), ("U1", "1", "GND", "GND"))
+    nets[to].append(_m("R1", "2"))
+    nets["GND"].append(_m("C1", "2"))
+    nets["CHIP_EN"] = [_m("U1", "3", func, "input"), _m("R1", "1"),
+                       _m("C1", "1")]
+    if button:
+        comps["SW1"] = "SW_Push"
+        nets["CHIP_EN"].append(_m("SW1", "1"))
+        nets[button].append(_m("SW1", "2"))
+    return comps, nets
+
+
+def test_an_enable_pulled_to_ground_never_turns_the_part_on():
+    for button in (None, "GND"):
+        hits, _ = _audit(*_enable("GND", button=button))
+        assert _kinds(hits) == [("enable_held_off", "warning", ["U1"])]
+
+
+def test_an_enable_that_is_on_or_can_be_turned_on_is_quiet():
+    assert _audit(*_enable("+3V3", button="GND"))[0] == []
+    # the button turns it on by hand
+    assert _audit(*_enable("GND", button="+3V3"))[0] == []
+    comps, nets = _enable("GND")
+    comps["U2"] = "CPU_X"
+    nets["CHIP_EN"].append(_m("U2", "7", "PB3", "bidirectional"))
+    assert _audit(comps, nets)[0] == []
+
+
+def test_a_spare_channel_held_off_is_quiet():
+    comps, nets = _enable("GND", func="EN2")
+    nets["+3V3"].append(_m("U1", "4", "EN1", "input"))
+    assert _audit(comps, nets)[0] == []
+
+
+def test_a_shutdown_pin_is_judged_only_when_its_level_is_marked():
+    assert _kinds(_audit(*_enable("GND", func="~{SHDN}"))[0]) == [
+        ("enable_held_off", "warning", ["U1"])]
+    # PD drawn without its bar, pulled high to keep the part on
+    assert _audit(*_enable("+3V3", func="PD"))[0] == []
+
+
+def test_the_enable_mutant_and_its_twin(tmp_path):
+    for fault in (True, False):
+        f = tmp_path / f"{fault}.net"
+        f.write_text(enable_held_off.netlist(fault))
+        viol = netlist_audit.audit(netlist_audit.parse_netlist(f), {}, None,
+                                   stock_symbols="")[0]
+        hits = [v["refs"] for v in viol if v["kind"] == "enable_held_off"]
+        assert hits == ([["U91"]] if fault else [])
 
 
 # ------------------------------------------------------- latch_enable_held
