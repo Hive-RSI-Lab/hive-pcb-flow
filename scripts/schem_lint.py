@@ -28,6 +28,8 @@ what the layout code thinks it placed. Counts per sheet:
               it reads as joined, and KiCad's netlist says it is not
   label_twin  one local label name said twice on one wired node, within
               TWIN_NEAR of each other: a reader takes the two for two nets
+  off_page    a wire, part, label or word past the edge of the paper: it is cut
+              off in print (hv-ballast's row of resistors, 1.6 m on an A0)
 
 and for the whole project:
 
@@ -74,6 +76,7 @@ TOUCH_WIRE = 0.8         # mm: a power symbol's name nearer than this to another
 PHRASE_GAP = 0.9         # text heights: words closer than this read as one phrase
 STRAY_OWN = 0.5          # mm: a power name not this much nearer its own glyph than another part reads as that part's
 TIP_OWN = 0.05           # mm: a pin tip this near a mark's glyph is the pin it stands on
+EDGE = 0.1               # mm: ink this far past the paper's edge is off it
 NAME_REACH = 6.0         # mm: how far from its symbol a power symbol's name is looked for
 GAP_MM = 7.62            # mm: two nets' runs in one line nearer than this read as one wire
 PAIR_MM = 38.1           # clear gap between a pair's bodies past which it doesn't read as one
@@ -633,6 +636,28 @@ def pair_split(files: list[Path]) -> list[tuple]:
     return bad
 
 
+def off_page(sheet: sl.Sheet, ws: list[tuple]) -> list[tuple]:
+    """(what, x, y) for each wire, part, label and printed word that runs past
+    the paper's edge; none if the sheet does not say its paper."""
+    size = sl._paper_size(sheet.root)
+    if size is None:
+        return []
+
+    def out(x0, y0, x1, y1):
+        return (min(x0, x1) < -EDGE or min(y0, y1) < -EDGE
+                or max(x0, x1) > size[0] + EDGE or max(y0, y1) > size[1] + EDGE)
+    found = [("wire", round(a[0], 1), round(a[1], 1)) for pts in sheet.wires
+             for a, b in zip(pts, pts[1:]) if out(*a, *b)]
+    found += [(s.ref, round(s.at[0], 1), round(s.at[1], 1)) for s in sheet.syms
+              if out(*s.body_box())]
+    for k in ("label", "global_label", "hierarchical_label"):
+        for lab in sl.sr._kids(sheet.root, k):
+            x, y = (float(v) for v in sl.sr._kid(lab, "at")[1:3])
+            if out(x, y, x, y):
+                found.append((str(lab[1]), round(x, 1), round(y, 1)))
+    return found + [(w[4], round(w[0], 1), round(w[1], 1)) for w in ws if out(*w[:4])]
+
+
 def measure(sch: Path, cli: str) -> dict:
     sheet = sl.Sheet(sch)
     with tempfile.TemporaryDirectory() as td:
@@ -694,17 +719,20 @@ def measure(sch: Path, cli: str) -> dict:
     # this sheet's pairs alone, so every layout pass's gate (they read only
     # this dict) refuses a move that puts a part between paired transistors
     ps = pair_split([sch])
+    op = off_page(sheet, ws)
     return {"words": len(ws), "text_text": len(tt), "text_touch": len(tc),
             "text_wire": len(tw), "text_part": len(tp),
             "close_wires": len(cw), "wire_cross": len(xw), "wire_touch": len(xt),
             "label_twin": len(lt), "not_upright": len(nu),
             "mark_wire": len(mw), "mark_stray": len(ms), "gap_wires": len(gw),
             "pair_split": len(ps), "detours": len(dt),
+            "off_page": len(op),
             "examples": {"text_text": tt[:8], "text_touch": tc[:8], "text_wire": tw[:8],
                          "text_part": tp[:8], "close_wires": cw[:6], "wire_cross": xw[:6], "wire_touch": xt[:6],
                          "label_twin": lt[:6], "detours": dt[:6],
                          "not_upright": nu[:8],
-                         "mark_wire": mw[:8], "mark_stray": ms[:8], "gap_wires": gw[:6]}}
+                         "mark_wire": mw[:8], "mark_stray": ms[:8], "gap_wires": gw[:6],
+                         "off_page": op[:8]}}
 
 
 def main(argv=None) -> int:
@@ -713,7 +741,7 @@ def main(argv=None) -> int:
     ap.add_argument("--out", type=Path)
     for k in ("text-text", "text-touch", "text-wire", "text-part", "close-wires", "not-upright",
               "mark-wire", "mark-stray", "gap-wires", "wire-cross", "wire-touch", "label-twin",
-              "pair-split", "detours"):
+              "pair-split", "detours", "off-page"):
         ap.add_argument(f"--max-{k}", type=int)
     try:
         a = ap.parse_args(argv)
@@ -727,7 +755,7 @@ def main(argv=None) -> int:
         tot = {k: sum(s[k] for s in res["sheets"].values())
                for k in ("words", "text_text", "text_touch", "text_wire", "text_part", "close_wires",
                          "not_upright", "mark_wire", "mark_stray", "gap_wires", "wire_cross",
-                         "wire_touch", "label_twin", "detours")}
+                         "wire_touch", "label_twin", "detours", "off_page")}
         ps = pair_split(sl.sheet_files(a.sch))
         tot["pair_split"] = len(ps)
         res["pair_split"] = ps
@@ -749,6 +777,7 @@ def main(argv=None) -> int:
                              ("wire_touch", a.max_wire_touch),
                              ("label_twin", a.max_label_twin),
                              ("detours", a.max_detours),
+                             ("off_page", a.max_off_page),
                              ("pair_split", a.max_pair_split))
             if lim is not None and tot[k] > lim]
     return 1 if over else 0

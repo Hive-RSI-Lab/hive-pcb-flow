@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -36,6 +37,21 @@ def test_measure_counts_split_pairs_so_layout_gates_see_them(tmp_path):
     # between Q1 and Q2 because the split was counted only across files
     path = _pair_fets(tmp_path, [("CTL", "COM")] * 3)
     assert schem_lint.measure(path, sl._cli())["pair_split"] == len(schem_lint.pair_split([path])) == 2
+
+
+@pytest.mark.skipif(sl.env.find_kicad_cli() is None or shutil.which("pdftotext") is None,
+                    reason="no kicad-cli or pdftotext")
+def test_off_page_counts_what_runs_past_the_paper(tmp_path):
+    path = _fets(tmp_path)
+    assert schem_lint.measure(path, sl._cli())["off_page"] == 0
+    text = path.read_text(encoding="utf-8")
+    path.write_text(re.sub(r'\(paper "[^"]*"[^()]*\)', '(paper "User" 60 60)', text),
+                    encoding="utf-8")
+    m = schem_lint.measure(path, sl._cli())
+    assert m["off_page"] > 0
+    found = {e[0] for e in schem_lint.off_page(sl.Sheet(path), [(70, 1, 75, 2, "NAME")])}
+    assert {"wire", "NAME"} < found and {"Q1", "Q2"} & found
+    assert schem_lint.main(["--sch", str(path), "--max-off-page", "0"]) == 1
 
 
 _FLANGE_SHEET = """(kicad_sch (version 20231120) (generator "eeschema")
@@ -370,7 +386,7 @@ def test_every_count_is_in_the_total_and_has_its_limit(tmp_path, monkeypatch, ca
     monkeypatch.setattr(schem_lint, "measure", lambda f, cli: dict(counts))
     names = ["text_text", "text_touch", "text_wire", "text_part", "close_wires", "not_upright",
              "mark_wire", "mark_stray", "gap_wires", "wire_cross", "wire_touch", "label_twin",
-             "pair_split", "detours"]
+             "pair_split", "detours", "off_page"]
     counts.update({k: 1 for k in names}, words=9)
     for k in names:
         flag = "--max-" + k.replace("_", "-")

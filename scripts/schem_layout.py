@@ -9428,7 +9428,7 @@ def _repack_wired(path: Path, top: Path, before, *, after_shortcut=False) -> str
     dw = bb[2] - bb[0] + 2 * schlib.FIT_MARGIN
     dh = bb[3] - bb[1] + 2 * schlib.FIT_MARGIN
     now = next((i for i, (n, w, h) in enumerate(schlib.PAPERS)
-                if schlib._area_for(w, h, dw, dh)), len(schlib.PAPERS) - 1)
+                if schlib._area_for(w, h, dw, dh)), len(schlib.PAPERS))
     if now == 0:
         return None
     groups = _wired_groups(path)
@@ -11963,6 +11963,88 @@ def _front_redrawn(path: Path, top: Path, before, base: int,
     return None, base
 
 
+def _onto_page(path: Path, top: Path, before) -> str | None:
+    """On the site's copy of a wired sheet, a drawing that runs off its paper is
+    given a page that holds it: hv-inverter's was cut off on both sides of an
+    A0. Everything moves by one offset, so no fault is made; the other counts
+    may still rise, as the words cut off before were never printed and so never
+    counted. Undone if the netlist moves or as much is still off the page.
+    Returns the paper, or None where nothing was off it."""
+    import schem_lint as lint
+    was = _measure(lint, path, _cli())
+    if not was.get("off_page"):
+        return None
+    text = path.read_text(encoding="utf-8")
+    _fit(path)
+    if _measure(lint, path, _cli())["off_page"] >= was["off_page"] \
+            or diff_netlists(before, netlist(top)):
+        path.write_text(text, encoding="utf-8")
+        return None
+    return _paper_name(path)
+
+
+def _paper_name(path: Path) -> str:
+    m = re.search(r'\(paper "([^"]*)"', path.read_text(encoding="utf-8"))
+    return m.group(1) if m else ""
+
+
+def _faults(got: dict) -> int:
+    """A sheet's lint counts added up; what is off the page is judged apart."""
+    return sum(v for k, v in got.items()
+               if isinstance(v, int) and k not in ("words", "off_page"))
+
+
+def _redraw_better(was: dict, got: dict, area_was: float, area_got: float) -> str | None:
+    """Why a wired sheet's redraw is no better than the drawing in hand, or
+    None if it is: fewer faults in all, no more of it off the page, and no
+    bigger paper unless the drawing in hand runs off its own."""
+    if got.get("off_page", 0) > was.get("off_page", 0):
+        return f"off the page {was.get('off_page', 0)} -> {got['off_page']}"
+    if _faults(got) >= _faults(was):
+        return f"faults {_faults(was)} -> {_faults(got)}"
+    if area_got > area_was and not was.get("off_page"):
+        return "bigger paper"
+    return None
+
+
+def _wired_redrawn(path: Path, top: Path, before, base: int, errors: int, original: str,
+                   ) -> tuple[dict | None, int]:
+    """Redraw a sheet somebody wired from ORIGINAL, its text before any pass,
+    and keep it over the tidied drawing in hand only where _redraw_better says
+    so, the netlist is the same and ERC is no worse. The site's copy only:
+    over eight such sheets the redraw took 302 faults down to 79. One count
+    may rise where the sum falls. (report entry or None, next free power
+    number)."""
+    import schem_lint as lint
+    drawn = path.read_text(encoding="utf-8")
+    was = _measure(lint, path, _cli())
+    if not _faults(was):
+        return None, base
+    try:
+        path.write_text(original, encoding="utf-8")
+        rep, last = _redraw_sheet(path, top, before, base, True)
+        if _paper_name(path) == "User":     # wider than an A0: pack it onto one
+            paper, _moved = _repack_and_settle(path, top, before)
+            if paper:
+                rep["paper"] = paper
+        rep["titles"] = _title_blocks(path, top, before)
+        got = _measure(lint, path, _cli())
+        why = _redraw_better(was, got, _paper_area(drawn),
+                             _paper_area(path.read_text(encoding="utf-8")))
+        if why is None and diff_netlists(before, netlist(top)):
+            why = "netlist"
+        if why is None and erc_errors(top) > errors:
+            why = "ERC"
+        if why is None:
+            rep["faults"] = [_faults(was), _faults(got)]
+            return rep, last
+    except Exception as exc:  # noqa: BLE001 - the drawing in hand stands
+        why = f"{type(exc).__name__}: {exc}"
+    path.write_text(drawn, encoding="utf-8")
+    print(f"{path.name}: redraw refused: {why}", file=sys.stderr)
+    return {"redraw_refused": why}, base
+
+
 def _face_pins_out(path: Path) -> list[str]:
     """Turn the pin lines of a sheet's `inward` parts round, in the symbols
     embedded in the sheet, so each runs from its wire to the part. As the vendor
@@ -12189,6 +12271,9 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
                     del report["sheets"][name]["why"]
                     report["sheets"][name].update(front)
                 elif out_dir is not None:
+                    onto = _onto_page(path, top, before)
+                    if onto:
+                        report["sheets"][name]["paper"] = onto
                     # turned first: a loop wired onto its drain would hold it
                     flipped = _flip_wired_parts(path, top, before)
                     if flipped:
@@ -12201,6 +12286,11 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
                         report["sheets"][name]["paper"] = paper
                     if moved:
                         report["sheets"][name]["text_moved"] = moved
+                    anew, base = _wired_redrawn(path, top, before, base, errors, original)
+                    if anew and anew.get("status") == "redrawn":
+                        report["sheets"][name] = anew
+                    elif anew:
+                        report["sheets"][name].update(anew)
                 continue
             rep, base = _redraw_sheet(path, top, before, base, out_dir is not None)
             report["sheets"][name] = rep

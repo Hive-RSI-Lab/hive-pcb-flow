@@ -2234,6 +2234,8 @@ def test_a_text_move_that_changes_the_netlist_is_undone(tmp_path, monkeypatch):
         return real(a, b)
 
     monkeypatch.setattr(sl, "diff_netlists", fake)
+    # the redraw that comes after the pass has tests of its own
+    monkeypatch.setattr(sl, "_wired_redrawn", lambda p, t, b, base, *a: (None, base))
     copy = tmp_path / "view" / path.name
     report, code = sl.run(path, out_dir=tmp_path / "view")
     assert code == 0 and "text_moved" not in report["sheets"][path.name], report
@@ -4150,6 +4152,69 @@ def test_a_wired_front_end_is_redrawn_only_where_no_count_is_worse(tmp_path, mon
     # a sheet with no such part on it is not touched, or even measured
     other = _parts_board(tmp_path / "o", {"R1": (R, "1k", ["+12V", "GND"])})
     assert sl._front_redrawn(other, other, {}, 9000, 0) == (None, 9000)
+
+
+@pytest.mark.parametrize("was,got,why", [
+    ({"text_wire": 5}, {"text_wire": 1, "detours": 3}, None),   # one up, the sum down
+    ({"text_wire": 5}, {"text_wire": 5}, "faults 5 -> 5"),
+    # rf-plasma's ctrl sheet: 69 faults to 8, and a third of it cut off
+    ({"text_wire": 69}, {"text_wire": 8, "off_page": 302}, "off the page 0 -> 302"),
+])
+def test_a_wired_sheets_redraw_needs_fewer_faults_and_nothing_cut_off(was, got, why):
+    assert sl._redraw_better({"words": 9, **was}, {"words": 99, **got}, 1.0, 1.0) == why
+
+
+def test_a_wired_sheets_redraw_may_not_take_a_bigger_page():
+    was, got = {"text_wire": 5}, {"text_wire": 1}
+    assert sl._redraw_better(was, got, 1.0, 2.0) == "bigger paper"
+    assert sl._redraw_better({**was, "off_page": 3}, got, 1.0, 2.0) is None
+
+
+def test_a_wired_sheet_is_redrawn_only_where_the_faults_fall(tmp_path, monkeypatch, capsys):
+    path = _front_board(tmp_path)
+    before, original = sl.netlist(path), path.read_text(encoding="utf-8")
+    drawn = original + "\n"                  # the tidied drawing the redraw must beat
+    faults = {"was": 3, "got": 4}
+    monkeypatch.setattr(sl, "_measure", lambda _l, p, _c: {
+        "words": 1, "text_wire": faults["was" if p.read_text(encoding="utf-8") == drawn else "got"]})
+    path.write_text(drawn, encoding="utf-8")
+    rep, base = sl._wired_redrawn(path, path, before, 9000, 99, original)
+    assert rep == {"redraw_refused": "faults 3 -> 4"} and base == 9000
+    assert path.read_text(encoding="utf-8") == drawn
+    assert "redraw refused" in capsys.readouterr().err
+    faults["got"] = 1
+    rep, base = sl._wired_redrawn(path, path, before, 9000, 99, original)
+    assert rep["status"] == "redrawn" and rep["faults"] == [3, 1]
+    assert path.read_text(encoding="utf-8") not in (drawn, original)
+    assert sl.netlist(path) == before
+    # nothing to mend: not redrawn at all
+    path.write_text(drawn, encoding="utf-8")
+    faults["was"] = 0
+    assert sl._wired_redrawn(path, path, before, 9000, 99, original) == (None, 9000)
+
+
+def test_a_drawing_off_its_paper_gets_a_page_that_holds_it(tmp_path):
+    import schem_lint
+    path = _front_board(tmp_path)
+    before = sl.netlist(path)
+    assert sl._onto_page(path, path, before) is None      # it is on its page
+    text = re.sub(r'\(paper "[^"]*"[^()]*\)', '(paper "User" 40 40)',
+                  path.read_text(encoding="utf-8"))
+    path.write_text(text, encoding="utf-8")
+    assert sl._onto_page(path, path, before) in [n for n, _w, _h in schlib.PAPERS]
+    assert schem_lint.off_page(sl.Sheet(path), []) == []
+    assert sl.netlist(path) == before
+
+
+def test_a_drawing_wider_than_an_a0_is_packed_for_an_a0(tmp_path, monkeypatch):
+    """It was packed for an A1, two sizes down from what it needs: too much
+    of the sheet to move, so rf-plasma's ctrl sheet stayed off its page."""
+    path = _front_board(tmp_path)
+    monkeypatch.setattr(schlib, "drawn_bounds", lambda _p: (0.0, 0.0, 1400.0, 500.0))
+    asked = []
+    monkeypatch.setattr(sl, "_repack_plan", lambda _g, w, h, *_a, **_k: asked.append((w, h)))
+    assert sl._repack_wired(path, path, {}) is None
+    assert set(asked) == {(1189.0, 841.0)}
 
 
 @pytest.mark.parametrize("name,ground", [

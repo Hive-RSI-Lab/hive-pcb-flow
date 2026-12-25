@@ -612,6 +612,35 @@ def test_fit_sheet_sizes_and_centres(tmp_path):
 
 
 
+@pytest.mark.parametrize("dw, dh, size", [
+    (1598.0, 76.0, (1729, 97)),       # hv-ballast: title block to the right
+    (1419.0, 506.0, (1440, 563)),     # hv-inverter: title block below
+])
+def test_fit_sheet_makes_a_page_for_a_drawing_no_a_size_holds(tmp_path, monkeypatch,
+                                                              dw, dh, size):
+    """hv-ballast's row of 105 resistors, 1.6 m long, went on an A0 and was cut
+    off on both sides in print."""
+    sch = tmp_path / "b.kicad_sch"
+    sch.write_text(REGEN_SCH.read_text(encoding="utf-8"), encoding="utf-8")
+    real, m = schlib.drawn_bounds, schlib.FIT_MARGIN
+    bb = (50.0, 40.0, 50.0 + dw - 2 * m, 40.0 + dh - 2 * m)
+    monkeypatch.setattr(schlib, "drawn_bounds", lambda _p: bb)
+    rep = schlib.fit_sheet(sch)
+    assert rep["paper"] == "User" and rep["size"] == size
+    assert f'(paper "User" {size[0]} {size[1]})' in sch.read_text(encoding="utf-8")
+    dx, dy = rep["moved"]
+    x0, y0, x1, y1 = bb[0] + dx, bb[1] + dy, bb[2] + dx, bb[3] + dy
+    w, h = size
+    assert min(x0, y0) >= schlib.FRAME and max(x1 - w, y1 - h) <= -schlib.FRAME
+    tb = schlib.TITLE_BLOCK
+    assert x1 <= w - schlib.FRAME - tb[0] or y1 <= h - schlib.FRAME - tb[1]
+    # once the drawing is small again its page is an A-size again
+    monkeypatch.setattr(schlib, "drawn_bounds", real)
+    paper = schlib.fit_sheet(sch)["paper"]
+    text = sch.read_text(encoding="utf-8")
+    assert paper != "User" and f'(paper "{paper}")' in text and text.count("(paper ") == 1
+
+
 @pytest.mark.parametrize("dw, dh, paper, area", [
     # pd-trigger-epr ui: 3 mm too tall above A4's title block, fits beside it
     (110.0, 170.0, "A4", "beside"),
