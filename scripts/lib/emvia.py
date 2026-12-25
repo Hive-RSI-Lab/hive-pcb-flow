@@ -290,8 +290,8 @@ def mesh_hook(geo: dict, zone: float, zstep: float, feed_len: float, then=None, 
             ctx.fixed[axis] = [v for v in ctx.fixed[axis] if not a < v < b]
             ctx.zones[axis].append((a, b))
             for d in drills:
-                half = d["d"] * math.sqrt(math.pi) / 4
-                ctx.fixed[axis] += ([d[axis] - half, d[axis] + half] if 2 * half > fine else [d[axis]])
+                half = eb.barrel_faces(d["d"], fine)
+                ctx.fixed[axis] += [d[axis] - half, d[axis] + half] if half else [d[axis]]
         for z0, z1, _ in ctx.stack.slabs:
             n = max(1, math.ceil((z1 - z0) * refine / zstep))
             ctx.fixed["z"] += [z0 + (z1 - z0) * i / n for i in range(n + 1)]

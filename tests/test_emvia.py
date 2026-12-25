@@ -22,9 +22,11 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
 
-from shapely.geometry import Polygon
-
+import numpy as np
 import pytest
+from scipy import sparse
+from scipy.sparse.linalg import splu
+from shapely.geometry import Polygon
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -131,13 +133,68 @@ def test_inside_the_zone_the_mesh_is_the_fine_grid_with_the_barrel_on_it():
     xs = sorted(csx.lines["x"])
     inner = [q - p for p, q in zip(xs, xs[1:]) if -0.9 <= p and q <= 0.9]
     assert inner and max(inner) <= 1.4 * fine and min(inner) >= fine / 4
-    half = 0.3 * math.sqrt(math.pi) / 4
+    half = eb.barrel_half(0.3, fine)
     assert min(abs(x - half) for x in xs) < fine / 3
     # a real collapse is refused
     csx = eb.em.Csx(1e-3)
     csx.add_lines("x", [0, 0.001, 1]); csx.add_lines("y", [0, 1]); csx.add_lines("z", [0, 1])
     with pytest.raises(ValueError, match="timestep collapse"):
         ev.mesh_stats(csx, fine=0.1)
+
+
+def acting_radius(x, y, hx, hy):
+    """The radius of the round wire that a box of +-hx by +-hy about (0, 0)
+    acts like on the grid lines x, y: the box at 1 V inside a far edge held at
+    0, then at ln r, solved with the grid's own 5-point Laplacian (what FDTD
+    does to the fields around a long wire)."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    dual = [np.convolve(np.diff(v), [0.5, 0.5]) for v in (x, y)]
+    at = np.arange(len(x) * len(y)).reshape(len(x), len(y))
+    a = np.r_[at[:-1].ravel(), at[:, :-1].ravel()]
+    b = np.r_[at[1:].ravel(), at[:, 1:].ravel()]
+    g = np.r_[(dual[1][None, :] / np.diff(x)[:, None]).ravel(), (dual[0][:, None] / np.diff(y)[None, :]).ravel()]
+    lap = sparse.coo_matrix((np.r_[g, g, -g, -g], (np.r_[a, b, a, b], np.r_[a, b, b, a]))).tocsr()
+    gx, gy = (v.ravel() for v in np.meshgrid(x, y, indexing="ij"))
+    met = (abs(gx) <= hx + 1e-6) & (abs(gy) <= hy + 1e-6)
+    edge = np.isin(gx, x[[0, -1]]) | np.isin(gy, y[[0, -1]])
+    free = np.flatnonzero(~(met | edge))
+    lu = splu(lap[free][:, free].tocsc())
+    q = []
+    for u in (met * 1.0, np.where(edge, np.log(np.hypot(gx, gy) + 1e-300), 0.0)):
+        u[free] = lu.solve(-(lap @ u)[free])
+        q.append((lap @ u)[met].sum())
+    return math.exp(-(2 * math.pi + q[1]) / q[0])
+
+
+def test_the_acting_radius_solve_gives_the_known_figures():
+    """0.59017 of the side for a square (its logarithmic capacity); on a uniform
+    grid the exact figures from the lattice's Green's function."""
+    for n, want in ((1, 0.7178), (4, 0.6112), (10, 0.5964)):
+        v = np.arange(-50, 51 + n) - n / 2
+        assert acting_radius(v, v, n / 2, n / 2) / n == pytest.approx(want, abs=3e-4)
+
+
+@pytest.mark.parametrize("drill,ring,clear", [(0.25, 0.15, 0.25), (0.3, 0.125, 0.2), (0.2, 0.125, 0.25), (0.35, 0.1, 0.2)])
+def test_a_barrel_acts_like_the_round_one_it_stands_for(drill, ring, clear):
+    """Faces off the mesh left the post up to half its width: here 0.886 of the
+    drill's radius in the first, and 0.93 for the return vias."""
+    pad = drill + 2 * ring
+    spec = ev.ViaSpec(stack=ev.stack_named("JLC04161H-1080B"), in_layer="F.Cu", out_layer="B.Cu", w_in=0.3, w_out=0.2,
+                      drill=drill, pad=pad, antipad=pad + 2 * clear, returns=ev.ring(2, 1.0, 45.0))
+    geo, ports = ev.synth(spec)
+    csx = ev.build(geo, ports, 30e9)[0]
+    boxes = next(b for _, a, _, b in csx.props if a["Name"] == "barrels")
+    for d in geo["drills"]:
+        b = next(b for b in boxes if b[1][0] < d["x"] < b[2][0] and b[1][1] < d["y"] < b[2][1])
+        for k, a in enumerate("xy"):        # every face is a mesh line
+            assert all(min(abs(v - q) for q in csx.lines[a]) < 1e-6 for v in (b[1][k], b[2][k]))
+        mid = [(b[1][k] + b[2][k]) / 2 for k in (0, 1)]
+        near = [np.array([v - m for v in sorted(csx.lines[a]) if abs(v - m) < 1.0]) for a, m in zip("xy", mid)]
+        r = acting_radius(*near, *((b[2][k] - b[1][k]) / 2 for k in (0, 1)))
+        assert r == pytest.approx(d["d"] / 2, rel=0.04)
+        e = math.dist(mid, (d["x"], d["y"]))    # off its centre: an off-axis coax in the clearance hole
+        a, b = d["d"] / 2, spec.antipad / 2
+        assert math.acosh((a * a + b * b) / (2 * a * b)) / math.acosh((a * a + b * b - e * e) / (2 * a * b)) < 1.005
 
 
 def test_the_floor_is_open_so_a_stub_is_not_shorted():
@@ -165,7 +222,7 @@ def test_stub_and_blind_decks_differ_only_in_the_barrel():
 
     def signal_barrel(csx):
         boxes = next(q for _, n, _, q in csx.props if n["Name"] == "barrels")
-        return next(p for p in boxes if abs(p[1][0] + p[2][0]) < 1e-6 and abs(p[1][1] + p[2][1]) < 1e-6)
+        return next(p for p in boxes if p[1][0] < 0 < p[2][0] and p[1][1] < 0 < p[2][1])
     assert signal_barrel(a)[1][2] == 0.0
     assert signal_barrel(b)[1][2] == pytest.approx(2.4)
 
@@ -509,6 +566,18 @@ def test_live_coax_via_matches_the_cage_closed_form():
     assert lc["delay_ps"] == pytest.approx(want["delay_ps"], rel=0.08)
     assert all(r["rang_down"] for r in res["runs"])
     assert ev.find_notch(res["freqs"], res["S"]) is None
+
+
+@live
+def test_live_coax_via_reads_the_same_on_a_grid_twice_as_fine():
+    """Its barrel lost up to a cell a side to the grid: the delay read 17.4 ps
+    at 0.1 mm and 15.8 at 0.05; now 15.6 at both."""
+    got = []
+    for fine in (0.1, 0.05):
+        res = ev.study(*ev.synth(coax_spec()), 20e9, points=191, fine=fine, symmetric=True, shift=[2.0, 2.0], threads=3, timeout=1500)
+        got.append(ev.lc_from_s(res["freqs"], res["S_shifted"], 5e9))
+    assert got[0]["delay_ps"] == pytest.approx(got[1]["delay_ps"], rel=0.02)
+    assert got[0]["z_ohm"] == pytest.approx(got[1]["z_ohm"], rel=0.02)
 
 
 @live
