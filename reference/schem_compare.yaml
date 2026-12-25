@@ -1,0 +1,33 @@
+# scripts/schem_compare.py: the boards a layout change is drawn on, and the
+# rises it may keep. .github/workflows/drawings.yml runs it on every PR that
+# touches the layout.
+
+# Every board in the repo the layout draws or tidies, the slowest first so the
+# long ones run side by side. Not here: the mutants (boards broken on purpose)
+# and boards/hwde-led-test/kicad/route (a copy of the board beside it).
+boards:
+  - pinned/core/kicad/core.kicad_sch
+  - pinned/lite-main/kicad/lite-main.kicad_sch
+  - pinned/ultra-front/kicad/ultra-front.kicad_sch
+  - tests/fixtures/stages/pd_trigger/sch/pd-trigger.kicad_sch
+  - pinned/minuet-v3/kicad/minuet.kicad_sch
+  - pinned/oasis-v0-2/kicad/pcb.kicad_sch
+  - pinned/digits-v1/kicad/digits-pcb.kicad_sch
+  - tests/fixtures/stages/usb_buck/sch/usb-buck.kicad_sch
+  - tests/golden/usbbuck4/usbbuck4.kicad_sch
+  - tests/golden/rf4/rf4.kicad_sch
+  - tests/golden/blinky2/blinky2.kicad_sch
+  - tests/s7_regen/blinky2/kicad/blinky2.kicad_sch
+  - tests/s7_regen/hierdemo/kicad/hierdemo.kicad_sch
+  - tests/fixtures/stages/e2e/ldo_3v3/ws/kicad/PCB-0012-A_bb-ldo.kicad_sch
+  - tests/fixtures/sch/rotmirror/rotmirror.kicad_sch
+  - tests/fixtures/replicate/ok/rep.kicad_sch
+  - boards/hwde-led-test/kicad/hwde-led-test.kicad_sch
+
+# A sheet you mean to make worse, and why it is worth it:
+#   - {board: pinned/core/kicad/core.kicad_sch, drawing: both, sheet: dac.kicad_sch,
+#      count: text_wire, to: 3, why: "the wire is 40 mm shorter"}
+# `drawing` is board, site or both, as the report says it.
+# `to` is the most the count may reach. An entry covers the PR that adds it;
+# once merged it is spent, so take old ones out when you add one.
+accept: []
