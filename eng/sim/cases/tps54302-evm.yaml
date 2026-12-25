@@ -1,0 +1,113 @@
+id: tps54302-evm
+block: regulator
+title: "TPS54302 buck, 24 V to 5 V, 3 A"
+doc: "TI SLVUAP9B, TPS54302EVM-716"
+url: https://www.ti.com/lit/ug/slvuap9b/slvuap9b.pdf
+schematic: "p16, parts Table 4-1"
+plot: "Fig 2-5 (load step), Fig 2-6 (ripple at 3 A), Fig 2-12 (start-up)"
+qualifies: >-
+  Vendor evaluation-module guide whose test-results chapter shows this board
+  on the bench (oscilloscope plots); full schematic and parts list in the
+  same guide. No loop plot, so phase margin is not tested.
+group: hold
+# the other prediction, made blind at the same time: the loop as far as the data
+# sheet (SLVSDG6C) gives it, in place of the bench's own network. It gives gm
+# (240 uA/V) and the crossover without the feed-forward capacitor, 5.1 / (Vout x
+# Cout) (its Eq 14), so gm x rc / ri is 53.8 A/V; ri is the block's 1 V at the
+# current limit and cancels. cc is not given: the zero is put at an eighth of that
+# crossover, the bench's own rule. cff is the 75 pF fitted across R2. dip and ovs
+# are what the block then gives, in V, and the _no_cff pair is the same without
+# that capacitor. The two predictions are 8 % apart, so this board can hardly tell
+# the bench's network from the sheet's; it can tell whether the capacitor counts.
+# Read later: 0.124 V and 0.136 V. The capacitor counts (without it 78 % too deep).
+sheet:
+  gm: 240.0e-6
+  rc: 44.8e3
+  cc: 1.22e-9
+  cff: 75.0e-12
+  dip: 0.16585
+  ovs: 0.16591
+  dip_no_cff: 0.22032
+  ovs_no_cff: 0.21996
+spec:
+  topology: buck
+  mpn: TPS54302
+  vin: 24
+  vout: 5.077
+  iout: 3
+  vref: 0.596
+  rtop: 100.0e3
+  rbot: 13.3e3
+  l: 10.0e-6
+  dcr: 0.023
+  cout: 39.89e-6
+  fsw: 400e3
+  ilim: 5.0
+  tss: 5.0e-3
+  cin: 10.1e-6
+notes:
+  - >-
+    cout is what sim_blocks.py gives capacitors with no curve in
+    reference/mlcc_dcbias.yaml: 2 x 22 uF 25 V X7R 1210 (Murata
+    GRM32ER71E226KE15L), 0.907 left at 5 V by the repo's generic curve.
+  - >-
+    rc, cc and gm are left out, as a report on one of our boards leaves them
+    out: the bench then designs its own network for a crossover at fsw/10.
+  - >-
+    fsw, current limit, soft start and reference are the data sheet's typical
+    values. The step's edge, 250 mA/us, is stated on its figure.
+  - >-
+    The author had seen the guide's rounded summary table before this was
+    predicted (150 mV for the step, under 30 mVpp of ripple, 5 ms rise), not a
+    plot. No input was chosen or changed because of it.
+  - >-
+    ovs is read from the level before the load falls. From the level it settles
+    to after, it is 0.120 V. The plot's edge takes about 9 us for 1.6 A, slower
+    than stated; at that edge the block gives 0.145 V for both.
+rows:
+  - key: dip
+    kind: step_dv
+    with: {iout: 2.25, i_lo: 0.75, slew: 0.25e+6}
+    metric: step_dip
+    err: 0.23837
+    meas: 0.124
+    read: 0.005
+    blind: 0.15356
+    scale: 5.077
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V (Fig 2-5, 0.75 to 2.25 A)
+  - key: ovs
+    kind: step_dv
+    with: {iout: 2.25, i_lo: 0.75, slew: 0.25e+6}
+    metric: step_ovs
+    err: 0.13382
+    meas: 0.136
+    read: 0.005
+    blind: 0.1542
+    scale: 5.077
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its full-load
+      level, V (Fig 2-5, 0.75 to 2.25 A)
+  - key: ripple
+    kind: ripple
+    with: {iout: 3, esr: 0.002}
+    metric: ripple
+    err: 0.003924
+    meas: 0.008
+    read: 0.0006
+    blind: 0.0080314
+    scale: 5.077
+    defn: >-
+      steady output ripple, peak to peak, without the switching spikes
+      (Fig 2-6, 3 A), V
+  - key: t_ss
+    kind: t_start
+    metric: t_start
+    err: -0.1633
+    meas: 0.00538
+    read: 0.0001
+    blind: 0.0045014
+    defn: >-
+      start-up: from the output starting to rise to 90 % of its final value, s
+      (Fig 2-12, enable, 3.3 ohm load)

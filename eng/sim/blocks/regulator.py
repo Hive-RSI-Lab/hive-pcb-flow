@@ -26,6 +26,8 @@ p keys (SI units; * = required):
     vref        feedback reference (0.8, assumed for a fixed-output part);
                 vref_tol; rtop / rbot the divider (from vout/vref when
                 absent: a fixed part's internal divider); r_tol (0.01)
+    cff         feed-forward capacitor across rtop (switchers; none unless
+                given). A network the bench designs does not allow for it
     l, dcr, l_tol     inductor (switchers)*
     cout*, esr, cout_tol   output cap after DC-bias derating
     cfast, esr_fast, cfast_tol   ceramics beside a bulk output capacitor,
@@ -246,6 +248,10 @@ Cfast out cf {cfast}
 Rfast cf 0 {esr_fast}
 """
 
+_FF = """
+Cff fbt fb {cff}
+"""
+
 _TRAN = """
 Vsrc vs 0 PWL(0 0 {vin_ramp} {vin})
 Bref ref 0 V={vref}*min(1, max(0, (time-{ten})/{tss}))
@@ -371,6 +377,9 @@ def bench(p: dict) -> dict:
                       # peak grow with V(lx), the output plus the DCR's drop
                       k_out=1 / (math.pi * q * fsw) if top == "buck" else 0)
         body_dut = _SW_COMMON + (_BUCK if top == "buck" else _BOOST)
+        if p.get("cff"):
+            params["cff"] = float(p["cff"])
+            body_dut += _FF
         models[0]["duty_nom"] = round(duty, 4)
     if cfast:
         body_dut += _FAST

@@ -1,0 +1,146 @@
+id: sy8089a1-ds
+block: regulator
+title: "SY8089A1 buck, 5 V to 1.8 V, 2 A"
+doc: "Silergy AN_SY8089A1 Rev. 0.0"
+url: https://datasheet.lcsc.com/datasheet/pdf/0ca32da5d5c125881791fee9f2de17c1.pdf?productCode=C479074
+schematic: "typical application and its parts list"
+plot: "p5 (ripple at 2 A, start-up from enable), p6 (load steps)"
+qualifies: >-
+  Oscilloscope plots in the maker's application note, with the schematic and
+  parts of the circuit. No loop plot, so phase margin is not tested.
+group: hold
+spec:
+  topology: buck
+  mpn: SY8089A1AAC
+  vin: 5
+  vout: 1.802
+  iout: 2
+  vref: 0.6
+  rtop: 100.0e3
+  rbot: 49.9e3
+  l: 1.0e-6
+  cout: 9.422e-6
+  fsw: 1500e3
+  ilim: 3.5
+  tss: 1.0e-3
+notes:
+  - >-
+    cout: the note says 10 uF, 10 V, X5R or better and no size. Taken as 0805;
+    the repo's generic curve then leaves 0.942 at 1.8 V. As 0603 it would keep
+    0.842.
+  - >-
+    rc, cc and gm are left out, as a report on one of our boards leaves them
+    out: the bench then designs its own network for a crossover at fsw/10.
+  - >-
+    fsw, current limit, soft start and reference are the note's typical values.
+    It says the compensation is inside the chip and gives no value, and it does
+    not say how the loop works. The 22 pF across the upper resistor is left
+    out, as a report leaves it out. dcr and slew are not given and are the
+    block's defaults.
+  - >-
+    The 0 to 1 A step starts where the chip skips pulses (its plot shows single
+    pulses at no load). The block has no such state: it lets the current
+    reverse. At 0.2 A the plot shows the current reversing too. (Until the plots
+    were read this note said the current stops in every cycle at both.)
+  - >-
+    ovs and ovs_1a are read from the level before the load falls. From the level
+    it settles to after, they are 0.078 V and about 0.008 V: at 0 A the output
+    sits 18 mV higher, in bursts, and hides most of it.
+  - >-
+    Written and predicted before anybody here had seen the plots or any figure
+    for their results.
+rows:
+  - key: dip
+    kind: step_dv
+    with: {iout: 2, i_lo: 0.2}
+    metric: step_dip
+    err: 2.1873
+    cause: >-
+      The chip answers faster than the network the bench designs for it. Its
+      note does not say how the loop works, and its figure shows no load edge.
+      At 0.2 A/us, about as fast as the plot's inductor current moves, and with
+      the 22 pF put back, the block gives 0.116 V from 0.2 A and 0.070 V from
+      0 A, still 1.6 to 2.9 times too deep. The rest is not explained.
+    meas: 0.064
+    read: 0.006
+    blind: 0.20399
+    scale: 1.802
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V (p6, 0.2 to 2 A)
+  - key: ovs
+    kind: step_dv
+    with: {iout: 2, i_lo: 0.2}
+    metric: step_ovs
+    err: 1.8024
+    cause: >-
+      The chip answers faster than the network the bench designs for it. Its
+      note does not say how the loop works, and its figure shows no load edge.
+      At 0.2 A/us, about as fast as the plot's inductor current moves, and with
+      the 22 pF put back, the block gives 0.116 V from 0.2 A and 0.070 V from
+      0 A, still 1.6 to 2.9 times too deep. The rest is not explained.
+    meas: 0.073
+    read: 0.006
+    blind: 0.20458
+    scale: 1.802
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its full-load
+      level, V (p6, 0.2 to 2 A)
+  - key: dip_1a
+    kind: step_dv
+    with: {iout: 1, i_lo: 0.001}
+    metric: step_dip
+    err: 3.9303
+    cause: >-
+      The chip answers faster than the network the bench designs for it. Its
+      note does not say how the loop works, and its figure shows no load edge.
+      At 0.2 A/us, about as fast as the plot's inductor current moves, and with
+      the 22 pF put back, the block gives 0.116 V from 0.2 A and 0.070 V from
+      0 A, still 1.6 to 2.9 times too deep. The rest is not explained.
+    meas: 0.024
+    read: 0.004
+    blind: 0.11833
+    scale: 1.802
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V (p6, 0 to 1 A)
+  - key: ovs_1a
+    kind: step_dv
+    with: {iout: 1, i_lo: 0.001}
+    metric: step_ovs
+    err: 3.6178
+    cause: >-
+      The chip answers faster than the network the bench designs for it. Its
+      note does not say how the loop works, and its figure shows no load edge.
+      At 0.2 A/us, about as fast as the plot's inductor current moves, and with
+      the 22 pF put back, the block gives 0.116 V from 0.2 A and 0.070 V from
+      0 A, still 1.6 to 2.9 times too deep. The rest is not explained.
+    meas: 0.026
+    read: 0.004
+    blind: 0.12006
+    scale: 1.802
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its full-load
+      level, V (p6, 0 to 1 A)
+  - key: ripple
+    kind: ripple
+    with: {iout: 2, esr: 0.004}
+    metric: ripple
+    err: 0.070565
+    meas: 0.0067
+    read: 0.0015
+    blind: 0.0071728
+    scale: 1.802
+    defn: >-
+      steady output ripple, peak to peak, without the switching spikes
+      (p5, 2 A), V
+  - key: t_ss
+    kind: t_start
+    metric: t_start
+    err: 0.13991
+    meas: 0.00079
+    read: 2.0e-5
+    blind: 0.00090053
+    defn: >-
+      start-up: from the output starting to rise to 90 % of its final value, s
+      (p5, enable, 0.9 ohm load)
