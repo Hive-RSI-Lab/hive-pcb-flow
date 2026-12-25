@@ -23,7 +23,13 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
    release gate passed (`--allow-stale`), and the zip while a release gate
    (drc_routed, verify, dfm, verify_release, dfm_release) or a design gate
    (erc, sim_due, sim) is recorded failing in state.json (`--allow-unreleased`; the manifest records
-   either). After a failed dfm gate, fix the board and re-run the gate
+   either).
+   - It refuses the zip the same way while a serious review finding has no
+   answer: severity error/blocker/major in `reports/review-*.json`, or
+   blocker/major in `reports/first-spin/`. Answer on the finding itself,
+   `"answer": {"disposition": "fixed", "how": "..."}` (the words
+   `scripts/first_spin.py` takes); first-spin answers stay in
+   `dispositions.json`. A review file with no findings list counts as open. After a failed dfm gate, fix the board and re-run the gate
    (step 4) before this export: the gate audits its own scratch package.
 2. `scripts/bom_cpl.py --pcb ... --out-dir fab/ --parts parts/parts.json
    --out reports/bom_cpl.json`
