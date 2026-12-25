@@ -178,3 +178,43 @@ def test_a_label_at_a_pins_tip_starts_clear_of_the_pins_number():
     assert sl._seat_name(dr, net, "LED_STATUS", (10, 44))["just"] == "left"
     # and the tip is no spot for it there: NB started on R1's pin number
     assert sl._label_spot(dr, net, "LED_STATUS") != (10, 44)
+
+
+def test_a_shortened_wire_goes_round_a_port(tmp_path, monkeypatch):
+    # fmcw-radar io: the pass that takes out detours drew I2C_SCL through the
+    # arrow of the I2C_SDA port, and I2C_SDA read as tied to it
+    import schem_lint as lint
+
+    def wire(*pts):
+        return "(wire (pts " + " ".join(f"(xy {x} {y})" for x, y in pts) + "))"
+
+    a, b = (12.7, 12.7), (38.1, 12.7)
+    chain = [a, (12.7, 38.1), (38.1, 38.1), b]
+    port = ('(hierarchical_label "SDA" (shape input) (at 25.4 13.97 90)'
+            ' (effects (font (size 1.27 1.27)) (justify left)))')
+    path = tmp_path / "io.kicad_sch"
+    path.write_text("(kicad_sch " + " ".join(wire(*leg) for leg in zip(chain, chain[1:]))
+                    + f" {port} {wire((25.4, 13.97), (25.4, 15.24))})", encoding="utf-8")
+    pins = [a, b, (25.4, 15.24)]
+
+    def wires():
+        return sl.Sheet(path).wires
+
+    parts = SimpleNamespace(is_power=False, visible_pins=lambda: pins, pin_page=lambda p: p)
+    monkeypatch.setattr(sl, "Sheet", lambda p, real=sl.Sheet: _with(real(p), parts))
+    monkeypatch.setattr(sl, "_loop_fixed", lambda p: set())
+    monkeypatch.setattr(sl, "_settle_wired_text", lambda *a: 0)
+    monkeypatch.setattr(sl, "_cli", lambda: "")
+    monkeypatch.setattr(sl, "netlist", lambda top: {})
+    monkeypatch.setattr(sl, "diff_netlists", lambda x, y: [])
+    monkeypatch.setattr(lint, "measure", lambda p, cli: {"detours": len(lint.detours(wires(), pins))})
+
+    assert sl._shorten_detours(path, path, {}) == 1
+    segs = [(min(u[0], v[0]), min(u[1], v[1]), max(u[0], v[0]), max(u[1], v[1]))
+            for w in wires() for u, v in zip(w, w[1:])]
+    assert lint.text_wire(lint.port_arrows(sl.Sheet(path)), segs) == []
+
+
+def _with(sheet, *syms):
+    sheet.syms = list(syms)
+    return sheet

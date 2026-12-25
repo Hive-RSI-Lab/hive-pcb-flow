@@ -12524,6 +12524,28 @@ def _shortcut_variants(sheet, chain, pins, fixed):
                     yield trial
 
 
+def _port_cells(sheet: Sheet) -> set:
+    """The cells each port's arrow and name cover, its tip left out: that is
+    where its own wire ends. A run routed by the parts alone was drawn through
+    the arrow of the port beside it (fmcw-radar io: I2C_SCL through I2C_SDA),
+    and the way round was never tried."""
+    import schem_lint as lint     # it imports this module: here, not at the top
+
+    out = set()
+    for kind in ("hierarchical_label", "global_label"):
+        for lb in sr._kids(sheet.root, kind):
+            at = sr._nums(sr._kid(lb, "at"))
+            size, _thick, _just, hidden = sr._effects(lb)
+            if hidden or len(at) < 2:
+                continue
+            dx, dy = {0: (1, 0), 90: (0, -1), 180: (-1, 0), 270: (0, 1)}[
+                int(at[2] if len(at) > 2 else 0) % 360]
+            x, y = cell(at[:2])
+            long = size[0] * lint.PORT_NAME + ink_w(str(sr._tok(lb[1])))
+            out |= {(x + dx * i, y + dy * i) for i in range(1, math.ceil(long / G) + 1)}
+    return out
+
+
 def _shorten_detours(path: Path, top: Path, before) -> int:
     """Bound the search on busy pages. Keep only a shorter drawing with
     every net unchanged and no other lint count higher, including mark_stray."""
@@ -12535,7 +12557,7 @@ def _shorten_detours(path: Path, top: Path, before) -> int:
     lint.detours(sheet.wires, pins, paths)
     if not paths:
         return 0
-    fixed = _loop_fixed(path)
+    fixed = _loop_fixed(path) | _port_cells(sheet)
     for sym in sheet.syms:
         if sym.is_power:
             x, y, u, v = sym.body_box()
