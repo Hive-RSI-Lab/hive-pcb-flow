@@ -414,6 +414,28 @@ def test_render_draws_a_bottom_part_mirrored(ws, tmp_path):
     assert seen["U1"][1][0] < seen["U1"][1][1]
 
 
+def test_pin1_outline_is_drawn_above_the_part(ws, tmp_path, monkeypatch):
+    """The cyan pin-1 outline on the land stays visible: under the model's
+    body and pads a small package hid it from the image pass."""
+    import matplotlib
+    matplotlib.use("Agg")
+    from matplotlib.axes import Axes
+    from matplotlib.colors import to_hex
+    pcb, cache = ws
+    drawn = {True: [], False: []}
+    add_patch = Axes.add_patch
+
+    def record(self, patch):
+        drawn[to_hex(patch.get_edgecolor()) == "#00ffff"].append(
+            patch.get_zorder())
+        return add_patch(self, patch)
+    monkeypatch.setattr(Axes, "add_patch", record)
+    cpl_render.render(pcb, _cpl(U3=180, U1=90), LCSC, cache, tmp_path / "r",
+                      fetch=False)
+    assert drawn[True] and drawn[False]
+    assert min(drawn[True]) > max(drawn[False])
+
+
 def test_cache_is_read_without_network(ws, monkeypatch):
     pcb, cache = ws
 
