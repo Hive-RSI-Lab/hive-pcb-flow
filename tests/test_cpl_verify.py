@@ -2000,7 +2000,7 @@ EASY_LED_SILK = [(-1.49, -0.45, -1.19, -0.75), (-1.49, -0.45, -1.49, 0.45),
 
 
 def _easy_led(tmp_path, sx=1, extra=""):
-    return _part_board(tmp_path, "D5", "aiee:LED0603-RD", EASY_LED,
+    return _part_board(tmp_path, "D5", "LED_SMD:LED_0603-RD", EASY_LED,
                        _lines(EASY_LED_SILK, sx=sx) + extra, size=(0.8, 0.8))
 
 
@@ -2015,6 +2015,37 @@ def test_an_led_outline_cut_at_its_anode_is_wrong(tmp_path):
     row, rep = _mark_row(_easy_led(tmp_path, sx=-1), "D5")
     assert row["silk_mark"] == "wrong" and rep["silk_mark_wrong"] == ["D5"]
     assert "cut corners are at pad 2" in row["silk_why"]
+
+
+@pytest.mark.parametrize("sx,state", [(1, "ok"), (-1, "wrong")])
+def test_the_models_pin_names_say_which_pad_a_mark_belongs_at(sx, state):
+    """An imported LED footprint with bare pads and pad 1 the anode, as the
+    model's own numbering: pad 1 = K was assumed and right marks failed."""
+    model = easyeda.parse(C2286)
+    model.pin_names.update({"1": "A", "2": "K"})
+    fp = _kfp("D1", [("1", -0.75, 0.0), ("2", 0.75, 0.0)],
+              name="mcu:LED-SMD_L1.6-W0.8-R-RD")
+    # one bar across the axis, by the K pad (2) or by the anode
+    fp.own_silk = [[(1.6 * sx, -0.6), (1.6 * sx, 0.6)]]
+    assert cv.silk_mark(fp, model)["state"] == state
+
+
+def test_a_models_plus_and_minus_do_not_fail_a_diodes_bar_at_its_cathode():
+    """C8598 names its pins + (anode) and - (cathode); the bar is by "-"."""
+    model = easyeda.parse(C2286)
+    model.pin_names.update({"1": "-", "2": "+"})
+    fp = _kfp("D3", [("1", -0.75, 0.0), ("2", 0.75, 0.0)],
+              name="mcu:LED-SMD_L1.6-W0.8-R-RD")
+    fp.own_silk = [[(-1.6, -0.6), (-1.6, 0.6)]]
+    assert cv.silk_mark(fp, model)["state"] != "wrong"
+
+
+def test_a_mark_is_not_judged_where_the_cathode_is_only_guessed():
+    fp = _kfp("D1", PASSIVES_LED, name="passives:LED0603")
+    fp.own_silk = [[(1.6, -0.6), (1.6, 0.6)]]
+    for model in (None, easyeda.parse(C2286)):
+        got = cv.silk_mark(fp, model)
+        assert got["state"] is None and "not judged" in got["note"]
 
 
 def test_a_dot_is_not_read_as_cut_corners(tmp_path):
@@ -2592,3 +2623,14 @@ def test_a_cage_whose_holes_do_not_match_or_do_not_say_the_front_stays_no_fit():
     can = _kfp("SH1", [("1", x, y) for x, y in ring])
     assert cv.analyse(can, _model([(str(i), x, y) for i, (x, y) in enumerate(ring)]))[
         "verdict"] == "no_fit"
+
+
+def test_an_unclear_silk_is_not_missing_where_only_the_model_names_the_cathode():
+    pads = [cv.KPad("1", 3.44, 0, 3, 3.8), cv.KPad("2", -3.44, 0, 3, 3.8)]
+    silk = [[(-3.6, -3.1), (3.6, -3.1)], [(-3.6, 3.1), (3.6, 3.1)]]
+    fp = cv.Footprint("D20", "aiee:SMC", 0, 0, 0, "top", pads, silk=silk,
+                      own_silk=silk)
+    from types import SimpleNamespace
+    model = SimpleNamespace(package="SMC", pin_names={"1": "A", "2": "K"})
+    mark = cv.polarity_mark(fp, model)
+    assert mark["state"] is None and "not judged" in mark["note"]

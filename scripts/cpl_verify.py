@@ -111,6 +111,8 @@ Two-pad diodes, LEDs and polarised caps go through `polarity_mark()`: a "+"
 must sit by the board's + pad, else (but for electrolytics, whose hatching and
 chamfers lean either way) the silk must lean toward the K or + pad; leaning
 the other way is `silk_mark_wrong`, centred is `silk_mark_missing` (#800).
+Which pad is K comes from the pads, else from the model's pin names on the
+model's own footprint; a guess from the name alone judges no mark (`silk_note`).
 Battery holders and switches are keyed housings, left alone. Where a part's own
 silk has no mark, silk drawn on the board itself (gr_circle, gr_line, gr_poly,
 gr_rect, gr_arc and a "+" gr_text on its side's silk layer) is read too when
@@ -1069,21 +1071,21 @@ def bga_pin1(fp: Footprint) -> KPad | None:
     return min(balls, key=lambda b: (len(b[0]), b[0], b[1]))[2]
 
 
-def silk_mark(fp: Footprint) -> dict:
+def silk_mark(fp: Footprint, model=None) -> dict:
     """_silk_mark_of the part's own silk; where that has no mark, of the
     silk drawn on the board by it alone, with `source: board` (#1380)."""
-    mark = _silk_mark_of(fp)
+    mark = _silk_mark_of(fp, model)
     if mark["state"] in (None, "none") and (fp.board_marks or fp.board_silk
                                             or fp.board_plus):
         alt = _silk_mark_of(replace(fp, marks=fp.board_marks,
                                     own_silk=fp.board_silk,
-                                    plus_texts=fp.board_plus))
+                                    plus_texts=fp.board_plus), model)
         if alt["state"] in ("ok", "wrong"):
             return {**alt, "source": "board"}
     return mark
 
 
-def _silk_mark_of(fp: Footprint) -> dict:
+def _silk_mark_of(fp: Footprint, model=None) -> dict:
     """Whether the part's pin-1 silk mark is at the board's pin 1. `state` is
     None for parts the rule leaves alone (only ball grids and U/IC/Q parts
     with three or more pads and a pin 1, a Q only when it has a mark, and the
@@ -1100,7 +1102,7 @@ def _silk_mark_of(fp: Footprint) -> dict:
             {p.number for p in fp.pads if p.number}) >= 3:
         pin = next((p for p in fp.pads if p.number == "1"), None)
     if pin is None:
-        return polarity_mark(fp)
+        return polarity_mark(fp, model)
     if q and not fp.marks:
         return {"state": None}
     box = _pad_field(fp)
@@ -1135,7 +1137,7 @@ def _plus_signs(fp: Footprint, ux: float, uy: float) -> list[tuple[float, float]
     return out
 
 
-def polarity_mark(fp: Footprint) -> dict:
+def polarity_mark(fp: Footprint, model=None) -> dict:
     """silk_mark for a two-pad diode, LED or polarised cap (#800): whether its
     cathode bar or "+" is at the board's K or + pad. A "+" decides it where
     there is one; else, but for electrolytics, the silk's length-weighted
@@ -1143,11 +1145,20 @@ def polarity_mark(fp: Footprint) -> dict:
     strokes across the axis (a bar, an LED's flat) where there are any, else
     of all of it. A centred outline, or all of it leaning the other way, is
     "none". Keyed housings
-    (a battery holder) and switches are left alone."""
+    (a battery holder) and switches are left alone. With no pin functions or A/K pad names, the LCSC model's
+    K/A pin names say which pad is K where the footprint is the model's own; where
+    K is only guessed from an LED's footprint name, nothing is judged."""
     nums = {p.number for p in fp.pads if p.number}
     if len(nums) != 2 or not is_polar(fp) or is_keyed(fp) or is_switch(fp):
         return {"state": None}
-    roles = board_roles(fp, None)
+    if roles_assumed(fp, model):
+        return {"state": None, "basis": "polarity",
+                "note": "silk polarity mark not judged: " + ASSUMED_NOTE}
+    roles = board_roles(fp, model)
+    if not {"K", "A"} <= set(roles.values()):
+        # a model may name a diode's pins "+" and "-" (LCSC C8598, B5819W),
+        # where "+" is the anode, not the end a mark goes on
+        roles = board_roles(fp, None)
     mark = next((n for n, r in roles.items() if r in ("K", "+")), None)
     other = next((n for n, r in roles.items() if r in ("A", "-")), None)
     if not mark or not other:
@@ -1164,6 +1175,13 @@ def polarity_mark(fp: Footprint) -> dict:
     cx, cy = (mx + ox) / 2, (my + oy) / 2
     share = lambda x, y: ((x - cx) * ux + (y - cy) * uy) / half
     row = {"pin": mark, "basis": "polarity"}
+    unclear = {**row, "state": "none", "off": []}
+    if not {"K", "+"} & set(board_roles(fp, None).values()):
+        # only the model names this cathode: a bar too faint for the centre
+        # test (LCSC C19229, a diode glyph beside it) is not a missing mark
+        unclear = {"state": None, "basis": "polarity",
+                   "note": "silk polarity mark not judged: no clear cathode "
+                           "mark, and only the model says which pad is K"}
     plus = [(round(x, 3), round(y, 3)) for x, y in _plus_signs(fp, ux, uy)
             if abs(share(x, y)) >= POLAR_MARK_SHARE]
     if plus:
@@ -1207,7 +1225,7 @@ def polarity_mark(fp: Footprint) -> dict:
     # circle); the whole silk saying the opposite makes it unclear
     lead = shares[-1] if shares else 0.0
     if any(lead * v < 0 and abs(v) >= POLAR_MARK_SHARE for v in shares):
-        return {**row, "state": "none", "off": []}
+        return unclear
     if lead <= -POLAR_MARK_SHARE:
         return {**row, "state": "wrong", "off": [where],
                 "why": (f"its silk is drawn toward pad {other}, the board's "
@@ -1215,7 +1233,7 @@ def polarity_mark(fp: Footprint) -> dict:
                         f"{_pts([where])})")}
     if lead >= POLAR_MARK_SHARE:
         return {**row, "state": "ok", "off": []}
-    return {**row, "state": "none", "off": []}
+    return unclear
 
 
 def _pts(pts) -> str:
@@ -1598,8 +1616,10 @@ def verify(pcb: Path, cpl: dict[str, dict], lcsc: dict[str, str],
                                  footprint_basis(fp, code, True))
             if row["verdict"] == "no_model":
                 row = _two_pad_row(fp, code, cpl[ref], row)
-        mark = silk_mark(fp)
+        mark = silk_mark(fp, model)
         row["silk_mark"] = mark["state"]
+        if mark.get("note"):
+            row["silk_note"] = mark["note"]
         if mark["state"]:
             row["silk_pin"] = mark["pin"]
             row["silk_off"] = mark["off"]
