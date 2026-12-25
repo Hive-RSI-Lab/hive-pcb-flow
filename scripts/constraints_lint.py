@@ -791,6 +791,21 @@ class _FileLint:
                              f"{path}: mechanical.module_standoff must be a "
                              "list of {refs: [A, ...], height_mm: number >= 0,"
                              " why: text}", path)
+                bs = val.get("board_stack", []) \
+                    if isinstance(val, dict) else None
+                if not isinstance(bs, list) or not all(
+                        isinstance(e, dict)
+                        and all(isinstance(e.get(k), str) and e[k].strip()
+                                for k in ("ref", "mate"))
+                        and all(isinstance(e.get(k), (int, float))
+                                and not isinstance(e[k], bool) and e[k] > 0
+                                for k in ("mated_height_mm", "spacer_mm"))
+                        for e in bs):
+                    # check_body_clash (#2105): spacers against a mated pair
+                    self.add("error", "bad_type",
+                             f"{path}: mechanical.board_stack must be a list of "
+                             "{ref, mate: text, mated_height_mm > 0, "
+                             "spacer_mm > 0, source?, body_mm?, lift_mm?}", path)
                 hl = val.get("height_limits", []) \
                     if isinstance(val, dict) else None
 

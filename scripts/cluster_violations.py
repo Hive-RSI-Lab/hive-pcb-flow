@@ -116,6 +116,8 @@ FIXER_HINTS = {
     "sim_engine_error": "review",
     # S9 placement legality
     "courtyard_overlap": "placement", "outside_outline": "placement",
+    "stack_height_mismatch": "review", "stack_height_unsourced": "review",
+    "stack_height_model": "review",
     # no room for a power path's copper: a part moves (#1874). Copper that is
     # drawn and too thin is the router's, unless power_width.py says placement
     "power_corridor_narrow": "placement", "power_corridor_shared": "placement",
