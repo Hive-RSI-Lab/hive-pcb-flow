@@ -4171,6 +4171,18 @@ def test_a_wired_sheets_redraw_may_not_take_a_bigger_page():
     assert sl._redraw_better({**was, "off_page": 3}, got, 1.0, 2.0) is None
 
 
+def test_a_page_longer_than_an_a0_counts_as_bigger_than_one():
+    def area(paper):
+        return sl._paper_area(f"(kicad_sch (paper {paper}))")
+    a0, strip = area('"A0"'), area('"User" 1523 626')    # hv-inverter: 0.95 m2 against 1.00
+    assert strip > a0 > area('"A1"')
+    assert area('"User" 1439 560') < strip
+    assert area('"A0" portrait') == a0
+    was, got = {"text_wire": 5}, {"text_wire": 1}
+    assert sl._redraw_better(was, got, strip, a0) is None
+    assert sl._redraw_better(was, got, a0, strip) == "bigger paper"
+
+
 def test_a_wired_sheet_is_redrawn_only_where_the_faults_fall(tmp_path, monkeypatch, capsys):
     path = _front_board(tmp_path)
     before, original = sl.netlist(path), path.read_text(encoding="utf-8")
