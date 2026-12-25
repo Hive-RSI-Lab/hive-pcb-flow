@@ -731,3 +731,10 @@ def test_a_model_taller_than_the_stated_body_is_reported(tmp_path):
 def test_a_ref_that_is_not_on_the_board_is_refused(tmp_path):
     with pytest.raises(cbc.checklib.CheckError):
         _stack(tmp_path, ref="J9")
+
+
+def test_a_body_height_that_cannot_be_read_is_not_judged(tmp_path, monkeypatch):
+    monkeypatch.setattr(cbc, "plastic_height", lambda tris: None)
+    found, facts = _stack(tmp_path, body_mm=2.5)
+    assert found == [] and "J1" in facts["not_judged"]
+    assert "body_mm was not compared" in facts["not_judged_why"]["J1"]

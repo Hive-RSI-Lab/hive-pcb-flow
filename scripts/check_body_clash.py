@@ -1164,6 +1164,13 @@ def check(pcb: Path, constraints: dict | None = None, model_dirs=(),
             " bodies were checked against nothing, and a connector is where a "
             "body clash costs most. Fix: add the models",
             SCRIPT, kind="body_unjudged"))
+    # after the warning above: these models were read, only not their plastic
+    for e, row in zip(stack, stack_rows):
+        if e.get("body_mm") is not None and row["model_body_mm"] is None:
+            why_not.setdefault(
+                e["ref"], "board_stack body_mm was not compared: no plastic "
+                "height could be read from the 3D model")
+    no_model = sorted({*no_model, *why_not})
     facts = {k: v for k, v in facts.items() if v}
     return viols, {
         **facts, "bodies": len(parts), "pairs_compared": len(pairs),

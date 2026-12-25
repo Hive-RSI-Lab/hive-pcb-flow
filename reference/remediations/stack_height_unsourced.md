@@ -5,13 +5,12 @@ A `mechanical.board_stack` entry gives a mated height with no `source`.
 - Emitted by: scripts/check_body_clash.py (kind="stack_height_unsourced"). Gate: verify.
 
 ## Is it real?
-Read both connectors' datasheets for the seated height, or measure a mated pair. The other board is
-only judged when its own constraints carry the entry.
+Yes if `source` is missing or empty. The height may still be right, but nobody can check it.
 
 ## Fix ladder (cheapest first)
-1. A wrong figure in `mechanical.board_stack`: correct it and say where it came from.
-2. Spacers of the right length.
-3. A connector pair with a height that matches the spacers.
+1. Find the mated height in the connector maker's datasheet and give the page in `source`.
+2. If no datasheet states it, measure a mated pair and write what was measured in `source`.
+3. If the figure was wrong, correct `mated_height_mm` too.
 
 ## Verify
 ```
