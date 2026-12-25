@@ -402,6 +402,35 @@ What moved where:
   rounded corners that touch pass, and a piece wholly inside a pad or via is
   not judged. `scripts/route_cleanup.py` leaves such a bend alone
   (`tests/test_route_style.py`, `tests/test_route_snap45.py`).
+- `scripts/check_silk.py`: an unfilled rectangle is its outline, so a stock
+  connector body doesn't cover the pads inside it (`tests/test_checks_s5.py`).
+- `scripts/order_quote.py`: a ref nobody places (a `board_feature` jumper, a
+  DNP footprint) is not counted or priced
+  (`tests/test_order_quote_standard.py`).
+- `scripts/cpl_render.py`: the pin 1 outline is drawn over the part, not under
+  it (`tests/test_cpl_verify.py`).
+- `scripts/check_return_path.py`: a stripline with a plane on one side returns
+  on that plane; the signal layer on its other side is not a missing reference
+  (`tests/test_t2_returnpath.py`).
+- `scripts/lib/signal_domains.py`: a latch's enable is found under the names
+  KiCad's stock symbols use, with the level that part wants
+  (`tests/test_signal_domains.py`).
+- `scripts/design_bench.py`: a sandboxed run doesn't start when its login ends
+  before the run would (`--min-login`; `tests/test_design_bench.py`).
+- `scripts/check_observability.py`: DP1/DP2 and DN1/DN2 on a JLC USB-C
+  receptacle count as D+ and D- (`tests/test_first_spin.py`).
+- `scripts/doubts/gdt_tvs_order.py` and `inductor_saturation.py`: two more
+  doubt checks, and `scripts/lib/doubtlib.py` reads their cited tables
+  (`tests/test_doubt.py`).
+- `scripts/route_critical.py`: a power segment that can't be full width at a pad
+  with a courtyard neck rule necks there and is full width past it
+  (`tests/test_route_critical.py`).
+- `scripts/check_diffpair.py`: a pair with one matched terminal is reported as
+  that, not as an open trunk (`tests/test_t2_diffpair.py`).
+- `scripts/check_esd.py`: a pull-up to a clamped rail is not a clamp on the
+  line (`tests/test_check_esd.py`).
+- `scripts/lib/pkgname.py`: a 5- or 6-lead TSSOP is the SC-70 body
+  (`tests/test_check_fp_package.py`).
 
 `requirements.lock`, `LICENSE` and `NOTICE` came from upstream's repo root,
 and so did `docs/failure-modes.yaml` (`bench --scorecard-corpus` maps
