@@ -608,3 +608,17 @@ def test_a_block_with_a_reported_check_still_ran(tmp_path):
         {"id": "c", "status": "reported", "checks": []},
         {"id": "d", "status": "error"}]}))
     assert db._ran_blocks(rep) == ({"a", "b"}, 4)
+def test_a_login_ending_inside_the_run_stops_it_before_any_agent(tmp_path):
+    import time
+    lg = tmp_path / "login"
+    lg.mkdir()
+    db.check_login(lg, 5400)                    # no credentials file: an API key, passes
+    (lg / ".credentials.json").write_text(json.dumps(
+        {"claudeAiOauth": {"expiresAt": (time.time() + 1800) * 1000}}))
+    try:
+        db.check_login(lg, 5400)
+    except SystemExit as e:
+        assert e.code == 2
+    else:
+        raise AssertionError("a token with 0.5 h left must stop a 1.5 h run")
+    db.check_login(lg, 900)                     # enough left for a short run
