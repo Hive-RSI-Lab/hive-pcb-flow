@@ -21,8 +21,8 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
    (silk-over-pad must stay visible for the check).
    - It refuses (exit 2, nothing written) a board that changed after a
    release gate passed (`--allow-stale`), and the zip while a release gate
-   (drc_routed, verify, dfm, verify_release, dfm_release) is recorded
-   failing in state.json (`--allow-unreleased`; the manifest records
+   (drc_routed, verify, dfm, verify_release, dfm_release) or a design gate
+   (erc, sim_due, sim) is recorded failing in state.json (`--allow-unreleased`; the manifest records
    either). After a failed dfm gate, fix the board and re-run the gate
    (step 4) before this export: the gate audits its own scratch package.
 2. `scripts/bom_cpl.py --pcb ... --out-dir fab/ --parts parts/parts.json

@@ -3901,6 +3901,81 @@ def test_a_soft_hull_does_not_judge_the_driver_or_lift_a_push_pull_pin():
         assert bounds["/D"][:2] == want
 
 
+def _uart(order, tx="output", rx="bidirectional"):
+    """/TX_A - 100R - /TX_B, a UART between two 3.3 V chips on a board with
+    a 13.2 V rail; the two nets state no voltage of their own."""
+    def chip(kind):
+        return {"mpn": "TESTUART", "pinout": [
+            *DRIVER["pinout"][:2], {"pin": "3", "name": "IO", "type": kind}]}
+    parts = {
+        "U1": {"ref": "U1", "lcsc": "C40",
+               "pads": {"1": "+3V3", "2": "GND", "3": "/TX_A"}},
+        "U2": {"ref": "U2", "lcsc": "C41",
+               "pads": {"1": "+3V3", "2": "GND", "3": "/TX_B"}},
+        "R1": {"ref": "R1", "lcsc": "C22", "value": "100",
+               "pads": {"1": "/TX_A", "2": "/TX_B"}}}
+    bounds, _ = cr.unstated_net_bounds(
+        [parts[r] for r in order], {"C40": chip(tx), "C41": chip(rx)}, {},
+        {"+3V3": 3.3, "GND": 0.0, "+13V2": 13.2})
+    return {net: b[:2] for net, b in bounds.items()}
+
+
+def test_two_unstated_nets_do_not_hold_each_other_at_the_top_rail():
+    # #2235: whichever net was read first took the board's 13.2 V for its
+    # unread neighbour, kept it as its own bound and handed it back
+    from itertools import permutations
+    want = {"/TX_A": (0.0, 3.3), "/TX_B": (0.0, 3.3)}
+    for order in permutations(("U1", "U2", "R1")):
+        assert _uart(order) == want, order
+        assert _uart(order, "open_collector", "open_collector") == want, order
+
+
+def test_a_pull_up_still_lifts_the_net_behind_a_resistor():
+    # the 13.2 V is real when something on the board gives it: R2 pulls /B up
+    from itertools import permutations
+    oc = {"mpn": "TESTOC", "pinout": [
+        *DRIVER["pinout"][:2], {"pin": "3", "name": "IO",
+                                "type": "open_collector"}]}
+    board = [{"ref": "U1", "lcsc": "C41",
+              "pads": {"1": "+3V3", "2": "GND", "3": "/A"}},
+             {"ref": "U2", "lcsc": "C41",
+              "pads": {"1": "+3V3", "2": "GND", "3": "/B"}},
+             {"ref": "R1", "lcsc": "C22", "value": "100",
+              "pads": {"1": "/A", "2": "/B"}},
+             {"ref": "R2", "lcsc": "C22", "value": "10k",
+              "pads": {"1": "/B", "2": "+13V2"}}]
+    for order in permutations(board):
+        bounds, _ = cr.unstated_net_bounds(
+            list(order), {"C41": oc}, {},
+            {"+3V3": 3.3, "GND": 0.0, "+13V2": 13.2})
+        assert {n: b[1] for n, b in bounds.items()} == {"/A": 13.2, "/B": 13.2}
+
+
+def test_two_unstated_nets_stay_open_topped_for_a_part_rating():
+    # a gate pulled up to 21 V with a resistor to an NPN's collector: the
+    # collector (typed passive, so let onto the net) pulls the gate down.
+    # The two nets must not agree on 21 V sharp, or a capacitor from the
+    # gate to 21 V reads as holding 0 V and passes
+    import math
+    from itertools import permutations
+    npn = {"mpn": "TESTNPN", "pinout": [
+        {"pin": "1", "name": "B", "type": "input"},
+        {"pin": "2", "name": "E", "type": "passive"},
+        {"pin": "3", "name": "C", "type": "passive"}]}
+    board = [{"ref": "Q2", "lcsc": "C43",
+              "pads": {"1": "+3V3", "2": "GND", "3": "/PULL"}},
+             {"ref": "R5", "lcsc": "C22", "value": "100k",
+              "pads": {"1": "VBUS", "2": "/GATE"}},
+             {"ref": "R6", "lcsc": "C22", "value": "220k",
+              "pads": {"1": "/GATE", "2": "/PULL"}}]
+    for order in permutations(board):
+        firm, _ = cr.unstated_net_bounds(
+            list(order), {"C43": npn}, {},
+            {"+3V3": 3.3, "GND": 0.0, "VBUS": 21.0}, unheld=(0.0, math.inf))
+        assert {n: b[:2] for n, b in firm.items()} == {
+            "/GATE": (0.0, math.inf), "/PULL": (0.0, math.inf)}, order
+
+
 # --- #1006: clamp power on driven nets, connector levels, negative grounds -
 
 def _drv_amps(ma):

@@ -66,12 +66,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import partslib  # noqa: E402
 
 KINDS_FILE = Path(__file__).resolve().parent.parent / "reference" / "part_kinds.yaml"
-# The endpoint serves up to 1000 rows a page, but a page's time grows with its
-# rows (a 1000-row page of a big category took 13-15 s, a 100-row one 1.7 s),
-# so a browse asks for small pages, many at once: an 8000-row browse of
-# "ESD and Surge Protection (TVS/ESD)" went from about 45 s to about 10 s, the
-# same rows in the same order.
-_BROWSE_PAGE = 250
+# The endpoint serves up to 100 rows a page: a page of 101 or more comes back
+# with no result page at all (2026-12-24; it took 1000 until then), so a larger
+# number here fails every --kind and --category browse. A page's time grows
+# with its rows, so a browse asks for many pages at once.
+_BROWSE_PAGE = partslib.CATEGORY_PAGE_MAX
 _BROWSE_WORKERS = 16  # pages fetched at once after page 1
 _BATCH_WORKERS = 4  # --batch searches run at once
 _RETRY_S = 1.0  # wait before asking again after a failed request (--batch, browse)

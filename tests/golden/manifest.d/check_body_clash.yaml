@@ -22,3 +22,31 @@ mutants:
     expect:
       kind: body_over_height
       ref: J1
+  # board_stack (#2105); quiet twin: tests/test_body_clash.py
+  stack-short-spacers:
+    board: blinky2
+    script: mutations/stack_short_spacers.py
+    check: check_body_clash
+    defect: >-
+      constraints.json declares J1 and its mate standing 11 mm, held apart by 10 mm spacers, so the screws pull the boards together.
+    expect:
+      kind: stack_height_mismatch
+      refs: [J1]
+  stack-height-unsourced:
+    board: blinky2
+    script: mutations/stack_height_unsourced.py
+    check: check_body_clash
+    defect: >-
+      constraints.json gives a mated height with no source for it.
+    expect:
+      kind: stack_height_unsourced
+      refs: [J1]
+  stack-model-body:
+    board: blinky2
+    script: mutations/stack_model_body.py
+    check: check_body_clash
+    defect: >-
+      constraints.json states 8.5 mm of plastic for J1 and its 3D model, a 2.54 mm pin header, has about 2.5 mm.
+    expect:
+      kind: stack_height_model
+      refs: [J1]

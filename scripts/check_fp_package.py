@@ -204,10 +204,8 @@ def part_number(fp: dict) -> tuple[str | None, str | None, str]:
     """(LCSC code, MPN, where it was read). The code wins when both are
     there; a Value is read as an MPN only on a D, Q or U."""
     props = fp["props"]
-    code = next((v.strip().upper() for k, v in props.items()
-                 if bom_cpl.is_lcsc_field(k) and _CODE.match(v.strip().upper())),
-                None)
-    if code:
+    code = (bom_cpl.lcsc_ordered(props.items()) or "").upper()
+    if _CODE.match(code):
         return code, None, "LCSC field"
     code = next((v.strip().upper() for k, v in props.items()
                  if is_jlc_field(k) and _CODE.match(v.strip().upper())), None)
@@ -581,8 +579,8 @@ def dielectric_verdict(fp: dict, code: str | None, mpn: str | None,
         stated.append(("architecture/sheets.md row", {cls}, row))
     if not stated:
         return None
-    # a second LCSC/JLC field naming another part: the first one is bought
-    # (part_number), and a stale twin is the usual cause of a mismatch
+    # a second LCSC/JLC field naming another part: the last LCSC one is
+    # bought (part_number), and a stale twin is the usual cause of a mismatch
     others = [(k, v.strip().upper()) for k, v in fp["props"].items()
               if (bom_cpl.is_lcsc_field(k) or is_jlc_field(k))
               and _CODE.match(v.strip().upper()) and v.strip().upper() != code]

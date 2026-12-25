@@ -37,7 +37,10 @@ def _kinds(payload):
 def test_clean_golden_board_passes(tmp_path):
     payload, _ = netlist_audit.run(["--pcb", str(_board(tmp_path))])
     assert payload["status"] == "pass"
-    assert payload["violations"] == []
+    # the board's one real finding: C10 10uF + C13 4.7uF straight on VBUS,
+    # over the 10 uF USB 2.0 7.2.4.1 allows a device
+    assert _kinds(payload) == [("vbus_bulk_cap", "VBUS",
+                                ("C10", "C13", "J1"))]
 
 
 def test_schematic_beside_the_board_is_audited(tmp_path):

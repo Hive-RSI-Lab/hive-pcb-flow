@@ -70,7 +70,7 @@ from check_straps import find_netlist  # noqa: E402
 from netlist_audit import _is_ground_name, parse_netlist  # noqa: E402
 
 from eng import ledger as eng_ledger  # noqa: E402
-from eng.units import parse_value  # noqa: E402
+from eng.units import num, parse_value  # noqa: E402
 
 SCRIPT = "check_calcs"
 SEV = {"error": "error", "warn": "warning", "info": "info"}
@@ -176,12 +176,25 @@ def _listed_decoupler(ref: str, assocs, nets: dict) -> bool:
     return False
 
 
+def _value(ref: str, text) -> float | None:
+    """The part's value as a number, or None. A fuse is named by its current
+    ("0.5A", "500mA", "1.1A 6V"), which parse_value, the reader of R, L and C
+    values, does not take."""
+    v = parse_value(text)
+    if v is None and re.match(r"F\d", ref) and str(text or "").strip():
+        try:
+            v = num(re.split(r"[\s/,;]+", str(text).strip())[0])
+        except ValueError:
+            return None             # a part number: still unreadable
+    return v
+
+
 def actuals_and_required(nl: dict, decoupling: dict | None = None
                          ) -> tuple[dict, list, list]:
     """(refdes -> value or None, the refs that need a calc, unreadable)."""
     actuals, required, unreadable = {}, [], []
     for ref, c in sorted(nl["components"].items()):
-        v = parse_value(c.get("value"))
+        v = _value(ref, c.get("value"))
         actuals[ref] = v
         if c.get("dnp") or not _REF.match(ref):
             continue

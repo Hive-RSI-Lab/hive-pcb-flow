@@ -1,0 +1,207 @@
+# How far a linear regulator's input must stand above its output: what
+# scripts/lib/ldo_dropout.py (netlist_audit rule 45, ldo_dropout) needs from
+# the datasheets.
+#
+# One row per load a datasheet gives a dropout for, so a part has several.
+#   match         regex tried against the part's Value, MPN and symbol name
+#                 (case-insensitive); every row that matches is used
+#   iout_a        A: the load the figures hold at; 0 is a floor the datasheet
+#                 states for the part at any load
+#   vdo_typ_v     V: the typical dropout (left out where the datasheet gives
+#                 only a maximum)
+#   vdo_max_v     V: the maximum, over temperature where the datasheet has it
+#   vout_from_v   V: the row holds for outputs from this voltage up ...
+#   vout_below_v  V: ... and below this one (both optional)
+#
+# Where a datasheet gives several figures for one load (packages, an old and
+# a new die, a commercial and an industrial grade) the row holds the smallest,
+# so a shortfall the rule reports is one on every version of the part.
+#
+# cite / verified as in source_limits.yaml: `bin/pcb-flow part_rows --verify`
+# checks each quote is on its page and each cited number is in the quote.
+# A finding only an unverified row makes is reported as not judged.
+
+parts:
+- mpn: AMS1117
+  match: ^AMS1117
+  verified: true
+  iout_a: 0
+  vdo_typ_v: 1.0
+  source: AMS AMS1117, General Description (operates down to 1 V input to output)
+  cite:
+  - {doc: ams1117.pdf, sha256: 189a2651878a87d590b768eaa9b44217a3fdf460352ce6ecaff127221282a3f0, page: 1, table: '', quote: 'to operate down to 1V input-to-output differential', fields: [vdo_typ_v]}
+- mpn: AMS1117
+  match: ^AMS1117
+  verified: true
+  iout_a: 0.8
+  vdo_max_v: 1.3
+  source: AMS AMS1117, General Description (dropout guaranteed maximum)
+  cite:
+  - {doc: ams1117.pdf, sha256: 189a2651878a87d590b768eaa9b44217a3fdf460352ce6ecaff127221282a3f0, page: 1, table: '', quote: 'voltage of the device is guaranteed maximum 1.3V', fields: [vdo_max_v]}
+- mpn: AZ1117C
+  match: ^AZ1117C
+  verified: true
+  iout_a: 0.8
+  vdo_typ_v: 1.2
+  vdo_max_v: 1.3
+  source: Diodes AZ1117C, Electrical Characteristics (SOT223, 0.8 A)
+  cite:
+  - {doc: AZ1117C.pdf, sha256: 8333717aa7b5f90f696796c152f79322bba53f188b6eda6d87c73121f7b1e558, page: 5, table: '', quote: 'IOUT = 0.8A SOT223 — 1.2 1.3 V', fields: [iout_a, vdo_typ_v, vdo_max_v]}
+- mpn: LM1117
+  match: ^LM1117
+  verified: true
+  iout_a: 0.1
+  vdo_typ_v: 1.1
+  vdo_max_v: 1.2
+  source: TI LM1117, 7.5 Electrical Characteristics (0 to 125 C; LM1117I is 1.3 V)
+  cite:
+  - {doc: lm1117.pdf, sha256: c117f5dd97fd15e62c0dee3adbf1af60480a128a10a0f9a9c28aafb8220ec3aa, page: 6, table: '', quote: 'IOUT = 100 mA TJ = 25°C 1.1', fields: [iout_a, vdo_typ_v]}
+  - {doc: lm1117.pdf, sha256: c117f5dd97fd15e62c0dee3adbf1af60480a128a10a0f9a9c28aafb8220ec3aa, page: 6, table: '', quote: '0°C to 125°C 1.2', fields: [vdo_max_v]}
+- mpn: NCP1117
+  match: ^NCP1117
+  verified: true
+  iout_a: 0.1
+  vdo_typ_v: 0.95
+  vdo_max_v: 1.10
+  source: onsemi NCP1117, Electrical Characteristics (columns 100, 500, 800 mA)
+  cite:
+  - {doc: ncp1117.pdf, sha256: b2949141447133f6f2351fa7b6041a75b5ea1979c93d1eeb99e340c86e9107fc, page: 3, table: '', quote: '0.95 1.01 1.07 1.10 1.15 1.20 V', fields: [vdo_typ_v, vdo_max_v]}
+- mpn: TLV1117 (not TLV1117LV)
+  match: ^TLV1117(?!LV)
+  verified: true
+  iout_a: 0.1
+  vdo_typ_v: 0.2
+  vdo_max_v: 0.4
+  source: TI TLV1117, Electrical Characteristics (new chip, fixed output; the older die needs 1.1 V)
+  cite:
+  - {doc: tlv1117.pdf, sha256: e01707efdfe640bbbc96a8294c1e60b7b2dbd8a8159e32970896ab1afd1298d7, page: 8, table: '', quote: 'IOUT = 100mA TLV1117C/I 0.2 0.4', fields: [vdo_typ_v, vdo_max_v]}
+- mpn: AP2112K-3.3
+  match: ^AP2112K?-3\.3
+  verified: true
+  iout_a: 0.01
+  vdo_typ_v: 0.005
+  vdo_max_v: 0.008
+  source: Diodes AP2112, AP2112-3.3 Electrical Characteristics (10 mA)
+  cite:
+  - {doc: ap2112.pdf, sha256: ef8d376f2ec356e29172eb9e053819a0ebdcc576dba7fc9ab0505c568427920f, page: 8, table: '', quote: 'IOUT = 10mA — 5 8', fields: [iout_a, vdo_typ_v, vdo_max_v]}
+- mpn: AP2112K-3.3
+  match: ^AP2112K?-3\.3
+  verified: true
+  iout_a: 0.3
+  vdo_typ_v: 0.125
+  vdo_max_v: 0.2
+  source: Diodes AP2112, AP2112-3.3 Electrical Characteristics (300 mA)
+  cite:
+  - {doc: ap2112.pdf, sha256: ef8d376f2ec356e29172eb9e053819a0ebdcc576dba7fc9ab0505c568427920f, page: 8, table: '', quote: 'IOUT = 300mA — 125 200', fields: [iout_a, vdo_typ_v, vdo_max_v]}
+- mpn: AP2112K-3.3
+  match: ^AP2112K?-3\.3
+  verified: true
+  iout_a: 0.6
+  vdo_typ_v: 0.25
+  vdo_max_v: 0.4
+  source: Diodes AP2112, AP2112-3.3 Electrical Characteristics (600 mA)
+  cite:
+  - {doc: ap2112.pdf, sha256: ef8d376f2ec356e29172eb9e053819a0ebdcc576dba7fc9ab0505c568427920f, page: 8, table: '', quote: 'IOUT = 600mA — 250 400', fields: [iout_a, vdo_typ_v, vdo_max_v]}
+- mpn: AP7361C
+  match: ^AP7361C
+  verified: true
+  iout_a: 0.3
+  vdo_typ_v: 0.09
+  vdo_max_v: 0.14
+  vout_from_v: 2.6
+  vout_below_v: 3.4
+  source: Diodes AP7361C, Electrical Characteristics (300 mA, 2.6 to 3.3 V output)
+  cite:
+  - {doc: AP7361C.pdf, sha256: 9b64f49c5975b2baf2360248a75212599bde8bf083d315d936e4f1c93b2e1f92, page: 5, table: '', quote: '2.6V≤VOUT≤3.3V – 90 140', fields: [vout_from_v, vdo_typ_v, vdo_max_v]}
+- mpn: LP2985
+  match: ^LP2985
+  verified: true
+  iout_a: 0.05
+  vdo_typ_v: 0.12
+  vdo_max_v: 0.145
+  source: TI LP2985, 5.5 Electrical Characteristics (50 mA, new chip, 25 C)
+  cite:
+  - {doc: lp2985.pdf, sha256: 29a9758cb28a12c1990cb8dba96cb792554906f00fe625aa310bc6cd6ea3f26f, page: 6, table: '', quote: 'IOUT = 50 mA Legacy chip 120 150 New chip 120 145', fields: [iout_a, vdo_typ_v, vdo_max_v]}
+- mpn: LP2985
+  match: ^LP2985
+  verified: true
+  iout_a: 0.15
+  vdo_typ_v: 0.18
+  vdo_max_v: 0.198
+  source: TI LP2985, 5.5 Electrical Characteristics (150 mA, new chip, 25 C)
+  cite:
+  - {doc: lp2985.pdf, sha256: 29a9758cb28a12c1990cb8dba96cb792554906f00fe625aa310bc6cd6ea3f26f, page: 6, table: '', quote: 'IOUT = 150 mA Legacy chip 280 350 New chip 180 198', fields: [iout_a, vdo_typ_v, vdo_max_v]}
+- mpn: LP5907
+  match: ^LP5907
+  verified: true
+  iout_a: 0.1
+  vdo_typ_v: 0.05
+  source: TI LP5907, 5.5 Electrical Characteristics (100 mA)
+  cite:
+  - {doc: lp5907.pdf, sha256: f5deda2f0cd6f251622fa0fbb57fd0ddff831b797f96b9a0a53ed35059e1c4ba, page: 5, table: '', quote: 'IOUT = 100mA 50', fields: [iout_a, vdo_typ_v]}
+- mpn: LP5907
+  match: ^LP5907
+  verified: true
+  iout_a: 0.25
+  vdo_typ_v: 0.12
+  vdo_max_v: 0.2
+  source: TI LP5907, 5.5 Electrical Characteristics (250 mA, DSBGA; SOT-23 and X2SON are 250 mV)
+  cite:
+  - {doc: lp5907.pdf, sha256: f5deda2f0cd6f251622fa0fbb57fd0ddff831b797f96b9a0a53ed35059e1c4ba, page: 5, table: '', quote: 'IOUT = 250mA (DSBGA package) 120 200', fields: [iout_a, vdo_typ_v, vdo_max_v]}
+- mpn: MCP1700
+  match: ^MCP1700
+  verified: true
+  iout_a: 0.25
+  vdo_max_v: 0.35
+  vout_from_v: 2.5
+  source: Microchip MCP1700, DC Characteristics (250 mA, output 2.5 V and up)
+  cite:
+  - {doc: mcp1700.pdf, sha256: 44919ee695b5d6ef69aeb81f6b1b50a2d3d7197accd5db08a8a0d83f15d10918, page: 3, table: '', quote: '350 mV I L = 250 mA', fields: [iout_a, vdo_max_v]}
+- mpn: TLV702
+  match: ^TLV702
+  verified: true
+  iout_a: 0.3
+  vdo_typ_v: 0.26
+  vdo_max_v: 0.375
+  source: TI TLV702, Electrical Characteristics (300 mA)
+  cite:
+  - {doc: tlv702.pdf, sha256: 31aa30107e1116ec362c6473a4140076dfdbde79afc620c3a3e7b76797446e31, page: 5, table: '', quote: 'IOUT = 300 mA 260 375 mV', fields: [iout_a, vdo_typ_v, vdo_max_v]}
+- mpn: TLV755P
+  match: ^TLV755
+  verified: true
+  iout_a: 0.5
+  vdo_typ_v: 0.25
+  vdo_max_v: 0.3
+  vout_from_v: 2.5
+  vout_below_v: 3.3
+  source: TI TLV755P, 5.5 Electrical Characteristics (500 mA, to 85 C)
+  cite:
+  - {doc: tlv755p.pdf, sha256: 2ff562354571b17bc53c5699f42c369e32980b6bc21ac26765c5be2618a9483e, page: 6, table: '', quote: '2.5V ≤ VOUT < 3.3V 250 300', fields: [vout_from_v, vout_below_v, vdo_typ_v, vdo_max_v]}
+- mpn: TLV755P
+  match: ^TLV755
+  verified: true
+  iout_a: 0.5
+  vdo_typ_v: 0.15
+  vdo_max_v: 0.215
+  vout_from_v: 3.3
+  source: TI TLV755P, 5.5 Electrical Characteristics (500 mA, to 85 C)
+  cite:
+  - {doc: tlv755p.pdf, sha256: 2ff562354571b17bc53c5699f42c369e32980b6bc21ac26765c5be2618a9483e, page: 6, table: '', quote: '3.3V ≤ VOUT < 5.0V 150 215', fields: [vout_from_v, vdo_typ_v, vdo_max_v]}
+- mpn: TPS7A02 / TPS7A03
+  match: ^TPS7A0[23]
+  verified: true
+  iout_a: 0.2
+  vdo_max_v: 0.27
+  vout_from_v: 3.3
+  source: TI TPS7A03, 5.5 Electrical Characteristics (200 mA, to 85 C; TPS7A02 has the same table)
+  cite:
+  - {doc: tps7a03.pdf, sha256: 380a29471a259514a129855475f0c3761eefb59a1c1d849fe7a70076e47cf9eb, page: 6, table: '', quote: '3.3 V ≤ VOUT ≤ 5.0 V 270', fields: [vout_from_v, vdo_max_v]}
+- mpn: TPS7A20
+  match: ^TPS7A20
+  verified: true
+  iout_a: 0.3
+  vdo_max_v: 0.14
+  vout_from_v: 2.5
+  source: TI TPS7A20, Electrical Characteristics (300 mA)
+  cite:
+  - {doc: tps7a20.pdf, sha256: c01cf6ec61df34b6f42d989b25dd16a5aa8c0d080a528a900bdaa1a062158554, page: 6, table: '', quote: '2.5 V ≤ VOUT < 5.5 V 140', fields: [vout_from_v, vdo_max_v]}

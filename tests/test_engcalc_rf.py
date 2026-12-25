@@ -187,7 +187,21 @@ def test_cli_i2c_bare_cb_is_pf(capsys):
     ("0.1", "C", 1e-7), ("10", "C", 1e-5), ("100n", "C", 1e-7),
     ("0805", "C", None), ("TBD", "C", None), (None, "C", None),
     ("0402,10k", "R", 1e4), ("10", "R", 10.0), ("4k7", None, 4700.0),
-    ("3mR", "R", 0.003)])
+    ("3mR", "R", 0.003),
+    # a space before the unit, and what only looks like one
+    ("100 nF", "C", 1e-7), ("100 nF 50V X7R", "C", 1e-7), ("100 n", "C", 1e-7),
+    ("22 pF", "C", 22e-12), ("4.7 µF", "C", 4.7e-6), ("0603 100 nF", "C", 1e-7),
+    ("10 k", "R", 1e4), ("5.1 k 1%", "R", 5100.0), ("10 kΩ", "R", 1e4),
+    ("3 mR", "R", 0.003), ("33 ohm", "R", 33.0), ("4.7 uH 3A", "L", 4.7e-6),
+    ("10 25V", "C", 1e-5), ("0.1 K X7R", "C", 1e-7), ("10 1%", "R", 10.0)])
 def test_part_value_reads_bom_forms(text, kind, want):
     got = engcalc.part_value(text, kind)
     assert got == (pytest.approx(want) if want is not None else None)
+
+
+@pytest.mark.parametrize("text,want", [
+    ("100 nF", 1e-7), ("0603 100 nF", 1e-7), ("10 k", 1e4), ("1 M", 1e6),
+    ("47 uH 2A", 47e-6), ("33 ohm", 33.0), ("2 m", 2.0), ("8 MHz", 8.0),
+    ("10 5%", 10.0)])
+def test_parse_value_reads_a_unit_after_a_space(text, want):
+    assert engcalc.parse_value(text) == pytest.approx(want)

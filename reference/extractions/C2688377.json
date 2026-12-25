@@ -41,7 +41,7 @@
     {"param": "Operating junction temperature", "value": 125, "unit": "C"}
   ],
   "pin_ratings": [
-    {"pins": ["DVCC", "VCCA", "AVCC_L", "AVCC_R"], "kind": "voltage", "level": "abs_max", "min": -0.3, "max": 4.7,
+    {"pins": ["DVCC", "VCCA", "AVCC_L", "AVCC_R"], "kind": "voltage", "level": "abs_max", "max": 4.7,
      "source": "ESS ES9018K2M Datasheet v3.7 (April 22, 2021) p.28 Absolute Maximum Ratings: 'Positive Supply Voltage (DVCC, VCCA, AVCC_L, AVCC_R) +4.7V with respect to GND'"},
     {"pins": ["DVDD"], "kind": "voltage", "level": "abs_max", "max": 1.8,
      "source": "ESS ES9018K2M Datasheet v3.7 (April 22, 2021) p.28 Absolute Maximum Ratings: 'Positive Supply Voltage (DVDD) +1.8V with respect to GND'"},

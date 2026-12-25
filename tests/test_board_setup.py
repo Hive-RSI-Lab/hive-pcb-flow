@@ -622,8 +622,64 @@ def test_parse_netlist_missing_fp_raises(tmp_path):
     bad = MINI_NET.replace('(footprint "Resistor_SMD:R_0603_1608Metric")', "")
     n = tmp_path / "bad.net"
     n.write_text(bad, encoding="utf-8")
-    with pytest.raises(ValueError):
+    # a refusal of board_init's own, so it prints no traceback (#2237)
+    with pytest.raises(RuntimeError, match=r"1 part\(s\) .* no footprint: R1\."):
         board_init.parse_netlist(n)
+
+
+def _project(tmp_path):
+    """A netlist beside an fp-lib-table that keeps `mine` in ../lib."""
+    (tmp_path / "lib" / "mine.pretty").mkdir(parents=True)
+    kicad = tmp_path / "kicad"
+    kicad.mkdir()
+    (kicad / "fp-lib-table").write_text(
+        '(fp_lib_table\n  (lib (name "mine")(type "KiCad")'
+        '(uri "${KIPRJMOD}/../lib/mine.pretty")(options "")(descr ""))\n)\n',
+        encoding="utf-8")
+    return kicad / "m.net", tmp_path / "lib"
+
+
+def test_missing_footprints_name_the_folder_to_pass(tmp_path):
+    """#2237: "footprint not found: mine:R" didn't say which option helps."""
+    net, lib = _project(tmp_path)
+    gone = [["R1", "mine:R"], ["C1", "mine:C"]]
+    msg = board_init.footprints_missing_message(gone, net, [])
+    assert "2 part(s) want library 'mine': R1 (R), C1 (C)" in msg
+    assert msg.endswith(f"To fix: pass --fp-lib {lib.resolve()}")
+    # the folder was given: the library just has no such footprint
+    msg = board_init.footprints_missing_message(gone, net, [str(lib)])
+    assert "--fp-lib" not in msg and "Footprint field" in msg
+    # a library the table doesn't know: say what the folder must hold
+    msg = board_init.footprints_missing_message([["U1", "other:Q"]], net, [])
+    assert msg.endswith("pass --fp-lib DIR, the folder that holds "
+                        "other.pretty")
+
+
+def test_missing_footprints_folder_of_another_name(tmp_path):
+    """The worker reads DIR/<library>.pretty, so a table row whose folder has
+    another name can't be passed as it is."""
+    net, lib = _project(tmp_path)
+    (lib / "mine.pretty").rename(lib / "parts.pretty")
+    table = net.parent / "fp-lib-table"
+    table.write_text(table.read_text("utf-8").replace(
+        "mine.pretty", "parts.pretty"), encoding="utf-8")
+    msg = board_init.footprints_missing_message([["R1", "mine:R"]], net, [])
+    assert msg.endswith("the folder that holds mine.pretty")
+
+
+def test_workspace_without_state_is_told_plainly(cli, tmp_path, capsys):
+    """#2237: --workspace on a folder with no state.json printed a Python
+    traceback."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    with pytest.raises(RuntimeError, match="has no state.json.*Leave "
+                                           "--workspace out"):
+        board_init.mode_outline_guard(ws / "kicad", "auto", str(ws))
+    assert board_init.main(["--netlist", str(tmp_path / "m.net"), "--name",
+                            "b", "--out", str(ws / "kicad"), "--layers", "2",
+                            "--workspace", str(ws)]) == 2
+    err = json.loads(capsys.readouterr().out)["error"]
+    assert "Traceback" not in err and "has no state.json" in err
 
 
 def test_parse_netlist_custom_fields(tmp_path):
@@ -1260,6 +1316,23 @@ def test_board_init_fixed_outline_too_tight_gets_no_default_holes(cli,
     r = json.loads(rep.read_text("utf-8"))
     assert r["status"] == "pass" and r["mounting_holes"] == 4, r
     assert r["mounting_holes_skipped"] is None, r
+
+
+@pytest.mark.smoke
+def test_board_init_names_every_part_without_a_footprint(cli, tmp_path):
+    """#2237: the run stopped at the first missing footprint, with a
+    traceback; now one message names them all and the folder to pass."""
+    net, lib = _project(tmp_path)
+    net.write_text(MINI_NET.replace("Resistor_SMD:", "mine:").replace(
+        "Capacitor_SMD:", "mine:"), encoding="utf-8")
+    rep = tmp_path / "report.json"
+    argv = ["--netlist", str(net), "--name", "b", "--out",
+            str(tmp_path / "k"), "--layers", "2", "--out-report", str(rep)]
+    assert board_init.main(argv) == 2
+    err = json.loads(rep.read_text("utf-8"))["error"]
+    assert "Traceback" not in err
+    assert "R1 (R_0603_1608Metric), C1 (C_0603_1608Metric)" in err
+    assert err.endswith(f"--fp-lib {lib.resolve()}")
 
 
 @pytest.mark.smoke

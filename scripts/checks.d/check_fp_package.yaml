@@ -6,6 +6,7 @@
 # (parts/<MPN>.json, #1366). Board only;
 # --live (JLC's records, MPN search) is for sweeps, not the gate.
 name: check_fp_package
+prelayout: true
 needs: []
 args: []
 optional:

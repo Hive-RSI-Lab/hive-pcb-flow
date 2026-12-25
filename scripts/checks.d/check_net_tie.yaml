@@ -3,5 +3,6 @@
 # (footprint graphics aren't connectivity and each pad keeps its net), and
 # KRT's writer used to move such bridges to silkscreen (#1008). Board only.
 name: check_net_tie
+prelayout: true
 needs: []
 args: []

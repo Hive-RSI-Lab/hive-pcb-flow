@@ -131,6 +131,16 @@ page covers how an agent runs it inside the Hive.
   folklore, and the ngspice traps (`x^3` drops the sign; THD needs a
   max timestep) are in
   [reference/ingest/analog-audio.md](../reference/ingest/analog-audio.md).
+- To check a schematic before any layout, run `pcb-flow prelayout
+  boards/<name>` (or a `.kicad_sch`, or a `.net` alone, without ERC). It runs
+  ERC, the checks that read the netlist and the board's documents, the
+  circuit simulations (`--no-sim` leaves them out), and the verify checks
+  that judge parts and nets: those run on a board with nothing placed, made
+  from the netlist in a temporary folder. It lists what it found, which
+  checks had nothing to judge, which did not run and why, and which wait for
+  a placed or routed board; `--list` prints the checks. Exit 1 means an
+  error, 2 that a check failed. A clean run doesn't replace `pcb-flow doubt`
+  or the schematic reviewer (#2237).
 - netlist_audit's datasheet-table rules (pin states, MCU pins, I2C
   addresses, pin leakage, I/O levels, supply ratings) only know the
   parts in their `reference/*.yaml` tables. Add a part with `bin/hwde
@@ -141,6 +151,17 @@ page covers how an agent runs it inside the Hive.
   every quote is on its cited page and table and every cited number is
   in its quote before the part gets `verified: true`. Until then a
   finding that needs the row is reported as not judged, not as a fault.
+- Five netlist_audit rules catch faults a schematic can carry past ERC
+  (#2236): a net named SDA, TX, MOSI ... on an STM32 pin that has no such
+  function in KiCad's own symbol (`mcu_pin_function`); a linear regulator
+  whose lowest input leaves less than its dropout (`ldo_dropout`, rows in
+  `reference/ldo_dropout.yaml`; it reads `voltages[].min` and
+  `power[].loads` from constraints when they are there); an op-amp whose
+  only feedback goes to its + input (`opamp_feedback_to_plus`); a relay,
+  solenoid or motor switched by a transistor with no flyback path
+  (`flyback_missing`); and more than 10 uF straight on a USB device's VBUS
+  (`vbus_bulk_cap`). The report's `ldo_dropouts_unlisted` names the
+  regulators the table has no row for.
 - A board that runs firmware gets `pcb-flow check_fw --board boards/<name>`,
   run at every schematic change, not first at bring-up. It runs hive-fw's
   `fw constraints` (with `fw pins` inside it) for each firmware target whose
@@ -1038,6 +1059,9 @@ built on it):
   CH224K/A/Q or an Infineon CYPD3177 (Rd inside) with an external 5.1 k
   beside it. Outside +/-10% is a warning: the sink attaches but can't read
   the source's current. A CC with an Rp is a source port and isn't judged.
+  CC1 and CC2 joined, with one resistor for both, is an error `usb_cc_tied`
+  (a source's too): a plain cable works, and a cable with a marker chip gets
+  no VBUS. Fault `usb-cc-one-resistor` (issue #2232).
 
 An IC the file doesn't know is a warning naming it. Add its row with the
 datasheet's section rather than copying another vendor's habit. lite-main

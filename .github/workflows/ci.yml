@@ -15,14 +15,9 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  # The Hive reads this job as "test (ubuntu-latest)" (forge_tests): keep it unnamed.
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       HIVE_TOOLS: ${{ github.workspace }}/../tools
     steps:
@@ -36,22 +31,80 @@ jobs:
       - name: the capability map is current (bin/hwde capmap --check)
         shell: bash
         run: bin/hwde capmap --check
-      - name: the suite (bin/hwde test)
+  # The suite one test at a time is an hour, so each job here runs one part of it
+  # (tests/_shard.py). For more or fewer parts, change the list: nothing else counts them.
+  part:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      parts: ${{ strategy.job-total }}
+    env:
+      HIVE_TOOLS: ${{ github.workspace }}/../tools
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hwde-tools
+      - name: this part of the suite (bin/hwde test --shard)
         shell: bash
-        run: bin/hwde test 2>&1 | tee "$RUNNER_TEMP/suite.log"
+        run: |
+          mkdir "$RUNNER_TEMP/part"
+          bin/hwde test --shard ${{ matrix.part }}/${{ strategy.job-total }} \
+            --shard-record "$RUNNER_TEMP/part/record.json" 2>&1 | tee "$RUNNER_TEMP/part/suite.log"
         env:
           GIT_AUTHOR_NAME: ci
           GIT_AUTHOR_EMAIL: ci@localhost
           GIT_COMMITTER_NAME: ci
           GIT_COMMITTER_EMAIL: ci@localhost
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: part-${{ matrix.part }}
+          path: ${{ runner.temp }}/part
+          retention-days: 7
+          overwrite: true
+  # The Hive reads this job as "test (ubuntu-latest)" (forge_tests): keep its name. It is green
+  # only when lint and every part passed and the parts between them ran every test once; a part
+  # that failed, was cancelled or never ran leaves it red.
+  test:
+    name: test (ubuntu-latest)
+    needs: [lint, part]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: always()
+        with:
+          pattern: part-*
+          path: parts
+      - name: lint and every part passed
+        shell: bash
+        run: |
+          echo "lint: ${{ needs.lint.result }}, parts: ${{ needs.part.result }}"
+          [ "${{ needs.lint.result }}" = success ] && [ "${{ needs.part.result }}" = success ]
+      - name: the parts ran every test once
+        if: always()
+        shell: bash
+        run: python3 tests/_shard.py "${{ needs.part.outputs.parts }}" parts/*/record.json
       # Job logs need a login; annotations don't, so the Hive can read what failed: pytest's
       # summary lines, then each failure's own section.
       - name: name the failing tests
-        if: failure()
+        if: always()
         shell: bash
+        env:
+          RESULT: ${{ needs.part.result }}
         run: |
+          [ "$RESULT" = success ] && exit 0
           log="$RUNNER_TEMP/suite.log"
-          [ -f "$log" ] || exit 0
+          cat parts/*/suite.log > "$log" 2>/dev/null || exit 0
           enc() { awk 'BEGIN { ORS = "%0A" } { gsub(/\r/, ""); gsub(/%/, "%25"); print substr($0, 1, 300) }'; }
           sum=$(grep -E '^(FAILED|ERROR) ' "$log" | head -40 || true)
           [ -n "$sum" ] && echo "::error title=failing tests::$(printf '%s\n' "$sum" | enc)"

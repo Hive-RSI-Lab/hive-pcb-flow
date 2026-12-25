@@ -9,6 +9,7 @@ An agent designs a PCB from a written brief: research, architecture, parts, sche
 - [`docs/tools.md`](docs/tools.md): every tool pcb-flow uses, with licences and how to install it
 - `tests/`: unit tests for the scripts (`test_env_lookups.py`: the lookups for the Hive's shared tools folder), and `tests/workarounds/`, the probes
 - `bin/pcb-flow`: runs the scripts in a Hive sandbox with the Hive's KiCad 10 and freerouting (`pcb-flow check` first)
+- `bin/pcb-flow prelayout boards/<board>` (or a `.kicad_sch` or `.net`): every check that applies before layout, in one command; it says what it found, which checks ran, which didn't and why (`--list` names them)
 - `bin/pcb-flow usage-estimate`: what a board job posts before its first design step: each step of the full run, the model it plans, and what past board jobs on this Hive spent on that step (median and range), or "no data yet" (one sentence instead of the table on a Hive's first board job); `state.py` marks each phase with the agent, thread and UTC time so later runs can be counted
 - `bin/pcb-flow connectors`: the Hive connectors (the JLCPCB sign-in, a reach channel, the fab's mail; not board connectors) each step of a board job needs, from `reference/step-connectors.json`; `state.py set-phase` lists a step's under `connectors_needed` as the run enters it, which is when the run asks the person for them (a setup card), and no earlier
 - The first board made with it: [boards/hwde-led-test/](boards/hwde-led-test/)
@@ -50,7 +51,9 @@ pcb-flow stands on other people's open-source tools: [KiCad](https://www.kicad.o
   (`HWDE_NO_FSYNC`), because on a loaded disk the suite's file writes, not
   its CPU, set its time; it prints its time and its slowest 15 tests at
   the end. A few minutes; pytest arguments pass through
-  (`bin/pcb-flow test tests/test_fab.py -x`).
+  (`bin/pcb-flow test tests/test_fab.py -x`). `bin/pcb-flow test --shard 2/8` runs
+  the second of eight parts; CI runs the parts side by side and fails unless they
+  covered every test once (`tests/_shard.py`, `.github/workflows/ci.yml`).
 - **Boards**, `bin/pcb-flow check-all`, not the per-change test: copies every
   board under `boards/` to a scratch dir and re-runs its gate steps there
   through `bin/pcb-flow`: `erc`, `drc_routed`, `verify`, `fab` (gerbers, drill,

@@ -805,7 +805,7 @@ def row_pad(s: str) -> float:
 # the last letter, so that one keeps the longer reach
 PORT_TEXT = {"label": 0.0, "hierarchical_label": 1.56, "global_label": 2.54}
 UNDER_ROW = 0.25         # how far an underline's ink hangs below a line of text
-LABEL_LIFT = 1.09        # a net label's text sits this far off its wire, centre to wire
+LABEL_LIFT = sr.LABEL_LIFT
 
 
 def label_text_box(s: str, at, justify: str, vertical: bool) -> tuple:
@@ -2571,14 +2571,18 @@ def _label_spot(dr: Drawing, net: Net, name: str):
         fits = c not in dr.stub_cells and not (
             meets or crossed or any(_overlap(box, b) for b in dr.fixed_text))
         at_tip = dr.stub_cells.get(c, 4) == 0
-        # and only where it can then end on the wire: on a short one it would
+        # A pin hanging down from the wire leaves the room above it free. By any
+        # other tip the name must end on the wire: on a short one it would
         # start on the pin's own number, NB on R1's (test_schgen's "fit")
-        if at_tip and _seat_name(dr, net, name, c)["just"] == "left":
+        def hangs(x: int) -> bool:
+            return dr.stub_cells.get((x, c[1] - 1)) == 1
+        if at_tip and not hangs(c[0]) and _seat_name(dr, net, name, c)["just"] == "left":
             continue
-        # nor from a stub over the next part's pin: LED_A ran past its short
-        # wire onto D1's (blinky2)
+        # nor may it leave a stub over the next part's pin: LED_A ran past its
+        # short wire onto D1's (blinky2)
         if c in dr.stub_cells and any(
-                dr.stub_cells.get((c[0] + i, c[1])) == 0 for i in range(1, need)):
+                dr.stub_cells.get((x, c[1])) == 0 and not hangs(x)
+                for x in range(c[0] + 1, c[0] + need)):
             continue
         score = (not fits, hits, meets, at_tip, c in dr.stub_cells, c[1], c[0])
         if best is None or score < best[0]:
@@ -12520,6 +12524,28 @@ def _shortcut_variants(sheet, chain, pins, fixed):
                     yield trial
 
 
+def _port_cells(sheet: Sheet) -> set:
+    """The cells each port's arrow and name cover, its tip left out: that is
+    where its own wire ends. A run routed by the parts alone was drawn through
+    the arrow of the port beside it (fmcw-radar io: I2C_SCL through I2C_SDA),
+    and the way round was never tried."""
+    import schem_lint as lint     # it imports this module: here, not at the top
+
+    out = set()
+    for kind in ("hierarchical_label", "global_label"):
+        for lb in sr._kids(sheet.root, kind):
+            at = sr._nums(sr._kid(lb, "at"))
+            size, _thick, _just, hidden = sr._effects(lb)
+            if hidden or len(at) < 2:
+                continue
+            dx, dy = {0: (1, 0), 90: (0, -1), 180: (-1, 0), 270: (0, 1)}[
+                int(at[2] if len(at) > 2 else 0) % 360]
+            x, y = cell(at[:2])
+            long = size[0] * lint.PORT_NAME + ink_w(str(sr._tok(lb[1])))
+            out |= {(x + dx * i, y + dy * i) for i in range(1, math.ceil(long / G) + 1)}
+    return out
+
+
 def _shorten_detours(path: Path, top: Path, before) -> int:
     """Bound the search on busy pages. Keep only a shorter drawing with
     every net unchanged and no other lint count higher, including mark_stray."""
@@ -12531,7 +12557,7 @@ def _shorten_detours(path: Path, top: Path, before) -> int:
     lint.detours(sheet.wires, pins, paths)
     if not paths:
         return 0
-    fixed = _loop_fixed(path)
+    fixed = _loop_fixed(path) | _port_cells(sheet)
     for sym in sheet.syms:
         if sym.is_power:
             x, y, u, v = sym.body_box()

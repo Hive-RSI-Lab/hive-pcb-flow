@@ -86,6 +86,8 @@ Consumers per key (script -> phase):
     // are bounded) may draw the whole budget, so its branch is judged at
     // current_a: declare loads before widening branch copper.
     // check_power_path judges the branch to a listed part at its load too.
+    // netlist_audit (ldo_dropout) picks a linear regulator's dropout row by
+    // the sum of its output rail's loads.
     "loads": {"U402": 0.12}
   }, {
     // A buck's switch node (#924, #923 point 6). "min_width_mm" is a width
@@ -376,6 +378,15 @@ Consumers per key (script -> phase):
     // in standoff_unstated and judged as drawn. height_mm 0: soldered flat.
     "module_standoff": [{"refs": ["U1"], "height_mm": 11.0,
                          "why": "Pico on 8.5 mm female headers"}],
+    // check_body_clash (#2105): a board held off another on spacers, plugged
+    // in through a connector pair. mated_height_mm: board face to board face
+    // with the pair seated, source: where that came from (datasheet page or
+    // measured). Spacers shorter: stack_height_mismatch, error; longer by more
+    // than lift_mm (default 0.5): warning. body_mm, optional: the plastic of
+    // ref alone, compared with its 3D model (stack_height_model, 0.2 mm).
+    "board_stack": [{"ref": "J1", "mate": "main board J5",
+                     "mated_height_mm": 11.0, "spacer_mm": 11.0,
+                     "source": "datasheet p.1", "body_mm": 2.5}],
     // check_body_clash (#1622): the room an enclosure, a shim or a heatsink
     // leaves. side top | bottom; max_mm outward from that side's board face;
     // why required. Every 3D body is held to both sides' limits, so a
@@ -523,6 +534,8 @@ Consumers per key (script -> phase):
   // VBUS if the board keeps it lower (an overvoltage switch) or higher
   // (USB PD). Each warns (abs_max_margin) when the pin's absolute
   // maximum is less than 5 % of the rail above it (#1748).
+  // `min` is also the low end netlist_audit judges a linear regulator's
+  // input at (ldo_dropout): state it for a battery rail (#2236).
   "voltages": [{"net": "HV_BUS", "voltage": 48, "max": 54},
                {"net": "VBUS", "voltage": 21, "min": 9,
                 "breakdown_v": 26.9, "clamp_v": 35.5}],
@@ -535,6 +548,9 @@ Consumers per key (script -> phase):
   // x_SNS, x_DIV, x_MON). `--pin-mode U1.PB11=analog` does the same. An
   // SDA/SCL pin marked input or nc is a strap sharing the name (a USB
   // hub's CFG_SEL0/SCL), not an I2C line: no pull-up finding for it.
+  // netlist_audit (mcu_pin_function) takes an STM32 pin marked io, output,
+  // gpio or od as plain I/O (a bus driven by firmware), so its net's name
+  // asks for no alternate function (#2236).
   "pin_modes": {"U1": {"PB11": "analog", "PC3": "analog"},
                 "U100": {"B15": "output"}},
   // io_supply (sim_board): the pin whose rail an IC's driven I/O swings to,
@@ -946,6 +962,8 @@ Consumers per key (script -> phase):
     //        (it prices the second reflow side, so it will not do it
     //        gratuitously); a pinned ref is never flipped. Declare it for
     //        anything the enclosure, a mating direction or a heatsink fixes.
+    //        A pinned ref found on the other side fails the place gate
+    //        (pinned_side_wrong); the annealer won't move it over
     "nested": [{"outer": "J3", "inner": "J2", "reason": "SFP connector in its cage"}]
     //        a part that belongs inside another's ring of pins (a pluggable
     //        connector in its cage). The place gate then judges the pair by

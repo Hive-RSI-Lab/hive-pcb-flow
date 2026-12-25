@@ -1143,9 +1143,11 @@ def test_a_fractional_rise_cost_is_not_dropped_when_plans_are_compared():
     assert sl._worse_than_old((sl.RISE_COST + 0.25, 1, (14, 12), ("rise", 1, 2), 0), straight)
 
 
-def _pair_fets(tmp_path: Path, nets: list[tuple[str, str]], at=((50.8, 50.8), (254.0, 152.4), (152.4, 25.4))) -> Path:
+def _pair_fets(tmp_path: Path, nets: list[tuple[str, str]], at=((50.8, 50.8), (254.0, 152.4), (152.4, 25.4)),
+               loads=False) -> Path:
     """Three 2N7002s far apart, gate and source nets as given, with a
-    resistor and a regulator between them: a hand drawing that scatters them."""
+    resistor and a regulator between them: a hand drawing that scatters them.
+    loads: a resistor of its own on each drain, which pulls them apart."""
     s = schlib.Sheet("fets")
     for i, ((g, src), xy) in enumerate(zip(nets, at), 1):
         s.add_component("Device:Q_NMOS", f"Q{i}", "2N7002", xy)
@@ -1158,6 +1160,9 @@ def _pair_fets(tmp_path: Path, nets: list[tuple[str, str]], at=((50.8, 50.8), (2
     s.wire_pins("U1", {"1": "GND", "2": "+3V3", "3": "EN"})
     s.add_component("Connector:Conn_01x04_Pin", "J1", "OUT", (25.4, 152.4))
     s.wire_pins("J1", {"1": "OUT1", "2": "OUT2", "3": "OUT3", "4": "GND"})
+    for i in range(1, len(nets) + 1) if loads else ():
+        s.add_component("Device:R", f"R1{i}", "1k", (330.2, 25.4 * i))
+        s.wire_pins(f"R1{i}", {"1": "+3V3", "2": f"OUT{i}"})
     s.power_flag("GND", (25.4, 127.0), sym="power:GND")
     s.power_flag("+3V3", (76.2, 127.0), sym="power:+3V3", flag=False)
     return s.save(tmp_path, readable=False)
@@ -1187,7 +1192,7 @@ def test_pair_split_takes_a_part_between_as_a_break(tmp_path):
 @pytest.mark.skipif(sl.env.find_kicad_cli() is None, reason="no kicad-cli")
 def test_the_redraw_keeps_matched_fets_together(tmp_path, monkeypatch):
     import schem_lint
-    path = _pair_fets(tmp_path, [("CTL", "COM")] * 3)
+    path = _pair_fets(tmp_path, [("CTL", "COM")] * 3, loads=True)
     assert schem_lint.pair_split([path])
     before = sl.netlist(path)
     # without grouping, the redraw draws a part between two of them

@@ -4,6 +4,7 @@
 # tantalum. reference/ldo_output_cap.yaml holds the parts; constraints.json
 # may declare a capacitor's dielectric and ESR (ldo_caps).
 name: check_ldo_esr
+prelayout: true
 needs: []
 args: []
 optional:

@@ -8,6 +8,7 @@
 # models) is for sweeps, and fp_geometry_coverage --fill-cache fills the
 # shared model cache the gate reads.
 name: check_fp_geometry
+prelayout: true
 needs: []
 args: []
 optional:

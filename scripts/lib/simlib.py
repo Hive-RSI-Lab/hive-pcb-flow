@@ -97,12 +97,21 @@ def _comp_fields(comp) -> dict[str, str]:
     return out
 
 
+def unit_groups(comp) -> list[tuple[str, list[str]]]:
+    """[(unit name, [pin number])] of a netlist (comp ...) node."""
+    return [(_atom(u, "name") or "",
+             [num for pins in _kids(u, "pins") for p in _kids(pins, "pin")
+              if (num := _atom(p, "num"))])
+            for ub in _kids(comp, "units") for u in _kids(ub, "unit")]
+
+
 def parse_netlist(path: Path | str, fields: bool = False) -> dict:
     """kicadsexpr netlist -> {"components": {ref: {value, footprint}},
     "nets": {name: [{ref, pin, pintype, pinfunction}]}}. With fields=True
     each component also carries `fields`: its non-empty user fields and
-    properties ({"MPN": ...}), and `lib_id`: its symbol as "lib:part" from
-    (libsource), "" when the export has none. The default shape is the golden contract fwe
+    properties ({"MPN": ...}), `lib_id`: its symbol as "lib:part" from
+    (libsource), "" when the export has none, and `units`: [(name, [pin])],
+    the pins of each unit of its symbol, [] before KiCad 10. The default shape is the golden contract fwe
     copies (tests/golden/netlist), so it stays as it is.
 
     Hierarchical exports drop `unconnected-*` singleton nets entirely, so
@@ -130,6 +139,7 @@ def parse_netlist(path: Path | str, fields: bool = False) -> dict:
                     src = (_kids(c, "libsource") or [[]])[0]
                     lib, part = _atom(src, "lib", ""), _atom(src, "part", "")
                     comps[ref]["lib_id"] = f"{lib}:{part}" if part else ""
+                    comps[ref]["units"] = unit_groups(c)
     nets: dict[str, list] = {}
     for blk in _kids(data, "nets"):
         for n in _kids(blk, "net"):

@@ -66,6 +66,9 @@ placement on the board, so another seed is a fair second try only from here.
 - `pair_parts_apart`: the two parts in series with a differential pair (its
   coupling capacitors or resistors) belong side by side. The annealer pays for
   every mm past the limit; `placement.pair_gap_mm` changes it.
+- `pinned_side_wrong`: a part sits on the other side of the board than
+  `placement.sides` says. The annealer never flips a pinned part, so flip it
+  with `place_edit` before you place, not after.
 - `crystal_far`: a crystal belongs within 12 mm of the chip it clocks
   (Microchip's number). The place gate passes with it, but `place_judge.py`
   does not. Some chips also want a gap: Espressif asks for at least 2.0 mm

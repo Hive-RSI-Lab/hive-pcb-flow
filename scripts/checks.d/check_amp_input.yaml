@@ -3,6 +3,7 @@
 # board's own <board>.net beside it, the supply's volts from constraints.json
 # `voltages`, and the capacitors' tolerance from parts.json.
 name: check_amp_input
+prelayout: true
 needs: []
 args: []
 optional:

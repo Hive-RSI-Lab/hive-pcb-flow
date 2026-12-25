@@ -5,6 +5,7 @@
 # voltages, the load (power current_a) and the block's inductor_isat_a and
 # vin_max_v.
 name: check_converter
+prelayout: true
 needs: []
 args: []
 optional:

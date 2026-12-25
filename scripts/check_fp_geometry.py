@@ -184,6 +184,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "lib"))
+import bom_cpl  # noqa: E402
 import checklib  # noqa: E402
 
 SCRIPT = "check_fp_geometry"
@@ -624,6 +625,9 @@ def land_row(fp: FP, rows: list[dict]) -> dict | None:
 
 
 def lcsc_of(fp: FP) -> str | None:
+    code = bom_cpl.lcsc_ordered((k, v or "") for k, v in fp.fields.items())
+    if code and re.fullmatch(r"C\d{2,}", code):
+        return code
     for k, v in fp.fields.items():
         if re.search(r"lcsc|jlc", k, re.I) and re.fullmatch(r"C\d{2,}", (v or "").strip()):
             return v.strip()
