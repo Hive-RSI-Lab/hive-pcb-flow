@@ -276,8 +276,21 @@ def test_feedback_on_the_plus_input():
     viol, facts = _amp({"/FB": [PLUS, *DIVIDER], "/IN": [MINUS]})
     assert _kinds(viol) == [("warning", "opamp_feedback_to_plus")]
     assert set(viol[0]["refs"]) == {"R2", "U1"}
+    assert "R2 leads from the output (pin 1, '/OUT')" in viol[0]["msg"]
+    assert "hysteresis" in viol[0]["msg"]
     assert facts["opamp_feedbacks_checked"] == 1
     viol, facts = _amp({"/FB": [MINUS, *DIVIDER], "/IN": [PLUS]})
+    assert viol == [] and facts["opamp_feedbacks_checked"] == 1
+
+
+def test_a_buffer_with_its_inputs_swapped():
+    viol, facts = _amp({"/OUT": [PLUS], "/IN": [MINUS]})
+    assert _kinds(viol) == [("warning", "opamp_feedback_to_plus")]
+    assert viol[0]["refs"] == ["U1"]
+    assert "the output (pin 1, '/OUT') is wired straight to the + input" \
+        in viol[0]["msg"]
+    assert "hysteresis" not in viol[0]["msg"]
+    viol, facts = _amp({"/OUT": [MINUS], "/IN": [PLUS]})
     assert viol == [] and facts["opamp_feedbacks_checked"] == 1
 
 

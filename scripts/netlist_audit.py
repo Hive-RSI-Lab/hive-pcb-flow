@@ -423,9 +423,10 @@ schematic-level structural problems BEFORE board work starts:
    no row is in the fact ldo_dropouts_unlisted. Fact ldo_dropouts_checked
    (lib/ldo_dropout.py, #2236).
  - opamp_feedback_to_plus (warning): an op-amp's output reaches its + input
-   through resistors and its - input through nothing, as with the two inputs
-   swapped. Comparators are left out; an op-amp made into a Schmitt trigger
-   looks the same, which is why it only warns. Fact opamp_feedbacks_checked
+   through resistors or a wire and its - input through nothing, as with the
+   two inputs swapped. Comparators are left out; an op-amp made into a
+   Schmitt trigger has those resistors too, which is why it only warns. Fact
+   opamp_feedbacks_checked
    (lib/opamp_feedback.py, #2236).
  - flyback_missing (error): a transistor switches a relay, solenoid or motor
    on this board and no diode, clamp, snubber or half bridge takes the
@@ -7068,17 +7069,24 @@ def audit(parsed: dict, constraints: dict,
             of_amps = hit["checked"]
             continue
         ref, way = hit["ref"], ", ".join(hit["way"])
+        output = f"the output (pin {hit['out']}, '{hit['out_net']}')"
+        if way:
+            wired = (f"{way} {'lead' if len(hit['way']) > 1 else 'leads'} "
+                     f"from {output} to the + input (pin {hit['plus']}, "
+                     f"'{hit['net']}')")
+            meant = (f". If {ref} is meant as a comparator with hysteresis, "
+                     f"the wiring is right: say so in a waiver, and check "
+                     f"that the op-amp may be used that way")
+        else:       # a wire: no hysteresis network, so no comparator hint
+            wired = (f"{output} is wired straight to the + input (pin "
+                     f"{hit['plus']})")
+            meant = ""
         v("warning", "opamp_feedback_to_plus", hit["net"],
           [ref, *hit["way"]],
-          f"{ref} ({comps[ref].get('value')}): {way} "
-          f"{'lead' if len(hit['way']) > 1 else 'leads'} from the output "
-          f"(pin {hit['out']}, '{hit['out_net']}') to the + input (pin "
-          f"{hit['plus']}, '{hit['net']}') and nothing leads back to the - "
-          f"input (pin {hit['minus']}, '{hit['minus_net']}'). That is "
-          f"positive feedback: as an amplifier the output sticks at a rail. "
-          f"Swap the two inputs. If {ref} is meant as a comparator with "
-          f"hysteresis, the wiring is right: say so in a waiver, and check "
-          f"that the op-amp may be used that way",
+          f"{ref} ({comps[ref].get('value')}): {wired} and nothing leads "
+          f"back to the - input (pin {hit['minus']}, '{hit['minus_net']}'). "
+          f"That is positive feedback: as an amplifier the output sticks at "
+          f"a rail. Swap the two inputs{meant}",
           at=[f"{ref}.{hit['plus']}", f"{ref}.{hit['minus']}"])
 
     # 47. a coil switched with nothing to take its current (lib/flyback.py)

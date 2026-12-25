@@ -4,9 +4,10 @@ goes to the wrong input.
 An amplifier's resistor from the output belongs on the inverting input. With
 the two inputs swapped it lands on the non-inverting one and the output
 sticks at a rail. The rule reports an op-amp whose output reaches + through
-resistors while nothing at all leads from the output back to -.
+resistors, or by a wire (a buffer with its inputs swapped), while nothing at
+all leads from the output back to -.
 
-An op-amp used as a comparator with hysteresis is wired just that way, so
+An op-amp used as a comparator with hysteresis has those resistors too, so
 the finding is a warning that names both readings. Comparators are left out.
 So is an amplifier whose - connects to its output in any way (a wire, a
 capacitor, a diode, a transistor, another stage): its loop may close there.
@@ -94,7 +95,8 @@ def _walk(start, goal, nets, comp_pins, stop, rx):
 
 
 def findings(nets, comps, comp_pins, h, is_amp):
-    """Yield a hit per amplifier, then {"checked": amplifiers read}."""
+    """Yield a hit per amplifier, then {"checked": amplifiers read}. A hit's
+    `way` is empty when a wire joins the output to +."""
     checked = 0
 
     def stop(net):
@@ -129,7 +131,7 @@ def findings(nets, comps, comp_pins, h, is_amp):
             if nnon == ninv or stop(nnon):
                 continue
             way = _walk(nout, nnon, nets, comp_pins, stop, fitted)
-            if not way:
+            if way is None:
                 continue
             # any part but this amplifier may close the loop to -
             if _walk(nout, ninv, nets, comp_pins, stop,
