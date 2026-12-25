@@ -20,8 +20,31 @@ def test_the_averaged_buck_agrees_with_the_switched_circuit():
         [case["spec"]], [2e-3], points=14, steps=120, cycles=500)[0])
     got = measured.predict(case)
     assert got["fc"] == pytest.approx(ref["fc"], rel=0.05)
-    assert got["pm"] == pytest.approx(ref["pm"], abs=4)
+    assert got["pm"] == pytest.approx(ref["pm"], abs=2)
     assert got["gm"] == pytest.approx(ref["gm"], abs=2)
+
+
+@needs_ngspice
+def test_every_buck_agrees_with_the_switched_circuit_at_every_ramp():
+    """Without its current loop's output resistance the block read up to
+    8 deg low with a steep ramp. No board's measurement is used here."""
+    got = switched.every_ramp(points=16, steps=100, cycles=500)
+    assert {cid for cid, _ in got} == set(switched.RAMPS)
+    assert len(got) == 14 + sum(a is not None for v in
+                                switched.RAMPS.values() for a in v)
+    for key, (block, ref) in got.items():
+        assert block["pm"] == pytest.approx(ref["pm"], abs=2), key
+        assert block["fc"] == pytest.approx(ref["fc"], rel=0.02), key
+
+
+def test_the_switched_circuit_does_not_depend_on_its_step_or_tone():
+    """The TPS54620's switch turns off on a step's edge; its margin moved
+    by 4 deg with the size of the tone."""
+    spec = {"ro_ea": 10e6, **measured.load_case("tps54620-evm")["spec"]}
+    pm = [switched.margins(*switched.loop_gain(
+        [spec], [5e-3], points=14, steps=n, cycles=500, amp=a,
+        low=0.05)[0])["pm"] for n, a in ((100, 7e-4), (200, 2e-4))]
+    assert pm[0] == pytest.approx(pm[1], abs=0.5)
 
 
 @needs_ngspice
@@ -64,6 +87,28 @@ def test_a_chips_ramp_in_amps_is_the_ramp_the_circuit_gets():
                                     "q_sample": q}], [5e-3], 1, None, 100)
             assert cell.ramp[0] / cell.ri[0] / spec["fsw"] == \
                 pytest.approx(average)
+
+
+def test_a_buck_takes_its_chips_own_ramp_by_part_name():
+    from eng.sim.blocks import regulator
+    for case, (average, _) in switched.RAMPS.items():
+        spec = measured.load_case(case)["spec"]
+        assert regulator.sampling_q(spec)[0] == pytest.approx(
+            switched.q_of_ramp(spec, average) if average
+            else regulator.Q_SAMPLE), case
+    spec = measured.load_case("tps54318-evm")["spec"]
+
+    def said(**kw):
+        return "; ".join(blocks.bench("regulator", {**spec, **kw})["assumed"])
+    own = "TI's average model of the TPS54318"
+    assert own in said() and own in said(mpn="tps54318RTER")
+    # another part, a boost, and a Q given by hand
+    assert own not in said(mpn="TPS543180") and own not in said(mpn=None)
+    assert "fitted on bucks" in said(topology="boost", vout=12)
+    assert "sampling Q" not in said(q_sample=0.3) + said(q_sample=0.3)
+    assert own not in said(q_sample=0.3)
+    with pytest.raises(ValueError, match="half the switching frequency"):
+        said(vout=0.95 * spec["vin"], l=spec["l"] / 100)
 
 
 def test_the_ripple_agrees_with_the_switched_circuit():

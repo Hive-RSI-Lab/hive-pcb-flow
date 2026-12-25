@@ -12,6 +12,7 @@ qualifies: >-
 group: find
 spec:
   topology: buck
+  mpn: TPS54360
   vin: 12
   vout: 5.004
   iout: 3.5
@@ -62,7 +63,7 @@ rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
-    err: 0.23069
+    err: 0.23027
     meas: 25100
     read: 600
     blind: 19881
@@ -71,7 +72,7 @@ rows:
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
-    err: -1.0615
+    err: -0.068952
     meas: 70.8
     read: 1.5
     blind: 79.47
@@ -80,12 +81,12 @@ rows:
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
-    err: 4.4728
+    err: 4.512
     cause: >-
       Not the averaging: the same circuit stepped cycle by cycle
       (eng.sim.switched) reads 20.6 dB. Of the 4.5 dB, the default 5 mOhm ESR
       is 1.8 (two ceramics are nearer 2 mOhm) and phase lag that neither
-      circuit has 6.1; the board's lower crossover takes 1.8 back and the
+      circuit has 6.2; the board's lower crossover takes 1.9 back and the
       averaging 1.6. The lag is that of a 570 ns delay. The sheet gives no
       value that would explain it.
     meas: 16.3
@@ -97,7 +98,7 @@ rows:
     kind: step_dv
     with: {iout: 2.625, i_lo: 0.875, slew: 1e5}
     metric: step_dip
-    err: 0.20573
+    err: 0.19253
     meas: 0.15
     read: 0.004
     blind: 0.16952
@@ -109,7 +110,7 @@ rows:
     kind: step_dv
     with: {iout: 2.625, i_lo: 0.875, slew: 1e5}
     metric: step_ovs
-    err: 0.090663
+    err: 0.078861
     meas: 0.166
     read: 0.004
     blind: 0.16969

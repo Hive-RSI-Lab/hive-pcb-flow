@@ -482,6 +482,10 @@ def test_fixed_fsw_rows_leave_no_gap(tmp_path):
     assert "converter_fsw.yaml" in u1["fsw_src"]
     spec = sim_blocks.regulator_spec(u1)
     assert not any("kHz assumed" in a for a in spec["assumed"])
+    # the block finds a chip's own slope ramp by its part name
+    u1["mpn"] = "TPS54318RTER"
+    said = "; ".join(sim_blocks.regulator_spec(u1)["assumed"])
+    assert "TI's average model of the TPS54318" in said
 
 
 @pytest.mark.parametrize("ohms,fsw", [("210k", 500e3), ("42k", 2.5e6),

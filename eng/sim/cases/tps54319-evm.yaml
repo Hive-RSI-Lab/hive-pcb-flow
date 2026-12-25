@@ -27,6 +27,7 @@ ramp:
   pm_stepped_assumed: 69.43
 spec:
   topology: buck
+  mpn: TPS54319
   vin: 5
   vout: 1.807
   iout: 3
@@ -65,34 +66,39 @@ rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
-    err: 0.27924
+    err: 0.010223
     blind: 55647
     meas: 43500
     read: 1500
     cause: >-
-      the assumed slope ramp. With the one in TI's average model the block
-      gives 42.2 kHz, 3 % low (MEASURED.md, the slope ramp).
+      the assumed slope ramp, which gives 55.4 kHz. With the one in TI's
+      average model, which the block takes now, it is 43.9, 1 % high
+      (MEASURED.md, the slope ramp).
     defn: >-
       0 dB crossover frequency of the measured loop gain at 5 V in and 3 A,
       Hz
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
-    err: 14.626
+    err: -8.2576
     blind: 67.026
     meas: 52.4
     read: 1.5
     cause: >-
-      in part the chip's own slope ramp, steeper than the block assumes.
-      The one in TI's average model turns it into 15 deg too low
-      (MEASURED.md, the slope ramp). Read off the curve; the guide's table
-      prints 49 at 50 kHz, where the curve has 46.
+      in part the slope ramp: the block assumed a less steep one than the chip
+      has. It now takes the one in TI's average model, and the error went from
+      17 to -8 deg (MEASURED.md, the slope ramp). Read off the curve; the
+      guide's table prints 49 at 50 kHz, where the curve has 46.
     defn: >-
       phase margin at that crossover, degrees
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
-    err: 2.0946
+    err: 5.1797
+    cause: >-
+      the board has more lag than the block (MEASURED.md, the gain margin).
+      The chip's own slope ramp made this one worse: 25 dB, where the assumed
+      one gave 22. The circuit stepped cycle by cycle has 29.
     blind: 21.895
     meas: 19.8
     read: 0.5

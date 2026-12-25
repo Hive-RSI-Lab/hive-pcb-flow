@@ -12,6 +12,7 @@ qualifies: >-
 group: find
 spec:
   topology: buck
+  mpn: TPS54331
   vin: 15
   vout: 3.319
   iout: 1.5
@@ -62,7 +63,7 @@ rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
-    err: 0.095282
+    err: 0.093431
     meas: 25100
     read: 600
     blind: 19047
@@ -71,7 +72,7 @@ rows:
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
-    err: -0.7473
+    err: 0.74144
     meas: 56.1
     read: 1.5
     blind: 63.188
@@ -80,13 +81,13 @@ rows:
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
-    err: 3.2756
+    err: 3.3887
     cause: >-
       Not the averaging: the same circuit stepped cycle by cycle
-      (eng.sim.switched) reads 17.4 dB. Of the 3.3 dB, the default 5 mOhm ESR
+      (eng.sim.switched) reads 17.4 dB. Of the 3.4 dB, the default 5 mOhm ESR
       is 1.2 (two ceramics are nearer 2 mOhm) and phase lag that neither
-      circuit has 4.0; the board's lower crossover takes 0.8 back and the
-      averaging 1.2. The lag is that of a 480 ns delay. The sheet gives no
+      circuit has 4.1; the board's lower crossover takes 0.8 back and the
+      averaging 1.1. The lag is that of a 490 ns delay. The sheet gives no
       value that would explain it.
     meas: 14.15
     read: 0.5
@@ -97,7 +98,7 @@ rows:
     kind: step_dv
     with: {iout: 2.25, i_lo: 0.75}
     metric: step_dip
-    err: 1.0723
+    err: 1.0382
     cause: >-
       Input: the block steps the load at its default 1 A/us. The plot's load
       has an RC-like edge of about 90 us and goes from 0.5 to 2.45 A. With
@@ -116,7 +117,7 @@ rows:
     kind: step_dv
     with: {iout: 2.25, i_lo: 0.75}
     metric: step_ovs
-    err: 1.0418
+    err: 1.022
     cause: >-
       Input: the block steps the load at its default 1 A/us. The plot's load
       has an RC-like edge of about 90 us and goes from 0.5 to 2.45 A. With
@@ -134,7 +135,7 @@ rows:
   - key: t_ss
     kind: t_start
     metric: t_start
-    err: 0.11132
+    err: 0.11163
     meas: 0.00324
     read: 0.0001
     blind: 0.0036007

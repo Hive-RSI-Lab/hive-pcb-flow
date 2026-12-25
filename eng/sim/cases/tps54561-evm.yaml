@@ -19,6 +19,7 @@ dc_only:
   pm: 68.07
 spec:
   topology: buck
+  mpn: TPS54561
   vin: 12
   vout: 5.008
   iout: 5
@@ -59,7 +60,7 @@ rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
-    err: 0.13023
+    err: 0.1303
     blind: 28714
     meas: 19900
     read: 200
@@ -72,7 +73,7 @@ rows:
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
-    err: 0.67483
+    err: 1.5869
     blind: 63.298
     meas: 67.4
     read: 0.5
@@ -81,7 +82,11 @@ rows:
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
-    err: 5.0254
+    err: 5.0576
+    cause: >-
+      the board has more lag than the block (MEASURED.md, the gain margin).
+      The circuit stepped cycle by cycle has 24 dB, so it is not the
+      averaging.
     blind: 18.417
     meas: 16.8
     read: 0.2
