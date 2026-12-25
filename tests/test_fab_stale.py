@@ -81,6 +81,38 @@ def test_failing_release_gate_refuses_the_zip(tmp_path):
     assert rc == 2 and "ReleaseGateFailing" in err["error"]
 
 
+@pytest.mark.parametrize("gate", ["erc", "sim_due", "sim"])
+def test_failing_design_gate_refuses_the_zip(tmp_path, gate):
+    """#2257: order files were made while sim_due was recorded 'fail': only
+    the board's own gates were read, so a part nobody simulated shipped."""
+    pcb = _workspace(tmp_path, gates=("drc_routed", "verify", "dfm", gate))
+    assert fab_export.stale_gates(pcb)["failing"] == {}
+    _fail(pcb, gate)
+    out = tmp_path / "out"
+    with pytest.raises(fab_export.ReleaseGateFailing, match=rf"{gate} \(fail\)"):
+        fab_export.run(pcb, out)
+    assert not list(out.glob("*.zip"))
+
+
+def test_design_gate_digest_is_not_read_as_a_stale_board(tmp_path):
+    """A passing design gate never makes the board stale, whatever it recorded."""
+    pcb = _workspace(tmp_path, gates=("verify", "sim_due"))
+    st_path = pcb.parent.parent / "state.json"
+    st = json.loads(st_path.read_text())
+    st["gates"]["sim_due"]["last"]["inputs"]["pcb"] = "sha256:other"
+    st_path.write_text(json.dumps(st))
+    r = fab_export.stale_gates(pcb)
+    assert r["stale"] == {} and r["failing"] == {} and r["checked"] == ["verify"]
+
+
+def test_earlier_board_gates_do_not_block(tmp_path):
+    """A routed board outgrows place and drc: their old fails stay quiet."""
+    pcb = _workspace(tmp_path, gates=("verify", "place", "drc"))
+    _fail(pcb, "place")
+    _fail(pcb, "drc")
+    assert fab_export.stale_gates(pcb)["failing"] == {}
+
+
 def test_allow_unreleased_zips_and_is_recorded(tmp_path):
     pcb = _workspace(tmp_path)
     _fail(pcb, "dfm")
