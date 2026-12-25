@@ -1571,11 +1571,23 @@ def _area_for(w: float, h: float, dw: float, dh: float):
     return None
 
 
+def page_for(dw: float, dh: float) -> tuple[float, float]:
+    """The page (w, h) in whole mm for a dw x dh drawing no A-size holds, with
+    the title block below it or to its right, whichever page is smaller. On an
+    A0 hv-ballast's row of 105 resistors, 1.6 m long, ran off both sides."""
+    def mm(v):              # a hair over: a page exact to the float may not fit
+        return math.ceil(v + 2 * FRAME + 0.01)
+    below = (mm(max(TITLE_BLOCK[0], dw)), mm(dh + TITLE_BLOCK[1]))
+    beside = (mm(dw + TITLE_BLOCK[0]), mm(max(TITLE_BLOCK[1], dh)))
+    return min(below, beside, key=lambda p: p[0] * p[1])
+
+
 def fit_sheet(sch_path: Path, paper: str = "auto") -> dict:
     """Size the sheet to its drawing and centre the drawing on it. With
     paper "auto", the smallest landscape A-size that holds the drawing (plus
     FIT_MARGIN all round) either above the title block or, when it is too
-    tall for that, in the full-height strip left of it; any other paper is
+    tall for that, in the full-height strip left of it; a drawing no A-size
+    holds gets a page of its own size (page_for), and any other paper is
     kept. pd-trigger-epr's ui sheet missed A4 by 3 mm of height above the
     title block and went on an A3 with two thirds of it empty. Everything
     placed on the sheet moves by one grid-snapped offset, so connectivity is
@@ -1587,11 +1599,14 @@ def fit_sheet(sch_path: Path, paper: str = "auto") -> dict:
     dh = bb[3] - bb[1] + 2 * FIT_MARGIN
     sizes = {n: (w, h) for n, w, h in PAPERS}
     if paper == "auto":
-        paper = next((n for n, w, h in PAPERS if _area_for(w, h, dw, dh)),
-                     PAPERS[-1][0])
+        paper = next((n for n, w, h in PAPERS if _area_for(w, h, dw, dh)), "User")
     out = {"paper": paper, "drawing": [round(dw, 2), round(dh, 2)]}
     text = sch_path.read_text(encoding="utf-8")
-    text = re.sub(r'\(paper "[^"]*"\)', f'(paper "{paper}")', text, count=1)
+    form = f'(paper "{paper}")'
+    if paper == "User":
+        sizes[paper] = out["size"] = page_for(dw, dh)
+        form = f'(paper "User" {sizes[paper][0]:g} {sizes[paper][1]:g})'
+    text = re.sub(r'\(paper "[^"]*"[^()]*\)', form, text, count=1)
     dx = dy = 0.0
     if paper in sizes:
         area = _area_for(*sizes[paper], dw, dh)
