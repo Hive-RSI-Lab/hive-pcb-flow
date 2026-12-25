@@ -32,7 +32,9 @@ of a given name, so they hold without the part's own datasheet:
   must sit low, or high when active-low;
 - a chip select, boot, mode, config, select or address strap must have a
   defined level; a TEST pin must sit low;
-- a supply or ground pin must be connected.
+- a supply or ground pin must be connected;
+- any other control input left open must carry a no-connect flag
+  (open_controls: a warning; a flag says open is meant).
 
 A `defined` finding on a node with a momentary element (a button, an open
 jumper) is a warning: the part's internal pull, with the button, may be
@@ -790,6 +792,53 @@ KIND = {"connected": "pin_open", "defined": "pin_undriven",
         "forward": "diode_forward_short"}
 
 
+def open_controls(parsed: dict,
+                  skip: set[tuple[str, str]] = frozenset()) -> list[dict]:
+    """Control inputs (is_control) left open with no no-connect flag: the
+    wire was forgotten, or it stops short of the pin. A flag is the
+    designer's word that open is meant, and KiCad writes it into the pin's
+    type (input+no_connect), so a flagged pin is quiet. So is a pin whose
+    part has a second pin of that name on a net. Resets are the reset
+    contracts' to say."""
+    comps = parsed["components"]
+    pins: dict[str, list[tuple[dict, bool]]] = {}
+    for net, members in parsed["nets"].items():
+        alone = net.startswith("unconnected-") and len(members) == 1
+        for m in members:
+            if is_ic(m["ref"]):
+                pins.setdefault(m["ref"], []).append(
+                    ({**m, "net": net}, alone))
+    out = []
+    for ref in sorted(pins):
+        comp = comps.get(ref) or {}
+        if comp.get("dnp") or is_module(comp):
+            continue
+        wired = {pin_name(m.get("pinfunction"), m["pin"])
+                 for m, alone in pins[ref] if not alone}
+        for m, alone in pins[ref]:
+            func, pin = m.get("pinfunction"), m["pin"]
+            ptype = (m.get("pintype") or "").split("+")
+            if not alone or (ref, pin) in skip or "no_connect" in ptype \
+                    or ptype[0] not in INPUT_TYPES - {"bidirectional"} \
+                    or not is_control(func, pin) \
+                    or pin_name(func, pin) in wired:
+                continue
+            contract, base, _ = classify(func, pin)
+            if contract.startswith("reset"):
+                continue
+            out.append({
+                "kind": KIND["connected"], "severity": "warning",
+                "net": m["net"], "refs": [ref], "pin": base, "pin_number": pin,
+                "contract": contract or "control", "at": [f"{ref}.{pin}"],
+                "msg": f"{ref} ({comp.get('value')}) pin {pin} {base} is a "
+                       "control input left open, with no no-connect flag on "
+                       "it: nothing on the board sets its level. Wire it, or "
+                       "flag it no-connect if the datasheet gives it an "
+                       "internal pull and that default is the one wanted "
+                       "[pin-name convention]"})
+    return out
+
+
 def findings(parsed: dict, rails: dict[str, float],
              is_ground: Callable[[str], bool],
              skip: set[tuple[str, str]] = frozenset()) -> tuple[list[dict], int]:
@@ -912,5 +961,6 @@ def findings(parsed: dict, rails: dict[str, float],
                            f"has its anode on {f['nodes'][0]} and cathode on "
                            f"{f['nodes'][1]}: forward across the rail, it is "
                            "reversed or shorts the supply"})
+    out.extend(open_controls(parsed, skip))
     out.extend(name_direction(parsed))
     return out, checked
