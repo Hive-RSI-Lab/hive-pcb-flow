@@ -1175,6 +1175,13 @@ def polarity_mark(fp: Footprint, model=None) -> dict:
     cx, cy = (mx + ox) / 2, (my + oy) / 2
     share = lambda x, y: ((x - cx) * ux + (y - cy) * uy) / half
     row = {"pin": mark, "basis": "polarity"}
+    unclear = {**row, "state": "none", "off": []}
+    if not {"K", "+"} & set(board_roles(fp, None).values()):
+        # only the model names this cathode: a bar too faint for the centre
+        # test (LCSC C19229, a diode glyph beside it) is not a missing mark
+        unclear = {"state": None, "basis": "polarity",
+                   "note": "silk polarity mark not judged: no clear cathode "
+                           "mark, and only the model says which pad is K"}
     plus = [(round(x, 3), round(y, 3)) for x, y in _plus_signs(fp, ux, uy)
             if abs(share(x, y)) >= POLAR_MARK_SHARE]
     if plus:
@@ -1218,7 +1225,7 @@ def polarity_mark(fp: Footprint, model=None) -> dict:
     # circle); the whole silk saying the opposite makes it unclear
     lead = shares[-1] if shares else 0.0
     if any(lead * v < 0 and abs(v) >= POLAR_MARK_SHARE for v in shares):
-        return {**row, "state": "none", "off": []}
+        return unclear
     if lead <= -POLAR_MARK_SHARE:
         return {**row, "state": "wrong", "off": [where],
                 "why": (f"its silk is drawn toward pad {other}, the board's "
@@ -1226,7 +1233,7 @@ def polarity_mark(fp: Footprint, model=None) -> dict:
                         f"{_pts([where])})")}
     if lead >= POLAR_MARK_SHARE:
         return {**row, "state": "ok", "off": []}
-    return {**row, "state": "none", "off": []}
+    return unclear
 
 
 def _pts(pts) -> str:

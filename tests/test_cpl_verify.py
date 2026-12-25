@@ -2623,3 +2623,14 @@ def test_a_cage_whose_holes_do_not_match_or_do_not_say_the_front_stays_no_fit():
     can = _kfp("SH1", [("1", x, y) for x, y in ring])
     assert cv.analyse(can, _model([(str(i), x, y) for i, (x, y) in enumerate(ring)]))[
         "verdict"] == "no_fit"
+
+
+def test_an_unclear_silk_is_not_missing_where_only_the_model_names_the_cathode():
+    pads = [cv.KPad("1", 3.44, 0, 3, 3.8), cv.KPad("2", -3.44, 0, 3, 3.8)]
+    silk = [[(-3.6, -3.1), (3.6, -3.1)], [(-3.6, 3.1), (3.6, 3.1)]]
+    fp = cv.Footprint("D20", "aiee:SMC", 0, 0, 0, "top", pads, silk=silk,
+                      own_silk=silk)
+    from types import SimpleNamespace
+    model = SimpleNamespace(package="SMC", pin_names={"1": "A", "2": "K"})
+    mark = cv.polarity_mark(fp, model)
+    assert mark["state"] is None and "not judged" in mark["note"]
