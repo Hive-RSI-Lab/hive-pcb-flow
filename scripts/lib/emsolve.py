@@ -52,6 +52,17 @@ def _fmt(v) -> str:
     return str(v)
 
 
+def _val(v) -> str:
+    """A property's value: 12 significant digits. `_fmt`'s 12 decimals suit
+    coordinates in mm; a relaxation time of 2e-13 s came out of them as 0.0,
+    and openEMS then leaves the pole undamped: no loss, and a false resonance."""
+    if isinstance(v, (list, tuple)):
+        return ",".join(_val(x) for x in v)
+    if isinstance(v, float):
+        return repr(float(f"{v:.12g}"))
+    return str(v)
+
+
 class Csx:
     """A CSXCAD + openEMS deck, written by `xml()`."""
 
@@ -205,9 +216,9 @@ class Csx:
                              + ", ".join(f"{n} {a}={v:g}" for n, a, v in off[:6]))
         bcn = ["xmin", "xmax", "ymin", "ymax", "zmin", "zmax"]
         out = ['<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>', "<openEMS>"]
-        fd = " ".join(f"{k}={quoteattr(_fmt(v))}" for k, v in self.fdtd.items())
+        fd = " ".join(f"{k}={quoteattr(_val(v))}" for k, v in self.fdtd.items())
         out.append(f"  <FDTD {fd}>")
-        ex = " ".join(f"{k}={quoteattr(_fmt(v))}" for k, v in self.exc.items())
+        ex = " ".join(f"{k}={quoteattr(_val(v))}" for k, v in self.exc.items())
         out.append(f"    <Excitation {ex}/>")
         bc = " ".join(f'{n}="{b}"' for n, b in zip(bcn, self.bc))
         out.append(f"    <BoundaryCond {bc}/>")
@@ -215,10 +226,10 @@ class Csx:
         out.append('  <ContinuousStructure CoordSystem="0">')
         out.append("    <Properties>")
         for kind, attrs, inner, boxes in self.props:
-            a = " ".join(f"{k}={quoteattr(_fmt(v))}" for k, v in attrs.items())
+            a = " ".join(f"{k}={quoteattr(_val(v))}" for k, v in attrs.items())
             out.append(f"      <{kind} {a}>")
             if inner:
-                ia = " ".join(f"{k}={quoteattr(_fmt(v))}" for k, v in inner.items())
+                ia = " ".join(f"{k}={quoteattr(_val(v))}" for k, v in inner.items())
                 out.append(f"        <Property {ia}/>")
             out.append("        <Primitives>")
             for prim in boxes:
