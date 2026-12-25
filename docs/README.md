@@ -174,6 +174,10 @@ page covers how an agent runs it inside the Hive.
   switch node, a supply with only a diode's anode on it, or a capacitor with
   its + on ground. It needs the diode's pins named A and K (or C). LEDs, zeners and
   TVS parts are left out.
+- `netlist_audit` also warns when a chip is on only part of a serial bus
+  (`bus_incomplete`): on SCL and not on SDA, on both SPI data lines and not on
+  the clock, or a flash with a data pin that goes nowhere. It pairs nets by
+  name, so give both lines of a bus the same prefix.
 - A board that runs firmware gets `pcb-flow check_fw --board boards/<name>`,
   run at every schematic change, not first at bring-up. It runs hive-fw's
   `fw constraints` (with `fw pins` inside it) for each firmware target whose

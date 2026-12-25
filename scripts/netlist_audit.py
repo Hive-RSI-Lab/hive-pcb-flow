@@ -447,6 +447,10 @@ schematic-level structural problems BEFORE board work starts:
    capacitor needs it the other way round. Not raised where
    polarized_cap_reverse or diode_forward_short already names the part. Fact
    polarized_parts_checked (lib/reversed_parts.py).
+ - bus_incomplete (warning): an IC is on part of an I2C or SPI bus and not on
+   the rest: on SCL and not on SDA, on both SPI data lines and not on the
+   clock, or a flash with a data pin that goes nowhere. Fact
+   serial_bus_lines_checked (lib/bus_lines.py).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
    rail+gnd); value drift cap-vs-netlist is a warning.
@@ -7196,6 +7200,20 @@ def audit(parsed: dict, constraints: dict,
           at=[f"{ref}.{p}" for p, n in sorted(comp_pins[ref].items())],
           case=hit["case"])
 
+    # 51. an IC on part of a serial bus only (lib/bus_lines.py)
+    import bus_lines  # noqa: PLC0415
+    bl_checked = 0
+    for hit in bus_lines.findings(nets, comps, comp_pins, fb_h):
+        if "checked" in hit:
+            bl_checked = hit["checked"]
+            continue
+        ref = hit["ref"]
+        at = [hit["pin"]] if "pin" in hit else [
+            p for p, n in sorted(comp_pins[ref].items()) if n == hit["on"]]
+        v("warning", "bus_incomplete", hit["net"], [ref],
+          f"{ref} ({comps[ref].get('value')}) is on part of a bus only: "
+          f"{hit['why']}", at=[f"{ref}.{p}" for p in at], case=hit["case"])
+
     facts = {
         "nets": len(nets),
         "components": len(comps),
@@ -7263,6 +7281,7 @@ def audit(parsed: dict, constraints: dict,
         "switched_coils_checked": fb_coils,
         "transistor_pins_checked": tp_checked,
         "polarized_parts_checked": rp_checked,
+        "serial_bus_lines_checked": bl_checked,
         "usb_device_ports_checked": vb_ports,
     }
     if swaps_as_stated:

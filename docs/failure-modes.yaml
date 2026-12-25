@@ -2210,6 +2210,20 @@ modes:
   hit_on: []
   sources:
   - tests/golden/manifest.d/netlist_audit_prelayout.yaml
+- id: ANA-16
+  category: ANA
+  mode: A chip is on only part of its I2C or SPI bus
+  shows: the chip never answers, or no chip on the bus does
+  catch: pair the bus's nets by name and check that each chip on one line is on the others; check a flash's data pins
+  coverage:
+    script: netlist_audit
+    rule: bus_incomplete
+    level: L2
+  target_level: L2
+  gap: warns only; pairs nets by name (X_SCL with X_SDA); on SPI it misses most data lines left off chips other than a flash
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: FAB-01
   category: FAB
   mode: Track width or spacing below fab minimum
