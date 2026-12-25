@@ -408,6 +408,33 @@ schematic-level structural problems BEFORE board work starts:
    when the host's rail falls in 1 ms (over 1.5 uF at 3.3 V). A sensor's
    signal coming in is left out. Fact
    offboard_analog_outputs_checked (lib/rail_order.py).
+ - mcu_pin_function: a net named SDA, SCL, MOSI, MISO (error), TX or RX
+   (warning) is on an STM32 pin that KiCad's stock symbol of the part gives
+   no such alternate function. Quiet for the lines a TFT module calls SDA
+   and SCL, a USART as SPI master, a net named from the far side, and a pin
+   constraints `pin_modes` makes plain I/O. Other makers' symbols don't list
+   the functions, so other MCUs aren't judged. Fact mcu_functions_checked
+   (lib/pin_functions.py, #2236).
+ - ldo_dropout: a linear regulator's input, at the low end constraints
+   `voltages` states or else its rail's volts, is under output plus dropout
+   (reference/ldo_dropout.yaml, a cited row per load). Error under the
+   typical dropout, warning under the maximum; an input at or under the
+   output is an error with no row needed. A regulator with known volts and
+   no row is in the fact ldo_dropouts_unlisted. Fact ldo_dropouts_checked
+   (lib/ldo_dropout.py, #2236).
+ - opamp_feedback_to_plus (warning): an op-amp's output reaches its + input
+   through resistors and its - input through nothing, as with the two inputs
+   swapped. Comparators are left out; an op-amp made into a Schmitt trigger
+   looks the same, which is why it only warns. Fact opamp_feedbacks_checked
+   (lib/opamp_feedback.py, #2236).
+ - flyback_missing (error): a transistor switches a relay, solenoid or motor
+   on this board and no diode, clamp, snubber or half bridge takes the
+   winding's current. A coil behind a connector isn't judged. Fact
+   switched_coils_checked (lib/flyback.py, #2236).
+ - vbus_bulk_cap (warning): a USB device port has over 10 uF (USB 2.0
+   7.2.4.1) on VBUS with nothing but a fuse, bead or diode before it. Hosts
+   and PD ports are left out. Fact usb_device_ports_checked
+   (lib/vbus_bulk.py, #2236).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
    rail+gnd); value drift cap-vs-netlist is a warning.
@@ -3805,6 +3832,7 @@ def _offboard_inputs(nets: dict, comps: dict,
 
 # ------------------------------------------------------------ min stable gain
 
+LDO_DROPOUT_YAML = HERE.parent / "reference" / "ldo_dropout.yaml"
 OPAMP_MIN_GAIN_YAML = HERE.parent / "reference" / "opamp_min_gain.yaml"
 # an op-amp's inverting input and its output, with the unit's tag (A, 2)
 _AMP_INV_RE = re.compile(r"^(?:-|-IN_?([A-D1-4])?|IN_?([A-D1-4])?-|INV)$")
@@ -3814,6 +3842,11 @@ _AMP_OUT_RE = re.compile(r"^(?:~|V?OUT_?([A-D1-4])?|VO_?([A-D1-4])?|"
 _STD_LOOPS = ({"2": "6"}, {"2": "1", "6": "7"},
               {"2": "1", "6": "7", "9": "8", "13": "14"})
 _DRIVEN_TYPES = ("output", "power_out", "power_in", "tri_state")
+
+
+def _dropout_table(path: Path = LDO_DROPOUT_YAML) -> list[dict]:
+    import yaml  # noqa: PLC0415
+    return yaml.safe_load(path.read_text(encoding="utf-8"))["parts"]
 
 
 def _min_gain_table(path: Path = OPAMP_MIN_GAIN_YAML) -> list[dict]:
@@ -5430,7 +5463,8 @@ def audit(parsed: dict, constraints: dict,
           source_limits: dict | None = None,
           io_tolerance: list[dict] | None = None,
           supply_ratings: list[dict] | None = None,
-          adc_inputs: list[dict] | None = None
+          adc_inputs: list[dict] | None = None,
+          ldo_dropouts: list[dict] | None = None
           ) -> tuple[list[dict], dict]:
     """stock_symbols: KiCad's stock symbol dir for the pin-map rule;
     None looks it up (lib/env.kicad_symbol_dir), "" turns the rule off.
@@ -6990,6 +7024,113 @@ def audit(parsed: dict, constraints: dict,
               for p, n in sorted(comp_pins[c].items())
               if not _is_ground_name(n)], injected_ma=round(ma, 2))
 
+    # 44. a bus net on an MCU pin with no such function (lib/pin_functions.py)
+    fn_mcus = 0
+    if symdir:
+        import pin_functions  # noqa: PLC0415
+        for hit in pin_functions.findings(
+                nets, comps, comp_pins, ac_h, str(symdir),
+                constraints.get("pin_modes")):
+            if "checked" in hit:
+                fn_mcus = hit["checked"]
+                continue
+            v(hit["severity"], "mcu_pin_function", hit["net"], [hit["ref"]],
+              pin_functions.message(hit, comps[hit["ref"]].get("value")),
+              at=[f"{hit['ref']}.{hit['pin']}"], port=hit["port"],
+              role=hit["role"])
+
+    # 45. a linear regulator's input against its output plus the dropout
+    # (lib/ldo_dropout.py)
+    import ldo_dropout  # noqa: PLC0415
+    ld_judged, ld_unlisted = 0, []
+    for hit in ldo_dropout.findings(
+            nets, comps, comp_pins, ro_h,
+            _dropout_table() if ldo_dropouts is None else ldo_dropouts,
+            constraints.get("voltages"), constraints.get("power")):
+        if "checked" in hit:
+            ld_judged, ld_unlisted = hit["checked"], hit["unlisted"]
+            continue
+        row = hit["row"]
+        vt(row is None or bool(row.get("verified")), hit["severity"],
+           "ldo_dropout", hit["in"], [hit["ref"]],
+           ldo_dropout.message(hit, comps[hit["ref"]].get("value")),
+           at=[f"{hit['ref']}.{p}" for p, n in
+               sorted(comp_pins[hit["ref"]].items()) if n == hit["in"]],
+           headroom_v=round(hit["room"], 3))
+
+    # 46. an op-amp whose feedback resistor lands on its + input
+    # (lib/opamp_feedback.py)
+    import opamp_feedback  # noqa: PLC0415
+    of_amps, amp_table = 0, _cm_table()
+    for hit in opamp_feedback.findings(
+            nets, comps, comp_pins, ac_h, lambda c: _is_amp(c, amp_table)):
+        if "checked" in hit:
+            of_amps = hit["checked"]
+            continue
+        ref, way = hit["ref"], ", ".join(hit["way"])
+        v("warning", "opamp_feedback_to_plus", hit["net"],
+          [ref, *hit["way"]],
+          f"{ref} ({comps[ref].get('value')}): {way} "
+          f"{'lead' if len(hit['way']) > 1 else 'leads'} from the output "
+          f"(pin {hit['out']}, '{hit['out_net']}') to the + input (pin "
+          f"{hit['plus']}, '{hit['net']}') and nothing leads back to the - "
+          f"input (pin {hit['minus']}, '{hit['minus_net']}'). That is "
+          f"positive feedback: as an amplifier the output sticks at a rail. "
+          f"Swap the two inputs. If {ref} is meant as a comparator with "
+          f"hysteresis, the wiring is right: say so in a waiver, and check "
+          f"that the op-amp may be used that way",
+          at=[f"{ref}.{hit['plus']}", f"{ref}.{hit['minus']}"])
+
+    # 47. a coil switched with nothing to take its current (lib/flyback.py)
+    # 48. over 10 uF straight on a USB device's VBUS (lib/vbus_bulk.py)
+    import flyback  # noqa: PLC0415
+    import vbus_bulk  # noqa: PLC0415
+
+    def sized(r, kind):
+        # "4.7 uF": the unit belongs to the number before it
+        text = re.sub(r"(?<=\d)\s+(?=[pnu\u00b5\u03bcmkM]?(?:F|H|R|\u03a9|"
+                      r"\u2126|ohms?)\b)", "", str(comps[r].get("value")
+                                                  or ""))
+        return engcalc.part_value(text, kind)
+    fb_h = dict(ac_h, ohms=lambda r: sized(r, "R"),
+                farads=lambda r: sized(r, "C"),
+                led=lambda r: "LED" in " ".join(
+                    str(x) for x in (comps[r].get("value"),
+                                     *(comps[r].get("libsource") or ()))
+                ).upper())
+    fb_coils = vb_ports = 0
+    for hit in flyback.findings(nets, comps, comp_pins, fb_h):
+        if "checked" in hit:
+            fb_coils = hit["checked"]
+            continue
+        ref, fets = hit["ref"], " and ".join(hit["fets"])
+        ends = ("cathode" if hit["side"] == "low" else "anode",
+                "anode" if hit["side"] == "low" else "cathode")
+        v("error", "flyback_missing", hit["net"], [ref, *hit["fets"]],
+          f"{fets} switches {ref} ({comps[ref].get('value')}) on "
+          f"'{hit['net']}' and nothing takes the winding's current when it "
+          f"turns off, so the voltage there rises until {fets} breaks down. "
+          f"Put a diode across {ref}: {ends[0]} on '{hit['rail']}', "
+          f"{ends[1]} on '{hit['net']}', rated for the coil current",
+          at=[f"{ref}.{hit['pin']}"])
+    for hit in vbus_bulk.findings(nets, comps, comp_pins, fb_h):
+        if "checked" in hit:
+            vb_ports = hit["checked"]
+            continue
+        big = ", ".join(f"{r} ({comps[r].get('value')})"
+                        for _, r in hit["caps"][:4])
+        v("warning", "vbus_bulk_cap", hit["net"],
+          [hit["conn"], *(r for _, r in hit["caps"])],
+          f"{hit['conn']}'s VBUS ('{hit['net']}') charges "
+          f"{hit['total_f'] * 1e6:.3g} uF when it is plugged in ({big}"
+          f"{', ...' if len(hit['caps']) > 4 else ''}). USB 2.0 7.2.4.1 "
+          f"allows a device 10 uF; past that the host's port may droop or "
+          f"trip. Move the capacitance behind a load switch with a slow "
+          f"start, or cut it to 10 uF",
+          at=[f"{hit['conn']}.{p}" for p, n in
+              sorted(comp_pins[hit["conn"]].items()) if n == hit["net"]],
+          total_uf=round(hit["total_f"] * 1e6, 2))
+
     facts = {
         "nets": len(nets),
         "components": len(comps),
@@ -7050,6 +7191,12 @@ def audit(parsed: dict, constraints: dict,
         "line_inputs_checked": ih_checked,
         "input_fuses_checked": ro_fuses,
         "offboard_analog_outputs_checked": ro_outs,
+        "mcu_functions_checked": fn_mcus,
+        "ldo_dropouts_checked": ld_judged,
+        "ldo_dropouts_unlisted": ld_unlisted,
+        "opamp_feedbacks_checked": of_amps,
+        "switched_coils_checked": fb_coils,
+        "usb_device_ports_checked": vb_ports,
     }
     if swaps_as_stated:
         facts["swaps_as_stated"] = swaps_as_stated

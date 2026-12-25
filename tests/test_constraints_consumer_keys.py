@@ -112,6 +112,7 @@ DYNAMIC = {
     ("scripts/check_rf_match.py", "rf_match[].c_shunt.coss_pf"): _REF,
     ("scripts/check_si.py", "si.nets"): _NET,
     ("scripts/check_si.py", "si.victims"): _NET,
+    ("scripts/lib/pin_functions.py", "pin_modes"): _REF,
     ("scripts/lib/thermal_load.py", "thermal[].near_ok"): _REF,
     ("scripts/check_surge.py", "surge.abs_max"): "keyed by REF.PAD or REF",
     ("scripts/check_surge.py", "surge.abs_min"): "keyed by REF.PAD or REF",

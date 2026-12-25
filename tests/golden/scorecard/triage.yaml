@@ -62,6 +62,17 @@ entries:
       5 mm. The golden predates the rule (#1644).
 
   - board: golden:usbbuck4
+    check: netlist_audit
+    kind: vbus_bulk_cap
+    net: VBUS
+    refs: [J1, C10, C13]
+    verdict: real
+    reason: >-
+      C10 10uF and C13 4.7uF sit straight on the micro-USB's VBUS, 14.7 uF
+      with no load switch; USB 2.0 7.2.4.1 allows a device 10 uF at attach.
+      The golden predates the rule (#2236).
+
+  - board: golden:usbbuck4
     check: check_return_path
     kind: plane_edge_near
     net: /MCO

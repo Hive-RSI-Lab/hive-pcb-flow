@@ -141,6 +141,17 @@ page covers how an agent runs it inside the Hive.
   every quote is on its cited page and table and every cited number is
   in its quote before the part gets `verified: true`. Until then a
   finding that needs the row is reported as not judged, not as a fault.
+- Five netlist_audit rules catch faults a schematic can carry past ERC
+  (#2236): a net named SDA, TX, MOSI ... on an STM32 pin that has no such
+  function in KiCad's own symbol (`mcu_pin_function`); a linear regulator
+  whose lowest input leaves less than its dropout (`ldo_dropout`, rows in
+  `reference/ldo_dropout.yaml`; it reads `voltages[].min` and
+  `power[].loads` from constraints when they are there); an op-amp whose
+  only feedback goes to its + input (`opamp_feedback_to_plus`); a relay,
+  solenoid or motor switched by a transistor with no flyback path
+  (`flyback_missing`); and more than 10 uF straight on a USB device's VBUS
+  (`vbus_bulk_cap`). The report's `ldo_dropouts_unlisted` names the
+  regulators the table has no row for.
 - A board that runs firmware gets `pcb-flow check_fw --board boards/<name>`,
   run at every schematic change, not first at bring-up. It runs hive-fw's
   `fw constraints` (with `fw pins` inside it) for each firmware target whose

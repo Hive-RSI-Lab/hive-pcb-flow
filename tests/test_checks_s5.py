@@ -882,7 +882,8 @@ GOLDEN_KNOWN_WARNINGS = {
                  "check_body_clash": 1, "check_crystal": 1,
                  "check_mate_pins": 2,
                  "check_mounting": 3, "check_power_path": 1,
-                 "check_return_path": 1, "check_straps": 1},
+                 "check_return_path": 1, "check_straps": 1,
+                 "netlist_audit": 1},
 }
 
 
@@ -914,6 +915,8 @@ def test_verify_all_goldens_clean(tmp_path):
         # header J1 and its AMS1117, or usbbuck4's VBUS port J1 and its buck;
         # check_straps (#1633): both boards' NRST reaches only its 100 nF;
         # check_crystal (ANA-10): both boards' Y1 is 15.9 mm from U1, over 12
+        # netlist_audit (#2236): usbbuck4's C10 + C13 put 14.7 uF straight on
+        # the micro-USB's VBUS, over USB 2.0's 10
         known = GOLDEN_KNOWN_WARNINGS.get(board, {})
         by_check = {k: v for k, v in summary["counts"]["by_check"].items()
                     if v}
