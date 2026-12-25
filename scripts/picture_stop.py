@@ -527,7 +527,7 @@ def judge(ws: Path, pcb: Path, out: Path) -> dict:
     (out / "judge.json").write_text(json.dumps(
         {"verdict": verdict, "judges": judges, "facts": facts}, indent=1,
         default=str) + "\n", encoding="utf-8")
-    pj.draw(out / "map.png", *maps, pj.WIRING_LIMIT)
+    pj.draw(out / "map.png", *maps, judges["wiring"].get("limit"))
     return {"verdict": verdict, "inputs": hashes,
             "scores": {k: j["verdict"] for k, j in judges.items()},
             "conditions": [c for j in judges.values()

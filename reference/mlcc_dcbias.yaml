@@ -9,9 +9,10 @@
 # source: where the points came from, with the date read.
 # ac_10mv: optional, the fraction also left at 10 mVrms AC on the maker's AC
 #        curve (makers rate at 0.5 Vrms). It is what a loop, ripple or small
-#        load step sees. c_eff does not apply it: enter it in `cout` by hand,
-#        as eng/sim/cases do. Multiplying it by the DC fraction takes the two
-#        losses as independent, which the makers do not say.
+#        load step sees. c_eff leaves it out; sim_blocks.py applies it to a
+#        regulator's output ceramics (mlcc.ac_fraction), and takes 0.77 for a
+#        part with no figure here. Multiplying it by the DC fraction takes
+#        the two losses as independent, which the makers do not say.
 #
 # Add a row when a review reads a part's real curve: the generic curve is a
 # +-25 % screen (lib/mlcc.py docstring), a row here is the part itself.

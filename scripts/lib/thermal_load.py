@@ -66,7 +66,6 @@ RDS_HOT_FACTOR = 1.5    # Rds_on at a 100-125 C junction over its 25 C figure
 FET_TABLE = Path(__file__).resolve().parents[2] / "reference" / "fet_power.yaml"
 
 _PASSIVE_REF = re.compile(r"^(J|P|CN|H|TP|SW|FID)\d", re.I)
-_CRYSTAL_REF = re.compile(r"^(Y|XTAL|OSC)\d", re.I)
 _NTC = re.compile(r"NTC|thermistor", re.I)
 _NTC_REF = re.compile(r"^(TH|NTC)\d", re.I)
 # precision references only: a TL431 in a supply's feedback is a regulator
@@ -87,7 +86,7 @@ WHAT = {"crystal": "a crystal or oscillator, whose frequency drifts",
 def heat_sensitive(ref: str, fp: dict) -> str | None:
     """The WHAT class of a footprint, or None."""
     import mlcc  # noqa: PLC0415
-    from check_esd import CRYSTAL_RE  # noqa: PLC0415
+    from crystallib import is_crystal  # noqa: PLC0415
     value, lib = str(fp.get("value") or ""), str(fp.get("lib") or "")
     if "dnp" in (fp.get("attrs") or ()):
         return None
@@ -106,8 +105,7 @@ def heat_sensitive(ref: str, fp: dict) -> str | None:
     if _NTC_REF.match(ref) or (re.match(r"^R", ref, re.I)
                                and _NTC.search(f"{value} {lib}")):
         return "ntc"
-    if _CRYSTAL_REF.match(ref) or (re.match(r"^X\d", ref, re.I) and (
-            CRYSTAL_RE.search(value) or CRYSTAL_RE.search(lib))):
+    if is_crystal(ref, fp):
         return "crystal"
     if re.match(r"^(U|IC|VR|D|Q)\d", ref, re.I) and _VREF.search(value):
         return "vref"

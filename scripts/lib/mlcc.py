@@ -41,6 +41,10 @@ import yaml
 A_TYP = 13.0
 A_LOW = 10.0
 K = 2.0
+# What a class-II ceramic keeps at 10 mVrms of its value at the makers' rating
+# level (0.5 Vrms), for a part with no `ac_10mv` in the table: the mean of the
+# four parts that have one (0.71 to 0.79, all X5R of 47 and 100 uF).
+AC_10MV_TYP = 0.77
 REF_YAML = Path(__file__).resolve().parents[2] / "reference" / "mlcc_dcbias.yaml"
 
 # L x W x T in mm; T is the thick (high-capacitance) body of the size.
@@ -147,6 +151,26 @@ def temp_fraction(dielectric: str | None, temp_c: float) -> float:
     return 1.0 - tc * min(1.0, (temp_c - 25) / (top - 25))
 
 
+def table_row(mpn: str, table: list[dict] | None = None) -> dict | None:
+    """The part's own row in reference/mlcc_dcbias.yaml, by MPN."""
+    for r in table if table is not None else load_table():
+        if mpn and re.search(r["match"], mpn, re.I):
+            return r
+    return None
+
+
+def ac_fraction(kind: str, mpn: str = "",
+                table: list[dict] | None = None) -> tuple[float, str]:
+    """(fraction left at 10 mVrms, "table" | "assumed" | "none"): what a loop
+    or ripple sees of a class-II part on top of `c_eff`, which leaves it out
+    because an inrush, a surge or a hold-up swings the part by volts.
+    Multiplying the two takes them as independent, which no maker says."""
+    if kind != "class2":
+        return 1.0, "none"
+    got = (table_row(mpn, table) or {}).get("ac_10mv")
+    return (float(got), "table") if got else (AC_10MV_TYP, "assumed")
+
+
 def c_eff(c_f: float, vdc: float, *, footprint: str = "", value: str = "",
           text: str = "", mpn: str = "", rated_v: float | None = None,
           temp_c: float = 25.0, table: list[dict] | None = None) -> dict:
@@ -164,11 +188,7 @@ def c_eff(c_f: float, vdc: float, *, footprint: str = "", value: str = "",
     if cls["kind"] != "class2":
         out.update(c_eff=c_f, c_eff_low=c_f, fraction=1.0, curve="none")
         return out
-    row = None
-    for r in table if table is not None else load_table():
-        if mpn and re.search(r["match"], mpn, re.I):
-            row = r
-            break
+    row = table_row(mpn, table)
     ft = temp_fraction(cls["dielectric"], temp_c)
     if row is not None:
         fb = _table_fraction(row, abs(vdc))

@@ -78,6 +78,7 @@ parents:   # stem -> general parent (law, method or engine), for tools that do n
   check_converter: energy balance of a switched inductor (eng calc buck/boost)
   check_courtyard: polygon containment
   check_creepage: spacing tables by working voltage (IPC-2221 / IEC 60664-1)
+  check_crystal: series capacitors plus stray; negative-resistance oscillator start-up
   check_current: conductor temperature rise vs current (IPC-2152)
   check_ddr_timing: timing budget (setup/hold against flight time)
   check_decoupling: loop inductance of a current path
@@ -191,6 +192,7 @@ domains_of:   # stem -> domains, where the inference would be wrong or thin
   check_route_style: [layout]
   check_ldo_esr: [power, analog]
   check_cap_load: [analog]
+  check_crystal: [analog, layout]
   check_amp_input: [analog]
   check_pin_caps: [power, analog, layout]
   check_transformer: [power, safety]

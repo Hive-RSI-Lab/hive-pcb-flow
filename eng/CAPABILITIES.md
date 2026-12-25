@@ -96,7 +96,8 @@ fixes or generalises the tools the run used.
 | `check_converter` | power (inferred) | energy balance of a switched inductor (eng calc buck/boost) | test_check_converter.py, test_errata_corpus.py +2 | a buck's or boost's inductor and switch against its IC's current limits and minimum on-time (P8 verify suite; #355). |
 | `check_courtyard` | manufacturing, parts (inferred) | polygon containment | test_checks_s5.py, test_errata_corpus.py +5 | every footprint's courtyard covers its own pads (P8 verify suite). |
 | `check_creepage` | safety (inferred) | spacing tables by working voltage (IPC-2221 / IEC 60664-1) | test_attest.py, test_board_setup.py +11 | same-layer clearance for high-voltage nets (SPEC 6.3, P8). |
-| `check_current` | layout, power (inferred) | conductor temperature rise vs current (IPC-2152) | test_attest.py, test_check_registry.py +26 | trace width vs current per power net (SPEC 6.3). |
+| `check_crystal` | analog, layout | series capacitors plus stray; negative-resistance oscillator start-up | test_check_crystal.py, test_checks_s5.py +2 | does each crystal sit close to the chip it clocks? |
+| `check_current` | layout, power (inferred) | conductor temperature rise vs current (IPC-2152) | test_attest.py, test_check_registry.py +27 | trace width vs current per power net (SPEC 6.3). |
 | `check_ddr_timing` | signal-integrity (inferred) | timing budget (setup/hold against flight time) | test_constraints_consumer_keys.py, test_ddr_timing.py +3 | DDR timing budget from routed flight times (hive-hwde #487). |
 | `check_decoupling` | power (inferred) | loop inductance of a current path | test_checks.py, test_checks_s5.py +4 | decoupling proximity + loop inductance (SPEC 6.3). |
 | `check_diffpair` | signal-integrity (inferred) | coupled transmission lines (odd/even mode) | test_bench_scorecard.py, test_checks_s5.py +11 | differential-pair skew / coupling / symmetry (SPEC 6.3). |
@@ -153,7 +154,7 @@ fixes or generalises the tools the run used.
 | `netlist_audit` | requirements (inferred) | requirement completeness lint | test_netlist_audit_pcb.py, test_netlist_audit_precision.py +43 | netlist vs constraints.json cross-check (SPEC P4). |
 | `route_quality` | layout (inferred) | routing geometry quality metrics | test_route_quality.py, test_place_replicate.py | how good the routing is, per net class, not only whether it is legal. |
 | `schem_compare` | layout, requirements (inferred) | regression testing of a drawing program (same input, old code and new code, compared output) | test_schem_compare.py | did a layout change make any schematic sheet worse? |
-| `schem_lint` | requirements (inferred) | schematic readability metrics | test_schem_lint.py, test_schem_class_d.py +3 | what makes a drawn schematic hard to read, as numbers. |
+| `schem_lint` | requirements (inferred) | schematic readability metrics | test_schem_lint.py, test_schem_class_d.py +4 | what makes a drawn schematic hard to read, as numbers. |
 
 ## sims (scripts)
 
@@ -231,6 +232,7 @@ shared engine; a family of one is a parent with a single case.
 - **network parameter passivity and causality** (2): `lib/sparam`, `sparam`
 - **resistive network solve (DC current flow in copper)** (2): `check_irdrop`, `check_power_path`
 - **routing geometry quality metrics** (2): `check_route_style`, `route_quality`
+- **series capacitors plus stray; negative-resistance oscillator start-up** (2): `check_crystal`, `eng.calcs:crystal`
 - **stackup as a manufacturable layer build** (2): `check_stackup`, `check_vias`
 - **test and debug access (controllability/observability)** (2): `check_observability`, `check_testpoints`
 - **timing budget (setup/hold against flight time)** (2): `check_ddr_timing`, `check_length_groups`
@@ -305,7 +307,6 @@ shared engine; a family of one is a parent with a single case.
 - **resolving a named artefact via a pinned index to a verified copy** (1): `eng/sim/models`
 - **return current path continuity (reference plane)** (1): `check_return_path`
 - **schematic readability metrics** (1): `schem_lint`
-- **series capacitors plus stray; negative-resistance oscillator start-up** (1): `eng.calcs:crystal`
 - **series impedances (Ohm's law)** (1): `eng.calcs:divider`
 - **SI prefixes and the IEC 60063 E series (unit parsing).** (1): `eng/units`
 - **small-signal circuit analysis** (1): `lib/analogcalc`
