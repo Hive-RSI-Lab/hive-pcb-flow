@@ -26,6 +26,12 @@ pcb-flow stands on other people's open-source tools: [KiCad](https://www.kicad.o
 
 ## Test and score
 
+- **Before a push**, `bin/pcb-flow test-push`: lint, the capability map and the
+  dozen tests that most often turn CI red (they hold a list against the code,
+  such as every check having a planted fault), side by side in about a minute.
+  `--list` names them; `PUSH` in `bin/push_set.py` holds them. It doesn't stand
+  in for the test below, which CI runs whole. `bin/git-pre-push` runs it as
+  git's pre-push hook: a red test stops the push, `--no-verify` skips it.
 - **Test**, `bin/pcb-flow test`, run on every change: upstream's unit tests
   for the skill's scripts (in `tests/`, from ihsan-sa/pcb-flow, about 2,400 of
   them) and the workaround probes. It leaves out tests marked `smoke` (a
