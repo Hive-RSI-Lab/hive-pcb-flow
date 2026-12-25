@@ -8,7 +8,7 @@
   "wires": 106,
   "wire_crossings": 0,
   "label_collisions": 6,
-  "refdes_overlaps": 50,
+  "refdes_overlaps": 51,
   "sheets": 4,
   "sheet_balance": 2.2105,
   "per_sheet": [
@@ -34,7 +34,7 @@
     "wires": 21,
     "wire_crossings": 0,
     "label_collisions": 0,
-    "refdes_overlaps": 11
+    "refdes_overlaps": 10
    },
    {
     "sheet": "usb.kicad_sch",
@@ -42,7 +42,7 @@
     "wires": 18,
     "wire_crossings": 0,
     "label_collisions": 4,
-    "refdes_overlaps": 7
+    "refdes_overlaps": 9
    }
   ]
  },
@@ -56,18 +56,18 @@
  "penalties": {
   "wire_crossings": 0.0,
   "label_collisions": 6.0,
-  "refdes_overlaps": 50.0,
+  "refdes_overlaps": 51.0,
   "sheet_balance_excess": 0.2105,
   "erc_errors": 0.0,
   "erc_warnings": 0.0,
   "netlist_diffs": 0.0
  },
- "composite": 42.95,
+ "composite": 41.95,
  "composite_inputs": "full",
  "known_answer": null,
  "e2e": null,
  "_baseline": {
-  "created": "2026-11-05",
+  "created": "2026-12-24",
   "kicad_version": "10.0.6"
  }
 }

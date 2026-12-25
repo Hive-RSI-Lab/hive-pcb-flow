@@ -42,6 +42,7 @@ import sys
 from pathlib import Path
 
 import sexpdata
+from shapely.affinity import translate
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
@@ -62,6 +63,7 @@ DEFAULT_THICK = 0.15
 CLEARANCE = 0.254          # gap a field must keep from every other item, mm
 STEP = 1.27                # candidate ladder pitch, mm
 PIN_TEXT_BAND = 0.7        # half-height of the pin-number text band, mm
+LABEL_LIFT = 1.09          # a net label's text sits this far off its wire, centre to wire
 GAP = 1.27                 # field-to-body gap for the primary candidate, mm
 PEN_DEFAULT = 0.1524       # the line KiCad draws where a graphic gives width 0, mm
 
@@ -403,8 +405,12 @@ class Sheet:
                     # justification says which side of the anchor it hangs
                     # (right at 180 runs leftward, right at 270 downward).
                     ang = 90.0 if ang % 180 else 0.0
-                items.append((kind, text_box(txt, (a[0], a[1]), size, thick, j, ang),
-                              f"{kind} {txt}"))
+                g = text_box(txt, (a[0], a[1]), size, thick, j, ang)
+                if kind == "label":
+                    # drawn on its wire, not across it: above a level one,
+                    # left of an upright one
+                    g = translate(g, -LABEL_LIFT if ang else 0.0, 0.0 if ang else -LABEL_LIFT)
+                items.append((kind, g, f"{kind} {txt}"))
         for sh in _kids(self.root, "sheet"):
             a = _nums(_kid(sh, "at"))
             sz = _nums(_kid(sh, "size"))
@@ -455,7 +461,8 @@ class Sheet:
         if b is None:
             return None
         lib = self.lib_of(sym)
-        bands = [_xform_geom(seg, sym["at"], sym["mirror"]).buffer(PIN_TEXT_BAND)
+        bands = [_xform_geom(seg, sym["at"], sym["mirror"]).buffer(
+                     PIN_TEXT_BAND, cap_style="flat")  # nothing is printed past the tip
                  for seg in lib["pins"] if seg.length > 0]
         return unary_union([b] + bands) if bands else b
 
