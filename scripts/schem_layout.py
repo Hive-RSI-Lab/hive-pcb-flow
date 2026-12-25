@@ -9812,7 +9812,9 @@ def _close_gaps(path: Path, top: Path, before) -> list:
     wider than GAP_KEEP that run across the whole drawing (_gap_shifts) and
     fit it again, which may take a smaller paper. Groups move whole, by
     whole grid steps; undone if the netlist moves or any schem_lint count
-    rises. Returns the axes closed, "x" and/or "y"."""
+    rises but the word count, which the smaller page's frame changes by its
+    own border letters: one letter more kept hv-inverter 276 mm too wide.
+    Returns the axes closed, "x" and/or "y"."""
     import schem_lint as lint     # it imports this module: here, not at the top
     text = path.read_text(encoding="utf-8")
     groups = _wired_groups(path)
@@ -9834,7 +9836,7 @@ def _close_gaps(path: Path, top: Path, before) -> list:
         _fit(path)
         if not diff_netlists(before, netlist(top)):
             up = [k for k, v in _measure(lint, path, _cli()).items()
-                  if isinstance(v, int) and v > was[k]]
+                  if isinstance(v, int) and k != "words" and v > was[k]]
             if not up:
                 return [a for a in axes if any(dx if a == "x" else dy)]
         path.write_text(text, encoding="utf-8")
