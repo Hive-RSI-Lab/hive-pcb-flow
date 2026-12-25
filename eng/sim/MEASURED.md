@@ -74,6 +74,43 @@ The power-up sequence charges its rails through volts, so it keeps the DC-bias l
 alone, as `mlcc_dcbias.py` does. If you write a spec by hand, enter `cout` from the
 maker's curves both ways.
 
+## The 77 % on boards that did not supply it
+
+The 0.77 above came from the parts on the boards it was then tried on. So here are
+nine more TI buck boards whose output capacitors have no curve in
+`mlcc_dcbias.yaml`. Each was predicted twice, from its schematic and the chip's
+data sheet: with the generic DC-bias curve alone, and with that times 0.77, which is
+what `sim_blocks.py` does. The case files hold both (`dc_only`, and `blind`).
+
+These rules were written down before any of the plots was read:
+
+- A board's miss is the size of ln(measured / predicted) for its crossover. The 0.77
+  stays if the average miss is smaller with it than without it. If not, or if the two
+  are within 0.02, it comes out.
+- Two pairs are one board with two chips: TPS54388 and TPS57114, TPS54622 and
+  TPS54623. Each pair counts once, at its average. That leaves seven.
+- The four boards of 1.2 and 1.8 V are also shown on their own. Their capacitors lose
+  about 2 % or less to the DC bias, so the DC curve can't be what is wrong there.
+
+| Board | Output capacitors | Capacitance: DC bias, with 0.77 | Predicted crossover: DC bias, with 0.77 | Measured |
+|---|---|---|---|---|
+| TPS54218 | 2 x 22 uF 10 V 1210 | 43.1, 33.2 uF | 45.1, 57.8 kHz | not read yet |
+| TPS54618 | 5 x 22 uF 10 V 1210 | 107.8, 83.0 uF | 30.5, 39.1 kHz | not read yet |
+| TPS54388-Q1 | 5 x 22 uF 10 V 1210 (TDK) | 109.0, 83.9 uF | 111.2, 141.9 kHz | not read yet |
+| TPS57114-Q1 | 5 x 22 uF 10 V 1210 (TDK) | 109.0, 83.9 uF | 111.2, 141.9 kHz | not read yet |
+| TPS54622 | 100 uF 6.3 V 1206 | 49.8, 38.3 uF | 42.7, 53.9 kHz | not read yet |
+| TPS54623 | 100 uF 6.3 V 1206 | 49.8, 38.3 uF | 42.7, 53.9 kHz | not read yet |
+| TPS54340-Q1 | 2 x 47 uF 16 V 1210 (Murata) | 73.7, 56.7 uF | 15.7, 20.2 kHz | not read yet |
+| TPS54361 | 2 x 47 uF 16 V 1210 (Murata) | 73.7, 56.7 uF | 18.7, 24.1 kHz | not read yet |
+| TPS54561 | 3 x 47 uF 16 V 1210 (Murata) | 110.5, 85.1 uF | 22.5, 28.7 kHz | not read yet |
+
+Boards left out, all before a plot was read. The measured values of seven had turned up in
+search results, so they could not be blind: TPS54231, 54232, 54332, 54418, 54540,
+54540-Q1 and 54560. Six carry a capacitor that is in the table, or one of the same size,
+value and rating: TPS54140, 54240, 54260, 54341, 54478 and 54519. Two have a capacitor
+across the upper divider resistor, which the block has no input for: TPS54320 and 54678.
+The TPS54521 has an electrolytic output.
+
 ## Buck gain margin: the model or the parts?
 
 `python -m eng.sim.switched` steps the same four boards cycle by cycle, with no

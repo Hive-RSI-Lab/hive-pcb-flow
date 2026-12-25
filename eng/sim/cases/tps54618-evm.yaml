@@ -1,0 +1,81 @@
+id: tps54618-evm
+block: regulator
+title: "TPS54618 buck, 5 V to 1.8 V, 6 A"
+doc: "TI SLVU414A, TPS54618EVM-606"
+url: https://www.ti.com/lit/pdf/slvu414
+schematic: "p13, parts p14"
+plot: "p7, the loop response figure"
+qualifies: >-
+  Vendor evaluation-module guide whose test-results chapter shows this board
+  on the bench (a loop-analyzer plot); full schematic and parts list in the
+  same guide.
+group: hold
+# the other prediction, made at the same time: cout after the DC-bias loss
+# alone, without the 0.77 (eng/sim/MEASURED.md)
+dc_only:
+  cout: 107.8e-6
+  fc: 30487
+  pm: 73.31
+spec:
+  topology: buck
+  vin: 5
+  vout: 1.791
+  iout: 6
+  vref: 0.799
+  rtop: 100.05e3
+  rbot: 80.6e3
+  l: 0.75e-6
+  dcr: 0.0075
+  cout: 82.97e-6
+  fsw: 1075e3
+  gm: 245e-6
+  rc: 7.5e3
+  cc: 3.3e-9
+  ri: 0.04
+  ilim: 10.6
+  tss: 4e-3
+  cin: 20.1e-6
+notes:
+  - >-
+    cout is what sim_blocks.py gives a board whose capacitors have no curve in
+    reference/mlcc_dcbias.yaml: 5 x 22 uF 10 V X5R 1210, no maker named, 0.980
+    left at 1.8 V by the repo's generic curve and 0.77 of that at small
+    ripple. dc_only is the same without the 0.77.
+  - >-
+    Error amplifier, COMP to switch current (25 A/V), current limit and soft
+    start are the data sheet's typical values (SLVSAE9F); fsw from RT 182k by
+    its equation. It gives no output resistance for the amplifier, so ro_ea is
+    the block's default. No HF compensation capacitor is fitted; chf is the
+    block's default, a pole at half the switching frequency.
+  - >-
+    esr and every other key not given here are the block's own defaults: what
+    a designer gets.
+  - >-
+    Written and predicted before anybody here had read the plot. The author
+    had read the test's conditions with the results blanked out.
+rows:
+  - key: fc
+    kind: loop_fc
+    with: {iout: 5.2}
+    metric: loop_fc_hz
+    blind: 39114
+    cause: not read yet
+    defn: >-
+      0 dB crossover frequency of the measured loop gain at 5 V in and 5.2 A,
+      Hz
+  - key: pm
+    kind: loop_pm
+    with: {iout: 5.2}
+    metric: loop_pm_deg
+    blind: 72.756
+    cause: not read yet
+    defn: >-
+      phase margin at that crossover, degrees
+  - key: gm
+    kind: loop_gm
+    with: {iout: 5.2}
+    metric: loop_gm_db
+    blind: null
+    cause: not read yet
+    defn: >-
+      gain margin where the phase margin reaches zero, dB

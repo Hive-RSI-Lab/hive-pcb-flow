@@ -1,0 +1,78 @@
+id: tps54561-evm
+block: regulator
+title: "TPS54561 buck, 12 V to 5 V, 5 A"
+doc: "TI SLVU993, TPS54561EVM-555"
+url: https://www.ti.com/lit/pdf/slvu993
+schematic: "p3, parts p14"
+plot: "p6 Fig 8 (loop)"
+qualifies: >-
+  Vendor evaluation-module guide whose test-results chapter shows this board
+  on the bench (a loop-analyzer plot); full schematic and parts list in the
+  same guide.
+group: hold
+# the other prediction, made at the same time: cout after the DC-bias loss
+# alone, without the 0.77 (eng/sim/MEASURED.md)
+dc_only:
+  cout: 110.5e-6
+  fc: 22492
+  pm: 68.07
+spec:
+  topology: buck
+  vin: 12
+  vout: 5.008
+  iout: 5
+  vref: 0.8
+  rtop: 53.65e3
+  rbot: 10.2e3
+  l: 7.2e-6
+  dcr: 0.0113
+  cout: 85.11e-6
+  fsw: 400e3
+  gm: 350e-6
+  ro_ea: 28.6e6
+  rc: 16.9e3
+  cc: 4.7e-9
+  chf: 47e-12
+  ri: 0.05882
+  ilim: 7.5
+  tss: 4.71e-3
+  cin: 8.8e-6
+notes:
+  - >-
+    cout is what sim_blocks.py gives a board whose capacitors have no curve in
+    reference/mlcc_dcbias.yaml: 3 x 47 uF 16 V X5R 1210 (Murata
+    GRM32ER61C476ME15L), 0.784 left at 5.0 V by the repo's generic curve and
+    0.77 of that at small ripple. dc_only is the same without the 0.77.
+  - >-
+    Error amplifier, COMP to switch current (17 A/V), current limit and soft
+    start are the data sheet's typical values (SLVSBO1G); fsw from RT 243k by
+    its equation.
+  - >-
+    esr and every other key not given here are the block's own defaults: what
+    a designer gets.
+  - >-
+    Written and predicted before anybody here had read the plot. The author
+    had read the test's conditions with the results blanked out.
+rows:
+  - key: fc
+    kind: loop_fc
+    metric: loop_fc_hz
+    blind: 28714
+    cause: not read yet
+    defn: >-
+      0 dB crossover frequency of the measured loop gain at 12 V in and 5 A,
+      Hz
+  - key: pm
+    kind: loop_pm
+    metric: loop_pm_deg
+    blind: 63.298
+    cause: not read yet
+    defn: >-
+      phase margin at that crossover, degrees
+  - key: gm
+    kind: loop_gm
+    metric: loop_gm_db
+    blind: 18.417
+    cause: not read yet
+    defn: >-
+      gain margin where the phase margin reaches zero, dB
