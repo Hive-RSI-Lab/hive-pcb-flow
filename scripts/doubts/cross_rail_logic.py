@@ -15,9 +15,6 @@ reference/doubts/logic_levels.yaml; a part with no row there is read as
 plain CMOS and the answer is unknown until its datasheet row is added.
 """
 import re
-from pathlib import Path
-
-import yaml
 
 import doubtlib
 
@@ -26,8 +23,7 @@ QUESTION = ("Does every logic signal crossing supply domains reach a valid "
 DOMAIN = "digital"
 WHY = "a select or enable that never reaches VIH, or an input pushed past VDD"
 
-TABLE = Path(doubtlib.HERE).parents[1] / "reference" / "doubts" / \
-    "logic_levels.yaml"
+TABLE = doubtlib.facts_dir() / "logic_levels.yaml"
 MCU_PIN_RE = re.compile(r"^(IO\d+|P[A-K]\d+|P\d_?\d+|RA\d|RB\d|RC\d|GP\d+|"
                         r"GP[AB]\d|D\d+|TXD\d*|RXD\d*|U\dTXD|U\dRXD)$")
 DIGITAL_RE = re.compile(
@@ -39,24 +35,6 @@ DIGITAL_RE = re.compile(
 MCU_VALUE_RE = re.compile(r"ESP32|STM32|RP2040|ATMEGA|ATTINY|NRF5|SAMD|"
                           r"CH32|GD32|PIC\d|TCA95|PCA95|PCAL95|PCF857|"
                           r"MCP230|AW95|XL95", re.I)
-
-
-def _rows():
-    if not TABLE.is_file():
-        return []
-    data = yaml.safe_load(TABLE.read_text()) or {}
-    rows = []
-    for row in data.get("parts") or []:
-        rows.append(dict(row, _re=re.compile(row["match"], re.I)))
-    return rows
-
-
-def _row(board, ref, rows):
-    for key in (board.mpn(ref), board.value(ref)):
-        for row in rows:
-            if key and row["_re"].search(key):
-                return row
-    return None
 
 
 def _vih(row, vdd):
@@ -121,14 +99,14 @@ def _role(row, name):
 
 
 def answer(board):
-    rows = _rows()
+    rows = doubtlib.part_rows(TABLE)
     fails, unknowns, ev = [], [], []
     for label, ends, pull in crossings(board):
-        roles = [_role(_row(board, e[0], rows), e[2]) for e in ends]
+        roles = [_role(doubtlib.part_row(board, e[0], rows), e[2]) for e in ends]
         for i, (ref, pin, name, vdd, _) in enumerate(ends):
             if roles[i] not in ("in", "io"):
                 continue
-            row = _row(board, ref, rows)
+            row = doubtlib.part_row(board, ref, rows)
             where = f"{label}: {ref} ({board.mpn(ref)}) {name} on {vdd} V"
             # what can drive this pin high: the other push-pull ends at
             # their own supply, and the pull-up

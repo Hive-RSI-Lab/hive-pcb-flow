@@ -53,7 +53,8 @@ went and what's still open.
 A check is a Python file; `scripts/lib/doubtlib.py` documents the contract
 and the `Board` it gets (nets joined through 0 R, inductors, ferrites, net
 ties and jumpers; each part's pins by name; `rail(net)`, `supply(ref)`,
-`rated_volts(ref)`, `mpn(ref)`, parts.json rows; the .kicad_pcb path for
+`rated_volts(ref)`, `mpn(ref)`, `attribute(ref, name)`, parts.json rows;
+`part_rows` and `part_row` read a cited table; the .kicad_pcb path for
 geometry). Rules:
 
 - A pass names what it checked and by how much it passes. A pass with no
@@ -77,6 +78,8 @@ geometry). Rules:
 | `polarized_caps` | every polarised cap's + pad on the higher rail | - |
 | `ground_ties` | every ground net tied to the main ground | - |
 | `floating_controls` | no IC enable, reset, shutdown, select or address pin left open | lite-main: TPS54302 EN, CH340B RST, TPA3118 SYNC open (each a datasheet question) |
+| `gdt_tvs_order` | a gas discharge tube sparks over below what a TVS straight across the same line clamps to | probe-drv: 2031-23T (185 V at the least) beside an SMBJ26A/SMBJ58A pair that holds the line under 97 V |
+| `inductor_saturation` | each converter's inductor saturates above the IC's peak current limit | probe-drv: 1 A inductor on an LM5164 (1.25 to 1.75 A), 2.4 A on an LMR16030 (3.8 to 5.7 A) |
 
 ## First use: lite-main at its pin
 
