@@ -68,19 +68,37 @@ rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
+    err: -0.0031084
     blind: 45159
+    meas: 45300
+    read: 900
     defn: >-
       0 dB crossover frequency of the measured loop gain at 3.3 V in and 3 A,
       Hz
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
+    err: 19.258
     blind: 73.058
+    meas: 53.8
+    read: 1.2
+    cause: >-
+      in part the chip's own slope ramp, steeper than the block assumes.
+      The one in TI's average model turns it into 11 deg too low
+      (MEASURED.md, the slope ramp). Read off the curve: the guide's table
+      prints 74 at 35 kHz, where its own curve still has 3 dB of gain and
+      64 deg.
     defn: >-
       phase margin at that crossover, degrees
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
+    err: 7.9942
     blind: 25.794
+    meas: 17.8
+    read: 0.4
+    cause: >-
+      the block has less lag than the board (MEASURED.md, the gain
+      margin); the steeper ramp makes this one worse, 35 dB.
     defn: >-
       gain margin where the phase margin reaches zero, dB
