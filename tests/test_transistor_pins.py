@@ -127,6 +127,20 @@ def test_a_level_shifter_is_quiet():
     assert hits == [] and facts["transistor_pins_checked"] == 1
 
 
+def test_a_back_to_back_mute_switch_is_quiet():
+    """Two FETs source to source from an audio line to ground."""
+    comps = {"Q1": "2N7002", "Q2": "2N7002", "R1": "47k", "J1": "Conn"}
+    nets = {"AUDIO": "Q1.D J1.1", "MUTE_S": "Q1.S Q2.S",
+            "GND": "Q2.D J1.2", "MUTE": "Q1.G Q2.G R1.1", "CTL": "R1.2 J1.3"}
+    assert _run(comps, nets)[0] == []
+    # both turned round is still the fault
+    comps["R2"] = "10k"
+    nets = {"OUT": "Q1.S Q2.S R2.1", "+3V3": "R2.2 J1.4",
+            "GND": "Q1.D Q2.D J1.2", "MUTE": "Q1.G Q2.G R1.1",
+            "CTL": "R1.2 J1.3"}
+    assert len(_run(comps, nets)[0]) == 2
+
+
 def test_reverse_supply_protection_is_quiet():
     """Both FETs sit drain to the supply on purpose."""
     n = _run({"Q1": "AO3400 N-Channel", "J1": "Conn_01x02", "R1": "100k",
