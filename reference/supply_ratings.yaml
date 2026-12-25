@@ -19,7 +19,9 @@
 #   pins      regex on the pin function (upper-cased, ~{...} dropped) of
 #             the supply pins the row covers; each name of a combined
 #             pin (VDD/VDDA) is tried on its own
-#   abs_max   V: the absolute maximum rating to the part's ground
+#   abs_max   V: the absolute maximum rating to the part's ground; left
+#             out only where the datasheet gives these pins none, and then
+#             rec_max is needed
 #   rec_max   V: the most of the recommended operating range, when the
 #             datasheet gives one for these pins
 # cite / verified as in io_levels.yaml: `bin/hwde part_rows --verify`
@@ -31,9 +33,10 @@
 #
 # Rated 5.5 V or more (74LS/HC/AC/AHC/LVC logic, 74AXP1T45, TCA6416A,
 # INA233, ISO1640, TLV62569, DS18B20, TSOP IR receivers, 24C256 EEPROMs):
-# a 5 V rail is within rating, so there is no row to add. A row for one
+# a 5 V rail is within rating, so a 5 V board needs no row. A row for one
 # is what judges it on a USB VBUS, which netlist_audit takes at 5.5 V
-# (#1761), or on a rail whose constraints `max` is above 5 V.
+# (#1761), on a rail whose constraints `max` is above 5 V, or on a 9 V
+# or 12 V rail.
 #
 # Seeded from the errata corpus's abs-max datasheets.
 
@@ -532,3 +535,244 @@ parts:
     page: 2
     quote: Analog supply voltage, VCC –0.3 V to 6.5 V
     fields: [abs_max]
+- mpn: ATSAM4L
+  match: ^(AT)?SAM4L
+  verified: true
+  pins: ^VDD(IO|IN)$
+  abs_max: 3.6
+  source: ATSAM4L datasheet, 42.2 Absolute Maximum Ratings
+  cite:
+  - doc: ATSAM4L-42023.pdf
+    sha256: 957b57b4e63cafc31a993dd9d6eb0d8006fca131ee6d566da493fb27fea44a2e
+    page: 1121
+    quote: Maximum operating voltage VDDIO, VDDIN.................... 3.6V
+    fields: [abs_max]
+- mpn: RP2040 I/O
+  match: ^RP2040
+  verified: true
+  pins: ^IOVDD$
+  abs_max: 3.63
+  rec_max: 3.63
+  source: RP2040 datasheet, 5.5.3.1 Absolute Maximum Ratings and 5.6 Power Supplies
+  cite:
+  - doc: rp2040-datasheet.pdf
+    sha256: 32288d6569556cc8347a978b71af030f9e6d317f87f89f29b0c841cf016462c0
+    page: 591
+    quote: Voltage IOVDD −0.5 3.63 V
+    fields: [abs_max]
+  - doc: rp2040-datasheet.pdf
+    sha256: 32288d6569556cc8347a978b71af030f9e6d317f87f89f29b0c841cf016462c0
+    page: 599
+    quote: IOVDDa Digital IO 1.62 1.8 / 3.3 3.63 V
+    fields: [rec_max]
+- mpn: RP2040 core
+  match: ^RP2040
+  verified: true
+  pins: ^DVDD$
+  rec_max: 1.16
+  source: RP2040 datasheet, 5.6 Power Supplies
+  cite:
+  - doc: rp2040-datasheet.pdf
+    sha256: 32288d6569556cc8347a978b71af030f9e6d317f87f89f29b0c841cf016462c0
+    page: 599
+    quote: DVDDb Digital core 1.05 1.1 1.16 V
+    fields: [rec_max]
+- mpn: RP2040 regulator, USB and ADC
+  match: ^RP2040
+  verified: true
+  pins: ^(VREG_(VIN|IN)|USB_VDD|ADC_AVDD)$
+  rec_max: 3.63
+  source: RP2040 datasheet, 5.6 Power Supplies
+  cite:
+  - doc: rp2040-datasheet.pdf
+    sha256: 32288d6569556cc8347a978b71af030f9e6d317f87f89f29b0c841cf016462c0
+    page: 599
+    quote: VREG_VIN Voltage regulator 1.62 1.8 / 3.3 3.63 V
+    fields: [rec_max]
+  - doc: rp2040-datasheet.pdf
+    sha256: 32288d6569556cc8347a978b71af030f9e6d317f87f89f29b0c841cf016462c0
+    page: 599
+    quote: USB_VDD USB PHY 3.135 3.3 3.63 V
+    fields: [rec_max]
+  - doc: rp2040-datasheet.pdf
+    sha256: 32288d6569556cc8347a978b71af030f9e6d317f87f89f29b0c841cf016462c0
+    page: 599
+    quote: ADC_AVDDc ADC 1.62 3.3 3.63 V
+    fields: [rec_max]
+- mpn: W9825G6KH
+  match: ^W9825G6KH
+  verified: true
+  pins: ^VDDQ?$
+  abs_max: 4.6
+  rec_max: 3.6
+  source: W9825G6KH datasheet, Absolute Maximum Ratings and Recommended Operating Conditions
+  cite:
+  - doc: w9825g6kh.pdf
+    sha256: 9530f7a59a18e062b6832dc96c7a60725b97d85c295631434a12538ee6e1aaf3
+    page: 13
+    quote: Voltage on VDD/VDDQ supply relative to VSS VDD, VDDQ -1 ~ 4.6 V 1
+    fields: [abs_max]
+  - doc: w9825g6kh.pdf
+    sha256: 9530f7a59a18e062b6832dc96c7a60725b97d85c295631434a12538ee6e1aaf3
+    page: 13
+    quote: Power Supply Voltage VDD 3.0 3.3 3.6 V
+    fields: [rec_max]
+  - doc: w9825g6kh.pdf
+    sha256: 9530f7a59a18e062b6832dc96c7a60725b97d85c295631434a12538ee6e1aaf3
+    page: 13
+    quote: I/O Buffer Supply Voltage VDDQ 3.0 3.3 3.6 V
+    fields: [rec_max]
+- mpn: USB332x core
+  match: ^USB332\d
+  verified: true
+  pins: ^VDD18$
+  abs_max: 2.5
+  rec_max: 2.0
+  source: USB332x datasheet, Absolute Maximum Ratings and Recommended Operating Conditions
+  cite:
+  - doc: usb332x.pdf
+    sha256: 3f0404ef4097969756ad0abfc800c8731c3602e7acf274c0223c88a939cfc0db
+    page: 9
+    quote: VMAX_18V -0.5 2.5 V
+    fields: [abs_max]
+  - doc: usb332x.pdf
+    sha256: 3f0404ef4097969756ad0abfc800c8731c3602e7acf274c0223c88a939cfc0db
+    page: 9
+    quote: VDD18 to GND VDD18 1.6 1.8 2.0 V
+    fields: [rec_max]
+- mpn: USB332x I/O
+  match: ^USB332\d
+  verified: true
+  pins: ^VDDIO$
+  abs_max: 4.0
+  rec_max: 3.6
+  source: USB332x datasheet, Absolute Maximum Ratings and Recommended Operating Conditions
+  cite:
+  - doc: usb332x.pdf
+    sha256: 3f0404ef4097969756ad0abfc800c8731c3602e7acf274c0223c88a939cfc0db
+    page: 9
+    quote: VMAX_IOV VDD18 = V DD18 -0.5 4.0 V
+    fields: [abs_max]
+  - doc: usb332x.pdf
+    sha256: 3f0404ef4097969756ad0abfc800c8731c3602e7acf274c0223c88a939cfc0db
+    page: 9
+    quote: VDDIO to GND VDDIO 1.6 1.8-3.3 3.6 V
+    fields: [rec_max]
+- mpn: USB332x 3.3 V
+  match: ^USB332\d
+  verified: true
+  pins: ^VDD33$
+  abs_max: 4.0
+  rec_max: 3.6
+  source: USB332x datasheet, Absolute Maximum Ratings and Recommended Operating Conditions
+  cite:
+  - doc: usb332x.pdf
+    sha256: 3f0404ef4097969756ad0abfc800c8731c3602e7acf274c0223c88a939cfc0db
+    page: 9
+    quote: VMAX_33V -0.5 4.0 V
+    fields: [abs_max]
+  - doc: usb332x.pdf
+    sha256: 3f0404ef4097969756ad0abfc800c8731c3602e7acf274c0223c88a939cfc0db
+    page: 9
+    quote: VDD33 to GND VDD33 3.0 3.3 3.6 V
+    fields: [rec_max]
+- mpn: ICM-42688-P
+  match: ^ICM-?42688-?P
+  verified: true
+  pins: ^VDD(IO)?$
+  abs_max: 4
+  rec_max: 3.6
+  source: ICM-42688-P datasheet, Absolute Maximum Ratings and features
+  cite:
+  - doc: ICM-42688-P.pdf
+    sha256: 4d7c04e3e86f37defe27c20a82b9fcd9d4ddbd3b9d68a525c2d49595d52cf97a
+    page: 18
+    quote: Supply Voltage, VDD -0.5 V to +4 V
+    fields: [abs_max]
+  - doc: ICM-42688-P.pdf
+    sha256: 4d7c04e3e86f37defe27c20a82b9fcd9d4ddbd3b9d68a525c2d49595d52cf97a
+    page: 18
+    quote: Supply Voltage, VDDIO -0.5 V to +4 V
+    fields: [abs_max]
+  - doc: ICM-42688-P.pdf
+    sha256: 4d7c04e3e86f37defe27c20a82b9fcd9d4ddbd3b9d68a525c2d49595d52cf97a
+    page: 9
+    quote: a VDD operating range of 1.71 V to 3.6 V
+    fields: [rec_max]
+- mpn: TCA9555
+  match: ^TCA9555
+  verified: true
+  pins: ^VCC$
+  abs_max: 6
+  rec_max: 5.5
+  source: TCA9555 datasheet, Absolute Maximum Ratings and Recommended Operating Conditions
+  cite:
+  - doc: tca9555.pdf
+    sha256: 9706a3ccbf0bc915387949ab82bc0020a1a5bfdd67d8f51c4605a8d4b16bb231
+    page: 5
+    quote: VCC Supply voltage –0.5 6 V
+    fields: [abs_max]
+  - doc: tca9555.pdf
+    sha256: 9706a3ccbf0bc915387949ab82bc0020a1a5bfdd67d8f51c4605a8d4b16bb231
+    page: 5
+    quote: VCC Supply voltage 1.65 5.5 V
+    fields: [rec_max]
+- mpn: SN74LVC1G08
+  match: ^SN74LVC1G08
+  verified: true
+  pins: ^VCC$
+  abs_max: 6.5
+  rec_max: 5.5
+  source: SN74LVC1G08 datasheet, Absolute Maximum Ratings and Recommended Operating Conditions
+  cite:
+  - doc: sn74lvc1g08.pdf
+    sha256: 6539a3fc8feea1ec0f10650dc658297ad126251e2533f58abb8663956767fa36
+    page: 4
+    quote: Supply voltage range –0.5 6.5 V
+    fields: [abs_max]
+  - doc: sn74lvc1g08.pdf
+    sha256: 6539a3fc8feea1ec0f10650dc658297ad126251e2533f58abb8663956767fa36
+    page: 5
+    quote: Operating 1.65 5.5
+    fields: [rec_max]
+- mpn: ISO1640
+  match: ^ISO1640
+  verified: true
+  pins: ^VCC[12]$
+  abs_max: 6
+  rec_max: 5.5
+  source: ISO1640 datasheet, Absolute Maximum Ratings and Recommended Operating Conditions
+  cite:
+  - doc: iso1640.pdf
+    sha256: cba68d7fd459a3dfd59ffdbb70cbcd47f95aeb134498b9104c1929686c1a936c
+    page: 8
+    quote: Supply Voltage VCC1, VCC2 –0.5 6 V
+    fields: [abs_max]
+  - doc: iso1640.pdf
+    sha256: cba68d7fd459a3dfd59ffdbb70cbcd47f95aeb134498b9104c1929686c1a936c
+    page: 8
+    quote: VCC1 Supply voltage, Side 1 3.0 5.5 V
+    fields: [rec_max]
+  - doc: iso1640.pdf
+    sha256: cba68d7fd459a3dfd59ffdbb70cbcd47f95aeb134498b9104c1929686c1a936c
+    page: 8
+    quote: VCC2 Supply voltage, Side 2 2.25 5.5 V
+    fields: [rec_max]
+- mpn: TSOP392xx, TSOP394xx
+  match: ^TSOP39[24]\d\d
+  verified: true
+  pins: ^VS$
+  abs_max: 6
+  rec_max: 5.5
+  source: TSOP392.., TSOP394.. datasheet (Vishay 82778), Absolute Maximum Ratings and features
+  cite:
+  - doc: tsop392.pdf
+    sha256: c1002e913adfc87c813255c0ee56f1ffe0129cff5d2477b909110dfaa913286f
+    page: 2
+    quote: S -0.3 to +6 V
+    fields: [abs_max]
+  - doc: tsop392.pdf
+    sha256: c1002e913adfc87c813255c0ee56f1ffe0129cff5d2477b909110dfaa913286f
+    page: 1
+    quote: 'Supply voltage: 2.0 V to 5.5 V'
+    fields: [rec_max]
