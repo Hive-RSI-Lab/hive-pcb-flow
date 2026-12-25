@@ -53,13 +53,15 @@ ESR = 5e-3            # likewise
 # Slope ramp in A of switch current per whole cycle, as TI's own models of the
 # chip have it: (average model, switching model), None where there is no
 # readable one. Files and stand-ins: MEASURED.md, "Buck phase margin". They
-# were looked up after the plots were read, but none is chosen by its result.
+# were looked up after the plots were read, but none is chosen by its result; the
+# last two boards were predicted with their average model's ramp before that.
 RAMPS = {"tps54218-evm": (5, None), "tps54618-evm": (8.56, 5.76),
          "tps54388-evm": (8.56, 5.82), "tps57114-evm": (8.56, 5.82),
          "tps54424-evm": (None, None), "tps54620-evm": (9, 3.75),
          "tps54331-evm": (None, 6.1), "tps54360-evm": (None, None),
          "tps54340q-evm": (None, None), "tps54361-evm": (None, None),
-         "tps54561-evm": (None, None), "tps54622-evm": (9, 3.75)}
+         "tps54561-evm": (None, None), "tps54622-evm": (9, 3.75),
+         "tps54318-evm": (8.56, 5.25), "tps54319-evm": (11, None)}
 
 
 class _Cell:

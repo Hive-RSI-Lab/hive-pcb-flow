@@ -1,0 +1,104 @@
+id: tps54318-evm
+block: regulator
+title: "TPS54318 buck, 3.3 V to 1.8 V, 3 A"
+doc: "TI SLVU330, TPS54318EVM-512"
+url: https://www.ti.com/lit/pdf/slvu330
+schematic: "p15, parts p16"
+plot: "p7, the loop response figure"
+qualifies: >-
+  Vendor evaluation-module guide whose test-results chapter shows this board
+  on the bench (a loop-analyzer plot); full schematic and parts list in the
+  same guide.
+group: hold
+# the other prediction, made blind at the same time: the slope ramp of TI's own
+# average model of the TPS54318 (ti.com/lit/zip/slvm897), 8.56 A of switch current
+# per cycle, in place of the block's assumed q_sample of 0.45. pm_stepped is the
+# phase margin of the circuit stepped cycle by cycle (eng/sim/switched.py), with
+# this ramp and with the assumed one. The published ramp is the nearer one if
+# the plot reads below 57.8 deg, the assumed one above 62.3; between the two the
+# averaged block and the stepped circuit disagree and the board says neither.
+ramp:
+  amps: 8.56
+  q_sample: 0.08203
+  fc: 35050
+  pm: 42.64
+  gm: 34.68
+  pm_stepped: 49.52
+  pm_stepped_assumed: 75.06
+spec:
+  topology: buck
+  vin: 3.3
+  vout: 1.800
+  iout: 3
+  vref: 0.803
+  rtop: 100.05e3
+  rbot: 80.6e3
+  l: 1.5e-6
+  dcr: 0.0121
+  cout: 64.64e-6
+  fsw: 1009e3
+  gm: 225e-6
+  rc: 14.3e3
+  cc: 2.7e-9
+  ri: 0.07692
+  ilim: 5.5
+  tss: 4.46e-3
+  cin: 10.1e-6
+notes:
+  - >-
+    cout is what sim_blocks.py gives a board whose capacitors have no curve in
+    reference/mlcc_dcbias.yaml: 3 x 22 uF 10 V X5R 1210, no maker named, 0.979
+    left at 1.8 V by the repo's generic curve.
+  - >-
+    Error amplifier, COMP to switch current (13 A/V), current limit and soft
+    start are the data sheet's typical values (SLVS975C); fsw from RT 182k by
+    its equation. It gives no output resistance for the amplifier, so ro_ea is
+    the block's default. No HF compensation capacitor is fitted; chf is the
+    block's default, a pole at half the switching frequency.
+  - >-
+    The guide's table gives the loop test 3 A of load and the text above the
+    plot 4 A, on a 3 A board. 3 A is used.
+  - >-
+    esr and every other key not given here are the block's own defaults: what
+    a designer gets.
+  - >-
+    Written and predicted before anybody here had read the plot. The author
+    had read the test's conditions with the results blanked out.
+rows:
+  - key: fc
+    kind: loop_fc
+    metric: loop_fc_hz
+    err: -0.0031084
+    blind: 45159
+    meas: 45300
+    read: 900
+    defn: >-
+      0 dB crossover frequency of the measured loop gain at 3.3 V in and 3 A,
+      Hz
+  - key: pm
+    kind: loop_pm
+    metric: loop_pm_deg
+    err: 19.258
+    blind: 73.058
+    meas: 53.8
+    read: 1.2
+    cause: >-
+      in part the chip's own slope ramp, steeper than the block assumes.
+      The one in TI's average model turns it into 11 deg too low
+      (MEASURED.md, the slope ramp). Read off the curve: the guide's table
+      prints 74 at 35 kHz, where its own curve still has 3 dB of gain and
+      64 deg.
+    defn: >-
+      phase margin at that crossover, degrees
+  - key: gm
+    kind: loop_gm
+    metric: loop_gm_db
+    err: 7.9942
+    blind: 25.794
+    meas: 17.8
+    read: 0.4
+    cause: >-
+      the block has less lag than the board (MEASURED.md, the gain
+      margin); the steeper ramp makes this one worse, 35 dB.
+    defn: >-
+      gain margin where the phase margin reaches zero, dB
