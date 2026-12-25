@@ -22,7 +22,7 @@ import check_length_groups as clg  # noqa: E402
 import env  # noqa: E402
 import geom  # noqa: E402
 import route_tune as rt  # noqa: E402
-from test_route_tune import apply_text, fp, seg  # noqa: E402
+from test_route_tune import apply_text, fp, seg, via  # noqa: E402
 
 GOLDEN = REPO / "tests" / "golden"
 P, N = "/D_P", "/D_N"
@@ -208,6 +208,18 @@ def test_phase_tuned_at_each_bend(tmp_path):
     assert row["phase"]["excursions"] == []
     assert row["skew_mm"] == pytest.approx(0.0, abs=0.011)
     assert row["uncoupled_p_mm"] == 0 and row["uncoupled_n_mm"] == 0
+
+
+def test_a_leg_with_a_via_on_its_body_takes_no_skew_bumps(tmp_path):
+    # N is one 40 mm segment with a via on it: the trunk reads it as two
+    # pieces, and a bump in one would take the whole segment out
+    pcb = pair_board(tmp_path, pitch=0.65, w=0.25, bump_p=(20, 1.0),
+                     other=via(35, 10.65, N))
+    c = cons(tmp_path, {"max_skew_mm": 0.5})
+    assert diffpair(pcb, c)["checked"][0]["skew_mm"] == pytest.approx(2.0, abs=0.011)
+    tuned, payload = tune_text(pcb, c)
+    assert tuned == []
+    assert [v["kind"] for v in payload["violations"]] == ["tune_skew_no_room"]
 
 
 def test_no_room_for_skew_is_reported(tmp_path):

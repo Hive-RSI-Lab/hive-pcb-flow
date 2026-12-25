@@ -39,6 +39,8 @@ from shapely.ops import substring
 # without bridging real DRC-visible gaps (smallest corpus clearance 0.1 mm).
 TOL = 0.05
 SNAP = 3            # decimal places for endpoint-node identity (geom convention)
+AT_END = 10.0 ** -SNAP   # a point this near a track's end is that end's node
+TIE = 1e-9          # two path lengths this close are equal
 
 
 class NetGraph:
@@ -68,25 +70,37 @@ def _snap(pt, snap: int):
     return (round(pt[0], snap), round(pt[1], snap))
 
 
+def _overlap_reach(track, via, tol: float) -> float:
+    """How far a via's centre can be from a track's centreline with their
+    copper still touching, which is as far as KiCad joins them."""
+    return via.diameter / 2.0 + max(tol, track.width / 2.0)
+
+
 def cut_at_vias(tracks, vias, tol: float = TOL) -> list:
     """`tracks` with each one cut where a via of the net sits on its body.
 
     KiCad joins a via to a track wherever their copper overlaps, so a via in
     the middle of one long segment is wired. Join rule c only looks at track
     ends, so everything behind such a via read as unreachable. A cut is made at
-    the point of the centreline nearest the via, when that is within rule c's
-    reach and neither end of the track already is. The pieces are new Track
-    objects with the track's own uuid; an uncut track is returned as it is."""
+    the point of the centreline nearest the via, when the two overlap there
+    and neither end of the track is in rule c's reach already. The pieces are
+    new Track objects with the track's own uuid; an uncut track is returned as
+    it is."""
     out = []
     for t in tracks:
         cuts = set()
         if t.length > 0:
             ends = [Point(t.shape.coords[0]), Point(t.shape.coords[-1])]
             for v in vias:
-                at, reach = Point(v.at), v.diameter / 2.0 + tol
-                if (v.spans(t.layer) and t.shape.distance(at) <= reach
-                        and all(e.distance(at) > reach for e in ends)):
-                    cuts.add(t.shape.project(at))
+                at = Point(v.at)
+                if (not v.spans(t.layer)
+                        or t.shape.distance(at) > _overlap_reach(t, v, tol)
+                        or any(e.distance(at) <= v.diameter / 2.0 + tol
+                               for e in ends)):
+                    continue
+                s = t.shape.project(at)
+                if AT_END < s < t.length - AT_END:   # else rule c joins the end
+                    cuts.add(s)
         if not cuts:
             out.append(t)
             continue
@@ -122,7 +136,8 @@ def build(bg, net: str, include_zones: bool = False, snap: int = SNAP,
        layer). check_current passes this so a pour-paralleled segment is not
        called a bridge; check_diffpair does not.
     f) cut_vias=True: a track with a via on its body is cut there first
-       (cut_at_vias), so rule c joins it. For callers that walk a path. The
+       (cut_at_vias), and rule c also joins the track end nearest a via as
+       far out as their copper overlaps. For callers that walk a path. The
        pieces are not the board's own Track objects and one uuid can be on
        several, so a caller that labels or removes whole tracks leaves it off.
     """
@@ -223,11 +238,13 @@ def build(bg, net: str, include_zones: bool = False, snap: int = SNAP,
         vnode = ("via", vi)
         g.add_node(vnode)
         reach = v.diameter / 2.0 + tol
-        for node, pt, layer, _, _ in ends:
+        for node, pt, layer, _, ti in ends:
             if not v.spans(layer):
                 continue
             d = math.hypot(pt[0] - v.at[0], pt[1] - v.at[1])
-            if d <= reach:
+            if d <= reach or (
+                    cut_vias and d <= _overlap_reach(tracks[ti], v, tol)
+                    and d <= tracks[ti].shape.distance(Point(v.at)) + AT_END):
                 join(node, vnode, d)
 
     # d) pad joins
@@ -298,7 +315,9 @@ def shortest_path_len(g: NetGraph, a, b) -> float | None:
 def shortest_path(g: NetGraph, a, b):
     """Dijkstra a -> b returning (length, [(u, v, weight, edge_id), ...]) in
     path order, or None when either node is absent or b is unreachable. Same
-    weights as shortest_path_len, so the two agree on length."""
+    weights as shortest_path_len, so the two agree on length. Where a track and
+    a join (two end caps overlapping past a short track) are equally long, the
+    path takes the track, so its tracks add up to the copper it runs on."""
     if a is None or b is None or a not in g.adj or b not in g.adj:
         return None
     tie = itertools.count()
@@ -313,10 +332,14 @@ def shortest_path(g: NetGraph, a, b):
             continue
         for v, w, eid in g.adj[u]:
             nd = d + w
-            if nd < dist.get(v, math.inf):
+            old = dist.get(v, math.inf)
+            if nd < old - TIE:
                 dist[v] = nd
                 prev[v] = (u, w, eid)
                 heapq.heappush(pq, (nd, next(tie), v))
+            elif (nd <= old + TIE and v in prev and eid in g.tracks
+                    and prev[v][2] not in g.tracks and w > AT_END):
+                prev[v] = (u, w, eid)
     if b not in dist:
         return None
     steps = []

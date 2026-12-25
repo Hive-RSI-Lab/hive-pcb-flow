@@ -150,6 +150,36 @@ def test_netconn_cuts_only_where_the_end_join_misses(tmp_path_factory, x, layers
     assert cut or out[0] is tracks[0]
 
 
+@pytest.mark.parametrize("w, off, wired", [
+    (0.2, 0.36, True), (0.2, 0.38, True), (0.2, 0.42, False),
+    (1.0, 0.79, True), (1.0, 0.82, False)])
+@pytest.mark.parametrize("x", [6.0, 12.0])
+def test_netconn_joins_a_via_as_far_out_as_copper_overlaps(
+        tmp_path_factory, w, off, wired, x):
+    # a 0.6 mm via beside a trace, halfway along it or square to its end:
+    # KiCad 10.0.6 joins them up to 0.3 mm + half the trace width
+    bg = _board(tmp_path_factory, "viaoff", seg(2, 5, 12, 5, w=w)
+                + via(x, 5 + off) + seg(x, 5 + off, x, 9, layer="B.Cu"))
+    g = netconn.build(bg, "N", cut_vias=True)
+    got = netconn.shortest_path_len(g, pt(2, 5), pt(x, 9))
+    assert got == (pytest.approx(x - 2 + 4) if wired else None)
+    assert sum(t.length for t in g.tracks.values()) == pytest.approx(10 + 4 - off)
+
+
+def test_netconn_path_keeps_the_pieces_between_close_vias(tmp_path_factory):
+    # eight vias 0.3 mm apart on a 1.5 mm trace: the end caps of the pieces
+    # overlap past each other, and a path over those joins has the right
+    # length but leaves the pieces out
+    bg = _board(tmp_path_factory, "viarow", seg(2, 5, 12, 5, w=1.5)
+                + "".join(via(6 + 0.3 * i, 5, size=0.3, drill=0.15)
+                          for i in range(8)))
+    g = netconn.build(bg, "N", cut_vias=True)
+    total, steps = netconn.shortest_path(g, pt(2, 5), pt(12, 5))
+    assert total == pytest.approx(10.0)
+    assert sum(g.tracks[e].length for *_, e in steps if e in g.tracks) \
+        == pytest.approx(10.0)
+
+
 def test_diffpair_reads_through_a_via_on_a_track_body(tmp_path_factory):
     # N runs under the connector pad to a via mid-segment and back up to its
     # pad; unread, the trunk was open and total copper stood in for its length
