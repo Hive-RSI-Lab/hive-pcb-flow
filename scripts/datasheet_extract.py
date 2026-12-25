@@ -1535,6 +1535,7 @@ def _limit_number(v) -> float | None:
 def _line_prints(num: float, line: str, unit: str) -> bool:
     """Does the quoted line print num, in unit or in a prefix of it the line
     itself uses (0.3 is in "300 mV", 300 is not in "0.3 V")?"""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     from part_rows import numbers
     t = unicodedata.normalize("NFKC", line)
     seen = {n for s in (t, re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", t),

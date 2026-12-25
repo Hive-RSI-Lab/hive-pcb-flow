@@ -1038,6 +1038,9 @@ built on it):
   CH224K/A/Q or an Infineon CYPD3177 (Rd inside) with an external 5.1 k
   beside it. Outside +/-10% is a warning: the sink attaches but can't read
   the source's current. A CC with an Rp is a source port and isn't judged.
+  CC1 and CC2 joined, with one resistor for both, is an error `usb_cc_tied`
+  (a source's too): a plain cable works, and a cable with a marker chip gets
+  no VBUS. Fault `usb-cc-one-resistor` (issue #2232).
 
 An IC the file doesn't know is a warning naming it. Add its row with the
 datasheet's section rather than copying another vendor's habit. lite-main
