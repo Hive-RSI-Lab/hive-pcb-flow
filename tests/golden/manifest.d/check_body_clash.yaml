@@ -34,7 +34,7 @@ mutants:
       refs: [J1]
   stack-height-unsourced:
     board: blinky2
-    script: mutations/stack_unsourced.py
+    script: mutations/stack_height_unsourced.py
     check: check_body_clash
     defect: >-
       constraints.json gives a mated height with no source for it.
