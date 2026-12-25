@@ -67,7 +67,7 @@ pcb-flow stands on other people's open-source tools: [KiCad](https://www.kicad.o
   `sim_solve`, `fab_export`), run under `hive agent heavy`: they wait (at most 10
   minutes) while the machine is strained and other turns run one. A command
   already inside one (check-all's gates, a test that runs `bin/pcb-flow`), or a
-  Hive without that op yet, runs bare (`tests/test_heavy.py`).
+  Hive without that op yet, runs bare (`tests/test_heavy.py`). On H2, which has no `hive heavy`, the suites, `check-all` and `score` queue under `heavy` instead (memory-capped); the single scripts run bare.
 - **Judge a placement**, `scripts/place_judge.py BOARD --constraints C`: six
   scores with a limit each (legal, wiring room, the way out of dense packages,
   fast links, supply current, part temperature), a pass or fail and what to

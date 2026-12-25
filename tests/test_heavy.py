@@ -11,7 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _run(tmp_path, args, *, heavy_op=True, held=False):
+def _run(tmp_path, args, *, heavy_op=True, held=False, cgroup="app.slice"):
     bin_ = tmp_path / "bin"
     bin_.mkdir(exist_ok=True)
     log = tmp_path / "log"
@@ -23,15 +23,20 @@ echo "hive $*" >>"{log}"
 shift; while [ "$1" != -- ]; do shift; done; shift
 exec "$@"
 """)
+    h2 = bin_ / "heavy"  # H2's queue, never the machine's real one
+    h2.write_text(f'#!/bin/sh\necho "heavy $*" >>"{log}"\nexec "$@"\n')
+    cg = tmp_path / "cgroup"
+    cg.write_text(f"0::/user.slice/{cgroup}/x.scope\n")
     venv = tmp_path / "venv"
     (venv / "bin").mkdir(parents=True, exist_ok=True)
     py = venv / "bin" / "python"
     py.write_text(f'#!/bin/sh\necho "python held=$HWDE_HEAVY_HELD $*" >>"{log}"\n')
-    for f in (hive, py):
+    for f in (hive, h2, py):
         f.chmod(0o755)
     (venv / ".hwde-lock").touch()
     env = {k: v for k, v in os.environ.items() if k != "HWDE_HEAVY_HELD"}
     env.update(PATH=f"{bin_}:{env['PATH']}", HWDE_VENV=str(venv), DISPLAY=":99",
+               H2_HEAVY_CGROUP_FILE=str(cg),
                HWDE_HOME=str(tmp_path / "state"), HWDE_KICAD_CLI="/nonexistent",
                HWDE_KNOWLEDGE_SOURCES=str(tmp_path))  # check-all would fetch them
     if held:
@@ -63,6 +68,16 @@ def test_inside_a_lease_it_runs_bare(tmp_path):
     assert len(lines) == 1 and lines[0].startswith("python held=1 "), lines
 
 
-def test_a_hive_without_the_op_runs_it_bare(tmp_path):
+def test_without_hive_heavy_h2s_heavy_takes_it(tmp_path):
+    lines = _run(tmp_path, ["check-all"], heavy_op=False)
+    assert lines[0].startswith("heavy ") and lines[1].startswith("python held=1 "), lines
+
+
+def test_inside_h2s_queue_it_runs_bare(tmp_path):
+    lines = _run(tmp_path, ["check-all"], heavy_op=False, cgroup="app-h2jobs.slice")
+    assert len(lines) == 1 and lines[0].startswith("python held=1 "), lines
+
+
+def test_h2s_heavy_leaves_single_scripts_bare(tmp_path):
     lines = _run(tmp_path, ["route_auto"], heavy_op=False)
     assert len(lines) == 1 and lines[0].startswith("python held=1 "), lines

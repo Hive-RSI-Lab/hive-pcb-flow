@@ -347,3 +347,11 @@ def test_a_loose_end_counts_only_when_the_maze_drew_it():
         {"check": "track_dangling", "items": [{"msg": "maze", "uuid": "b-2"}]},
         {"check": "clearance", "items": [{"msg": "other", "uuid": "c-3"}]}]}
     assert _own_ends(payload, '(segment (uuid "a-1"))') == ["maze"]
+
+
+def test_platforms_workflow_deselects_tests_that_exist():
+    """A renamed maze left platforms.yml skipping the old name, so its jobs ran
+    the live maze and failed."""
+    text = (REPO / ".github" / "workflows" / "platforms.yml").read_text(encoding="utf-8")
+    skipped = re.findall(r"--deselect=tests/test_hdi_maze\.py::(\w+)", text)
+    assert skipped and all(name in globals() for name in skipped), skipped
