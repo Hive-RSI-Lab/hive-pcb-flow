@@ -105,6 +105,20 @@ def test_an_arcs_box_stops_at_its_ends():
     assert low == {"T": [0, 0, 0], "F": [-2, -2, 0]}
 
 
+@pytest.mark.parametrize("kind", ["SURFACE_CURVE", "SEAM_CURVE", "INTERSECTION_CURVE"])
+def test_a_circle_written_with_its_surfaces_is_still_a_circle(tmp_path, kind):
+    """Planted: OpenCASCADE wraps an edge's circle this way, and a 12.5 mm
+    disc measured 6.25 mm wide."""
+    f = _step(tmp_path / "p.step")
+    plain = sr.step_points(sr._read(f))[0]
+    text = sr._read(f).replace(
+        "#212, #212, #304, .T. ) ;",
+        f"#212, #212, #306, .T. ) ;\r\n#306 = {kind} ( 'rim', #304, ( #307, #308 ), "
+        ".PCURVE_S1. ) ;")
+    assert kind in text
+    assert np.allclose(sr.step_points(text)[0], plain)
+
+
 @pytest.mark.parametrize("turn", [0, 90, 180, 270])
 @pytest.mark.parametrize("unit", [1.0, 1000.0])
 def test_a_step_elsewhere_is_moved_onto_its_wrl(tmp_path, turn, unit):

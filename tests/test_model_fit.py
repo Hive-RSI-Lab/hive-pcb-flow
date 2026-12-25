@@ -460,6 +460,55 @@ def test_a_sense_tab_with_paste_is_still_a_pad(tmp_path):
     assert _kinds(found) == ["model_offset"]
 
 
+# ------------------------------------------- a custom pad's drawn shape
+
+# a TO-263: two leads and a tab whose pad EasyEDA draws as a polygon round a
+# 0.005 mm anchor
+DPAK = [(-2.9, -8.0, 0.0, -2.1, -5.0, 0.2), (2.1, -8.0, 0.0, 2.9, -5.0, 0.2),
+        (-5.0, 0.0, 0.0, 5.0, 8.0, 0.2), (-5.0, -2.0, 0.3, 5.0, 7.0, 4.5)]
+
+
+def _dpak_board(tmp_path, off=0.0, angle=0):
+    # a pad's polygon turns with the pad's own angle, which includes `angle`
+    poly = " ".join(f"(xy {x} {y})" for x, y in
+                    ((-4.2, -5.1), (4.2, -5.1), (4.2, 5.1), (-4.2, 5.1)))
+    lay = '(layers "F.Cu" "F.Paste" "F.Mask")'
+    pcb = tmp_path / "d.kicad_pcb"
+    pcb.write_text(f"""(kicad_pcb (version 20241229) (generator "t")
+ (general (thickness 1.6))
+ (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+ (gr_rect (start 80 80) (end 120 120) (layer "Edge.Cuts") (stroke (width 0.1)))
+ (footprint "t:TO-263" (layer "F.Cu") (at 100 100 {angle})
+  (property "Reference" "Q1" (at 0 -3 0))
+  (pad "1" smd rect (at -2.5 6.5 {angle}) (size 1.6 4) {lay})
+  (pad "3" smd rect (at 2.5 6.5 {angle}) (size 1.6 4) {lay})
+  (pad "2" smd custom (at 0 -4 {angle + 90}) (size 0.005 0.005) {lay}
+   (options (clearance outline) (anchor circle))
+   (primitives (gr_poly (pts {poly}) (width 0.1) (fill yes))))
+  (model "{_wrl(tmp_path / 'dpak.wrl', DPAK)}" (offset (xyz {off} 0 0))
+   (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))
+ )
+)
+""", encoding="utf-8")
+    return pcb
+
+
+@pytest.mark.parametrize("angle", [0, 90])
+def test_a_custom_pad_is_its_drawn_shape(tmp_path, angle):
+    """Planted: hc-power Q1 sits on its pads, and the check read its tab pad
+    as the 0.005 mm anchor and asked for a 4.2 mm slide."""
+    pcb = _dpak_board(tmp_path, angle=angle)
+    payload, _ = cmf.run(["--pcb", str(pcb)])
+    assert payload["checked"] == 1 and payload["violations"] == []
+    tab = {n: p for n, _, p in cmf._pads(_fp(pcb), angle)}["2"].bounds
+    assert tab == pytest.approx((-5.15, -8.25, 5.15, 0.25), abs=0.01)
+
+
+def test_a_model_off_a_custom_pad_is_still_found(tmp_path):
+    payload, _ = cmf.run(["--pcb", str(_dpak_board(tmp_path, off=2.0))])
+    assert [v["kind"] for v in payload["violations"]] == ["model_offset"]
+
+
 # ------------------------------- the ordered part's height and case (#1592)
 
 def _parts(tmp_path, height=None, package="Plugin,P=2.54mm", attr="Height",

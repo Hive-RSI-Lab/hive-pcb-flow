@@ -72,6 +72,9 @@ _CIRCLE = re.compile(r"#(\d+)\s*=\s*CIRCLE\s*\(\s*'(?:[^']|'')*'\s*,\s*#(\d+)"
                      rf"\s*,\s*({_N})\s*\)")
 _EDGE = re.compile(r"=\s*EDGE_CURVE\s*\(\s*'(?:[^']|'')*'\s*,\s*#(\d+)\s*,"
                    r"\s*#(\d+)\s*,\s*#(\d+)\s*,\s*\.([TF])\.\s*\)")
+# an edge's curve written with its surfaces: the 3D curve comes first
+_ON_SURFACE = re.compile(r"#(\d+)\s*=\s*(?:SURFACE|SEAM|INTERSECTION)_CURVE"
+                         r"\s*\(\s*'(?:[^']|'')*'\s*,\s*#(\d+)")
 _REP = re.compile(r"=\s*[A-Z_0-9]*SHAPE_REPRESENTATION\s*\(([^;]*)\)\s*;")
 _AXIS = re.compile(r"#(\d+)\s*=\s*AXIS2_PLACEMENT_3D\s*\(([^;]*)\)\s*;")
 _REF = re.compile(r"#(\d+)")
@@ -107,10 +110,12 @@ def step_points(text: str) -> tuple[np.ndarray, int]:
     at, dirs = xyz(_CP), xyz(_DIR)
     axes = {m[1]: _REF.findall(m[2]) for m in _AXIS.finditer(text)}
     circles = {m[1]: (m[2], float(m[3])) for m in _CIRCLE.finditer(text)}
+    curve3d = dict(_ON_SURFACE.findall(text))
     vert = {m[1]: at[m[2]] for m in _VERTEX.finditer(text) if m[2] in at}
     pts = list(vert.values())
     n = len(pts)
     for a, b, curve, sense in _EDGE.findall(text):
+        curve = curve3d.get(curve, curve)
         refs = axes.get(circles.get(curve, ("",))[0], ())
         if len(refs) != 3 or a not in vert or b not in vert:
             continue
