@@ -268,6 +268,16 @@ def draw_outline(board, x1, y1, x2, y2, radius, notes, cutouts=None):
     return r
 
 
+class FootprintsMissing(RuntimeError):
+    """Parts whose footprint no library folder has; .missing is every
+    [ref, fpid], so the caller can name them all at once."""
+
+    def __init__(self, missing: list[list[str]]):
+        super().__init__("footprint not found: " + ", ".join(
+            f"{fpid} (ref {ref})" for ref, fpid in missing))
+        self.missing = missing
+
+
 def load_fp(fpid: str, fp_paths: list[Path]):
     lib, name = fpid.split(":", 1)
     for root in fp_paths:
@@ -387,12 +397,13 @@ def build(job: dict) -> dict:
 
     netmap = job["netmap"]
     skip_unconnected = bool(job.get("skip_unconnected_nets"))
-    placed = []
+    placed, missing = [], []
     boxes = []  # (fp, w, h)
     for comp in job["components"]:
         fp = load_fp(comp["fp"], fp_paths)
         if fp is None:
-            raise RuntimeError(f"footprint not found: {comp['fp']} (ref {comp['ref']})")
+            missing.append([comp["ref"], comp["fp"]])
+            continue
         lib, name = comp["fp"].split(":", 1)
         try:
             fp.SetFPID(pcbnew.LIB_ID(lib, name))
@@ -460,6 +471,8 @@ def build(job: dict) -> dict:
         bb = fp.GetBoundingBox(False, False)  # copper+courtyard, no text
         boxes.append((fp, pcbnew.ToMM(bb.GetWidth()), pcbnew.ToMM(bb.GetHeight())))
         placed.append(comp["ref"])
+    if missing:
+        raise FootprintsMissing(missing)
 
     # ---- shelf-pack parts so no courtyards overlap --------------------
     margin = float(job.get("margin", 5.0))
@@ -712,6 +725,7 @@ def main() -> int:
     except Exception as exc:
         import traceback
         print(json.dumps({"status": "error", "error": str(exc),
+                          "missing_footprints": getattr(exc, "missing", []),
                           "trace": traceback.format_exc()}))
         return 2
 
