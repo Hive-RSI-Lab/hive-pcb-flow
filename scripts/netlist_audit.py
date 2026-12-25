@@ -285,11 +285,12 @@ schematic-level structural problems BEFORE board work starts:
    judged. Fact switched_loads_checked.
  - polarity_mismatch (error; a warning for interrupts and for a reset or
    power-good into an enable), polarity_net_name (warning),
-   idle_pull_asserted (error): a
+   idle_pull_asserted (error), enable_held_off (warning): a
    control signal's active level across a connection (a reset output
    asserting low into a reset input asserting high, directly, through a
    0 ohm rename or a translator channel; a net named active-low on pins
-   that assert high; a reset held asserted by its only pull). Class 14
+   that assert high; a reset held asserted, or an enable held off, by its
+   only pull). Class 14
    of the gaps list; lib/signal_domains.py; fact polarity_pins_checked.
  - latch_enable_held (error): a latch or shift register's latch-enable,
    strobe or storage clock (74x573 LE, 74x595 RCLK, 4094 STR, 74x165
@@ -447,6 +448,14 @@ schematic-level structural problems BEFORE board work starts:
    capacitor needs it the other way round. Not raised where
    polarized_cap_reverse or diode_forward_short already names the part. Fact
    polarized_parts_checked (lib/reversed_parts.py).
+ - bus_incomplete (warning): an IC is on part of an I2C or SPI bus and not on
+   the rest: on SCL and not on SDA, on both SPI data lines and not on the
+   clock, or a flash with a data pin that goes nowhere. Fact
+   serial_bus_lines_checked (lib/bus_lines.py).
+ - pull_missing (warning): an ESP32's EN, a power-good output or a 74-series
+   buffer's output enable has no pull resistor and nothing that holds it. Not
+   raised where pin_state, pin_open or pin_undriven already names the pin. Fact
+   pull_lines_checked (lib/missing_pull.py).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
    rail+gnd); value drift cap-vs-netlist is a warning.
@@ -5269,12 +5278,27 @@ def _signal_rules(v, vt, not_judged, nets, comps, comp_pins, rails,
             pulls = ", ".join(f"{r} to {n}" for r, n in hit["pulls"])
             od = (f" (the open-drain {', '.join(x['ref'] for x in hit['ods'])}"
                   f" can only pull it low too)" if hit["ods"] else "")
+            if hit["probes"]:
+                od += (f" (a debug probe on {', '.join(hit['probes'])} drives "
+                       f"it only while it is plugged in)")
             v("error", "idle_pull_asserted", hit["net"], [m["ref"]],
               f"{m['ref']} {m.get('pinfunction')} (pin {m['pin']}) is a "
               f"{hit['kind']} input asserting {hit['level']}, and nothing "
               f"on '{hit['net']}' drives it: its only pull ({pulls}) holds "
               f"it {hit['level']}{od}, so it stays asserted for good. Pull "
-              f"it to the other side", kind_of=hit["kind"])
+              f"it to the other side", at=[f"{m['ref']}.{m['pin']}"],
+              kind_of=hit["kind"])
+        elif hit["rule"] == "enable_held_off":
+            m = hit["pin"]
+            pulls = ", ".join(f"{r} to {n}" for r, n in hit["pulls"])
+            v("warning", "enable_held_off", hit["net"], [m["ref"]],
+              f"{m['ref']} {m.get('pinfunction')} (pin {m['pin']}) turns the "
+              f"part on when it is {hit['level']}, but nothing on "
+              f"'{hit['net']}' can take it there: its only pull ({pulls}) "
+              f"holds it {hit['idle']}, so the part never turns on. Pull it "
+              f"to the other side, or say in the design notes that it is off "
+              f"on purpose", at=[f"{m['ref']}.{m['pin']}"],
+              kind_of=hit["kind"])
     latch = 0
     what = {"high": "is transparent (takes new data) while it is high",
             "low": "is transparent (takes new data) while it is low",
@@ -7196,6 +7220,38 @@ def audit(parsed: dict, constraints: dict,
           at=[f"{ref}.{p}" for p, n in sorted(comp_pins[ref].items())],
           case=hit["case"])
 
+    # 51. an IC on part of a serial bus only (lib/bus_lines.py)
+    import bus_lines  # noqa: PLC0415
+    bl_checked = 0
+    for hit in bus_lines.findings(nets, comps, comp_pins, fb_h):
+        if "checked" in hit:
+            bl_checked = hit["checked"]
+            continue
+        ref = hit["ref"]
+        at = [hit["pin"]] if "pin" in hit else [
+            p for p, n in sorted(comp_pins[ref].items()) if n == hit["on"]]
+        v("warning", "bus_incomplete", hit["net"], [ref],
+          f"{ref} ({comps[ref].get('value')}) is on part of a bus only: "
+          f"{hit['why']}", at=[f"{ref}.{p}" for p in at], case=hit["case"])
+
+    # 52. a line that needs a pull resistor and has none (lib/missing_pull.py)
+    import missing_pull  # noqa: PLC0415
+    mp_checked = 0
+    for hit in missing_pull.findings(nets, comps, comp_pins, fb_h):
+        if "checked" in hit:
+            mp_checked = hit["checked"]
+            continue
+        ref = hit["ref"]
+        # the part's own contract row already names this pin
+        if any(x["kind"] in ("pin_state", "pin_open", "pin_undriven")
+               and x["net"] == hit["net"] and ref in x["refs"]
+               for x in violations):
+            continue
+        v("warning", "pull_missing", hit["net"], [ref],
+          f"{ref} ({comps[ref].get('value')}) pin {hit['pin']} "
+          f"({hit['name']}) on '{hit['net']}' {hit['why']}",
+          at=[f"{ref}.{hit['pin']}"], case=hit["case"])
+
     facts = {
         "nets": len(nets),
         "components": len(comps),
@@ -7263,6 +7319,8 @@ def audit(parsed: dict, constraints: dict,
         "switched_coils_checked": fb_coils,
         "transistor_pins_checked": tp_checked,
         "polarized_parts_checked": rp_checked,
+        "serial_bus_lines_checked": bl_checked,
+        "pull_lines_checked": mp_checked,
         "usb_device_ports_checked": vb_ports,
     }
     if swaps_as_stated:

@@ -174,6 +174,20 @@ page covers how an agent runs it inside the Hive.
   switch node, a supply with only a diode's anode on it, or a capacitor with
   its + on ground. It needs the diode's pins named A and K (or C). LEDs, zeners and
   TVS parts are left out.
+- `netlist_audit` also warns when a chip is on only part of a serial bus
+  (`bus_incomplete`): on SCL and not on SDA, on both SPI data lines and not on
+  the clock, or a flash with a data pin that goes nowhere. It pairs nets by
+  name, so give both lines of a bus the same prefix.
+- `netlist_audit` also warns when a line needs a pull resistor and has none
+  (`pull_missing`): an ESP32's EN, a power-good output another chip reads, or
+  a 74-series buffer's output enable set only by an MCU or FPGA. It says
+  nothing about sleep, reset and chip-select lines set only by an MCU, so
+  check those against the datasheet.
+- `netlist_audit` also warns when an enable pin's only pull holds the part off
+  and nothing else drives the line (`enable_held_off`), such as an ESP32's EN
+  pulled to ground. The same fault on a reset pin is the error
+  `idle_pull_asserted`; a debug probe's connector doesn't count as a driver
+  there.
 - A board that runs firmware gets `pcb-flow check_fw --board boards/<name>`,
   run at every schematic change, not first at bring-up. It runs hive-fw's
   `fw constraints` (with `fw pins` inside it) for each firmware target whose
