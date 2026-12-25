@@ -295,8 +295,10 @@ def refit_lib(pretty: Path, names: list[str] | None = None,
     import check_model_fit
     import fpfix
     files = sorted(Path(pretty).glob("*.kicad_mod"))
-    direct = {p.rsplit("/", 1)[-1] for f in files for p in _named(f)
-              if p.lower().endswith((".step", ".stp"))}
+    # a footprint of a sibling library may name this library's STEP too
+    direct = {p.rsplit("/", 1)[-1]
+              for f in Path(pretty).resolve().parent.glob("*.pretty/*.kicad_mod")
+              for p in _named(f) if p.lower().endswith((".step", ".stp"))}
     if names is not None:
         want = {fpfix._fp_stem(n) for n in names}
         files = [f for f in files if fpfix._fp_stem(f.name) in want]
