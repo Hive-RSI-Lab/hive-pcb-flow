@@ -742,6 +742,8 @@ GOLDEN_WARNINGS = {
                         {"J1", "J2"}),
     # #1644: both 0805 ceramics sit under 5 mm from the board edge
     "check_mounting": ({"mlcc_flex_zone"}, {"C5", "C6"}),
+    # ANA-10: Y1 is 15.9 mm from the STM32 it clocks, over the 12 mm limit
+    "check_crystal": ({"crystal_far"}, {"U1", "Y1"}),
     # #1627: +5V comes in at J1 and meets the AMS1117 with no fuse or limit
     "check_power_path": ({"input_unfused"}, {"J1", "U2"}),
     # #1633: NRST reaches only its 100 nF; J2 carries SWDIO and SWCLK alone

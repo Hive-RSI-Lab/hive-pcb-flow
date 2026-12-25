@@ -965,6 +965,37 @@ current comparator. The parts, pins, limits and pages are rows in
 datasheet record or its parts.json row (`--parts`). A FET with neither is
 listed in `not_judged`. Planted fault `vcc-cap-return` (issue #2126).
 
+## A crystal's distance to its chip
+
+`crystal_far` (a warning) says a crystal sits over 12 mm from the chip it
+clocks. The longer of its two lines counts, in a straight line between pad
+centres. The number is Microchip's: the crystal and its capacitors go within
+half an inch of the oscillator pins, on the chip's side of the board
+(dsPIC33AK512MPS512 Family Data Sheet, 2.7). A longer line adds capacitance and
+picks up noise, so the clock can run off frequency or not start.
+
+The place gate reports it while moving the part is still cheap, and
+`check_crystal` (verify suite) finds a crystal that moved later. Both gates pass
+with it, but `place_judge.py` fails a placement that has one. The rule is
+`scripts/lib/crystallib.py`:
+
+- A crystal is a Y, XTAL or OSC part, or an X part whose value or footprint
+  says so, with two lines that reach one U or IC part, straight or through one
+  series resistor. Any other is listed in `not_judged`.
+- An oscillator (it has a supply pin) drives a logic level, so it may sit
+  further off and isn't measured.
+- `crystals` lists every crystal measured, and `same_side` says whether it is
+  on its chip's side. The other side isn't a finding by itself.
+
+To have the seed put it there, give `placement.groups` a second entry that ties
+the crystal to its chip at an oscillator pin (`pin`,
+`reference/constraints_schema.md`). On our `usbbuck4` test board that takes the
+crystal from 15.2 mm to 4.5 mm.
+
+A guard ring and signals under the crystal aren't checked. Planted fault
+`crystal-far`: blinky2 gains a watch crystal 13.9 mm from its pins, which
+KiCad's own rule check passes.
+
 ## A USB device's PHY
 
 `check_usb_phy` (verify suite) reads the board's netlist from each connector

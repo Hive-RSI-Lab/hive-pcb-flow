@@ -93,6 +93,9 @@ check_creepage:
     - hv_margin_thin
     - hv_net_unruled
 
+check_crystal:
+  modules: [scripts/lib/crystallib.py]
+
 check_current:
   modules: [scripts/lib/plane_region.py]
   no_fault:

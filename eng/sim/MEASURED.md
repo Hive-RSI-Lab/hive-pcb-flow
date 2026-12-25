@@ -1,6 +1,6 @@
 # How far the simulator is from a real circuit
 
-Nineteen circuits that TI and Renesas built, measured and published, predicted by
+Twenty-four circuits that TI and Renesas built, measured and published, predicted by
 this engine from the schematic alone. We have not measured any of them ourselves.
 The allowed errors (`cases/allowed.yaml`) were committed first, then the
 predictions, and only then did someone who had not seen them read the plots.
@@ -12,23 +12,24 @@ after the fixes. Cases marked hold were not used to make a fix.
 
 | Number | What to expect | Margin to keep |
 |---|---|---|
-| Buck crossover | with the generic DC-bias curve the real one was 1.3 to 2.1 times higher on four of four; with the capacitor makers' curves 0.8 to 1.5 times (next section) | keep 2.5 times the predicted crossover under fsw/5 |
+| Buck crossover | with the generic DC-bias curve the real one was 1.3 to 2.1 times higher on four of four; with the capacitor makers' curves 0.8 to 1.5 times; with the generic curve and the small-AC loss 1.0 to 1.6 times (next section) | keep 2.5 times the predicted crossover under fsw/5. `sim_blocks.py` uses the maker's DC and AC curves for a part in `mlcc_dcbias.yaml`, else the generic curve times an assumed 0.77 for the AC loss; its report names which parts got which |
 | Buck phase margin | two within 2 deg, two read about 15 deg too high (20 with the generic DC-bias curve) | ask for 70 deg predicted to get 45. That needs the board's own `rc`, `cc` and `gm`: without them the bench designs a network, and the margin is reported, never judged. `sim_blocks.py` cannot read them off a netlist, so it judges no switcher's margin |
 | Buck gain margin | 3 to 8 dB too high on the three that could be scored; no value on the fourth. The boards have lag the model has no input for (see the gain margin section) | don't rely on it |
 | Buck load-step dip | within 25 % on three of four when the load edge is known (one overshoot 31 % too high); twice too deep on the fourth, whose real step was slower than its text says | 30 %, and enter the real edge (`slew`; the report warns when it is left out) |
-| Boost loop | on one board crossover up to 2.2 times too high and phase margin 47 deg too low; on the other, phase margin within 3 deg, gain margin within 2 dB and crossover 8 % low at one supply, 44 % high at the other. Not the averaging (see the boost section) | measure the loop. A report never passes a boost's phase margin; one under the floor is still a finding |
-| Boost load-step dip | within 13 % on two, about 4 times too deep on the third | too deep is the safe side, but don't size from it |
+| Boost loop | right on two boards of three: phase margin within 4 deg, gain margin within 3 dB, crossover 8 and 15 % low, and 44 % high once at a low input. On the third, crossover up to 2.2 times too high and phase margin 47 deg too low, for no known reason (see the boost section) | measure the loop. A report never passes a boost's phase margin; one under the floor is still a finding |
+| Boost load-step dip | within 15 % on three, about 4 times too deep on the fourth | too deep is the safe side, but don't size from it |
 | LDO load step | too small on all four parts when predicted blind: the real dip or overshoot was 2.6 to 21 times the predicted one, or the block showed none. After the fixes it is still 1.1 to 3.7 times on the three parts they were made from, and 5 and 21 times on the fourth, which was given its capacitor's ESR and its sheet's bandwidth (see the LDO section) | measure the step. A report never passes an LDO's step; one over the limit is still a finding. Enter the part's `ugf`, off the crossover of the sheet's loop plot, the output capacitor's `esr` and the real edge (`slew`): they make the finding better, not a pass |
-| Output ripple, without the switching spikes | with the generic DC-bias curve the real one was higher on all six plots: 1.1 to 1.4 times on three, 1.7 and 2.2 times on two, 5.9 times on the sixth. The makers' curves bring those last three to 1.2, 1.5 and 4.8 (see the ripple section) | keep the limit 2.5 times over the predicted ripple, which covers five of the six, and measure it. The spikes are not in the number: they made the plots 1.0 to 7 times taller |
-| Soft-start time | within 11 % | 25 % |
+| Output ripple, without the switching spikes | with the generic DC-bias curve the real one was higher on all seven plots: 1.1 to 1.4 times on three, 1.6 to 2.2 times on three, 5.9 times on the seventh. The makers' curves bring three of them, 1.7, 2.2 and 5.9, to 1.2, 1.5 and 4.8 (see the ripple section) | keep the limit 2.5 times over the predicted ripple, which covers six of the seven, and measure it. The spikes are not in the number: they made the plots 1.0 to 7 times taller |
+| Soft-start time | within 11 % on converters. On five eFuse starts: within 11 % on three, 17 % short on one, 30 % long on one whose slew rate came from a table row at another input voltage | 30 %, and take the slew rate at your own input voltage |
+| Inrush into the output capacitors (eFuse, load switch) | five starts on four boards, 0.3 to 55 A, all predicted blind: within 10 % on four, 28 % too low on the fifth, for the same slew rate (see the inrush section) | 40 %. The block has no current limit and does not see the short spike when a live supply is plugged in |
 | Sequencer gap | within 14 %, but it leaves out a converter's own turn-on delay when the spec doesn't give it (60 % short on one gap) | 25 %, and enter each converter's delay (`en.delay`; the report warns when it is left out) |
 | Filter and op-amp gain | within 0.1 dB | 0.3 dB |
 | Filter corner | within 10 % | 10 % plus the parts' tolerance |
 | Op-amp noise, 0.1 to 10 Hz | 8 % low with the sheet's 1/f figure (`en_lf_pp`), 69 % low without it | 20 %, and enter the figure |
 | TVS clamp voltage | a little high on two weak cases, both far under the rated current. Near it the model can read low: compare with the sheet's maximum there | 15 % |
 
-Never checked against a measurement: ESD peaks, inrush current, anything
-over temperature.
+Never checked against a measurement: ESD peaks, the spike when a live
+supply is plugged in, a converter's own inrush, anything over temperature.
 
 These are few circuits, one to four of each kind, all from two makers' own
 boards. Treat the margins as the best we have, not as limits.
@@ -60,9 +61,18 @@ It made some numbers worse: the load-step dip is 6 to 27 points further off on
 the three boards where it was already too deep, and the TPS54424's overshoot went
 just outside its limit.
 
-`sim_blocks.py` and `mlcc_dcbias.py` still use the generic curve for any part not in
-the table, and never count the AC loss. So the crossover margin above stays at 2.5.
-For your own board, enter `cout` from the maker's curves both ways.
+`sim_blocks.py` counts both losses for a regulator's output ceramics. A part not in
+the table gets the generic DC-bias curve times 0.77, the mean of the four parts above
+at 10 mVrms, and the report says it is assumed. Put into the four bucks, that reads
+the real crossover at 1.05, 0.99, 1.62 and 1.10 times the prediction, in the table's
+order. It is no test of the 0.77, which comes from the parts used for these boards,
+all X5R of 47 and 100 uF; a small X7R may lose less. So the margin stays at 2.5.
+
+The same lower value goes into the load step, where it makes the dip deeper (the safe
+side), and into the start-up, where it takes a little off the inductor's peak current.
+The power-up sequence charges its rails through volts, so it keeps the DC-bias loss
+alone, as `mlcc_dcbias.py` does. If you write a spec by hand, enter `cout` from the
+maker's curves both ways.
 
 ## Buck gain margin: the model or the parts?
 
@@ -89,7 +99,7 @@ read off these boards would be a fit.
 
 ## Output ripple: what is left out
 
-Five boards, six plots, read without the switching spikes. The formula is not
+Six boards, seven plots, read without the switching spikes. The formula is not
 the cause: it matches the cycle-by-cycle circuit within 5 %. Fitting the
 ripple's size and its delay behind the switch edges gives what the output
 capacitors really were on three bucks:
@@ -106,6 +116,25 @@ the ripple disagrees by five times and we don't know why. Nothing was fitted to 
 boards. The TPS54331 guide gives no input voltage for its plot: the prediction
 was frozen for 15 V, the plot turned out to be at about 7.5 V, so the blind
 value is not scored and the 7.5 V row counts as a miss when predicted blind.
+
+The sixth board, the TPS43061 boost, read 38 % low. Its guide names no capacitor
+maker, so it has only the generic curve: 28 uF. Its data sheet reckons 22 uF for
+the same four capacitors, and with that the ripple is 22 % low, inside the
+allowed error. That is why, not a fix: the row keeps the generic curve.
+
+## Inrush: what was checked
+
+Four TI eFuse boards, five starts. The current that charges the output capacitors
+is their capacitance times the slew rate, plus the load's own current at the top
+of the ramp. So the block is as good as the slew rate it is given, and that was
+the one miss: the TPS25210's data sheet lists 0.5 V/ms for the capacitor fitted,
+at 2.7 V in. At 5 V the board rose at about 0.64 V/ms, near the 0.61 from the
+sheet's equation. The rise time missed, and the current was 28 % low.
+
+Not covered: a start that hits the current limit, the spike as a live supply
+connects (about three times the plateau on one of these plots), and the inrush of
+a switching converter in soft-start. The block also puts a fixed 0.01 ohm in
+series with the output, which costs about 5 % at 50 A.
 
 ## Boost loop: the model or the boards?
 
@@ -130,9 +159,25 @@ phase margins within 3 deg. The tenth is the crossover at 6 V in, 44 % high, and
 that one looks like the lab's input supply: a notch at 2.2 kHz that fades as the
 input rises. The guide does not describe the supply, so this is inferred. A boost at
 low input feels its supply, and the block knows only a source resistance (`rsrc`),
-no inductance: measure the loop on the supply the board will really have. So
-the model can be right about a boost, but with one board of two far off, its phase
-margin can still fail a board and never pass one.
+no inductance: measure the loop on the supply the board will really have.
+
+A fourth boost, the TPS43061 board, was predicted blind next: five of its six
+numbers are inside.
+
+| TPS43061, 9 V in, 2 A | Predicted blind | Measured |
+|---|---|---|
+| crossover | 16.4 kHz | 19.3 kHz |
+| phase margin | 71.9 deg | 68.6 deg |
+| gain margin | 15.3 dB | 12.4 dB |
+| step dip, overshoot | 0.29, 0.29 V | 0.27, 0.26 V |
+| ripple | 0.040 V | 0.065 V |
+
+Four boosts, then. The loop was measured on three of them and is right on two;
+the load step was measured on all four and is right on three. The two far misses
+are the first two boards, they go opposite ways, and neither has a known cause.
+Until one is found, one boost in three can be 47 deg off with nothing in the
+report to warn of it. So a boost's phase margin can still fail a board and never
+pass one.
 
 ## LDO load step: the fix failed its blind test
 
@@ -171,7 +216,7 @@ change `blind` or widen `allowed.yaml`. The plots were read by eye; each
 number's reading error is in its case file, with the link to the source.
 
 <!-- table -->
-46 of 78 numbers are inside their allowed error now; 41 were when predicted blind.
+60 of 94 numbers are inside their allowed error now; 55 were when predicted blind.
 
 | case | number | measured | blind | error | now | error | allowed | |
 |---|---|---|---|---|---|---|---|---|
@@ -213,6 +258,22 @@ number's reading error is in its case file, with the link to the source.
 | smaj33a-surge | v_8a4 | 42.16 | 50.59 | +20 % | 45.36 | +8 % | ±15 % | ok |
 | tlv9062-sallen-key | g_100 | 0 | -0.0004547 | -0.0 | -0.0004547 | -0.0 | ±0.3 | ok |
 | tlv9062-sallen-key | f_hi | 1086 | 997.7 | -8 % | 997.7 | -8 % | ±10 % | ok |
+| tps1641-evm | inrush | 0.3 | 0.3141 | +5 % | 0.3141 | +5 % | ±30 % | ok |
+| tps1641-evm | rise | 0.0173 | 0.0144 | -17 % | 0.0144 | -17 % | ±25 % | ok |
+| tps25210-evm | inrush | 0.485 | 0.35 | -28 % | 0.35 | -28 % | ±30 % | ok |
+| tps25210-evm | rise | 0.00616 | 0.008 | +30 % | 0.008 | +30 % | ±25 % | MISS |
+| tps25980-evm | inrush | 0.89 | 0.9291 | +4 % | 0.9291 | +4 % | ±30 % | ok |
+| tps25980-evm | rise | 0.0224 | 0.02087 | -7 % | 0.02087 | -7 % | ±25 % | ok |
+| tps25985-evm-heavy | inrush | 54.5 | 51.97 | -5 % | 51.97 | -5 % | ±30 % | ok |
+| tps25985-evm-heavy | rise | 0.00745 | 0.008216 | +10 % | 0.008216 | +10 % | ±25 % | ok |
+| tps25985-evm | inrush | 34.9 | 31.52 | -10 % | 31.52 | -10 % | ±30 % | ok |
+| tps25985-evm | rise | 0.00735 | 0.008067 | +10 % | 0.008067 | +10 % | ±25 % | ok |
+| tps43061-evm | fc_9v | 1.93e+04 | 1.638e+04 | -15 % | 1.638e+04 | -15 % | ±25 % | ok |
+| tps43061-evm | pm_9v | 68.6 | 71.87 | +3.3 | 71.87 | +3.3 | ±10.0 | ok |
+| tps43061-evm | gm_9v | 12.4 | 15.32 | +2.9 | 15.32 | +2.9 | ±4.0 | ok |
+| tps43061-evm | dip_9v | 0.27 | 0.2879 | +7 % | 0.2879 | +7 % | ±30 % | ok |
+| tps43061-evm | ovs_9v | 0.257 | 0.2934 | +14 % | 0.2934 | +14 % | ±30 % | ok |
+| tps43061-evm | ripple_9v | 0.065 | 0.0404 | -38 % | 0.0404 | -38 % | ±30 % | MISS |
 | tps54331-evm | fc | 2.51e+04 | 1.905e+04 | -24 % | 2.749e+04 | +10 % | ±25 % | ok |
 | tps54331-evm | pm | 56.1 | 63.19 | +7.1 | 55.35 | -0.7 | ±10.0 | ok |
 | tps54331-evm | gm | 14.15 | 23.32 | +9.2 | 17.43 | +3.3 | ±4.0 | ok |
@@ -258,15 +319,16 @@ number's reading error is in its case file, with the link to the source.
 |---|---|---|---|---|---|
 | corner | 4 | 6 % | -9 % | 6 % | -9 % |
 | gain | 5 | 0.1 dB | +0.1 dB | 0.1 dB | +0.1 dB |
-| loop_fc | 8 | 35 % | +120 % | 28 % | +120 % |
-| loop_gm | 7 | 6.0 dB | +9.2 dB | 4.5 dB | -8.6 dB |
-| loop_pm | 8 | 18.4 deg | -47.4 deg | 8.8 deg | -47.4 deg |
+| i_inrush | 5 | 5 % | -28 % | 5 % | -28 % |
+| loop_fc | 9 | 27 % | +120 % | 23 % | +120 % |
+| loop_gm | 8 | 5.8 dB | +9.2 dB | 3.9 dB | -8.6 dB |
+| loop_pm | 9 | 8.7 deg | -47.4 deg | 3.3 deg | -47.4 deg |
 | noise | 1 | 69 % | -69 % | 8 % | -8 % |
 | peaking | 1 | 0.1 dB | -0.1 dB | 0.1 dB | -0.1 dB |
-| ripple | 6 | 28 % | -83 % | 23 % | -79 % |
-| step_dv | 30 | 66 % | +344 % | 32 % | +344 % |
+| ripple | 7 | 33 % | -83 % | 28 % | -79 % |
+| step_dv | 32 | 38 % | +344 % | 27 % | +344 % |
 | t_gap | 3 | 14 % | -60 % | 14 % | -60 % |
-| t_start | 2 | 11 % | -11 % | 11 % | -11 % |
+| t_start | 7 | 11 % | +30 % | 11 % | +30 % |
 | v_clamp | 2 | 16 % | +20 % | 10 % | +13 % |
 
 ## Why the misses
@@ -280,6 +342,8 @@ number's reading error is in its case file, with the link to the source.
 - **lm5155-evm** fc_6v: Most likely the lab's input supply, not the model. The measured gain has a narrow notch at 2.2 kHz, where it crosses zero: 1.9 dB deep at 6 V in, 0.6 at 9 V, 0.4 at 12 V, none at 18 V. Away from it, with typical diode and FET losses put in, the model is within about 1.5 dB from 400 Hz to 30 kHz; those losses move the crossover by only 5 %. A resonance in the supply, fitted to the 6 V notch alone (1 mF, 4.5 uH, 0.22 ohm), gives the other three depths within 0.25 dB and a 6 V crossover of 2.23 kHz. The guide does not describe the supply, so nothing was added and the number stays a miss.
 - **opa827-noise-pp** vn_pp: Model: the op-amp had only its flat noise. The block now takes the sheet's 0.1 to 10 Hz peak-to-peak noise as en_lf_pp, and says so when it is missing.
 - **smaj33a-surge** v_8a4: Model: the sheet rates the clamp voltage for a 10/1000 us pulse, and the block read it as an 8/20 us one. ipp_wave now says which. The conversion comes from 44 types on Vishay's SM6T and ST's SMAJ sheets, not from this case.
+- **tps25210-evm** rise: Input: the slew rate. The rule took the data sheet's table, 0.5 V/ms, stated at 2.7 V in. The board rose at about 0.64 V/ms, close to the 0.61 that the sheet's equation gives; with that the rise is 6 % long and the current 12 % low. The prediction stays as frozen.
+- **tps43061-evm** ripple_9v: Input: the output capacitance. The repo's generic DC-bias curve leaves 28 of the 40 uF fitted; the data sheet's own design example takes 22 uF for the same four capacitors. With 22 the block gives 0.051 V here (-22 %) and the other five numbers stay inside, with 21.0 kHz, 68.3 deg and 13.1 dB. The crossover alone fits about 24 uF, the ripple about 17. The parts list names no maker, so no curve settles it.
 - **tps54331-evm** gm: Not the averaging: the same circuit stepped cycle by cycle (eng.sim.switched) reads 17.4 dB. Of the 3.3 dB, the default 5 mOhm ESR is 1.2 (two ceramics are nearer 2 mOhm) and phase lag that neither circuit has 4.0; the board's lower crossover takes 0.8 back and the averaging 1.2. The lag is that of a 480 ns delay. The sheet gives no value that would explain it.
 - **tps54331-evm** dip, ovs: Input: the block steps the load at its default 1 A/us. The plot's load has an RC-like edge of about 90 us and goes from 0.5 to 2.45 A. With that edge and those currents the block gives 0.083 V and 0.083 V, 9 % under the plot. The model is not at fault; the default edge is harsher than this board's test. With 42 uF in place of 64 the instant edge dips deeper still, and the slow one the same.
 - **tps54331-evm** ripple_7v5: Not predicted blind: the input voltage came off the plot (see ripple). The ripple fits 1.7 mOhm (2 entered) in series with 43 uF, and the maker's curves give 42 uF.

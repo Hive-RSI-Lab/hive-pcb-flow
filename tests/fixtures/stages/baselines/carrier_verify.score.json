@@ -5,7 +5,7 @@
  "board": "lumina-carrier",
  "metrics": {
   "errors": 269,
-  "warnings": 188,
+  "warnings": 189,
   "by_check": {
    "check_return_path": 5,
    "check_current": 30,
@@ -23,11 +23,13 @@
    "check_backfeed": 0,
    "check_body_clash": 1,
    "check_bom_sync": 0,
+   "check_brief": 0,
    "check_calcs": 0,
    "check_cap_load": 0,
    "check_connector_fit": 0,
    "check_converter": 0,
    "check_courtyard": 105,
+   "check_crystal": 1,
    "check_ddr_timing": 0,
    "check_dru_probe": 2,
    "check_ep_paste": 12,
@@ -74,6 +76,7 @@
    "courtyard_pads": 105,
    "creepage": 34,
    "creepage_return_negative": 1,
+   "crystal_far": 1,
    "decoupler_copper": 5,
    "decoupler_ground_copper": 7,
    "decoupler_loop": 1,
@@ -116,7 +119,7 @@
  "metrics_live": null,
  "penalties": {
   "errors": 269.0,
-  "warnings": 188.0,
+  "warnings": 189.0,
   "known_answer_missed": 0.0,
   "forbidden_errors": 0.0
  },
@@ -130,7 +133,7 @@
  },
  "e2e": null,
  "_baseline": {
-  "created": "2026-12-23",
+  "created": "2026-12-24",
   "kicad_version": null
  }
 }

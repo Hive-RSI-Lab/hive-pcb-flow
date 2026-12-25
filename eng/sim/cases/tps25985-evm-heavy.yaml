@@ -1,0 +1,54 @@
+id: tps25985-evm-heavy
+block: sequence
+title: "Two TPS25985 eFuses, 12 V hot-plug, 18.47 mF and 0.37 ohm"
+doc: "TI SLVUCB8A (TPS25985EVM)"
+url: https://www.ti.com/lit/pdf/slvucb8
+schematic: "pp5-7 Fig 3-1"
+plot: "p12 Fig 5-3"
+qualifies: >-
+  TI's evaluation module guide shows it as an oscilloscope capture of the
+  built board, with the test steps beside it.
+group: find
+spec:
+  vin: 12
+  rsrc: 0.001
+  cin: 0.1e-6
+  rails:
+    - {name: out, vout: 12, linear: true, dropout: 0.02, tss: 10e-3, cout: 18.47e-3, iout: 32.43, en: {delay: 1.54e-3}, pg_delay: 0}
+notes:
+  - >-
+    Slew rate rule, fixed for all four boards before any plot was opened: the
+    data sheet's switching table where it lists the capacitor fitted, its
+    equation where not.
+  - >-
+    The table at 33 nF: 1.20 V/ms, 10 ms for 12 V, and 1.54 ms to turn on. The
+    equation gives 1.27.
+  - >-
+    Two eFuses in parallel share one DVDT capacitor and one slew rate (data
+    sheet, equation 17).
+  - >-
+    Source resistance 1 mohm, a guess: the supply is set to 100 A and wired
+    for it. It does not set the ramp.
+  - >-
+    The block has no current limit. The start-up limits are 22 to 32 A a
+    device by jumper.
+rows:
+  - key: inrush
+    kind: i_inrush
+    metric: iin_pk
+    err: -0.046465
+    meas: 54.5
+    read: 0.8
+    blind: 51.968
+    defn: >-
+      input current while the output rises, at the top of the ramp, where the load adds to it,
+      noise averaged; not the short spike when the supply first connects, A
+  - key: rise
+    kind: t_start
+    metric: out_rise
+    err: 0.10288
+    meas: 0.00745
+    read: 0.00015
+    blind: 0.0082165
+    defn: >-
+      output from 10 to 90 % of its final value, s

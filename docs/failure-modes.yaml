@@ -2074,11 +2074,11 @@ modes:
   shows: start failure
   catch: guard, short, no signals under
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: check_crystal
+    rule: crystal_far
+    level: L2
+  target_level: L2
+  gap: distance only (12 mm, Microchip's); a guard ring and signals under the crystal aren't checked. The place gate passes with the warning, place_judge doesn't
   hit_on: []
   sources:
   - '[15]'

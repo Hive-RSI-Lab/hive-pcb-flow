@@ -705,8 +705,9 @@ class Satellite:
     target_pin: tuple[str, str] | None  # (anchor_ref, pad_number) or None
     # a NESTED satellite (#431): its own anchor (`parent`, also named in
     # target_pin) is itself a satellite of the cluster - a decoupler of an
-    # IC that is a group member. It rides the cluster, slotted at its
-    # parent's pin once the parent has a slot.
+    # IC that is a group member, or a load capacitor of a crystal that is.
+    # It rides the cluster, slotted at its parent's pin once the parent has
+    # a slot.
     parent: str | None = None
 
 
@@ -723,6 +724,24 @@ class Cluster:
         return [self.anchor] + [s.ref for s in self.satellites]
 
 
+def _shared_pin(model: PlaceModel, parent: str,
+                ref: str) -> tuple[str, str] | None:
+    """The pad of `parent` that `ref` hangs on: of the nets they share, the
+    one with the fewest pads on the board, so a load capacitor's crystal line
+    wins over its ground."""
+    nets = {p.net for p in model.footprints[ref].pads if p.net}
+    pads = [p for p in model.footprints[parent].pads if p.net in nets]
+    if not pads:
+        return None
+    size = {n: 0 for n in nets}
+    for f in model.footprints.values():
+        for p in f.pads:
+            if p.net in size:
+                size[p.net] += 1
+    best = min(pads, key=lambda p: (size[p.net], p.net))
+    return parent, best.number
+
+
 def build_clusters(model: PlaceModel, decoupling: dict | None,
                    placement: dict | None, *, with_fixed: bool = False
                    ) -> tuple[list[Cluster], list[str]]:
@@ -732,7 +751,8 @@ def build_clusters(model: PlaceModel, decoupling: dict | None,
 
     A satellite of a satellite (an IC group member's decoupler) is folded
     into the top cluster as a NESTED satellite (Satellite.parent), in
-    whichever order the associations arrive (#431). A part that never moves
+    whichever order the associations arrive (#431). With no pin named it goes
+    to the parent's pad it shares a net with. A part that never moves
     (locked, board_only, placement.fixed) is never claimed as a satellite.
     with_fixed: also return a Cluster(fixed=True) for every fixed anchor
     that has satellites, so the caller can place them round it (#431);
@@ -775,8 +795,10 @@ def build_clusters(model: PlaceModel, decoupling: dict | None,
         anchor = g.get("anchor")
         if anchor and g.get("template"):
             tmpl_of[anchor] = g["template"]
+        pin = g.get("pin")
         for m in g.get("members", []):
-            claim(m, anchor, None, f"group {g.get('name', anchor)}")
+            claim(m, anchor, str(pin) if pin is not None else None,
+                  f"group {g.get('name', anchor)}")
 
     def top(ref: str) -> str:
         while ref in owner:
@@ -796,6 +818,8 @@ def build_clusters(model: PlaceModel, decoupling: dict | None,
         for s in sat_of[anchor]:
             if anchor != t:
                 s.parent = anchor
+                if s.target_pin is None:
+                    s.target_pin = _shared_pin(model, anchor, s.ref)
             members.setdefault(t, []).append(s)
     for t in members:
         members[t].sort(key=lambda s: (depth(s.ref), s.ref))

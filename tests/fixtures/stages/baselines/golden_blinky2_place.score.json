@@ -12,8 +12,10 @@
   "congestion_max": 7,
   "congestion_signal_max": 5,
   "congestion_mean_nonzero": 1.8077,
-  "violations_total": 0,
-  "by_kind": {},
+  "violations_total": 1,
+  "by_kind": {
+   "crystal_far": 1
+  },
   "decap_worst_mm": 7.0625,
   "utilization": 0.152
  },
@@ -22,14 +24,15 @@
   "hpwl_total_mm": 242.145,
   "crossings": 2.0,
   "congestion_max": 5.0,
-  "legality_violations": 0.0,
+  "legality_violations": 1.0,
   "decap_worst_mm": 7.0625
  },
- "composite": 72.36,
+ "composite": 67.36,
  "composite_inputs": "full",
  "known_answer": null,
+ "e2e": null,
  "_baseline": {
-  "created": "2026-08-06",
+  "created": "2026-12-24",
   "kicad_version": null
  }
 }

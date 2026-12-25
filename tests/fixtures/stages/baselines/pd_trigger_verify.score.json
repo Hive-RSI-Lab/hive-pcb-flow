@@ -23,11 +23,13 @@
    "check_backfeed": 0,
    "check_body_clash": 1,
    "check_bom_sync": 0,
+   "check_brief": 0,
    "check_calcs": 0,
    "check_cap_load": 0,
    "check_connector_fit": 0,
    "check_converter": 0,
    "check_courtyard": 28,
+   "check_crystal": 0,
    "check_ddr_timing": 0,
    "check_dru_probe": 0,
    "check_ep_paste": 6,
@@ -111,7 +113,7 @@
  },
  "e2e": null,
  "_baseline": {
-  "created": "2026-12-23",
+  "created": "2026-12-24",
   "kicad_version": null
  }
 }
