@@ -375,6 +375,8 @@ def check_board(bg, constraints: dict | None = None,
                 pro: dict | None = None) -> tuple[list[dict], dict]:
     nets = rq.score_board(bg, constraints, pro)["nets"]
     ok = covering(constraints, bg.nets)
+    # a net with a zone is class `plane`, whatever else it is declared
+    power = {p.get("net") for p in (constraints or {}).get("power") or []}
     violations, declared, rails, used = [], [], [], set()
     judged, unjudged = 0, []
     for n, f in nets.items():
@@ -397,7 +399,7 @@ def check_board(bg, constraints: dict | None = None,
             sev = "error" if over_cap else None
         if sev is None:
             continue
-        if not over_cap and is_rail(bg, n, f["class"]):
+        if not over_cap and (n in power or is_rail(bg, n, f["class"])):
             rails.append({"net": n, "length_mm": length, "ideal_mm": ideal})
             if sev != "error" or _plane_fed(bg, n):
                 continue
