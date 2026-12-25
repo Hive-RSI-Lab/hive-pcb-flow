@@ -10,7 +10,9 @@ one at a time and errors in number (2026-12-21); rounded corners pass:
   - each style is caught on its own synthetic board, and its look-alike that
     must NOT be caught sits on the same board         -> test_arc_*, test_angle_*,
                                                         test_jog_*, test_split_*,
-                                                        test_fold_*
+                                                        test_fold_*,
+                                                        test_square_*,
+                                                        test_neck_*
   - rounded corners and tuning bumps pass, curves do not -> test_corner_*,
                                                         test_curve_*
   - small features fail in number, per net and per board -> test_few_*,
@@ -21,6 +23,7 @@ one at a time and errors in number (2026-12-21); rounded corners pass:
 """
 from __future__ import annotations
 
+import json
 import math
 import sys
 from pathlib import Path
@@ -61,6 +64,21 @@ def _score(pcb: Path):
     return payload
 
 
+RF = {"rf": [{"net": "SIG", "z0": 50}]}      # makes SIG a fast net
+
+
+def _fast(tmp_path, extra: str, cons: dict = RF):
+    """_score with constraints, the synthetic copper on a net of its own, SIG
+    (the golden has square corners on +5V): by default an rf net."""
+    extra = extra.replace('"+5V"', '"SIG"')
+    (tmp_path / "constraints.json").write_text(json.dumps(cons),
+                                               encoding="utf-8")
+    payload, _ = check_route_style.run([
+        "--pcb", str(_board(tmp_path, extra)),
+        "--constraints", str(tmp_path / "constraints.json")])
+    return payload
+
+
 def _hits(payload, style):
     return [it for v in payload["violations"] if v["style"] == style
             for it in v["items"]]
@@ -70,15 +88,17 @@ def test_frozen_golden_is_clean():
     p = _score(BLINKY)
     assert p["status"] == "pass"
     assert p["style"] == {"segments": 79, "arcs": 0, "corners": 0,
-                          "off_angle": 0, "folds": 0, "jogs": 0, "splits": 0,
-                          "width_steps": 0, "flagged": 0, "score": 1.0}
+                          "off_angle": 0, "folds": 0, "squares": 0, "necks": 0,
+                          "square_slow": 37, "necks_slow": 0,
+                          "jogs": 0, "splits": 0, "width_steps": 0, "flagged": 0, "score": 1.0}
 
 
 def test_frozen_bb_adc_scores_exactly():
     p = _score(BB_ADC)
     assert p["style"] == {"segments": 73, "arcs": 0, "corners": 0,
-                          "off_angle": 4, "folds": 0, "jogs": 2, "splits": 0,
-                          "width_steps": 0, "flagged": 6, "score": 0.918}
+                          "off_angle": 4, "folds": 0, "squares": 0, "necks": 0,
+                          "square_slow": 3, "necks_slow": 0,
+                          "jogs": 2, "splits": 0, "width_steps": 0, "flagged": 6, "score": 0.918}
     assert {(v["style"], v["severity"]) for v in p["violations"]} == {
         ("angle", "error"), ("jog", "warning")}
     assert {v["kind"] for v in p["violations"]} == {"route_style"}
@@ -319,6 +339,119 @@ def test_fold_look_alikes_pass(tmp_path):
             + _seg((250, 320), (249.8, 320.2), 0.5, "s2"))
     p = _score(_board(tmp_path, square + obtuse + branch + fan + stub))
     assert _hits(p, "fold") == [] and p["style"]["folds"] == 0
+
+
+SQUARE_0, NECK_0 = 37, 0      # what the golden has on its slow nets
+
+
+def _square(x, y, uid, w=0.25, leg=5):
+    return (_seg((x - 5, y), (x, y), w, uid + "1")
+            + _seg((x, y), (x, y + leg), w, uid + "2"))
+
+
+def _neck(x, y, uid, narrow=0.11, wide=0.39):
+    """A trace that runs straight on from `narrow` to `wide` at (x, y)."""
+    return (_seg((x - 5, y), (x, y), narrow, uid + "1")
+            + _seg((x, y), (x + 5, y), wide, uid + "2"))
+
+
+def test_square_corner_on_a_fast_net_is_an_error_at_one(tmp_path):
+    p = _fast(tmp_path, _square(205, 300, "q", leg=3))
+    v, = p["violations"]
+    assert (v["style"], v["severity"], v["kind"], v["net"]) == (
+        "square", "error", "route_style", "SIG")
+    assert v["items"] == [{"msg": "turns 90 deg in one step",
+                           "pos": [205.0, 300.0], "uuid": "q2"}]
+    assert (p["style"]["squares"], p["style"]["square_slow"]) == (1, SQUARE_0)
+    assert p["status"] == "violations"
+
+
+def test_square_look_alikes_pass(tmp_path):
+    chamfer = (_seg((200, 300), (205, 300), uid="c1")
+               + _seg((205, 300), (206, 301), uid="c2")
+               + _seg((206, 301), (206, 306), uid="c3"))
+    tee = (_square(215, 310, "t") + _seg((215, 310), (220, 310), uid="t3"))
+    at_via = _square(225, 320, "v") + _via(225, 320, "via1")
+    # a leg shorter than the track is wide never leaves the corner
+    stub = _square(235, 330, "s", w=0.5, leg=0.3)
+    # the net's own via sits in the corner
+    filled = _square(245, 340, "f") + _via(244.7, 340.3, "via2")
+    p = _fast(tmp_path, chamfer + _corner(205, 350, 1.0) + tee + at_via
+              + stub + filled)
+    assert _hits(p, "square") == [] and p["style"]["squares"] == 0
+
+
+def test_neck_on_a_fast_net_is_an_error_at_one(tmp_path):
+    # straight on, bent by 45, and drawn wide end first
+    bent = (_seg((200, 310), (205, 310), 0.39, "b1")
+            + _seg((205, 310), (208, 313), 0.11, "b2"))
+    p = _fast(tmp_path, _neck(205, 300, "n") + bent)
+    v, = p["violations"]
+    assert (v["style"], v["severity"], v["net"]) == ("neck", "error", "SIG")
+    assert [(it["msg"], it["pos"], it["uuid"]) for it in v["items"]] == [
+        ("0.11 into 0.39 mm", [205.0, 300.0], "n1"),
+        ("0.11 into 0.39 mm", [205.0, 310.0], "b2")]
+    assert (p["style"]["necks"], p["style"]["necks_slow"]) == (2, NECK_0)
+
+
+def test_neck_look_alikes_pass(tmp_path):
+    # a teardrop zone and a plain pour of the net both fill the shoulders
+    def taper(x, y, uid, attr):
+        pts = (f"(xy {x - 0.8} {y - 0.05}) (xy {x} {y - 0.19})"
+               f" (xy {x} {y + 0.19}) (xy {x - 0.8} {y + 0.05})")
+        return (f'\t(zone (net "+5V") (layer "B.Cu") (uuid "{uid}") {attr}'
+                f' (connect_pads yes (clearance 0)) (min_thickness 0.03)'
+                f' (fill yes) (polygon (pts {pts}))'
+                f' (filled_polygon (layer "B.Cu") (pts {pts})))\n')
+    p = _fast(tmp_path, _neck(205, 300, "ok", 0.2, 0.28)         # ratio 1.4
+              + _neck(205, 310, "v") + _via(205, 310, "via1")
+              + _neck(205, 320, "d")
+              + taper(205, 320, "z1", "(attr (teardrop (type track_end)))")
+              + _neck(205, 330, "p") + taper(205, 330, "z2", ""))
+    assert _hits(p, "neck") == [] and p["style"]["necks"] == 0
+
+
+def test_square_and_neck_only_counted_on_a_slow_net(tmp_path):
+    shapes = _square(205, 300, "q") + _neck(205, 310, "n")
+    p = _score(_board(tmp_path, shapes))
+    assert p["status"] == "pass" and not p["violations"]
+    assert (p["style"]["square_slow"], p["style"]["necks_slow"]) == (
+        SQUARE_0 + 1, NECK_0 + 1)
+    assert (p["style"]["squares"], p["style"]["necks"],
+            p["style"]["flagged"]) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("cons, squares", [
+    ({"diff_pairs": [{"p": "SIG", "n": "SIG_N"}]}, 1),
+    ({"diff_pairs": [{"p": "SIG", "n": "SIG_N", "kind": "sense"}]}, 0),
+    ({"high_speed": [{"net": "SIG", "impedance_ohm": 50}]}, 1),
+    ({"high_speed": [{"net": "SIG"}]}, 0),
+    ({"diff_pairs": [], "rf": []}, 0)])
+def test_square_judged_on_the_nets_the_constraints_call_fast(
+        tmp_path, cons, squares):
+    p = _fast(tmp_path, _square(205, 300, "q"), cons)
+    assert (p["style"]["squares"], p["style"]["square_slow"]) == (
+        squares, SQUARE_0 + 1 - squares)
+
+
+def test_square_found_on_a_pair_known_by_name_unless_poured(tmp_path):
+    pair = "".join(_square(205, 300 + 10 * i, n).replace("+5V", n)
+                   for i, n in enumerate(("USB_DP", "USB_DM")))
+    p = _score(_board(tmp_path, pair))
+    assert [(v["style"], v["net"]) for v in p["violations"]] == [
+        ("square", "USB_DM"), ("square", "USB_DP")]
+    # a poured pair is a power output, not a signal
+    pour = ('\t(zone (net "USB_DP") (layer "B.Cu") (uuid "z") (fill yes)'
+            ' (polygon (pts (xy 250 250) (xy 260 250) (xy 260 260))))\n')
+    p = _score(_board(tmp_path, pair + pour))
+    assert p["violations"] == [] and p["style"]["square_slow"] == SQUARE_0 + 2
+
+
+def test_verify_all_hands_it_the_constraints():
+    spec, = [c for c in verify_all.BUILTIN_CHECKS
+             if c["name"] == "check_route_style"]
+    assert spec["args"]({"constraints": "c.json"}) == ["--constraints", "c.json"]
+    assert spec["args"]({}) == []
 
 
 def test_fold_filled_by_other_copper_of_the_net_passes(tmp_path):

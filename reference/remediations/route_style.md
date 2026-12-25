@@ -5,12 +5,13 @@ straight and 45-degree traces with rounded corners allowed, no zigzags, no
 chopped-up pieces (owner, from the g0-sense render and the 2026-12-21 review).
 
 - Emitted by: scripts/check_route_style.py via verify_all.py (`kind: "route_style"`).
-  `arc`, `angle` and `fold` findings are severity `error` and fail the verify gate until
-  fixed or waived (owner, 2026-10-08). `jog`, `split` and `width` are warnings up to 2 of them on
-  one net and layer, and an `error` past that (owner, 2026-12-21). When they add up to
+  `arc`, `angle`, `fold`, `square` and `neck` findings are severity `error` and fail the
+  verify gate until fixed or waived (owner, 2026-10-08 and 2026-12-25). `jog`, `split`
+  and `width` are warnings up to 2 of them on one net and layer, and an `error` past that (owner, 2026-12-21). When they add up to
   more than 5 % of all the pieces (and at least 10), one `board` error is raised too.
   `style` in check_route_style.json holds segments, arcs, corners, off_angle, folds,
-  jogs, splits, width_steps, flagged and `score` = 1 - flagged / tracks.
+  squares, necks, square_slow, necks_slow (the same two shapes on slow nets: counted,
+  never a finding), jogs, splits, width_steps, flagged and `score` = 1 - flagged / tracks.
 - Upstream: route_cleanup.py pass 3 (`--snap-only` in the routing stage) already rewrote
   every off-angle segment it could. Its report's `off_angle_left` says why each survivor
   stayed: `blocked` (every dogleg and Z route hits foreign copper, an edge or a keepout;
@@ -20,8 +21,8 @@ chopped-up pieces (owner, from the g0-sense render and the 2026-12-21 review).
 - Fixer domain: router   Scripts you may use: route_edit.py, kc.py, render.py,
   route_cleanup.py
 - Fields: one violation per (net, layer, style). `style` is `arc`, `angle`, `fold`,
-  `jog`, `split`, `width` or `board` (no net); every instance is an entry of `items` with
-  `pos`, a detail in `msg` (arc radius, heading in degrees, the angle a fold closes to,
+  `square`, `neck`, `jog`, `split`, `width` or `board` (no net); every instance is an
+  entry of `items` with `pos`, a detail in `msg` (arc radius, heading in degrees, the angle a fold closes to,
   jog sidestep in mm, the two widths) and the track `uuid`.
 
 ## Is it real?
@@ -38,6 +39,15 @@ chopped-up pieces (owner, from the g0-sense render and the 2026-12-21 review).
   and then goes back past it. On a fast net the notch is also a short stub of extra
   copper. Not flagged: a branch off a trace that runs on, two traces out of one pad or
   via, a notch that the net's own pour, pad, via or another track fills.
+- square: two straight pieces of a fast net turn 90 degrees in one step, with bare board
+  in the inner corner. A fast net is a differential pair (constraints `diff_pairs`, else
+  found by name), an `rf` net, or a `high_speed` net with `impedance_ohm`. The corner is
+  wider than the trace, so the impedance dips there; how much it matters grows with the
+  signal's speed. On USB at 12 Mbit/s it is about looks alone.
+- neck: a fast net's trace jumps to 1.5 times its width or more at a bare joint, with
+  square shoulders. Often a wide connector-side trace that narrows to pass the FPGA's
+  balls. Not flagged: a joint where a teardrop, a pour or any other copper of the net
+  covers a shoulder. If the board has teardrops there, check that its zones are filled.
 - jog: s1 and s3 on the same heading, joined through a short s2 at two joints with no
   pad or via, and a sidestep under max(track width, 0.25 mm). A sidestep that small does
   not clear anything, but look for a foreign pad or via next to it before you flatten it.
@@ -67,6 +77,14 @@ chopped-up pieces (owner, from the g0-sense render and the 2026-12-21 review).
    pad on another side and turn in steps of 45. route_cleanup.py doesn't fix these.
    Arc with no stated intent: replace it with straight and 45-degree legs, rounding only
    the corners between them.
+   Square: remove both pieces, then add_path the same way round with the corner cut by a
+   45-degree piece at least a trace width long. For a pair, cut both traces and measure
+   check_diffpair again: the outer trace gets longer than the inner one.
+   Neck: first ask if the wide part can be drawn at the narrow width, or the step moved
+   onto a pad or via. If neither, fill the shoulders: a small zone of the net over the
+   joint, solid pad connection, clearance 0, drawn from the wide trace's edges to the
+   narrow one's over about three times the width difference. route_teardrops.py doesn't
+   do joints between two traces, and route_edit has no op for a zone.
 4. Split: step 1's command joins these too (`splits_joined`), on every net including the
    kept ones, since the copper doesn't move. Width: remove both pieces, then add_track one
    piece from far end to far end at the net's own width.
@@ -91,7 +109,7 @@ chopped-up pieces (owner, from the g0-sense render and the 2026-12-21 review).
 ## Verify
 ```
 bin/pcb-flow route_edit --pcb boards/<ws>/kicad/<board>.kicad_pcb --ops work/fix/ops.json --out-report work/fix/edit.json
-bin/pcb-flow check_route_style --pcb boards/<ws>/kicad/<board>.kicad_pcb --out work/fix/style.json
+bin/pcb-flow check_route_style --pcb boards/<ws>/kicad/<board>.kicad_pcb --constraints boards/<ws>/kicad/constraints.json --out work/fix/style.json
 bin/pcb-flow kc drc boards/<ws>/kicad/<board>.kicad_pcb --parity --all-track-errors --refill --out work/fix/drc.json
 ```
 
