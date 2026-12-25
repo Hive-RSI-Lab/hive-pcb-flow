@@ -183,16 +183,31 @@ def gate_faults(found: dict[str, list[dict]] | None = None) -> list[tuple[str, s
     return out
 
 
+def unplanted(checks: list[dict] | None = None,
+              manifest: dict | None = None) -> list[tuple[str, str, bool]]:
+    """What no planted fault stands for, read from the lists alone: it runs no
+    check, so it takes seconds (`pcb-flow test-push` asks it before a push)."""
+    import score_checks
+    import verify_all
+    checks = verify_all.load_checks() if checks is None else checks
+    manifest = score_checks.load_manifest() if manifest is None else manifest
+    names = [c["name"] for c in checks]
+    out = [f"verify {m}: its check {rec['check']} is not in the suite"
+           for m, rec in manifest["mutants"].items()
+           if rec["check"] not in names and rec["check"] != "dfm_check"]
+    owned = {rec["check"] for rec in manifest["mutants"].values()}
+    out += [f"verify {n}: no planted fault" for n in names if n not in owned]
+    out += [f"verify {n}: {what}" for n, what in finding_kinds.gaps(checks, manifest)[0]]
+    return [("verify", line, False) for line in out]
+
+
 def verify_faults(found: dict | None = None) -> list[tuple[str, str, bool]]:
     import score_checks
     import verify_all
     checks = verify_all.load_checks()
     names = [c["name"] for c in checks]
     manifest = score_checks.load_manifest()
-    out = []
-    for m, rec in manifest["mutants"].items():
-        if rec["check"] not in names and rec["check"] != "dfm_check":
-            out.append(("verify", f"verify {m}: its check {rec['check']} is not in the suite", False))
+    out = unplanted(checks, manifest)
     jobs = score_checks.mutant_jobs(manifest, names)
     hits: list = []
     res = score_checks.score(jobs, [], 4, checks, hits=hits)
@@ -203,12 +218,6 @@ def verify_faults(found: dict | None = None) -> list[tuple[str, str, bool]]:
     for j in jobs:
         out.append(("verify", f"verify {j['item']} ({j['target']})",
                     (j["target"], j["item"]) not in missed))
-    owned = {j["target"] for j in jobs}
-    for n in names:
-        if n not in owned:
-            out.append(("verify", f"verify {n}: no planted fault", False))
-    for n, what in finding_kinds.gaps(checks, manifest)[0]:
-        out.append(("verify", f"verify {n}: {what}", False))
     return out
 
 
