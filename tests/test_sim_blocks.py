@@ -392,20 +392,23 @@ def test_an_ldo_feeding_a_filter_inductor_is_an_ldo(tmp_path, snub, topology,
         [("U1", topology, out)], skipped
 
 
-def test_the_output_cap_is_what_bias_and_a_small_swing_leave(tmp_path):
+def test_an_output_cap_with_no_ac_figure_gets_the_dc_bias_loss_alone(
+        tmp_path):
     """A ceramic on the output reaches the block derated (its cout is
-    documented so) and the report says by how much and which part of it is
-    assumed; an electrolytic keeps its nameplate."""
+    documented so) and the report says by how much, and that its loss at
+    small ripple is not counted: an assumed 0.77 for every part put nine
+    measured bucks further off (eng/sim/MEASURED.md). An electrolytic keeps
+    its nameplate."""
     regs, skipped = _regs(tmp_path, BOARD)
     p = {r["ref"]: r for r in regs}["U1"]
     want = 22e-6 * mlcc.bias_fraction(22e-6, "0805", p["p"]["vout"], "X5R",
                                       rated_v=10.0)
     assert p["cout_dc"] == pytest.approx(want), skipped
-    assert p["p"]["cout"] == pytest.approx(want * mlcc.AC_10MV_TYP)
+    assert p["p"]["cout"] == pytest.approx(want)
     assert p["cout_dc"] < 0.75 * 22e-6
     assert "nameplate derated" in p["cout_src"]
     said = "; ".join(sim_blocks.regulator_spec(p)["assumed"])
-    assert "0.77 assumed for C3 (no maker's curve" in said
+    assert "not counted for C3 (no maker's curve" in said
     elec = [x if x[0] != "C3" else ("C3", "220uF", "CP_Elec_8x10", x[3])
             for x in BOARD]
     regs, _ = _regs(tmp_path, elec)
@@ -434,15 +437,12 @@ def test_a_part_in_the_table_brings_its_makers_dc_and_ac_curve(
     assert r["p"]["cout"] == pytest.approx(nom * bias * ac), skipped
     assert r["cout_dc"] == pytest.approx(nom * bias)
     assert "maker's curve for C3" in r["cout_src"]
-    assert "assumed" not in r["cout_src"]
+    assert "not counted" not in r["cout_src"]
 
 
-def test_the_assumed_ac_loss_is_the_tables_mean_and_class_2_only():
-    known = [r["ac_10mv"] for r in mlcc.load_table() if r.get("ac_10mv")]
-    assert mlcc.AC_10MV_TYP == pytest.approx(sum(known) / len(known),
-                                             abs=0.01)
-    assert mlcc.ac_fraction("class2", "NOSUCH") == (mlcc.AC_10MV_TYP,
-                                                    "assumed")
+def test_only_a_part_with_its_makers_figure_loses_to_a_small_swing():
+    assert mlcc.ac_fraction("class2", "CL32A476MPJNNNE") == (0.794, "table")
+    assert mlcc.ac_fraction("class2", "NOSUCH") == (1.0, "unknown")
     for kind in ("class1", "electrolytic", "tantalum", "film", "unknown"):
         assert mlcc.ac_fraction(kind, "CL32A476MPJNNNE") == (1.0, "none")
 
@@ -973,10 +973,8 @@ def test_the_sequence_counts_every_output_capacitor(tmp_path):
     seq = sim_blocks.sequence_spec(bd, regs, [])
     r = next(r for r in regs if r["out"] == "+3V3")
     rail = next(r for r in seq["p"]["rails"] if r["name"] == "+3V3")
-    # C2 without the small-AC loss the loop's `cfast` has: charging a rail
-    # swings it by volts, and too little capacitance hides inrush
     assert rail["cout"] == r["cout_dc"] == pytest.approx(
-        22e-6 + r["p"]["cfast"] / mlcc.AC_10MV_TYP)
+        22e-6 + r["p"]["cfast"])
     assert rail["cout"] > 25e-6
 
 

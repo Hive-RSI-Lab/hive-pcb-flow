@@ -1,0 +1,100 @@
+"""route_spot: a boxed-in pin gets out when the track round it can move, and
+the .kicad_dru's own hole spacing for two vias (no KiCad)."""
+from __future__ import annotations
+
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+from shapely.geometry import Point, box
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "tests"))
+sys.path.insert(0, str(REPO / "scripts"))
+sys.path.insert(0, str(REPO / "scripts" / "lib"))
+import geom  # noqa: E402
+import route_finish as rf  # noqa: E402
+import route_spot as rs  # noqa: E402
+from test_route_finish import DRU, _board, _pad, _pair, _seg  # noqa: E402
+
+VIA_DRU = DRU + """(rule "via_holes"
+	(constraint hole_to_hole (min 0.2mm))
+	(condition "A.Type == 'via' && B.Type == 'via'")
+)
+"""
+needs_cc = pytest.mark.skipif(not shutil.which("cc"), reason="no C compiler")
+
+
+def _boxed_in(tmp_path):
+    """SIG's pad inside a ring that OTH and OTH2 close on one layer; it can
+    only reach its other pad if OTH2 goes round another way."""
+    return _board(tmp_path, "".join((
+        _pad("U1", 10, 15, "SIG"), _pad("U2", 22, 15, "SIG"),
+        _pad("R1", 10, 9, "OTH"), _pad("R2", 10, 21, "OTH"),
+        _pad("R3", 11.2, 9, "OTH2"), _pad("R4", 11.2, 21, "OTH2"),
+        _seg(10, 9, 6, 9, .2, "F.Cu", "OTH", "a1"),
+        _seg(6, 9, 6, 21, .2, "F.Cu", "OTH", "a2"),
+        _seg(6, 21, 10, 21, .2, "F.Cu", "OTH", "a3"),
+        _seg(11.2, 9, 14, 9, .2, "F.Cu", "OTH2", "b1"),
+        _seg(14, 9, 14, 21, .2, "F.Cu", "OTH2", "b2"),
+        _seg(14, 21, 11.2, 21, .2, "F.Cu", "OTH2", "b3"))))
+
+
+def _spot(pcb, movable):
+    bg = geom.BoardGeom.from_file(pcb)
+    opens = {"SIG": [_pair("SIG", (10, 15), (22, 15))]}
+    return rs.Spot(bg, rf.board_rules(pcb, bg), box(2, 2, 28, 28).bounds,
+                   ["F.Cu"], 0.1, movable, opens, log=lambda s: None)
+
+
+@needs_cc
+def test_a_boxed_in_pin_gets_out_when_the_ring_can_move(tmp_path):
+    sp = _spot(_boxed_in(tmp_path), {"b1", "b2", "b3"})
+    assert sp.solve(["SIG"], 40, float("inf")) == []
+    assert not sp.failed and not sp.conflicts()
+    assert set(sp.ops) == {"SIG", "OTH2"}
+    for net, ends in (("SIG", ((10, 15), (22, 15))),
+                      ("OTH2", ((11.2, 9), (11.2, 21)))):
+        for end in ends:                    # each new route is on its pads
+            pad = Point(end).buffer(0.5, cap_style="square")
+            assert any(it.shape.intersects(pad) for it in sp.items[net])
+
+
+@needs_cc
+def test_copper_that_stays_is_a_wall_and_is_named(tmp_path):
+    sp = _spot(_boxed_in(tmp_path), set())
+    sp.solve(["SIG"], 5, float("inf"))
+    assert sp.failed == {"SIG": 1} and not sp.ops["SIG"]
+    assert any(k.startswith("OTH") for k in sp.boxed("SIG", reach=5.0))
+
+
+def test_window_opens_wants_both_ends_inside():
+    drc = {"violations": [
+        {"source": "unconnected", "net": net,
+         "items": [{"pos": a}, {"pos": b}]}
+        for net, a, b in (("IN", [1, 1], [8, 8]), ("OUT", [1, 1], [12, 8]),
+                          ("NOPOS", [1, 1], None))]}
+    win = box(0, 0, 9, 9)
+    assert list(rs.window_opens(drc, win, None)) == ["IN"]
+    assert rs.window_opens(drc, win, {"OUT"}) == {}
+
+
+def test_two_vias_take_the_dru_files_own_hole_spacing(tmp_path):
+    pcb = _board(tmp_path, _pad("U1", 5, 5, "SIG"), dru=VIA_DRU)
+    rules = rf.board_rules(pcb, geom.BoardGeom.from_file(pcb))
+    via, pad = (type("I", (), {"kind": k})() for k in ("via", "pad"))
+    assert rules.hole_to_hole == 0.5
+    assert rules.h2h() == rules.h2h(via) == rules.h2h(via, via) == 0.2
+    assert rules.h2h(pad) == rules.h2h(via, pad) == 0.5
+
+
+def test_no_via_rule_or_a_later_floor_keeps_the_general_spacing():
+    assert rf.dru_via_hole_to_hole("") is None
+    assert rf.dru_via_hole_to_hole(DRU) is None
+    assert rf.dru_via_hole_to_hole(VIA_DRU) == 0.2
+    floor = '(rule "last"\n\t(constraint hole_to_hole (min 0.4mm))\n)\n'
+    assert rf.dru_via_hole_to_hole(VIA_DRU + floor) is None
+    one_net = VIA_DRU.replace("B.Type == 'via'",
+                              "B.Type == 'via' && A.NetName == 'SIG'")
+    assert rf.dru_via_hole_to_hole(one_net) is None

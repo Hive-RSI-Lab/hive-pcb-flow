@@ -106,6 +106,7 @@ FIXER_HINTS = {
     "rating_no_datasheet_read": "parts",
     "rating_listing_disagrees": "parts",
     "rating_over_clamp": "schematic",
+    "ldo_reverse_path": "schematic",
     "driver_uvlo_margin": "schematic",
     "connector_rate_low": "parts", "connector_rate_unread": "parts",
     "reset_threshold_in_range": "schematic",

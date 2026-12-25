@@ -237,9 +237,9 @@ weighed like any other report:
   capacitor's ESR comes from `ldo_caps` in constraints, its parts data or
   its value text (`22uF 16V ESR 0.8ohm`); with none of them the load step
   and phase margin are "reported, not judged". An output ceramic counts what DC
-  bias and a 10 mV swing leave of it: the maker's curves for a part in
-  `reference/mlcc_dcbias.yaml`, else a generic curve and an assumed 0.77, and
-  the report names which. `reports/sim_blocks.json` gives each
+  bias and a 10 mV swing leave of it, by the maker's curves, for a part in
+  `reference/mlcc_dcbias.yaml`. Any other gets a generic DC-bias curve and no
+  loss for the swing, and the report names which. `reports/sim_blocks.json` gives each
   block's margins; a failed bound is a finding, never a veto (exit 0).
   The physics is in `eng/sim/` (see eng/sim/README.md).
 - `scripts/sim_inrush.py --workspace <ws>`: the board's load switches
@@ -361,6 +361,8 @@ by over 10 % gets a `rating_listing_disagrees` warning that says which number th
 check used; `listing_survey.py <boards> [--corpus DIR] [--sample FILE]` measures the rate by
 part class. A connector's listed voltage is often its dielectric withstand (1000 V AC), not its
 rating (250 V), and LCSC sometimes serves another maker's PDF: read the rating row on the part's own sheet. Stock older than 72 h reads unknown, so re-run `stock_check.py --workspace <ws>` before the order.
+`check_ratings` also warns `ldo_reverse_path` for an LDO whose VOUT limit follows VIN, with more
+than 10 times as much capacitance on its output as on its input and no diode from output to input.
 On a rail a unidirectional TVS holds (or a constraints `voltages` entry gives a `clamp_v`),
 `check_ratings` judges each part at the TVS's breakdown max and at its clamping voltage, not at
 the rail's nominal, and warns `rating_over_clamp` for a part the surge can break: pick a TVS whose

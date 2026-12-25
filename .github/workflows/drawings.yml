@@ -1,0 +1,33 @@
+name: drawings
+# scripts/schem_compare.py: every board in reference/schem_compare.yaml drawn with the layout
+# from the base branch and with the PR's, both linted. Red when a sheet got worse on any count
+# and the PR's `accept` list does not name it with a reason. A change that no layout file sees
+# draws nothing and is done in seconds.
+on:
+  pull_request:
+    paths:
+      - "scripts/**"
+      - "reference/**"
+      - "eng/**"
+      - ".github/actions/hwde-tools/**"
+      - ".github/workflows/drawings.yml"
+concurrency:
+  group: drawings-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  drawings:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      HIVE_TOOLS: ${{ github.workspace }}/../tools
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2   # HEAD^1: the base branch as the PR would land on it
+      - uses: ./.github/actions/hwde-tools
+      - name: no sheet got worse (scripts/schem_compare.py)
+        shell: bash
+        run: bin/hwde schem_compare --base HEAD^1

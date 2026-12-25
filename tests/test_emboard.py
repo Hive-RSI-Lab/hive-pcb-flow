@@ -832,6 +832,11 @@ def test_cli_board_deck_only(tmp_path):
     assert (out / "port0" / "deck.xml").exists() and not (out / "port1").exists()
     w = json.loads((out / "port0" / "where.json").read_text())
     assert w["ports"][0]["w"] == pytest.approx(W50, abs=1e-3) and w["floor"] == "pec"
+    # a lossy deck is written too: eb.deck takes no feed_alpha, which is the run's
+    rc = sim_solve.main(["board", "--pcb", str(pcb), "--region", ",".join(map(str, reg)),
+                         "--port", "0,10,-x", "--port", "30,10,+x", "--symmetric", "--loss", "deck",
+                         "--deck-only", str(tmp_path / "lossy"), "--json"])
+    assert rc == 0 and "Lorentz" in (tmp_path / "lossy" / "port0" / "deck.xml").read_text()
 
 
 # ---------------------------------------------------------------- live

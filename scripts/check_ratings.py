@@ -1642,6 +1642,8 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
     diodes = {b["ref"]: d for b in board
               if (d := diode_reverse(b, exts.get(b["lcsc"]),
                                      bom_by_lcsc.get(b["lcsc"]), netfns))}
+    ldo_not_judged: list[str] = []
+    ldo_reverse_path(board, exts, bom_by_lcsc, diodes, emit, ldo_not_judged)
     clamp_not_judged: list[str] = []
     levels = connector_levels(board, exts, constraints)
     bounds, clamp_power = unstated_net_bounds(
@@ -2185,7 +2187,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                  f"{' ...' if len(pins) > 6 else ''})"
                  for net, pins in sorted(unknown_rails.items())]
              + no_volts_lines(need_volts, no_volts)
-             + clamp_not_judged + fb_ctx["not_judged"]
+             + clamp_not_judged + fb_ctx["not_judged"] + ldo_not_judged
              + uvlo_facts["not_judged"]
              + lane_facts["not_judged"]
              + [no_row[r] for r in sorted(no_row)],
@@ -2458,6 +2460,92 @@ EXT_FIXED_RE = re.compile(r"\bfixed\s+(\d+(?:\.\d+)?)\s*V\b|"
 
 REG_REF_RE = re.compile(r"^(?:U|VR|IC)\d")
 REG_ROW_TEXT = ("category", "description", "name", "value", "role")
+
+
+LINEAR_RE = re.compile(r"\bLDO\b|linear.{0,20}regulator|low.?dropout", re.I)
+# output capacitance over this many times the input's holds VOUT up after VIN
+# has fallen (1 uF in, 10 uF out is an ordinary datasheet circuit)
+LDO_COUT_PER_CIN = 10
+
+
+def ldo_reverse_path(board: list, exts: dict, bom_by_lcsc: dict, diodes: dict,
+                     emit, not_judged: list) -> None:
+    """A linear regulator whose datasheet limits VOUT to VIN plus a little,
+    with far more capacitance after it than before it and no diode from
+    output to input (#2098)."""
+    for b in sorted(board, key=lambda x: x["ref"]):
+        ext = exts.get(b["lcsc"]) or {}
+        bom = bom_by_lcsc.get(b["lcsc"]) or {}
+        text = " ".join([str(ext.get("description") or "")]
+                        + [str(bom.get(k) or "") for k in REG_ROW_TEXT])
+        if not (REG_REF_RE.match(b["ref"]) and LINEAR_RE.search(text)):
+            continue
+        pins = {p["pin"]: str(p["name"]).upper()
+                for p in ext.get("pinout") or []}
+        vin = [n for n, name in pins.items() if re.match(r"^V?IN\d?$|^VI$", name)]
+        vout = [n for n, name in pins.items() if re.match(r"^V?OUT\d?$|^VO$", name)]
+        src = {b["pads"].get(n) for n in vin} - {None}
+        dst = {b["pads"].get(n) for n in vout} - {None}
+        if not ext:
+            not_judged.append(f"{b['ref']}: linear regulator with no "
+                              "extraction, so its output-above-input "
+                              "limit is unknown")
+            continue
+        if not vin or not vout:
+            not_judged.append(f"{b['ref']}: input or output pin not "
+                              "recognised, so reverse current from its output "
+                              "was not judged")
+            continue
+        if len(src) != 1 or len(dst) != 1 or src == dst:
+            continue
+        (net_in,), (net_out,) = src, dst
+        ratings = part_ratings(ext)
+        rows = [r for n in vout
+                for r in ratings.get(n, {}).get(("voltage", "abs"), [])]
+        if not rows:
+            not_judged.append(f"{b['ref']}: no VOUT rating row, so reverse "
+                              "current from its output was not judged")
+            continue
+        names = {pins[n] for n in vin}
+        limited = [r for r in rows
+                   if (isinstance(r["hi"], tuple) and r["hi"][0].upper() in names)
+                   or str(r["ref"] or "").upper() in names]
+        if not limited:
+            continue  # VOUT's limit does not follow VIN
+        if any(b2["pads"][d["a"]] == net_out and b2["pads"][d["k"]] == net_in
+               for b2 in board if (d := diodes.get(b2["ref"]))):
+            continue
+        caps = {net_in: 0.0, net_out: 0.0}
+        unread = []
+        for c in board:
+            nets = list(c["pads"].values())
+            if not re.match(r"^C\d", c["ref"]) or len(nets) != 2:
+                continue
+            for a, z in (nets, nets[::-1]):
+                if a in caps and is_ground(z):
+                    row = bom_by_lcsc.get(c["lcsc"]) or {}
+                    f = engcalc.part_value(c.get("value") or row.get("value"), "C")
+                    if f is None:
+                        unread.append(c["ref"])
+                    else:
+                        caps[a] += f
+        if unread:
+            not_judged.append(f"{b['ref']}: no value read for "
+                              f"{', '.join(sorted(unread))}, so reverse current "
+                              "from its output was not judged")
+            continue
+        cin, cout = caps[net_in], caps[net_out]
+        if cout <= LDO_COUT_PER_CIN * cin * (1 + 1e-9):
+            continue
+        hi = limited[0]["hi"]
+        over = f"VIN+{hi[1]:g} V" if isinstance(hi, tuple) else "its rated margin"
+        emit("ldo_reverse_path", "warning", b["ref"], net_out,
+             f"{b['ref']}: VOUT may not exceed {over}, {net_out} holds "
+             f"{cout * 1e6:g} uF against {cin * 1e6:g} uF on {net_in}, and no "
+             "diode runs from output to input. If the input drops or is "
+             "hot-plugged, current flows back through the regulator. Add a "
+             "Schottky (anode on the output) or use a part with reverse "
+             "protection", pins=[f"{b['ref']}.{n}" for n in vout])
 
 
 def is_regulator(b: dict, bom: dict | None) -> bool:
