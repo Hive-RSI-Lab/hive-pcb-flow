@@ -303,7 +303,8 @@ def test_through_via_route_merges_its_close_layer_changes():
     warning. Both layer changes now happen at the first via and the hop
     rides the next layer; where that layer is shut along the hop, the
     spacing check names the second via so the search goes round it."""
-    rules = SimpleNamespace(spans=[], hole_to_hole=0.25, margin=0.02)
+    rules = SimpleNamespace(spans=[], hole_to_hole=0.25, margin=0.02,
+                            h2h=lambda *_: 0.25)
     # 0.1 mm cells, 0.3 mm drill: vias 0.2 mm apart are 0.1 mm hole to hole
     hop = [(0, 0, 0), (1, 0, 0), (1, 0, 1), (2, 0, 1), (3, 0, 1),
            (3, 0, 0), (4, 0, 0), (4, 1, 0)]
