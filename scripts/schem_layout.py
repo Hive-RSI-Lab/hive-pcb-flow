@@ -9781,6 +9781,7 @@ def _gather_islands(path: Path, top: Path, before) -> int:
                 labels.append((m.group(1), cell((float(m.group(2)), float(m.group(3))))))
         spec.append((k, cells, labels))
     plan = _gather_plan(spec, anchors=anchors)
+    import time as _t, sys as _s; print("PLAN", path.name, len(groups), len(plan or []), round(_t.time()), file=_s.stderr, flush=True)
     if not plan:
         return 0
     # each move is kept only if the sheet still checks: one whose name
@@ -9815,7 +9816,8 @@ def _gather_islands(path: Path, top: Path, before) -> int:
             if new is None:
                 continue
             path.write_text(new, encoding="utf-8")
-            if worse(skip):
+            _w = worse(skip); print("TRY", path.name, len(skip), k, d, _w, round(_t.time()), file=_s.stderr, flush=True)
+            if _w:
                 path.write_text(cur, encoding="utf-8")
                 continue
             kept += 1
@@ -11814,10 +11816,6 @@ def _redraw_once_whole(path: Path, top: Path, before, base: int, site: bool) -> 
     if diff:
         raise LayoutError(f"netlist changed: {len(diff)} nets, first: {diff[:3]}")
     rep = {"status": "redrawn", **rep}
-    drawn = path.read_text(encoding="utf-8")
-    at = drawn.find('(label "LED"')
-    if at >= 0:
-        path.write_text(drawn[:at] + drawn[at:].replace(" bottom)", ")", 1), encoding="utf-8")
     if site and (rep.get("labelled_nets") or rep.get("power_path")):
         # the site's copy only: the block layout ties a chain that
         # crosses blocks by labels alone (pd-trigger's HV divider

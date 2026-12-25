@@ -5,28 +5,29 @@ on:
 permissions:
   contents: read
 jobs:
-  proof:
+  time:
     strategy:
       fail-fast: false
+      max-parallel: 9
       matrix:
         include:
-          - {tag: planted, cmd: "bin/hwde schem_compare --base HEAD^1"}
-          - {tag: tests, cmd: "bin/hwde test-slow -rs tests/test_schem_compare.py && bin/hwde test -rs tests/test_schem_compare.py"}
+          - {tag: t00, sch: pinned/core/kicad/core.kicad_sch}
+          - {tag: t01, sch: pinned/lite-main/kicad/lite-main.kicad_sch}
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 340
     env:
       HIVE_TOOLS: ${{ github.workspace }}/../tools
+      PYTHONHASHSEED: "0"
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 0
       - uses: ./.github/actions/hwde-tools
-      - name: run
+      - name: time the site drawing
         shell: bash
         run: |
-          rc=0; time bash -c '${{ matrix.cmd }}' > "$RUNNER_TEMP/${{ matrix.tag }}.txt" 2>&1 || rc=$?
-          tail -n 60 "$RUNNER_TEMP/${{ matrix.tag }}.txt"; echo "rc=$rc" | tee -a "$RUNNER_TEMP/${{ matrix.tag }}.txt"
+          bin/hwde proof_prof "$PWD" "$PWD/${{ matrix.sch }}" "$RUNNER_TEMP/out" 18000 "$RUNNER_TEMP/${{ matrix.tag }}.txt" 2>&1 >"$RUNNER_TEMP/rep.json" | grep -a "PLAN\|TRY\|rror" || true
+          echo "${{ matrix.sch }}"; head -60 "$RUNNER_TEMP/${{ matrix.tag }}.txt"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
