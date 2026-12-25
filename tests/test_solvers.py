@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -55,6 +57,67 @@ def test_command_runs_through_the_image_loader(tmp_path, monkeypatch):
     assert argv[3:] == [str(t / solvers.TOOLS["openems"][0]), "deck.xml"]
     assert env["OPAL_PREFIX"] == str(t / "usr")
     assert env["OMPI_MCA_ess_singleton_isolated"] == "1"
+
+
+@pytest.fixture
+def fresh_own_net():
+    solvers.own_net.cache_clear()
+    yield
+    solvers.own_net.cache_clear()
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_mpirun_starts_in_a_loopback_only_network(tmp_path, monkeypatch, capsys, fresh_own_net, allowed):
+    t = _fake_tree(tmp_path)
+    exe = t / solvers.TOOLS["palace"][0]
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    exe.write_text("")
+    bwrap = tmp_path / "bin" / "bwrap"
+    bwrap.parent.mkdir()
+    bwrap.write_text(f"#!/bin/sh\nexit {0 if allowed else 1}\n")
+    bwrap.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bwrap.parent))
+    argv, _ = solvers.mpi_command("palace", ["c.json"], 2, t)
+    argv2, _ = solvers.mpi_command("palace", ["c.json"], 2, t)
+    ld = argv.index(str(t / "lib64/ld-linux-x86-64.so.2"))
+    assert argv == argv2 and argv[ld + 3] == str(t / "usr/bin/orterun")
+    assert argv[:ld] == ([str(bwrap), *solvers.OWN_NET] if allowed else [])
+    # refused: it still runs, and says once that the ports are open
+    assert capsys.readouterr().err.count("listens on every interface") == (0 if allowed else 1)
+
+
+def _at_work_in(d: Path) -> list[str]:
+    """The processes whose working folder is `d`."""
+    out = []
+    for p in Path("/proc").glob("[0-9]*"):
+        try:
+            if os.readlink(p / "cwd") == str(d):
+                out.append(p.name)
+        except OSError:
+            pass
+    return out
+
+
+def test_own_net_has_only_loopback_and_a_kill_leaves_nothing(tmp_path, fresh_own_net):
+    if not solvers.own_net():
+        pytest.skip("bwrap can't make a network here")
+    code = ("import os, socket, time; "
+            "print(os.readlink('/proc/self/ns/net'), [n for _, n in socket.if_nameindex()], "
+            "sep='|', flush=True); time.sleep(60)")
+    p = subprocess.Popen([*solvers.own_net(), sys.executable, "-c", code], cwd=tmp_path,
+                         stdout=subprocess.PIPE, text=True)
+    try:
+        net, names = p.stdout.readline().strip().split("|")
+        assert names == "['lo']" and net != os.readlink("/proc/self/ns/net")
+        assert _at_work_in(tmp_path)
+    finally:
+        p.kill()     # what subprocess.run does at its time limit
+        p.wait()
+        p.stdout.close()
+    end = time.monotonic() + 10
+    while _at_work_in(tmp_path) and time.monotonic() < end:
+        time.sleep(0.1)
+    assert not _at_work_in(tmp_path)
 
 
 def _front(tmp_path, monkeypatch, tools) -> Path:
@@ -320,6 +383,28 @@ def test_live_solver_validates(name):
 def test_live_palace_validates():
     c = sim_solve.validate({"palace_cavity"})["cases"][0]
     assert c["status"] == "pass", c
+
+
+@live
+def test_live_palace_ranks_agree_in_a_network_of_their_own(tmp_path, fresh_own_net):
+    if not solvers.own_net():
+        pytest.skip("bwrap can't make a network here")
+    ref = em.cavity_modes(40, 30, 20, 4)
+    (tmp_path / "box.geo").write_text(em.box_mesh_geo(40, 30, 20, size=6.0))
+    solvers.run("gmsh", ["box.geo", "-3", "-o", "box.msh"], cwd=tmp_path, timeout=1200)
+    (tmp_path / "c.json").write_text(json.dumps(em.palace_eigen_config("box.msh", 4, ref[0] * 0.9)))
+    argv, env = solvers.mpi_command("palace", ["c.json"], 2)
+    # two at once: each has its own network and shares /dev/shm with the other
+    jobs = []
+    for d in (tmp_path / "a", tmp_path / "b"):
+        d.mkdir()
+        for f in ("box.msh", "c.json"):
+            (d / f).write_bytes((tmp_path / f).read_bytes())
+        with open(d / "log", "w") as log:
+            jobs.append((d, subprocess.Popen(argv, cwd=d, env=env, stdout=log, stderr=subprocess.STDOUT)))
+    for d, p in jobs:
+        assert p.wait(timeout=800) == 0, (d / "log").read_text()[-600:]
+        assert em.palace_eigs(d / "postpro")[:4] == pytest.approx(ref, rel=0.005)
 
 
 @live

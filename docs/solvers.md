@@ -79,7 +79,11 @@ machine.
 - **MPI.** Xyce and Palace are Open MPI programs. `OPAL_PREFIX=$T/usr` and
   `OMPI_MCA_ess_singleton_isolated=1` let them start as a single rank
   without spawning `orted`. hwloc warns that `/sys` is missing (the
-  sandbox), which is harmless.
+  sandbox), which is harmless. Several ranks go through
+  `solvers.mpi_command`. `mpirun` listens on every interface, and
+  `oob_tcp_if_include` doesn't stop it, so it runs under
+  `bwrap --unshare-net`: a network with only loopback in it. Where `bwrap` is
+  missing or refused, it says so once and runs without.
 - **Heavy.** `bin/pcb-flow` runs `sim_solve` under `hive heavy`, one heavy
   job on the machine at a time. Palace and the thermal cases take seconds;
   openEMS takes minutes.
