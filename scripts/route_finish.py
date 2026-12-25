@@ -157,6 +157,8 @@ class Rules:
     spans: list = field(default_factory=list)   # the HDI build's (#477)
     span_hole_clearance: float = 0.15
     span_hole_to_hole: float = 0.24
+    via_hole_to_hole: float | None = None   # the .kicad_dru's own figure for
+    #                                         two vias (dru_via_hole_to_hole)
     copper: list = field(default_factory=list)
     via_in_pad_refs: frozenset = frozenset()   # refs whose own-net SMD pads
     #                                          take a via (filled + capped)
@@ -226,6 +228,14 @@ class Rules:
             return self.clr(a.net, b.net)
         return self.pair.value(a, b)[0] + self.margin
 
+    def h2h(self, *others) -> float:
+        """Hole edge to hole edge between a new via and these items, or
+        another new via when none is named."""
+        v = self.via_hole_to_hole
+        if v is None or any(o.kind != "via" for o in others):
+            return self.hole_to_hole
+        return v
+
     def held_by(self, net: str) -> str:
         """The rule a net's clearance floor comes from, or ''."""
         return self.net_clearance_rule.get(net, "")
@@ -236,6 +246,24 @@ class Rules:
 VIA_ONLY = "A.Type == 'via'"
 VIA_CONSTRAINTS = ("via_diameter", "hole_size", "annular_width")
 KICAD_ANNULAR = 0.1
+
+
+def dru_via_hole_to_hole(dru_text: str) -> float | None:
+    """What a .kicad_dru holds two vias' holes apart by, when it says so for
+    vias alone: A.Type == 'via' && B.Type == 'via' and nothing else. JLC drills
+    vias closer together than pads (0.2 against 0.45 mm)."""
+    import route_critical as rc
+    out = None
+    for r in rc.parse_dru_rules(dru_text) if dru_text else []:
+        if r["constraint"] != "hole_to_hole" or r["min_mm"] is None:
+            continue
+        if not r["condition"]:
+            out = None                  # a later floor holds every pair again
+        elif re.fullmatch(r"\s*A\.Type\s*==\s*'via'\s*&&"
+                          r"\s*B\.Type\s*==\s*'via'\s*",
+                          r["condition"], re.I):
+            out = r["min_mm"]
+    return out
 
 
 def board_rules(pcb: Path, bg: geom.BoardGeom, *, min_width: float = 0.2,
@@ -313,6 +341,7 @@ def board_rules(pcb: Path, bg: geom.BoardGeom, *, min_width: float = 0.2,
             pro_rules.get("min_hole_clearance", KICAD_HOLE_CLEARANCE))),
         hole_to_hole=max(base.get("hole_to_hole", 0.0), float(
             pro_rules.get("min_hole_to_hole", KICAD_HOLE_TO_HOLE))),
+        via_hole_to_hole=dru_via_hole_to_hole(dru_text),
         edge_clearance=base.get("edge_clearance", floors["edge_clearance"]),
         min_width=max(min_width, floors["track_width"]),
         track_floor=max(floors["track_width"], base.get("track_width", 0.0)),
@@ -1513,7 +1542,7 @@ def build_grid(obs: Obstacles, rules: Rules, net: str, side_a: dict,
                           *args)
                 if m:
                     vblk[m[0]] |= m[1]
-            m = _mask(it.hole, rules.hole_to_hole + via_drill / 2
+            m = _mask(it.hole, rules.h2h(it) + via_drill / 2
                       + rules.margin, *args)
             if m:
                 vblk[m[0]] |= m[1]
@@ -2153,7 +2182,7 @@ def too_close_via(gr: Grid, path: list, rules: Rules) -> tuple | None:
     if any(q[2] == -1 for q in path):
         return None
     path = _merged(gr, path, rules)
-    lim = rules.span_hole_to_hole if rules.spans else rules.hole_to_hole
+    lim = rules.span_hole_to_hole if rules.spans else rules.h2h()
     vias = []
     for (i, j, k), (i2, j2, k2) in zip(path, path[1:]):
         if k != k2:
@@ -2176,7 +2205,7 @@ def _merged(gr: Grid, path: list, rules: Rules) -> list:
             path, (SAME_NET_HOLE_MM + rules.via_floor[1]) / gr.g,
             lambda run, k2: _can_move_run(gr, run, k2))
     return _drop_bounces(merge_close_vias(
-        path, (rules.hole_to_hole + gr.via[1]) / gr.g,
+        path, (rules.h2h() + gr.via[1]) / gr.g,
         lambda run, k2: not any(gr.blk[k2][y * gr.nx + x]
                                 for x, y, _ in run)))
 
@@ -2868,7 +2897,7 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
                             and d < rules.item_clr(m, it)) or (
                             it.hole is not None and m.hole is not None
                             and it.hole.distance(m.hole)
-                            < rules.hole_to_hole + rules.margin)
+                            < rules.h2h(it) + rules.margin)
                             for m in mine):
                         if it.locked:
                             # a person fixed it in place (#664): no rip

@@ -291,7 +291,7 @@ xvfb=
 # 10-28 ten pcb-flow suites and freerouting at once took a 20-core load to 137.
 # Not when it is already inside one (check-all's gates, a test that runs
 # pcb-flow) or the hive at hand has no `hive heavy` (it replaced `hive agent
-# heavy` on 10-30): then it runs bare.
+# heavy` on 10-30): then H2's `heavy` if there is one, else it runs bare.
 heavy=
 lease() {
 	[ -n "$heavy" ] && [ -z "${HWDE_HEAVY_HELD:-}" ] && command -v hive >/dev/null 2>&1 &&
@@ -303,6 +303,16 @@ x() {
 		export HWDE_HEAVY_HELD=1
 		exec hive heavy --what "$heavy" --patience 10m -- "$@"
 	fi
+	# H2 has no `hive heavy`; its `heavy` queues the job under a memory cap
+	# (app-h2jobs.slice). Only the long whole-module runs go there: its queue
+	# can be hours long. Inside that queue already: don't ask twice.
+	case $heavy in "pcb-flow test "* | "pcb-flow check-all "* | "pcb-flow score "*)
+		if [ -z "${HWDE_HEAVY_HELD:-}" ] && command -v heavy >/dev/null 2>&1 &&
+			! grep -qE 'app-h2(jobs|quick)\.slice' "${H2_HEAVY_CGROUP_FILE:-/proc/self/cgroup}" 2>/dev/null; then
+			export HWDE_HEAVY_HELD=1
+			exec heavy "$@"
+		fi ;;
+	esac
 	[ -n "$heavy" ] && export HWDE_HEAVY_HELD=1
 	exec "$@"
 }
@@ -441,7 +451,7 @@ check)
 	esac
 	# The scripts that run KiCad over a whole board, the router or a sim.
 	case $s in
-	route_auto | route_critical | route_escape | route_tune | place_anneal | part_repair | gate | verify_all | bench | render | sim_run | sim_si | sim_solve | sim_blocks | fab_export)
+	route_auto | route_critical | route_escape | route_tune | place_anneal | part_repair | gate | verify_all | bench | render | schem_compare | sim_run | sim_si | sim_solve | sim_blocks | fab_export)
 		heavy="pcb-flow $s" ;;
 	esac
 	x "$py" "$here/scripts/$s.py" "$@"
