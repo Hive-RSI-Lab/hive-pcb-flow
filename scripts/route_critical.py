@@ -2114,6 +2114,81 @@ def _widen_fits(poly, net: str, layer: str, trees: dict, added: list,
                    for ly, n, q in added)
 
 
+def _neck_pads(staged: Path, bg, nets) -> dict:
+    """{net: {layer: [(pad poly, neck mm, ref)]}} for the pads of the parts
+    whose courtyard rules_gen's aiee_pwr_neck holds `net` to a neck width
+    (dru_neck_rules of the .kicad_dru beside `staged`), plus
+    {net: [(courtyard, neck mm)]} under the key (net, "courtyards"). {}
+    without a .kicad_dru or neck rule."""
+    rules = [r for r in dru_neck_rules(staged.with_suffix(".kicad_dru"))
+             if r["net"] in nets]
+    if not rules:
+        return {}
+    import necklib
+    import placelib
+    fps = placelib.PlaceModel(staged).footprints
+    out: dict = {}
+    for r in rules:
+        cy = necklib.courtyard_abs(fps.get(r["ref"]))
+        if cy is None or cy.is_empty:
+            continue
+        out.setdefault((r["net"], "courtyards"), []).append(
+            (cy, r["min_mm"]))
+        for p in bg.pads_of(r["net"]):
+            if p.ref != r["ref"]:
+                continue
+            for layer in p.layers:
+                out.setdefault(r["net"], {}).setdefault(layer, []).append(
+                    (p.poly, r["min_mm"], r["ref"]))
+    return out
+
+
+def _neck_split(line, net: str, layer: str, width: float, floor: float,
+                necks: dict, trees: dict, added: list, clearance: float,
+                keep_in) -> list | None:
+    """A floor-width power segment that breaks clearance, split at its pad
+    end: the part from a same-net pad whose courtyard holds the net
+    to a neck width (rules_gen's aiee_pwr_neck; the USB-C VBUS pin between
+    0.8 mm-pitch neighbours, where 1.45 mm cannot enter) runs at that neck
+    for the shortest length past the pad, at most
+    check_current.PAD_EXIT_MAX_MM (its accepted pad-exit neck), and the rest
+    at the floor. Both parts must keep clearance, and the neck's copper may
+    meet no courtyard whose neck rule for the net is wider (KiCad's later
+    rule would hold it there). -> [((x, y), (x, y), width), ...] or None."""
+    pads = (necks.get(net) or {}).get(layer) or []
+    yards = necks.get((net, "courtyards")) or []
+    pts = list(line.coords)
+    for poly, neck, _ref in pads:
+        neck = max(neck, width)
+        if neck >= floor - 1e-3:
+            continue
+        for a, b in ((pts[0], pts[-1]), (pts[-1], pts[0])):
+            if not poly.covers(Point(a)):
+                continue
+            seg = LineString([a, b])
+            inside = seg.intersection(poly).length
+            limit = check_current.PAD_EXIT_MAX_MM - 0.05
+            steps = int(round(limit / 0.05))
+            for k in range(1, steps + 1):
+                t = inside + 0.05 * k
+                cut = seg.interpolate(min(t, seg.length))
+                parts = [(a, (cut.x, cut.y), neck)]
+                if t < seg.length - CRUMB_MM:
+                    parts.append(((cut.x, cut.y), b, floor))
+                neck_poly = LineString([a, (cut.x, cut.y)]).buffer(neck / 2)
+                if any(w > neck + 1e-4 and neck_poly.intersects(cy)
+                       for cy, w in yards):
+                    break
+                polys = [(LineString([s0, s1]).buffer(w / 2), w)
+                         for s0, s1, w in parts]
+                if all(_widen_fits(q, net, layer, trees, added, clearance,
+                                   keep_in) for q, _w in polys):
+                    return parts
+                if t >= seg.length:
+                    break
+    return None
+
+
 def normalize_power_widths(staged: Path, specs: list[dict],
                            clearance: float = 0.0,
                            edge_clearance: float | None = None,
@@ -2137,7 +2212,11 @@ def normalize_power_widths(staged: Path, specs: list[dict],
     error, which the caller reports, instead of a short.
     fence: (ref, pad number) pads kept clear as if they were another net's -
     the Kelvin sense pads (#1043), which no rail segment may be widened onto.
-    Returns {"widened": n, "crumbs_removed": n, "blocked": [...]}."""
+    A segment whose floor-width widen breaks clearance but which
+    ends on a pad under a courtyard neck rule is split by _neck_split (neck
+    at the pad, floor past it) and listed in "necked".
+    Returns {"widened": n, "crumbs_removed": n, "blocked": [...],
+    "necked": [...]}."""
     want = {s["net"]: s["ipc_min_mm"] for s in specs}
     text = staged.read_text(encoding="utf-8")
     bg = geom.BoardGeom.from_file(staged)
@@ -2154,7 +2233,8 @@ def normalize_power_widths(staged: Path, specs: list[dict],
         if items:
             polys = [q for q, _n in items]
             trees[layer] = (STRtree(polys), polys, [n for _q, n in items])
-    ops, added, blocked = [], [], []
+    necks = _neck_pads(staged, bg, set(want))
+    ops, added, blocked, necked = [], [], [], []
     widened = crumbs = 0
     for m in _SEG_BLOCK_RE.finditer(text):
         block, uid = m.group(0), m.group(1)
@@ -2176,6 +2256,23 @@ def normalize_power_widths(staged: Path, specs: list[dict],
         poly = line.buffer(want[net] / 2.0)
         if not _widen_fits(poly, net, layer, trees, added, clearance,
                            keep_in):
+            parts = _neck_split(line, net, layer, w, want[net], necks,
+                                trees, added, clearance, keep_in)
+            if parts:
+                ops.append({"op": "remove", "uuid": uid})
+                for s0, s1, pw in parts:
+                    ops.append({"op": "add_track", "start": list(s0),
+                                "end": list(s1), "width": round(pw, 4),
+                                "layer": layer, "net": net})
+                    added.append((layer, net, LineString([s0, s1]).buffer(
+                        pw / 2)))
+                necked.append({"net": net, "layer": layer,
+                               "start": [sx, sy], "end": [ex, ey],
+                               "neck_mm": round(parts[0][2], 4),
+                               "neck_len_mm": round(math.dist(
+                                   parts[0][0], parts[0][1]), 3)})
+                widened += 1
+                continue
             blocked.append({"net": net, "layer": layer,
                             "start": [sx, sy], "end": [ex, ey],
                             "width_mm": w, "want_mm": want[net]})
@@ -2187,7 +2284,8 @@ def normalize_power_widths(staged: Path, specs: list[dict],
         widened += 1
     if ops:
         route_edit.apply_ops(staged, ops)
-    return {"widened": widened, "crumbs_removed": crumbs, "blocked": blocked}
+    return {"widened": widened, "crumbs_removed": crumbs, "blocked": blocked,
+            "necked": necked}
 
 
 def power_net_clearances(ctx: dict, obstacle_nets: list[str]) -> Path | None:
