@@ -1722,7 +1722,7 @@ modes:
     rule: route_style
     level: L1
   target_level: L1
-  gap: judges the shape of single traces, not whether the layout is sensible as a whole
+  gap: judges the shape of single traces; a trace that takes the long way round is EMC-14
   hit_on:
   - PCB-0018-A
   - rp2040-mini
@@ -1744,6 +1744,23 @@ modes:
   sources:
   - L1345
   - L1373
+- id: EMC-14
+  category: EMC
+  mode: Trace takes the long way round (over twice its shortest route)
+  shows: a layout nobody would draw; more loop area, crosstalk and delay
+  catch: track length against the shortest 45-degree route between the pads
+  coverage:
+    script: check_detours
+    rule: trace_detour
+    level: L2
+  target_level: L2
+  gap: long rails are only listed; a net under half routed by tracks is not judged
+  hit_on:
+  - network-switch
+  - hc-power
+  - bldc-drive
+  sources:
+  - ask k4716
 - id: SI-01
   category: SI
   mode: Diff-pair impedance off

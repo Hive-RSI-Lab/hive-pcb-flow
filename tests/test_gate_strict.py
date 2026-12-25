@@ -982,18 +982,19 @@ def test_verify_all_strict_with_declared_na_passes(tmp_path, monkeypatch,
     # header J2 take a plug one pin over or turned round onto a rail and
     # ground, or GND onto SWCLK (#1590): 4 warnings. check_mounting
     # warns that C5 and C6, both 0805 ceramics, sit under 5 mm from the board
-    # edge (#1644). check_crystal warns that Y1 is 15.9 mm from U1, over the
-    # 12 mm limit (ANA-10). Nothing else.
+    # edge (#1644). check_detours warns that +3V3 runs 157 mm where its pads
+    # need 69 (#2224). check_crystal warns that Y1 is 15.9 mm from U1, over
+    # the 12 mm limit (ANA-10). Nothing else.
     assert summary["status"] in ("pass", "violations")
     audit = 0 if no_models else 3
     straps = 1
     assert summary["counts"]["by_severity"] == {
-        "warning": 3 + 4 + 2 + 1 + audit + straps}
+        "warning": 3 + 4 + 2 + 1 + 1 + audit + straps}
     assert {k for k, v in summary["counts"]["by_check"].items() if v} \
-        == {"check_connector_fit", "check_ldo_esr", "check_mate_pins", "check_mounting"} | ({"netlist_audit"} if audit else set()) \
+        == {"check_connector_fit", "check_detours", "check_ldo_esr", "check_mate_pins", "check_mounting"} | ({"netlist_audit"} if audit else set()) \
         | {"check_straps", "check_crystal"}
     cov = summary["coverage"]
-    board_only = ["check_diffpair", "check_silk", "check_courtyard", "check_route_style",
+    board_only = ["check_diffpair", "check_silk", "check_courtyard", "check_route_style", "check_detours",
                   "check_connector_fit", "check_ep_paste",
                   "check_mating", "check_mate_pins", "check_bom_sync",
                   "check_model_paths", "check_antenna", "check_straps",

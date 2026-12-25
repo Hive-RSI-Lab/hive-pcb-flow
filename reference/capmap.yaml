@@ -115,6 +115,7 @@ parents:   # stem -> general parent (law, method or engine), for tools that do n
   check_return_path: return current path continuity (reference plane)
   check_rf_match: impedance matching network (Smith chart / ABCD)
   check_route_style: routing geometry quality metrics
+  check_detours: routing geometry quality metrics
   check_si: transmission line reflection and crosstalk
   check_silk: legibility and clearance rules on a printed layer
   check_stackup: stackup as a manufacturable layer build
@@ -190,6 +191,7 @@ domains_of:   # stem -> domains, where the inference would be wrong or thin
   check_observability: [requirements, digital]
   check_requirements: [requirements]
   check_route_style: [layout]
+  check_detours: [layout]
   check_ldo_esr: [power, analog]
   check_cap_load: [analog]
   check_crystal: [analog, layout]
