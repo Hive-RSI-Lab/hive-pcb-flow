@@ -1332,8 +1332,10 @@ def test_the_part_judged_is_the_part_ordered(tmp_path):
     # pulled for, and the 10k that is ordered comes after it. Reading the
     # first code gave 12 errors on a board whose order file is right.
     r12 = {"LCSC Part": "C23186", "LCSC": "C25804"}
-    parts = [{"lcsc": "C23186", "package": "0603", "value": "5.1k"},
-             {"lcsc": "C25804", "package": "0603", "value": "10k"}]
+    parts = [{"lcsc": "C23186", "package": "0603",
+              "description": "100mW 5.1kΩ ±1% 0603"},
+             {"lcsc": "C25804", "package": "0603",
+              "description": "100mW 10kΩ ±1% 0603"}]
     r0603 = "Resistor_SMD:R_0603_1608Metric"
     pcb = board(tmp_path, footprint("R12", r0603, "10k", r12), parts=parts)
     assert cfp.bom_cpl.board_lcsc_map(pcb)["R12"]["lcsc"] == "C25804"
