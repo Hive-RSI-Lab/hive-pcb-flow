@@ -101,7 +101,7 @@ class NetPath:
 
     def __init__(self, bg, lm, net, a, b):
         self.net, self.a, self.b, self.lm = net, a, b, lm
-        g = netconn.build(bg, net)
+        g = netconn.build(bg, net, cut_vias=True)
         r = netconn.shortest_path(g, netconn.pad_node(g, a), netconn.pad_node(g, b))
         if r is None:
             raise CheckError(f"{net}: no copper path {a.ref}.{a.number} to {b.ref}.{b.number}")
@@ -120,7 +120,7 @@ class NetPath:
             cur = Point(xy[-1])
         self.length = s
         on = {id(p.track) for p in self.pieces}
-        self.off_path_mm = sum(t.length for t in bg.tracks_of(net) if id(t) not in on)
+        self.off_path_mm = sum(t.length for t in g.tracks.values() if id(t) not in on)
 
     def project(self, pt, layer):
         """(s, distance to centreline, heading, width) on `layer`, nearest."""
@@ -295,7 +295,7 @@ def _on_victim(secs, pv):
 def terminal_pads(bg, net):
     """The two farthest connected pads of a net, as check_si.line_length."""
     pads = bg.pads_of(net)
-    g = netconn.build(bg, net)
+    g = netconn.build(bg, net, cut_vias=True)
     named = [(p, netconn.pad_node(g, p)) for p in pads]
     named = [(p, n) for p, n in named if n]
     best = None

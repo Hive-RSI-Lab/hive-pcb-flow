@@ -20,7 +20,8 @@ Node ids (hashable tuples):
     ("zone", j)            j-th zone-fill polygon (include_zones=True only)
 
 Edges: every track segment contributes one edge (edge_id = its index in
-bg.tracks_of(net), recorded in NetGraph.tracks); join edges carry distinct
+bg.tracks_of(net), or in its cut list with cut_vias, recorded in
+NetGraph.tracks); join edges carry distinct
 ("join", k) ids so bridge finding can tell parallel edges apart, and are
 absent from NetGraph.tracks - bridge_tracks() reports SEGMENT edges only.
 """
@@ -29,8 +30,10 @@ from __future__ import annotations
 import heapq
 import itertools
 import math
+from dataclasses import replace
 
 from shapely.geometry import Point
+from shapely.ops import substring
 
 # Default connect slop (mm): covers float dust between "touching" copper items
 # without bridging real DRC-visible gaps (smallest corpus clearance 0.1 mm).
@@ -65,8 +68,36 @@ def _snap(pt, snap: int):
     return (round(pt[0], snap), round(pt[1], snap))
 
 
+def cut_at_vias(tracks, vias, tol: float = TOL) -> list:
+    """`tracks` with each one cut where a via of the net sits on its body.
+
+    KiCad joins a via to a track wherever their copper overlaps, so a via in
+    the middle of one long segment is wired. Join rule c only looks at track
+    ends, so everything behind such a via read as unreachable. A cut is made at
+    the point of the centreline nearest the via, when that is within rule c's
+    reach and neither end of the track already is. The pieces are new Track
+    objects with the track's own uuid; an uncut track is returned as it is."""
+    out = []
+    for t in tracks:
+        cuts = set()
+        if t.length > 0:
+            ends = [Point(t.shape.coords[0]), Point(t.shape.coords[-1])]
+            for v in vias:
+                at, reach = Point(v.at), v.diameter / 2.0 + tol
+                if (v.spans(t.layer) and t.shape.distance(at) <= reach
+                        and all(e.distance(at) > reach for e in ends)):
+                    cuts.add(t.shape.project(at))
+        if not cuts:
+            out.append(t)
+            continue
+        stops = [0.0, *sorted(cuts), t.length]
+        out += [replace(t, shape=substring(t.shape, a, b))
+                for a, b in itertools.pairwise(stops)]
+    return out
+
+
 def build(bg, net: str, include_zones: bool = False, snap: int = SNAP,
-          tol: float = TOL) -> NetGraph:
+          tol: float = TOL, cut_vias: bool = False) -> NetGraph:
     """Connectivity graph of `net`. Join rules (all weights in mm):
 
     a) coincident snap: endpoints rounding to the same (x, y) are ONE node,
@@ -90,10 +121,16 @@ def build(bg, net: str, include_zones: bool = False, snap: int = SNAP,
        and any via within its own radius of the fill (via must span the fill
        layer). check_current passes this so a pour-paralleled segment is not
        called a bridge; check_diffpair does not.
+    f) cut_vias=True: a track with a via on its body is cut there first
+       (cut_at_vias), so rule c joins it. For callers that walk a path. The
+       pieces are not the board's own Track objects and one uuid can be on
+       several, so a caller that labels or removes whole tracks leaves it off.
     """
     g = NetGraph()
     tracks = bg.tracks_of(net)
     vias = bg.vias_of(net)
+    if cut_vias:
+        tracks = cut_at_vias(tracks, vias, tol)
     pads = bg.pads_of(net=net)
     join_ids = itertools.count()
     joined: set = set()          # {frozenset({a, b})} - dedupe join edges only
