@@ -193,10 +193,12 @@ def test_only_the_named_footprints_steps_are_moved(tmp_path):
     assert other.read_bytes() == raw
 
 
-def test_a_step_a_footprint_names_itself_is_left(tmp_path):
+@pytest.mark.parametrize("lib", ["aiee", "stock"])  # its own library, or a sibling
+def test_a_step_a_footprint_names_itself_is_left(tmp_path, lib):
     pretty = _lib(tmp_path, ("A",), shift=(2, 0, 0))
     a = pretty / "A.kicad_mod"
-    (pretty / "C.kicad_mod").write_text(
+    (tmp_path / f"{lib}.pretty").mkdir(exist_ok=True)
+    (tmp_path / f"{lib}.pretty" / "C.kicad_mod").write_text(
         a.read_text(encoding="utf-8").replace("A.wrl", "A.step"), encoding="utf-8")
     raw = (tmp_path / "aiee.3dshapes" / "A.step").read_bytes()
     rep = sr.refit_lib(pretty)
