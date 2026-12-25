@@ -39,7 +39,10 @@ schematic-level structural problems BEFORE board work starts:
    classic label-typo signature (label misspelled on one stub).
  - ground_island (warning): a ground-named net (not chassis/earth/shield)
    with no power pin on it and no R/L/bead/jumper/net tie to another
-   ground net - a local label where the ground symbol belonged.
+   ground net - a local label where the ground symbol belonged. With a
+   power pin on it, it counts when a chip there shares a line with a chip
+   on the board's main ground: a real isolated section meets the rest only
+   in a part that sits on both grounds.
  - pin_net_swap (error): a net plainly named SDA/SCL, D+/D-, CANH/CANL on a
    pin whose name is its partner - the pair crossed at one part.
  - symmetric_swap (info): a USB-C CC1/CC2 net or an audio left/right
@@ -686,6 +689,43 @@ def _is_ground_name(net: str) -> bool:
 _GROUND_EXEMPT_RE = re.compile(r"CHASSIS|EARTH|SHIELD|SHLD|PE$|FG$")
 # two-terminal parts that join two grounds (net ties, 0R, beads, jumpers)
 _BRIDGE_REF_RE = re.compile(r"^(R|L|FB|NT|JP|SB|J?P)\d")
+
+
+def _cut_off_chips(net: str, nets: dict[str, list[dict]],
+                   comp_pins: dict[str, dict[str, str]]) -> tuple | None:
+    """(chip on NET, line, chip on the main ground) when the chips of ground
+    NET share a line with chips of the board's main ground and no part joins
+    the two grounds; else None. The main ground is the one with most pins. A
+    transistor, connector or other part on NET may join them (a switched
+    low side, a cable), so only chips and two-pin parts are believed."""
+    grounds = [n for n in nets if _is_ground_name(n)]
+    main = max(grounds, key=lambda n: (len(nets[n]), n))
+    if net == main or len(nets[net]) >= len(nets[main]):
+        return None
+
+    def only_ground(ref):
+        gs = {n for n in comp_pins.get(ref, {}).values() if _is_ground_name(n)}
+        return next(iter(gs)) if len(gs) == 1 else None
+
+    chips = set()
+    for m in nets[net]:
+        ref = m["ref"]
+        if re.match(r"(U|IC)\d", ref):
+            if only_ground(ref) != net:
+                return None
+            chips.add(ref)
+        elif not re.match(r"(C|R|L|FB|D|TP)\d", ref) or \
+                len(comp_pins.get(ref, {})) > 2:
+            return None
+    for ref in sorted(chips):
+        for line in sorted(set(comp_pins[ref].values()) - set(grounds)):
+            if line.startswith("unconnected-"):
+                continue
+            for m in nets[line]:
+                if re.match(r"(U|IC)\d", m["ref"]) and \
+                        only_ground(m["ref"]) == main:
+                    return ref, line, m["ref"]
+    return None
 
 
 def _ground_bridges(net: str, members: list[dict],
@@ -5734,10 +5774,19 @@ def audit(parsed: dict, constraints: dict,
         if not _is_ground_name(name) or _GROUND_EXEMPT_RE.search(name.upper()):
             continue
         members = nets[name]
-        if len(members) < 2 or any(_base_type(m["pintype"]) in
-                                   ("power_in", "power_out") for m in members):
+        if len(members) < 2 or _ground_bridges(name, members, comp_pins):
             continue
-        if _ground_bridges(name, members, comp_pins):
+        if any(_base_type(m["pintype"]) in ("power_in", "power_out")
+               for m in members):
+            cut = _cut_off_chips(name, nets, comp_pins)
+            if cut:
+                v("warning", "ground_island", name,
+                  sorted({m["ref"] for m in members}),
+                  f"no part ties ground net '{name}' to the board's main "
+                  f"ground, yet {cut[0]} on it shares '{cut[1]}' with "
+                  f"{cut[2]} on the main ground: {cut[0]}'s current has no "
+                  f"way back. A local label where the ground symbol "
+                  f"belonged?")
             continue
         others = [n for n in nets if n != name and _is_ground_name(n)]
         if not others:
