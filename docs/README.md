@@ -825,8 +825,9 @@ Footprints name the `.wrl`, but the STEP export draws the `.step` of the same
 name, and EasyEDA's two files often have different origins (31 of 59 parts on
 three boards, a TO-252 by 5.1 mm). `lib_pull` moves such a STEP onto its
 `.wrl` (`step_refit.py`; report `step_refit`, `--no-step-refit` skips it), and
-`check_model_fit` warns on a board that names one (`model_step_off`). For a
-library pulled earlier, run `step_refit.py --lib lib/<name>.pretty`.
+`check_model_fit` fails a board that names one (`model_step_off`; only a
+warning when the STEP is another body than the `.wrl`'s). For a library pulled
+earlier, run `step_refit.py --lib lib/<name>.pretty`.
 
 The hit: EasyEDA's TYPE-C-31-M-12 model, as `lib_pull` fetches it for
 lite-main J1, sits 2.2 mm off its footprint. Its shell legs and pegs miss
