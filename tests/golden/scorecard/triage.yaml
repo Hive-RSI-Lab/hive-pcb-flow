@@ -819,3 +819,21 @@ entries:
       IEC 61000-4-2 strike (150 pF) carries 1.2 uC, which lifts 14.7 uF by
       about 82 mV on a 5 V rail, which harms nothing behind it. check_esd does
       not yet credit a large shunt cap at the connector as the clamp (#312).
+
+  - board: golden:usbbuck4
+    check: check_route_style
+    kind: route_style
+    net: /USB_DM
+    verdict: real
+    reason: >-
+      The pair turns 90 degrees in one step at four corners on F.Cu. The golden
+      predates the rule; tests/test_checks_s5.py pins it as a true finding.
+
+  - board: golden:usbbuck4
+    check: check_route_style
+    kind: route_style
+    net: /USB_DP
+    verdict: real
+    reason: >-
+      The pair turns 90 degrees in one step at four corners on F.Cu. The golden
+      predates the rule; tests/test_checks_s5.py pins it as a true finding.

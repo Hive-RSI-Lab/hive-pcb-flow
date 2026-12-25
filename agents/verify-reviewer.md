@@ -64,9 +64,10 @@ with the repo venv python. Keep output ASCII.
   allowed, no zigzags or chopped-up pieces).
   `reports/checks/check_route_style.json` already scores the geometry: its
   `style` block counts arcs, off-45 segments, folds (a trace that turns back
-  on itself), needless jogs, split pieces and hair-width steps, and each
-  `route_style` finding lists the tracks (curved runs, off-45 segments and
-  folds are errors that fail verify unless waived; the others are errors past
+  on itself), square corners and bare necks (on fast nets), needless jogs,
+  split pieces and hair-width steps, and each `route_style` finding lists the
+  tracks (curved runs, off-45 segments, folds, square corners and bare necks
+  are errors that fail verify unless waived; the others are errors past
   2 on a net and layer). Do not recount those. Look at the
   renders for what geometry cannot see: a trace wandering round a part it
   could pass straight, a bus whose members do not run parallel, a detour

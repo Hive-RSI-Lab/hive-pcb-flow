@@ -144,7 +144,8 @@ gates:
       diff pairs, creepage, thermal, silk, PDN, pin ratings (check_ratings:
       every pin's rating (its datasheet's, else the distributor's) against its net's voltage; needs the
       workspace parts dir, so it can run from P4 on), routing style
-      (check_route_style: curved runs, off-45 segments and folds are errors - the
+      (check_route_style: curved runs, off-45 segments, folds, and square corners
+      and bare necks on a fast net are errors - the
       owner's straight-and-45 rule, rounded corners allowed; needless jogs,
       split pieces and hair-width steps are warnings up to 2 per net and
       layer and errors past it, or past 5 % of the board; an RF or

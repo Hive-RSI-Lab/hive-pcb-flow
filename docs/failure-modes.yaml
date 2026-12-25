@@ -1714,7 +1714,7 @@ modes:
   - '[15]'
 - id: EMC-12
   category: EMC
-  mode: 'Routing style: curved runs, off-45 segments, folds, jogs, split pieces, width steps'
+  mode: 'Routing style: curved runs, off-45 segments, folds, square corners, bare necks, jogs, split pieces, width steps'
   shows: owner preference; stress
   catch: 45-degree grid
   coverage:

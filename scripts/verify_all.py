@@ -13,7 +13,8 @@ Default (exploratory) mode: a check is SKIPPED (not failed) when an input it
 requires is absent - e.g. no constraints.json means the constraint-driven
 checks do not run. check_silk, check_diffpair, check_route_style and
 check_mating need only the board (check_route_style fails on curved runs,
-off-45 segments and more than a couple of jogs or split pieces per net);
+off-45 segments, square corners and bare necks on fast nets, and more than a
+couple of jogs or split pieces per net);
 check_ratings needs the workspace parts dir (--parts, default <ws>/parts
 beside the board's kicad/ dir).
 
@@ -153,7 +154,8 @@ BUILTIN_CHECKS = [
     {"name": "check_silk", "needs": [],
      "args": lambda a: []},
     {"name": "check_route_style", "needs": [],
-     "args": lambda a: []},
+     "args": lambda a: (["--constraints", a["constraints"]]
+                        if a.get("constraints") else [])},
     {"name": "check_mating", "needs": [],
      "args": lambda a: (["--constraints", a["constraints"]]
                         if a.get("constraints") else [])

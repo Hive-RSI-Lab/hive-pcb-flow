@@ -886,6 +886,9 @@ GOLDEN_KNOWN_WARNINGS = {
                  "check_return_path": 1, "check_straps": 1,
                  "netlist_audit": 1},
 }
+# true findings at error severity that a golden predates: usbbuck4's USB pair
+# turns 90 degrees in one step four times on each net (check_route_style)
+GOLDEN_KNOWN_ERRORS = {"usbbuck4": {"check_route_style": 2}}
 
 
 def test_verify_all_goldens_clean(tmp_path):
@@ -918,13 +921,15 @@ def test_verify_all_goldens_clean(tmp_path):
         # check_crystal (ANA-10): both boards' Y1 is 15.9 mm from U1, over 12
         # netlist_audit (#2236): usbbuck4's C10 + C13 put 14.7 uF straight on
         # the micro-USB's VBUS, over USB 2.0's 10
-        known = GOLDEN_KNOWN_WARNINGS.get(board, {})
+        warn = GOLDEN_KNOWN_WARNINGS.get(board, {})
+        err = GOLDEN_KNOWN_ERRORS.get(board, {})
+        known = {**warn, **err}
         by_check = {k: v for k, v in summary["counts"]["by_check"].items()
                     if v}
         assert by_check == known, json.dumps(summary["counts"])
-        assert summary["counts"]["by_severity"] == (
-            {"warning": sum(known.values())} if known else {}), \
-            json.dumps(summary["counts"])
+        assert summary["counts"]["by_severity"] == {
+            k: sum(v.values()) for k, v in (("warning", warn), ("error", err))
+            if v}, json.dumps(summary["counts"])
         # every built check actually ran (not skipped) on a golden
         for name in ("check_return_path", "check_current", "check_decoupling",
                      *S5_CHECKS):
@@ -1072,6 +1077,20 @@ def test_non_target_mutants_stay_clean(mutant):
             assert [v["kind"] for v in vs] == ["silk_misattributed"] \
                 and vs[0]["refs"] == ["C14"], \
                 f"{script} fired on {mutant}: {json.dumps(vs)}"
+            continue
+        if script == "check_route_style" and board == "usbbuck4":
+            # usbbuck4-derived mutants inherit the golden's true square corners
+            # on its USB pair (GOLDEN_KNOWN_ERRORS), pinned exactly; the two
+            # that redraw the pair add their own
+            want = {("/USB_DM", "square"): 4, ("/USB_DP", "square"): 4}
+            want |= {"diffpair-skew": {("/USB_DM", "square"): 8},
+                     "diffpair-uncut-lead": {("/USB_DM", "neck"): 2,
+                                             ("/USB_DP", "neck"): 1},
+                     }.get(mutant, {})
+            got = {(v["net"], v["style"]): len(v["items"])
+                   for v in payload["violations"]}
+            assert got == want, \
+                f"{script} fired on {mutant}: {json.dumps(payload['violations'])}"
             continue
         assert payload["status"] == "pass", \
             f"{script} fired on {mutant}: {json.dumps(payload['violations'])}"

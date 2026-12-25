@@ -23,6 +23,13 @@ Styles counted per copper track (geom.load_board, every copper layer):
           on itself. A branch off a trace that runs on is no fold, nor are two
           traces that fan out of one pad or via, nor a notch that other
           copper of the net covers.
+ - square: (fast nets) a bare joint of exactly two straight pieces, each at
+          least a track width long, that turn 90 degrees with bare board in
+          the corner. Two 45-degree bends or a rounded corner pass.
+ - neck:  (fast nets) a bare joint where the trace runs on, or bends by less
+          than 50 degrees, and its width jumps by NECK_RATIO or more with a
+          bare shoulder. A teardrop or other copper of the net over either
+          shoulder passes.
  - jog:   segments s1, s2, s3 chained through two bare joints (exactly two
           tracks of the net meet there, no pad or via) where s3 resumes s1's
           heading and the sidestep between their lines is under
@@ -34,8 +41,16 @@ Styles counted per copper track (geom.load_board, every copper layer):
  - width: a bare joint where the width changes by less than WIDTH_STEP_MM - a
           rounding remnant (0.2 into 0.201 mm), not a neck-down.
 
-Severity: `arc`, `angle` and `fold` findings are ERRORS (owner, 2026-10-08:
-straight and 45-degree copper is a rule, not a preference), so they fail the
+A fast net is one whose trace impedance matters: a differential pair
+(check_diffpair.resolve_pairs: constraints.json diff_pairs; without that key, a
+pair named after a fast interface, FAST_NAME, that is not poured: OPL_P/OPL_N is
+as likely audio; never a sense pair), an rf net, or a high_speed net with an
+impedance_ohm. On every other net a square corner and a bare neck
+do no harm: they are only counted (`square_slow`, `necks_slow`).
+
+Severity: `arc`, `angle`, `fold`, `square` and `neck` findings are ERRORS
+(owner, 2026-10-08: straight and 45-degree copper is a rule, not a preference;
+2026-12-25: no square corner or bare neck on a fast net), so they fail the
 verify gate until they are fixed or waived. `jog`, `split` and `width` are warnings
 up to FEW of them on one net and layer and an ERROR past it (owner,
 2026-12-21: "lots of tiny zig zags and individual segments ... and weird
@@ -51,22 +66,25 @@ long curve, a diff-pair net's meander - is waived per net in
 reports/verify-waivers.json ({"check": "check_route_style", "kind":
 "route_style", "net": ..., "reason": ..., "approved": ...}).
 
-Report facts: `style` = {segments, arcs, corners, off_angle, folds, jogs,
-splits, width_steps, flagged, score}; `arcs` counts every arc and `corners` the ones
+Report facts: `style` = {segments, arcs, corners, off_angle, folds, squares,
+necks, square_slow, necks_slow, jogs, splits, width_steps, flagged, score}; `arcs` counts every arc and `corners` the ones
 let through; score = 1 - flagged / (segments + arcs), 1.0 on a board with no
 tracks.
 
-CLI: --pcb board.kicad_pcb [--out report.json]   exit 0/1/2 per SPEC section 6.
+CLI: --pcb board.kicad_pcb [--constraints constraints.json]
+[--out report.json]   exit 0/1/2 per SPEC section 6.
 """
 from __future__ import annotations
 
 import argparse
 import math
+import re
 import sys
 from pathlib import Path
 
 from shapely.geometry import LineString, Point
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import checklib  # noqa: E402
 import geom  # noqa: E402
@@ -90,11 +108,21 @@ UTURN_DEG = 170.0     # past this an arc's end tangents no longer meet nearby
 CORNER_CHAIN = 2      # arcs in a row before it is a curve, not a corner
 FOLD_DEG = 89.0       # two pieces closer than this turn back on themselves ...
 FOLD_GAP_MM = 0.02    # ... if the board is bare this far past the inner corner
+SQUARE_TOL_DEG = 1.0  # a turn this near 90 degrees is a square corner
+# a pair found by name only: its own name (no sheet path) says what it carries
+FAST_NAME = re.compile(
+    r"(?:^|_)(?:USB|SS[TR]X|ETH|MDI|TRD|LVDS|HDMI|TMDS|PCI|PE[TR]|SATA|MIPI|CSI|DSI"
+    r"|[QR]?S?GMII|Q?SFP|XAUI|GT[HPXY]|MGT|SERDES|JESD|LANE|DQS|[TR]X|\w*CLK"
+    r"|(?:CK|[TR]?D)\d*_?[PNM+-])", re.I)
+NECK_RATIO = 1.5      # a trace this many times wider past a joint is a neck
+NECK_BEND_DEG = 50.0  # ... where it bends by less than this
+NECK_STEP_MM = 0.02   # look for a fillet this far past the wide one's round end
 FEW = 2               # jogs, splits or width steps a net may keep per layer
 BOARD_SHARE = 0.05    # of all pieces, across the board ...
 BOARD_MIN = 10        # ... and at least this many
 
-ALWAYS = ("arc", "angle", "fold")       # an error at one
+ALWAYS = ("arc", "angle", "fold", "square", "neck")   # an error at one
+FAST = ("square", "neck")               # judged on fast nets only
 COUNTED = ("jog", "split", "width")     # an error past FEW
 
 MSG = {
@@ -102,6 +130,9 @@ MSG = {
            "straight and at 45 degrees",
     "angle": "segment(s) off the 45-degree grid",
     "fold": "place(s) where a trace turns back on itself",
+    "square": "square corner(s) on a fast net - turn in two 45-degree bends "
+              "or a rounded corner",
+    "neck": "sudden width change(s) on a fast net with no teardrop",
     "jog": "needless jog(s): a sidestep smaller than the track clears nothing",
     "split": "place(s) where one straight trace is chopped into pieces",
     "width": "width change(s) too small to be meant",
@@ -300,6 +331,65 @@ def find_folds(segs: list, blocked: list, fills: list, also=(),
     return out
 
 
+def _bare_at(q: Point, segs: list, copper: list) -> bool:
+    """No copper of the net at q: neither its tracks nor pads, vias, pours."""
+    return not (any(p.covers(q) for p in copper)
+                or any(LineString(s[:2]).distance(q) <= s[2] / 2
+                       for s in segs if s[0] != s[1]))
+
+
+def find_corners(segs: list, blocked: list, fills: list, also=(),
+                 bends: list = ()) -> tuple[list, list]:
+    """The square corners and the bare necks of one net on one layer:
+    ([(pos, detail, uuid of the shorter piece)], [(pos, detail, uuid of the
+    narrow piece)]). Arguments as for find_folds."""
+    jt = _Joints(segs, blocked, also)
+    copper = [*blocked, *fills, *bends]
+    squares, necks = [], []
+    for k, idx in jt.ends.items():
+        if len(set(idx)) != 2 or not jt.bare(k):
+            continue
+        i, j = sorted(idx, key=lambda n: segs[n][2])        # narrow one first
+        (a, b), (c, d) = jt.away(i, k), jt.away(j, k)
+        wi, wj, li, lj = segs[i][2], segs[j][2], math.dist(a, b), math.dist(c, d)
+        if min(li, lj) < MIN_LEN_MM:
+            continue
+        hi, hj = _heading(a, b), _heading(c, d)
+        ang = _turn(hi, hj)
+        ui, uj = math.radians(hi), math.radians(hj)
+        if abs(ang - 90.0) <= SQUARE_TOL_DEG and min(li, lj) >= wj - 1e-6:
+            q = Point(k[0] + (wj / 2 + FOLD_GAP_MM) * (math.cos(ui) + math.cos(uj)),
+                      k[1] + (wj / 2 + FOLD_GAP_MM) * (math.sin(ui) + math.sin(uj)))
+            if _bare_at(q, segs, copper):
+                squares.append((k, "turns 90 deg in one step",
+                                segs[i if li <= lj else j][3]))
+        elif (ang > 180.0 - NECK_BEND_DEG and wi > 0
+              and wj >= NECK_RATIO * wi - 1e-6):
+            side = (wi + wj) / 4            # midway across the shoulder
+            past = math.sqrt((wj / 2) ** 2 - side ** 2) + NECK_STEP_MM
+            x, y = k[0] + past * math.cos(ui), k[1] + past * math.sin(ui)
+            if all(_bare_at(Point(x - s * side * math.sin(ui),
+                                  y + s * side * math.cos(ui)), segs, copper)
+                   for s in (1, -1)):
+                necks.append((k, f"{wi:g} into {wj:g} mm", segs[i][3]))
+    return squares, necks
+
+
+def fast_nets(bg, cons: dict) -> set[str]:
+    """The nets whose trace impedance matters (module doc)."""
+    import check_diffpair  # noqa: PLC0415 - lazy
+    pairs = [s for s in check_diffpair.resolve_pairs(bg, cons)
+             if not check_diffpair.is_sense(s)]
+    if "diff_pairs" not in cons:        # OUT+ and OUT- may be a power output
+        poured = {z.net for z in bg.zones_of() if z.net and not z.teardrop}
+        pairs = [s for s in pairs if not {s["p"], s["n"]} & poured
+                 and FAST_NAME.search(s["p"].rsplit("/", 1)[-1])]
+    fast = {n for s in pairs for n in (s["p"], s["n"])}
+    fast |= {r["net"] for r in cons.get("rf") or [] if r.get("net")}
+    return fast | {h["net"] for h in cons.get("high_speed") or []
+                   if h.get("net") and h.get("impedance_ohm")}
+
+
 def _circle(p0, mid, p1):
     """(centre, radius, sweep in degrees, heading at p0 leaving it, heading at
     p1 arriving) of the arc p0 - mid - p1, or None when the three are in line."""
@@ -434,7 +524,9 @@ def find_curves(arcs: list, segs: list, blocked: list) -> list[tuple]:
     return out
 
 
-def score_board(bg) -> tuple[dict, list[dict]]:
+def score_board(bg, cons: dict | None = None) -> tuple[dict, list[dict]]:
+    fast = fast_nets(bg, cons or {})
+    slow = dict.fromkeys(FAST, 0)
     groups: dict[tuple, list] = {}   # (net, layer) -> [(a, b, width, uuid)]
     curved: dict[tuple, list] = {}   # (net, layer) -> [(points, width, uuid)]
     found: dict[tuple, list] = {}    # (net, layer, style) -> [(pos, detail, uuid)]
@@ -460,7 +552,13 @@ def score_board(bg) -> tuple[dict, list[dict]]:
         square, turns = square_corners(segs, bends, blocked)
         poured = [bg.zone_fill(net, layer)]
         round_ = [LineString(pts).buffer(w / 2) for pts, w, _u in bends]
+        sharp = dict(zip(FAST, find_corners(segs, blocked, poured, also, round_)))
+        if net not in fast:
+            for style in FAST:
+                slow[style] += len(sharp[style])
+            sharp = {}
         for style, hits in (
+                *sharp.items(),
                 ("arc", find_curves(bends, segs, blocked)),
                 ("fold", find_folds(segs, blocked, poured, also, round_)),
                 ("jog", [(p, f"sidestep {side:.3f} mm", u)
@@ -498,6 +596,8 @@ def score_board(bg) -> tuple[dict, list[dict]]:
     style = {"segments": segments, "arcs": arcs,
              "corners": arcs - counts["arc"], "off_angle": counts["angle"],
              "folds": counts["fold"],
+             "squares": counts["square"], "necks": counts["neck"],
+             "square_slow": slow["square"], "necks_slow": slow["neck"],
              "jogs": counts["jog"], "splits": counts["split"],
              "width_steps": counts["width"], "flagged": flagged,
              "score": checklib.rnd(1.0 - flagged / total, 3) if total else 1.0}
@@ -507,12 +607,16 @@ def score_board(bg) -> tuple[dict, list[dict]]:
 def run(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--pcb", required=True, help="path to .kicad_pcb")
+    ap.add_argument("--constraints", help="constraints.json (diff_pairs, rf, "
+                    "high_speed); pairs are found by name without it")
     ap.add_argument("--out", help="write the report JSON here")
     args = ap.parse_args(argv)
     pcb = Path(args.pcb)
     if not pcb.exists():
         raise checklib.CheckError(f"board not found: {pcb}")
-    style, violations = score_board(geom.load_board(pcb))
+    cons = checklib.load_json(args.constraints, "constraints") \
+        if args.constraints else {}
+    style, violations = score_board(geom.load_board(pcb), cons)
     return checklib.report(SCRIPT, pcb, violations, style=style,
                            nothing_to_judge=None
                            if style["segments"] + style["arcs"] else
