@@ -1,0 +1,18 @@
+# Sparkover and clamping voltages the gdt_tvs_order doubt check reads
+# (scripts/doubts/). One row per part: `match` is a regex on the MPN
+# (parts.json) or the netlist value. A GDT row gives `sparkover` (nominal DC),
+# `sparkover_min` (the least over its life) and `impulse_max` (the most on a
+# fast edge), in volts; a TVS row gives `vc`, its clamping voltage at rated
+# pulse current. Every row cites its datasheet: document, revision, page.
+# A figure with no row is taken from parts.json's distributor attributes;
+# those carry no minimum sparkover, so a GDT beside a TVS stays an open
+# question until its row is here. Add the row from the datasheet; never from
+# memory.
+parts:
+- match: '^2031-23T'
+  sparkover: 230
+  sparkover_min: 185
+  impulse_max: 650
+  source: >-
+    Bourns 2031-xxT-SM REV. I 09/17 p.1: initial DC sparkover 230 V, minimum
+    DC sparkover over service life 185 V, max impulse sparkover 650 V

@@ -570,6 +570,8 @@ def check_net(bg: geom.BoardGeom, entry: dict, k_cli: float):
             continue
         layers_used.append(layer)
         centerline = unary_union([t.shape for t in tracks])
+        declared = reference_net_for(entry, layer)
+        refs = []
         for ref_layer in bg.adjacent_copper(layer):
             if ref_layer is None:
                 continue
@@ -581,9 +583,13 @@ def check_net(bg: geom.BoardGeom, entry: dict, k_cli: float):
                 judged_line = centerline.difference(cut)
                 if judged.area < MIN_DEFICIT_MM2:
                     continue
-            declared = reference_net_for(entry, layer)
-            ref_net, waiver, coverage = resolve_reference(
-                bg, judged, declared, ref_layer)
+            refs.append((ref_layer, judged, judged_line,
+                         *resolve_reference(bg, judged, declared, ref_layer)))
+        # A stripline with a plane on one side returns on that side: an
+        # adjacent signal layer with no zone fill under the corridor is not
+        # its reference (its only copper there is via pads, all "void").
+        planed = any(coverage > 0 for *_, coverage in refs)
+        for ref_layer, judged, judged_line, ref_net, waiver, coverage in refs:
             ref_copper, hatched = reference_copper(bg, ref_net, ref_layer)
             resolution[(layer, ref_layer)] = {
                 "signal_layer": layer, "ref_layer": ref_layer,
@@ -601,6 +607,8 @@ def check_net(bg: geom.BoardGeom, entry: dict, k_cli: float):
             if corridor.area - judged.area > MIN_DEFICIT_MM2:
                 resolution[(layer, ref_layer)]["flex_excluded_mm2"] = \
                     checklib.rnd(corridor.area - judged.area)
+            if planed and not coverage:
+                continue
             if ref_copper.is_empty:
                 violations.append(violation(
                     SCRIPT, "error", judged.representative_point().coords[0],

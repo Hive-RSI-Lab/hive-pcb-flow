@@ -44,7 +44,7 @@ The agent makes every design choice; the bench only times and scores.
 
 CLI:
   design_bench.py run  BRIEF... [--model opus] [--out DIR] [--jobs N]
-                       [--timeout S] [--flow CHECKOUT] [--no-sandbox]
+                       [--timeout S] [--flow CHECKOUT] [--no-sandbox] [--min-login S]
   design_bench.py score RUN [--seeded CMD]   (re-score one finished run)
   design_bench.py table RUN... [--md]        (four numbers + guard per run)
   design_bench.py prompt BRIEF               (print the agent's prompt)
@@ -389,6 +389,22 @@ def _pump(p: subprocess.Popen, ev, t0: float, state: dict) -> None:
                                          and not res.get("is_error"))
             except ValueError:
                 pass
+
+
+def check_login(real_login: Path, need_s: float) -> None:
+    """Fail before any agent starts when the login's token ends inside the run:
+    a sandboxed agent can't renew it ("this login reached its time limit and
+    cannot be renewed"), so the run dies mid-flow with no timing. A login with
+    no expiry (an API key) passes."""
+    try:
+        cred = json.loads((real_login / ".credentials.json").read_text())
+        exp = float(cred["claudeAiOauth"]["expiresAt"]) / 1000
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    left = exp - time.time()
+    if left < need_s:
+        die(f"the login's token ends in {left / 3600:.1f} h, under the {need_s / 3600:.1f} h"
+            " these runs need: start a fresh session (it renews the token) or lower --min-login")
 
 
 def check_briefs(briefs: list[str], out: Path) -> None:
@@ -1028,6 +1044,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--timeout", type=int, default=4 * 3600)
     r.add_argument("--flow", default=str(ROOT))
     r.add_argument("--no-sandbox", action="store_true")
+    r.add_argument("--min-login", type=float, default=5400,
+                   help="seconds of token life each serial round of runs needs")
     r.add_argument("--seeded", default="auto")
     r.add_argument("--claude", default="claude", help="the agent CLI (tests)")
     s = sub.add_parser("score")
@@ -1047,6 +1065,9 @@ def main(argv: list[str] | None = None) -> int:
         check_briefs(a.briefs, out)
         if not a.no_sandbox:
             check_hidden(flow, ROOT, out)
+            rounds = -(-len(a.briefs) // max(1, a.jobs))
+            check_login(Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude")),
+                        a.min_login * rounds)
         old = _install_handlers()
         try:
             with ThreadPoolExecutor(max_workers=max(1, a.jobs)) as ex:

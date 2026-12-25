@@ -34,6 +34,8 @@ import sys
 import traceback
 from pathlib import Path
 
+import yaml
+
 HERE = Path(__file__).resolve().parent
 for p in (HERE, HERE.parent):
     if str(p) not in sys.path:
@@ -168,6 +170,15 @@ class Board:
                 return float(m.group(1))
         return None
 
+    def attribute(self, ref: str, pattern: str) -> str | None:
+        """The first parts.json attribute whose name matches `pattern`
+        (any case), as text: the distributor's figure, not a datasheet's."""
+        for att in (self.parts.get(ref) or {}).get("attributes") or []:
+            if isinstance(att, dict) and re.search(
+                    pattern, str(att.get("name")), re.I):
+                return str(att.get("value"))
+        return None
+
     def is_join(self, ref: str) -> bool:
         p = prefix(ref)
         if p in _JOIN_PREFIXES:
@@ -242,6 +253,31 @@ class Board:
         return bool(_SUPPLY_RE.match(name) or GROUND_RE.match(name)
                     or re.match(r"^(EP|EPAD|PAD|THERMAL|TAB|SH|SHIELD)\d*$",
                                 name))
+
+
+# -- cited datasheet rows (reference/doubts/*.yaml)
+
+def facts_dir() -> Path:
+    return HERE.parents[1] / "reference" / "doubts"
+
+
+def part_rows(path: Path) -> list[dict]:
+    """A cited table's `parts:` rows, each with its `match` compiled."""
+    path = Path(path)
+    if not path.is_file():
+        return []
+    data = yaml.safe_load(path.read_text()) or {}
+    return [dict(row, _re=re.compile(row["match"], re.I))
+            for row in data.get("parts") or []]
+
+
+def part_row(board: Board, ref: str, rows: list[dict]) -> dict | None:
+    """The first row whose `match` finds the part's MPN, then its value."""
+    for key in (board.mpn(ref), board.value(ref)):
+        for row in rows:
+            if key and row["_re"].search(key):
+                return row
+    return None
 
 
 # -- answers

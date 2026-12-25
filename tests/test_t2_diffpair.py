@@ -855,3 +855,27 @@ def test_kicad6_pair_pads_on_two_parts_not_matched(tmp_path):
     q = tmp_path / "one.kicad_pcb"
     q.write_text(one, encoding="utf-8")
     assert len(cd.matched_terminals(geom.BoardGeom.from_file(q), "D_P", "D_N")) == 1
+
+
+def test_diffpair_one_matched_terminal_is_not_called_open(tmp_path_factory):
+    """A connector pair whose far ends fan out to two resistors 6 mm apart:
+    whole copper, one matched terminal. The warning stays, but says one
+    terminal rather than an open trunk."""
+    def fp(ref, x, y, pads):
+        body = "".join(
+            f'    (pad "{num}" smd rect (at {dx} 0) (size 0.5 0.5) '
+            f'(layers "F.Cu") (net "{net}"))\n' for num, dx, net in pads)
+        return (f'  (footprint "t:{ref}" (at {x} {y}) (layer "F.Cu")\n'
+                f'    (property "Reference" "{ref}" (at 0 0 0) (layer "F.SilkS"))\n'
+                f'{body}  )\n')
+    body = (fp("J1", 2, 5, [("1", 0, "/S_P"), ("2", 1, "/S_N")])
+            + fp("R1", 16, 2, [("1", 0, "/S_P")])
+            + fp("R2", 16, 8, [("1", 0, "/S_N")])
+            + seg(2, 5, 16, 2, net="/S_P") + seg(3, 5, 16, 8, net="/S_N"))
+    bg = _board(tmp_path_factory, "oneterm", body, outline=(0, 0, 20, 10))
+    vs, _ = check_diffpair.check_pair(
+        bg, {"p": "/S_P", "n": "/S_N", "kind": "sense"})
+    ot = [v for v in vs if v["kind"] == "diffpair_open_trunk"]
+    assert ot and all(v["matched_terminals"] == 1 for v in ot)
+    assert all("one matched terminal" in v["msg"]
+               and "trunk is open" not in v["msg"] for v in ot)
