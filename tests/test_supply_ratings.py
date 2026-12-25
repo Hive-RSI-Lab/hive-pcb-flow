@@ -189,6 +189,44 @@ def test_part_with_ground_off_0v_is_not_judged():
     assert [h["severity"] for h in hits] == ["error"]
 
 
+def test_heat_pad_off_ground_does_not_hide_the_part():
+    # a floating heat pad beside a GND pin on 0 V: still judged
+    comps, nets = _flash("+5V")
+    nets["unconnected-(U1-EP-Pad9)"] = [_m("U1", "9", "EP")]
+    hits, facts = _audit(comps, nets)
+    assert [h["at"] for h in hits] == [["U1.8"]]
+    assert not any("U1" in n for n in facts.get("not_judged", []))
+    # on its own rail the same part is quiet
+    comps, nets = _flash()
+    nets["unconnected-(U1-EP-Pad9)"] = [_m("U1", "9", "EP")]
+    assert _audit(comps, nets)[0] == []
+    # the pad is the part's only ground pin: not judged
+    comps, nets = _flash("+5V")
+    nets["GND"] = [m for m in nets["GND"] if m["ref"] != "U1"]
+    nets["-5V"] = [_m("U1", "9", "EP", "power_in")]
+    hits, facts = _audit(comps, nets)
+    assert hits == []
+    assert any("EP (pin 9) on '-5V'" in n for n in facts["not_judged"])
+
+
+def test_pin_with_no_absolute_maximum_is_judged_by_its_range():
+    # the RP2040 datasheet gives DVDD a 1.16 V top of range and no
+    # absolute maximum; IOVDD has both
+    def mcu(dvdd):
+        nets = {"+3V3": [_m("U1", "1", "IOVDD", "power_in")],
+                "+1V1": [_m("U1", "45", "VREG_VOUT", "power_out")],
+                "GND": [_m("U1", "57", "GND", "power_in")]}
+        nets[dvdd].append(_m("U1", "23", "DVDD", "power_in"))
+        return {"U1": ("RP2040", "RP2040")}, nets
+
+    hits, facts = _audit(*mcu("+1V1"))
+    assert hits == [] and facts["supply_pins_judged"] == 2
+    hits, _ = _audit(*mcu("+3V3"))
+    assert [(h["severity"], h["at"], h["limit_v"]) for h in hits] == [
+        ("warning", ["U1.23"], 1.16)]
+    assert "gives no absolute maximum" in hits[0]["msg"]
+
+
 def test_max_iig_is_not_read_as_max_ii():
     # the MAX IIG/IIZ core is 1.8 V (2.4 V at most): the MAX II row's
     # 4.6 V must not pass one on 3V3 as fine, or fail a MAX II on 3V3
@@ -214,9 +252,12 @@ def test_every_row_is_cited_and_verified():
     assert len(rows) >= 25
     for r in rows:
         assert r["verified"] is True and r["cite"], r["mpn"]
-        assert float(r["abs_max"]) >= float(r.get("rec_max") or 0)
+        # a datasheet may give a pin no absolute maximum (RP2040 DVDD)
+        assert "abs_max" in r or "rec_max" in r, r["mpn"]
+        if "abs_max" in r:
+            assert float(r["abs_max"]) >= float(r.get("rec_max") or 0)
         cited = {f for c in r["cite"] for f in c["fields"]}
-        assert "abs_max" in cited, r["mpn"]
+        assert ("abs_max" in cited) == ("abs_max" in r), r["mpn"]
         assert ("rec_max" in cited) == ("rec_max" in r), r["mpn"]
 
 

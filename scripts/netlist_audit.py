@@ -3427,6 +3427,7 @@ def _pin_sort_key(pin: str) -> tuple:
 _VOLT_WORD_RE = re.compile(
     r"(?<![A-Z0-9.])[+-]?\d+(?:V\d+|(?:\.\d+)?V(?![A-Z0-9]))")
 _GND_PIN_RE = re.compile(r"^([ADP]|IO|CP|DR)?(GND|VSS)\w*$|^EP$|^PAD$")
+_HEAT_PAD_RE = re.compile(r"^(EP|PAD)$")
 
 
 def _two_volt_name(net: str) -> bool:
@@ -3452,20 +3453,31 @@ def _supply_ratings(nets: dict, comps: dict, rails: dict[str, float],
     rec_max, within SUPPLY_MARGIN of the rail under its abs_max; then ('skip', ref, net,
     why) for a supply pin it can't judge (the rail's name gives two
     voltages, or the part's ground pin is off 0 V, so the rail's volts
-    aren't the pin's); then ('checked', n): the supply pins a verified
+    aren't the pin's; a heat pad off 0 V says nothing where a ground pin
+    of the part is on 0 V, since many datasheets let the pad float); then ('checked', n): the supply pins a verified
     row judged. STATED: nets whose volts constraints give."""
     by_ref: dict[str, list[dict]] = {}
     over: dict[tuple, dict] = {}
     judged, skips = set(), {}
     gnd_off: dict[str, str] = {}
+    pad_off: dict[str, str] = {}
+    grounded: set[str] = set()
     for net, members in nets.items():
-        if rails.get(net) == 0 or _is_ground_name(net):
-            continue
+        at_0v = rails.get(net) == 0 or _is_ground_name(net)
         for m in members:
             func = _norm_pin(m.get("pinfunction")).split("/", 1)[0]
-            if m["ref"] in comps and _GND_PIN_RE.match(func) \
-                    and m["ref"] not in gnd_off:
-                gnd_off[m["ref"]] = f"{func} (pin {m['pin']}) on '{net}'"
+            if m["ref"] not in comps or not _GND_PIN_RE.match(func):
+                continue
+            pad = _HEAT_PAD_RE.match(func)
+            if at_0v:
+                if not pad:
+                    grounded.add(m["ref"])
+                continue
+            (pad_off if pad else gnd_off).setdefault(
+                m["ref"], f"{func} (pin {m['pin']}) on '{net}'")
+    for ref, why in pad_off.items():
+        if ref not in grounded:
+            gnd_off.setdefault(ref, why)
     for net, members in nets.items():
         volts = rails.get(net)
         if volts is None or volts <= 0:
@@ -3496,7 +3508,10 @@ def _supply_ratings(nets: dict, comps: dict, rails: dict[str, float],
                 continue
             if row.get("verified") is True:
                 judged.add((m["ref"], m["pin"]))
-            limit = float(row["abs_max"])
+            # a row whose datasheet gives these pins no absolute maximum
+            # has only a rec_max
+            limit = (float(row["abs_max"]) if row.get("abs_max") is not None
+                     else float("inf"))
             how = "abs"
             if volts <= limit + 1e-9:
                 if row.get("rec_max") is not None:
@@ -6939,9 +6954,11 @@ def audit(parsed: dict, constraints: dict,
                     f"{why}")
         else:
             sev = "warning"
+            top = (f"absolute maximum {float(row['abs_max']):g} V"
+                   if row.get("abs_max") is not None else
+                   "the datasheet gives no absolute maximum for it")
             what = (f"above the {hit['limit']:g} V top of its recommended "
-                    f"operating range (absolute maximum "
-                    f"{float(row['abs_max']):g} V), so the datasheet's "
+                    f"operating range ({top}), so the datasheet's "
                     f"specs no longer hold")
         fix = ("Give it a rail with more headroom, or a part rated higher"
                if hit["how"] == "margin" else
