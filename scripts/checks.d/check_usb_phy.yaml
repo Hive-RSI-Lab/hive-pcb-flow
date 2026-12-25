@@ -5,6 +5,7 @@
 # board's own <board>.net beside it (or the one verify_all exports from its
 # schematic) and reference/usb_phys.yaml.
 name: check_usb_phy
+prelayout: true
 needs: []
 args: []
 optional:

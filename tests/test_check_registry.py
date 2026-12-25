@@ -186,6 +186,7 @@ def test_fragment_args_render(tmp_path):
     ("name: check_dummy\nneeds: [parts]\noptional: {parts: [--p, '{parts}']}\n",
      "both needed and optional"),
     ("name: check_dummy\nargs: --constraints\n", "list of strings"),
+    ("name: check_dummy\nprelayout: 1\n", "true or false"),
 ])
 def test_bad_fragment_refused(tmp_path, text, why):
     scripts = _scripts_dir(tmp_path)

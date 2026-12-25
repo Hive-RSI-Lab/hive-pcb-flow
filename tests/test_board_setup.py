@@ -622,7 +622,8 @@ def test_parse_netlist_missing_fp_raises(tmp_path):
     bad = MINI_NET.replace('(footprint "Resistor_SMD:R_0603_1608Metric")', "")
     n = tmp_path / "bad.net"
     n.write_text(bad, encoding="utf-8")
-    with pytest.raises(ValueError):
+    # a refusal of board_init's own, so it prints no traceback (#2237)
+    with pytest.raises(RuntimeError, match=r"1 part\(s\) .* no footprint: R1\."):
         board_init.parse_netlist(n)
 
 

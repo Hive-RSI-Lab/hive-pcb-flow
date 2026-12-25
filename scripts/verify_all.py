@@ -45,7 +45,8 @@ edits this file. load_checks() validates each fragment - name equal to the
 file stem, a <name>.py script beside checks.d/, known inputs only, every
 placeholder an input the args may use, no name taken twice - and raises
 CheckError on the first bad one: a broken fragment stops the suite loudly
-rather than dropping its check.
+rather than dropping its check. `prelayout: true` in a fragment also puts the
+check in prelayout.py, which runs it before anything is placed.
 
 Summary schema (stable - downstream consumers may rely on it):
     {"script": "verify_all", "board": "<name>", "status": pass|violations|error,
@@ -128,8 +129,9 @@ CHECKS_D = HERE / "checks.d"
 INPUT_KEYS = ("constraints", "decoupling", "parts", "netlist")
 
 # Each check: how to invoke it and which inputs it requires. `report` is the
-# per-check JSON filename under the reports dir. New checks register through
-# checks.d fragments (load_checks), not here.
+# per-check JSON filename under the reports dir. `prelayout`: the check judges
+# parts and nets alone, so prelayout.py runs it before anything is placed. New
+# checks register through checks.d fragments (load_checks), not here.
 BUILTIN_CHECKS = [
     {"name": "check_return_path", "needs": ["constraints"],
      "args": lambda a: ["--constraints", a["constraints"]]},
@@ -159,7 +161,7 @@ BUILTIN_CHECKS = [
     {"name": "check_pdn", "needs": ["constraints", "decoupling"],
      "args": lambda a: ["--constraints", a["constraints"],
                         "--decoupling", a["decoupling"]]},
-    {"name": "check_ratings", "needs": ["parts"],
+    {"name": "check_ratings", "needs": ["parts"], "prelayout": True,
      "args": lambda a: ["--parts", a["parts"]] + (
          ["--constraints", a["constraints"]] if a.get("constraints") else [])},
 ]
@@ -185,7 +187,7 @@ def _fragment_check(path: Path, taken: set[str]) -> dict:
         raise checklib.CheckError(f"{path}: unreadable: {exc}") from exc
     if not isinstance(doc, dict):
         raise checklib.CheckError(f"{path}: not a mapping")
-    extra = set(doc) - {"name", "needs", "args", "optional"}
+    extra = set(doc) - {"name", "needs", "args", "optional", "prelayout"}
     if extra:
         raise checklib.CheckError(f"{path}: unknown keys {sorted(extra)}")
     name = doc.get("name")
@@ -209,6 +211,9 @@ def _fragment_check(path: Path, taken: set[str]) -> dict:
     if set(needs) & set(optional):
         raise checklib.CheckError(f"{path}: an input is both needed and "
                                   "optional")
+    prelayout = doc.get("prelayout", False)
+    if not isinstance(prelayout, bool):
+        raise checklib.CheckError(f"{path}: prelayout must be true or false")
     args = doc.get("args") or []
     stray = _fields(args, f"{path}: args") - set(needs)
     for key, tokens in optional.items():
@@ -227,7 +232,7 @@ def _fragment_check(path: Path, taken: set[str]) -> dict:
                 out += [t.format_map(a) for t in tokens]
         return out
     return {"name": name, "needs": list(needs), "args": argv,
-            "script": script}
+            "script": script, "prelayout": prelayout}
 
 
 def load_checks(checks_d: Path = CHECKS_D) -> list[dict]:

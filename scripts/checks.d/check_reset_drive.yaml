@@ -4,6 +4,7 @@
 # own <board>.net beside it (or the one verify_all exports from its
 # schematic), through check_straps' resolver.
 name: check_reset_drive
+prelayout: true
 needs: []
 args: []
 optional:

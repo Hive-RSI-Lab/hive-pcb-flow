@@ -4,6 +4,7 @@
 # Reads the board's own <board>.net beside it; a regulator-fed rail with no
 # floor stated goes under not_judged.
 name: mlcc_dcbias
+prelayout: true
 needs: []
 args: []
 optional:

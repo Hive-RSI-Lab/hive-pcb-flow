@@ -4,6 +4,7 @@
 # beside it (or the one verify_all exports), through check_straps'
 # resolver; rail volts come from net names and the constraints' voltages.
 name: check_backfeed
+prelayout: true
 needs: []
 args: []
 optional:

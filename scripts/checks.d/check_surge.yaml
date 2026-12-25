@@ -5,6 +5,7 @@
 # lifts it to, against the lowest limit on it. A board that declares neither
 # has nothing to judge.
 name: check_surge
+prelayout: true
 needs: []
 args: []
 optional:

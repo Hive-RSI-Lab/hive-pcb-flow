@@ -5,6 +5,7 @@
 # each part's reset or undervoltage threshold against its rail (#1628), read
 # from the parts dir's records or rail_budget.loads reset_max_v.
 name: check_rail_budget
+prelayout: true
 needs: []
 args: []
 optional:

@@ -251,7 +251,10 @@ def parse_netlist(path: Path) -> tuple[list[dict], dict]:
         c["pins"] = pins.get(str(c["ref"]), {})
     missing = [c["ref"] for c in components if not c["fp"]]
     if missing:
-        raise ValueError(f"netlist components without a footprint: {missing}")
+        raise RuntimeError(
+            f"{len(missing)} part(s) in the netlist name no footprint: "
+            f"{', '.join(map(str, missing))}. To fix: set each one's "
+            "Footprint field in the schematic and export the netlist again")
     return components, netmap
 
 

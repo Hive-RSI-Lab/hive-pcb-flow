@@ -131,6 +131,16 @@ page covers how an agent runs it inside the Hive.
   folklore, and the ngspice traps (`x^3` drops the sign; THD needs a
   max timestep) are in
   [reference/ingest/analog-audio.md](../reference/ingest/analog-audio.md).
+- To check a schematic before any layout, run `pcb-flow prelayout
+  boards/<name>` (or a `.kicad_sch`, or a `.net` alone, without ERC). It runs
+  ERC, the checks that read the netlist and the board's documents, the
+  circuit simulations (`--no-sim` leaves them out), and the verify checks
+  that judge parts and nets: those run on a board with nothing placed, made
+  from the netlist in a temporary folder. It lists what it found, which
+  checks had nothing to judge, which did not run and why, and which wait for
+  a placed or routed board; `--list` prints the checks. Exit 1 means an
+  error, 2 that a check failed. A clean run doesn't replace `pcb-flow doubt`
+  or the schematic reviewer (#2237).
 - netlist_audit's datasheet-table rules (pin states, MCU pins, I2C
   addresses, pin leakage, I/O levels, supply ratings) only know the
   parts in their `reference/*.yaml` tables. Add a part with `bin/hwde
