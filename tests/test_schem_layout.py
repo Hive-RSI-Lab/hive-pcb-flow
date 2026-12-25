@@ -4217,6 +4217,78 @@ def test_a_drawing_wider_than_an_a0_is_packed_for_an_a0(tmp_path, monkeypatch):
     assert set(asked) == {(1189.0, 841.0)}
 
 
+def _string_board(tmp_path: Path, n: int, second: bool = False) -> Path:
+    """N resistors end to end on one level wire, IN to OUT, on 15.24 mm steps.
+    SECOND: another wire runs the whole length under them."""
+    s = schlib.Sheet("string")
+    y = 50.8
+    for i in range(n):
+        s.add_component("Device:R", f"R{i + 1}", "470R", (50.8 + 15.24 * i, y), rotation=90)
+    pins = [sorted(tuple(s.pin_pos(f"R{i + 1}", p)) for p in "12") for i in range(n)]
+    runs = [(a[1], b[0]) for a, b in zip(pins, pins[1:])]
+    first, last = pins[0][0], pins[-1][1]
+    runs += [((first[0] - 5.08, y), first), (last, (last[0] + 5.08, y))]
+    names = [("IN", (first[0] - 5.08, y)), ("OUT", (last[0] + 5.08, y))]
+    if second:
+        runs.append(((first[0], y + 20.32), (last[0], y + 20.32)))
+        names.append(("LONG", (first[0], y + 20.32)))
+    for a, b in runs:
+        s.sch.wires.add(start=a, end=b)
+    for name, at in names:
+        s.sch.add_label(name, at)
+    return s.save(tmp_path, readable=False)
+
+
+def test_a_long_row_of_parts_folds_into_rows(tmp_path):
+    """hv-ballast's 105 resistors in one line made a page 1.7 m wide and 0.1 m
+    tall, with words too small to read."""
+    import schem_lint
+    path = _string_board(tmp_path, 85)
+    assert sl._paper_name(path) == "User"
+    before = sl.netlist(path)
+    assert sl._fold_wide(path, path, before) in ("A4", "A3", "A2")
+    assert sl.diff_netlists(before, sl.netlist(path)) == []
+    sheet = sl.Sheet(path)
+    assert schem_lint.off_page(sheet, []) == []
+    rows = {}
+    for sym in sheet.syms:
+        box = sym.body_box()
+        rows.setdefault(round((box[1] + box[3]) / 2, 2), []).append((box[0], int(sym.ref[1:])))
+    assert len(rows) >= 3 and max(map(len, rows.values())) - min(map(len, rows.values())) <= 2
+    # read like a page: left to right, then the next row down
+    assert [r for y in sorted(rows) for _x, r in sorted(rows[y])] == list(range(1, 86))
+
+
+def test_a_row_that_fits_a_paper_is_not_folded(tmp_path):
+    path = _string_board(tmp_path, 20)
+    text = path.read_text(encoding="utf-8")
+    assert sl._fold_wide(path, path, sl.netlist(path)) is None
+    assert path.read_text(encoding="utf-8") == text
+
+
+def test_a_row_is_not_cut_where_a_second_wire_runs(tmp_path):
+    path = _string_board(tmp_path, 85, second=True)
+    text = path.read_text(encoding="utf-8")
+    assert sl._fold_wide(path, path, sl.netlist(path)) is None
+    assert path.read_text(encoding="utf-8") == text
+
+
+def test_a_fold_that_reads_worse_is_undone(tmp_path, monkeypatch):
+    path = _string_board(tmp_path, 85)
+    text, before = path.read_text(encoding="utf-8"), sl.netlist(path)
+    counts = iter([{"wire_cross": 0}])
+    monkeypatch.setattr(sl, "_measure", lambda *_a: next(counts, {"wire_cross": 1}))
+    assert sl._fold_wide(path, path, before) is None
+    assert path.read_text(encoding="utf-8") == text
+
+
+def test_fold_rows_come_out_even_and_need_a_cut_in_reach():
+    cuts = [(float(x), 0) for x in range(10, 100, 10)]
+    assert [x for x, _i in sl._fold_rows(cuts, 0.0, 100.0, 80.0)] == [50.0]
+    assert sl._fold_rows([(10.0, 0), (90.0, 0)], 0.0, 100.0, 50.0) is None
+    assert sl._fold_rows(cuts, 0.0, 100.0, 120.0) == []       # it fits as it is
+
+
 @pytest.mark.parametrize("name,ground", [
     ("0V", True), ("/0V", True), ("0V_ISO", True), ("PGND", True), ("VSSA", True),
     ("0V85", False), ("/PWR_0V85_PG", False), ("0V9_MGT", False), ("0V75", False)])

@@ -9635,6 +9635,157 @@ def _repack_and_settle(path: Path, top: Path, before) -> tuple[str | None, int]:
     return None, stay
 
 
+FOLD_TAIL = 2 * G     # a folded row's end wire runs this far past its parts, mm
+FOLD_STEP = 2 * G     # every second one runs this much further
+FOLD_GAP = 4 * G      # clear height between two rows; the return wire runs mid-way
+FOLD_ENDS = 2 * (FOLD_TAIL + FOLD_STEP + G)   # what the end wires add to a row, mm
+
+
+def _fold_boxes(path: Path, sheet: Sheet, items: list) -> list[tuple]:
+    """The box each of _sheet_items' forms fills. Those pad a dot and a name's
+    anchor by 1 mm, which hid every place hv-ballast's row could be cut."""
+    from shapely.geometry import Point
+    names = [(k, n.split(" ", 1)[-1], g) for k, g, n in sr.Sheet(path).statics
+             if k.endswith("label")]
+    out = []
+    for head, (a, b), pts, ink, _sym in items:
+        if head == "junction":
+            ink = [(*pts[0], *pts[0])]
+        elif head.endswith("label"):
+            name = re.match(r'\(\w+ "((?:[^"\\]|\\.)*)"', sheet.text[a:b]).group(1)
+            ink = [(*pts[0], *pts[0])] + [
+                g.bounds for k, n, g in names if k == head and n == name
+                and g.distance(Point(pts[0])) < LABEL_LIFT + 0.5]
+        out.append(tuple(f(q[k] for q in ink) for k, f in enumerate((min, min, max, max))))
+    return out
+
+
+def _fold_cuts(items: list, boxes: list) -> list[tuple[float, int]]:
+    """Where a drawn sheet can be cut from top to bottom through one level wire
+    and nothing else: (x, which item the wire is), left to right. ITEMS are
+    _sheet_items' forms and BOXES what each fills."""
+    lo, hi = min(b[0] for b in boxes), max(b[2] for b in boxes)
+    cuts = []
+    for k in range(math.ceil(lo / G), math.floor(hi / G)):
+        x = (k + 0.5) * G
+        over = [i for i, b in enumerate(boxes) if b[0] < x < b[2]]
+        if len(over) == 1 and items[over[0]][0] == "wire" \
+                and boxes[over[0]][1] == boxes[over[0]][3]:
+            cuts.append((x, over[0]))
+    return cuts
+
+
+def _fold_rows(cuts: list, lo: float, hi: float, wide: float) -> list | None:
+    """The fewest of CUTS that leave no row longer than WIDE between LO and HI,
+    the rows as even as they go; None if some stretch has no cut in it."""
+    def rows(limit):
+        took, at = [], lo
+        while hi - at > limit:
+            c = max((c for c in cuts if at < c[0] <= at + limit), default=None)
+            if c is None:
+                return None
+            took.append(c)
+            at = c[0]
+        return took
+    best = rows(wide)
+    while best:
+        wide -= G
+        got = rows(wide)
+        if got is None or len(got) > len(best):
+            break
+        best = got
+    return best
+
+
+def _folded(sheet: Sheet, items: list, boxes: list, took: list) -> tuple[str, float, float]:
+    """The sheet's text with the drawing cut at TOOK and its pieces set under
+    each other, and the width and height it then has. Each piece moves whole. A
+    cut wire goes on from the end of its row, back between the rows, to the
+    start of the next."""
+    edges, ends = [x for x, _i in took], {w for _x, w in took}
+    row_of = [sum(b[0] > x for x in edges) for b in boxes]
+    ink = [[b for i, b in enumerate(boxes) if row_of[i] == r and i not in ends]
+           for r in range(len(took) + 1)]
+    box = [[f(b[k] for b in bs) for k, f in enumerate((min, min, max, max))] for bs in ink]
+    left, moves, mids = snap(box[0][0]), [(0.0, 0.0)], []
+    foot = box[0][3]
+    for b in box[1:]:
+        mids.append(snap(foot + FOLD_GAP / 2))
+        dy = snap_up(foot + FOLD_GAP - b[1], G)
+        moves.append((snap_up(left - b[0], G), dy))
+        foot = b[3] + dy
+    edits = []
+    for i, (_h, (a, b), pts, _ink, _sym) in enumerate(items):
+        if i not in ends:
+            edits.append((a, b, _shift_form(sheet.text[a:b], *moves[row_of[i]])))
+    # one wire may be cut twice, so its parts are written per cut, not per wire
+    for w in ends:
+        a, b = items[w][1]
+        p, q = min(items[w][2]), max(items[w][2])
+        here = [r for r, (_x, i) in enumerate(took) if i == w]
+        path = [(p[0] + moves[here[0]][0], p[1] + moves[here[0]][1])]
+        for r in here:
+            # every second return is a step further out: in one column, two
+            # nets' wires end to end read as one wire
+            tail = FOLD_TAIL + r % 2 * FOLD_STEP
+            right = snap_up(max(box[r][2], took[r][0]) + moves[r][0] + tail, G)
+            back = left - tail
+            path += [(right, p[1] + moves[r][1]), (right, mids[r]), (back, mids[r]),
+                     (back, p[1] + moves[r + 1][1])]
+        path.append((q[0] + moves[here[-1] + 1][0], q[1] + moves[here[-1] + 1][1]))
+        runs = [f'(wire (pts (xy {fmt(s[0])} {fmt(s[1])}) (xy {fmt(e[0])} {fmt(e[1])})) '
+                f'(stroke (width 0) (type default)) (uuid "{uuid.uuid4()}"))'
+                for s, e in zip(path, path[1:]) if cell(s) != cell(e)]
+        edits.append((a, b, "\n\t".join(runs)))
+    text = sheet.text
+    for a, b, form in sorted(edits, reverse=True):
+        text = text[:a] + form + text[b:]
+    wide = max(b[2] - b[0] for b in box) + FOLD_ENDS
+    return text, wide, foot - box[0][1]
+
+
+def _fold_wide(path: Path, top: Path, before) -> str | None:
+    """On the site's copy, a drawing wider than an A0 is folded into rows, on
+    the smallest paper that holds them: hv-ballast's 105 resistors in a line
+    made a page 1.7 m wide and 0.1 m tall, with words too small to read. It is
+    cut only where one level wire is all that joins the two sides
+    (_fold_cuts), so the pieces move whole. Undone if the netlist moves or any
+    schem_lint count rises. Returns the paper, or None."""
+    if _paper_name(path) != "User":
+        return None
+    import schem_lint as lint     # it imports this module: here, not at the top
+    import schlib
+    got = _sheet_items(path)
+    if got is None:
+        return None
+    sheet, items = got
+    boxes = _fold_boxes(path, sheet, items)
+    cuts = _fold_cuts(items, boxes)
+    lo, hi = min(b[0] for b in boxes), max(b[2] for b in boxes)
+    was, tried = None, []
+    for _name, w, h in schlib.PAPERS:
+        for area in (schlib._usable(w, h), schlib._beside(w, h)):
+            wide = area[2] - area[0] - 2 * schlib.FIT_MARGIN
+            took = _fold_rows(cuts, lo, hi, wide - FOLD_ENDS)
+            if not took or took in tried:
+                continue
+            text, dw, dh = _folded(sheet, items, boxes, took)
+            if dw > wide or dh > area[3] - area[1] - 2 * schlib.FIT_MARGIN:
+                continue
+            tried.append(took)
+            was = was or _measure(lint, path, _cli())
+            path.write_text(text, encoding="utf-8")
+            _fit(path)
+            up = [k for k, v in _measure(lint, path, _cli()).items()
+                  if isinstance(v, int) and k != "words" and v > was.get(k, 0)]
+            if not up and _paper_name(path) != "User" \
+                    and not diff_netlists(before, netlist(top)):
+                return _paper_name(path)
+            path.write_text(sheet.text, encoding="utf-8")
+            print(f"{path.name}: fold refused: {up or 'netlist or paper'}", file=sys.stderr)
+    return None
+
+
 GAP_KEEP = 8          # cells of an empty column or row kept between groups
 
 
@@ -12023,8 +12174,12 @@ def _wired_redrawn(path: Path, top: Path, before, base: int, errors: int, origin
     try:
         path.write_text(original, encoding="utf-8")
         rep, last = _redraw_sheet(path, top, before, base, True)
-        if _paper_name(path) == "User":     # wider than an A0: pack it onto one
-            paper, _moved = _repack_and_settle(path, top, before)
+        if _paper_name(path) == "User":     # wider than an A0: fold it, or pack it onto one
+            paper = _fold_wide(path, top, before)
+            if paper:
+                rep["folded"] = True
+            else:
+                paper, _moved = _repack_and_settle(path, top, before)
             if paper:
                 rep["paper"] = paper
         rep["titles"] = _title_blocks(path, top, before)
