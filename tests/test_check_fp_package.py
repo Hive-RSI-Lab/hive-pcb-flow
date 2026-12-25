@@ -1315,13 +1315,34 @@ def test_cli_reads_a_sheets_file(tmp_path):
 
 
 def test_a_second_part_code_is_named(tmp_path):
-    # amp-coil-test C7/C8: a stale "LCSC Part" (an X7R) beside the "LCSC"
-    # field the design meant; the first is bought, the warning names both
+    # the `LCSC` field, written last, is what bom_cpl orders (an X7R here);
+    # the warning names the library's `LCSC Part` beside it too
     pcb = board(tmp_path,
                 footprint("C7", C0603, "1nF 50V NP0",
-                          {"LCSC Part": "C106858", "LCSC": "C106246"}),
+                          {"LCSC Part": "C106246", "LCSC": "C106858"}),
                 parts=[{"lcsc": "C106858", "package": "0603",
                         "description": "1uF 25V X7R ±10% 0603"}])
     got = diel_hits(run(pcb)[0])
     assert len(got) == 1 and got[0]["other_codes"] == ["C106246"]
     assert "C106246" in got[0]["msg"] and "stale" in got[0]["msg"]
+
+
+def test_the_part_judged_is_the_part_ordered(tmp_path):
+    # PCB-0022-A R12: a shared 0603 land keeps the code of the 5.1k it was
+    # pulled for, and the 10k that is ordered comes after it. Reading the
+    # first code gave 12 errors on a board whose order file is right.
+    r12 = {"LCSC Part": "C23186", "LCSC": "C25804"}
+    parts = [{"lcsc": "C23186", "package": "0603", "value": "5.1k"},
+             {"lcsc": "C25804", "package": "0603", "value": "10k"}]
+    r0603 = "Resistor_SMD:R_0603_1608Metric"
+    pcb = board(tmp_path, footprint("R12", r0603, "10k", r12), parts=parts)
+    assert cfp.bom_cpl.board_lcsc_map(pcb)["R12"]["lcsc"] == "C25804"
+    assert not [v for v in run(pcb)[0] if v["kind"] == "lcsc_value_mismatch"]
+    # planted: the order really is for the 5.1k
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    pcb = board(bad, footprint("R12", r0603, "10k",
+                               {"LCSC Part": "C25804", "LCSC": "C23186"}),
+                parts=parts)
+    got = [v for v in run(pcb)[0] if v["kind"] == "lcsc_value_mismatch"]
+    assert [v["lcsc"] for v in got] == ["C23186"]
