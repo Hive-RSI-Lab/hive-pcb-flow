@@ -37,7 +37,7 @@ class CopperPaths:
     """Walks one net. Build once per net: the fills are slow to index."""
 
     def __init__(self, bg, net: str):
-        self.g = netconn.build(bg, net)
+        self.g = netconn.build(bg, net, cut_vias=True)
         self.bg = bg
         self.fills: list = []
         self.fill_layer: list = []

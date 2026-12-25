@@ -159,7 +159,7 @@ def net_length(bg, net: str, terminals=None) -> dict:
     if not tracks:
         return {**out, "connected": False, "length_mm": 0.0,
                 "pads": sorted(f"{p.ref}.{p.number}" for p in pads)}
-    g = netconn.build(bg, net)
+    g = netconn.build(bg, net, cut_vias=True)
     pad_by = {f"{p.ref}.{p.number}": p for p in pads}
     named = [(f"{p.ref}.{p.number}", netconn.pad_node(g, p)) for p in pads]
     named = [(n, node) for n, node in named if node is not None]
