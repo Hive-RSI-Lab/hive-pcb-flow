@@ -361,6 +361,8 @@ by over 10 % gets a `rating_listing_disagrees` warning that says which number th
 check used; `listing_survey.py <boards> [--corpus DIR] [--sample FILE]` measures the rate by
 part class. A connector's listed voltage is often its dielectric withstand (1000 V AC), not its
 rating (250 V), and LCSC sometimes serves another maker's PDF: read the rating row on the part's own sheet. Stock older than 72 h reads unknown, so re-run `stock_check.py --workspace <ws>` before the order.
+`check_ratings` also warns `ldo_reverse_path` for an LDO whose VOUT limit follows VIN, with more
+than 10 times as much capacitance on its output as on its input and no diode from output to input.
 On a rail a unidirectional TVS holds (or a constraints `voltages` entry gives a `clamp_v`),
 `check_ratings` judges each part at the TVS's breakdown max and at its clamping voltage, not at
 the rail's nominal, and warns `rating_over_clamp` for a part the surge can break: pick a TVS whose
