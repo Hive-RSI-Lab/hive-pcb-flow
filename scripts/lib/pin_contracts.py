@@ -216,6 +216,31 @@ def classify(func: str | None, pin: str | None) -> tuple[str, str, bool]:
     return "", base, low
 
 
+# control inputs the contracts above don't judge, because the name alone
+# doesn't say which level is right (INH turns a CD4051 off and some
+# regulators on) or what an open pin does. Such a pin still needs a level
+# from the board or from a pull its datasheet states, so is_control() counts
+# it. Not here: S (a transistor's source) and DIS (a 555's discharge).
+_CONTROL = re.compile(
+    r"^N?(?:INH|INHIBIT|DISABLE|ONOFF|(?:REMOTE|PWR|POWER)_?ON(?:_?OFF)?|"
+    r"STB|XSHUT|SD[ZB]|CHIP_PU|EN[PN]|\d{1,2}(?:EN|OE|CE)|SEL|"
+    r"S\d|A\d|CTRL|SYNC|FMT|DEMP|GAIN|UVLO|OFF|[SC]?MUTE)$")
+# straps by name that are often something else on a part of their own: SS is
+# a regulator's soft start, open for its default ramp, and ID a USB port's
+_NOT_CONTROL = {"SS", "ID"}
+
+
+def is_control(func: str | None, pin: str | None) -> bool:
+    """An IC pin whose name says it sets what the part does: a reset,
+    enable, shutdown, test, select, address or mode input, however the
+    symbol writes it (ON/OFF, EN/UVLO, ~{SHDN}, EN1, INH)."""
+    f, _ = pin_name(func, pin)
+    if _GPIO.match(f) or f in _NOT_CONTROL:
+        return False
+    return bool(classify(func, pin)[0] or _CONTROL.match(f)
+                or _CONTROL.match(_num(f)))
+
+
 WHY = {
     "reset_low": ("an active-low reset held low, or left with no defined "
                   "level, keeps the part in reset or resets it at random",

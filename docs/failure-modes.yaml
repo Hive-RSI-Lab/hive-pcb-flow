@@ -831,10 +831,12 @@ modes:
   catch: soft-start, bulk C limit
   coverage:
     script: sim_inrush
-    rule: pd_overcurrent, sink_bulk_over_pd, hotplug_overvoltage
+    rule: pd_overcurrent, sink_bulk_over_pd, hotplug_overvoltage; netlist_audit:vbus_bulk_cap
     level: L1
   target_level: L1
-  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
+  gap: 'rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds
+    the sim_inrush ones yet; vbus_bulk_cap (over 10 uF on a USB device port''s
+    VBUS, #2236) has one in tests/golden/manifest.d/netlist_audit_prelayout.yaml'
   hit_on: []
   sources:
   - '[17]'
@@ -1330,6 +1332,22 @@ modes:
   - lumina-flash
   sources:
   - '#2126'
+- id: PI-24
+  category: PI
+  mode: A linear regulator's input is under its output plus its dropout
+  shows: the rail sags or follows the input as the battery runs down
+  catch: lowest input volts (constraints voltages min) against output plus the datasheet dropout at the load
+  coverage:
+    script: netlist_audit
+    rule: ldo_dropout
+    level: L2
+  target_level: L2
+  gap: parts with a cited row in reference/ldo_dropout.yaml; one without a row is
+    named in the fact ldo_dropouts_unlisted, and unknown input volts aren't judged
+  hit_on: []
+  sources:
+  - '#2236'
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: PROT-01
   category: PROT
   mode: No ESD protection on a user-touch connector
@@ -1511,6 +1529,22 @@ modes:
   hit_on: []
   sources:
   - '[24]'
+- id: PROT-13
+  category: PROT
+  mode: A switched relay, solenoid or motor has no flyback path
+  shows: the switching transistor fails after some cycles
+  catch: follow the winding from the transistor to its supply; look for a diode, clamp, snubber or half bridge
+  coverage:
+    script: netlist_audit
+    rule: flyback_missing
+    level: L2
+  target_level: L2
+  gap: the winding has to be a part on the board; a coil behind a connector isn't
+    judged, and the diode's direction and rating aren't read by this rule
+  hit_on: []
+  sources:
+  - '#2236'
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: EMC-01
   category: EMC
   mode: Signal crosses a plane gap or loses its return corridor
@@ -1869,7 +1903,7 @@ modes:
   catch: separate 5.1k Rd per CC; D+ pull-up
   coverage:
     script: check_usb_phy
-    rule: usb_dp_dm_swapped, usb_c_orientation, usb_cc_rd_missing, usb_cc_rd_value
+    rule: usb_dp_dm_swapped, usb_c_orientation, usb_cc_rd_missing, usb_cc_rd_value, usb_cc_tied
     level: L2
   target_level: L2
   gap: a PHY with no row in reference/usb_phys.yaml is only named (usb_phy_unknown)
@@ -2112,6 +2146,22 @@ modes:
   - hifi-receiver-2 core
   sources:
   - review-2 AUDIO-2
+- id: ANA-13
+  category: ANA
+  mode: An op-amp's feedback goes to its + input
+  shows: the output latches at a rail
+  catch: resistor paths from the output to each input; one to + and none to - is a finding
+  coverage:
+    script: netlist_audit
+    rule: opamp_feedback_to_plus
+    level: L2
+  target_level: L2
+  gap: warns only, as an op-amp made into a Schmitt trigger looks the same;
+    comparators are told by part name and left out
+  hit_on: []
+  sources:
+  - '#2236'
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: FAB-01
   category: FAB
   mode: Track width or spacing below fab minimum
@@ -3163,14 +3213,18 @@ modes:
   shows: peripheral missing
   catch: AF table per pin
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: netlist_audit
+    rule: mcu_pin_function
+    level: L2
   target_level: L2
-  gap: none
+  gap: a net named SDA, SCL, MOSI, MISO, TX or RX on an STM32 pin, against the
+    alternate functions KiCad's stock ST symbol lists; no other maker's MCU, no
+    other function, and two peripherals that need the same pin aren't judged
   hit_on: []
   sources:
   - '[15]'
+  - '#2236'
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: FW-05
   category: FW
   mode: ADC or timer channel not on pin
@@ -3490,7 +3544,7 @@ modes:
   catch: Rd on each CC; negotiation
   coverage:
     script: check_usb_phy
-    rule: usb_cc_rd_missing, usb_cc_rd_value; sim_inrush:switch_on_fw_off; sim_inrush:pd_overcurrent
+    rule: usb_cc_rd_missing, usb_cc_rd_value, usb_cc_tied; sim_inrush:switch_on_fw_off; sim_inrush:pd_overcurrent
     level: L1
   target_level: L2
   gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet

@@ -5,7 +5,7 @@
  "board": "lumina-carrier",
  "metrics": {
   "errors": 270,
-  "warnings": 188,
+  "warnings": 186,
   "by_check": {
    "check_return_path": 5,
    "check_current": 30,
@@ -36,7 +36,7 @@
    "check_esd": 8,
    "check_fp_attr": 0,
    "check_fp_geometry": 0,
-   "check_fp_package": 2,
+   "check_fp_package": 0,
    "check_fw": 0,
    "check_isolation": 0,
    "check_keepout": 1,
@@ -80,7 +80,6 @@
    "decoupler_copper": 5,
    "decoupler_ground_copper": 7,
    "decoupler_loop": 1,
-   "dielectric_mismatch": 2,
    "diffpair_phase": 2,
    "diffpair_skew": 1,
    "ep_paste_low": 1,
@@ -119,7 +118,7 @@
  "metrics_live": null,
  "penalties": {
   "errors": 270.0,
-  "warnings": 188.0,
+  "warnings": 186.0,
   "known_answer_missed": 0.0,
   "forbidden_errors": 0.0
  },
@@ -133,7 +132,7 @@
  },
  "e2e": null,
  "_baseline": {
-  "created": "2026-12-24",
+  "created": "2026-12-25",
   "kicad_version": null
  }
 }

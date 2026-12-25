@@ -136,6 +136,32 @@ def test_negative_margin_and_override(board):
     assert p["violations"][0]["severity"] == "info"
 
 
+@pytest.mark.parametrize("text,amps", [
+    ("0.5A", 0.5), ("500mA", 0.5), ("1.1A 6V", 1.1), ("2A/63V", 2.0),
+    ("0.5", 0.5), ("MF-MSMF050-2", None), ("", None), (None, None)])
+def test_a_fuse_value_is_read_in_amperes(text, amps):
+    assert check_calcs._value("F1", text) == amps
+
+
+def test_only_a_fuse_is_read_in_amperes():
+    """"10A" on a resistor or a bead is not its value."""
+    assert check_calcs._value("R1", "10A") is None
+    assert check_calcs._value("FB1", "3A") is None
+
+
+def test_a_fuse_entry_is_judged_against_the_schematic(board):
+    parts = [*PARTS, ("F1", "0.5A", [("VIN", "passive"), ("VBUS", "passive")],
+                      False)]
+
+    def led(amps):
+        return dict(LEDGER, entries=[*LEDGER["entries"], {
+            "id": "fuse", "fixed": {"F1": amps},
+            "why": "0.3 A load, derated to 60 % of the fuse's rating"}])
+    p = _run(board(parts, led("0.5A")))
+    assert p["status"] == "pass", json.dumps(p["violations"], indent=1)
+    assert ("value_drift", "F1") in errs(_run(board(parts, led("1A"))))
+
+
 def test_no_ledger_has_nothing_to_judge(board):
     p = _run(board(ledger=None))
     assert p["status"] == "pass" and "nothing_to_judge" in p

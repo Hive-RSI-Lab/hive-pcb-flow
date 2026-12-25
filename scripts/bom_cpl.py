@@ -260,6 +260,19 @@ def is_lcsc_field(name: str) -> bool:
     return bool(_LCSC_FIELD_RE.match(name.strip()))
 
 
+def lcsc_ordered(props) -> str | None:
+    """The code this script orders for a footprint with these (name, value)
+    fields. A library footprint keeps the `LCSC Part` of the part it was
+    pulled for, and the schematic's own `LCSC` is written after it, so the
+    last one that isn't empty is the part's. Every check that asks what a
+    footprint is bought as asks here."""
+    code = None
+    for name, value in props:
+        if is_lcsc_field(name):
+            code = value.strip() or code
+    return code
+
+
 def board_part_fields(pcb: Path) -> dict[str, dict]:
     """ref -> {lcsc, mpn, dnp, attr_class} read off the BOARD's own footprints.
 
@@ -300,7 +313,8 @@ def board_part_fields(pcb: Path) -> dict[str, dict]:
     for node in data[1:]:
         if head(node) != "footprint":
             continue
-        ref = lcsc = None
+        ref = None
+        fields: list[tuple[str, str]] = []
         attrs: set[str] = set()
         angle = 0.0
         for sub in node[1:]:
@@ -308,12 +322,13 @@ def board_part_fields(pcb: Path) -> dict[str, dict]:
                 pname = sval(sub[1])
                 if pname == "Reference":
                     ref = sval(sub[2])
-                elif is_lcsc_field(pname):
-                    lcsc = sval(sub[2]).strip() or lcsc
+                else:
+                    fields.append((pname, sval(sub[2])))
             elif head(sub) == "attr":
                 attrs |= {sval(a) for a in sub[1:]}
             elif head(sub) == "at" and len(sub) >= 4:
                 angle = float(sub[3])
+        lcsc = lcsc_ordered(fields)
         # the pads, not the (attr) type, say how the part is fitted
         verdict = fpattr.judge(node, -angle)
         mismatch = None

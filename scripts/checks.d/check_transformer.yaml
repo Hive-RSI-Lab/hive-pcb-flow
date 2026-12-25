@@ -5,6 +5,7 @@
 # <board>.net beside it and reference/transformers.yaml; constraints.json may
 # declare a part's topology and turns (transformers).
 name: check_transformer
+prelayout: true
 needs: []
 args: []
 optional:

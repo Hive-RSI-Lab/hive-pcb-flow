@@ -61,7 +61,7 @@ from eng.calcs.power import holdup_s, ldo_tj  # noqa: E402,F401
 from eng.calcs.protect import (FUSE_LOAD_FRACTION,  # noqa: E402,F401
                                FUSE_RERATE, PPTC_HOLD, PPTC_MARGIN, _interp,
                                fuse_rerate, pptc_hold_factor)
-from eng.units import _SI, _VAL, parse_value  # noqa: E402,F401
+from eng.units import _SI, _VAL, SPACED_UNIT, parse_value  # noqa: E402,F401
 
 # ------------------------------------------------------------------ values
 
@@ -87,9 +87,14 @@ def part_value(text, kind: str | None = None) -> float | None:
     if not toks or (kind and len(toks) == 1 and _PKG_TOKEN.match(toks[0])):
         return None
     tok = toks[0]
+    if kind == "C" and re.match(r"^C\d", tok, re.I):
+        tok = tok[1:]
+    # "100 nF" is one value; a K or M after a capacitor's number is its
+    # tolerance ("0.1 K X7R")
+    if len(toks) > 1 and _BARE_NUM.match(tok) and SPACED_UNIT.match(toks[1]) \
+            and not (kind == "C" and toks[1][0] in "kKM"):
+        tok += toks[1]
     if kind == "C":
-        if re.match(r"^C\d", tok, re.I):
-            tok = tok[1:]
         if _BARE_NUM.match(tok):
             return float(tok) * 1e-6
     if kind == "R" and (m := _MILLI_R.match(tok)):

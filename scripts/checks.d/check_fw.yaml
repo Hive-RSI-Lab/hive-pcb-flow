@@ -5,6 +5,7 @@
 # judges the clocks (#1643): firmware or constraints mcu_clocks that select an
 # external one the board doesn't carry (clock_source_absent).
 name: check_fw
+prelayout: true
 needs: []
 args: []
 optional:

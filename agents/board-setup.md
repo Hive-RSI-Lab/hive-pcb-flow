@@ -22,8 +22,9 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
    (`--fp-lib` is required whenever the footprints live in the project's own
    library (`lib/aiee.pretty`): board_init reads `<fp-lib dir>/<Lib>.pretty/`
    and the system library only, never the project's `fp-lib-table`. Without
-   it a clean project fails with `footprint not found: aiee:C0603`. Pass the
-   folder that holds the `.pretty`, here `lib`.)
+   it a clean project stops with `footprints not found in KiCad's own
+   libraries`, which names the parts and the folder to pass: the one that
+   holds the `.pretty`, here `lib`.)
    (`<project>` is the workspace directory name - `<PN>_<name>` on a
    numbered board, so never assume it equals `state.json`'s board)
    - creates `kicad/<project>.kicad_pcb` + `.kicad_pro`: parts loaded, pad

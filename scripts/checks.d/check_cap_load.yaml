@@ -3,6 +3,7 @@
 # (reference/ingest/analog-audio.md A2/A6, gap 2). Reads the board's own
 # <board>.net beside it; constraints.json cable_pf sets a connector's cable.
 name: check_cap_load
+prelayout: true
 needs: []
 args: []
 optional:

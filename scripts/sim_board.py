@@ -247,6 +247,8 @@ def load_board(net_path: Path) -> dict:
     parsed = simlib.parse_netlist(net_path, fields=True)
     comps = {r: {"ref": r, "value": c.get("value") or "",
                  "footprint": c.get("footprint") or "", "pins": {},
+                 "units": c.get("units") or [],
+                 "lib_id": c.get("lib_id") or "",
                  "mpn": next((c["fields"][k] for k in check_ratings.MPN_PROPS
                               if (c.get("fields") or {}).get(k)), ""),
                  "lcsc": next((c["fields"][k].strip()

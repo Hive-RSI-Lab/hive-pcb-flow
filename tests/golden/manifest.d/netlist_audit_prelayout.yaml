@@ -1,0 +1,55 @@
+# Seeded schematic faults netlist_audit judges before layout (#2236): one per
+# rule module in lib/pin_functions, ldo_dropout, opamp_feedback, flyback and
+# vbus_bulk. Each mutant ships a changed usbbuck4.net beside the board and no
+# schematic. Quiet twins: tests/test_prelayout_rules.py.
+mutants:
+  pin-function-absent:
+    board: usbbuck4
+    script: mutations/pin_function_absent.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: an STM32G431's I2C clock is on PA5, which has no I2C
+      alternate function
+    expect:
+      kind: mcu_pin_function
+      ref: U91
+  ldo-no-headroom:
+    board: usbbuck4
+    script: mutations/ldo_no_headroom.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: an AMS1117-3.3 makes 3.3 V from a 3.7 V rail, with
+      0.4 V of the 1 V it needs
+    expect:
+      kind: ldo_dropout
+      ref: U91
+  opamp-feedback-plus:
+    board: usbbuck4
+    script: mutations/opamp_feedback_plus.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: an amplifier's inputs are swapped, so its feedback
+      divider goes to the + input
+    expect:
+      kind: opamp_feedback_to_plus
+      ref: U91
+  coil-no-flyback:
+    board: usbbuck4
+    script: mutations/coil_no_flyback.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: a MOSFET switches a relay coil and nothing takes the
+      coil's current when it turns off
+    expect:
+      kind: flyback_missing
+      ref: K91
+  vbus-over-10uf:
+    board: usbbuck4
+    script: mutations/vbus_over_10uf.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: a USB-C sink port has 100 uF straight on VBUS, where
+      USB 2.0 allows a device 10 uF
+    expect:
+      kind: vbus_bulk_cap
+      ref: J91

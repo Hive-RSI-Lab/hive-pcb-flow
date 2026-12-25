@@ -13,12 +13,17 @@ needs: [constraints]                  # skipped (strict: a coverage failure) wit
 args: [--constraints, "{constraints}"]
 optional:                             # appended only when that input exists
   parts: [--parts, "{parts}"]
+prelayout: true                       # it judges parts and nets, not where they sit
 ```
 
 - Inputs are `constraints`, `decoupling`, `parts` and `netlist` (the board's
   netlist, exported from its schematic when none sits beside it); `--pcb` and `--out` are
   always passed. A placeholder in `args` must name an input in `needs`, and
   one under `optional.<key>` only `<key>`.
+- `prelayout: true` puts the check in `bin/pcb-flow prelayout`, which runs it on
+  a board made from the netlist with nothing placed. Set it only when the
+  check gives the same findings with the copper gone and every part moved:
+  `tests/test_prelayout.py` runs each flagged check's golden mutants that way.
 - `verify_all.load_checks` refuses the whole suite on a bad fragment: an
   unknown key or input, a name that differs from the file stem or is already
   registered, or a missing script.

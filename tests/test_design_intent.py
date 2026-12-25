@@ -289,6 +289,23 @@ def test_symmetric_swap_cc_is_info(tmp_path):
     assert _fired(q, "symmetric_swap") == []
 
 
+def test_cc_pins_tied_together_are_not_a_swap(tmp_path):
+    # #2232: both CC pins of the sink on one net are joined, not crossed;
+    # check_usb_phy usb_cc_tied is the finding for that
+    nets = {"/CC1": [("J1", "A5", "bidirectional", "CC1"),
+                     ("J1", "B5", "bidirectional", "CC2"),
+                     ("U3", "7", "bidirectional", "CC1"),
+                     ("U3", "6", "bidirectional", "CC2")]}
+    assert _fired(_audit(tmp_path, nets, _COMPS), "symmetric_swap") == []
+    # tied at the socket only: the sink's one crossed pin is still named
+    nets = {"/CC1": [("J1", "A5", "bidirectional", "CC1"),
+                     ("U3", "6", "bidirectional", "CC2")],
+            "/CC2": [("J1", "B5", "bidirectional", "CC2"),
+                     ("U3", "7", "bidirectional", "CC1")]}
+    assert len(_fired(_audit(tmp_path, nets, _COMPS, tag="b"),
+                      "symmetric_swap")) == 1
+
+
 def test_symmetric_swap_left_right_is_info(tmp_path):
     p = _audit(tmp_path, _tpa3118(), _COMPS)
     hits = [v for v in p["violations"] if v["kind"] == "symmetric_swap"]

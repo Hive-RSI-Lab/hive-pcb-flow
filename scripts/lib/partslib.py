@@ -164,10 +164,14 @@ def _jlc_post(payload: dict, timeout: float = 30.0, strict: bool = False
             int(info.get("total") or 0))
 
 
+# The most rows JLC's category browse gives a page (see category_search).
+CATEGORY_PAGE_MAX = 100
+
+
 def category_search(category: str, *, attrs: dict[str, list[str]] | None = None,
                     keyword: str = "", in_stock: bool = True,
                     part_type: str | None = None, page: int = 1,
-                    page_size: int = 1000, timeout: float = 30.0
+                    page_size: int = CATEGORY_PAGE_MAX, timeout: float = 30.0
                     ) -> tuple[list[dict], int]:
     """One page of a JLC category browse -> (results, total).
 

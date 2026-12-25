@@ -13,6 +13,11 @@ import re
 _SI = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6,
        "m": 1e-3, "k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9, "R": 1.0,
        "r": 1.0, "Ω": 1.0}
+# The unit of a value written with a space before it ("100 nF", "10 k"). A
+# lone "m" isn't one: "2 m" is as likely two metres.
+SPACED_UNIT = re.compile(
+    r"^(?:(?:meg|MEG|Meg|[pnuµμmkKMG])(?:[FHfh]|ohms?|Ohms?|Ω)"
+    r"|meg|MEG|Meg|mR|[pnuµμkKMGRΩ]|[FH]|ohms?|Ohms?)$")
 _VAL = re.compile(
     r"^(\d+(?:\.\d+)?)\s*(meg|MEG|Meg|[pnuµμmkKMGRrΩ])?(\d+)?"
     r"\s*(?:[FHfh]|ohms?|Ohms?|Ω)?$")
@@ -30,6 +35,7 @@ _CASE_LEAD = re.compile(r"^[CRL]?(?:" + "|".join(CASE_CODES)
 # kind letter before an SI-marked value: "R4K7" = 4.7k, "R10K" = 10k.
 _R_LEAD = re.compile(r"^[Rr](\d+)$")
 _R_KIND = re.compile(r"^[Rr](?=\d+(?:\.\d+)?\s*(?:meg|MEG|Meg|[kKMG]))")
+_BARE = re.compile(r"^\d+(?:\.\d+)?$")
 
 
 def parse_value(text) -> float | None:
@@ -41,7 +47,8 @@ def parse_value(text) -> float | None:
     milli trap is simlib's to handle). "0R" is zero ohms. A leading chip
     case code is skipped ("0805,R4K7" -> 4700) and a field that is only a
     case code ("0805") is None, a size and not a value. R-notation reads:
-    "R47" -> 0.47, "R4K7" -> 4700."""
+    "R47" -> 0.47, "R4K7" -> 4700. A unit after a space is the value's own
+    ("100 nF" -> 1e-7, "10 k" -> 10000)."""
     if text is None:
         return None
     s = str(text).strip()
@@ -50,6 +57,8 @@ def parse_value(text) -> float | None:
     if not tok or not tok[0] or _CASE.match(tok[0]):
         return None
     t = tok[0]
+    if len(tok) > 1 and _BARE.match(t) and SPACED_UNIT.match(tok[1]):
+        t += tok[1]
     m = _R_LEAD.match(t)
     if m:
         return float("0." + m.group(1))

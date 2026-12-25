@@ -86,6 +86,8 @@ Consumers per key (script -> phase):
     // are bounded) may draw the whole budget, so its branch is judged at
     // current_a: declare loads before widening branch copper.
     // check_power_path judges the branch to a listed part at its load too.
+    // netlist_audit (ldo_dropout) picks a linear regulator's dropout row by
+    // the sum of its output rail's loads.
     "loads": {"U402": 0.12}
   }, {
     // A buck's switch node (#924, #923 point 6). "min_width_mm" is a width
@@ -512,6 +514,8 @@ Consumers per key (script -> phase):
   // VBUS if the board keeps it lower (an overvoltage switch) or higher
   // (USB PD). Each warns (abs_max_margin) when the pin's absolute
   // maximum is less than 5 % of the rail above it (#1748).
+  // `min` is also the low end netlist_audit judges a linear regulator's
+  // input at (ldo_dropout): state it for a battery rail (#2236).
   "voltages": [{"net": "HV_BUS", "voltage": 48, "max": 54},
                {"net": "VBUS", "voltage": 21, "min": 9,
                 "breakdown_v": 26.9, "clamp_v": 35.5}],
@@ -524,6 +528,9 @@ Consumers per key (script -> phase):
   // x_SNS, x_DIV, x_MON). `--pin-mode U1.PB11=analog` does the same. An
   // SDA/SCL pin marked input or nc is a strap sharing the name (a USB
   // hub's CFG_SEL0/SCL), not an I2C line: no pull-up finding for it.
+  // netlist_audit (mcu_pin_function) takes an STM32 pin marked io, output,
+  // gpio or od as plain I/O (a bus driven by firmware), so its net's name
+  // asks for no alternate function (#2236).
   "pin_modes": {"U1": {"PB11": "analog", "PC3": "analog"},
                 "U100": {"B15": "output"}},
   // io_supply (sim_board): the pin whose rail an IC's driven I/O swings to,
@@ -935,6 +942,8 @@ Consumers per key (script -> phase):
     //        (it prices the second reflow side, so it will not do it
     //        gratuitously); a pinned ref is never flipped. Declare it for
     //        anything the enclosure, a mating direction or a heatsink fixes.
+    //        A pinned ref found on the other side fails the place gate
+    //        (pinned_side_wrong); the annealer won't move it over
     "nested": [{"outer": "J3", "inner": "J2", "reason": "SFP connector in its cage"}]
     //        a part that belongs inside another's ring of pins (a pluggable
     //        connector in its cage). The place gate then judges the pair by

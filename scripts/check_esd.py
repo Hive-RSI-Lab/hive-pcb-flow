@@ -1015,9 +1015,11 @@ def rated_pins(bg, parts_dir: Path | None, nets: set) -> dict:
     comps = {}
     for p in bg.pads_of():
         if p.net in nets:
+            props = bg.footprints.get(p.ref, {}).get("props") or {}
             ref = comps.setdefault(p.ref, {
                 "ref": p.ref, "pins": {},
                 "value": bg.footprints.get(p.ref, {}).get("value") or "",
+                "lcsc": props.get("LCSC") or props.get("LCSC Part") or "",
                 "kind": (re.match(r"[A-Za-z]*", p.ref).group(0)).upper()})
             ref["pins"][p.number] = {
                 "net": p.net, "fn": sim_board.norm_fn(p.pinfunction, p.number)}

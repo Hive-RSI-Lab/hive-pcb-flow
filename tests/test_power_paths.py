@@ -1362,6 +1362,39 @@ def test_pin_abs_max_from_the_table(tmp_path):
     assert [(u["ref"], u["fn"]) for u in unrated] == [("U2", "VIN")]
 
 
+@pytest.mark.parametrize("row,field", [
+    ({"lcsc": "C9", "refdes": ["U2"]}, None),       # the row names the part
+    ({"lcsc": "C9"}, "C9"),                         # as part-sourcer writes it
+    (None, "C9")])                                  # no parts.json at all
+def test_pin_abs_max_finds_the_extraction_by_lcsc(tmp_path, row, field):
+    """A parts.json row names no refdes (agents/part-sourcer.md), so the
+    part's own LCSC field has to lead to its extraction. It read "no
+    extraction" and the regulator's peak went unjudged."""
+    import sim_board
+    net = write_net(tmp_path / "b.net", CERAMIC_ENTRY)
+    if field:
+        s = net.read_text(encoding="utf-8")
+        old = '(comp (ref "U2") (value "XYZ123") '
+        assert old in s
+        net.write_text(s.replace(old, old + "(fields (field (name "
+                                 f'"LCSC Part") "{field}")) '),
+                       encoding="utf-8")
+    parts_dir = tmp_path / "parts"
+    parts_dir.mkdir()
+    (parts_dir / "C9.json").write_text(json.dumps({
+        "mpn": "XYZ123", "pinout": [
+            {"pin": "1", "name": "VIN", "type": "power_in"},
+            {"pin": "2", "name": "GND", "type": "ground"}],
+        "abs_max": [{"param": "VIN to GND", "value": 20, "unit": "V"}]}), encoding="utf-8")
+    if row:
+        (parts_dir / "parts.json").write_text(
+            json.dumps({"parts": [row]}), encoding="utf-8")
+    board = sim_board.load_board(net)
+    parts = sim_board.load_parts(parts_dir, board)
+    rated, unrated = sim_inrush.pin_abs_max(board, parts, parts_dir, {"VBUS"})
+    assert ("U2", 20.0) in {(r["ref"], r["max_v"]) for r in rated}, unrated
+    assert unrated == []
+
 def _hotplug(tmp_path, board):
     if env.find_ngspice_dll() is None:
         pytest.skip("no ngspice shared library")

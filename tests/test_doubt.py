@@ -126,6 +126,38 @@ def test_open_enable_is_an_open_question(tmp_path):
     assert "U1 (TPS54302) pin 5 EN is open" in ans["unknowns"][0]
 
 
+@pytest.mark.parametrize("name", [
+    "ON/OFF", "ON/~{OFF}", "RUN", "INH", "EN1", "EN/UVLO", "~{SHDN}",
+    "SHDNB", "ENABLE1", "STB", "CHIP_PU", "XSHUT", "CS/SHDN"])
+def test_open_control_is_asked_whatever_the_vendor_calls_it(tmp_path, name):
+    # #2231: only EN and a few more were read, so an open ON/OFF passed
+    comps = {"U1": ("TPS54302", "x"), "R1": ("100k", "r")}
+    vin = [("U1", "1", "VIN"), ("R1", "1", "1")]
+    ws = workspace(tmp_path, comps,
+                   {"VIN": vin, "unconnected-(U1-X-Pad5)": [("U1", "5", name)]})
+    ans, _ = lib_answer("floating_controls", ws)
+    assert ans["verdict"] == "unknown", ans
+    shown = name.replace("~{", "").replace("}", "")
+    assert f"U1 (TPS54302) pin 5 {shown} is open" in ans["unknowns"][0]
+    # pulled up to VIN: answered
+    ws = workspace(tmp_path, comps,
+                   {"VIN": vin, "/EN": [("U1", "5", name), ("R1", "2", "2")]},
+                   "tied")
+    ans, _ = lib_answer("floating_controls", ws)
+    assert ans["verdict"] == "pass", ans
+
+
+@pytest.mark.parametrize("name", [
+    "SS", "ID", "PB3", "GPIO0", "IO5/CTRL", "NC", "VOUT", "FB", "PG", "OUT1",
+    "SCL", "TXEN"])
+def test_open_pin_that_is_no_control_is_not_asked(tmp_path, name):
+    ws = workspace(tmp_path, {"U1": ("TPS54302", "x")},
+                   {"VIN": [("U1", "1", "VIN")],
+                    "unconnected-(U1-X-Pad5)": [("U1", "5", name)]})
+    ans, _ = lib_answer("floating_controls", ws)
+    assert not ans.get("unknowns"), ans
+
+
 def run(*argv):
     payload, _ = doubt.run(list(argv) + ["--json"])
     return payload

@@ -251,7 +251,10 @@ def parse_netlist(path: Path) -> tuple[list[dict], dict]:
         c["pins"] = pins.get(str(c["ref"]), {})
     missing = [c["ref"] for c in components if not c["fp"]]
     if missing:
-        raise ValueError(f"netlist components without a footprint: {missing}")
+        raise RuntimeError(
+            f"{len(missing)} part(s) in the netlist name no footprint: "
+            f"{', '.join(map(str, missing))}. To fix: set each one's "
+            "Footprint field in the schematic and export the netlist again")
     return components, netmap
 
 
@@ -504,6 +507,13 @@ def mode_outline_guard(out_dir: Path, outline: str,
     there is no workspace or no mode. `--allow-fixed-outline` (deliberate)
     words the note as a choice rather than a warning.
     """
+    if workspace and not (Path(workspace) / "state.json").is_file():
+        raise RuntimeError(
+            f"--workspace {workspace} has no state.json, so it holds no "
+            "recorded build mode. Leave --workspace out (a board can be built "
+            "without one), point it at the folder that has state.json, or "
+            "make one with `pcb-flow state init` (--workspace DIR --board "
+            "NAME)")
     ws = statelib.find_workspace(out_dir, workspace)
     if ws is None:
         return None
@@ -537,6 +547,40 @@ def mode_outline_guard(out_dir: Path, outline: str,
 # --------------------------------------------------------------- main
 
 _EDGE_XY = re.compile(r"\((?:start|end|mid|center)\s+(-?[\d.]+)\s+(-?[\d.]+)\)")
+
+
+def footprints_missing_message(missing: list, netlist: Path,
+                               fp_libs: list[str]) -> str:
+    """What to pass when the worker found no footprint for MISSING ([ref,
+    fpid]): the folders that hold those libraries, where the fp-lib-table
+    beside the netlist (or beside the board's sheet) says (#2237)."""
+    refs: dict[str, list[str]] = {}
+    for ref, fpid in missing:
+        refs.setdefault(fpid.split(":", 1)[0], []).append(
+            f"{ref} ({fpid.split(':', 1)[1]})")
+    table = kc._fp_libs(netlist.resolve().parent, None)
+    lines, hold = [], []
+    for lib, parts in sorted(refs.items()):
+        lines.append(f"{len(parts)} part(s) want library '{lib}': "
+                     + ", ".join(parts[:4]) + (", ..." if parts[4:] else ""))
+        path = Path(table[lib]).resolve() if lib in table else None
+        # board_swig reads <dir>/<lib>.pretty, so only that name helps
+        if path is not None and path.is_dir() \
+                and path.name == f"{lib}.pretty" and path.parent not in hold:
+            hold.append(path.parent)
+    given = [Path(p).resolve() for p in fp_libs]
+    new = [p for p in hold if p not in given]
+    if new:
+        todo = "pass " + " ".join(f"--fp-lib {p}" for p in new)
+    elif hold:
+        todo = ("the library is there and has no footprint of that name: "
+                "check the part's Footprint field")
+    else:
+        todo = "pass --fp-lib DIR, the folder that holds " + ", ".join(
+            f"{lib}.pretty" for lib in sorted(refs))
+    return ("footprints not found in KiCad's own libraries"
+            + (f" or {', '.join(map(str, fp_libs))}" if fp_libs else "")
+            + ". " + "; ".join(lines) + f". To fix: {todo}")
 
 
 def outline_origin(pcb: Path) -> list[float] | None:
@@ -765,6 +809,9 @@ def main(argv: list[str] | None = None) -> int:
                                     encoding="utf-8", errors="replace",
                                     timeout=300)
             w = _last_json(cp.stdout)
+            if w is not None and w.get("missing_footprints"):
+                raise RuntimeError(footprints_missing_message(
+                    w["missing_footprints"], Path(args.netlist), args.fp_lib))
             if w is None or w.get("status") != "pass":
                 raise RuntimeError(f"board_swig worker failed: "
                                    f"{(cp.stdout or cp.stderr)[-600:]}")
@@ -842,6 +889,11 @@ def main(argv: list[str] | None = None) -> int:
                 worker_notes.append(build_mode["fixed_outline_override"])
         _emit(result, args.out_report)
         return 0 if check["clean"] else 1
+    except RuntimeError as exc:
+        # this script's own refusals: the message is the whole story
+        _emit({"script": "board_init", "status": "error", "error": str(exc)},
+              args.out_report)
+        return 2
     except Exception:
         _emit({"script": "board_init", "status": "error",
                "error": traceback.format_exc()}, args.out_report if 'args' in dir() else None)
