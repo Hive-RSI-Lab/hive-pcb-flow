@@ -364,6 +364,54 @@ def test_a_shutdown_pin_is_judged_only_when_its_level_is_marked():
     assert _audit(*_enable("+3V3", func="PD"))[0] == []
 
 
+def _tied(value, pin, func, to, ptype="input"):
+    comps = {"U1": value}
+    nets = _rails(("U1", "20", "+3V3", "VCC"), ("U1", "10", "GND", "GND"))
+    nets[to].append(_m("U1", pin, func, ptype))
+    return comps, nets
+
+
+def test_an_enable_tied_to_its_off_level():
+    off = [("enable_held_off", "warning", ["U1"])]
+    assert _kinds(_audit(*_tied("REG_X", "1", "EN", "GND"))[0]) == off
+    assert _audit(*_tied("REG_X", "1", "EN", "+3V3"))[0] == []
+    # a symbol that leaves its pins passive says too little to judge
+    assert _audit(*_tied("REG_X", "1", "EN", "GND", "passive"))[0] == []
+    comps, nets = _tied("REG_X", "1", "EN2", "GND")
+    nets["+3V3"].append(_m("U1", "4", "EN1", "input"))
+    assert _audit(comps, nets)[0] == []
+
+
+def test_a_bus_transceiver_whose_output_enable_is_tied_high():
+    off = [("enable_held_off", "warning", ["U1"])]
+    for value in ("74HC245", "SN74CB3T3245PW", "74LVC245A"):
+        assert _kinds(_audit(*_tied(value, "19", "CE", "+3V3"))[0]) == off
+        assert _audit(*_tied(value, "19", "CE", "GND"))[0] == []
+    # another part's pin 19
+    assert _audit(*_tied("CPU_X", "19", "CE", "+3V3"))[0] == []
+
+
+def _driven(func, to, other):
+    """U1's FUNC and U2's OTHER pin on one line with a pull to TO."""
+    comps = {"U1": "MEM_X", "U2": "CPU_X", "R1": "10k"}
+    nets = _rails(("U1", "8", "+3V3", "VCC"), ("U1", "4", "GND", "GND"))
+    nets[to].append(_m("R1", "2"))
+    nets["LINE"] = [_m("U1", "1", func, "input"), _m("R1", "1"),
+                    _m("U2", "7", other, "bidirectional")]
+    return comps, nets
+
+
+def test_a_driven_select_or_i2c_line_pulled_to_ground():
+    low = [("idle_pull_asserted", "warning", ["U1"])]
+    for func, other in (("~{CS}", "PB3"), ("SCL", "PB6/SCL")):
+        assert _kinds(_audit(*_driven(func, "GND", other))[0]) == low
+        assert _audit(*_driven(func, "+3V3", other))[0] == []
+    # firmware often holds a part in reset or off until it is ready
+    assert _audit(*_driven("~{RESET}", "GND", "PB3"))[0] == []
+    # a hub's SCL pin read as a strap: no second part on the bus
+    assert _audit(*_driven("SCL", "GND", "PB3"))[0] == []
+
+
 def test_the_enable_mutant_and_its_twin(tmp_path):
     for fault in (True, False):
         f = tmp_path / f"{fault}.net"

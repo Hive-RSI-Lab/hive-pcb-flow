@@ -188,6 +188,10 @@ page covers how an agent runs it inside the Hive.
   pulled to ground. The same fault on a reset pin is the error
   `idle_pull_asserted`; a debug probe's connector doesn't count as a driver
   there.
+- `enable_held_off` also covers an enable input tied straight to its off
+  level, and a 74x245 or 74x3245 whose pin 19 is tied to a supply.
+  `idle_pull_asserted` also warns when a chip select or a shared I2C line that
+  a chip drives has its only pull to ground.
 - A board that runs firmware gets `pcb-flow check_fw --board boards/<name>`,
   run at every schematic change, not first at bring-up. It runs hive-fw's
   `fw constraints` (with `fw pins` inside it) for each firmware target whose
