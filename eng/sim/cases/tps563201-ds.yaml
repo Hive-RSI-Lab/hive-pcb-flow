@@ -49,11 +49,23 @@ notes:
   - >-
     The author had seen the design target for the load step (5 %) before this
     was predicted, not a plot or a result.
+  - >-
+    ovs is read from the level before the load falls. From the level it settles
+    to after, it is 0.009 V. On the ripple plot the inductor carries 3 A, not
+    the 2 A of its caption; the ripple hardly depends on it.
 rows:
   - key: dip
     kind: step_dv
     with: {iout: 2.25, i_lo: 0.75}
     metric: step_dip
+    err: 8.0832
+    cause: >-
+      D-CAP2. The chip fires pulses as soon as its output sags; the block's peak
+      current loop, at fsw/10, waits for its error amplifier. The plot's load
+      edge is slower than the block's, about 0.12 A/us, and with it the block
+      still gives 0.080 V.
+    meas: 0.0112
+    read: 0.0012
     blind: 0.10173
     scale: 1.05
     defn: >-
@@ -63,6 +75,14 @@ rows:
     kind: step_dv
     with: {iout: 2.25, i_lo: 0.75}
     metric: step_ovs
+    err: 6.2252
+    cause: >-
+      D-CAP2. The chip fires pulses as soon as its output sags; the block's peak
+      current loop, at fsw/10, waits for its error amplifier. The plot's load
+      edge is slower than the block's, about 0.12 A/us, and with it the block
+      still gives 0.080 V.
+    meas: 0.014
+    read: 0.0012
     blind: 0.10115
     scale: 1.05
     defn: >-
@@ -72,6 +92,12 @@ rows:
     kind: ripple
     with: {iout: 2, esr: 0.001}
     metric: ripple
+    err: -0.69715
+    cause: >-
+      Not known. The inductor's ripple makes 12.8 mV in about 13 uF, and 43 uF
+      is what the generic curve leaves of the capacitors fitted.
+    meas: 0.0128
+    read: 0.0008
     blind: 0.0038765
     scale: 1.05
     defn: >-
@@ -80,6 +106,9 @@ rows:
   - key: t_ss
     kind: t_start
     metric: t_start
+    err: -0.13367
+    meas: 0.00104
+    read: 4e-05
     blind: 0.00090098
     defn: >-
       start-up: from the output starting to rise to 90 % of its final value, s

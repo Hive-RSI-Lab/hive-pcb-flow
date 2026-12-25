@@ -38,9 +38,14 @@ notes:
     out, as a report leaves it out. dcr and slew are not given and are the
     block's defaults.
   - >-
-    Both load steps start where the inductor current stops in every cycle
-    (under about 0.4 A). The block has no such state: it lets the current
-    reverse.
+    The 0 to 1 A step starts where the chip skips pulses (its plot shows single
+    pulses at no load). The block has no such state: it lets the current
+    reverse. At 0.2 A the plot shows the current reversing too. (Until the plots
+    were read this note said the current stops in every cycle at both.)
+  - >-
+    ovs and ovs_1a are read from the level before the load falls. From the level
+    it settles to after, they are 0.078 V and about 0.008 V: at 0 A the output
+    sits 18 mV higher, in bursts, and hides most of it.
   - >-
     Written and predicted before anybody here had seen the plots or any figure
     for their results.
@@ -49,6 +54,15 @@ rows:
     kind: step_dv
     with: {iout: 2, i_lo: 0.2}
     metric: step_dip
+    err: 2.1873
+    cause: >-
+      The chip answers faster than the network the bench designs for it. Its
+      note does not say how the loop works, and its figure shows no load edge.
+      At 0.2 A/us, about as fast as the plot's inductor current moves, and with
+      the 22 pF put back, the block gives 0.116 V from 0.2 A and 0.070 V from
+      0 A, still 1.6 to 2.9 times too deep. The rest is not explained.
+    meas: 0.064
+    read: 0.006
     blind: 0.20399
     scale: 1.802
     defn: >-
@@ -58,6 +72,15 @@ rows:
     kind: step_dv
     with: {iout: 2, i_lo: 0.2}
     metric: step_ovs
+    err: 1.8024
+    cause: >-
+      The chip answers faster than the network the bench designs for it. Its
+      note does not say how the loop works, and its figure shows no load edge.
+      At 0.2 A/us, about as fast as the plot's inductor current moves, and with
+      the 22 pF put back, the block gives 0.116 V from 0.2 A and 0.070 V from
+      0 A, still 1.6 to 2.9 times too deep. The rest is not explained.
+    meas: 0.073
+    read: 0.006
     blind: 0.20458
     scale: 1.802
     defn: >-
@@ -67,6 +90,15 @@ rows:
     kind: step_dv
     with: {iout: 1, i_lo: 0.001}
     metric: step_dip
+    err: 3.9303
+    cause: >-
+      The chip answers faster than the network the bench designs for it. Its
+      note does not say how the loop works, and its figure shows no load edge.
+      At 0.2 A/us, about as fast as the plot's inductor current moves, and with
+      the 22 pF put back, the block gives 0.116 V from 0.2 A and 0.070 V from
+      0 A, still 1.6 to 2.9 times too deep. The rest is not explained.
+    meas: 0.024
+    read: 0.004
     blind: 0.11833
     scale: 1.802
     defn: >-
@@ -76,6 +108,15 @@ rows:
     kind: step_dv
     with: {iout: 1, i_lo: 0.001}
     metric: step_ovs
+    err: 3.6178
+    cause: >-
+      The chip answers faster than the network the bench designs for it. Its
+      note does not say how the loop works, and its figure shows no load edge.
+      At 0.2 A/us, about as fast as the plot's inductor current moves, and with
+      the 22 pF put back, the block gives 0.116 V from 0.2 A and 0.070 V from
+      0 A, still 1.6 to 2.9 times too deep. The rest is not explained.
+    meas: 0.026
+    read: 0.004
     blind: 0.12006
     scale: 1.802
     defn: >-
@@ -85,6 +126,9 @@ rows:
     kind: ripple
     with: {iout: 2, esr: 0.004}
     metric: ripple
+    err: 0.070565
+    meas: 0.0067
+    read: 0.0015
     blind: 0.0071728
     scale: 1.802
     defn: >-
@@ -93,6 +137,9 @@ rows:
   - key: t_ss
     kind: t_start
     metric: t_start
+    err: 0.13991
+    meas: 0.00079
+    read: 2.0e-5
     blind: 0.00090053
     defn: >-
       start-up: from the output starting to rise to 90 % of its final value, s

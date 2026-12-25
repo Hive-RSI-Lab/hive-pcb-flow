@@ -42,6 +42,14 @@ rows:
     kind: ripple
     with: {iout: 2, esr: 0.002}
     metric: ripple
+    cause: >-
+      not scored: the plot is not of this board as its caption has it (12 V to
+      3.3 V, 2 A). Its switch node is high 42 to 43 % of the time at 12.3 V,
+      about 5 V out, and switches at 488 kHz; this chip runs at 1.1 MHz. The
+      ripple on it is 5.7 mV. Counted, the prediction would have been 5.4 times
+      too small.
+    meas: null
+    read: null
     blind: 0.0010564
     scale: 3.3
     defn: >-

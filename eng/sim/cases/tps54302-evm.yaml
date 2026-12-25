@@ -19,6 +19,7 @@ group: hold
 # are what the block then gives, in V, and the _no_cff pair is the same without
 # that capacitor. The two predictions are 8 % apart, so this board can hardly tell
 # the bench's network from the sheet's; it can tell whether the capacitor counts.
+# Read later: 0.124 V and 0.136 V. The capacitor counts (without it 78 % too deep).
 sheet:
   gm: 240.0e-6
   rc: 44.8e3
@@ -59,11 +60,18 @@ notes:
     The author had seen the guide's rounded summary table before this was
     predicted (150 mV for the step, under 30 mVpp of ripple, 5 ms rise), not a
     plot. No input was chosen or changed because of it.
+  - >-
+    ovs is read from the level before the load falls. From the level it settles
+    to after, it is 0.120 V. The plot's edge takes about 9 us for 1.6 A, slower
+    than stated; at that edge the block gives 0.145 V for both.
 rows:
   - key: dip
     kind: step_dv
     with: {iout: 2.25, i_lo: 0.75, slew: 0.25e+6}
     metric: step_dip
+    err: 0.23837
+    meas: 0.124
+    read: 0.005
     blind: 0.15356
     scale: 5.077
     defn: >-
@@ -73,6 +81,9 @@ rows:
     kind: step_dv
     with: {iout: 2.25, i_lo: 0.75, slew: 0.25e+6}
     metric: step_ovs
+    err: 0.13382
+    meas: 0.136
+    read: 0.005
     blind: 0.1542
     scale: 5.077
     defn: >-
@@ -82,6 +93,9 @@ rows:
     kind: ripple
     with: {iout: 3, esr: 0.002}
     metric: ripple
+    err: 0.003924
+    meas: 0.008
+    read: 0.0006
     blind: 0.0080314
     scale: 5.077
     defn: >-
@@ -90,6 +104,9 @@ rows:
   - key: t_ss
     kind: t_start
     metric: t_start
+    err: -0.1633
+    meas: 0.00538
+    read: 0.0001
     blind: 0.0045014
     defn: >-
       start-up: from the output starting to rise to 90 % of its final value, s
