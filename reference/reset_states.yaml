@@ -387,6 +387,27 @@ mcus:
     source: ST RM0008 §3.4 Boot configuration (BOOT0, BOOT1 = PB2), §9.1.1 GPIO reset state (floating input; JTAG pins PA15/PA13/PB4 pull-up, PA14 pull-down, PB3 floating); STM32F103x8/B datasheet DS5319 I/O static characteristics (VIL, VIH, RPU/RPD 30-50 k)
     verified: false
 
+  - family: CH32V003
+    match: '^CH32V003'
+    # No boot pin: the start area is an option bit (START_MODE), so way_in has
+    # none, and the one-wire debug pin SWIO is how a blank chip is loaded.
+    way_in: {reset: [PD7], debug: [PD1]}
+    vdd: 5.0               # 2.7-5.5 V part; the levels below are per rail
+    vil: 0.217             # VIL 0.19 (VDD - 2.7) + 0.65 V = 1.09 V at 5 V
+    vih: 0.411             # VIH 0.22 (VDD - 2.7) + 1.55 V = 2.06 V at 5 V
+    vdd_pins: '^VDD$'
+    levels:
+      - {vdd: 3.3, vil: 0.232, vih: 0.510}   # 0.76 V, 1.68 V
+      - {vdd: 5.0, vil: 0.217, vih: 0.411}
+    pull_ohm: 45000        # RPU, RPD 35-55 k
+    enable: [PD7]
+    aliases: {NRST: PD7, SWIO: PD1}
+    straps: {}
+    cite:
+      - {doc: CH32V003DS0.PDF, sha256: 186210d35123325ea49305e3a0152cbfa6e377d8e6efc2e610e3497daabe17f8, page: 23, quote: 'Weak pull-up equivalent resistance', fields: [pull_ohm]}
+    source: WCH CH32V003 datasheet V1.8 (I/O static characteristics, VIL, VIH, RPU/RPD 35-55 k; Table 3-19 NRST pin; §1.4.18 SWIO on after power-up or reset); CH32V003 reference manual V1.9 (GPIO chapter, "Just after reset" the I/O ports are floating inputs; user option bytes START_MODE and RST_MODE, PD7 as the reset pin)
+    verified: true         # 2026-12-25, read against both PDFs
+
   - family: RP2040
     match: '^RP2040'
     way_in: {boot: QSPI_SS, reset: [RUN], debug: [SWD, SWCLK]}

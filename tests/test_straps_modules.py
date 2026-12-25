@@ -573,3 +573,32 @@ def test_carrier_with_no_row_is_no_row_by_its_pins(tmp_path):
         p["nothing_to_judge"]
     (v,) = _kinds(p)["mcu_unknown"]
     assert v["refs"] == ["U3"]
+
+
+def _ch32v003(tmp_path, reset_to=()):
+    """A CH32V003F4U6 on 5 V as PCB-0024-A draws it: PD7 (its NRST) on a
+    10k pull-up, PD1 (its SWIO) on a header, PC0 holding a load's enable."""
+    return _board(tmp_path, {"U5": "CH32V003F4U6", "R42": "10k",
+                             "R40": "10k", "J5": "Conn_01x03"},
+                  {"+5V": [("U5", "4", "VDD_4"), ("R42", "1", "1_1"),
+                           ("J5", "1", "1_1")],
+                   "GND": [("U5", "21", "VSS_21"), ("R40", "2", "2_2"),
+                           ("J5", "3", "3_3")],
+                   "/NRST": [("U5", "1", "PD7_1"), ("R42", "2", "2_2"),
+                             *reset_to],
+                   "/SWIO": [("U5", "15", "PD1_15"), ("J5", "2", "2_2")],
+                   "/FIRE": [("U5", "7", "PC0_7"), ("R40", "1", "1_1")]})
+
+
+def test_ch32v003_reset_on_a_test_point_passes(tmp_path):
+    p = _ch32v003(tmp_path, [("TP1", "1", "1_1")])
+    assert p["violations"] == [], p["violations"]
+    seen = p["checked"][0]
+    assert seen["mcus"] == ["U5"] and seen["mcus_unknown"] == []
+    assert [w["by"] for w in seen["ways_in"]] == ["test point TP1"]
+
+
+def test_planted_ch32v003_reset_on_its_pullup_alone_is_found(tmp_path):
+    p = _ch32v003(tmp_path)
+    assert list(_kinds(p)) == ["reset_unreachable"], p["violations"]
+    assert _kinds(p)["reset_unreachable"][0]["pin"] == "1"
