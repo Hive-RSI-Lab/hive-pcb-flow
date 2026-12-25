@@ -149,6 +149,19 @@ def test_clamp_behind_a_series_resistor(tmp_path):
     assert kinds == {"esd_behind_series"}
 
 
+def test_pull_up_to_a_clamped_rail_is_no_clamp(tmp_path):
+    """A line's 10k pull-up to +3V3, where a listed clamp (a BAV99's rail
+    leg) also sits, leaves the line itself unclamped; the same resistor in
+    line, with the clamp on the far signal, still counts behind series."""
+    r = _fp("R1", "10k", "10 14", [("1", 0, 0, "SIG"), ("2", 1, 0, "+3V3")])
+    d = _fp("D1", "BAV99", "20 20", [("1", 0, 0, "GND"), ("2", 1, 0, "+3V3"),
+                                     ("3", 2, 0, "OTHER")])
+    body = J1 + U1 + r + d + _seg(5, 10, 30, 10)
+    payload, kinds = _run(_pcb(tmp_path, body), {"esd": {"clamps": ["D1"]}})
+    assert "esd_unclamped" in kinds, json.dumps(payload["violations"])
+    assert "esd_behind_series" not in kinds
+
+
 def test_internal_connectors_are_skipped(tmp_path):
     ffc = _fp("J1", "FFC 20P", "5 10", [("1", 0, 0, "SIG"), ("2", 0, 2, "GND")])
     payload, kinds = _run(_pcb(tmp_path, ffc + U1))
