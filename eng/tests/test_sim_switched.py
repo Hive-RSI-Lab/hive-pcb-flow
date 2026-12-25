@@ -89,6 +89,28 @@ def test_a_chips_ramp_in_amps_is_the_ramp_the_circuit_gets():
                 pytest.approx(average)
 
 
+def test_a_buck_takes_its_chips_own_ramp_by_part_name():
+    from eng.sim.blocks import regulator
+    for case, (average, _) in switched.RAMPS.items():
+        spec = measured.load_case(case)["spec"]
+        assert regulator.sampling_q(spec)[0] == pytest.approx(
+            switched.q_of_ramp(spec, average) if average
+            else regulator.Q_SAMPLE), case
+    spec = measured.load_case("tps54318-evm")["spec"]
+
+    def said(**kw):
+        return "; ".join(blocks.bench("regulator", {**spec, **kw})["assumed"])
+    own = "TI's average model of the TPS54318"
+    assert own in said() and own in said(mpn="tps54318RTER")
+    # another part, a boost, and a Q given by hand
+    assert own not in said(mpn="TPS543180") and own not in said(mpn=None)
+    assert "fitted on bucks" in said(topology="boost", vout=12)
+    assert "sampling Q" not in said(q_sample=0.3) + said(q_sample=0.3)
+    assert own not in said(q_sample=0.3)
+    with pytest.raises(ValueError, match="half the switching frequency"):
+        said(vout=0.95 * spec["vin"], l=spec["l"] / 100)
+
+
 def test_the_ripple_agrees_with_the_switched_circuit():
     todo = [("tps54331-evm", {"iout": 3}, 2), ("tps54360-evm", {}, 2),
             ("tps54424-evm", {"iout": 4}, 1), ("tps54620-evm", {}, 2),

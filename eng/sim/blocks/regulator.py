@@ -100,8 +100,8 @@ _ESR_SETS = ("step_dip", "step_ovs", "loop_pm_deg")
 FAST_EDGE = 1.2
 _LDO_STEP = "; the LDO's step missed its measurement: measure it"
 _MARGIN = {
-    ("buck", "loop_pm_deg"): "; read up to 45 deg high on measured boards: "
-                             "want 90",
+    ("buck", "loop_pm_deg"): "; read up to 45 deg high on measured boards, "
+                             "19 with the chip's own slope ramp: want 90",
     ("boost", "loop_pm_deg"): "; the boost loop missed its measurement by "
                               "47 deg on one of three boards: measure it",
     ("ldo", "step_dip"): _LDO_STEP,
