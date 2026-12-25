@@ -104,6 +104,36 @@ def test_probes_integrate_a_known_field(thru, tmp_path):
     assert abs(reads[0][1][1][0]) == pytest.approx(1.0, rel=2e-3)
 
 
+@pytest.mark.parametrize("er_lo, er_hi", [(4.0, 4.0), (6.0, 3.0)])
+def test_inner_strip_voltage_rejects_the_wave_between_the_planes(tmp_path, er_lo, er_hi):
+    """A strip between two planes: the strip's own 1 V comes back as 1 V, and a
+    field straight across from plane to plane (a parallel-plate wave) as 0 V."""
+    from lib import emvia as ev
+    from test_emvia import stub_spec
+    spec = stub_spec()
+    spec.stack["slabs"][1][2], spec.stack["slabs"][2][2] = er_lo, er_hi
+    geo, ports = ev.synth(spec)
+    d = ev._deck_defaults(geo, ports, 25e9, None, None)
+    _, where, pinfo = ep.mesh_spec(geo, ports, 25e9, feed_len=d["feed_len"], fine=d["fine"], pad=d["pad"],
+                                   floor="open", zcells=d["zcells"])
+    k, port = next((k, q) for k, q in enumerate(where["ports"]) if "other_ref" in q)
+    z = spec.stack["z"]
+    zsig, planes = z[port["layer"]], sorted(z[port[r]] for r in ("ref", "other_ref"))
+    er = {-1: next(e for a, b, e in spec.stack["slabs"] if a < zsig - 1e-6 <= b),
+          1: next(e for a, b, e in spec.stack["slabs"] if a <= zsig + 1e-6 < b)}
+    plist, terms = ep.probe_list(pinfo)
+    sides = [1 if p["Center"][2] > zsig else -1 for p in plist]
+    own = [{1: 1 / (planes[1] - zsig), -1: -1 / (zsig - planes[0])}[q] * 1e3 for q in sides]
+    across = [1e3 / er[q] for q in sides]
+    (tmp_path / "p").mkdir()
+    rows = [[f] + [v for ez in field for v in (0, 0, 0, 0, ez, 0.0)] for f, field in ((1.0, own), (2.0, across))]
+    _field_csv(tmp_path / "p" / "probe-E.csv", "E", rows, len(plist))
+    _field_csv(tmp_path / "p" / "probe-B.csv", "B", [[f] + [0.0] * 6 * len(plist) for f in (1.0, 2.0)], len(plist))
+    us, _ = ep.feed_reads(tmp_path / "p", terms, [1e9, 2e9])[k]
+    for u in us:
+        assert list(u) == pytest.approx([1.0, 0.0], abs=1e-6)
+
+
 def test_wrong_frequency_list_is_refused(thru, tmp_path):
     _, _, pinfo = ep.mesh_spec(thru, PORTS, 6e9)
     plist, terms = ep.probe_list(pinfo)
