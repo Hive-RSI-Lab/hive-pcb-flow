@@ -546,3 +546,14 @@ def test_a_multi_pole_switch_is_still_an_error():
                                  "/LOAD": [_m("SW1", "5"), _m("R3", "1")],
                                  "GND": [_m("R3", "2")]})
     assert sev == [("pin_level", "error")]
+
+
+def test_control_names_without_a_contract_are_still_controls():
+    """is_control (#2231) reads more names than the contracts do: a pin
+    with no known active level is still a control that mustn't float."""
+    for name in ("EN", "ON/OFF", "RUN", "INH", "EN1", "EN/UVLO", "~{SHDN}",
+                 "NMUTE", "SDB", "SEL", "MODE", "NRST", "BOOT0"):
+        assert pc.is_control(name, "5"), name
+    for name in ("SS", "ID", "GPIO0", "PB3", "VOUT", "FB", "PG", "SCL", "NC",
+                 "", "~"):
+        assert not pc.is_control(name, "5"), name

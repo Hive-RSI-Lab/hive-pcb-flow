@@ -736,6 +736,13 @@ def _symmetric_swaps(nets: dict) -> dict[tuple[str, str], list[dict]]:
             for m in nets[name]:
                 func = m.get("pinfunction") or ""
                 other = read(func)
+                # both of the part's CC pins on this net: joined, not
+                # crossed (check_usb_phy usb_cc_tied names it, #2232)
+                if pair == "cc" and any(
+                        n["ref"] == m["ref"]
+                        and read(n.get("pinfunction") or "") == side
+                        for n in nets[name]):
+                    continue
                 if other and other != side:
                     out.setdefault((m["ref"], pair), []).append(
                         {"net": name, "pin": m["pin"], "function": func})

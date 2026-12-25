@@ -441,6 +441,7 @@ check_usb_phy:
     - usb_cc_rd_missing
     - usb_cc_rd_tolerance
     - usb_cc_rd_value
+    - usb_cc_tied
     - usb_cc_unknown
     - usb_choke_unknown
     - usb_dm_pullup
