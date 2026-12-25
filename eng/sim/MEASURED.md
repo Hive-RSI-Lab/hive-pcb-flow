@@ -1,20 +1,21 @@
 # How far the simulator is from a real circuit
 
-Twenty-four circuits that TI and Renesas built, measured and published, predicted by
-this engine from the schematic alone. We have not measured any of them ourselves.
+Thirty-two circuits that TI and Renesas built, measured and published, predicted by
+this engine from the schematic alone. (One more case, the TPS54623, has no plot of its own.) We have not measured any of them ourselves.
 The allowed errors (`cases/allowed.yaml`) were committed first, then the
 predictions, and only then did someone who had not seen them read the plots.
 The engine was then fixed where it was wrong, so read the two error columns
 differently: "blind" is what it did on circuits it had never seen, "now" is
-after the fixes. Cases marked hold were not used to make a fix.
+after the fixes. Cases marked hold were not used to make a fix, but nine of them
+decided one: whether to keep a factor on the output capacitors ("The 77 %" below).
 
 ## How much margin to keep
 
 | Number | What to expect | Margin to keep |
 |---|---|---|
-| Buck crossover | with the generic DC-bias curve the real one was 1.3 to 2.1 times higher on four of four; with the capacitor makers' curves 0.8 to 1.5 times; with the generic curve and the small-AC loss 1.0 to 1.6 times (next section) | keep 2.5 times the predicted crossover under fsw/5. `sim_blocks.py` uses the maker's DC and AC curves for a part in `mlcc_dcbias.yaml`, else the generic curve times an assumed 0.77 for the AC loss; its report names which parts got which |
-| Buck phase margin | two within 2 deg, two read about 15 deg too high (20 with the generic DC-bias curve) | ask for 70 deg predicted to get 45. That needs the board's own `rc`, `cc` and `gm`: without them the bench designs a network, and the margin is reported, never judged. `sim_blocks.py` cannot read them off a netlist, so it judges no switcher's margin |
-| Buck gain margin | 3 to 8 dB too high on the three that could be scored; no value on the fourth. The boards have lag the model has no input for (see the gain margin section) | don't rely on it |
+| Buck crossover | with the generic DC-bias curve the real one was 0.8 to 2.1 times the prediction over eleven boards, and higher on six; with the capacitor makers' curves 0.8 to 1.5 times on the four that have them (next two sections) | keep 2.5 times the predicted crossover under fsw/5. `sim_blocks.py` uses the maker's DC and AC curves for a part in `mlcc_dcbias.yaml`, else the generic DC curve alone; its report names which parts got which |
+| Buck phase margin | six of twelve boards within 7 deg, the other six too high: by about 15 deg on four, and by 44 and 45 deg on the TPS57114 and TPS54388, which read 86 and measured 43 and 42. No known reason | a good number here is no pass: measure the loop. A low one is still a finding. It needs the board's own `rc`, `cc` and `gm`: without them the bench designs a network, and the margin is reported, never judged. `sim_blocks.py` cannot read them off a netlist, so it judges no switcher's margin |
+| Buck gain margin | from right to 8 dB too high on the seven that could be scored; no value on four. The boards have lag the model has no input for (see the gain margin section) | don't rely on it |
 | Buck load-step dip | within 25 % on three of four when the load edge is known (one overshoot 31 % too high); twice too deep on the fourth, whose real step was slower than its text says | 30 %, and enter the real edge (`slew`; the report warns when it is left out) |
 | Boost loop | right on two boards of three: phase margin within 4 deg, gain margin within 3 dB, crossover 8 and 15 % low, and 44 % high once at a low input. On the third, crossover up to 2.2 times too high and phase margin 47 deg too low, for no known reason (see the boost section) | measure the loop. A report never passes a boost's phase margin; one under the floor is still a finding |
 | Boost load-step dip | within 15 % on three, about 4 times too deep on the fourth | too deep is the safe side, but don't size from it |
@@ -31,8 +32,8 @@ after the fixes. Cases marked hold were not used to make a fix.
 Never checked against a measurement: ESD peaks, the spike when a live
 supply is plugged in, a converter's own inrush, anything over temperature.
 
-These are few circuits, one to four of each kind, all from two makers' own
-boards. Treat the margins as the best we have, not as limits.
+These are few circuits, twelve bucks and one to five of each other kind, all from two
+makers' own boards. Treat the margins as the best we have, not as limits.
 
 ## Buck crossover: the capacitor makers' own curves
 
@@ -61,14 +62,14 @@ It made some numbers worse: the load-step dip is 6 to 27 points further off on
 the three boards where it was already too deep, and the TPS54424's overshoot went
 just outside its limit.
 
-`sim_blocks.py` counts both losses for a regulator's output ceramics. A part not in
-the table gets the generic DC-bias curve times 0.77, the mean of the four parts above
-at 10 mVrms, and the report says it is assumed. Put into the four bucks, that reads
-the real crossover at 1.05, 0.99, 1.62 and 1.10 times the prediction, in the table's
-order. It is no test of the 0.77, which comes from the parts used for these boards,
-all X5R of 47 and 100 uF; a small X7R may lose less. So the margin stays at 2.5.
+`sim_blocks.py` counts both losses for an output ceramic that is in the table. For a
+while it gave every other part the generic DC-bias curve times 0.77, the mean of the four
+parts above at 10 mVrms. Put into these four bucks, that read the real crossover at 1.05,
+0.99, 1.62 and 1.10 times the prediction, in the table's order. That was no test of the
+0.77, which comes from the parts used for these boards. The next section is the test, and
+the 0.77 lost.
 
-The same lower value goes into the load step, where it makes the dip deeper (the safe
+The value with both losses goes into the load step too, where it makes the dip deeper (the safe
 side), and into the start-up, where it takes a little off the inductor's peak current.
 The power-up sequence charges its rails through volts, so it keeps the DC-bias loss
 alone, as `mlcc_dcbias.py` does. If you write a spec by hand, enter `cout` from the
@@ -282,7 +283,7 @@ change `blind` or widen `allowed.yaml`. The plots were read by eye; each
 number's reading error is in its case file, with the link to the source.
 
 <!-- table -->
-69 of 117 numbers are inside their allowed error now; 64 were when predicted blind.
+71 of 117 numbers are inside their allowed error now; 64 were when predicted blind.
 
 | case | number | measured | blind | error | now | error | allowed | |
 |---|---|---|---|---|---|---|---|---|
@@ -340,9 +341,9 @@ number's reading error is in its case file, with the link to the source.
 | tps43061-evm | dip_9v | 0.27 | 0.2879 | +7 % | 0.2879 | +7 % | ±30 % | ok |
 | tps43061-evm | ovs_9v | 0.257 | 0.2934 | +14 % | 0.2934 | +14 % | ±30 % | ok |
 | tps43061-evm | ripple_9v | 0.065 | 0.0404 | -38 % | 0.0404 | -38 % | ±30 % | MISS |
-| tps54218-evm | fc | 4.52e+04 | 5.785e+04 | +28 % | 5.785e+04 | +28 % | ±25 % | MISS |
-| tps54218-evm | pm | 54.5 | 67.51 | +13.0 | 67.51 | +13.0 | ±10.0 | MISS |
-| tps54218-evm | gm | 17.8 | 20.44 | +2.6 | 20.44 | +2.6 | ±4.0 | ok |
+| tps54218-evm | fc | 4.52e+04 | 5.785e+04 | +28 % | 4.507e+04 | -0 % | ±25 % | ok |
+| tps54218-evm | pm | 54.5 | 67.51 | +13.0 | 71.13 | +16.6 | ±10.0 | MISS |
+| tps54218-evm | gm | 17.8 | 20.44 | +2.6 | 23.84 | +6.0 | ±4.0 | MISS |
 | tps54331-evm | fc | 2.51e+04 | 1.905e+04 | -24 % | 2.749e+04 | +10 % | ±25 % | ok |
 | tps54331-evm | pm | 56.1 | 63.19 | +7.1 | 55.35 | -0.7 | ±10.0 | ok |
 | tps54331-evm | gm | 14.15 | 23.32 | +9.2 | 17.43 | +3.3 | ±4.0 | ok |
@@ -350,19 +351,19 @@ number's reading error is in its case file, with the link to the source.
 | tps54331-evm | ovs | 0.092 | 0.1564 | +70 % | 0.1879 | +104 % | ±30 % | MISS |
 | tps54331-evm | t_ss | 0.00324 | 0.003601 | +11 % | 0.003601 | +11 % | ±25 % | ok |
 | tps54331-evm | ripple_7v5 | 0.003 |  | no value | 0.002568 | -14 % | ±30 % | ok |
-| tps54340q-evm | fc | 1.34e+04 | 2.022e+04 | +51 % | 2.022e+04 | +51 % | ±25 % | MISS |
-| tps54340q-evm | pm | 75 | 67.24 | -7.8 | 67.24 | -7.8 | ±10.0 | ok |
-| tps54340q-evm | gm | 22.4 | 20.57 | -1.8 | 20.56 | -1.8 | ±4.0 | ok |
+| tps54340q-evm | fc | 1.34e+04 | 2.022e+04 | +51 % | 1.574e+04 | +17 % | ±25 % | ok |
+| tps54340q-evm | pm | 75 | 67.24 | -7.8 | 69.73 | -5.3 | ±10.0 | ok |
+| tps54340q-evm | gm | 22.4 | 20.57 | -1.8 | 23.63 | +1.2 | ±4.0 | ok |
 | tps54360-evm | fc | 2.51e+04 | 1.988e+04 | -21 % | 3.089e+04 | +23 % | ±25 % | ok |
 | tps54360-evm | pm | 70.8 | 79.47 | +8.7 | 69.74 | -1.1 | ±10.0 | ok |
 | tps54360-evm | gm | 16.3 | 22.47 | +6.2 | 20.77 | +4.5 | ±4.0 | MISS |
 | tps54360-evm | dip | 0.15 | 0.1695 | +13 % | 0.1809 | +21 % | ±30 % | ok |
 | tps54360-evm | ovs | 0.166 | 0.1697 | +2 % | 0.181 | +9 % | ±30 % | ok |
 | tps54360-evm | ripple | 0.0044 | 0.001992 | -55 % | 0.002971 | -32 % | ±30 % | MISS |
-| tps54361-evm | fc | 1.72e+04 | 2.41e+04 | +40 % | 2.41e+04 | +40 % | ±25 % | MISS |
-| tps54361-evm | pm | 76.3 | 73.06 | -3.2 | 73.06 | -3.2 | ±10.0 | ok |
-| tps54388-evm | fc | 8.82e+04 | 1.419e+05 | +61 % | 1.419e+05 | +61 % | ±25 % | MISS |
-| tps54388-evm | pm | 41.8 | 80.75 | +39.0 | 80.75 | +39.0 | ±10.0 | MISS |
+| tps54361-evm | fc | 1.72e+04 | 2.41e+04 | +40 % | 1.868e+04 | +9 % | ±25 % | ok |
+| tps54361-evm | pm | 76.3 | 73.06 | -3.2 | 75.24 | -1.1 | ±10.0 | ok |
+| tps54388-evm | fc | 8.82e+04 | 1.419e+05 | +61 % | 1.112e+05 | +26 % | ±25 % | MISS |
+| tps54388-evm | pm | 41.8 | 80.75 | +39.0 | 86.46 | +44.7 | ±10.0 | MISS |
 | tps54388-evm | gm | 15.2 |  | no value |  | no value | ±4.0 | MISS |
 | tps54424-evm | fc | 7.9e+04 | 3.909e+04 | -51 % | 5.329e+04 | -33 % | ±25 % | MISS |
 | tps54424-evm | pm | 49.5 | 77.68 | +28.2 | 65.42 | +15.9 | ±10.0 | MISS |
@@ -371,11 +372,11 @@ number's reading error is in its case file, with the link to the source.
 | tps54424-evm | ovs | 0.066 | 0.07539 | +14 % | 0.08626 | +31 % | ±30 % | MISS |
 | tps54424-evm | t_ss | 0.001 | 0.0008856 | -11 % | 0.0008857 | -11 % | ±25 % | ok |
 | tps54424-evm | ripple | 0.0056 | 0.0052 | -7 % | 0.005866 | +5 % | ±30 % | ok |
-| tps54561-evm | fc | 1.99e+04 | 2.871e+04 | +44 % | 2.871e+04 | +44 % | ±25 % | MISS |
-| tps54561-evm | pm | 67.4 | 63.3 | -4.1 | 63.3 | -4.1 | ±10.0 | ok |
-| tps54561-evm | gm | 16.8 | 18.42 | +1.6 | 18.42 | +1.6 | ±4.0 | ok |
-| tps54618-evm | fc | 6.04e+04 | 3.911e+04 | -35 % | 3.911e+04 | -35 % | ±25 % | MISS |
-| tps54618-evm | pm | 58 | 72.76 | +14.8 | 72.76 | +14.8 | ±10.0 | MISS |
+| tps54561-evm | fc | 1.99e+04 | 2.871e+04 | +44 % | 2.249e+04 | +13 % | ±25 % | ok |
+| tps54561-evm | pm | 67.4 | 63.3 | -4.1 | 68.07 | +0.7 | ±10.0 | ok |
+| tps54561-evm | gm | 16.8 | 18.42 | +1.6 | 21.83 | +5.0 | ±4.0 | MISS |
+| tps54618-evm | fc | 6.04e+04 | 3.911e+04 | -35 % | 3.049e+04 | -50 % | ±25 % | MISS |
+| tps54618-evm | pm | 58 | 72.76 | +14.8 | 73.31 | +15.3 | ±10.0 | MISS |
 | tps54618-evm | gm | 19.9 |  | no value |  | no value | ±4.0 | MISS |
 | tps54620-evm | fc | 4.37e+04 | 3.21e+04 | -27 % | 4.304e+04 | -2 % | ±25 % | ok |
 | tps54620-evm | pm | 51.6 | 80.79 | +29.2 | 66.78 | +15.2 | ±10.0 | MISS |
@@ -383,9 +384,9 @@ number's reading error is in its case file, with the link to the source.
 | tps54620-evm | dip | 0.097 | 0.08651 | -11 % | 0.09928 | +2 % | ±30 % | ok |
 | tps54620-evm | ovs | 0.092 | 0.08663 | -6 % | 0.09926 | +8 % | ±30 % | ok |
 | tps54620-evm | ripple | 0.0225 | 0.003814 | -83 % | 0.004681 | -79 % | ±30 % | MISS |
-| tps54622-evm | fc | 4.5e+04 | 5.386e+04 | +20 % | 5.386e+04 | +20 % | ±25 % | ok |
-| tps54622-evm | pm | 53.9 | 55.14 | +1.2 | 55.14 | +1.2 | ±10.0 | ok |
-| tps54622-evm | gm | 19.3 | 16 | -3.3 | 16 | -3.3 | ±4.0 | ok |
+| tps54622-evm | fc | 4.5e+04 | 5.386e+04 | +20 % | 4.268e+04 | -5 % | ±25 % | ok |
+| tps54622-evm | pm | 53.9 | 55.14 | +1.2 | 60.91 | +7.0 | ±10.0 | ok |
+| tps54622-evm | gm | 19.3 | 16 | -3.3 | 19.2 | -0.1 | ±4.0 | ok |
 | tps55340-evm | fc_12v | 1.164e+04 | 1.832e+04 | +57 % | 1.832e+04 | +57 % | ±25 % | MISS |
 | tps55340-evm | pm_12v | 74.5 | 27.36 | -47.1 | 27.36 | -47.1 | ±10.0 | MISS |
 | tps55340-evm | gm_12v | 11.7 | 5.918 | -5.8 | 5.918 | -5.8 | ±4.0 | MISS |
@@ -398,8 +399,8 @@ number's reading error is in its case file, with the link to the source.
 | tps55340-evm | ovs_5v | 0.74 | 0.7176 | -3 % | 0.7176 | -3 % | ±30 % | ok |
 | tps55340-evm | ripple_12v | 0.192 | 0.1572 | -18 % | 0.1571 | -18 % | ±30 % | ok |
 | tps55340-evm | ripple_5v | 0.148 | 0.1058 | -28 % | 0.1059 | -28 % | ±30 % | ok |
-| tps57114-evm | fc | 8.81e+04 | 1.419e+05 | +61 % | 1.419e+05 | +61 % | ±25 % | MISS |
-| tps57114-evm | pm | 42.7 | 80.75 | +38.1 | 80.75 | +38.1 | ±10.0 | MISS |
+| tps57114-evm | fc | 8.81e+04 | 1.419e+05 | +61 % | 1.112e+05 | +26 % | ±25 % | MISS |
+| tps57114-evm | pm | 42.7 | 80.75 | +38.1 | 86.46 | +43.8 | ±10.0 | MISS |
 | tps57114-evm | gm | 10.5 |  | no value |  | no value | ±4.0 | MISS |
 | tps7a47-evm | dip | 0.0198 | 0 | -100 % | 0.009358 | -53 % | ±30 % | MISS |
 | tps7a47-evm | ovs | 0.0217 | 0 | -100 % | 0.009358 | -57 % | ±30 % | MISS |
@@ -409,9 +410,9 @@ number's reading error is in its case file, with the link to the source.
 | corner | 4 | 6 % | -9 % | 6 % | -9 % |
 | gain | 5 | 0.1 dB | +0.1 dB | 0.1 dB | +0.1 dB |
 | i_inrush | 5 | 5 % | -28 % | 5 % | -28 % |
-| loop_fc | 17 | 40 % | +120 % | 35 % | +120 % |
-| loop_gm | 12 | 2.9 dB | +9.2 dB | 3.1 dB | -8.6 dB |
-| loop_pm | 17 | 8.7 deg | -47.4 deg | 7.8 deg | -47.4 deg |
+| loop_fc | 17 | 40 % | +120 % | 17 % | +120 % |
+| loop_gm | 12 | 2.9 dB | +9.2 dB | 3.9 dB | -8.6 dB |
+| loop_pm | 17 | 8.7 deg | -47.4 deg | 7.0 deg | -47.4 deg |
 | noise | 1 | 69 % | -69 % | 8 % | -8 % |
 | peaking | 1 | 0.1 dB | -0.1 dB | 0.1 dB | -0.1 dB |
 | ripple | 7 | 33 % | -83 % | 28 % | -79 % |

@@ -10,8 +10,9 @@ qualifies: >-
   on the bench (a loop-analyzer plot); full schematic and parts list in the
   same guide.
 group: hold
-# the other prediction, made at the same time: cout after the DC-bias loss
-# alone, without the 0.77 (eng/sim/MEASURED.md)
+# the other prediction, made blind at the same time: cout after the DC-bias
+# loss alone. spec has had this cout since the 0.77 came out
+# (eng/sim/MEASURED.md)
 dc_only:
   cout: 109.0e-6
   fc: 1.1125e+05
@@ -26,7 +27,7 @@ spec:
   rbot: 80.6e3
   l: 0.75e-6
   dcr: 0.0075
-  cout: 83.91e-6
+  cout: 109.0e-6
   fsw: 2012e3
   gm: 245e-6
   rc: 18e3
@@ -40,8 +41,9 @@ notes:
   - >-
     cout is what sim_blocks.py gives a board whose capacitors have no curve in
     reference/mlcc_dcbias.yaml: 5 x 22 uF 10 V X5R 1210 (TDK C3225X5R1A226M),
-    0.991 left at 1.2 V by the repo's generic curve and 0.77 of that at small
-    ripple. dc_only is the same without the 0.77.
+    0.991 left at 1.2 V by the repo's generic curve. `blind` was predicted
+    with the 0.77 it then took on top for small ripple (83.91 uF); dc_only, at
+    the same time, without.
   - >-
     Error amplifier, COMP to switch current (25 A/V), current limit and soft
     start are the data sheet's typical values (SLVSDQ8B); fsw from RT 82k by
@@ -63,7 +65,7 @@ rows:
     kind: loop_fc
     with: {iout: 2.25}
     metric: loop_fc_hz
-    err: 0.60859
+    err: 0.26133
     blind: 1.4188e+05
     meas: 88200
     read: 1000
@@ -78,7 +80,7 @@ rows:
     kind: loop_pm
     with: {iout: 2.25}
     metric: loop_pm_deg
-    err: 38.952
+    err: 44.665
     blind: 80.752
     meas: 41.8
     read: 0.7
