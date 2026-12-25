@@ -390,6 +390,28 @@ def test_deck_takes_a_dielectric_hook():
     assert '<LorentzMaterial' in xml and 'EpsilonRelaxTime_1' in xml
 
 
+@pytest.mark.parametrize("f_hi", [6e9, 20e9, 40e9])
+def test_deck_text_carries_the_loss(f_hi):
+    """The permittivity read back from the XML openEMS gets is the one asked
+    for. The poles' relaxation time is 2e-13 s at 20 GHz; written with 12
+    decimals it was 0.0, so the deck had no loss and rang at each pole."""
+    import re
+    csx = em.Csx(1e-3)
+    d = L.DS(4.4, 0.02)
+    csx.box(L.dielectric_props(csx, "slab0", d, 3e8, f_hi), (0, 0, 0), (1, 1, 1))
+    got = {k: float(v) for k, v in re.findall(r'(Epsilon\w*)="([^"]*)"', csx.xml())}
+    f = np.logspace(math.log10(3e8), math.log10(f_hi), 20)
+    w = 2 * np.pi * f
+    eps = got["Epsilon"] * np.ones_like(f, dtype=complex)
+    for k in range(1, csx.props[0][1]["Order"] + 1):
+        assert got[f"EpsilonRelaxTime_{k}"] == pytest.approx(1 / (80 * math.pi * f_hi), rel=1e-9)
+        wp = 2 * np.pi * got[f"EpsilonPlasmaFrequency_{k}"]
+        wl = 2 * np.pi * got[f"EpsilonLorPoleFrequency_{k}"]
+        eps -= got["Epsilon"] * wp ** 2 / (w ** 2 - wl ** 2 - 1j * w / got[f"EpsilonRelaxTime_{k}"])
+    assert np.abs(eps.imag / d.eps(f).imag - 1).max() < 0.08
+    assert np.abs(eps.real / d.eps(f).real - 1).max() < 2e-3
+
+
 # ---------------------------------------------------------------- live
 
 @live
@@ -439,16 +461,17 @@ def _poles_deck(csx, i, er):
 def test_live_loss_in_the_deck_vs_on_the_line(tmp_path, refine):
     """#553's two ways. 30 mm thru, tan d 0.02 at 1 GHz: Lorentz poles in the deck against
     add_line_loss on the same deck run lossless, at two meshes. Each one's extra dB within
-    10% (0.3-6 GHz: the deck reads 8.2% over at 6 GHz at refine 1, of which the pole fit
-    is about 1%; the rest isn't traced), and the poles keep the run stable. A conductivity at 3 GHz agrees only at 3 GHz: it is flat,
-    which is why the deck is lossless by default."""
+    8% (0.3-6 GHz: the deck reads 5.9% over at 6 GHz at refine 1 and 5.1% at 1.5, of which
+    the pole fit is about 1%; the rest isn't traced. It read 8.2% while the relaxation time
+    was rounded to 1e-12 s), and the poles keep the run stable. A conductivity at 3 GHz agrees
+    only at 3 GHz: it is flat, which is why the deck is lossless by default."""
     f, none = _coupon_run(tmp_path, "none", refine)
     sec = L.section(te.W50, te.H, te.ER, 0.02, t=1e-4, foil="smooth", length=15.0)
     ds_alpha = lambda ports, fr: [L.line_gamma_z(sec, fr, True, False)[0].real for _ in ports]
     _, deck = _coupon_run(tmp_path, "deck", refine, dielectric=_poles_deck, feed_alpha=ds_alpha)
     line = L.add_line_loss(none, f, [sec, sec], conductor=False)
     db = lambda s: -20 * np.log10(np.abs(s[:, 1, 0]))
-    assert db(deck) - db(none) == pytest.approx(db(line) - db(none), rel=0.10)
+    assert db(deck) - db(none) == pytest.approx(db(line) - db(none), rel=0.08)
     assert (np.abs(deck[:, 1, 0]) < 1).all() and (db(deck) < 1.0).all()
 
     def kappa(csx, i, er):
