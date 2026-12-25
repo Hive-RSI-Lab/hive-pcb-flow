@@ -82,6 +82,7 @@ from pathlib import Path
 
 from shapely.geometry import LineString, Point
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import checklib  # noqa: E402
 import geom  # noqa: E402
