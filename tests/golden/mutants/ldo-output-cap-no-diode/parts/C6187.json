@@ -1,0 +1,33 @@
+{
+  "mpn": "AMS1117-3.3",
+  "description": "3.3V LDO regulator",
+  "pinout": [
+    {
+      "pin": "1",
+      "name": "GND",
+      "type": "ground"
+    },
+    {
+      "pin": "2",
+      "name": "VOUT",
+      "type": "power_out"
+    },
+    {
+      "pin": "3",
+      "name": "VIN",
+      "type": "power_in"
+    }
+  ],
+  "pin_ratings": [
+    {
+      "pins": [
+        "VOUT"
+      ],
+      "kind": "voltage",
+      "level": "abs_max",
+      "min": -0.3,
+      "max": "VIN+0.3",
+      "source": "datasheet p.4"
+    }
+  ]
+}

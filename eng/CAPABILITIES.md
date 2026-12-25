@@ -154,7 +154,8 @@ fixes or generalises the tools the run used.
 | `fp_verify` | parts (inferred) | pin-to-pad mapping against the part record (pinout, ball-grid view) | test_fp_verify_board.py, test_connector_fit.py +5 | footprint pad geometry vs. |
 | `netlist_audit` | requirements (inferred) | requirement completeness lint | test_netlist_audit_pcb.py, test_netlist_audit_precision.py +43 | netlist vs constraints.json cross-check (SPEC P4). |
 | `route_quality` | layout (inferred) | routing geometry quality metrics | test_route_quality.py, test_check_detours.py +1 | how good the routing is, per net class, not only whether it is legal. |
-| `schem_lint` | requirements (inferred) | schematic readability metrics | test_schem_lint.py, test_schem_class_d.py +3 | what makes a drawn schematic hard to read, as numbers. |
+| `schem_compare` | layout, requirements (inferred) | regression testing of a drawing program (same input, old code and new code, compared output) | test_schem_compare.py | did a layout change make any schematic sheet worse? |
+| `schem_lint` | requirements (inferred) | schematic readability metrics | test_schem_lint.py, test_schem_class_d.py +4 | what makes a drawn schematic hard to read, as numbers. |
 
 ## sims (scripts)
 
@@ -302,6 +303,7 @@ shared engine; a family of one is a parent with a single case.
 - **power balance plus a thermal resistance** (1): `eng.calcs:ldo`
 - **propagation of bounded parameter variation through a model (WCCA)** (1): `eng/tolerance`
 - **RC rise time between logic thresholds plus a sink current limit** (1): `eng.calcs:i2c`
+- **regression testing of a drawing program (same input, old code and new code, compared output)** (1): `schem_compare`
 - **rendering a solver input from a template and a parameter point** (1): `eng/sim/deck`
 - **resolving a named artefact via a pinned index to a verified copy** (1): `eng/sim/models`
 - **return current path continuity (reference plane)** (1): `check_return_path`

@@ -63,11 +63,18 @@ pcb-flow stands on other people's open-source tools: [KiCad](https://www.kicad.o
   (the Hive's, or the pinned one `bin/pcb-flow` fetches); on a fresh HOME
   they build the venv first. Inside a Hive turn both, and the scripts that run a whole
   board, the router or a sim (`route_auto`, `route_critical`,
-  `place_anneal`, `gate`, `verify_all`, `bench`, `render`, `sim_run`,
-  `sim_solve`, `fab_export`), run under `hive agent heavy`: they wait (at most 10
+  `place_anneal`, `gate`, `verify_all`, `bench`, `render`, `schem_compare`,
+  `sim_run`, `sim_solve`, `fab_export`), run under `hive agent heavy`: they wait (at most 10
   minutes) while the machine is strained and other turns run one. A command
   already inside one (check-all's gates, a test that runs `bin/pcb-flow`), or a
-  Hive without that op yet, runs bare (`tests/test_heavy.py`).
+  Hive without that op yet, runs bare (`tests/test_heavy.py`). On H2, which has no `hive heavy`, the suites, `check-all` and `score` queue under `heavy` instead (memory-capped); the single scripts run bare.
+- **Schematic drawings**, `bin/pcb-flow schem_compare`, on a change to
+  `schem_layout.py`: draws the boards in `reference/schem_compare.yaml` with
+  the layout before and after, lints both, and fails with the board, the sheet
+  and the count when a sheet got worse. CI runs it on every PR that touches the
+  scripts (`.github/workflows/drawings.yml`). A rise you mean to keep goes in
+  that yaml's `accept` list with its reason. For a schematic you drew again,
+  `--before OLD --sch NEW` compares the two as they are.
 - **Judge a placement**, `scripts/place_judge.py BOARD --constraints C`: six
   scores with a limit each (legal, wiring room, the way out of dense packages,
   fast links, supply current, part temperature), a pass or fail and what to

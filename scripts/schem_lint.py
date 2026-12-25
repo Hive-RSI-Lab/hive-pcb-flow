@@ -501,13 +501,15 @@ def mark_stray(sheet: sl.Sheet, ws: list[tuple]) -> list[tuple]:
     its ref and the part it reads as naming."""
     bad = []
     marks = [s for s in sheet.syms if s.is_power and not s.is_flag]
-    parts = [s for s in sheet.syms if not s.is_power]
-    for s in marks:
+    # every box once, not once per mark: it was 60 % of an hour's redraw of lite-main
+    glyphs = [(s, s.body_box(notes=False)) for s in marks]
+    parts = [(o.ref, o.body_box(notes=False), [(*at, *at) for at in map(o.pin_page, o.visible_pins())])
+             for o in sheet.syms if not o.is_power] if marks else []
+    for s, glyph in glyphs:
         name = _name_of(s, ws)
         if name is None:
             continue
         box = name[:4]
-        glyph = s.body_box(notes=False)
         mine = _box_gap(box, glyph)
         # a name in line with its glyph (across its middle) reads as its
         # own against one out of line: pcb-0020's GND on its pin's row by
@@ -520,17 +522,15 @@ def mark_stray(sheet: sl.Sheet, ws: list[tuple]) -> list[tuple]:
             return _box_gap(box, ob)
 
         near = None
-        for o in parts:
+        for ref, body, tips in parts:
             # the tip the mark stands on is its own, not another part's
-            tips = [(*o.pin_page(p), *o.pin_page(p)) for p in o.visible_pins()]
-            d = min([gap(o.body_box(notes=False))]
-                    + [gap(tp) for tp in tips if _box_gap(tp, glyph) > TIP_OWN])
+            d = min([gap(body)] + [gap(tp) for tp in tips if _box_gap(tp, glyph) > TIP_OWN])
             if d < mine + STRAY_OWN and (near is None or d < near[0]):
-                near = (d, o.ref)
-        for o in marks:
+                near = (d, ref)
+        for o, other in glyphs:
             if o is s or o.value == s.value:
                 continue
-            d = gap(o.body_box(notes=False))
+            d = gap(other)
             if d < mine + STRAY_OWN and (near is None or d < near[0]):
                 near = (d, o.value)
         if near is not None:

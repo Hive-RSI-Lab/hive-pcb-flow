@@ -24,7 +24,7 @@ scan:
   - {glob: "scripts/sim_*.py", kind: sim}
   - {glob: "scripts/*calc*.py", kind: calc}
   - {names: [soa_check, mlcc_dcbias, rf_synth, sparam, abs_max_batch], kind: calc}
-  - {names: [dfm_check, netlist_audit, schem_lint, constraints_lint, route_quality, fp_verify], kind: check}
+  - {names: [dfm_check, netlist_audit, schem_lint, schem_compare, constraints_lint, route_quality, fp_verify], kind: check}
   - {names: [analog_verify], kind: sim}
   # scripts/lib modules that are engineering engines (not plumbing, workers or clients)
   - kind: engine
@@ -132,6 +132,7 @@ parents:   # stem -> general parent (law, method or engine), for tools that do n
   dfm_check: fabrication capability limits (minimum feature rules)
   netlist_audit: requirement completeness lint
   schem_lint: schematic readability metrics
+  schem_compare: regression testing of a drawing program (same input, old code and new)
   constraints_lint: requirement completeness lint
   route_quality: routing geometry quality metrics
   # sims
