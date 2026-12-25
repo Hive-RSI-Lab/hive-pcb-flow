@@ -1268,7 +1268,8 @@ def unstated_net_bounds(board: list[dict], exts: dict, bom_by_lcsc: dict,
     against it, unless a feed from a stated or driven net pulls the net
     past its own rail: a soft hull of the board's rails does not count. A zener/TVS clamp then narrows it from its other side: A
     in K - Vz .. K + a diode drop, K in A - a diode drop .. A + Vz (#868).
-    Bounded nets feed each other, so the passes repeat until nothing moves.
+    Bounded nets feed each other, so the passes repeat until nothing moves;
+    two that feed only each other don't lend each other the board's rails.
     clamp_power[ref] = (watts the clamp can dissipate, its Pd): a clamp is
     judged by the power it can carry, not against the bound it makes. On a
     driven net that power is the current the driver's pin is rated for
@@ -1357,10 +1358,21 @@ def unstated_net_bounds(board: list[dict], exts: dict, bom_by_lcsc: dict,
     def other_pad(c, pad):
         return next(n for q, n in c["pads"].items() if q != pad)
 
-    for _ in range(len(info) + 1):
-        moved = False
+    # First from what is known alone: a neighbour that is itself waiting for
+    # a bound adds nothing yet. Giving it the board's rails here would stay:
+    # the net takes them as its own bound and hands them back (#2235). Only
+    # what is still unbounded after that gets the rails. Every pass reads the
+    # one before, so the order of the parts in the file changes nothing.
+    # With `unheld` given (what a part's rating is compared with) such a
+    # neighbour counts as open from the start: a socket's or a transistor's
+    # `passive` pin is let onto a net above, and it can bring a voltage no
+    # resistor shows, so two such nets must not vouch for each other.
+    settled = not bare
+    for _ in range(2 * len(info) + 2):
+        fresh: dict[str, tuple] = {}
         for net, (feeds, cl, drv) in info.items():
-            pts = [span(o) or unheld for _, o in feeds]
+            pts = [s for _, o in feeds if (s := span(o) or (
+                unheld if settled or o not in info else None))]
             # held: a feed from a stated or itself driven net; one bounded
             # only by resistors is a soft hull of the rails, not a source
             held = [s for _, o in feeds if (s := span(o)) and (
@@ -1385,6 +1397,8 @@ def unstated_net_bounds(board: list[dict], exts: dict, bom_by_lcsc: dict,
                     why += " and feed resistors"
             else:
                 use, why = pts, "feed resistors"
+            if not use:
+                continue
             lo, hi = min(u[0] for u in use), max(u[1] for u in use)
             makers = set()
             for c in cl:
@@ -1415,10 +1429,12 @@ def unstated_net_bounds(board: list[dict], exts: dict, bom_by_lcsc: dict,
             old = bounds.get(net)
             if old is None or abs(old[0] - lo) > EPS or abs(old[1] - hi) > EPS \
                     or old[2:] != new[2:]:
-                bounds[net] = new
-                moved = True
-        if not moved:
-            break
+                fresh[net] = new
+        bounds.update(fresh)
+        if not fresh:
+            if settled:
+                break
+            settled = True
 
     clamp_power: dict[str, tuple] = {}
     for net, (feeds, cl, drv) in info.items():
