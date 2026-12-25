@@ -29,7 +29,9 @@ so the reviewer starts at the judgement:
                                    parts/datasheets/
   <out>/failure-modes.txt          one line per docs/failure-modes.yaml id
                                    (id | category | mode), for fault_class
-  <out>/INDEX.md                   what is where, each step's exit code and
+  <out>/INDEX.md                   the files that say what was asked for
+                                   (each one in brief/, and requirements.md),
+                                   what is where, each step's exit code and
                                    counts, the other reports already in
                                    reports/, and the findings JSON shape
 
@@ -73,6 +75,8 @@ FINDING_SHAPE = (
 # reports a P4 run may already hold; INDEX.md lists the ones present so the
 # reviewer opens them instead of searching for them
 DPI = 150
+# files of brief/ INDEX.md lists by name; past it, it says how many more
+MAX_BRIEF = 40
 
 KNOWN_REPORTS = ("gate-erc.json", "erc.json", "gate-sim_due.json",
                  "sim_blocks.json", "sim_board.json", "sim.json",
@@ -318,14 +322,42 @@ def _build(ws: Path, sch: Path, top: str, reports: Path, final: Path, out: Path,
     return payload
 
 
+def asked_md(ws: Path) -> list[str]:
+    """INDEX.md's lines on what was asked for. Boards name the files in
+    brief/ in many ways and often have several, so each one is listed."""
+    root = ws / "brief"
+    found = sorted(p.relative_to(ws).as_posix() for p in root.rglob("*")
+                   if p.is_file()
+                   and not any(x.startswith(".") for x in p.relative_to(root).parts)) \
+        if root.is_dir() else []
+    L = ["## What was asked for", ""]
+    if found:
+        L += ["Read each file in full, then look for each thing it asks for in the "
+              "netlist:", ""]
+        L += [f"- `{p}`" for p in found[:MAX_BRIEF]]
+        if len(found) > MAX_BRIEF:
+            L.append(f"- and {len(found) - MAX_BRIEF} more under `brief/`")
+    else:
+        L.append("No file in `brief/`. Say so in OPEN: nothing here shows what "
+                 "was asked for in the person's words.")
+    if (ws / "requirements.md").is_file():
+        L += ["", "`requirements.md` is what P0 made of it, and may have left "
+              "something out."]
+    else:
+        L += ["", "No `requirements.md`. Say so in OPEN."]
+    return L + [""]
+
+
 def index_md(ws: Path, out: Path, top: str, steps: dict, failed: list,
              present: list) -> str:
     rel = lambda p: str(Path(p).relative_to(ws)) if str(p).startswith(str(ws)) else str(p)  # noqa: E731
     L = [f"# Review pack for {ws.name} ({top}.kicad_sch)", "",
          "Built before the schematic-reviewer was spawned. Read these; do not "
          "re-run a step listed ok. Run only a step listed FAILED, or one whose "
-         "input changed after this pack was built.", "",
-         "| input | file | step |", "|---|---|---|"]
+         "input changed after this pack was built.", ""]
+    L += asked_md(ws)
+    L += ["## What was drawn, and the checks on it", "",
+          "| input | file | step |", "|---|---|---|"]
     rows = [
         ("schematic PDF (read every page)", "reports/schematic.pdf",
          "schematic_pdf"),

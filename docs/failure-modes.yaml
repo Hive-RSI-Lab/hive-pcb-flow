@@ -3733,8 +3733,9 @@ modes:
     rule: req_block_missing
     level: L2
   target_level: L2
-  gap: only the functions in reference/requirement_functions.yaml
-  hit_on: []
+  gap: only the functions in reference/requirement_functions.yaml, and only as requirements.md names them; a thing brief/ asks for that requirements.md leaves out has no check, only the schematic-reviewer reading brief/ (PCB-0018-A's NTC)
+  hit_on:
+  - PCB-0018-A
   sources:
   - '[10][26]'
 - id: CONC-10

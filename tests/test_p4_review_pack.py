@@ -60,6 +60,21 @@ def test_reviewer_brief_reads_pack_not_reruns():
     assert "render it yourself" not in text
 
 
+def test_reviewer_holds_the_netlist_to_the_boards_brief():
+    # PCB-0018-A: brief/ asked for an NTC, requirements.md left it out, and the
+    # reviewer was never told to open brief/
+    text = _flat("agents/schematic-reviewer.md")
+    assert "each file in `brief/` (INDEX.md lists them), then `requirements.md`" in text
+    assert "go through `brief/` line by line" in text
+    assert "or recorded as dropped or changed" in text
+    assert "severity error, `fault_class` CONC-09" in text
+    assert "A `requirements.md` that never names the thing is not a record" in text
+    assert "What the scope tier excludes stays excused" in text
+    assert "something the brief asks for is missing with no record" in text
+    assert "anything `brief/` asks for that the board lacks" in _flat("agents/verify-reviewer.md")
+    assert "each file in `brief/` and `requirements.md`" in _flat("docs/playbook.md")
+
+
 def test_finding_shape_matches_brief():
     brief = _flat("agents/schematic-reviewer.md")
     for key in ('"check": "schematic-review"', '"source": "review.schematic"',
@@ -117,6 +132,37 @@ def test_index_marks_failed_step(tmp_path):
     assert "`gate-erc.json`" in md
     assert md.rstrip().endswith("FAILED steps: schematic_pdf")
     assert rp.FINDING_SHAPE in md
+
+
+def test_index_lists_what_was_asked_for(tmp_path):
+    out = tmp_path / "reports" / "review-pack"
+    (tmp_path / "brief" / "drawings").mkdir(parents=True)
+    for n in ("00-context.md", "01-board.md", "drawings/box.pdf", ".DS_Store"):
+        (tmp_path / "brief" / n).write_text("")
+    (tmp_path / "requirements.md").write_text("")
+    md = rp.index_md(tmp_path, out, "brd", {}, [], [])
+    names = ["- `brief/00-context.md`", "- `brief/01-board.md`",
+             "- `brief/drawings/box.pdf`"]
+    assert [ln for ln in md.splitlines() if ln.startswith("- `brief/")] == names
+    assert "`requirements.md` is what P0 made of it" in md
+    # asked for first, then the netlist and the checks on it
+    assert md.index("brief/01-board.md") < md.index("netlist.txt")
+
+
+def test_index_says_when_there_is_no_brief(tmp_path):
+    out = tmp_path / "reports" / "review-pack"
+    md = rp.index_md(tmp_path, out, "brd", {}, [], [])
+    assert "No file in `brief/`. Say so in OPEN" in md
+    assert "No `requirements.md`. Say so in OPEN" in md
+
+
+def test_index_counts_the_brief_files_it_does_not_name(tmp_path):
+    (tmp_path / "brief").mkdir()
+    for i in range(rp.MAX_BRIEF + 3):
+        (tmp_path / "brief" / f"{i:03}.md").write_text("")
+    md = rp.index_md(tmp_path, tmp_path / "o", "brd", {}, [], [])
+    assert md.count("- `brief/") == rp.MAX_BRIEF
+    assert "- and 3 more under `brief/`" in md
 
 
 def test_report_counts(tmp_path):
