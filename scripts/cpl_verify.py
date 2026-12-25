@@ -405,54 +405,64 @@ def _custom_copper(pad, size, local_rot: float):
     return dx, dy, x1 - x0, y1 - y0
 
 
+def footprint_of(fp) -> Footprint:
+    """One `footprint` node as a Footprint, without the board's own silk."""
+    at = _nums(_kid(fp, "at"))
+    props = {str(_t(p[1])): str(_t(p[2])) for p in _kids(fp, "property")
+             if len(p) > 2}
+    for txt in _kids(fp, "fp_text"):  # KiCad 6 (#1429)
+        if len(txt) > 2 and str(_t(txt[1])) in ("reference", "value"):
+            props.setdefault(str(_t(txt[1])).capitalize(), str(_t(txt[2])))
+    ref = props.get("Reference", "")
+    layer = str(_t(_kid(fp, "layer")[1]))
+    f = Footprint(ref=ref, fpid=str(_t(fp[1])), x=at[0], y=at[1],
+                  rot=at[2] if len(at) > 2 else 0.0,
+                  side="bottom" if layer.startswith("B.") else "top",
+                  fields=props)
+    for pad in _kids(fp, "pad"):
+        pat = _nums(_kid(pad, "at"))
+        size = _nums(_kid(pad, "size")) or [0.0, 0.0]
+        pf = _kid(pad, "pinfunction")
+        px, py, w, h = pat[0], pat[1], size[0], size[1]
+        if len(pad) > 3 and str(_t(pad[3])) == "custom":
+            # a custom pad lands where its copper is, not at its anchor
+            # (KiCad's SOT-89 tab, a QFN's 0.005 mm corner pins)
+            cc = _custom_copper(pad, size, (pat[2] if len(pat) > 2 else 0.0) - f.rot)
+            if cc:
+                px, py, w, h = pat[0] + cc[0], pat[1] + cc[1], cc[2], cc[3]
+        f.pads.append(KPad(number=str(_t(pad[1])), x=px, y=py,
+                           w=w, h=h,
+                           function=str(_t(pf[1])) if pf else "",
+                           angle=pat[2] if len(pat) > 2 else 0.0))
+    for node in fp[1:]:
+        if isinstance(node, list) and node:
+            s = _silk_shape(node)
+            if s:
+                f.silk.append(s)
+            m = _silk_mark(node, f.side, _pad_field(f)) if s else None
+            if m:
+                f.marks.append(m)
+            own = _own_side(node, f.side)
+            if s and own:
+                f.own_silk.append(s)
+            elif own and _t(node[0]) == "fp_text" and len(node) > 2 \
+                    and str(_t(node[2])).strip() == "+":
+                f.plus_texts.append(tuple(_nums(_kid(node, "at"))[:2]))
+    return f
+
+
 def board_footprints(pcb: Path) -> dict[str, Footprint]:
     """{ref: Footprint} with pads and silk in the footprint's LOCAL frame."""
-    tree = sexpdata.loads(Path(pcb).read_text(encoding="utf-8"))
+    return tree_footprints(sexpdata.loads(Path(pcb).read_text(encoding="utf-8")))
+
+
+def tree_footprints(tree) -> dict[str, Footprint]:
+    """board_footprints of an already parsed board."""
     out: dict[str, Footprint] = {}
-    for fp in _kids(tree, "footprint"):
-        at = _nums(_kid(fp, "at"))
-        props = {str(_t(p[1])): str(_t(p[2])) for p in _kids(fp, "property")
-                 if len(p) > 2}
-        for txt in _kids(fp, "fp_text"):  # KiCad 6 (#1429)
-            if len(txt) > 2 and str(_t(txt[1])) in ("reference", "value"):
-                props.setdefault(str(_t(txt[1])).capitalize(), str(_t(txt[2])))
-        ref = props.get("Reference", "")
-        layer = str(_t(_kid(fp, "layer")[1]))
-        f = Footprint(ref=ref, fpid=str(_t(fp[1])), x=at[0], y=at[1],
-                      rot=at[2] if len(at) > 2 else 0.0,
-                      side="bottom" if layer.startswith("B.") else "top",
-                      fields=props)
-        for pad in _kids(fp, "pad"):
-            pat = _nums(_kid(pad, "at"))
-            size = _nums(_kid(pad, "size")) or [0.0, 0.0]
-            pf = _kid(pad, "pinfunction")
-            px, py, w, h = pat[0], pat[1], size[0], size[1]
-            if len(pad) > 3 and str(_t(pad[3])) == "custom":
-                # a custom pad lands where its copper is, not at its anchor
-                # (KiCad's SOT-89 tab, a QFN's 0.005 mm corner pins)
-                cc = _custom_copper(pad, size, (pat[2] if len(pat) > 2 else 0.0) - f.rot)
-                if cc:
-                    px, py, w, h = pat[0] + cc[0], pat[1] + cc[1], cc[2], cc[3]
-            f.pads.append(KPad(number=str(_t(pad[1])), x=px, y=py,
-                               w=w, h=h,
-                               function=str(_t(pf[1])) if pf else "",
-                               angle=pat[2] if len(pat) > 2 else 0.0))
-        for node in fp[1:]:
-            if isinstance(node, list) and node:
-                s = _silk_shape(node)
-                if s:
-                    f.silk.append(s)
-                m = _silk_mark(node, f.side, _pad_field(f)) if s else None
-                if m:
-                    f.marks.append(m)
-                own = _own_side(node, f.side)
-                if s and own:
-                    f.own_silk.append(s)
-                elif own and _t(node[0]) == "fp_text" and len(node) > 2 \
-                        and str(_t(node[2])).strip() == "+":
-                    f.plus_texts.append(tuple(_nums(_kid(node, "at"))[:2]))
-        if ref:
-            out[ref] = f
+    for node in _kids(tree, "footprint"):
+        f = footprint_of(node)
+        if f.ref:
+            out[f.ref] = f
     _board_silk(tree, out)
     return out
 
@@ -1187,6 +1197,7 @@ def polarity_mark(fp: Footprint, model=None) -> dict:
     if plus:
         off = [p for p in plus if share(*p) < 0]
         return {**row, "state": "wrong" if off else "ok", "off": off,
+                "form": "plus",
                 "why": (f"the \"+\" silk at {_pts(off)} sits by pad {other}, "
                         f"the board's {roles[other]} pad, not pad {mark}")}
     if _ELEC_FP.search(fp.name):
@@ -1204,10 +1215,10 @@ def polarity_mark(fp: Footprint, model=None) -> dict:
     ends = {share((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) > 0 for a, b in cut}
     if len(cut) >= 2 and len(ends) == 1:
         if ends == {True}:
-            return {**row, "state": "ok", "off": []}
+            return {**row, "state": "ok", "off": [], "form": "cut"}
         where = [(round(sum(a[0] + b[0] for a, b in cut) / (2 * len(cut)), 3),
                   round(sum(a[1] + b[1] for a, b in cut) / (2 * len(cut)), 3))]
-        return {**row, "state": "wrong", "off": where,
+        return {**row, "state": "wrong", "off": where, "form": "cut",
                 "why": (f"its outline's cut corners are at pad {other}, the "
                         f"board's {roles[other]} pad, not pad {mark} (centre "
                         f"{_pts(where)})")}

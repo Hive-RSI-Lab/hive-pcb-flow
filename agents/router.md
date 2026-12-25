@@ -365,7 +365,9 @@ rules as routing constraints; cite the record id when you apply one.
   too near the board edge, `at`/`uuid` for one item). The silk DRC findings
   silk_place could not place go to `pcb-flow silk_fix --pcb B`: it hides each
   named Reference/Value field, deletes each named footprint graphic, and
-  checks DRC moved nothing else. A package swap is board_update with the new footprint in the
+  checks DRC moved nothing else. It keeps a stroke the part's polarity or
+  pin-1 mark reads from and lists it in `left`: move the part or its
+  neighbour, never delete the stroke. A package swap is board_update with the new footprint in the
   netlist: a pin-compatible one keeps its routing and rips only the other
   nets' copper its new pads land on. Don't write a pcbnew script for an
   edit these cover; if one is missing, add the op to pcb-flow.
