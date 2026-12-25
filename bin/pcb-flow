@@ -312,15 +312,15 @@ x() {
 	# H2 has no `hive heavy`; its `heavy` queues the job under a memory cap
 	# (app-h2jobs.slice). Only the long whole-module runs go there: its queue
 	# can be hours long. Inside that queue already: don't ask twice.
-	# test-push takes its quick lane (under 5 min).
+	# test-push starts its light groups at once and sends only the heavy one
+	# there, to its quick lane (bin/push_set.py --lane).
 	case $heavy in "pcb-flow test-push "* | "pcb-flow test "* | "pcb-flow check-all "* | "pcb-flow score "*)
 		if [ -z "${HWDE_HEAVY_HELD:-}" ] && command -v heavy >/dev/null 2>&1 &&
 			! grep -qE 'app-h2(jobs|quick)\.slice' "${H2_HEAVY_CGROUP_FILE:-/proc/self/cgroup}" 2>/dev/null; then
 			export HWDE_HEAVY_HELD=1
 			case $heavy in "pcb-flow test-push "*)
-				H2_HEAVY_QUICK_MB="${H2_HEAVY_QUICK_MB:-2400}" # 2.0 GB, its groups' peaks together
-				export H2_HEAVY_QUICK_MB
-				exec heavy --quick "$@" ;;
+				case " $* " in *" --list "*) exec "$@" ;; esac
+				exec "$@" --lane ;;
 			esac
 			exec heavy "$@"
 		fi ;;

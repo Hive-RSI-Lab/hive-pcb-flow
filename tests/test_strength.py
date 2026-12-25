@@ -145,6 +145,11 @@ def test_a_lowered_jlc_floor_lets_the_drill_faults_through(tmp_path, monkeypatch
         "dfm hole-to-hole-0.40 (dfm_hole_to_hole)", "dfm drill-0.12 (dfm_hole_size)"}
 
 
+def test_every_check_and_finding_kind_has_a_planted_fault():
+    """The lists alone, no KiCad: `pcb-flow test-push` runs it before a push."""
+    assert _missed(strength.unplanted()) == []
+
+
 def test_a_check_with_no_planted_fault_is_a_miss(monkeypatch):
     import score_checks
     real = score_checks.load_manifest
@@ -155,7 +160,9 @@ def test_a_check_with_no_planted_fault_is_a_miss(monkeypatch):
                         if r["check"] != "check_courtyard"}
         return m
     monkeypatch.setattr(score_checks, "load_manifest", drop)
-    assert _missed(strength.verify_faults()) == ["verify check_courtyard: no planted fault"]
+    want = ["verify check_courtyard: no planted fault"]
+    assert _missed(strength.unplanted()) == want
+    assert _missed(strength.verify_faults()) == want
 
 
 def test_a_finding_kind_with_no_planted_fault_is_a_miss(monkeypatch):
@@ -173,6 +180,7 @@ def test_a_finding_kind_with_no_planted_fault_is_a_miss(monkeypatch):
         return m
     monkeypatch.setattr(score_checks, "load_manifest", rename)
     missed = _missed(strength.verify_faults())
+    assert missed == _missed(strength.unplanted())
     assert f"verify check_courtyard: no planted fault raises {kind}" in missed
     assert all(n.startswith("verify check_courtyard: ") for n in missed)
     table["check_courtyard"] = {"no_fault": [n.rsplit(" ", 1)[1] for n in missed]

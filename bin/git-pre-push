@@ -4,9 +4,11 @@
 #   printf '%s\n' '#!/bin/sh' 'h=$(git rev-parse --show-toplevel)/bin/git-pre-push' \
 #     '[ -x "$h" ] || exit 0' 'exec "$h" "$@"' >"$(git rev-parse --git-common-dir)/hooks/pre-push"
 #   chmod +x "$(git rev-parse --git-common-dir)/hooks/pre-push"
-# Only a red test stops a push. A run that can't finish in 100 s (a busy
-# machine, no venv) lets it through: CI runs the whole suite anyway.
-# `git push --no-verify` skips it.
+# Only a red test stops a push. What can't finish in 100 s (a busy machine, no
+# venv) lets it through: CI runs the whole suite anyway.
+# `git push --no-verify` skips it. Each run adds a line to
+# ~/.cache/hwde/pushes.tsv: time, red | passed | partly (some groups gave no
+# answer) | none, seconds, commit, clone, test-push's last word.
 head=$(git rev-parse HEAD) || exit 0
 top=$(git rev-parse --show-toplevel) || exit 0
 mine=
@@ -17,13 +19,29 @@ done
 # git's own variables would point the tests' scratch repos at this one.
 unset $(git rev-parse --local-env-vars)
 echo "pre-push: pcb-flow test-push, about a minute (git push --no-verify skips it)" >&2
-out=$(timeout "${HWDE_PUSH_WAIT:-100}" "$top/bin/pcb-flow" test-push 2>&1 </dev/null)
+wait=${HWDE_PUSH_WAIT:-100}
+t0=$(date +%s)
+# test-push itself stops 10 s earlier, so it can say what it did find out.
+out=$(HWDE_PUSH_BY=$((wait - 10)) timeout "$wait" "$top/bin/pcb-flow" test-push 2>&1 </dev/null)
 rc=$?
-if printf '%s\n' "$out" | grep -q '^test-push: [0-9]* failed: '; then
+said=$(printf '%s\n' "$out" | grep '^test-push: ' | tail -n 1)
+case $said in
+"test-push: "[0-9]*" failed: "*) got=red ;;
+"test-push: all passed"*) got=passed ;;
+"test-push: "[1-9]*" of "*" passed."*) got=partly ;;
+*) got=none ;;
+esac
+log=${HWDE_HOME:-$HOME/.cache/hwde}/pushes.tsv
+{ mkdir -p "${log%/*}" && printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$got" \
+	"$(($(date +%s) - t0))" "$head" "$top" "$said" >>"$log"; } 2>/dev/null || :
+if [ "$got" = red ]; then
 	printf '%s\n' "$out" >&2
 	echo "pre-push: not pushed. Fix the above, or push with --no-verify if main is red the same way" >&2
 	exit 1
 fi
-[ "$rc" = 0 ] && echo "pre-push: passed" >&2 ||
-	echo "pre-push: test-push didn't finish (rc $rc); pushing, CI will tell" >&2
+case $got in
+passed) echo "pre-push: passed" >&2 ;;
+partly) echo "pre-push: ${said#test-push: }; pushing, CI will tell" >&2 ;;
+*) echo "pre-push: test-push didn't finish (rc $rc); pushing, CI will tell" >&2 ;;
+esac
 exit 0
