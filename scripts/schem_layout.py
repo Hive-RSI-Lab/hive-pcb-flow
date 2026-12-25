@@ -12012,7 +12012,7 @@ def _wired_redrawn(path: Path, top: Path, before, base: int, errors: int, origin
     """Redraw a sheet somebody wired from ORIGINAL, its text before any pass,
     and keep it over the tidied drawing in hand only where _redraw_better says
     so, the netlist is the same and ERC is no worse. The site's copy only:
-    over eight such sheets the redraw took 302 faults down to 78. One count
+    over eight such sheets the redraw took 302 faults down to 79. One count
     may rise where the sum falls. (report entry or None, next free power
     number)."""
     import schem_lint as lint

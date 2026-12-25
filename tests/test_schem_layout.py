@@ -2234,6 +2234,8 @@ def test_a_text_move_that_changes_the_netlist_is_undone(tmp_path, monkeypatch):
         return real(a, b)
 
     monkeypatch.setattr(sl, "diff_netlists", fake)
+    # the redraw that comes after the pass has tests of its own
+    monkeypatch.setattr(sl, "_wired_redrawn", lambda p, t, b, base, *a: (None, base))
     copy = tmp_path / "view" / path.name
     report, code = sl.run(path, out_dir=tmp_path / "view")
     assert code == 0 and "text_moved" not in report["sheets"][path.name], report
