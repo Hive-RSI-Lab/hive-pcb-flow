@@ -1,0 +1,5 @@
+# check_crystal: a crystal over 12 mm from the chip it clocks (ANA-10). The P6
+# place gate runs the same rule (lib/crystallib.py).
+name: check_crystal
+needs: []
+args: []

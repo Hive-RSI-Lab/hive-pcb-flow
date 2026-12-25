@@ -195,7 +195,7 @@
     "finger_strip": true,
     "edges": [{"ref": "J1", "edge": "left", "pos": 10, "rot": 90}],
     "groups": [{"name": "osc", "anchor": "U1", "members": ["Y1", "C3"],
-                "template": "crystal"}],
+                "template": "crystal", "pin": "5"}],
     "keepouts": [
       {"rect": [0, 0, 5, 5], "side": "front", "reason": "mounting hole",
        "copper": {"tracks": true, "vias": true, "pours": false},

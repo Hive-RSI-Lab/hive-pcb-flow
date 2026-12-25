@@ -900,9 +900,16 @@ Consumers per key (script -> phase):
     //        pos 0..1 along the edge: where the part's ORIGIN sits, as a
     //        fraction of the edge's length (omit = distributed); rot optional
     "groups": [{"name": "xtal", "anchor": "Y1", "members": ["C8", "C9"],
-                "template": "crystal"}],
+                "template": "crystal"},
+               {"name": "xtal-u1", "anchor": "U1", "members": ["Y1"],
+                "pin": "5"}],
     //        template: lib/placetemplates.py's slotting for the members
     //        ("crystal": symmetric load caps, GND outboard); absent, generic
+    //        pin: the anchor's pad the members sit at, as a decoupler does;
+    //        absent, they go round the anchor. A crystal needs both groups,
+    //        or the seed can leave it far from its chip (crystal_far). An
+    //        anchor that is itself a member (Y1 here) takes no template: its
+    //        members go beside its pads, each at the one it shares a net with
     "backside_decoupling": false,
     //        false keeps every decoupling cap on its IC's side (place_seed)
     "keepouts": [{"rect": [x1, y1, x2, y2], "side": "front",

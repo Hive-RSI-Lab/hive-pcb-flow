@@ -70,6 +70,26 @@ entries:
       The clock on B.Cu runs 16.9 mm beside the edge of the In2 ground patch,
       1.9 mm at the nearest. The golden predates the rule (#1631).
 
+  - board: golden:blinky2
+    check: check_crystal
+    kind: crystal_far
+    refs: [Y1, U1]
+    verdict: real
+    reason: >-
+      Y1 is 15.94 mm from U1's oscillator pin, pad to pad in a straight line;
+      Microchip's layout guidance keeps it within 12 mm. The golden predates
+      the rule (ANA-10).
+
+  - board: golden:usbbuck4
+    check: check_crystal
+    kind: crystal_far
+    refs: [Y1, U1]
+    verdict: real
+    reason: >-
+      Y1 is 15.94 mm from U1's oscillator pin, pad to pad in a straight line;
+      Microchip's layout guidance keeps it within 12 mm. The golden predates
+      the rule (ANA-10).
+
   - board: PCB-0005-A_lumina-par
     check: check_silk
     kind: silk_over_pad

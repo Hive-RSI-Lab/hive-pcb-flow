@@ -983,15 +983,16 @@ def test_verify_all_strict_with_declared_na_passes(tmp_path, monkeypatch,
     # ground, or GND onto SWCLK (#1590): 4 warnings. check_mounting
     # warns that C5 and C6, both 0805 ceramics, sit under 5 mm from the board
     # edge (#1644). check_detours warns that +3V3 runs 157 mm where its pads
-    # need 69 (#2224). Nothing else.
+    # need 69 (#2224). check_crystal warns that Y1 is 15.9 mm from U1, over
+    # the 12 mm limit (ANA-10). Nothing else.
     assert summary["status"] in ("pass", "violations")
     audit = 0 if no_models else 3
     straps = 1
     assert summary["counts"]["by_severity"] == {
-        "warning": 3 + 4 + 2 + 1 + audit + straps}
+        "warning": 3 + 4 + 2 + 1 + 1 + audit + straps}
     assert {k for k, v in summary["counts"]["by_check"].items() if v} \
         == {"check_connector_fit", "check_detours", "check_ldo_esr", "check_mate_pins", "check_mounting"} | ({"netlist_audit"} if audit else set()) \
-        | {"check_straps"}
+        | {"check_straps", "check_crystal"}
     cov = summary["coverage"]
     board_only = ["check_diffpair", "check_silk", "check_courtyard", "check_route_style", "check_detours",
                   "check_connector_fit", "check_ep_paste",
@@ -1009,7 +1010,7 @@ def test_verify_all_strict_with_declared_na_passes(tmp_path, monkeypatch,
                   "check_thermal", "check_net_tie", "check_pin_caps", "check_pinouts",
                   "check_mounting", "mlcc_dcbias", "check_rail_budget", "check_backfeed",
                   "check_calcs", "check_fw", "check_dru_probe", "check_brief",
-                  "netlist_audit", "fp_verify"]
+                  "check_crystal", "netlist_audit", "fp_verify"]
     assert sorted(cov["required"]) == sorted(board_only)
     assert sorted(cov["ran"]) == sorted(board_only)
     assert cov["skipped_error"] == {}

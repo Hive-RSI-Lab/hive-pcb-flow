@@ -275,8 +275,9 @@ PLACEMENT: dict[str, dict[str, dict[str, str]]] = {
               "optional": {"pos": "num", "rot": "num"}},
     "groups": {"required": {"name": "str", "anchor": "str",
                             "members": "str_list"},
-               # placelib: a placement template the anchor's cluster takes
-               "optional": {"template": "str"}},
+               # placelib: a placement template the anchor's cluster takes,
+               # and the anchor's pad the members sit at
+               "optional": {"template": "str", "pin": "str"}},
     # rect-or-poly requirement enforced separately
     "keepouts": {"required": {},
                  "optional": {"rect": "rect", "poly": "point_list",
