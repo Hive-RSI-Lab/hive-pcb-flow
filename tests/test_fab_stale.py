@@ -139,6 +139,56 @@ def test_passing_board_records_no_override(tmp_path):
     assert fab_export.stale_gates(pcb)["failing"] == {}
 
 
+def _review(pcb: Path, name: str, data) -> None:
+    f = pcb.parent.parent / "reports" / name
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize("severity", ["error", "blocker", "MAJOR"])
+def test_unanswered_review_finding_refuses_the_zip(tmp_path, severity):
+    """#2257: order files were made with a serious review finding open."""
+    pcb = _workspace(tmp_path)
+    finding = {"severity": severity, "kind": "loop-unstable"}
+    _review(pcb, "review-board.json", {"violations": [finding]})
+    out = tmp_path / "out"
+    with pytest.raises(fab_export.ReleaseGateFailing, match="loop-unstable"):
+        fab_export.run(pcb, out)
+    assert not list(out.glob("*.zip"))
+    finding["answer"] = {"disposition": "fixed", "how": "snubber added"}
+    _review(pcb, "review-board.json", {"violations": [finding]})
+    man = fab_export.run(pcb, out)
+    assert man["gerber_zip"] and "open_findings" not in man
+
+
+def test_open_findings_reads_both_review_shapes(tmp_path):
+    pcb = _workspace(tmp_path)
+    ws = pcb.parent.parent
+    _review(pcb, "review-schematic.json", {"violations": [
+        {"severity": "warning"},
+        {"severity": "error", "kind": "no-how", "answer": {
+            "disposition": "fixed", "how": " "}}]})
+    _review(pcb, "review-board.json", {"note": "clean"})
+    _review(pcb, "first-spin/power.json", {"findings": [
+        {"id": "POWER-1", "severity": "major"},
+        {"id": "POWER-2", "severity": "blocker"},
+        {"id": "POWER-3", "severity": "minor"}]})
+    _review(pcb, "first-spin/dispositions.json",
+            {"POWER-2": ["justified", "20 % margin"]})
+    assert fab_export.open_findings(ws) == [
+        "review-board.json: findings not readable",
+        "review-schematic.json #2 (no-how)",
+        "reports/first-spin POWER-1 (major)"]
+
+
+def test_allow_unreleased_records_open_findings(tmp_path):
+    pcb = _workspace(tmp_path)
+    _review(pcb, "review-board.json", {"violations": [{"severity": "error"}]})
+    man = fab_export.run(pcb, tmp_path / "out", allow_unreleased=True)
+    assert man["gerber_zip"] and man["allow_unreleased"]
+    assert man["open_findings"] == ["review-board.json #1 (None)"]
+
+
 def test_no_workspace_is_not_checked(tmp_path):
     pcb = tmp_path / "x.kicad_pcb"
     shutil.copy(GOLD, pcb)

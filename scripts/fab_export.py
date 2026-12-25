@@ -34,8 +34,9 @@ CLI:
 Refusals before anything is written: a board that changed after a release
 gate passed (StaleBoardError, --allow-stale), and an upload zip while a
 release gate or a design gate (erc, sim_due, sim) is recorded failing in
-state.json (ReleaseGateFailing, --allow-unreleased; --no-zip scratch exports are not refused). The manifest
-records the override used.
+state.json, or while a review finding of severity error/blocker/major has no
+recorded answer (ReleaseGateFailing, --allow-unreleased; --no-zip scratch
+exports are not refused). The manifest records the override used.
 """
 from __future__ import annotations
 
@@ -430,7 +431,8 @@ class StaleBoardError(RuntimeError):
 
 
 class ReleaseGateFailing(RuntimeError):
-    """A release or design gate is recorded failing: no upload zip without an
+    """A release or design gate is recorded failing, or a serious review
+    finding has no answer: no upload zip without an
     override (#1604, #2257). The stale check only reads gates that passed, so a board whose
     verify had stayed 'fail' exported a release zip unchallenged."""
 
@@ -467,6 +469,56 @@ def stale_gates(pcb: Path) -> dict:
     return out
 
 
+# A reviewer's finding of one of these severities needs a recorded answer
+# before the upload zip (#2257). reports/review-*.json writes error|warning.
+SERIOUS = ("error", "blocker", "major")
+
+
+def open_findings(ws: Path) -> list[str]:
+    """The serious review findings of the workspace with no recorded answer,
+    one line each. A reviewer's file (reports/review-*.json) holds the answer
+    on the finding itself: "answer": {"disposition": ..., "how": ...}. A
+    domain review (reports/first-spin/) holds it in dispositions.json. A file
+    this cannot read is listed too: it is not a pass."""
+    import checklib
+    import first_spin
+    out: list[str] = []
+    for p in sorted((ws / "reports").glob("review-*.json")):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            rows = data.get("violations", data.get("findings"))
+        except (OSError, ValueError, AttributeError):
+            rows = None
+        if not isinstance(rows, list) \
+                or not all(isinstance(v, dict) for v in rows):
+            out.append(f"{p.name}: findings not readable")
+            continue
+        for n, v in enumerate(rows, 1):
+            if str(v.get("severity") or "").lower() not in SERIOUS:
+                continue
+            a = first_spin.norm_disposition(v.get("answer"))
+            if a["disposition"] not in first_spin.DISPOSITIONS \
+                    or not str(a["how"]).strip():
+                out.append(f"{p.name} #{n} ({v.get('kind') or v.get('check')})")
+    d = ws / first_spin.DEFAULT_DIR
+    if d.is_dir():
+        try:
+            disp = d / "dispositions.json"
+            res = first_spin.analyze(
+                first_spin.load_reviews(d, required=False),
+                checklib.load_json(disp, "dispositions")
+                if disp.is_file() else {}, {})
+        except (checklib.CheckError, OSError, ValueError, AttributeError,
+                TypeError):
+            out.append(f"{first_spin.DEFAULT_DIR}: findings not readable")
+        else:
+            out += [f"{first_spin.DEFAULT_DIR} {o['id']} ({o['severity']})"
+                    for o in res["open"]
+                    if o["kind"] in ("undisposed", "bad_disposition", "no_how")
+                    and o["severity"] in first_spin.MUST_ANSWER]
+    return out
+
+
 def run(pcb: Path, out_dir: Path, name: str | None = None,
         layers: list[str] | None = None, make_zip: bool = True,
         allow_stale: bool = False, allow_unreleased: bool = False) -> dict:
@@ -487,6 +539,17 @@ def run(pcb: Path, out_dir: Path, name: str | None = None,
             "gate audits its own scratch export, so it needs no zip; "
             "--no-zip still exports), or pass --allow-unreleased to zip "
             "anyway (the manifest records it)")
+    unanswered = (open_findings(Path(fresh["workspace"]))
+                  if make_zip and fresh["workspace"] else [])
+    if unanswered and not allow_unreleased:
+        raise ReleaseGateFailing(
+            f"{pcb.name}: {len(unanswered)} serious review finding(s) with no "
+            f"recorded answer, so no upload zip is written: "
+            + "; ".join(unanswered)
+            + '. Fix each one or say why it can ship: "answer": '
+            '{"disposition": "fixed|justified|...", "how": "..."} on the '
+            "finding (first-spin reviews: dispositions.json), or pass "
+            "--allow-unreleased to zip anyway (the manifest records it)")
     cli = kc.resolve_cli()
     name = name or pcb.stem
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -578,8 +641,10 @@ def run(pcb: Path, out_dir: Path, name: str | None = None,
         **({"failing_gates": dict(sorted(fresh["failing"].items()))}
            if fresh["failing"] else {}),
         **({"allow_stale": True} if allow_stale and fresh["stale"] else {}),
+        **({"open_findings": unanswered} if unanswered else {}),
         **({"allow_unreleased": True}
-           if allow_unreleased and make_zip and fresh["failing"] else {}),
+           if allow_unreleased and make_zip
+           and (fresh["failing"] or unanswered) else {}),
         **({"order_notes": str(notes)} if notes else {}),
         **({"via_fill": {"note": via_fill[0].name, **via_fill[1]}}
            if via_fill else {}),
@@ -603,7 +668,8 @@ def main(argv: list[str] | None = None) -> int:
                          "board digest (the manifest lists stale_gates)")
     ap.add_argument("--allow-unreleased", action="store_true",
                     help="write the upload zip even while a release gate is "
-                         "recorded failing (the manifest lists failing_gates "
+                         "recorded failing or a review finding unanswered (the "
+                         "manifest lists failing_gates, open_findings "
                          "and allow_unreleased)")
     ap.add_argument("--out", help="write JSON manifest here instead of stdout")
     args = ap.parse_args(argv)
