@@ -109,6 +109,26 @@ def test_on_grid_segments_untouched():
     assert _snap(segs, _env()) == ([], [], [], 0)
 
 
+def test_bend_drawn_as_chords_is_left_alone():
+    def walk(*moves):
+        p, out = (0.0, 0.0), []
+        for n, (deg, length) in enumerate(moves):
+            q = (round(p[0] + length * math.cos(math.radians(deg)), 6),
+                 round(p[1] + length * math.sin(math.radians(deg)), 6))
+            out.append(S(f"s{n}", p, q))
+            p = q
+        return out
+    bend = walk((0, 4), *((d, 0.1) for d in (7.5, 22.5, 37.5, 52.5, 67.5, 82.5)),
+                (90, 4))
+    ops, snaps, left, _m = _snap(bend, _env())
+    assert (ops, snaps, left) == ([], [], [])
+    # a long line at 30 degrees with rounded ends is still pulled onto the grid
+    line = walk((0, 4), (10, 0.1), (20, 0.1), (30, 8), (20, 0.1), (10, 0.1),
+                (0, 4))
+    _ops, snaps, _left, _m = _snap(line, _env())
+    assert "s3" in {x["uuid"] for x in snaps}
+
+
 def test_legs_keep_endpoints_width_layer_net():
     seg = S("s1", (2, 2), (9, 4), net="VBUS", layer="B.Cu", width=0.5)
     ops, snaps, _, _ = _snap([seg], _env(layer="B.Cu"))

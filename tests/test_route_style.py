@@ -15,6 +15,8 @@ one at a time and errors in number (2026-12-21); rounded corners pass:
                                                         test_neck_*
   - rounded corners and tuning bumps pass, curves do not -> test_corner_*,
                                                         test_curve_*
+  - a bend drawn as short chords is a corner, an off-angle line with rounded
+    ends is not                                       -> test_bend_*
   - small features fail in number, per net and per board -> test_few_*,
                                                         test_board_*
   - verify_all runs it on the board alone; the off-angle errors fail it, a
@@ -339,6 +341,84 @@ def test_fold_look_alikes_pass(tmp_path):
             + _seg((250, 320), (249.8, 320.2), 0.5, "s2"))
     p = _score(_board(tmp_path, square + obtuse + branch + fan + stub))
     assert _hits(p, "fold") == [] and p["style"]["folds"] == 0
+
+
+def _walk(p, moves, uid, w=0.25):
+    """Straight segments from p, one per (heading in degrees, length)."""
+    out = []
+    for n, (deg, length) in enumerate(moves):
+        q = (round(p[0] + length * math.cos(math.radians(deg)), 6),
+             round(p[1] + length * math.sin(math.radians(deg)), 6))
+        out.append(_seg(p, q, w=w, uid=f"{uid}{n}"))
+        p = q
+    return "".join(out)
+
+
+def _chords(*degs, length=0.1):
+    return [(d, length) for d in degs]
+
+
+def test_bend_drawn_as_chords_passes(tmp_path):
+    quarter = _chords(7.5, 22.5, 37.5, 52.5, 67.5, 82.5)
+    # an S: the two middle chords run on in one heading
+    s_bend = _chords(4.5, 13.5, 22.5, 31.5, 40.5, 40.5, 31.5, 22.5, 13.5, 4.5,
+                     length=0.064)
+    p = _score(_board(tmp_path, _walk(
+        (200, 200), [(0, 4), *quarter, (90, 4)], "q")
+        + _walk((200, 220), [(0, 4), *s_bend, (0, 4)], "s", w=0.1)))
+    assert _hits(p, "angle") == []
+
+
+def test_bend_look_alikes_flagged(tmp_path):
+    # a long line at 30 degrees whose ends are rounded, the same line cut in
+    # two, a bend that weaves, and one that stops in the open
+    p = _score(_board(tmp_path, _walk(
+        (200, 200), [(0, 4), *_chords(10, 20), (30, 8), *_chords(20, 10),
+                     (0, 4)], "long")
+        + _walk((200, 220), [(0, 4), *_chords(10, 20), (30, 4), (30, 4),
+                             *_chords(20, 10), (0, 4)], "cut")
+        + _walk((200, 240), [(0, 4), *_chords(10, 20, 10, 20, 10, 20, 10),
+                             (0, 4)], "weave")
+        + _walk((200, 260), [(0, 4), *_chords(10, 20, 30)], "open")))
+    hit = {it["uuid"] for it in _hits(p, "angle")}
+    assert {"long3", "cut3", "cut4", "weave2", "open3"} <= hit
+
+
+def test_bend_inside_a_via_not_judged(tmp_path):
+    via = ('\t(via (at 200 {y}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu")'
+           ' (net "+5V") (uuid "via{y}"))\n')
+    p = _score(_board(tmp_path, via.format(y=200) + via.format(y=210)
+                      + _walk((200, 200), [(30, 0.2)], "in")
+                      + _walk((200, 210), [(30, 2)], "out")))
+    assert [it["uuid"] for it in _hits(p, "angle")] == ["out0"]
+
+
+def test_corners_that_touch_pass(tmp_path):
+    # 90 left, then 90 right, then 90 left with no straight between; and one
+    # 135 degree corner cut into three arcs round one centre
+    def turn(p, start, sweep, r, uid):
+        """An arc from p on heading `start`, and where it ends."""
+        side = 1 if sweep > 0 else -1
+        cx = p[0] - side * r * math.sin(math.radians(start))
+        cy = p[1] + side * r * math.cos(math.radians(start))
+        at = [(round(cx + side * r * math.sin(math.radians(start + d)), 6),
+               round(cy - side * r * math.cos(math.radians(start + d)), 6))
+              for d in (sweep / 2, sweep)]
+        return _arc(p, at[0], at[1], uid=uid), at[1]
+
+    def chain(p, h, sweeps, uid, r=0.6):
+        out = _walk(p, [(h, 3)], uid + "a")
+        p = (p[0] + 3, p[1])
+        for n, s in enumerate(sweeps):
+            text, p = turn(p, h, s, r, f"{uid}{n}")
+            out, h = out + text, h + s
+        return out + _walk(p, [(h, 3)], uid + "b")
+
+    p = _score(_board(tmp_path, chain((200, 200), 0, (90, -90, 90), "z")
+                      + chain((220, 200), 0, (45, 45, 45), "one")))
+    assert _hits(p, "arc") == []
+    p = _score(_board(tmp_path, chain((200, 200), 0, (180, -180, 180), "w")))
+    assert _hits(p, "arc")
 
 
 SQUARE_0, NECK_0 = 37, 0      # what the golden has on its slow nets

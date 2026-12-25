@@ -398,6 +398,10 @@ What moved where:
 - `scripts/check_crystal.py` and the place gate's `crystal` family
   (`scripts/lib/crystallib.py`): a crystal over 12 mm from the chip it clocks
   (`tests/test_check_crystal.py`).
+- `scripts/check_route_style.py`: a bend drawn as short straight pieces and
+  rounded corners that touch pass, and a piece wholly inside a pad or via is
+  not judged. `scripts/route_cleanup.py` leaves such a bend alone
+  (`tests/test_route_style.py`, `tests/test_route_snap45.py`).
 
 `requirements.lock`, `LICENSE` and `NOTICE` came from upstream's repo root,
 and so did `docs/failure-modes.yaml` (`bench --scorecard-corpus` maps

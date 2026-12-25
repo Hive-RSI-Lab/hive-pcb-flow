@@ -11,13 +11,22 @@ Styles counted per copper track (geom.load_board, every copper layer):
           is welcome (owner, 2026-12-21): an arc of at most 180 degrees and a
           radius of at most max(CORNER_WIDTHS track widths, CORNER_MM), which
           meets a straight track (or one more such arc) tangentially at one
-          end and a tangent track, a pad or a via at the other. A run of three
-          or more arcs, a wide sweep and an arc with a loose or kinked end are
-          curves the trace itself runs on, and are findings.
+          end and a tangent track, a pad or a via at the other. Rounded corners
+          that touch are still corners: a run of three or more arcs passes
+          when each turns at most 90 degrees and the trace is on a 45 heading
+          wherever two of them meet. Arcs round one centre (a corner cut in
+          two at a width change) count as one arc. Any other run of three, a
+          wide sweep and an arc with a loose or kinked end are curves the
+          trace itself runs on, and are findings.
  - angle: a straight segment whose heading is more than ANGLE_TOL_DEG off a
           multiple of 45 degrees AND whose far end lands more than LATERAL_MM
           off that nearest 45 heading (so coordinate rounding on a short
           segment is not a finding). Segments shorter than MIN_LEN_MM skip.
+          A bend or a taper drawn as short chords is a rounded corner too, and
+          passes: BEND_CHORDS or more pieces, each turning at most CHORD_DEG
+          from the last, on a corner's radius, bending one way or once each
+          way, and starting and ending on a 45 heading, a pad or a via. A
+          piece wholly inside one pad or via is not judged.
  - fold:  two straight pieces that leave one joint less than FOLD_DEG apart
           with bare board in the notch between them: the trace doubles back
           on itself. A branch off a trace that runs on is no fold, nor are two
@@ -108,6 +117,10 @@ UTURN_DEG = 170.0     # past this an arc's end tangents no longer meet nearby
 CORNER_CHAIN = 2      # arcs in a row before it is a curve, not a corner
 FOLD_DEG = 89.0       # two pieces closer than this turn back on themselves ...
 FOLD_GAP_MM = 0.02    # ... if the board is bare this far past the inner corner
+JOINT_45_DEG = 2.0    # touching corners meet this near a 45 heading
+SAME_CENTRE_MM = 0.02  # two arcs round one centre are one corner
+CHORD_DEG = 16.0      # a drawn-out bend turns at most this much per chord
+BEND_CHORDS = 3       # chords it takes to be a bend, not a kink
 SQUARE_TOL_DEG = 1.0  # a turn this near 90 degrees is a square corner
 # a pair found by name only: its own name (no sheet path) says what it carries
 FAST_NAME = re.compile(
@@ -409,6 +422,83 @@ def _circle(p0, mid, p1):
             (a0 + turn) % 360.0, (a1 + turn) % 360.0)
 
 
+def _bend(h1: float, h2: float) -> float:
+    """Signed degrees from heading h1 to heading h2, -180 to 180."""
+    return (h2 - h1 + 180.0) % 360.0 - 180.0
+
+
+def bend_chords(segs: list, blocked: list, also=()) -> set[int]:
+    """Indexes of the off-angle segments that are the chords of a drawn-out
+    bend or taper (see `angle` in the module docstring)."""
+    jt = _Joints(segs, blocked, also)
+    off = {i for i, s in enumerate(segs) if off_angle(s[0], s[1])}
+
+    def step(i, k):
+        """(next segment, signed turn) past joint k when the bend goes on."""
+        j = jt.other(k, i) if jt.bare(k) else None
+        if j is None:
+            return None
+        (far, _), (_, out) = jt.away(i, k)[::-1], jt.away(j, k)
+        turn = _bend(_heading(far, k), _heading(k, out))
+        ends = ((far, k), (k, out))
+        if abs(turn) > CHORD_DEG or min(math.dist(*e) for e in ends) < 1e-6:
+            return None
+        if abs(turn) <= ANGLE_TOL_DEG:
+            return j, turn      # the middle of an S; the run allows one
+        # a chord is short for its turn; the straight a bend ends on is not
+        chord = max((math.dist(*e) for e in ends
+                     if _off45(_heading(*e)) > ANGLE_TOL_DEG), default=0.0)
+        limit = max(CORNER_WIDTHS * min(segs[i][2], segs[j][2]), CORNER_MM)
+        if chord > limit * RADIUS_SLACK * math.radians(abs(turn)):
+            return None
+        return j, turn
+
+    def walk(i, k):
+        """Chords and turns from segment i out through its joint k, and
+        whether the bend ends well there."""
+        ids, turns = [], []
+        while True:
+            on = step(i, k)
+            if on is None:
+                return ids, turns, any(p.covers(Point(k)) for p in blocked)
+            i, turn = on
+            turns.append(turn)
+            if _off45(_heading(*segs[i][:2])) <= ANGLE_TOL_DEG:
+                return ids, turns, True
+            if i in ids:
+                return ids, turns, False
+            ids.append(i)
+            k = _key(jt.away(i, k)[1])
+
+    good, done = set(), set()
+    for i in sorted(off):
+        if i in done:
+            continue
+        a, b = _key(segs[i][0]), _key(segs[i][1])
+        ids1, t1, ok1 = walk(i, a)
+        ids2, t2, ok2 = walk(i, b)
+        run = [*ids1[::-1], i, *ids2]
+        done |= set(run)
+        turns = [-t for t in t1[::-1]] + t2
+        ways = [t > 0 for t in turns if abs(t) > ANGLE_TOL_DEG]
+        flips = sum(x != y for x, y in zip(ways, ways[1:]))
+        if (ok1 and ok2 and len(run) >= BEND_CHORDS and flips <= 1
+                and len(turns) - len(ways) <= 1
+                and max(sum(t for t in turns if t > 0),
+                        -sum(t for t in turns if t < 0)) <= CORNER_SWEEP):
+            good |= set(run)
+    return good
+
+
+def off_grid(segs: list, blocked: list, also=()) -> list[int]:
+    """Indexes of the off-angle pieces that are findings: not one wholly
+    inside a pad or via, which has no shape of its own, nor a bend's chord."""
+    off = [n for n, s in enumerate(segs) if off_angle(s[0], s[1])
+           and not any(p.covers(LineString(s[:2])) for p in blocked)]
+    bend = bend_chords(segs, blocked, also) if off else set()
+    return [n for n in off if n not in bend]
+
+
 def square_corners(segs: list, arcs: list, blocked: list
                    ) -> tuple[list, list]:
     """The trace as drawn before its corners were rounded: each arc becomes
@@ -501,6 +591,28 @@ def find_curves(arcs: list, segs: list, blocked: list) -> list[tuple]:
                       else "has a loose end")
         if i not in why and not straight and not joined[i]:
             why[i] = "no straight trace on either end"
+
+    def touching_corners(run) -> bool:
+        """The run is rounded corners that touch, not a curve."""
+        if any(geo[n] is None for n in run):
+            return False
+        corner = {n: n for n in run}     # arc -> the corner it is part of
+        for n in run:
+            for p, h in ((arcs[n][0][0], geo[n][3]), (arcs[n][0][-1], geo[n][4])):
+                for m in joined[n] & run:
+                    if _key(p) not in (_key(arcs[m][0][0]), _key(arcs[m][0][-1])):
+                        continue
+                    if math.dist(geo[n][0], geo[m][0]) <= SAME_CENTRE_MM:
+                        old, new = corner[n], corner[m]
+                        corner = {x: new if c == old else c
+                                  for x, c in corner.items()}
+                    elif _off45(h) > JOINT_45_DEG:
+                        return False
+        sweeps = [sum(geo[n][2] for n in run if corner[n] == c)
+                  for c in set(corner.values())]
+        most = 90.0 + JOINT_45_DEG if len(sweeps) > CORNER_CHAIN else CORNER_SWEEP
+        return max(sweeps) <= most
+
     seen = set()
     for i in range(len(arcs)):       # runs of arcs joined end to end
         if i in seen:
@@ -513,7 +625,7 @@ def find_curves(arcs: list, segs: list, blocked: list) -> list[tuple]:
                 todo += [m for m in range(len(arcs))
                          if m in joined[n] or n in joined[m]]
         seen |= run
-        if len(run) > CORNER_CHAIN:
+        if len(run) > CORNER_CHAIN and not touching_corners(run):
             for n in run:
                 why.setdefault(n, f"one of {len(run)} arcs in a row")
     out = []
@@ -540,10 +652,6 @@ def score_board(bg, cons: dict | None = None) -> tuple[dict, list[dict]]:
         segments += 1
         a, b = pts
         groups.setdefault((t.net, t.layer), []).append((a, b, t.width, t.uuid))
-        if off_angle(a, b):
-            found.setdefault((t.net, t.layer, "angle"), []).append(
-                (((a[0] + b[0]) / 2, (a[1] + b[1]) / 2),
-                 f"heading {_heading(a, b):.1f} deg", t.uuid))
     for net, layer in sorted(set(groups) | set(curved)):
         segs, bends = groups.get((net, layer), []), curved.get((net, layer), [])
         blocked = _blocked_points(bg, net, layer)
@@ -551,6 +659,7 @@ def score_board(bg, cons: dict | None = None) -> tuple[dict, list[dict]]:
         splits, steps = find_splits(segs, blocked, also)
         square, turns = square_corners(segs, bends, blocked)
         poured = [bg.zone_fill(net, layer)]
+        off = off_grid(segs, blocked, also)
         round_ = [LineString(pts).buffer(w / 2) for pts, w, _u in bends]
         sharp = dict(zip(FAST, find_corners(segs, blocked, poured, also, round_)))
         if net not in fast:
@@ -560,6 +669,9 @@ def score_board(bg, cons: dict | None = None) -> tuple[dict, list[dict]]:
         for style, hits in (
                 *sharp.items(),
                 ("arc", find_curves(bends, segs, blocked)),
+                ("angle", [(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2),
+                            f"heading {_heading(a, b):.1f} deg", u)
+                           for a, b, _w, u in (segs[n] for n in off)]),
                 ("fold", find_folds(segs, blocked, poured, also, round_)),
                 ("jog", [(p, f"sidestep {side:.3f} mm", u)
                          for p, side, u in find_jogs(square, blocked, turns)]),
