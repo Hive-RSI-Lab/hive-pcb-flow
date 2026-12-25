@@ -62,6 +62,7 @@ from check_ratings import volts_from_name  # noqa: E402
 from check_straps import find_netlist  # noqa: E402
 from engcalc import parse_value  # noqa: E402
 from netlist_audit import _is_ground_name, parse_netlist  # noqa: E402
+from signal_limits import amp_unit_pins  # noqa: E402
 
 SCRIPT = "check_cap_load"
 SOURCE = SCRIPT
@@ -82,6 +83,7 @@ _NONINV_RE = re.compile(r"^(?:\+|\+IN_?[A-D1-4]?|[A-D1-4]?IN_?[A-D1-4]?\+|NI|"
 AMP_PREFIXES = ("U", "IC", "A", "AR", "OA", "OP", "N")  # an amp's refdes
 _CONN_RE = re.compile(r"^(J|P|CN|X|CON)\d")
 _UNIT_RE = re.compile(r"([A-D1-4])$")
+COMPARATOR_LIB = "Comparator"  # KiCad's library: op-amp pins, no feedback
 
 
 def load_table(path: Path = DRIVE_YAML) -> list[dict]:
@@ -139,10 +141,15 @@ def opamps(board: Board, table: list[dict]) -> list[tuple[str, dict | None]]:
         if row is None:
             if _prefix(ref) not in AMP_PREFIXES:
                 continue
-            fns = {f for _, f, _ in board.pins.get(ref, {}).values()}
-            if not (any(_INV_RE.match(f) for f in fns)
-                    and any(_NONINV_RE.match(f) for f in fns)
-                    and any(_OUT_RE.match(f) for f in fns)):
+            if (board.comps[ref].get("libsource") or ("",))[0] == \
+                    COMPARATOR_LIB:
+                continue
+            pins = board.pins.get(ref, {}).values()
+            # KiCad's own op-amps leave the output's name empty
+            if not (any(_INV_RE.match(f) for _, f, _ in pins)
+                    and any(_NONINV_RE.match(f) for _, f, _ in pins)
+                    and any(_OUT_RE.match(f) or (not f and t == "output")
+                            for _, f, t in pins)):
                 continue
         out.append((ref, row))
     return out
@@ -160,12 +167,25 @@ def _inv_inputs(board: Board, ref: str) -> list[tuple[str, str, str]]:
         board.pins.get(ref, {}).items()) if _INV_RE.match(f)]
 
 
-def noise_gain(board: Board, ref: str, out_name: str, out_net: str
-               ) -> tuple[float, str, str | None]:
+def _own_inverting(board: Board, ref: str, out_pin: str) -> str | None:
+    """The - input of the same amplifier as output pin `out_pin`, in a part
+    whose pin names don't say (KiCad's duals and quads: +, - and no name)."""
+    c = {"units": board.comps[ref].get("units"),
+         "pins": {pin: {"fn": [f], "net": net, "type": t}
+                  for pin, (net, f, t) in board.pins.get(ref, {}).items()}}
+    return next((u["inn"] for u in amp_unit_pins(c) if u["out"] == out_pin),
+                None)
+
+
+def noise_gain(board: Board, ref: str, out_name: str, out_net: str,
+               out_pin: str | None = None) -> tuple[float, str, str | None]:
     """(noise gain, how it was found, the - input's net or None)."""
     invs = _inv_inputs(board, ref)
     unit = _UNIT_RE.search(out_name.replace("OUT", "", 1) or "")
-    if unit:
+    own = _own_inverting(board, ref, out_pin) if out_pin else None
+    if own:
+        invs = [i for i in invs if i[0] == own] or invs
+    elif unit:
         same = [i for i in invs if unit.group(1) in i[1].replace("IN", "")]
         invs = same or invs
     for _, _, inv_net in invs:
@@ -252,7 +272,8 @@ def _fmt_c(c: float) -> str:
 def check_output(board: Board, ref: str, row: dict | None, pin: str,
                  name: str, net: str, cable_pf: dict, default_pf: float):
     viols, facts = [], []
-    ng, ng_how, inv_net = noise_gain(board, ref, name, net)
+    ng, ng_how, inv_net = noise_gain(board, ref, name, net, pin)
+    at_pin = f"{ref}.{pin} ({name or 'output'})"
     skip = {inv_net} if inv_net else set()
     branches: list = []
     caps, conns, direct = _walk(board, net, skip, ref, set(), cable_pf,
@@ -280,7 +301,7 @@ def check_output(board: Board, ref: str, row: dict | None, pin: str,
             if not rref and (cl >= BIG_C or js):
                 viols.append(checklib.violation(
                     SCRIPT, "warning", None, None, at, refs,
-                    f"{ref}.{pin} ({name}) drives {_fmt_c(cl)} "
+                    f"{at_pin} drives {_fmt_c(cl)} "
                     f"({', '.join(what)}) with no build-out resistor "
                     "but the op-amp has no row in reference/"
                     "opamp_drive.yaml (GBW, open-loop Ro), so its phase "
@@ -312,7 +333,7 @@ def check_output(board: Board, ref: str, row: dict | None, pin: str,
                "take the feedback after the load (in-loop isolation)")
         viols.append(checklib.violation(
             SCRIPT, sev, None, None, at, refs,
-            f"{ref}.{pin} ({name}) drives {_fmt_c(cl)} ({', '.join(what)}) "
+            f"{at_pin} drives {_fmt_c(cl)} ({', '.join(what)}) "
             + (f"through {rref} {riso:g} ohm" if rref else
                "with no build-out resistor")
             + f": phase margin {pm:.0f} deg at {res['crossover_hz'] / 1e6:.2g}"

@@ -80,6 +80,7 @@ import yaml  # noqa: E402
 import check_ldo_esr as ldo_esr  # noqa: E402
 import checklib  # noqa: E402
 import engcalc  # noqa: E402
+import signal_limits  # noqa: E402
 import sim_board as sb  # noqa: E402
 import surgelib  # noqa: E402
 from lib import env, mlcc  # noqa: E402
@@ -110,6 +111,7 @@ OPAMP_OUT = re.compile(r"^V?OUT([A-D])?$")
 OPAMP_FAMILY = re.compile(
     r"^(OPA\d|OPA2|TL0[78]|LM358|LM324|LM2904|LMV\d|TLV\d|TLC2|NE553|"
     r"MCP6\d|AD8[0-6]\d|ADA4|LT1\d|LTC6|OP\d|TSV\d|NCS\d|SGM8)", re.I)
+OPAMP_LIB = "Amplifier_Operational:"  # KiCad's own op-amp library
 # voltage references have VIN/VOUT pins but no load-step or loop to check
 VREF_FAMILY = re.compile(r"^(?:LT1460|LT1236|LT1019|LT1021|LT1027|LT665\d|"
                          r"LTC665\d|REF\d|ADR\d|MAX60\d\d|MCP15\d\d|"
@@ -637,7 +639,13 @@ def regulator_spec(r: dict) -> dict:
 # -------------------------------------------------------------------- stages
 
 def _opamp_units(c: dict) -> dict[str, dict]:
-    units: dict[str, dict] = {}
+    """{unit letter: {inp, inn, out}} (nets). KiCad's own op-amp symbols
+    leave the output pin's name empty, so signal_limits reads the pins by
+    type, unit and number; the names below cover what it doesn't."""
+    units: dict[str, dict] = {
+        u.pop("unit"): u for u in signal_limits.amp_units(c)}
+    if units:
+        return units
     for p in c["pins"].values():
         for f in p["fn"]:
             m = OPAMP_OUT.match(f)
@@ -717,13 +725,20 @@ def find_stages(bd: Board, skipped: list, store: ModelStore,
         if c["kind"] not in ("U", "IC"):
             continue
         units = _opamp_units(c)
-        if not units:
+        if not units and not signal_limits.has_amp_inputs(c):
             continue
         texts = bd.texts(ref)
         row = _row(drive, *texts)
-        if not row and not any(OPAMP_FAMILY.match(t or "") for t in texts):
+        if not row and not c["lib_id"].startswith(OPAMP_LIB) and \
+                not any(OPAMP_FAMILY.match(t or "") for t in texts):
             continue
         mpn = bd.mpn(ref)
+        if not units:
+            skipped.append({"kind": "stage", "ref": ref,
+                            "why": f"{mpn}: no output pin found that goes "
+                                   "with its + and - inputs, so none of its "
+                                   "stages was judged"})
+            continue
         mr = store.resolve(mpn)
         models.append({"ref": ref, "mpn": mpn, "status": mr["status"],
                        "reason": mr.get("reason") or mr.get("note", ""),
