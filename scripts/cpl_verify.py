@@ -17,6 +17,8 @@ per LCSC number) and fits it onto the board footprint:
             with the rotation it needs. A two-pad part that is not polarised
             or keyed (a JST/Molex housing, a battery: is_keyed) may also sit
             at c + 180, and so may an unkeyed single-row pin header/socket.
+            A shield cage's tabs share one number, so it is fitted by where
+            its holes are, turn and shift both (`hole_pattern_fit`).
             A switch whose pads share numbers (TS-1187A: 1,1,2,2 on the
             board, 1-4 in its model) is fitted by pad geometry.
   polarity  Diodes, LEDs and polarised caps are also matched BY ROLE: the
@@ -709,6 +711,47 @@ def _geometry_fit(mpads, kpads, tol) -> list[float]:
     return fits
 
 
+HOLE_TOL_MM = 0.15
+
+
+def hole_pattern_fit(mpads, kpads) -> list[tuple[float, list]]:
+    """For a shield cage: every tab is the same net, so its board pads share one
+    number and only where the tabs are says how the part sits. The (turn, model
+    pads, one per board tab) that land a model pad on every tab after a turn
+    and a shift, within HOLE_TOL_MM. The shift is free because the origin is
+    often the connector's, not the cage's (an SFP cage's: 12.35 mm), and the
+    model may have pads left over (a QSFP cage's model draws the connector's 38
+    lands too). Empty for any other part: fewer than six tabs, or more than one
+    pad number."""
+    kc = sorted({(round(p.x, 3), round(p.y, 3)) for p in kpads})
+    if len(kc) < 6 or len({p.number for p in kpads}) != 1 or len(mpads) < len(kc):
+        return []
+    fits = []
+    for c in range(0, 360, 90):
+        placed = [rot(p.x, p.y, float(c)) for p in mpads]
+        best = None
+        for x0, y0 in placed:           # the model pad that takes the first tab
+            dx, dy = kc[0][0] - x0, kc[0][1] - y0
+            err, took = 0.0, []
+            for kx, ky in kc:
+                d, i = min((math.hypot(x + dx - kx, y + dy - ky), i)
+                           for i, (x, y) in enumerate(placed))
+                if d > 2 * HOLE_TOL_MM or i in took:
+                    break
+                took.append(i)
+            else:
+                # judged at the mean shift, not the first tab's own
+                sx = sum(k[0] - placed[i][0] for k, i in zip(kc, took)) / len(kc)
+                sy = sum(k[1] - placed[i][1] for k, i in zip(kc, took)) / len(kc)
+                err = max(math.hypot(placed[i][0] + sx - k[0], placed[i][1] + sy - k[1])
+                          for k, i in zip(kc, took))
+                if err <= HOLE_TOL_MM and (best is None or err < best[0]):
+                    best = (err, took)
+        if best:
+            fits.append((float(c), [mpads[i] for i in best[1]]))
+    return fits
+
+
 def _pin_number(number: str) -> str:
     """An Eagle pad name for a pin number: P1, P$1 -> 1."""
     m = re.fullmatch(r"[Pp]\$?(\d+)", number or "")
@@ -799,6 +842,13 @@ def analyse(fp: Footprint, model) -> dict:
                                                rot(m1.x, m1.y, c)[1] - k1.y))
         if corr:
             out["basis"] = "pad geometry (a switch's pin numbers carry no order)"
+    if not corr and not polar:
+        holes = hole_pattern_fit(model.pads, kpads)
+        # one turn only: a symmetric cage's hole pattern can't say which end
+        # is the front
+        if len(holes) == 1:
+            corr = [holes[0][0]]
+            out["basis"] = "hole pattern (a cage's tabs share one number)"
     if not corr and not polar and len(kpads) >= 3 and Counter(
             _pin_number(p.number) for p in model.pads) == Counter(
             _pin_number(p.number) for p in kpads):
@@ -848,7 +898,15 @@ def _offset_pads(fp: Footprint, model) -> tuple[list, list]:
     board as in the model. A thermal pad is drawn as 21 entries here and 9 there
     (ESP32-S3-WROOM-1), which pulls a plain mean of all entries off the centre
     by about 0.6 mm for a part that sits exactly on its footprint. Every pad if
-    the two sides share no such number."""
+    the two sides share no such number. A cage's tabs share one number: the
+    model pads its hole pattern lands on them."""
+    numbered = [p for p in fp.pads if p.w > 0 and p.number]
+    if fp.side != "top":
+        numbered = [replace(p, y=-p.y) for p in numbered]
+    holes = hole_pattern_fit(model.pads, numbered)
+    if len(holes) == 1:
+        return holes[0][1], list({(round(p.x, 3), round(p.y, 3)): p
+                                  for p in fp.pads if p.w > 0 and p.number}.values())
     count = lambda pads: Counter(p.number for p in pads)
     mc, kc = count(model.pads), count(fp.pads)
     same = {n for n, c in mc.items() if kc.get(n) == c}
