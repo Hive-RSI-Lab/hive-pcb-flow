@@ -5,12 +5,12 @@ straight and 45-degree traces with rounded corners allowed, no zigzags, no
 chopped-up pieces (owner, from the g0-sense render and the 2026-12-21 review).
 
 - Emitted by: scripts/check_route_style.py via verify_all.py (`kind: "route_style"`).
-  `arc` and `angle` findings are severity `error` and fail the verify gate until fixed or
-  waived (owner, 2026-10-08). `jog`, `split` and `width` are warnings up to 2 of them on
+  `arc`, `angle` and `fold` findings are severity `error` and fail the verify gate until
+  fixed or waived (owner, 2026-10-08). `jog`, `split` and `width` are warnings up to 2 of them on
   one net and layer, and an `error` past that (owner, 2026-12-21). When they add up to
   more than 5 % of all the pieces (and at least 10), one `board` error is raised too.
-  `style` in check_route_style.json holds segments, arcs, corners, off_angle, jogs,
-  splits, width_steps, flagged and `score` = 1 - flagged / tracks.
+  `style` in check_route_style.json holds segments, arcs, corners, off_angle, folds,
+  jogs, splits, width_steps, flagged and `score` = 1 - flagged / tracks.
 - Upstream: route_cleanup.py pass 3 (`--snap-only` in the routing stage) already rewrote
   every off-angle segment it could. Its report's `off_angle_left` says why each survivor
   stayed: `blocked` (every dogleg and Z route hits foreign copper, an edge or a keepout;
@@ -19,10 +19,10 @@ chopped-up pieces (owner, from the g0-sense render and the 2026-12-21 review).
   no longer left. It also merges the needless jogs its own legs make (`jogs_merged`).
 - Fixer domain: router   Scripts you may use: route_edit.py, kc.py, render.py,
   route_cleanup.py
-- Fields: one violation per (net, layer, style). `style` is `arc`, `angle`, `jog`,
-  `split`, `width` or `board` (no net); every instance is an entry of `items` with
-  `pos`, a detail in `msg` (arc radius, heading in degrees, jog sidestep in mm, the two
-  widths) and the track `uuid`.
+- Fields: one violation per (net, layer, style). `style` is `arc`, `angle`, `fold`,
+  `jog`, `split`, `width` or `board` (no net); every instance is an entry of `items` with
+  `pos`, a detail in `msg` (arc radius, heading in degrees, the angle a fold closes to,
+  jog sidestep in mm, the two widths) and the track `uuid`.
 
 ## Is it real?
 - arc: a rounded corner and a rounded length-tuning bump pass (`corners` counts them), so
@@ -33,6 +33,11 @@ chopped-up pieces (owner, from the g0-sense render and the 2026-12-21 review).
   the far end lands more than 0.01 mm off that heading, so coordinate rounding on a short
   stub is not a finding. A short escape into a rotated part's pad can be at the pad's
   angle on purpose; check the render before you move it.
+- fold: two pieces meet at less than 89 degrees with bare board in the notch between
+  them, so the trace runs back beside itself. Usual cause: a trace leaves a pad at 45
+  and then goes back past it. On a fast net the notch is also a short stub of extra
+  copper. Not flagged: a branch off a trace that runs on, two traces out of one pad or
+  via, a notch that the net's own pour, pad, via or another track fills.
 - jog: s1 and s3 on the same heading, joined through a short s2 at two joints with no
   pad or via, and a sidestep under max(track width, 0.25 mm). A sidestep that small does
   not clear anything, but look for a foreign pad or via next to it before you flatten it.
@@ -57,7 +62,10 @@ chopped-up pieces (owner, from the g0-sense render and the 2026-12-21 review).
    <board dir>/constraints.json` first; it picks the
    clear route for you. For what it leaves: a `blocked` one - reroute that span on a 45
    grid, or move `by` aside first, since every simple route hits it.
-3. Arc with no stated intent: replace it with straight and 45-degree legs, rounding only
+3. Fold: remove both pieces at `pos`, then add one that leaves the pad (or the piece
+   before) toward where the trace is going. When a neighbour blocks that side, leave the
+   pad on another side and turn in steps of 45. route_cleanup.py doesn't fix these.
+   Arc with no stated intent: replace it with straight and 45-degree legs, rounding only
    the corners between them.
 4. Split: step 1's command joins these too (`splits_joined`), on every net including the
    kept ones, since the copper doesn't move. Width: remove both pieces, then add_track one
