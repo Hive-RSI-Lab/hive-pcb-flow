@@ -438,6 +438,11 @@ schematic-level structural problems BEFORE board work starts:
    7.2.4.1) on VBUS with nothing but a fuse, bead or diode before it. Hosts
    and PD ports are left out. Fact usb_device_ports_checked
    (lib/vbus_bulk.py, #2236).
+ - transistor_pins_swapped (warning): the circuit around a transistor fits
+   its pins only with two of them exchanged (gate and drain, base and
+   emitter, ...). Not raised where power_switch_reversed or
+   power_path_body_diode already names the part. Fact
+   transistor_pins_checked (lib/transistor_pins.py).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
    rail+gnd); value drift cap-vs-netlist is a warning.
@@ -7150,6 +7155,25 @@ def audit(parsed: dict, constraints: dict,
               sorted(comp_pins[hit["conn"]].items()) if n == hit["net"]],
           total_uf=round(hit["total_f"] * 1e6, 2))
 
+    # 49. a transistor with two pins swapped (lib/transistor_pins.py)
+    import transistor_pins  # noqa: PLC0415
+    tp_checked = 0
+    tp_h = dict(fb_h, fet_channel=_fet_channel,
+                sourced=lambda n, own: _sourced_rail(n, nets, comp_pins, own))
+    for hit in transistor_pins.findings(nets, comps, comp_pins, tp_h):
+        if "checked" in hit:
+            tp_checked = hit["checked"]
+            continue
+        ref = hit["ref"]
+        if any(x["kind"] in ("power_switch_reversed", "power_path_body_diode")
+               and ref in x["refs"] for x in violations):
+            continue
+        v("warning", "transistor_pins_swapped", hit["net"], [ref],
+          f"{ref} ({comps[ref].get('value')}): {hit['why']}. Two of "
+          f"its pins look swapped; check each one against the datasheet",
+          at=[f"{ref}.{p}" for p, n in sorted(comp_pins[ref].items())],
+          case=hit["case"])
+
     facts = {
         "nets": len(nets),
         "components": len(comps),
@@ -7215,6 +7239,7 @@ def audit(parsed: dict, constraints: dict,
         "ldo_dropouts_unlisted": ld_unlisted,
         "opamp_feedbacks_checked": of_amps,
         "switched_coils_checked": fb_coils,
+        "transistor_pins_checked": tp_checked,
         "usb_device_ports_checked": vb_ports,
     }
     if swaps_as_stated:

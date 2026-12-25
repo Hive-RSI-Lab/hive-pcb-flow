@@ -162,6 +162,13 @@ page covers how an agent runs it inside the Hive.
   (`flyback_missing`); and more than 10 uF straight on a USB device's VBUS
   (`vbus_bulk_cap`). The report's `ldo_dropouts_unlisted` names the
   regulators the table has no row for.
+- netlist_audit warns when a transistor's circuit fits only with two of its
+  pins exchanged (`transistor_pins_swapped`): a gate or base straight on the
+  source's or emitter's rail, an NPN's collector on ground, or the load on
+  the gate and the drive on the drain. It reads the symbol's pin names, so
+  the names have to be there and the part's value has to say N or P. A
+  source and drain exchanged between two supplies isn't caught, because a
+  reverse-protection FET looks the same.
 - A board that runs firmware gets `pcb-flow check_fw --board boards/<name>`,
   run at every schematic change, not first at bring-up. It runs hive-fw's
   `fw constraints` (with `fw pins` inside it) for each firmware target whose
