@@ -123,6 +123,12 @@ def test_pkgname_compare(part, fp, hit):
     ("CERDIP-14", "Package_DIP:DIP-14_W7.62mm", None),
     ("TSOPII-54", "Package_SO:TSOP-I-54", "TSOP-II"),
     ("TSOP-II-54", "Package_SO:TSOP-II-54_22.2x10.16mm_P0.8mm", None),
+    # Nexperia's TSSOP6 is SOT363 (74LVC2G14GW, LCSC C6085 `TSSOP-6`)
+    ("TSSOP-6", "aiee:SC-70-6_L2.2-W1.3-P0.65-LS2.1-BL", None),
+    ("TSSOP-6", "Package_TO_SOT_SMD:SOT-363_SC-70-6", None),
+    ("TSSOP-5", "Package_TO_SOT_SMD:SOT-353_SC-70-5", None),
+    ("TSSOP-6", "Package_TO_SOT_SMD:SOT-23-6", "SC-70"),
+    ("TSSOP-8", "Package_SO:TSSOP-8_4.4x3mm_P0.65mm", None),
     ("SOPowerPAD-8", "Package_SO:TSSOP-8_4.4x3mm_P0.65mm", "pitch"),
     ("SOPowerPAD-8", "Package_SO:SOIC-8-1EP_3.9x4.9mm_P1.27mm_EP2.29x3mm",
      None),
