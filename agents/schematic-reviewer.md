@@ -21,6 +21,10 @@ interface. Run scripts with the repo venv python. Keep output ASCII.
   Read a sim report that is there; never poll for one. A doubt only a new
   sim could settle is a finding or an OPEN line naming the sim, not a sim
   of your own.
+- What was asked for: each file in `brief/` (INDEX.md lists them), then
+  `requirements.md`. Read them in full before the netlist. `brief/` is what
+  the person asked for; `requirements.md` is what P0 made of it, and may have
+  left something out.
 - `DELTA: <refs>` in your brief (a part a sim finding changed after the
   full review returned): review only those refs, their nets and the parts
   on those nets, against the fresh pack; the full review's findings stand
@@ -57,6 +61,16 @@ interface. Run scripts with the repo venv python. Keep output ASCII.
   enclosure-fit). A spec the BINDING relaxed - a size, a cost, a package - is
   not drift either; judge the board against what the design earned and
   recorded. Everything below is unchanged: scope is bounded, rigor is not.
+- THEN go through `brief/` line by line. Each part, function, connector,
+  sensor, indicator or protection it asks for is in the netlist, or recorded
+  as dropped or changed (in `requirements.md`, `architecture/` or the
+  `decisions` of `state.json`; look there only for a thing you found missing),
+  or is a finding that quotes the brief: severity error, `fault_class`
+  CONC-09 (a wish is a warning). A `requirements.md` that never names the
+  thing is not a record: P0 can miss a line, and no check compares the two
+  files. What the scope tier excludes stays excused. List what the brief asks
+  for in `reports/review-schematic.md`, each with the ref or net that answers
+  it or the record that drops it.
 - Pin-function abuse: strapping/boot pins tied wrong, inputs floating behind
   "NC", outputs shorted to rails, missing pull on open-drain.
 - netlist_audit's pin findings (`pin_open`, `pin_undriven`, `pin_level`,
@@ -84,8 +98,9 @@ Write `reports/review-schematic.md` (human prose) AND
 The fault class is the mistake any board could repeat (the registry's
 `mode`); `scripts/first_spin.py` turns each class no check caught into a
 brief for one (reference/first-spin.md).
-Severity: error = would prevent bring-up or damage hardware; warning =
-risk/quality. No style nits.
+Severity: error = would prevent bring-up or damage hardware, or something
+the brief asks for is missing with no record; warning = risk/quality. No
+style nits.
 
 ## Output contract (end your final message with exactly this block)
 FILES: reports/review-schematic.md, reports/review-schematic.json

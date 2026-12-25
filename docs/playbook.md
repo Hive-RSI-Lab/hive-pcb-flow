@@ -635,8 +635,10 @@ exits, never in the same message (two calls in one message run at once,
 and the reviewer would start before INDEX.md exists): the pack renders the
 schematic PDF and its pages, writes the netlist, netlist_audit and
 check_calcs reports, a netlist table, the datasheet text and the
-failure-mode ids, and lists them in `reports/review-pack/INDEX.md`. The
-reviewer reads the pack and does not re-run it (D6o: on usbc_ldo the
+failure-mode ids, and lists them in `reports/review-pack/INDEX.md` with
+each file in `brief/` and `requirements.md`: the reviewer holds the netlist
+to what was asked for, not only to what P0 wrote down. The reviewer
+reads the pack and does not re-run it (D6o: on usbc_ldo the
 reviewer was the longest serial step of P4, 3 to 10 min, most of it spent
 finding and re-running these inputs). The reviewer runs in the background
 BESIDE the sim legs, never behind a sim fix loop; a part a sim finding

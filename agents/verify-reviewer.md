@@ -25,7 +25,8 @@ with the repo venv python. Keep output ASCII.
   a second look: check the pads and silk agree with it, say the body was
   missing, and do not pass the part on the arrow alone.
 - Schematic PDF (`scripts/kc.py sch-pdf ...`), `architecture/` (intent),
-  `requirements.md` (the promises), `constraints.json`.
+  `brief/` (what the person asked for), `requirements.md` (the promises P0
+  made of it), `constraints.json`.
 
 ## Hunt list
 - Antenna/RF: keepout actually clear? feed short and fenced? module antenna
@@ -51,8 +52,10 @@ with the repo venv python. Keep output ASCII.
   if not PCBA, fiducials if PCBA, polarity marks visible AFTER assembly.
 - Cross-artifact drift: does the board deliver every requirements.md
   interface? every architecture block present? mounting holes match the
-  stated pattern? (A build mode named in section 1 bounds this comparison -
-  `reference/build-modes.md`. What the SCOPE TIER excludes is scope, not
+  stated pattern? anything `brief/` asks for that the board lacks and no
+  record drops (`requirements.md` may have left it out)? (A build mode named
+  in section 1 bounds this comparison - `reference/build-modes.md`. What the
+  SCOPE TIER excludes is scope, not
   drift; what it REQUIRES is an error when absent - at `product`, missing
   protection, filtering, connectors, thermal or enclosure fit. A dimension the
   BINDING relaxed is not drift: compare the board to the size the design
