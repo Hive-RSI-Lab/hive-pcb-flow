@@ -16,7 +16,8 @@ schem_lint on both. A sheet whose count of any fault went up is a rise. Each
 board is drawn twice over: `board` is schem_layout in place, what the board's
 own schematic gets, and `site` is schem_layout --out-dir, the copy a reader
 gets; a rise that is the same in the two is one rise, in `both`. A board the
-change takes off the list is drawn all the same, as long as its file is there.
+change takes off the list is drawn all the same; when its file is gone too, it
+is named in `gone` and not drawn.
 When no file the layout imports changed, nothing is drawn (`skipped`
 says so) unless you pass --force. A new version of a library or of KiCad is not
 seen: both sides are drawn with what is installed.
@@ -30,7 +31,7 @@ holds up to the number it names, for the change that adds it only: an entry
 the base commit already has is spent.
 
 JSON to stdout (or --out FILE): {script, status, base, head, changed, boards,
-rises: [{board, drawing, sheet, count, was, now, examples}], accepted, totals:
+gone, rises: [{board, drawing, sheet, count, was, now, examples}], accepted, totals:
 {count: [was, now]} over the boards that came out different, unused_accept,
 errors}. A line per rise goes to stderr.
 Exit 0 = no sheet got worse, 1 = a rise nobody accepted, 2 = error, or a board
@@ -144,12 +145,13 @@ def judge(rises: list[dict], accept: list[dict], spent: list[dict]) -> tuple[lis
     live = [e for e in accept if e not in spent]
     bad, ok, used = [], [], []
     for r in rises:
-        for e in live:
-            if (all(e[k] == r[k] for k in ("board", "sheet", "count")) and r["now"] <= e["to"]
-                    and e["drawing"] in (r["drawing"], BOTH)):
-                ok.append({**r, "why": e["why"]})
-                used.append(e)
-                break
+        need = set(DRAWINGS) if r["drawing"] == BOTH else {r["drawing"]}
+        fits = [e for e in live if all(e[k] == r[k] for k in ("board", "sheet", "count"))
+                and r["now"] <= e["to"] and e["drawing"] in need | {BOTH}]
+        named = {e["drawing"] for e in fits}
+        if BOTH in named or need <= named:
+            ok.append({**r, "why": "; ".join(dict.fromkeys(e["why"] for e in fits))})
+            used += fits
         else:
             bad.append(r)
     return bad, ok, [e for e in live if e not in used]
@@ -172,10 +174,10 @@ def rows(board: str, drawing: str, was: dict, now: dict) -> list[dict]:
             hits = m.get("examples", {}).get(count, [])
             add(sheet, count, old.get(count, 0), n, [h for h in hits if h not in seen][:4] or hits[:4])
     # a pair split over two sheets is on neither sheet's own count
-    whole = [len(r["pair_split"]) for r in (was, now)]
+    split = [len(r["pair_split"]) for r in (was, now)]
     alone = [sum(m.get("pair_split", 0) for m in r["sheets"].values()) for r in (was, now)]
-    if whole[1] - whole[0] > alone[1] - alone[0]:
-        add(ALL, "pair_split", *whole, [p for p in now["pair_split"] if p not in was["pair_split"]][:4])
+    if split[1] - split[0] > alone[1] - alone[0]:
+        add(ALL, "pair_split", *split, [p for p in now["pair_split"] if p not in was["pair_split"]][:4])
     gone = sorted(was["sheets"].keys() - now["sheets"].keys())
     if gone:
         raise CompareError(f"{board}: sheet {', '.join(gone)} is not in the new drawing")
@@ -261,13 +263,14 @@ def lint(top: Path, limit: int) -> dict:
 
 
 def pair(trees: tuple[Path, Path], name: str, top: Path, drawing: str, work: Path,
-         limit: int) -> tuple[list[dict], dict]:
-    """(rises, {count: [was, now]}) of one board, drawn by the old layout and the new."""
-    old, new = trees
+         limit: int, pool: ThreadPoolExecutor) -> tuple[list[dict], dict]:
+    """(rises, {count: [was, now]}) of one board, drawn by the old layout and the new at once."""
     whole(top)
-    top_new, back_new = draw(new, top, drawing, work / "new", limit)
+    old, new = (pool.submit(draw, tree, top, drawing, work / side, limit)
+                for tree, side in zip(trees, ("old", "new")))
+    top_new, back_new = new.result()
     try:
-        top_old, back_old = draw(old, top, drawing, work / "old", limit)
+        top_old, back_old = old.result()
     except CompareError as e:
         return [{"board": name, "drawing": drawing, "sheet": ALL, "count": "no_base",
                  "was": 0, "now": 1, "examples": [str(e)]}], {}
@@ -275,7 +278,7 @@ def pair(trees: tuple[Path, Path], name: str, top: Path, drawing: str, work: Pat
               "examples": []} for s in back_new if s not in back_old]
     if same(top_old.parent, top_new.parent):
         return rises, {}
-    was, now = lint(top_old, limit), lint(top_new, limit)
+    was, now = pool.map(lint, (top_old, top_new), (limit, limit))
     return rises + rows(name, drawing, was, now), totals(was, now)
 
 
@@ -283,8 +286,9 @@ def compare(trees: tuple[Path, Path], boards: dict[str, Path], work: Path, *,
             jobs: int, limit: int) -> tuple[list, dict, list]:
     """(rises, totals, errors) over every board, both drawings of each."""
     rises, sums, errors = [], {}, []
-    with ThreadPoolExecutor(jobs) as pool:
-        waits = {(name, d): pool.submit(pair, trees, name, top, d, work / f"{i}-{d}", limit)
+    # a pair only waits, so each has a thread; what draws or lints takes one of `jobs` places
+    with ThreadPoolExecutor(jobs) as pool, ThreadPoolExecutor(len(boards) * len(DRAWINGS)) as pairs:
+        waits = {(name, d): pairs.submit(pair, trees, name, top, d, work / f"{i}-{d}", limit, pool)
                  for i, (name, top) in enumerate(boards.items()) for d in DRAWINGS}
         for (name, drawing), w in waits.items():
             try:
@@ -328,7 +332,7 @@ def run(args) -> dict:
         new = ROOT if args.head is None else unpack(ROOT, commit(ROOT, args.head), Path(td) / "head")
         changed = changed_files(old, new)
         report.update(base=base, head=args.head or "this checkout", changed=changed, boards=len(boards),
-                      rises=[], accepted=[], totals={}, unused_accept=[], errors=[])
+                      gone=[], rises=[], accepted=[], totals={}, unused_accept=[], errors=[])
         if not changed and not args.force:
             report["skipped"] = "no file the layout imports changed; --force draws anyway"
             return report
@@ -337,7 +341,7 @@ def run(args) -> dict:
             before, spent = read_config((old / CONFIG).read_text(encoding="utf-8"))
             if not args.sch:   # taking a board off the list does not hide what the change does to it
                 boards |= {b: (ROOT / b).resolve() for b in before if b not in boards and (ROOT / b).is_file()}
-                report["boards"] = len(boards)
+                report.update(boards=len(boards), gone=[b for b in before if b not in boards])
         rises, sums, errors = compare((old, new), boards, Path(td) / "work", jobs=args.jobs, limit=args.limit)
     bad, ok, unused = judge(rises, accept, spent)
     report.update(rises=bad, accepted=ok, totals=sums, unused_accept=unused, errors=errors,
@@ -365,6 +369,8 @@ def main(argv: list[str] | None = None) -> int:
     for r in report.get("rises", []):
         print(f"worse: {r['board']} ({r['drawing']}) {r['sheet']}: {r['count']} {r['was']} -> {r['now']} "
               f"{json.dumps(r['examples'], ensure_ascii=False)}", file=sys.stderr)
+    for b in report.get("gone", []):
+        print(f"not compared: {b} was on the list and its file is gone", file=sys.stderr)
     for e in report.get("errors", []):
         print(f"error: {e}", file=sys.stderr)
     return emit(report, args.out)
