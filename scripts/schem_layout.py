@@ -805,7 +805,7 @@ def row_pad(s: str) -> float:
 # the last letter, so that one keeps the longer reach
 PORT_TEXT = {"label": 0.0, "hierarchical_label": 1.56, "global_label": 2.54}
 UNDER_ROW = 0.25         # how far an underline's ink hangs below a line of text
-LABEL_LIFT = 1.09        # a net label's text sits this far off its wire, centre to wire
+LABEL_LIFT = sr.LABEL_LIFT
 
 
 def label_text_box(s: str, at, justify: str, vertical: bool) -> tuple:
@@ -2571,14 +2571,18 @@ def _label_spot(dr: Drawing, net: Net, name: str):
         fits = c not in dr.stub_cells and not (
             meets or crossed or any(_overlap(box, b) for b in dr.fixed_text))
         at_tip = dr.stub_cells.get(c, 4) == 0
-        # and only where it can then end on the wire: on a short one it would
+        # A pin hanging down from the wire leaves the room above it free. By any
+        # other tip the name must end on the wire: on a short one it would
         # start on the pin's own number, NB on R1's (test_schgen's "fit")
-        if at_tip and _seat_name(dr, net, name, c)["just"] == "left":
+        def hangs(x: int) -> bool:
+            return dr.stub_cells.get((x, c[1] - 1)) == 1
+        if at_tip and not hangs(c[0]) and _seat_name(dr, net, name, c)["just"] == "left":
             continue
-        # nor from a stub over the next part's pin: LED_A ran past its short
-        # wire onto D1's (blinky2)
+        # nor may it leave a stub over the next part's pin: LED_A ran past its
+        # short wire onto D1's (blinky2)
         if c in dr.stub_cells and any(
-                dr.stub_cells.get((c[0] + i, c[1])) == 0 for i in range(1, need)):
+                dr.stub_cells.get((x, c[1])) == 0 and not hangs(x)
+                for x in range(c[0] + 1, c[0] + need)):
             continue
         score = (not fits, hits, meets, at_tip, c in dr.stub_cells, c[1], c[0])
         if best is None or score < best[0]:
