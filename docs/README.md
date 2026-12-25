@@ -169,6 +169,11 @@ page covers how an agent runs it inside the Hive.
   the names have to be there and the part's value has to say N or P. A
   source and drain exchanged between two supplies isn't caught, because a
   reverse-protection FET looks the same.
+- netlist_audit warns when a diode or a polarized capacitor is drawn
+  backwards (`part_backwards`): for example a boost diode that points at the
+  switch node, a supply with only a diode's anode on it, or a capacitor with
+  its + on ground. It needs the diode's pins named A and K (or C). LEDs, zeners and
+  TVS parts are left out.
 - A board that runs firmware gets `pcb-flow check_fw --board boards/<name>`,
   run at every schematic change, not first at bring-up. It runs hive-fw's
   `fw constraints` (with `fw pins` inside it) for each firmware target whose
