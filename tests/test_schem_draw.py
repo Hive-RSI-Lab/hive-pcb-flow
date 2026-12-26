@@ -259,6 +259,25 @@ def test_a_connector_says_what_its_pins_are_for(tmp_path):
         _load(tmp_path, PLAN.replace('right="1 2 3")', 'right="1 2 3", says={"9": "x"})'))
 
 
+def test_a_part_that_is_not_fitted_is_crossed_out(tmp_path):
+    s = schlib.Sheet("spare")
+    s.add_component("Device:R", "R1", "22R", (101.6, 76.2), fields={"Variant": "DNP"})
+    s.add_component("Device:R", "R2", "10k", (127.0, 76.2))
+    s.wire_pins("R1", {"1": "SIG", "2": "GND"})
+    s.wire_pins("R2", {"1": "SIG", "2": "GND"})
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    path = s.save(tmp_path, readable=False)
+    plan = sd.load(path, _plan(tmp_path, '''
+def draw(p):
+    s = p.section("x", "1  Spare part")
+    s.bank((0, 0), ["R1", "R2"])
+'''))
+    lines = [g for g in plan.sections["x"].shapes if g[0] == "line" and g[3] == sd.OUT]
+    assert len(lines) == 2
+    x0, y0, x1, y1 = plan.sections["x"].parts[0].box()
+    assert all(x0 - 2 <= x <= x1 + 2 and y0 <= y <= y1 for g in lines for x, y in g[1])
+
+
 def test_a_pair_of_transistors_is_drawn_as_two(tmp_path):
     s = schlib.Sheet("pair")
     s.add_component("Connector_Generic:Conn_01x06", "Q1", "BC847BS", (101.6, 76.2))

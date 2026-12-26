@@ -114,6 +114,7 @@ and add wires where they help.
 | `s.sheet(name, at, title=, says=, left=, right=)` | the box of another sheet |
 | `s.wire(a, b, ...)` | level first, then upright; `route="vh"` the other way. Returns the last point |
 | `s.label(at, side)`, `s.power(at)`, `s.name(at)` | a net's name on a stub, its power symbol, its name on the wire |
+| field `Variant` = `DNP` on a part | drawn with a red cross; say in a note why the place is there |
 | `s.note(text, title=, side=)`, `s.text(at, text)` | words under or beside the drawing, or at a point |
 | `s.table(rows)`, `s.plot(curves, x=, y=, points=)`, `s.flow(steps)` | a table, a line graph, boxes with arrows |
 

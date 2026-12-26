@@ -64,6 +64,7 @@ INK = (30, 41, 59)       # body text
 MUTED = (92, 104, 122)   # purpose lines, axes
 ACCENT = (24, 78, 142)   # titles
 FRAME = (120, 134, 156)  # section boxes
+OUT = (200, 40, 40)      # the cross on a part that isn't fitted
 SERIES = ((24, 78, 142), (200, 80, 30), (30, 130, 90), (140, 60, 140))
 PAPERS = {"A4": (297, 210), "A3": (420, 297), "A2": (594, 420), "A1": (841, 594), "A0": (1189, 841)}
 MARGIN = 15.24           # page edge to the first box: outside KiCad's frame
@@ -378,6 +379,9 @@ def split_uuid(stem: str, ref: str, unit: int, i: int) -> str:
     return sl._uuid(stem, "unit", ref, unit, i)
 
 
+_NOT_FITTED = re.compile(r'\(property\s+"Variant"\s+"DNP"', re.I)
+
+
 # --------------------------------------------------------------------- placing
 
 class Placed:
@@ -491,6 +495,12 @@ class Section:
         self.plan.claim(sym, unit, shape, self)
         pl = Placed(self, sym, unit, shape, at, rot, mirror, kind)
         self.parts.append(pl)
+        if _NOT_FITTED.search(sym.text) and "(dnp yes)" not in sym.text:   # KiCad crosses out its own
+            x0, y0, x1, y1 = pl.box(pins=False)
+            m = max(0.0, 1.9 - (x1 - x0) / 2), max(0.0, 1.9 - (y1 - y0) / 2)   # a thin body still gets a cross
+            x0, y0, x1, y1 = x0 - m[0], y0 - m[1], x1 + m[0], y1 + m[1]
+            for ends in ([(x0, y0), (x1, y1)], [(x0, y1), (x1, y0)]):
+                self.shapes.append(("line", ends, 0.35, OUT))
         return pl
 
     def put(self, ref, at, dir="down", pin=None, kind=None, text=None, flip=False, half=None) -> Placed:
