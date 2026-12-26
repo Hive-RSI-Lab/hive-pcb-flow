@@ -64,11 +64,25 @@ notes:
   - >-
     esr, vref and every other key not given here are the block's own defaults:
     what a designer gets.
+  - >-
+    Read off the pixels of the rendered page against its grid lines. The
+    agent that made the predictions also read the plots, after they were
+    pushed (097022ed).
 rows:
   - key: dip_1v2_1a
     kind: step_dv
     with: {iout: 1.0, i_lo: 0.1}
     metric: step_dip
+    err: 2.1465
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster: the block's dips are 2.7 to 4.1 times the
+      real ones and its overshoots 3.2 to 5. The real step is also about
+      the same at 1.2, 3.3 and 5.2 V out (14, 16 and 16 mV for 0.1 to 1
+      A), while the block's grows from 44 to 66 mV as it takes the
+      output capacitor to lose more of its value at a higher voltage.
+    meas: 0.0141
+    read: 0.0005
     blind: 0.044366
     scale: 1.2
     defn: >-
@@ -78,6 +92,16 @@ rows:
     kind: step_dv
     with: {iout: 1.0, i_lo: 0.1}
     metric: step_ovs
+    err: 2.3867
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster: the block's dips are 2.7 to 4.1 times the
+      real ones and its overshoots 3.2 to 5. The real step is also about
+      the same at 1.2, 3.3 and 5.2 V out (14, 16 and 16 mV for 0.1 to 1
+      A), while the block's grows from 44 to 66 mV as it takes the
+      output capacitor to lose more of its value at a higher voltage.
+    meas: 0.0131
+    read: 0.0005
     blind: 0.044366
     scale: 1.2
     defn: >-
@@ -87,6 +111,16 @@ rows:
     kind: step_dv
     with: {vin: 3.8, vout: 3.3, iout: 0.5, i_lo: 0.1, vdo: 0.075, cout: 8.29e-6}
     metric: step_dip
+    err: 1.68
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster: the block's dips are 2.7 to 4.1 times the
+      real ones and its overshoots 3.2 to 5. The real step is also about
+      the same at 1.2, 3.3 and 5.2 V out (14, 16 and 16 mV for 0.1 to 1
+      A), while the block's grows from 44 to 66 mV as it takes the
+      output capacitor to lose more of its value at a higher voltage.
+    meas: 0.0088
+    read: 0.0004
     blind: 0.023584
     scale: 3.3
     defn: >-
@@ -96,6 +130,16 @@ rows:
     kind: step_dv
     with: {vin: 3.8, vout: 3.3, iout: 0.5, i_lo: 0.1, vdo: 0.075, cout: 8.29e-6}
     metric: step_ovs
+    err: 2.187
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster: the block's dips are 2.7 to 4.1 times the
+      real ones and its overshoots 3.2 to 5. The real step is also about
+      the same at 1.2, 3.3 and 5.2 V out (14, 16 and 16 mV for 0.1 to 1
+      A), while the block's grows from 44 to 66 mV as it takes the
+      output capacitor to lose more of its value at a higher voltage.
+    meas: 0.0074
+    read: 0.0004
     blind: 0.023584
     scale: 3.3
     defn: >-
@@ -105,6 +149,16 @@ rows:
     kind: step_dv
     with: {vin: 3.8, vout: 3.3, iout: 1.0, i_lo: 0.1, cout: 8.29e-6}
     metric: step_dip
+    err: 2.2273
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster: the block's dips are 2.7 to 4.1 times the
+      real ones and its overshoots 3.2 to 5. The real step is also about
+      the same at 1.2, 3.3 and 5.2 V out (14, 16 and 16 mV for 0.1 to 1
+      A), while the block's grows from 44 to 66 mV as it takes the
+      output capacitor to lose more of its value at a higher voltage.
+    meas: 0.0162
+    read: 0.0005
     blind: 0.052283
     scale: 3.3
     defn: >-
@@ -114,6 +168,16 @@ rows:
     kind: step_dv
     with: {vin: 3.8, vout: 3.3, iout: 1.0, i_lo: 0.1, cout: 8.29e-6}
     metric: step_ovs
+    err: 2.9311
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster: the block's dips are 2.7 to 4.1 times the
+      real ones and its overshoots 3.2 to 5. The real step is also about
+      the same at 1.2, 3.3 and 5.2 V out (14, 16 and 16 mV for 0.1 to 1
+      A), while the block's grows from 44 to 66 mV as it takes the
+      output capacitor to lose more of its value at a higher voltage.
+    meas: 0.0133
+    read: 0.0005
     blind: 0.052283
     scale: 3.3
     defn: >-
@@ -123,6 +187,16 @@ rows:
     kind: step_dv
     with: {vin: 5.7, vout: 5.2, iout: 0.5, i_lo: 0.1, vdo: 0.075, cout: 6.61e-6}
     metric: step_dip
+    err: 2.3036
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster: the block's dips are 2.7 to 4.1 times the
+      real ones and its overshoots 3.2 to 5. The real step is also about
+      the same at 1.2, 3.3 and 5.2 V out (14, 16 and 16 mV for 0.1 to 1
+      A), while the block's grows from 44 to 66 mV as it takes the
+      output capacitor to lose more of its value at a higher voltage.
+    meas: 0.009
+    read: 0.0004
     blind: 0.029732
     scale: 5.2
     defn: >-
@@ -132,6 +206,16 @@ rows:
     kind: step_dv
     with: {vin: 5.7, vout: 5.2, iout: 0.5, i_lo: 0.1, vdo: 0.075, cout: 6.61e-6}
     metric: step_ovs
+    err: 3.3724
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster: the block's dips are 2.7 to 4.1 times the
+      real ones and its overshoots 3.2 to 5. The real step is also about
+      the same at 1.2, 3.3 and 5.2 V out (14, 16 and 16 mV for 0.1 to 1
+      A), while the block's grows from 44 to 66 mV as it takes the
+      output capacitor to lose more of its value at a higher voltage.
+    meas: 0.0068
+    read: 0.0004
     blind: 0.029732
     scale: 5.2
     defn: >-
@@ -141,6 +225,16 @@ rows:
     kind: step_dv
     with: {vin: 5.7, vout: 5.2, iout: 1.0, i_lo: 0.1, cout: 6.61e-6}
     metric: step_dip
+    err: 3.1439
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster: the block's dips are 2.7 to 4.1 times the
+      real ones and its overshoots 3.2 to 5. The real step is also about
+      the same at 1.2, 3.3 and 5.2 V out (14, 16 and 16 mV for 0.1 to 1
+      A), while the block's grows from 44 to 66 mV as it takes the
+      output capacitor to lose more of its value at a higher voltage.
+    meas: 0.0159
+    read: 0.0005
     blind: 0.065888
     scale: 5.2
     defn: >-
@@ -150,6 +244,16 @@ rows:
     kind: step_dv
     with: {vin: 5.7, vout: 5.2, iout: 1.0, i_lo: 0.1, cout: 6.61e-6}
     metric: step_ovs
+    err: 4.0296
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster: the block's dips are 2.7 to 4.1 times the
+      real ones and its overshoots 3.2 to 5. The real step is also about
+      the same at 1.2, 3.3 and 5.2 V out (14, 16 and 16 mV for 0.1 to 1
+      A), while the block's grows from 44 to 66 mV as it takes the
+      output capacitor to lose more of its value at a higher voltage.
+    meas: 0.0131
+    read: 0.0005
     blind: 0.065888
     scale: 5.2
     defn: >-

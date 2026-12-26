@@ -549,9 +549,10 @@ def bench(p: dict) -> dict:
     for b in bounds:
         b["why"] += _MARGIN.get((top, b["measure"]), "")
         if top == "ldo" and b["measure"] in ("step_dip", "step_ovs"):
-            b["no_pass"] = ("the model's LDO load step is not proven (it read "
-                            "up to 21 times too small on four measured "
-                            "boards): measure the step")
+            b["no_pass"] = ("the model's LDO load step is not proven (on nine "
+                            "measured parts the real one was from a fifteenth "
+                            "of it to 21 times it): use the load-step plot in "
+                            "the part's data sheet, and measure the step")
         elif top == "buck" and b["measure"] == "loop_pm_deg":
             b["want"] = {"min": WANT_BUCK_PM}
         elif top == "boost" and b["measure"] == "loop_pm_deg":

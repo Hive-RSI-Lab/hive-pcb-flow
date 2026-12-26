@@ -58,11 +58,24 @@ notes:
   - >-
     esr, vref and every other key not given here are the block's own defaults:
     what a designer gets.
+  - >-
+    Read by eye off an enlargement of the page, against its grid lines
+    (the middle of the noise band, before, during and after the step).
+    The agent that made the predictions also read the plots, after they
+    were pushed (097022ed).
 rows:
   - key: dip_150m
     kind: step_dv
     with: {iout: 0.15, i_lo: 0.001}
     metric: step_dip
+    err: -0.86787
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is much slower: the plot read first fits 54 kHz. So the
+      real dip is 7.6 times the block's and the real overshoot 3.3
+      times. This is the unsafe side.
+    meas: 0.128
+    read: 0.01
     blind: 0.016912
     scale: 3.3
     defn: >-
@@ -72,6 +85,14 @@ rows:
     kind: step_dv
     with: {iout: 0.15, i_lo: 0.001}
     metric: step_ovs
+    err: -0.70144
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is much slower: the plot read first fits 54 kHz. So the
+      real dip is 7.6 times the block's and the real overshoot 3.3
+      times. This is the unsafe side.
+    meas: 0.057
+    read: 0.01
     blind: 0.017018
     scale: 3.3
     defn: >-
@@ -81,6 +102,14 @@ rows:
     kind: step_dv
     with: {iout: 0.15, i_lo: 0.001}
     metric: step_dip
+    err: -0.86787
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is much slower: the plot read first fits 54 kHz. So the
+      real dip is 7.6 times the block's and the real overshoot 3.3
+      times. This is the unsafe side.
+    meas: 0.128
+    read: 0.01
     blind: 0.016912
     scale: 3.3
     defn: >-
@@ -90,6 +119,14 @@ rows:
     kind: step_dv
     with: {iout: 0.15, i_lo: 0.001}
     metric: step_ovs
+    err: -0.69058
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is much slower: the plot read first fits 54 kHz. So the
+      real dip is 7.6 times the block's and the real overshoot 3.3
+      times. This is the unsafe side.
+    meas: 0.055
+    read: 0.01
     blind: 0.017018
     scale: 3.3
     defn: >-
