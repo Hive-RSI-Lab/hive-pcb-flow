@@ -65,7 +65,7 @@ import argparse
 import json
 import math
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 from typing import Iterable, Optional
@@ -1175,6 +1175,33 @@ class BoardGeom:
             self.npth.append(made)
         if layers:
             self._pads.append(made)
+            self._add_padstack(pad, made)
+
+    def _add_padstack(self, pad, made: Pad):
+        """A pad with its own shape per layer, `(padstack (mode ...) (layer
+        "Inner"|"In1.Cu"|"B.Cu" (shape ..) (size ..) (offset ..)))`: each
+        layer copper that reaches outside the front shape is one more Pad
+        without a hole. `made` keeps the front shape on every layer, so where
+        a layer's own copper is smaller the pad reads larger than it is."""
+        stack = _kid(pad, "padstack")
+        for n in _kids(stack, "layer") if stack is not None else ():
+            name = str(n[1]) if len(n) > 1 else ""
+            on = tuple(la for la in made.layers if la == name or
+                       (name == "Inner" and la not in ("F.Cu", "B.Cu")))
+            sz = _nums(_kid(n, "size")) if _kid(n, "size") is not None else []
+            if not on or not sz:
+                continue
+            w, h = sz[0], (sz[1] if len(sz) > 1 else sz[0])
+            shape = _tok(_kid(n, "shape")[1]) if _kid(n, "shape") else made.shape
+            rr = _kid(n, "roundrect_rratio")
+            off = _nums(_kid(n, "offset")) if _kid(n, "offset") is not None else []
+            extra = replace(
+                made, shape=shape, size=(w, h), layers=on, kind="smd",
+                rratio=_nums(rr)[0] if rr and _nums(rr) else 0.0,
+                drill=None, drill_offset=tuple(off[:2]) if len(off) > 1 else (0.0, 0.0),
+                custom=_custom_pad(n, w, h, self.legacy_fill) if shape == "custom" else None)
+            if not extra.poly.within(made.poly.buffer(1e-6)):
+                self._pads.append(extra)
 
     def _rule_area(self, zone) -> dict:
         name_node = _kid(zone, "name")

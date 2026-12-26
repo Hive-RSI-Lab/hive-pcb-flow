@@ -158,6 +158,27 @@ def test_smd_pad_single_layer(syn):
     assert pad1.layers == ("F.Cu",)
 
 
+def test_padstack_copper_wider_than_the_front_is_read(tmp_path):
+    """A coil's inner bridge, drawn as one through pad with a wide inner
+    shape (PCB-0007-A): its copper is on the inner layers only, off centre by
+    the layer's offset and turned with the pad. A layer shape no larger than
+    the front adds nothing."""
+    p = tmp_path / "stack.kicad_pcb"
+    p.write_text("""(kicad_pcb (version 20260206) (generator "t")
+  (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal))
+  (footprint "t:COIL" (layer "F.Cu") (at 10 20 180) (property "Reference" "L1" (at 0 0))
+    (pad "2" thru_hole circle (at 1 0 180) (size 0.6 0.6) (drill 0.3) (layers "*.Cu") (net "A")
+      (padstack (mode front_inner_back)
+        (layer "Inner" (shape rect) (size 26 5) (offset -7 0.5))
+        (layer "B.Cu" (shape circle) (size 0.6 0.6))))))""", encoding="utf-8")
+    via, bridge = geom.BoardGeom.from_file(p).pads_of(ref="L1")
+    assert via.layers == ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu") and via.drill
+    assert bridge.layers == ("In1.Cu", "In2.Cu") and bridge.drill is None
+    assert bridge.net == "A" and bridge.number == "2"
+    # the pad is at (9, 20); the offset turns with the pad's 180 degrees
+    assert bridge.poly.bounds == pytest.approx((3.0, 17.0, 29.0, 22.0))
+
+
 # ============================================================ pure: geometry
 
 def test_pad_rotation_center(syn):
