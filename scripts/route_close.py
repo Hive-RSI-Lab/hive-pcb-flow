@@ -903,9 +903,10 @@ class Closer:
             return ("Everything route_close may route is closed. Left: the"
                     " protected nets in facts.protected_open, for the pair"
                     " router; or --allow-nets if a stub is all they need.")
+        pins = self.pin_note(reason, left_nets)
         if self.runs.get("stalled") and reason != "chunks_dying":
             return (self.runs["stalled"] + " facts.still_failing names the"
-                    " connections with no path.")
+                    " connections with no path." + pins)
         if reason == "budget":
             return "Out of budget, with progress saved: run the same command" \
                    " again to carry on."
@@ -918,7 +919,16 @@ class Closer:
         return ("A full round closed nothing: facts.still_failing have no path"
                 " at these options. That is a placement or topology finding."
                 " A finer --grid, a lower --min-width, or a smaller via may"
-                f" still open some.{rip}")
+                f" still open some.{rip}{pins}")
+
+    def pin_note(self, reason: str, left_nets: list[str]) -> str:
+        """Open nets that share a chip and leave it on the side facing away
+        from their parts (#2103): said when the run has stalled."""
+        if reason != "no_progress" and not self.runs.get("stalled"):
+            return ""
+        import geom
+        import pinsidelib
+        return pinsidelib.stall_note(geom.load_board(self.pcb), left_nets)
 
     def payload(self, reason: str) -> dict:
         report = self.report or {"violations": [], "counts": {"total": -1}}

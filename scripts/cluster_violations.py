@@ -126,6 +126,8 @@ FIXER_HINTS = {
     "pinned_side_wrong": "placement",
     # the lane map is the schematic's (#2104)
     "lane_order_crosses": "schematic",
+    # so is the pin table (#2103)
+    "pins_wrong_side": "schematic", "expander_far": "placement",
     "path_open": "router", "path_capacity": "router",
     "path_shared": "router", "source_unknown": "review",
     "input_unfused": "review",
