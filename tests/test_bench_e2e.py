@@ -90,6 +90,15 @@ def test_net_patterns_never_match_kicad_auto_names(brief):
         assert hit is None, f"{brief} net {net['id']} matches {hit}"
 
 
+def test_an_unused_adc_pin_is_no_sense_net():
+    nc = "unconnected-(U1-ADC-Pad3)"
+    assert e2elib.match_net([nc], "ADC") == (None, [])
+    assert e2elib.match_net([nc, "/ADC_IN"], "ADC") == ("/ADC_IN", ["/ADC_IN"])
+    netlist = {"nets": {nc: []}, "components": {}}
+    out, netmap = e2elib.check_nets({"nets": [{"id": "sense", "pattern": "ADC"}]}, netlist)
+    assert out[0]["score"] == 0.0 and netmap == {"sense": None}
+
+
 @pytest.mark.parametrize("brief,net", [("ntc_front", "sense"),
                                        ("batt_monitor", "vsense")])
 def test_a_sense_net_may_be_called_sns(brief, net):
