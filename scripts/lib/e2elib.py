@@ -59,6 +59,12 @@ def load_bounds(path: Path) -> dict:
     for n in data.get("nets") or []:
         if not {"id", "pattern"} <= set(n):
             raise E2EError(f"bounds {path}: a net needs id + pattern: {n}")
+    for p in data.get("parts") or []:
+        extra = sorted(set(p) - {"id", "ref_pattern", "value_pattern",
+                                 "min_count"})
+        if extra or not {"id", "value_pattern"} <= set(p):
+            raise E2EError(f"bounds {path}: a part needs id + value_pattern, "
+                           f"and may have ref_pattern and min_count: {p}")
     ids = {n["id"] for n in data.get("nets") or []}
     for s in data.get("spice") or []:
         if s.get("kind") not in SPICE_KINDS:
@@ -151,8 +157,9 @@ def check_parts(bounds: dict, parsed: dict | None) -> list:
                               note="no netlist in the workspace"))
             continue
         rx = re.compile(p["value_pattern"])
+        ref_rx = re.compile(p.get("ref_pattern") or "")
         refs = sorted(r for r, c in parsed["components"].items()
-                      if rx.search(c.get("value") or ""))
+                      if ref_rx.search(r) and rx.search(c.get("value") or ""))
         out.append(_check(f"part:{p['id']}", "electrical",
                           min(1.0, len(refs) / want) if want else 1.0,
                           value=refs, bound=f">= {want} x {p['value_pattern']}"))

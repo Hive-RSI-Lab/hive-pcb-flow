@@ -8,6 +8,6 @@ nets:
   - {id: gnd, pattern: "(?i)^/?(P|A)?GND$"}
 parts:
   - {id: amp, value_pattern: "(?i)TPA311[68]", min_count: 1}
-  - {id: out_inductors, value_pattern: "(?i)^10\\s*u\\s*H", min_count: 4}
+  - {id: out_inductors, ref_pattern: "^L[0-9]", value_pattern: "(?i)^10\\s*[uµμ]\\s*H?\\b", min_count: 4}
 layout: {area_mm2_max: 1496, crossings_signal_max: 4, decap_worst_mm_max: 5}
 cost: {qty: 10, target_usd: 6.00}
