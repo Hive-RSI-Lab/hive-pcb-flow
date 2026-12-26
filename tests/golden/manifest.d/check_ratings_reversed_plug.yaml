@@ -1,0 +1,13 @@
+# check_ratings reversed_input_damage (#1595): a reversed plug's other victims
+mutants:
+  reversed-plug-electrolytic:
+    board: blinky2
+    script: mutations/reversed_plug_electrolytic.py
+    check: check_ratings
+    defect: >-
+      SIDECAR + board fault: C6, straight across the 5 V input J1, listed as an
+      aluminium electrolytic, with no diode, FET or fuse between them; plugged
+      in reversed, J1 puts 5 V across it the wrong way, and every rating holds
+    expect:
+      kind: reversed_input_damage
+      ref: J1

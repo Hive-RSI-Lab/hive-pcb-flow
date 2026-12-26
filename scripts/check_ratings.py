@@ -99,6 +99,14 @@ Findings (kind = violation `kind`, remediations under reference/remediations/):
    diode draws no current), and every diode it then reverse-biases past its
    reverse rating is named. "The LED blocks reverse current" is checked
    against the LED's VR, not taken on trust.
+ - reversed_input_damage (warning, one per connector): the same reversed
+   plug, for the parts that are not diodes (#1595): every IC pin it takes
+   below its datasheet's absolute minimum and every polarised capacitor it
+   reverse-biases, by reference. Followed through fuses and beads, not past
+   a diode, a FET or an IC. A rail the board makes itself (a regulator's
+   output on a connector) is not an input. Quiet when a fuse stands before a
+   diode that conducts on a reversed plug: it blows, `held_by` in
+   `reversed_inputs`.
  - rating_diode_forward (error): a 2-terminal diode (D*/LED*) wired to
    conduct all the time - its anode on a stated rail with its cathode on
    ground, or a TVS/Zener clamp (parts.json Type, or its MPN family) with
@@ -864,7 +872,9 @@ def parse_bounds(value, param: str, scale: float, rec: bool = False,
     p = param.upper()
     if isinstance(value, (int, float)):
         v = float(value) * scale
-        if kind == "voltage" and abs(v) < 1.0 and "ABS" not in p:
+        floor = v < 0 and re.search(r"(?<![A-Z])MIN(?![A-Z])", p)
+        if kind == "voltage" and abs(v) < 1.0 and "ABS" not in p \
+                and not floor:
             return None, None   # a sub-volt single figure is a characteristic
         if v < 0:
             return v, None      # P-channel figures print negative: a floor
@@ -939,7 +949,8 @@ def ref_hits(name, idx: dict, pinout: list[dict]) -> list[dict]:
 
 def classify_row(param: str, idx: dict, pinout: list[dict]):
     """-> (explicit pins set, class name or None, ref pin name or None)."""
-    p = param.upper()
+    # 'VIN_to_PGND_max' is 'VIN to PGND max' (#1595)
+    p = re.sub(r"_TO_(\w+?)(?:_(MIN|MAX))?\b", r" TO \1 \2", param.upper())
     toks = re.findall(r"[A-Z][A-Z0-9_]*", p)
     ref = None
     m = re.search(r"(?:RESPECT TO|REFERRED TO|\bTO|\bFROM)\s+\(?([A-Z][A-Z0-9_]*)",
@@ -2044,7 +2055,9 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
     # it reaches is asked to block (a design that says "the LED blocks
     # reverse current" is claiming exactly this). A fault case, so a warning.
     reversed_inputs = []
-    for conn, rail in input_connectors(board, volts):
+    # solder pads for the supply wires are no BOM line, but are plugged in
+    for conn, rail in input_connectors(
+            [b for b in on_board if b["ref"] not in feats], volts):
         rev = reversed_input_volts(board, volts, vsrc, rail)
         reversed_inputs.append({"connector": conn["ref"], "rail": rail,
                                 "rail_v": -volts[rail]})
@@ -2065,6 +2078,8 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                  f"{dio['how']}]", pin=f"{ref}.{dio['k']}", net_v=vrev,
                  limit_v=dio["vr"], rating=dio["src"],
                  scenario=f"{conn['ref']} reversed")
+        reversed_inputs[-1].update(reversed_damage(
+            conn, rail, board, exts, bom_by_lcsc, netfns, volts, emit))
     diode_forward_findings(board, bom_by_lcsc, exts, netfns, volts, vsrc,
                            emit)
     clamped = clamp_findings(board, exts, bom_by_lcsc, netfns, volts, vsrc,
@@ -4485,6 +4500,165 @@ def input_connectors(board: list[dict], volts: dict) -> list[tuple]:
         if len(gnd) == 1 and len(rails) == 1:
             out.append((b, rails[0]))
     return out
+
+
+# what carries a reversed plug's volts on: a fuse, a bead, a 0 ohm link
+RAIL_LINK_RE = re.compile(r"^(?:F|FU|FB|NT|JP|SB)\d")
+FUSE_REF_RE = re.compile(r"^(?:F|FU)\d")
+POLCAP_FP_RE = re.compile(r"CP_|C_Elec|Tantalum|C_Pol", re.I)
+POLCAP_TEXT_RE = re.compile(r"electrolytic|tantalum|polymer|\balum|"
+                            r"organic semiconductor", re.I)
+NONPOLAR_RE = re.compile(r"non-?\s?polar|bi-?\s?polar", re.I)
+POLCAP_REVERSE_V = 1.0   # what a wet aluminium part stands for a while
+BATTERY_RE = re.compile(r"^(?:V?BATT?|CELL|LIPO)", re.I)
+MADE_PIN_RE = re.compile(r"^(?:V?OUT\d?|VO\d?|VOUT[AB+]?|LDO\w*)$", re.I)
+SENSE_PIN_RE = re.compile(r"^(?:V?FB\d?|ADJ|VSENSE|VADJ)$", re.I)
+
+
+def is_polarised_cap(b: dict, bom: dict | None) -> bool:
+    """A two-pad capacitor its footprint, value or parts.json line calls
+    electrolytic, tantalum or polymer."""
+    if not re.match(r"^C\d", b["ref"]) or len(b["pads"]) != 2:
+        return False
+    text = " ".join(str((bom or {}).get(k) or "") for k in
+                    ("category", "description", "value", "name"))
+    text += " " + str(b.get("value") or "")
+    if NONPOLAR_RE.search(text) or "soft term" in text.lower():
+        return False
+    return bool(POLCAP_FP_RE.search(b.get("footprint") or "")
+                or POLCAP_TEXT_RE.search(text))
+
+
+def _pin_names(b: dict, ext: dict | None, netfns: dict) -> dict[str, str]:
+    """pad -> its name: the board's or netlist's pin function, else the
+    extraction's."""
+    names = {p["pin"]: str(p.get("name") or "")
+             for p in (ext or {}).get("pinout") or []}
+    names.update(netfns.get(b["ref"]) or {})
+    names.update(b.get("fns") or {})
+    return names
+
+
+def made_on_board(rail: str, board: list[dict], exts: dict,
+                  netfns: dict) -> str | None:
+    """Why `rail` is an output of this board and not a power input: a part's
+    output pin drives it, or a resistor from it feeds a regulator's FB pin.
+    None for an input, and for a battery's net, which is both."""
+    if BATTERY_RE.match(base_net(rail)):
+        return None
+    sensed = {n for b in board if re.match(r"^R\d", b["ref"])
+              and rail in b["pads"].values() for n in b["pads"].values()
+              if n != rail and not is_ground(n)}
+    for b in board:
+        if not re.match(r"^(?:U|IC|PS|VR|M)\d", b["ref"]):
+            continue
+        ext = exts.get(b["lcsc"])
+        kinds = {p["pin"]: p["type"] for p in (ext or {}).get("pinout") or []}
+        for pad, name in _pin_names(b, ext, netfns).items():
+            net, name = b["pads"].get(pad), re.sub(r"_\d+$", "", name)
+            if net == rail and (kinds.get(pad) == "power_out"
+                                or MADE_PIN_RE.match(name)):
+                return f"{b['ref']}.{pad} ({name}) drives it"
+            if net in sensed and SENSE_PIN_RE.match(name):
+                return f"{b['ref']}.{pad} ({name}) regulates it"
+    return None
+
+
+def reversed_damage(conn: dict, rail: str, board: list[dict], exts: dict,
+                    bom_by_lcsc: dict, netfns: dict, volts: dict,
+                    emit) -> dict:
+    """The ICs and polarised capacitors a reversed plug at `conn` harms
+    (#1595), as one warning, and the facts behind it: {harmed, not_judged}
+    plus made_by or held_by when the plug cannot do this."""
+    if why := made_on_board(rail, board, exts, netfns):
+        return {"made_by": why}
+    v = volts[rail]
+    home = next(n for n in conn["pads"].values() if is_ground(n))
+
+    def linked(start: str, rx: re.Pattern, ok) -> dict[str, bool]:
+        """net -> whether a fuse stands between it and `start`."""
+        got, todo = {start: False}, [start]
+        while todo:
+            x = todo.pop()
+            for b in board:
+                ns = set(b["pads"].values())
+                if len(ns) != 2 or x not in ns or b["dnp"] \
+                        or not rx.match(b["ref"]) \
+                        or "_Open" in (b.get("footprint") or ""):
+                    continue
+                y = next(n for n in ns if n != x)
+                fused = got[x] or bool(FUSE_REF_RE.match(b["ref"]))
+                if ok(y) and (y not in got or got[y] and not fused):
+                    got[y] = fused
+                    todo.append(y)
+        return got
+
+    hot = linked(rail, RAIL_LINK_RE, lambda n: not is_ground(n))
+    # a ground split off by a low-side FET is not this connector's ground
+    cold = linked(home, re.compile(r"^(?:R|L|FB|NT|JP|SB)\d"), is_ground)
+    shunts = []
+    for b in board:
+        d = None if b["dnp"] else diode_pads(b, exts.get(b["lcsc"]), netfns)
+        if d and b["pads"][d["k"]] in hot and b["pads"][d["a"]] in cold \
+                and not clamp_kind(bom_by_lcsc.get(b["lcsc"]))[1]:
+            shunts.append((b["ref"], hot[b["pads"][d["k"]]]))
+    if fused := sorted(r for r, behind in shunts if behind):
+        return {"held_by": f"{', '.join(fused)} conducts and the fuse before "
+                           "it blows"}
+    harmed, not_judged = [], []
+    for b in sorted(board, key=lambda x: _ref_key(x["ref"])):
+        ref, pads, ext = b["ref"], b["pads"], exts.get(b["lcsc"])
+        if b["dnp"] or not set(pads.values()) & set(hot):
+            continue
+        if is_polarised_cap(b, bom_by_lcsc.get(b["lcsc"])):
+            if set(pads.values()) & set(cold) and v > POLCAP_REVERSE_V:
+                harmed.append({"ref": ref, "why": "polarised capacitor, "
+                               f"reverse biased by {_fmt(v)} V"})
+            continue
+        if not re.match(r"^(?:U|IC|PS|VR)\d", ref):
+            continue
+        pinout = {p["pin"]: p for p in (ext or {}).get("pinout") or []}
+        own = {pads[k] for k, p in pinout.items()
+               if p["type"] == "ground" and k in pads}
+        if own and not own & set(cold):
+            not_judged.append(f"{ref}: its ground {', '.join(sorted(own))} "
+                              f"is not tied to {home}")
+            continue
+        ratings = part_ratings(ext) if ext else {}
+        grounds = {p["name"] for p in pinout.values() if p["type"] == "ground"}
+        lows = [(r["lo"], pin, r["src"]) for pin, net in pads.items()
+                if net in hot
+                for r in ratings.get(pin, {}).get(("voltage", "abs"), [])
+                if isinstance(r["lo"], (int, float))
+                and (not r["ref"] or r["ref"] in grounds)]
+        if any(lo <= -v + EPS and pinout[pin]["type"] == "power_in"
+               for lo, pin, _ in lows):
+            continue   # a reverse-protection controller: built for this
+        if not lows:
+            not_judged.append(f"{ref}: no absolute minimum read for its pin "
+                              f"on {', '.join(sorted(set(pads.values()) & set(hot)))}")
+        elif (worst := max(lows, key=lambda x: x[0]))[0] > -v + EPS:
+            lo, pin, src = worst
+            harmed.append({"ref": ref, "pin": f"{ref}.{pin}", "limit_v": lo,
+                           "why": f"pin {pin} ({pinout[pin]['name']}) at "
+                                  f"{_fmt(-v)} V, absolute minimum "
+                                  f"{_fmt(lo)} V [{src}]"})
+    if harmed:
+        unread = [x.split(":")[0] for x in not_judged]
+        more = f" Not judged on the same rail: {', '.join(unread)}." \
+            if unread else ""
+        burn = f" {', '.join(sorted(r for r, _ in shunts))} conducts first, " \
+            "with no fuse to stop the current." if shunts else ""
+        emit("reversed_input_damage", "warning", conn["ref"], rail,
+             f"{conn['ref']} plugged in reversed puts {_fmt(-v)} V on {rail} "
+             "and nothing blocks it before these parts: "
+             + "; ".join(f"{h['ref']} {h['why']}" for h in harmed) + f".{burn}{more}"
+             " Block it (a series diode or P-FET), or a fuse ahead of a diode "
+             "to ground; if the plug is keyed, waive it with these parts "
+             "named in the owner's guide",
+             parts=[h["ref"] for h in harmed], net_v=-v,
+             scenario=f"{conn['ref']} reversed")
+    return {"harmed": [h["ref"] for h in harmed], "not_judged": not_judged}
 
 
 def _pin_name(s: str) -> str:

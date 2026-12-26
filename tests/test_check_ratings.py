@@ -467,7 +467,8 @@ def test_reversed_input_over_an_leds_reverse_rating_warns(tmp_path):
     assert not any(v["kind"] == "rating_unrated" and "D1" in v["msg"]
                    for v in p["violations"])
     assert p["reversed_inputs"] == [{"connector": "J1", "rail": "+5V",
-                                     "rail_v": -5.25}]
+                                     "rail_v": -5.25, "harmed": [],
+                                     "not_judged": []}]
 
 
 def test_reversed_input_within_rating_or_not_a_two_net_input(tmp_path):
@@ -483,6 +484,126 @@ def test_reversed_input_within_rating_or_not_a_two_net_input(tmp_path):
     assert p["reversed_inputs"] == []
     assert not any(v["kind"] == "rating_reverse_polarity"
                    for v in p["violations"])
+
+
+LDO = {"mpn": "TESTLDO", "pinout": [
+    {"pin": "1", "name": "GND", "type": "ground"},
+    {"pin": "2", "name": "VOUT", "type": "power_out"},
+    {"pin": "3", "name": "VIN", "type": "power_in"}],
+    "abs_max": [{"param": "VIN to GND, max", "value": 18, "unit": "V"},
+                {"param": "VIN to GND, min", "value": -0.3, "unit": "V"}]}
+ELCAP = "Capacitor_SMD:CP_Elec_6.3x7.7"
+
+
+def _plug(tmp_path, *more, conn="VIN", ldo=None, ldo_in="VIN", gnd="GND",
+          cap="VIN", capfp=ELCAP, parts=None, bom=None):
+    """J1 -> an LDO and an electrolytic; `more` adds or stands between."""
+    tmp_path.mkdir(exist_ok=True)
+    c = tmp_path / "c.json"
+    c.write_text(json.dumps({"voltages": [
+        {"net": n, "voltage": 12} for n in sorted({conn, ldo_in, cap})]
+        + [{"net": "+3V3", "voltage": 3.3}]}))
+    fps = [("J1", "", {"1": conn, "2": "GND"}),
+           ("U1", "C1", {"1": gnd, "2": "+3V3", "3": ldo_in}),
+           ("C1", "", {"1": cap, "2": gnd}, capfp), *more]
+    p = _run(_ws(tmp_path, fps, {"C1": ldo or LDO, **(parts or {})}, bom), c)
+    return ([v for v in p["violations"]
+             if v["kind"] == "reversed_input_damage"], p["reversed_inputs"])
+
+
+def test_reversed_plug_names_the_ic_and_the_polarised_cap(tmp_path):
+    got, facts = _plug(tmp_path)
+    assert [(v["refs"], v["severity"], v["parts"], v["scenario"])
+            for v in got] == [(["J1"], "warning", ["C1", "U1"], "J1 reversed")]
+    assert "absolute minimum -0.3 V" in got[0]["msg"]
+    assert "reverse biased by 12 V" in got[0]["msg"]
+    assert facts[0]["harmed"] == ["C1", "U1"]
+
+
+def test_reversed_plug_passes_a_fuse_and_stops_at_a_diode(tmp_path):
+    behind = {"ldo_in": "VSYS", "cap": "VSYS"}
+    got, _ = _plug(tmp_path / "f", ("F1", "", {"1": "VIN", "2": "VSYS"}),
+                   **behind)
+    assert got[0]["parts"] == ["C1", "U1"]
+    got, facts = _plug(tmp_path / "d", ("D1", "", {"1": "VSYS", "2": "VIN"}),
+                       **behind)
+    assert got == [] and facts[0]["harmed"] == []
+
+
+TVS = {"mpn": "SMBJ15A", "pinout": [{"pin": "1", "name": "K", "type":
+                                     "passive"},
+                                    {"pin": "2", "name": "A", "type":
+                                     "passive"}], "abs_max": []}
+
+
+def _tvs_bom(pol):
+    return [{"lcsc": "C9", "mpn": "SMBJ15A", "attributes": [
+        {"name": "Type", "value": "TVS"}, {"name": "Polarity", "value": pol}]}]
+
+
+@pytest.mark.parametrize("fused, pol, held", [
+    (True, "Unidirectional", True), (False, "Unidirectional", False),
+    (True, "Bidirectional", False)])
+def test_a_fuse_before_a_clamp_holds_a_reversed_plug(tmp_path, fused, pol,
+                                                     held):
+    more = [("D1", "C9", {"1": "VSYS" if fused else "VIN", "2": "GND"})]
+    kw = {}
+    if fused:
+        more.append(("F1", "", {"1": "VIN", "2": "VSYS"}))
+        kw = {"ldo_in": "VSYS", "cap": "VSYS"}
+    got, facts = _plug(tmp_path, *more, parts={"C9": TVS}, bom=_tvs_bom(pol),
+                       **kw)
+    assert (got == []) is held
+    assert ("held_by" in facts[0]) is held
+    if not fused:
+        assert "D1 conducts first, with no fuse" in got[0]["msg"]
+
+
+def test_reversed_plug_leaves_these_alone(tmp_path):
+    # a ceramic, and an IC whose data gives no minimum: named, not flagged
+    nomin = {**LDO, "abs_max": LDO["abs_max"][:1]}
+    got, facts = _plug(tmp_path / "a", ldo=nomin,
+                       capfp="Capacitor_SMD:C_0805_2012Metric")
+    assert got == []
+    assert facts[0]["not_judged"] == [
+        "U1: no absolute minimum read for its pin on VIN"]
+    # a connector on the regulator's own output is no input
+    got, facts = _plug(tmp_path / "b", conn="+3V3", cap="+3V3")
+    assert got == [] and "U1.2 (VOUT) drives it" in facts[0]["made_by"]
+    # an IC rated for the reversed volts is the protection
+    ctrl = {**LDO, "abs_max": [{"param": "VIN to GND", "value": "-65 to 65",
+                                "unit": "V"}]}
+    got, _ = _plug(tmp_path / "c", ldo=ctrl, cap="+3V3")
+    assert got == []
+    # a FET splits the board's ground from the connector's
+    got, facts = _plug(tmp_path / "d", ("Q1", "", {
+        "1": "VIN", "2": "GND", "3": "GNDPWR"}), gnd="GNDPWR")
+    assert got == [] and "not tied to GND" in facts[0]["not_judged"][0]
+
+
+def test_reversed_plug_at_solder_pads_left_out_of_the_bom(tmp_path):
+    _plug(tmp_path)
+    pcb = tmp_path / "ws" / "kicad" / "board.kicad_pcb"
+    text = pcb.read_text()
+    pcb.write_text(text.replace('(property "Reference" "J1")',
+                                '(property "Reference" "J1") '
+                                '(attr exclude_from_bom)', 1))
+    p = _run(tmp_path / "ws", tmp_path / "c.json")
+    assert [v["refs"] for v in p["violations"]
+            if v["kind"] == "reversed_input_damage"] == [["J1"]]
+
+
+def test_a_stated_minimum_and_an_underscored_row_are_read():
+    pinout = LDO["pinout"]
+    ext = {"pinout": pinout, "abs_max": [
+        {"param": "VIN_to_GND_min", "value": -0.3, "unit": "V"},
+        {"param": "VIN_to_GND_max", "value": 38, "unit": "V"}]}
+    rows = cr.part_ratings(ext)["3"][("voltage", "abs")]
+    assert sorted((r["lo"], r["hi"]) for r in rows if r["lo"]) == \
+        [(-0.3, None)]
+    assert [r["hi"] for r in rows if r["hi"]] == [38.0]
+    # a sub-volt figure that is no floor stays a characteristic
+    assert cr.parse_bounds(0.4, "VIN hysteresis", 1.0) == (None, None)
 
 
 def test_diode_reverse_attribute_and_netlist_pin_names(tmp_path):
