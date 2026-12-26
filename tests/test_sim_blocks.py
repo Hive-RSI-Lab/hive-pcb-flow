@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -110,8 +111,10 @@ def test_values_the_network_fixes(report):
         0.596 * (1 + 100 / 13.7), rel=0.01)
     assert ids["reg:U2:+3V3"]["vout_ss"] == pytest.approx(3.3, rel=0.01)
     assert 30 < ids["reg:U1:+5V"]["loop_pm_deg"] < 90
+    # the LDO comes on at 0.7 of +5V, part way up the buck's own 5 ms ramp
     seq = ids["seq:+12V"]
-    assert seq["_5v_tpg"] < seq["_3v3_t90"] <= seq["t_all"]
+    assert seq["_5v_rise"] == pytest.approx(0.8 * 5e-3, rel=0.02)
+    assert seq["_5v_t10"] < seq["_3v3_t10"] < seq["_3v3_t90"] <= seq["t_all"]
 
 
 @needs_ngspice
@@ -346,6 +349,130 @@ def test_out_pin_into_an_inductor_is_a_buck(tmp_path):
         [("U1", "buck", "+5V")], skipped
     assert regs[0]["p"]["fsw"] == 150e3 and not regs[0].get("gap")
 
+
+
+@needs_ngspice
+def test_a_buck_starts_up_in_its_own_datasheet_time(report):
+    """The TPS54302's soft start is 5 ms, and TI's plot shows 5.4 to 90 %;
+    every buck used to come up in 1 ms."""
+    _, rep, _ = report
+    b = next(b for b in rep["blocks"] if b["id"] == "reg:U1:+5V")
+    assert 4e-3 < b["nominal"]["t_start"] < 6e-3
+    assert b["models"][0]["model"] == "averaged peak current mode"
+    assert "not_checked" not in rep
+    said = "; ".join(b["assumed"])
+    assert "U1 tss from converter_control.yaml" in said
+    assert "tss = 0.001" not in said
+
+
+def _buck(mpn: str) -> list:
+    """BOARD's TPS54302 buck alone, with another chip in its place."""
+    keep = {"J1", "C1", "U1", "C2", "L1", "C3", "R1", "R2"}
+    return [(r, mpn if r == "U1" else v, fp, pins)
+            for r, v, fp, pins in BOARD if r in keep]
+
+
+@needs_ngspice
+def test_a_buck_in_another_control_mode_gets_no_load_step_or_loop(tmp_path):
+    """The TPS563201 is D-CAP2: a report called it "averaged peak current
+    mode", designed it a compensation network it does not have, and judged a
+    load step that TI's plot shows to be another one."""
+    fb = {"R1": "54.9k", "R2": "10k"}  # the datasheet's own pair for 5 V
+    parts = [(r, fb.get(r, v), fp, pins)
+             for r, v, fp, pins in _buck("TPS563201DDCR")]
+    (tmp_path / "net").mkdir()
+    net = write_net(tmp_path / "net" / "b.net", parts)
+    sim_blocks.main(["--net", str(net), "--no-fetch", "--workers", "2",
+                     "--model-cache", str(tmp_path / "models")])
+    text = (tmp_path / "reports" / "sim_blocks.json").read_text()
+    rep = json.loads(text)
+    [b] = rep["blocks"]
+    judged = {c["measure"] for k in ("checks", "reported_checks")
+              for c in b.get(k) or []}
+    for seen in (set(b["nominal"]), set(b["spread"]), judged):
+        assert not [m for m in seen if m.startswith(
+            ("step_", "loop", "ts_step", "vout_dip", "vout_ovs",
+             "vout_su_max"))]
+    assert {"vout_ss", "vout_hi", "t_start"} <= judged
+    assert 0.8e-3 < b["nominal"]["t_start"] < 1.3e-3
+    assert b["nominal"]["ripple"] > 0 and b["nominal"]["il_pk"] > 0
+    # the report says what it left out, in the block and beside the findings
+    assert {n["what"]: n["why"] for n in b["not_checked"]} == dict.fromkeys(
+        ("load step", "loop", "start-up overshoot"),
+        "not checked, the block has no such mode (D-CAP2)")
+    assert [(n["block"], n["what"]) for n in rep["not_checked"]] == [
+        (b["id"], n["what"]) for n in b["not_checked"]]
+    assert b["status"] != "pass" and "D-CAP2" in b["models"][0]["model"]
+    assert "undecided" not in rep and "missing_inputs" not in b
+    said = "; ".join(b["assumed"])
+    assert "compensation designed by the bench" not in said
+    assert "peak current" not in text
+    assert "^TPS563201" in said and "500 kHz" not in said
+    assert list((tmp_path / "reports" / "sim_blocks").glob("*.loop.cir")) == []
+
+
+# the twelve bucks on our own boards: whole soft start at its fsw, ms; mode
+OUR_BUCKS = [
+    ("TPS54302", 5, "peak current"), ("SY8089A1AAC", 1, None),
+    ("TPS563201DDCR", 1, "D-CAP2"), ("SY8303AIC", 1, "peak current"),
+    ("SCT2A25STER", 4, "constant on-time"), ("AP63203WU-7", 4, "peak current"),
+    ("AP63205WU-7", 4, "peak current"), ("LMR54406DBVR", 1.8, "peak current"),
+    ("TPS54560BQDDARQ1", 3.2, "peak current"),
+    ("TPS62A02ADRLR", 1.072, "peak current"),
+    ("LM5164DDAR", 3, "constant on-time"), ("LMR51420", 4, "peak current")]
+
+
+@pytest.mark.parametrize("mpn, ms, mode", OUR_BUCKS)
+def test_our_own_bucks_have_their_soft_start_and_mode(mpn, ms, mode):
+    rows = [r for r in sim_blocks._rows("converter_control.yaml", "regulators")
+            if sim_blocks._row([r], mpn)]
+    assert len(rows) == 1
+    # the TPS54560B counts cycles; its plots are at 400 kHz
+    assert sim_blocks._row_tss(rows[0], 400e3) == pytest.approx(
+        ms * 1e-3, rel=1e-3)
+    assert rows[0].get("control") == mode
+
+
+def test_every_control_row_says_where_it_was_read():
+    rows = sim_blocks._rows("converter_control.yaml", "regulators")
+    for r in rows:
+        assert ("tss_s" in r) != ("tss_cycles" in r), r["match"]
+        assert 0.5 < r.get("tss_share", 1) <= 1
+        assert r.get("control", "peak current") in (
+            "peak current", "D-CAP2", "constant on-time")
+        assert r["verified"] is True
+        for part in (r"\bp\. \d", r"URL\s+https://", r"sha256\s+[0-9a-f]{64}\b"):
+            assert re.search(part, r["source"]), (r["match"], part)
+
+
+def test_the_report_says_which_start_up_facts_it_assumed(tmp_path):
+    """No row: 1 ms and peak current mode, said. A sheet that does not state
+    its mode: said. Cycles counted at a frequency nobody gave: said."""
+    def said(mpn):
+        (r,), _ = _regs(tmp_path, _buck(mpn))
+        return r, "; ".join(sim_blocks.regulator_spec(r)["assumed"])
+    r, a = said("LMR33630A")
+    assert "tss" not in r["p"] and "control" not in r["p"]
+    assert ("no converter_control.yaml row for LMR33630A: a 1 ms soft start "
+            "and peak current mode assumed") in a and "tss = 0.001" in a
+    r, a = said("SY8089A1AAC")
+    assert r["p"]["tss"] == 1e-3 and "control" not in r["p"]
+    assert "does not state its control mode: peak current mode assumed" in a
+    r, a = said("TPS54560B")
+    assert r["p"]["tss"] == pytest.approx(1024 / sim_blocks.DEFAULT_FSW / 0.8)
+    assert "1024 cycles of the assumed fsw" in a
+
+
+def test_the_sequence_ramps_each_rail_in_its_chips_own_time(tmp_path):
+    (tmp_path / "net").mkdir()
+    board = sim_blocks.sb.load_board(
+        write_net(tmp_path / "net" / "b.net", BOARD))
+    pd = sim_blocks.sb.load_parts(None, board, [])
+    bd = sim_blocks.Board(board, pd, None, sim_blocks.sb.resolve_rails(
+        board, pd, None, None, {}))
+    seq = sim_blocks.sequence_spec(bd, sim_blocks.find_regulators(bd, []), [])
+    assert {r["name"]: r.get("tss") for r in seq["p"]["rails"]} == {
+        "+5V": 5e-3, "+3V3": None}
 
 
 def _regs(tmp_path, parts_list, attrs=None, cons=None, more=None):

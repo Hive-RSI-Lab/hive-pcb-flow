@@ -80,6 +80,15 @@ regulators:
       https://www.ti.com/lit/ds/symlink/tps54302.pdf sha256
       d81679ba6ba0a366e372ff8184c4e4b6c20383bdad41c90d636b75d097ae51b8
     verified: true
+  - match: '^TPS563201(?!\d)'
+    fsw_hz: 580000
+    source: >-
+      TI SLVSD90B (revised September 2024) p. 6, "Fsw Switching frequency VIN =
+      12 V, VO = 3.3 V, IO = 1 A 580 kHz" (typical only; D-CAP2, so it moves
+      with the input, the output and the load). URL
+      https://www.ti.com/lit/ds/symlink/tps563201.pdf sha256
+      bfa2e8426e41600dadc18d5f6c69ff5cac31a23afa9433ca8010d7911c7afdbf
+    verified: true
   - match: '^SY8089(?!\d)'
     fsw_hz: 1500000
     source: >-
