@@ -16,6 +16,7 @@ sys.path.insert(0, str(REPO / "scripts" / "lib"))
 sys.path.insert(0, str(REPO / "tests"))
 import board_init  # noqa: E402
 import env  # noqa: E402
+import impedance as imp  # noqa: E402
 import kc  # noqa: E402
 import route_critical as rc  # noqa: E402
 import rules_gen  # noqa: E402
@@ -71,6 +72,38 @@ def test_the_routers_readers(tmp_path):
         assert rc.dru_neck_rules(dru, "track_width") == []
         assert zrules.layer_geometry(dru.read_text("utf-8")) == {}
         assert rc.dru_sized_nets(dru, PAIR) == set(PAIR)
+
+
+@needs_solver
+@pytest.mark.parametrize("case", ["stripline pitch", "gap_mm"])
+def test_the_width_for_a_wider_pitch_is_let_through(case):
+    """A router holds one pitch on every layer, so past the outer layer's own
+    pitch the 100 ohm track is wider: route_critical drew 0.1054 mm, the rule
+    stopped at 0.1043, and the pair was taken back."""
+    dp = {**_pair(*PAIR), "impedance_ohm": 100}
+    cons = {}
+    if case == "gap_mm":
+        dp["gap_mm"] = 0.4
+    else:
+        cons = {"planes": [{"layer": f"In{k}.Cu", "net": "GND"} for k in (1, 3)]}
+    rules, facts = rules_gen.diff_pair_rules([dp], STK6, cons, 0.0889)
+    fact = facts[0]
+    pitch = max([dp.get("gap_mm") or 0] + [
+        g["width_mm"] + g["gap_mm"] for g in (fact.get("layers") or {}).values()])
+    h, er, oz = rules_gen.outer_microstrip_params(STK6)
+    want, _ = imp.diff_pair_at_pitch(100, h, imp.CU_OZ_MM[oz], er, pitch)
+    top = float(re.search(r"max ([\d.]+)mm", next(
+        r for r in rules if r.name == RULE).render())[1])
+    assert want > fact["width_mm"] * 1.1
+    assert want < top < want + 0.0015
+
+
+@needs_solver
+def test_an_edge_gap_in_gap_mm_leaves_the_window_alone():
+    dp = {**_pair(*PAIR), "gap_mm": 0.05}
+    rules, facts = rules_gen.diff_pair_rules([dp], STK4, floor=0.0889)
+    assert rules_gen._width_window(facts[0]["width_mm"], 0.0889) in next(
+        r for r in rules if r.name == RULE).render()
 
 
 # -------------------------------------------------------------------------- live

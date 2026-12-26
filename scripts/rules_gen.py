@@ -682,11 +682,33 @@ def _neckdown(cond: str, bga_refs: list[str] | None) -> str:
     return f"({cond}) && !({inside})"
 
 
-def _width_window(w: float, floor: float) -> str:
+def _width_window(w: float, floor: float, widest: float = 0.0) -> str:
     """track_width (min/opt/max) for an impedance-sized width: +-10 % (about
-    +-6 % in Z), the minimum never under the fab floor."""
+    +-6 % in Z), the minimum never under the fab floor, the maximum never
+    under `widest`."""
     lo = max(floor, w * 0.9)
-    return f"(min {lo:.4f}mm) (opt {w:.4f}mm) (max {max(lo, w * 1.1):.4f}mm)"
+    hi = max(lo, w * 1.1, widest)
+    return f"(min {lo:.4f}mm) (opt {w:.4f}mm) (max {hi:.4f}mm)"
+
+
+def widest_outer_width(dp: dict, w: float, gap: float, strip: dict,
+                       h: float, t: float, er: float) -> float:
+    """The outer width that meets the pair's impedance at the widest centre
+    pitch it is drawn at. A router holds one pitch on every layer: the widest
+    of the outer one, the stripline layers' (`strip`, their solved geometry)
+    and the pair's own gap_mm (route_critical.pair_layer_plan). Past the
+    outer's own pitch the right track is wider than `w`. 1 um is added for
+    rounding; 0.0 when no pitch is wider."""
+    pitches = [g["width_mm"] + g["gap_mm"] for g in strip.values()
+               if "width_mm" in g]
+    own = dp.get("gap_mm")
+    if own is not None and not imp.is_edge_gap(float(own), w):
+        pitches.append(float(own))
+    pitch = max(pitches, default=0.0)
+    if pitch <= w + gap + 1e-4:
+        return 0.0
+    return imp.diff_pair_at_pitch(float(dp["impedance_ohm"]), h, t, er,
+                                  pitch)[0] + 0.001
 
 
 def kicad_pairs(p: str, n: str) -> bool:
@@ -755,7 +777,8 @@ def diff_pair_rules(pairs: list[dict], stackup: dict, constraints: dict | None =
     each gap's min as a clearance rule between its two nets, aiee_diff_clr_*
     (pair_clearance_rule): its diff_pair_gap rules never fire (#2047).
     The outer width gets a track_width rule too, aiee_diff_w_*_outer, left out
-    in the same courtyards as the outer gap (#2107). intersectsCourtyard takes
+    in the same courtyards as the outer gap (#2107), and wide enough for the
+    pair's widest pitch (widest_outer_width). intersectsCourtyard takes
     in the whole track that touches the courtyard, so a run with no joint
     between the pair's two parts is measured by check_diffpair only.
     gap_floor: (outer, inner) clearance no pair gap is drawn under."""
@@ -793,9 +816,9 @@ def diff_pair_rules(pairs: list[dict], stackup: dict, constraints: dict | None =
                 neck_w=w * 0.9 if w + gap > NECK_PITCH_MM else None))
         # the solved width on F.Cu and B.Cu (#2107): a pair drawn at another
         # net's width there is off its impedance with DRC clean
-        rules.append(Rule(f"aiee_diff_w_{safe}_outer", "track_width",
-                          layer="outer", condition=_neckdown(cond, fan),
-                          extra=_width_window(w, floor)))
+        outer_w = Rule(f"aiee_diff_w_{safe}_outer", "track_width",
+                       layer="outer", condition=_neckdown(cond, fan))
+        rules.append(outer_w)
         layers: dict[str, dict] = {}
         for lname, geo in strip.items():
             try:
@@ -817,6 +840,8 @@ def diff_pair_rules(pairs: list[dict], stackup: dict, constraints: dict | None =
                 rules.append(pair_clearance_rule(
                     f"aiee_diff_clr_{safe}_{tag}", dp, g["gap_mm"] * 0.9,
                     bga_refs, layer=f'"{lname}"'))
+        outer_w.extra = _width_window(w, floor, widest_outer_width(
+            dp, w, gap, layers, h, imp.CU_OZ_MM.get(cu_oz, 0.035), er))
         # Inner-layer guard (T6 P5-4): an inner layer with no pour on both
         # sides has no geometry to solve, so a pair segment there is a NAMED
         # DRC violation instead of a silent impedance error. Layer

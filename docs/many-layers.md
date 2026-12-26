@@ -157,7 +157,9 @@ holds the hits and the zip to the board's vias.
   the floor and the gap solved. Inner layers without a pour on both sides
   keep the disallow guard. The outer layers have the pair's width as a rule
   too, `aiee_diff_w_<pair>_outer` (#2107), left out inside the courtyards of
-  the pair's own parts and the ball grids. Not yet: the routers (DSN export,
+  the pair's own parts and the ball grids. Its maximum also takes the width
+  that is right at the stripline layers' wider pitch, which route_critical
+  holds on every layer. Not yet: the routers (DSN export,
   KRT) draw with the netclass (outer) width, so an inner run needs route_edit set_width or
   a DRC-led fix until the router reads the per-layer widths.
 - planes_gen doesn't place blind or micro vias. route_auto offers Freerouting
