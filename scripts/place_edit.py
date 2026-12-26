@@ -1383,8 +1383,13 @@ def apply_ops(pcb: Path, ops: list[dict], *, refill: bool = False,
                 sys.path.insert(0, str(SCRIPTS))
             import route_edit
             relief = any("zone_connection" in op for op in ops)
-            before = _fill_faults(_refilled_before(cli, pcb, stage)) \
-                if relief else {}
+            before = {}
+            if relief:  # held against a fresh fill, not a stale one
+                old = stage / "before"
+                old.mkdir()
+                shutil.copy2(pcb, old / pcb.name)
+                before = _fill_faults(
+                    route_edit._refill(cli, pcb, old / pcb.name))
             after = _fill_faults(route_edit._refill(cli, pcb, staged))
             worse = [f"{k} {before[k]} -> {after[k]}" for k in before
                      if after[k] > before[k]]
@@ -1401,16 +1406,6 @@ def apply_ops(pcb: Path, ops: list[dict], *, refill: bool = False,
         return results
     finally:
         shutil.rmtree(stage, ignore_errors=True)
-
-
-def _refilled_before(cli, pcb: Path, stage: Path) -> dict:
-    """The DRC report of the board as it was, its pours refilled on a copy:
-    the edit is held against a fresh fill, not a stale one."""
-    import route_edit
-    d = stage / "before"
-    d.mkdir()
-    shutil.copy2(pcb, d / pcb.name)
-    return route_edit._refill(cli, pcb, d / pcb.name)
 
 
 def _fill_faults(rep: dict) -> dict[str, int]:
