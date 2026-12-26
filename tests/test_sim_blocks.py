@@ -443,10 +443,12 @@ def test_our_own_bucks_have_their_soft_start_and_mode(mpn, ms, mode):
 def test_every_control_row_says_where_it_was_read():
     rows = sim_blocks._rows("converter_control.yaml", "regulators")
     for r in rows:
-        assert ("tss_s" in r) != ("tss_cycles" in r), r["match"]
+        # a sheet that gives no time has to say what it gives instead
+        assert (("tss_s" in r) + ("tss_cycles" in r) == 1) or (
+            "tss_s" not in r and "No tss" in r["source"]), r["match"]
         assert 0.5 < r.get("tss_share", 1) <= 1
         assert r.get("control", "peak current") in (
-            "peak current", "D-CAP2", "constant on-time")
+            "peak current", "D-CAP2", "constant on-time", "PFM")
         assert r["verified"] is True
         for part in (r"\bp\. \d", r"URL\s+https://", r"sha256\s+[0-9a-f]{64}\b"):
             assert re.search(part, r["source"]), (r["match"], part)
@@ -566,7 +568,7 @@ def test_the_sequence_ramps_each_rail_in_its_chips_own_time(tmp_path):
         "+5V": 5e-3, "+3V3": None}
 
 
-def _regs(tmp_path, parts_list, attrs=None, cons=None, more=None):
+def _board(tmp_path, parts_list, attrs=None, cons=None, more=None):
     """attrs: {ref: {attribute: value}} as a parts list gives them; more:
     {ref: its other fields, e.g. mpn}."""
     (tmp_path / "net").mkdir(exist_ok=True)
@@ -578,10 +580,103 @@ def _regs(tmp_path, parts_list, attrs=None, cons=None, more=None):
     for ref, m in (more or {}).items():
         parts[ref] = {**(parts.get(ref) or {}), **m}
     rails = sim_blocks.sb.resolve_rails(board, parts, None, None, {})
+    return sim_blocks.Board(board, parts, cons, rails)
+
+
+def _regs(tmp_path, *a, **kw):
+    """What the report finds on _board(...): (regulators, skipped)."""
     skipped: list = []
-    regs = sim_blocks.find_regulators(
-        sim_blocks.Board(board, parts, cons, rails), skipped)
-    return regs, skipped
+    return sim_blocks.find_regulators(_board(tmp_path, *a, **kw),
+                                      skipped), skipped
+
+
+def _diode_boost(mpn, rect=("/SW", "+12V"), more=()):
+    """A 5 V to 12 V boost whose chip has no OUT pin, its rectifier D1 from
+    net rect[0] to net rect[1]."""
+    return [
+        ("J1", "Barrel_Jack", "BarrelJack", {"1": ("+5V", ""),
+                                            "2": ("GND", "")}),
+        ("U1", mpn, "SOT-23-5", {
+            "1": ("/SW", "SW"), "2": ("GND", "GND"), "3": ("/FB", "FB"),
+            "4": ("+5V", "EN"), "5": ("+5V", "VIN")}),
+        ("L1", "22uH", "L_1210", {"1": ("+5V", ""), "2": ("/SW", "")}),
+        ("D1", "MBR0520", "D_SOD-123", {"1": (rect[1], "K"),
+                                        "2": (rect[0], "A")}),
+        ("R1", "86.6k", "R_0402", {"1": ("+12V", ""), "2": ("/FB", "")}),
+        ("R2", "10k", "R_0402", {"1": ("/FB", ""), "2": ("GND", "")}),
+        ("C1", "10uF", "C_1206", {"1": ("+12V", ""), "2": ("GND", "")}),
+        ("C2", "10uF", "C_0805", {"1": ("+5V", ""), "2": ("GND", "")}),
+        *more]
+
+
+# a clamp on the switch node: diode into a capacitor and a bleed resistor
+CLAMP = [("D2", "1N4148W", "D_SOD-123", {"1": ("/CL", "K"), "2": ("/SW", "A")}),
+         ("C3", "1nF", "C_0402", {"1": ("/CL", ""), "2": ("GND", "")}),
+         ("R3", "10k", "R_0402", {"1": ("/CL", ""), "2": ("+5V", "")})]
+ZENER = [("D2", "BZT52C24 24V Zener", "D_SOD-123",
+          {"1": ("GND", "K"), "2": ("/SW", "A")})]
+
+
+@pytest.mark.parametrize("more", [(), CLAMP, ZENER], ids=[
+    "alone", "clamp", "zener"])
+def test_a_boost_with_its_own_diode_is_found_through_it(tmp_path, more):
+    """A TPS61040 or TPS55340 has no OUT pin: the report said "output net not
+    found" and simulated nothing."""
+    (r,), skipped = _regs(tmp_path, _diode_boost("TPS61040DBVR", more=more))
+    assert (r["topology"], r["out"]) == ("boost", "+12V") and not skipped
+    assert r["p"]["vout"] == pytest.approx(1.233 * 9.66)
+    assert r["id"] == "reg:U1:+12V" and r["cout_refs"] == ["C1"]
+
+
+def test_the_sequence_knows_a_boost_and_how_it_is_rectified(tmp_path):
+    """Held under its input, a boost never came up in the power-up block."""
+    def rail(mpn, out=()):
+        parts = [(r, v, fp, {**n, **dict(out)} if r == "U1" else n)
+                 for r, v, fp, n in _diode_boost(mpn)]
+        if out:     # a synchronous one: its OUT pin, and no diode
+            parts = [x for x in parts if x[0] != "D1"]
+        parts.append(("U2", "AP2112K-3.3TRG1", "SOT-23-5", {
+            "1": ("+5V", "VIN"), "2": ("GND", "GND"), "3": ("+5V", "EN"),
+            "5": ("+3V3", "VOUT")}))
+        parts.append(("C9", "10uF", "C_0805", {"1": ("+3V3", ""),
+                                              "2": ("GND", "")}))
+        bd = _board(tmp_path, parts)
+        seq = sim_blocks.sequence_spec(
+            bd, sim_blocks.find_regulators(bd, []), [])
+        return {x["name"]: x.get("boost") for x in seq["p"]["rails"]}
+    assert rail("TPS61040DBVR") == {"+12V": "diode", "+3V3": None}
+    assert rail("TPS61040DBVR", {"6": ("+12V", "VOUT")}) == {
+        "+12V": "sync", "+3V3": None}
+
+
+def test_a_diode_that_cannot_feed_the_output_is_not_followed(tmp_path):
+    # drawn backwards: it blocks, and the output is not behind it
+    regs, skipped = _regs(tmp_path, _diode_boost(
+        "TPS61040DBVR", rect=("+12V", "/SW")))
+    assert regs == [] and [s["why"] for s in skipped] == [
+        "boost U1: output net not found (no OUT pin, and no diode leads from "
+        "its switch pin /SW to an output)"]
+    # two rectifiers and a divider on neither: which one is the output?
+    two = [(r, v, fp, {"1": ("/X", ""), "2": ("/FB", "")} if r == "R1" else n)
+           for r, v, fp, n in _diode_boost("TPS61040DBVR", more=CLAMP)]
+    regs, skipped = _regs(tmp_path, two)
+    assert regs == [] and "2 nets behind its diodes (+12V, /CL)" in \
+        skipped[0]["why"]
+
+
+def test_a_chip_without_a_clock_is_said_to_have_none(tmp_path):
+    """The TPS61040 fires pulses when the output sags. "500 kHz assumed" and
+    "add a row" would send the reader after a number its sheet doesn't have."""
+    (r,), _ = _regs(tmp_path, _diode_boost("TPS61040DBVR"))
+    assert r["p"]["control"] == "PFM" and "tss" not in r["p"]
+    said = "; ".join(sim_blocks.regulator_spec(r)["assumed"])
+    assert ("U1 has no fixed switching frequency (PFM): the stand-in runs at "
+            "500 kHz") in said
+    assert "its datasheet gives no soft-start time: 1 ms assumed" in said
+    assert "no converter_fsw.yaml row" not in said
+    # one with a clock still asks for its row
+    (r,), _ = _regs(tmp_path, _diode_boost("TPS55340RTER"))
+    assert "no converter_fsw.yaml row for TPS55340RTER" in r["gap"]
 
 
 @pytest.mark.parametrize("snub, topology, out", [

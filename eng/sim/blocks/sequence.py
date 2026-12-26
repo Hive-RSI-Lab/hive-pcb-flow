@@ -12,8 +12,8 @@ timing, so it runs in milliseconds and sweeps every timing tolerance.
 
 Each rail is an averaged source: after its enable passes threshold (and an
 optional fixed delay) its output ramps linearly over tss to vout, limited
-to its input less the dropout, into its output capacitance and a resistive
-load; its input draws the output power over the efficiency or, for a linear
+to its input less the dropout (a boost is not), into its output capacitance
+and a resistive load; its input draws the output power over the efficiency or, for a linear
 part (an LDO, a load switch, an eFuse), the output current itself, so the
 input ramp and its source resistance see every rail's inrush. Power-good is the
 output above pg_th vout for pg_delay. Not modelled: power-down order, the
@@ -35,7 +35,11 @@ p keys (SI units; * = required):
                   (0.9), "linear" (true for an LDO, load switch or
                   eFuse: input current is output current, eff unused),
                   "pg_th" (0.9), "pg_delay" (rising;
-                  0 with a warning)}]
+                  0 with a warning), "boost": for a rail made above its
+                  input, "sync" (the chip's own switch cuts the output off
+                  until it starts) or "diode" (a rectifier of its own:
+                  the rail follows its input less "dropout", 0.3, before
+                  that)}]
     order       [[a, b] or [a, b, gap_min]]: rail a is at its pg_th level
                 before rail b reaches 10 % (gap_min s, default 0)
     dv_max      [[a, b, volts]]: v(a) - v(b) stays at or under volts all
@@ -97,8 +101,14 @@ def _waits(k: str, rails: dict, known: set) -> tuple[set, set]:
 def _missing_delays(p: dict, by: dict) -> list[dict]:
     """bench "missing" entries: the enable and power-good delays left out.
     A delay moves its own rail and every rail after it, so a gap reads low
-    when only its later rail waits longer, high when only its first does."""
+    when only its later rail waits longer, high when only its first does.
+    A boost with its own diode starts with its input, not its enable."""
     waits = {k: _waits(k, by, set(by)) for k in by}
+
+    def first_volts(k):
+        while k in by and by[k].get("boost") == "diode":
+            k = ident(str(by[k].get("input") or ""))
+        return waits.get(k, (set(), set()))
     out = []
     for kind, what, gone in (
             ("en", "enable delay", {k for k, r in by.items() if
@@ -109,8 +119,9 @@ def _missing_delays(p: dict, by: dict) -> list[dict]:
             continue
         lost = {(kind, k) for k in gone}
 
-        def moved(a, b):
-            (sa, ma), (sb, mb) = waits[a], waits[b]
+        def moved(name, a, b):
+            (sa, ma), (sb, mb) = waits[a], (
+                first_volts(b) if name == "gap" else waits[b])
             sa, sb, ma, mb = (s & lost for s in (sa, sb, ma, mb))
             if ma - sb != mb - sa and (ma or mb):
                 return "either"
@@ -121,7 +132,7 @@ def _missing_delays(p: dict, by: dict) -> list[dict]:
         for name, pairs in (("gap", p.get("order")), ("dv", p.get("dv_max"))):
             for pair in pairs or []:
                 a, b = ident(pair[0]), ident(pair[1])
-                eff[f"{name}_{a}_{b}"] = moved(a, b)
+                eff[f"{name}_{a}_{b}"] = moved(name, a, b)
         if len(by) > 1 and any(lost & (s | m) for s, m in waits.values()):
             eff["iin_pk"] = "either"
         names = ", ".join(str(r["name"]) for k, r in by.items() if k in gone)
@@ -174,8 +185,17 @@ def bench(p: dict) -> dict:
                               + (f" ({why})" if why else ""))
             return float(default)
         tss = get("tss", 1e-3, "soft start")
+        boost = r.get("boost")
+        if boost not in (None, "sync", "diode"):
+            raise ValueError(f"{r['name']}: boost {boost!r}: sync or diode")
+        if boost == "sync":
+            dd.assumed.append(f"{r['name']} is cut off from its input until "
+                              "it starts (a boost that is not lets the input "
+                              "through before that)")
+        else:
+            params[f"drop_{k}"] = get("dropout", 0.3, "the boost's diode") \
+                if boost else get("dropout", 0.1)
         params.update({f"vo_{k}": vout, f"tss_{k}": tss,
-                       f"drop_{k}": get("dropout", 0.1),
                        f"co_{k}": get("cout", 10e-6),
                        f"pgth_{k}": float(r.get("pg_th") or 0.9) * vout})
         # a pass element carries its output current; a switcher's input
@@ -229,8 +249,12 @@ def bench(p: dict) -> dict:
             gate = _gate(f"v(ed_{k})", "1")
             t_ramp += float(en["delay"])
         lines += _ramp(f"ss_{k}", gate, f"tss_{k}")
-        lines += [f"Bo{k} o_{k}_s 0 V={{min(vo_{k}*v(ss_{k}),"
-                  f"max(v({n_src})-drop_{k},0))}}",
+        ramp = f"vo_{k}*v(ss_{k})"
+        if boost != "sync":
+            # a step-down stays under its input, a diode's boost over it
+            ramp = (f"{'max' if boost else 'min'}({ramp},"
+                    f"max(v({n_src})-drop_{k},0))")
+        lines += [f"Bo{k} o_{k}_s 0 V={{{ramp}}}",
                   f"Vo{k} o_{k}_s o_{k}_m 0", f"Ro{k} o_{k}_m {o} 0.01",
                   f"Co{k} {o} 0 {{co_{k}}}",
                   f"Bp{k} {n_src} 0 I={{{i_in}}}"]
