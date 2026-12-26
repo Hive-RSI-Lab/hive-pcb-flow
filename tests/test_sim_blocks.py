@@ -321,6 +321,24 @@ def test_board_with_no_blocks(tmp_path):
     assert rep["coverage"]["blocks"] == 0 and rep["coverage"]["ratio"] is None
 
 
+@needs_ngspice
+def test_a_board_whose_every_block_was_skipped_is_no_pass(tmp_path):
+    """PCB-0021-A: its boost runs from +SYS, whose voltage nobody declared.
+    The report said pass with 0 of 3 regulators simulated."""
+    buck = ("U1", "LMR33630A", "SOIC-8", {
+        "1": ("GND", "GND"), "2": ("+SYS", "VIN"), "3": ("+SYS", "EN"),
+        "5": ("+5V", "FB"), "7": ("/BST", "BOOT"), "8": ("/SW", "SW")})
+    (tmp_path / "net").mkdir()
+    net = write_net(tmp_path / "net" / "s.net",
+                    [r for r in BOARD if r[0] == "L1"] + [buck])
+    assert sim_blocks.main(["--net", str(net), "--no-fetch"]) == 0
+    rep = json.loads((tmp_path / "reports" / "sim_blocks.json").read_text())
+    assert rep["coverage"]["simulated"] == 0 and rep["skipped"]
+    [f] = rep["findings"]
+    assert rep["status"] == "finding" and f["unjudged"]
+    assert f["why"].startswith("1 block(s) found, 0 simulated")
+
+
 def test_out_pin_into_an_inductor_is_a_buck(tmp_path):
     """LM2596 names its switch pin OUTPUT: with an inductor on it the part
     is a buck to the inductor's far end, not an LDO onto the switch node."""
