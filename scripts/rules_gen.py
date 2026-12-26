@@ -210,9 +210,15 @@ def power_rules(constraints: dict, cu_mm: float) -> tuple[list[Rule], list[dict]
         cur = float(entry["current_a"])
         dt = float(entry.get("dt_c", 10.0))
         fact = {"net": net, "current_a": cur, "dt_c": dt}
+        if entry.get("pulse"):
+            # the width check_current asks of a pulsed rail (#2093), not the
+            # width for its peak held for ever
+            check_current.check_pulse(net, "pulse", entry)
+            cur = fact["pulse_judged_a"] = round(
+                check_current.judged_amps(entry, dt), 4)
         sized = cur
         if entry.get("plane_fed"):
-            sized = tap_current_a(entry)
+            sized = min(tap_current_a(entry), cur)
             fact.update({"plane_fed": True, "tap_current_a": sized,
                          "trunk_width_mm": round(check_current.required_width_mm(
                              cur, dt, cu_mm), 4),

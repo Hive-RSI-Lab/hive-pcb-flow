@@ -376,6 +376,10 @@ constraints.json["power"] entries:
                                  # rail; else inferred (unjudged branches)
      "overrides": [              # optional per-region current attribution
         {"near": [x, y], "radius_mm": 2.0, "current_a": 0.1}],
+     "pulse": {"peak_a": 17,     # optional, on the entry or an override: the
+        "width_s": 0.025,        # current comes in pulses this high and long,
+        "rms_a": 5.3,            # with this rms over the whole cycle, and
+        "source": "..."},        # where the figures come from (Pulses below)
      "max_length_mm": 8,         # optional, for a switch node (#1581 item 3):
      "max_area_mm2": 40}         # the long side of the node copper's bounding
                                  # box, and its copper area summed over layers
@@ -384,6 +388,20 @@ constraints.json["power"] entries:
 Segments whose midpoint (via clusters: centroid; pour necks: reported neck
 position) falls in an override region are checked against the override
 current instead of the full budget (branch traces / taps).
+
+Pulses (#2093): with `pulse`, copper is judged twice against dt_c. Steady
+heating: the IPC-2152 width at rms_a. One pulse: peak_a for width_s with no
+heat leaving the copper, dT = I^2 t rho / (c A^2), so it needs a copper
+section A of peak_a * sqrt(rho * width_s / (c * dT)); a pulse long enough to
+need more than IPC-2152 asks at a steady peak_a is held to that instead. Both
+depend on the section alone, so the pulse is turned into the steady current
+IPC-2152 rates that section for, and the larger of it and rms_a is the current
+judged on every layer (facts `pulse`, and each finding's `pulse_reading`: rms
+or pulse). A via's barrel is held to the same two readings by its own section.
+The two rises are not added: the copper starts each pulse warm from the rms.
+current_a stays the peak, for this file's facts and every other reader, so
+peak_a must equal it. The solves that share a steady current out over a loop
+or a pour (grid_bound, solved_pour_necks) don't run on a pulsed net.
 """
 from __future__ import annotations
 
@@ -432,6 +450,8 @@ def _tick() -> None:
 IPC2152_1OZ_10C = [(0.0, 0.0), (0.5, 0.25), (1.0, 0.50), (2.0, 1.10),
                    (3.0, 1.80), (5.0, 3.50), (7.0, 5.50), (10.0, 9.0)]
 OZ1_MM = 0.035                 # 1 oz copper thickness the table assumes
+RHO_CU_WARM = 2.0e-8           # ohm m, copper at about 60 C (1.72e-8 at 20 C)
+CV_CU = 3.45e6                 # J/(m3 K), copper: 385 J/(kg K) * 8960 kg/m3
 VIA_AMPS_DEFAULT = 0.5         # spec: >= 1 via per 0.5 A at transitions
 PLATING_MM = 0.020             # JLC's typical finished barrel plating (18-25 um)
 VIA_CLUSTER_MM = 2.0           # vias within this distance share current
@@ -503,6 +523,64 @@ def barrel_amps(drill_mm: float, plating_mm: float, dt_c: float) -> float:
                           OZ1_MM, dt_c)
 
 
+def pulse_section_mm2(peak_a: float, width_s: float, dt_c: float) -> float:
+    """The copper section one pulse warms by dt_c with no heat leaving it."""
+    return 1e6 * peak_a * math.sqrt(
+        RHO_CU_WARM * width_s / (CV_CU * dt_c)) if dt_c > 0 else math.inf
+
+
+def pulse_steady_amps(pulse: dict, dt_c: float) -> float:
+    """The steady current whose IPC-2152 section one pulse needs, never more
+    than the peak itself (module docstring, Pulses)."""
+    peak = float(pulse["peak_a"])
+    if dt_c <= 0:
+        return peak
+    area = pulse_section_mm2(peak, float(pulse["width_s"]), dt_c)
+    return min(peak, amps_for_width(area / OZ1_MM, OZ1_MM, dt_c))
+
+
+def judged_amps(row: dict, dt_c: float) -> float:
+    """The steady current a power entry or an override is judged at: its
+    current_a, or for a pulsed one the worse of its two readings."""
+    pulse = row.get("pulse")
+    if not pulse:
+        return float(row["current_a"])
+    return max(float(pulse["rms_a"]), pulse_steady_amps(pulse, dt_c))
+
+
+def pulse_reading(pulse: dict, dt_c: float) -> str:
+    """Which reading sets judged_amps: "pulse" or "rms"."""
+    return "pulse" if pulse_steady_amps(pulse, dt_c) > float(
+        pulse["rms_a"]) else "rms"
+
+
+def check_pulse(net: str, name: str, row: dict) -> None:
+    """Refuse a `pulse` that can't be judged, by name."""
+    pulse = row.get("pulse")
+    if pulse is None:
+        return
+    if not isinstance(pulse, dict):
+        raise CheckError(f"power entry {net!r}: {name} must be a mapping of "
+                         f"peak_a, width_s, rms_a and source")
+    val = {k: _entry_number(net, f"{name}.{k}", pulse.get(k))
+           for k in ("peak_a", "width_s", "rms_a")}
+    for k, v in val.items():
+        if v <= 0:
+            raise CheckError(f"power entry {net!r}: {name}.{k} must be above "
+                             f"0, not {v:g}")
+    if not str(pulse.get("source") or "").strip():
+        raise CheckError(f"power entry {net!r}: {name} has no source: say "
+                         f"where its peak, width and rms come from")
+    if val["rms_a"] > val["peak_a"]:
+        raise CheckError(f"power entry {net!r}: {name}.rms_a {val['rms_a']:g} "
+                         f"is above its peak_a {val['peak_a']:g}")
+    amps = _entry_number(net, "current_a", row.get("current_a"))
+    if not math.isclose(val["peak_a"], amps, rel_tol=1e-6):
+        raise CheckError(f"power entry {net!r}: {name}.peak_a "
+                         f"{val['peak_a']:g} must equal its current_a "
+                         f"{amps:g}, the peak every other check reads")
+
+
 def cluster_vias(vias: list, max_gap: float = VIA_CLUSTER_MM) -> list[list]:
     """Union-find grouping of vias by center distance <= max_gap."""
     parent = list(range(len(vias)))
@@ -525,19 +603,28 @@ def cluster_vias(vias: list, max_gap: float = VIA_CLUSTER_MM) -> list[list]:
     return list(groups.values())
 
 
-def region_current(entry: dict, pos) -> float | None:
-    """Override current for a position, or None when no region covers it."""
+def region_override(entry: dict, pos) -> dict | None:
+    """The first override whose region covers a position."""
     for ov in entry.get("overrides", []):
         near = ov.get("near")
         if near and math.hypot(pos[0] - near[0],
                                pos[1] - near[1]) <= ov.get("radius_mm", 2.0):
-            return float(ov["current_a"])
+            return ov
     return None
+
+
+def region_current(entry: dict, pos) -> float | None:
+    """Override current for a position (a pulsed one's judged_amps), or None
+    when no region covers it."""
+    ov = region_override(entry, pos)
+    return None if ov is None else judged_amps(
+        ov, float(entry.get("dt_c", 10.0)))
 
 
 def segment_current(entry: dict, midpoint) -> float:
     ov = region_current(entry, midpoint)
-    return float(entry["current_a"]) if ov is None else ov
+    return judged_amps(entry, float(entry.get("dt_c", 10.0))) \
+        if ov is None else ov
 
 
 def pad_exit_necks(bg: geom.BoardGeom, net: str, thin: list) -> dict:
@@ -2714,7 +2801,7 @@ def stub_feeds(bg: geom.BoardGeom, net: str, refs: list, sources) -> bool:
 
 
 def _stub_error(v, t, items, amps, refs, net, dt_c, cu, need, per,
-                via_amps):
+                via_amps, pulsed=False):
     """Turn advisory finding `v` into an error at its plane-fed stub's loads."""
     tail = (f"; plane-fed stub: {', '.join(refs)} draw at most {amps:.3f} A")
     if t is not None:
@@ -2725,7 +2812,7 @@ def _stub_error(v, t, items, amps, refs, net, dt_c, cu, need, per,
     else:
         msg = (f"{net} layer transition at ({v['pos'][0]:.2f}, "
                f"{v['pos'][1]:.2f}) has {len(items)} via(s); {amps:.2f} A "
-               f"needs {need} " + _per_via(per, via_amps) + tail)
+               f"needs {need} " + _per_via(per, via_amps, pulsed) + tail)
         v.update(required=need)
     v["msg"] = v["items"][0]["msg"] = msg
     v["severity"] = "error"
@@ -2735,7 +2822,7 @@ def _stub_error(v, t, items, amps, refs, net, dt_c, cu, need, per,
 
 
 def _source_stub_error(v, t, items, refs, net, amps, dt_c, cu, per,
-                       via_amps):
+                       via_amps, pulsed=False):
     """A stub that holds the source the power entry names carries that
     source's output, the entry's current_a: the advisory screen becomes an
     error naming it (#845). Without a named source the output is not known
@@ -2746,7 +2833,8 @@ def _source_stub_error(v, t, items, refs, net, amps, dt_c, cu, per,
             return
     elif len(items) >= need:
         return
-    _stub_error(v, t, items, amps, refs, net, dt_c, cu, need, per, via_amps)
+    _stub_error(v, t, items, amps, refs, net, dt_c, cu, need, per, via_amps,
+                pulsed)
     v["msg"] = v["items"][0]["msg"] = v["msg"].replace(
         "plane-fed stub:", "source stub:").replace("draw at most",
                                                    "output")
@@ -2782,8 +2870,32 @@ def group_via_amps(group: list, declared: float, dt_c: float,
     return math.fsum(each) / len(each)
 
 
-def _per_via(per: float, declared: float) -> str:
+def pulsed_via_amps(group: list, per: float, row: dict, dt_c: float,
+                    plating_mm: float | None) -> float:
+    """`per` (group_via_amps) for a cluster judged at `row`'s current. Its
+    pulse is turned into a steady current by a track's section, and a barrel
+    is much smaller, so the barrels' own pulse limit is applied here: the
+    result is low enough that judged_amps / it reaches peak_a / that limit."""
+    pulse = row.get("pulse")
+    if not pulse or dt_c <= 0:
+        return per
+    peak = float(pulse["peak_a"])
+    amps = judged_amps(row, dt_c)
+    unit = pulse_section_mm2(1.0, float(pulse["width_s"]), dt_c)
+    each = [math.pi * _drill_mm(b) * (plating_mm or PLATING_MM) / unit
+            for b in group if _drill_mm(b) > 0]
+    if not each:
+        return per
+    # the peak needs no more vias than it would as a steady current
+    one = max(math.fsum(each) / len(each), per)
+    return min(per, amps * one / peak)
+
+
+def _per_via(per: float, declared: float, pulsed: bool = False) -> str:
     """The rule a via message cites, saying so when the barrel set it."""
+    if pulsed:
+        return (f"(>= 1 via per {per:.2f} A: these barrels' limit for one "
+                f"pulse at its peak)")
     if per >= declared:
         return f"(>= 1 via per {declared} A)"
     return (f"(>= 1 via per {per:.2f} A, the average here: the declared "
@@ -2803,6 +2915,10 @@ def _entry_number(net: str, name: str, raw) -> float:
     return value
 
 
+PULSE_KINDS = {"undersized_track", "pour_neckdown", "relief_on_power_pad",
+               "insufficient_transition_vias", "etch_derated_track",
+               "pour_neck_pad"}
+PULSE_WHY = "pulsed current: the solve shares out a steady one"
 SOLVED_NECK_DELTA = 0.25     # the solve's two grids may differ by this much
 
 
@@ -2815,6 +2931,9 @@ def solved_pour_necks(bg: geom.BoardGeom, entry: dict, budget: float):
     sinks = entry.get("sinks")
     if not entry.get("source_ref") or not sinks:
         return None, None
+    if entry.get("pulse") or any(
+            ov.get("pulse") for ov in entry.get("overrides") or []):
+        return None, {"why_not": PULSE_WHY}
     import check_irdrop                 # numpy/scipy only when needed
     try:
         drawn = sum(max(0.0, float(s["current_a"])) for s in sinks)
@@ -2859,7 +2978,7 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
                          f"(nets: {sorted(n for n in bg.nets if n)})")
     if "current_a" not in entry:
         raise CheckError(f'power entry {net!r} without "current_a"')
-    budget = _entry_number(net, "current_a", entry["current_a"])
+    peak_a = _entry_number(net, "current_a", entry["current_a"])
     dt_c = _entry_number(net, "dt_c", entry.get("dt_c", 10.0))
     via_amps = _entry_number(net, "via_amps",
                              entry.get("via_amps", VIA_AMPS_DEFAULT))
@@ -2880,6 +2999,10 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
                       for r, a in loads.items()})
     for i, ov in enumerate(overrides):
         _entry_number(net, f"overrides[{i}].current_a", ov.get("current_a"))
+        check_pulse(net, f"overrides[{i}].pulse", ov)
+    check_pulse(net, "pulse", entry)
+    # what the copper is judged at: current_a, or a pulsed net's worse reading
+    budget = judged_amps(entry, dt_c)
     _NET_UNDER_TEST[0] = net
     _SENSE_PADS.clear()
     _SENSE_PADS.update(tuple(str(k).rsplit(".", 1))
@@ -3088,8 +3211,8 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
                  entry, t.shape.interpolate(0.5, normalized=True).coords[0])
              is None]
     if loops:
-        solved, why = grid_bound(bg, net, budget, [t for _, t in loops],
-                                 sources)
+        solved, why = ({}, PULSE_WHY) if entry.get("pulse") else grid_bound(
+            bg, net, budget, [t for _, t in loops], sources)
         for v, t in loops:
             got = solved.get(id(t), why)
             if not isinstance(got, dict):
@@ -3249,14 +3372,17 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
         cy = sum(y for _, y in at) / len(at)
         ov = region_current(entry, (cx, cy))
         amps = budget if ov is None else ov
-        per = group_via_amps(group, via_amps, dt_c, plating_mm)
-        need = max(1, math.ceil(amps / per))
+        steady = group_via_amps(group, via_amps, dt_c, plating_mm)
+        per = pulsed_via_amps(group, steady, entry if ov is None else
+                              region_override(entry, (cx, cy)), dt_c,
+                              plating_mm)
+        need = max(1, math.ceil(amps / per - 1e-9))
         rip = far = None
         # on a plane-fed rail an override states what the region's trunk
         # carries, not each leaf tap into the plane: a cluster there gets
         # the rescues one outside gets, at the override current (docstring)
         rescue = ov is None or plane_fed
-        over = rescue and len(group) * per < rail
+        over = rescue and len(group) * steady < rail
         leaf = cluster_leaf_bound(bg, net, group) \
             if len(group) < need else None
         if leaf is not None and over and sources \
@@ -3270,7 +3396,7 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
                 leaf = None
         if leaf is not None and leaf[0] < amps:
             # every side but one feeds only bounded loads: their sum
-            amps = leaf[0]
+            amps, per = leaf[0], steady
             need = max(1, math.ceil(amps / per))
             if len(group) >= need:
                 leaf_branches.append({
@@ -3298,7 +3424,7 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
                             for l, part in copper):
                         judge_branch_track(v, t, far)
                 if rip and "amps" in rip:
-                    amps = rip["amps"]
+                    amps, per = rip["amps"], steady
                     need = max(1, math.ceil(amps / per))
                     if len(group) >= need:
                         ripple_caps.append({
@@ -3327,11 +3453,11 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
                        f"{cy:.2f}) has {len(group)} via(s) or plated "
                        f"hole(s) joining the same two pours; {amps:.2f} A "
                        f"needs {need} "
-                       + _per_via(per, via_amps))
+                       + _per_via(per, via_amps, per < steady))
             else:
                 msg = (f"{net} layer transition at ({cx:.2f}, {cy:.2f}) has "
                        f"{len(group)} via(s); {amps:.2f} A needs {need} "
-                       + _per_via(per, via_amps))
+                       + _per_via(per, via_amps, per < steady))
             extras = {"stitch": True} if bundle else {}
             if leaf is not None:
                 msg += (f"; leaf branch: {', '.join(leaf[1])} draw at most "
@@ -3389,11 +3515,14 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
                 if refs is not None and entry.get("source") \
                         and v.get("advisory") \
                         and set(refs) & set(sources[1]):
-                    per = via_amps if id(v) in tracks else group_via_amps(
+                    steady = via_amps if id(v) in tracks else group_via_amps(
                         items, via_amps, dt_c, plating_mm)
+                    per = steady if id(v) in tracks else pulsed_via_amps(
+                        items, steady, entry, dt_c, plating_mm)
                     _source_stub_error(v, tracks.get(id(v)), items,
                                        sorted(set(refs) & set(sources[1])),
-                                       net, budget, dt_c, cu, per, via_amps)
+                                       net, budget, dt_c, cu, per, via_amps,
+                                       per < steady)
                 continue                 # a trunk: the full-budget screen
             t = tracks.get(id(v))
             if refs == "covered":
@@ -3479,13 +3608,16 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
         if not derived:
             violations += entry_wire_undersized(bg, net, entry, budget)
 
-    facts = {"net": net, "current_a": budget, "dt_c": dt_c,
+    pulse_notes(violations, entry, dt_c)
+    facts = {"net": net, "current_a": peak_a, "dt_c": dt_c,
              "required_mm_by_layer": {
                  l: checklib.rnd(required_width_mm(budget, dt_c, cu[l]))
                  for l in bg.copper_layers},
              "min_track_mm_by_layer": {l: checklib.rnd(w)
                                        for l, w in min_seen.items()},
              "via_clusters": len(clusters)}
+    if entry.get("pulse"):
+        facts["pulse"] = pulse_facts(entry["pulse"], dt_c)
     if solved_necks:
         facts["solved_necks"] = solved_necks
     if stitch_ids:
@@ -3550,6 +3682,42 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
     return violations, facts
 
 
+def pulse_facts(pulse: dict, dt_c: float) -> dict:
+    """Both readings of a pulse as steady amps, and the one that governs."""
+    return {**{k: pulse[k] for k in ("peak_a", "width_s", "rms_a", "source")},
+            "pulse_as_steady_a": checklib.rnd(pulse_steady_amps(pulse, dt_c)),
+            "judged_a": checklib.rnd(judged_amps({"pulse": pulse}, dt_c)),
+            "reading": pulse_reading(pulse, dt_c)}
+
+
+def pulse_notes(violations: list[dict], entry: dict, dt_c: float) -> None:
+    """Say on each finding judged at a pulsed current which of the two
+    readings it failed. One judged at a load's or a ripple's own current
+    (its message says so) is left alone."""
+    for v in violations:
+        if "leaf_loads" in v and not v.get("source_stub") \
+                or "ripple" in v or not v.get("pos"):
+            continue
+        row = region_override(entry, v["pos"]) or entry
+        pulse = row.get("pulse")
+        if not pulse or v.get("kind") not in PULSE_KINDS:
+            continue
+        got = pulse_facts(pulse, dt_c)
+        peak, wide = float(pulse["peak_a"]), float(pulse["width_s"])
+        if v.get("current_a", got["judged_a"]) < got["judged_a"] - 1e-3:
+            continue                     # a stub, at its own loads
+        reading = "pulse" if "for one pulse at its peak" in v["msg"] \
+            else got["reading"]
+        v["msg"] += (
+            f"; pulsed current: fails on the {reading} reading "
+            f"({peak:g} A for {wide:g} s counts as "
+            f"{got['pulse_as_steady_a']:.2f} A steady, rms "
+            f"{float(pulse['rms_a']):g} A)")
+        v["pulse_reading"] = reading
+        for item in v.get("items") or []:
+            item["msg"] = v["msg"]
+
+
 def switch_node_size(bg: geom.BoardGeom, entry: dict):
     """(violations, facts) for a power entry that limits its net's copper
     (max_length_mm, max_area_mm2): a switch node's copper radiates, so it is
@@ -3591,9 +3759,12 @@ def derived_return_entry(entries: list[dict], bg: geom.BoardGeom) -> dict | None
     real = [e for e in entries if e.get("net") and "current_a" in e]
     if not real:
         return None
-    mx = max(real, key=lambda e: float(e["current_a"]))
-    if float(mx["current_a"]) < RETURN_SYNTH_MIN_A:
+    if max(float(e["current_a"]) for e in real) < RETURN_SYNTH_MIN_A:
         return None
+    for e in real:
+        check_pulse(e["net"], "pulse", e)
+    # the rail that heats the return most: a pulsed one by its judged current
+    mx = max(real, key=lambda e: judged_amps(e, float(e.get("dt_c", 10.0))))
     ret = mx.get("return_net") or next(
         (e["return_net"] for e in real if e.get("return_net")), "GND")
     if ret in {e["net"] for e in real}:
@@ -3603,6 +3774,7 @@ def derived_return_entry(entries: list[dict], bg: geom.BoardGeom) -> dict | None
     return {"net": ret, "current_a": float(mx["current_a"]),
             "dt_c": float(mx.get("dt_c", 10.0)),
             "via_amps": float(mx.get("via_amps", VIA_AMPS_DEFAULT)),
+            **({"pulse": mx["pulse"]} if mx.get("pulse") else {}),
             "plane_fed": True, "derived": True}
 
 
@@ -3690,7 +3862,7 @@ def declared_switch_load(bg: geom.BoardGeom, entry: dict,
     whose name carries the regulator's ref. None when nothing is stated."""
     net, ref = entry["net"], entry["from_part"]
     power = {e.get("net"): e for e in cons.get("power", []) if e.get("net")}
-    found: list[tuple[float, float, str]] = []
+    found: list[tuple[float, float, str, dict | None]] = []
     inductors = sorted({p.ref for p in bg.pads_of(net=net)
                         if re.match(r"L\d", p.ref or "")})
     for lref in inductors:
@@ -3699,7 +3871,8 @@ def declared_switch_load(bg: geom.BoardGeom, entry: dict,
             if out and out != net and out in power and "current_a" in power[out]:
                 e = power[out]
                 found.append((float(e["current_a"]), float(e.get("dt_c", 10.0)),
-                              f"{out} power entry ({lref} output)"))
+                              f"{out} power entry ({lref} output)",
+                              e.get("pulse")))
     for b in cons.get("blocks", []) or []:
         if not isinstance(b, dict):
             continue
@@ -3708,14 +3881,16 @@ def declared_switch_load(bg: geom.BoardGeom, entry: dict,
         if iout is not None and re.search(rf"(?<![A-Za-z0-9]){re.escape(ref)}"
                                           rf"(?![0-9])", str(b.get("name", ""))):
             found.append((float(iout), 10.0,
-                          f"block {b.get('block') or b.get('name')!r} iout_a"))
+                          f"block {b.get('block') or b.get('name')!r} iout_a",
+                          None))
     if not found:
         return None
-    amps, dt_c, src = min(found, key=lambda f: f[0])
+    amps, dt_c, src, pulse = min(found, key=lambda f: f[0])
     rated = float(entry["current_a"])
     if amps > rated:
-        amps, src = rated, f"{src}, capped at the part's rating"
-    return {"current_a": amps, "dt_c": dt_c, "source": src}
+        amps, src, pulse = rated, f"{src}, capped at the part's rating", None
+    return {"current_a": amps, "dt_c": dt_c, "source": src,
+            **({"pulse": pulse} if pulse else {})}
 
 
 def judge_switch_node(bg: geom.BoardGeom, entry: dict, cons: dict):
@@ -3728,7 +3903,8 @@ def judge_switch_node(bg: geom.BoardGeom, entry: dict, cons: dict):
     load = declared_switch_load(bg, entry, cons)
     tag = f"{net} is {ref} ({part})'s switch node"
     if load is not None:
-        e = dict(entry, current_a=load["current_a"], dt_c=load["dt_c"])
+        e = dict(entry, current_a=load["current_a"], dt_c=load["dt_c"],
+                 **({"pulse": load["pulse"]} if "pulse" in load else {}))
         vs, facts = check_net(bg, e, cons)
         for v in vs:
             v["severity"] = "warning"
