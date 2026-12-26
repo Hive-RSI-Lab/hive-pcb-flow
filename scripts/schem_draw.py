@@ -382,6 +382,24 @@ def split_uuid(stem: str, ref: str, unit: int, i: int) -> str:
 _NOT_FITTED = re.compile(r'\(property\s+"Variant"\s+"DNP"', re.I)
 
 
+def _unfitted(sym) -> bool:
+    return "(dnp yes)" in sym.text or bool(_NOT_FITTED.search(sym.text))
+
+
+def _cross_box(pl):
+    """Where the red cross of a part that isn't fitted lies, or None."""
+    if not _unfitted(pl.sym):
+        return None
+    x0, y0, x1, y1 = pl.box(pins=False)
+    if "(dnp yes)" in pl.sym.text:           # as KiCad sizes its own: the body, and part of the pins
+        a, b, c, d = pl.box()
+        mx, my = max(x0 - a, c - x1), max(y0 - b, d - y1)
+        mx, my = max(mx * 0.6, my * 0.3), max(my * 0.6, mx * 0.3)
+    else:                                    # a thin body still gets a cross
+        mx, my = max(0.0, 1.9 - (x1 - x0) / 2), max(0.0, 1.9 - (y1 - y0) / 2)
+    return x0 - mx, y0 - my, x1 + mx, y1 + my
+
+
 # --------------------------------------------------------------------- placing
 
 class Placed:
@@ -391,6 +409,7 @@ class Placed:
         self.sec, self.sym, self.unit, self.shape = sec, sym, unit, shape
         self.at, self.rot, self.mirror, self.kind = at, rot, mirror, kind   # at in mm, section coordinates
         self.fields: dict[str, tuple] = {}
+        self.cross = None                     # the red cross on a part that isn't fitted, mm
         self.lib_id = None
         self.pins: list[tuple[sl.Pin, Pt]] = []
         net_of = sec.plan.net_of
@@ -495,15 +514,15 @@ class Section:
         self.plan.claim(sym, unit, shape, self)
         pl = Placed(self, sym, unit, shape, at, rot, mirror, kind)
         self.parts.append(pl)
-        if _NOT_FITTED.search(sym.text) and "(dnp yes)" not in sym.text:   # KiCad crosses out its own
-            x0, y0, x1, y1 = pl.box(pins=False)
-            m = max(0.0, 1.9 - (x1 - x0) / 2), max(0.0, 1.9 - (y1 - y0) / 2)   # a thin body still gets a cross
-            x0, y0, x1, y1 = x0 - m[0], y0 - m[1], x1 + m[0], y1 + m[1]
+        pl.cross = _cross_box(pl)
+        if pl.cross and "(dnp yes)" not in sym.text:   # KiCad crosses out its own
+            x0, y0, x1, y1 = pl.cross
             for ends in ([(x0, y0), (x1, y1)], [(x0, y1), (x1, y0)]):
                 self.shapes.append(("line", ends, 0.35, OUT))
         return pl
 
-    def put(self, ref, at, dir="down", pin=None, kind=None, text=None, flip=False, half=None) -> Placed:
+    def put(self, ref, at, dir="down", pin=None, kind=None, text=None, flip=False, half=None,
+            anode=None) -> Placed:
         """Place a two-pin part from a point, leading away in a direction; or a
         transistor (dir is then the way its current pins run, top to bottom).
 
@@ -512,6 +531,8 @@ class Section:
         resistor, anode of a diode). For the rest pin= says which pin lands on
         the point, and flip=True mirrors it so the control pin is on the right.
         text= is where the name goes: right, left, above, below.
+        anode="2" says which pin is a diode's anode (or an electrolytic's +)
+        when its symbol only numbers them: take it from the datasheet.
         half="2 6 1" draws one transistor of a pair: its gate or base, its
         drain or collector, its source or emitter. Call again for the other."""
         sym = self._sym(ref)
@@ -522,7 +543,7 @@ class Section:
                 raise PlanError(f"{ref}: half= is for a pair of transistors; say kind= " + "/".join(THREE_PIN))
             return self._put_three(sym, at, dir, pin, kind, text, flip, half.split())
         if kind in TWO_PIN:
-            return self._put_two(sym, at, dir, pin, kind, text)
+            return self._put_two(sym, at, dir, pin, kind, text, anode)
         if kind in THREE_PIN:
             return self._put_three(sym, at, dir, pin, kind, text, flip)
         if kind == "tp":
@@ -535,10 +556,10 @@ class Section:
         raise PlanError(f"{ref} is a {len(sym.pins)}-pin part with no usual symbol: draw it with ic(), "
                         "or say kind= " + "/".join([*TWO_PIN, *THREE_PIN, "tp"]))
 
-    def _put_two(self, sym, at, dir, pin, kind, text):
+    def _put_two(self, sym, at, dir, pin, kind, text, anode=None):
         if len(sym.pins) < 2:
             raise PlanError(f"{sym.ref} has {len(sym.pins)} pins; kind {kind!r} needs two")
-        first, second = two_ends(sym, kind)
+        first, second = two_ends(sym, kind, anode)
         if len(sym.pins) > 2 and not self.plan.spare(sym):   # a 4-pin button: pins 1 and 2 may be the same end
             n = self.plan.net_of(sym, first)
             second = next((p for p in sym.pins if self.plan.net_of(sym, p) is not n), second)
@@ -768,7 +789,7 @@ class Section:
             raise PlanError(f"text={mode!r}: use above, below, right or inside")
 
     def _fields(self, pl, side):
-        x0, y0, x1, y1 = pl.box(pins=False)
+        x0, y0, x1, y1 = pl.cross or pl.box(pins=False)      # a name keeps clear of the cross
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
         two = {"right": ((x1 + 0.9, cy - 0.98, "left"), (x1 + 0.9, cy + 0.98, "left")),
                "left": ((x0 - 0.9, cy - 0.98, "right"), (x0 - 0.9, cy + 0.98, "right")),
@@ -786,9 +807,14 @@ class Section:
             pl.fields = {"Reference": a, "Value": b}
 
     def mark(self, ref, at, text="above") -> Placed:
-        """A part with no pins to wire (a mounting hole, a logo, a fiducial)."""
+        """A mounting hole, a logo or a fiducial. A hole that joins a net gets
+        a pin at the bottom to wire from."""
         sym = self._sym(ref)
-        pins = [(p, 0, 0, 270, 0.0) for p in sym.pins]
+        nets = {self.plan.net_of(sym, p) for p in sym.pins}
+        if len(nets) > 1:
+            raise PlanError(f"{ref}: its pins are on different nets: draw it with ic()")
+        wired = nets not in (set(), {None})
+        pins = [(p, 0, -2.54, 90, 1.27) if wired else (p, 0, 0, 270, 0.0) for p in sym.pins]
         sh = Shape([_circle(0, 0, 1.27, w=T), _circle(0, 0, 0.635)], pins, numbers=False, names=False)
         p = pt(at)
         pl = self._place(sym, sym.unit, sh, (p.x * U, p.y * U), 0, None, "mark")
@@ -861,7 +887,8 @@ class Section:
         at = pt(at)
         if pitch is None:
             wide = max(max(text_w(self._sym(r).value), text_w(r)) for r in refs)
-            pitch = math.ceil((wide + 2 * 2.032 + 0.9 + 1.0) / U * 2) / 2
+            cross = 2.0 if any(_unfitted(self._sym(r)) for r in refs) else 0.0     # it is wider than the part
+            pitch = math.ceil((wide + 2 * 2.032 + 0.9 + 1.0 + cross) / U * 2) / 2
         out = []
         first = None
         for i, r in enumerate(refs):
@@ -1338,10 +1365,16 @@ def tick(v, ticks) -> str:
     return f"{v:.{d}f}"
 
 
-def two_ends(sym, kind):
+def two_ends(sym, kind, anode=None):
     """The pin drawn first (top) and the other: anode first for a diode, + for
     an electrolytic, the lower pin number for the rest."""
     ps = sym.pins
+    if anode is not None:
+        a = next((p for p in ps if p.num == str(anode)), None)
+        k = next((p for p in ps if p is not a), None)
+        if a is None or k is None:
+            raise PlanError(f"{sym.ref} has no pin {anode} for anode=: it has {', '.join(p.num for p in ps)}")
+        return a, k
     if kind in ("d", "led", "zener", "schottky", "tvs", "cp"):
         up = [plain(p.name).upper() for p in ps]
         a = next((p for p, n in zip(ps, up) if n in _ANODE), None)
@@ -1349,7 +1382,8 @@ def two_ends(sym, kind):
         if a is not None and k is not None and a is not k:
             return a, k
         if kind != "tvs" and kind != "cp":
-            raise PlanError(f"{sym.ref}: can't tell its anode from its cathode ({', '.join(up)}); draw it with ic()")
+            raise PlanError(f"{sym.ref}: can't tell its anode from its cathode ({', '.join(up)}): "
+                            "read which it is in the datasheet and say anode='2'")
     order = sorted(ps, key=lambda p: (len(p.num), p.num))
     first = order[0]
     second = next((p for p in order[1:]), None)

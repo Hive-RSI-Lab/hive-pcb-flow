@@ -306,3 +306,49 @@ def draw(p):
 '''
     plan = sd.load(path, _plan(tmp_path, boxed))
     assert any("Q1 is a plain box: draw each half" in x for x in plan.lint())
+
+
+def _spares(tmp_path, body, dnp=False, **parts):
+    s = schlib.Sheet("spare")
+    for i, (ref, (lib, val, nets)) in enumerate(parts.items()):
+        s.add_component(lib, ref, val, (76.2 + 25.4 * i, 76.2), fields={"Variant": "DNP"} if ref != "R9" else {})
+        s.wire_pins(ref, nets)
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    path = s.save(tmp_path, readable=False)
+    if dnp:
+        text = path.read_text(encoding="utf-8")
+        assert "(dnp no)" in text
+        path.write_text(text.replace("(dnp no)", "(dnp yes)"), encoding="utf-8")
+    return sd.load(path, _plan(tmp_path, "def draw(p):\n    s = p.section('x', '1  Spares')\n" + body))
+
+
+@pytest.mark.parametrize("dnp", (False, True))
+def test_a_cross_stays_off_every_value(tmp_path, dnp):
+    two = {"1": "SIG", "2": "GND"}
+    plan = _spares(tmp_path, """    s.bank((0, 0), ["C1", "C2", "R1"])
+    s.put("R2", (0, 12), "right")
+""", dnp, C1=("Device:C", "100nF 50V X7R", two), C2=("Device:C", "4.7uF 25V X5R", two),
+                   R1=("Device:R", "10k 1%", two), R2=("Device:R", "22R", two))
+    sec = plan.sections["x"]
+    words = [sd.sl.text_box(getattr(pl.sym, "ref" if nm == "Reference" else "value"), (x, y), j)
+             for pl in sec.parts for nm, (x, y, j) in pl.fields.items()]
+    for pl in sec.parts:
+        a, b, c, d = pl.cross
+        assert not [w for w in words if w[0] < c and w[2] > a and w[1] < d and w[3] > b], pl.sym.ref
+    assert plan.lint() == []
+
+
+def test_a_wired_hole_has_a_pin_to_wire_from(tmp_path):
+    plan = _spares(tmp_path, """    h = s.mark("H1", (0, 0))
+    s.power(h.start)
+    s.put("R9", (12, 0))
+""", H1=("Mechanical:MountingHole_Pad", "M3", {"1": "GND"}), R9=("Device:R", "1k", {"1": "SIG", "2": "GND"}))
+    assert plan.lint() == []
+
+
+def test_a_diode_with_numbered_pins_takes_its_anode_from_the_plan(tmp_path):
+    d = {"D1": ("Connector_Generic:Conn_01x02", "BZT52C12", {"1": "SIG", "2": "GND"})}
+    with pytest.raises(sd.PlanError, match="anode="):
+        _spares(tmp_path, '    s.put("D1", (0, 0), kind="zener")\n', **d)
+    plan = _spares(tmp_path, '    s.put("D1", (0, 0), kind="zener", anode="2")\n', **d)
+    assert plan.sections["x"].parts[0].start.net.name() == "GND"
