@@ -452,6 +452,12 @@ What moved where:
   line (`tests/test_check_esd.py`).
 - `scripts/lib/pkgname.py`: a 5- or 6-lead TSSOP is the SC-70 body
   (`tests/test_check_fp_package.py`).
+- `matinglib.soldered_edges`: a row of castellated pads is soldered down and
+  has no mouth, so `check_mating`, `check_connector_fit`, the place gate and
+  `render --views edge` don't call it a connector nobody judged. SparkFun's
+  Pro Micro RP2040 could pass the release gate only on waivers. A row with
+  plain holes beside its half-holes still needs its drawing for the fit
+  check (`tests/test_connector_gate.py`, `tests/test_edge_render.py`).
 
 `requirements.lock`, `LICENSE` and `NOTICE` came from upstream's repo root,
 and so did `docs/failure-modes.yaml` (`bench --scorecard-corpus` maps

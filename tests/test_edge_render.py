@@ -57,6 +57,14 @@ def test_a_connector_away_from_the_edge_gets_no_render(tmp_path):
     assert render.edge_plans(pcb) == []
 
 
+def test_a_castellated_row_gets_no_render():
+    """Soldered down, no mouth: a picture labelled `unjudged` would ask a
+    person to look for one."""
+    pcb = REPO / "tests" / "fixtures" / "castellated" / \
+        "castellated_edge.kicad_pcb"
+    assert render.edge_plans(pcb) == []
+
+
 def test_camera_sits_outside_each_edge():
     assert render._edge_camera((0.0, 1.0)) == 0
     assert render._edge_camera((0.0, -1.0)) == 180

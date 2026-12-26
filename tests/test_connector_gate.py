@@ -125,3 +125,50 @@ def test_merge_rule_on_results():
     assert len(holes) == 1 and holes[0]["refs"] == ["J2", "P3"]
     assert holes[0]["severity"] == "error"
     assert _holes(verify_all.merge("b.kicad_pcb", res)) == []
+
+
+# A castellated module (tests/fixtures/castellated: J1 and J2, six half-holes
+# each on opposite edges). SparkFun's Pro Micro RP2040 could only pass the
+# release gate on waivers for its two rows, which have no mouth to turn.
+CASTELLATED = REPO / "tests" / "fixtures" / "castellated" / \
+    "castellated_edge.kicad_pcb"
+
+
+def _edge(m):
+    return sorted(v["refs"][0] for v in m["violations"]
+                  if v["kind"] == "mating_edge_unjudged")
+
+
+def _castellated(tmp_path, edit=lambda t: t):
+    out = tmp_path / "b.kicad_pcb"
+    out.write_text(edit(CASTELLATED.read_text(encoding="utf-8")),
+                   encoding="utf-8")
+    return out
+
+
+def test_castellated_rows_are_soldered_not_plugged_in(tmp_path):
+    res, m = _run(_castellated(tmp_path), tmp_path, strict=True)
+    assert _edge(m) == [] and _holes(m) == []
+    assert not any(r["not_judged"] for r in res)
+
+
+def test_planted_plain_holes_at_the_edge_still_fail_the_release_gate(tmp_path):
+    """The planted fault: the same rows without the castellated property are
+    connectors at the edge nobody judged, as before."""
+    pcb = _castellated(
+        tmp_path, lambda t: t.replace("(property pad_prop_castellated)", ""))
+    _, m = _run(pcb, tmp_path, strict=True)
+    assert _edge(m) == ["J1", "J2"]
+    assert len(_holes(m)) == 2
+
+
+def test_header_holes_beside_half_holes_still_need_a_drawing(tmp_path):
+    """J1 with one plain pad, as a Pro Micro's row has header holes: no mouth
+    to turn, but pins go into it, so the fit check still names it."""
+    pcb = _castellated(
+        tmp_path, lambda t: t.replace("(property pad_prop_castellated)", "", 1))
+    res, m = _run(pcb, tmp_path, strict=True)
+    assert _edge(m) == []
+    left = {r["name"]: r["not_judged"] for r in res}
+    assert not left["check_mating"]
+    assert left["check_connector_fit"] == ["J1: no extraction"]
