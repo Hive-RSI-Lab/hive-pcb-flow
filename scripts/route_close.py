@@ -893,8 +893,9 @@ class Closer:
                 or 2 * tried < left
                 or not (reason == "no_progress" or self.st["round"] > 1)):
             return
-        self.runs = routeruns.note_run(self.pcb, self.board, left,
-                                       "route_close")
+        self.runs = routeruns.note_run(
+            self.pcb, self.board, left, "route_close",
+            shut_in=len(self.st.get("walled", {})))
 
     def next_step(self, reason: str, left_nets: list[str], prot: dict) -> str:
         if reason == "closed":

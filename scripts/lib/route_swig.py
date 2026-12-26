@@ -58,6 +58,10 @@ job JSON: {"verb": ..., "result": out.json, ...} with verbs:
         {"op": "set_via_fill", "uuid": "...", "filled": bool}  # fill + cap
         {"op": "set_point", "uuid": "...", "which": "start"|"end"|"at",
          "to": [x,y]}      # move a track's end or a via's centre in place
+        {"op": "set_zone_islands", "uuid": "...",
+         "mode": "always"|"never"|"area", "min_area_mm2": mm2}
+            # an existing zone's island removal (#1960); the area with
+            # "area" only. The fill is not redone here
         {"op": "rename_net", "from": "OLD", "to": "NEW"}
             # every pad, track, via and zone of OLD goes to NEW (created
             # when absent); OLD stays in the net list, empty
@@ -405,6 +409,23 @@ def verb_apply_ops(job):
                 raise ValueError("ops[%d]: via %s not on board"
                                  % (i, op["uuid"]))
             same = not _set_fill(pcbnew, item, op["filled"])
+            results.append({"op": kind, "status": "exists" if same
+                            else "changed"})
+        elif kind == "set_zone_islands":
+            zone = zone_by_uuid.get(op["uuid"])
+            if zone is None:
+                raise ValueError("ops[%d]: zone %s not on board"
+                                 % (i, op["uuid"]))
+            mode = {"always": pcbnew.ISLAND_REMOVAL_MODE_ALWAYS,
+                    "never": pcbnew.ISLAND_REMOVAL_MODE_NEVER,
+                    "area": pcbnew.ISLAND_REMOVAL_MODE_AREA}[op["mode"]]
+            area = int(float(op.get("min_area_mm2", 0)) * 1e12)
+            same = zone.GetIslandRemovalMode() == mode and (
+                op["mode"] != "area" or zone.GetMinIslandArea() == area)
+            if not same:
+                zone.SetIslandRemovalMode(mode)
+                if op["mode"] == "area":
+                    zone.SetMinIslandArea(area)
             results.append({"op": kind, "status": "exists" if same
                             else "changed"})
         elif kind == "rename_net":

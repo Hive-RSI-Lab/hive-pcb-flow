@@ -465,6 +465,75 @@ def test_plan_jumper_when_keepout_spans_plane(tmp_path):
                 Point(o["at"]))
 
 
+# ---- why nothing joins the pieces (#1960)
+
+def _tried(pcb):
+    bg = geom.BoardGeom.from_file(pcb)
+    st = pr.analyze_board(bg)[0]
+    assert st["split"] is True and pr.plan_bridge(bg, st) is None
+    return {(t["how"], t["layer"]): t for t in pr.explain_no_bridge(bg, st)}
+
+
+def test_no_bridge_names_the_nets_in_the_way_on_each_layer(tmp_path):
+    """A wall on both layers: the net of each is named for its own layer, a
+    net elsewhere isn't, and the report has it as text and as fields."""
+    pcb = _split_board(
+        tmp_path, _segment("+3V3", "B.Cu", 10, -1, 10, 11),
+        extra=_segment("SCL", "F.Cu", 10, -1, 10, 11)
+        + _segment("FAR", "F.Cu", 1, 0.8, 2, 0.8))
+    tried = _tried(pcb)
+    assert set(tried) == {("track", "B.Cu"), ("track", "F.Cu"),
+                          ("via_jumper", "F.Cu")}
+    assert tried["track", "B.Cu"]["by"][0] == "+3V3"
+    assert "SCL" not in tried["track", "B.Cu"]["by"]
+    for how in ("track", "via_jumper"):
+        assert "SCL" in tried[how, "F.Cu"]["by"]
+        assert "+3V3" not in tried[how, "F.Cu"]["by"]
+    assert {t["why"] for t in tried.values()} == {"blocked"}
+
+    before = sha(pcb)
+    cp = run_cli("--pcb", str(pcb), "--repair")
+    assert cp.returncode == 1, cp.stdout + cp.stderr
+    assert sha(pcb) == before
+    (v,) = json.loads(cp.stdout)["violations"]
+    assert v["kind"] == "plane_split_unrepairable"
+    assert "no legal same-layer bridge or via jumper; on B.Cu" in v["msg"]
+    assert "+3V3" in v["msg"] and "SCL" in v["msg"]
+    assert [t["layer"] for t in v["tried"]] == ["B.Cu", "F.Cu", "F.Cu"]
+
+
+def test_no_bridge_names_a_rule_area_and_the_board_edge(tmp_path):
+    body = (_fill_zone("GND", "B.Cu", 1, 1, 8, 9)
+            + _fill_zone("GND", "B.Cu", 12, 1, 19, 9)
+            + _bpad("P1", "GND", 4, 5) + _bpad("P2", "GND", 16, 5)
+            + _keepout("B.Cu", 9.5, -1, 10.5, 11)
+            + _keepout("F.Cu", 9.5, -1, 10.5, 11))
+    tried = _tried(_synth_pcb(tmp_path, "koBoth", body))
+    assert set(tried["track", "B.Cu"]["by"]) == {"a rule area",
+                                                 "the board edge"}
+    none = tried["track", "F.Cu"]      # pads on B.Cu only
+    assert none["why"] == "no_copper" and "has no copper" in none["text"]
+    assert "a rule area" in tried["via_jumper", "F.Cu"]["by"]
+
+
+def test_no_bridge_tells_a_narrow_piece_from_a_covered_one(tmp_path):
+    """No via fits: on one board the piece is a 0.2 mm sliver, on the other
+    a track on the far side runs under all of it."""
+    wall = _segment("+3V3", "B.Cu", 10, -1, 10, 11)
+    left = _fill_zone("GND", "B.Cu", 1, 1, 8, 9) + _bpad("P1", "GND", 4, 5)
+    sliver = (left + _fill_zone("GND", "B.Cu", 14, 1, 14.2, 9)
+              + _bpad("P2", "GND", 14.1, 5) + wall)
+    t = _tried(_synth_pcb(tmp_path, "sliver", sliver))["via_jumper", "B.Cu"]
+    assert (t["why"], t["by"]) == ("no_room", []) and "too narrow" in t["text"]
+    assert t["piece"][0] == pytest.approx(14.1, abs=0.1)
+    covered = (left + _fill_zone("GND", "B.Cu", 12, 1, 19, 9)
+               + _bpad("P2", "GND", 16, 5) + wall
+               + _segment("VBUS", "F.Cu", 15.5, 0, 15.5, 10, w=8))
+    t = _tried(_synth_pcb(tmp_path, "covered", covered))["via_jumper", "B.Cu"]
+    assert (t["why"], t["by"]) == ("blocked", ["VBUS"])
+    assert t["piece"][0] > 12
+
+
 # ============================================================ rf4 mutant truth
 
 def test_rf4_mutant_detection_truth():

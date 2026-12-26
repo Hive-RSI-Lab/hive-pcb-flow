@@ -90,7 +90,10 @@ with the repo venv python. Keep output ASCII.
   gate, but a strict gate (`verify_release`, `dfm_release`) fails on it, and
   an attestation naming it reads invalid. A waiver that carries `pos`
   matches only within 0.01 mm of it, so a finding that moved after a
-  re-route kills that waiver even on the right net. Remove the entry or
+  re-route kills that waiver even on the right net. For a `pour_neckdown`,
+  copy the finding's `split`, `neck_mm` and `current_a` instead of `pos`: the
+  waiver then follows the neck between those parts, and dies when it gets
+  narrower or has to carry more. Remove the entry or
   re-approve it against the current finding; don't copy old waivers forward
   unchecked. `waivers_not_release_ready` lists entries the release gate would
   refuse for a missing `artifact`, `checker_version` or `expires`:

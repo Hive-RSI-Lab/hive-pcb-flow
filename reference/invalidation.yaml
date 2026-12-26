@@ -86,6 +86,8 @@ artifact_kinds:
   waivers:     {path: "reports/verify-waivers.json", norm: json_canonical}
   # the place gate's own sidecar (gate.py WAIVER_SIDECARS, 2026-10-05)
   place_waivers: {path: "reports/place-waivers.json", norm: json_canonical}
+  # the dfm gates' own (2026-12-26)
+  dfm_waivers: {path: "reports/dfm-waivers.json", norm: json_canonical}
   gerbers:     {path: "fab/{board}_gerbers.zip", norm: gerber_design}
   bom:         {path: "fab/BOM.csv", norm: text_eol}
   bom_full:    {path: "fab/BOM-full.csv", norm: text_eol}
@@ -95,7 +97,7 @@ artifact_kinds:
 # T7): erc reads the schematic + project severities; drc gates read the board,
 # the schematic (parity), the project rules and the DRU; place reads the
 # board + its sidecars (gate.py takes constraints/decoupling from the board's
-# own directory; verify and place each honor their waiver sidecar, and
+# own directory; verify, place and dfm each honor their waiver sidecar, and
 # power_route honors verify's); verify also
 # reads the netlist (or exports one from the schematic when there is none), the
 # project and custom rules, the part records (kicad/parts.json, parts/), the
@@ -114,11 +116,11 @@ gate_inputs:
   verify:     [pcb, sch, pro, dru, netlist, constraints, decoupling, parts, parts_dir, power_tree, waivers, bom, bom_full, cpl]
   sim:        [sims]
   sim_due:    [sch, sims]
-  dfm:        [pcb, sch, parts]
+  dfm:        [pcb, sch, parts, dfm_waivers]
   # U2 release-context strict gates: same tools, same inputs - a stale input
   # invalidates the strict result exactly like the exploratory one.
   verify_release: [pcb, sch, pro, dru, netlist, constraints, decoupling, parts, parts_dir, power_tree, waivers, bom, bom_full, cpl]
-  dfm_release:    [pcb, sch, parts]
+  dfm_release:    [pcb, sch, parts, dfm_waivers]
 
 # Edit-class taxonomy -> what an edit of that class makes stale.
 #   mutates          artifacts the edit itself rewrites (the new truth - NOT

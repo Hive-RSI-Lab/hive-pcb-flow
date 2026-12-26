@@ -385,3 +385,59 @@ regulators:
       279330d35424cc3bba166755f52de918d296eec19b290ad0f1e19e9161d3b11e.
       Read 2026-12-26.
     verified: true
+  - match: '^LM5017(?!\d)'
+    vref: 1.225
+    tol: 0.0205
+    source: >-
+      TI SNVS783K (LM5017), p. 5, 6.5 Electrical Characteristics: 'VFB FB
+      regulation level 1.2 1.225 1.25 V'. URL
+      https://www.ti.com/lit/ds/symlink/lm5017.pdf sha256
+      96c85987a80fe6bcc15f6a55ccb6be3e7f9f2cf2f4180f0079bf70ee2d61f9bf.
+      Read 2026-12-26.
+    verified: true
+  - match: '^AP64350(?!\d)'
+    vref: 0.8
+    tol: 0.01
+    source: >-
+      Diodes DS41976 Rev. 5-2 (AP64350), p. 5, 'VFB Feedback Voltage CCM 792
+      800 808 mV'. URL https://www.diodes.com/assets/Datasheets/AP64350.pdf
+      sha256 bb9aa134375fc5b87433141e477aff20aee1a8766d922c6d9b9ace1f56539f48.
+      Read 2026-12-26.
+    verified: true
+  - match: '^LMR33630(?!\d)'
+    vref: 1.0
+    tol: 0.015
+    source: >-
+      TI SNVSAN3F (LMR33630), p. 7, 'VFB Feedback voltage; ADJ option 0.985 1
+      1.015 V'. URL https://www.ti.com/lit/ds/symlink/lmr33630.pdf sha256
+      3b0920a4e56a0b3f5f214a6317d3c06cff6e541e5054024adc31c30acc50c04a.
+      Read 2026-12-26.
+    verified: true
+  - match: '^TPS61023(?!\d)'
+    vref: 0.595
+    tol: 0.0253
+    source: >-
+      TI SLVSF14B (TPS61023), p. 5, 'VREF Reference voltage at the FB pin, PWM
+      mode 580 595 610 mV'; at light load (PFM) it is 601 mV typical, inside
+      that band. URL https://www.ti.com/lit/ds/symlink/tps61023.pdf sha256
+      7eab2b80493cb384f63e5fee8b70f5d33950c63b17fd2f37e66c01fa44a9eaf7.
+      Read 2026-12-26.
+    verified: true
+  - match: '^TPS54360(?!\d)'
+    vref: 0.8
+    tol: 0.01
+    source: >-
+      TI SLVSBB4G (TPS54360), p. 7, 'Voltage reference 0.792 0.8 0.808 V'. URL
+      https://www.ti.com/lit/ds/symlink/tps54360.pdf sha256
+      c2743e51e9f180e3efd7afb2ce1ac792906576207f4e318f9b6075f3ab5c56a8.
+      Read 2026-12-26.
+    verified: true
+  - match: '^LMR16006(?!\d)'
+    vref: 0.765
+    tol: 0.0236
+    source: >-
+      TI SNVSA24 (LMR16006), p. 5, 'VFB Feedback voltage 0.747 0.765 0.782 V'.
+      URL https://www.ti.com/lit/ds/symlink/lmr16006.pdf sha256
+      6a7945205357cafb3ee494b0de099cc32ce1cb1fcd270d8b5c2e44490c098a2c.
+      Read 2026-12-26.
+    verified: true

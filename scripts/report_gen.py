@@ -555,6 +555,11 @@ def waiver_item(w: dict, reason_cap: int | None = None) -> str:
             where.append(f"at ({float(pos[0]):g}, {float(pos[1]):g}) mm")
         except (TypeError, ValueError, IndexError, KeyError):
             where.append(f"at {pos}")
+    split = w.get("split")
+    if isinstance(split, list):
+        where.append("between " + " and ".join(
+            ", ".join(map(str, s)) if isinstance(s, list) else str(s)
+            for s in split))
     head = r"\textbf{" + latex_escape(fires) + "}"
     if where:
         head += " on " + latex_escape(", ".join(where))

@@ -1,7 +1,7 @@
 """rules_gen on a dense 2-layer power board (lite-main, hifi-receiver-2):
 plane_fed rails sized for their taps, neck-down rules where a power net meets
 pads narrower than its width, and power-class clearance no wider than the
-pins. Pure tests on a synthetic board file; no KiCad needed."""
+pins. Tests on a synthetic board file; only the last one needs KiCad."""
 from __future__ import annotations
 
 import json
@@ -17,7 +17,9 @@ SCRIPTS = SKILL / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 import check_current  # noqa: E402
+import env  # noqa: E402
 import geom  # noqa: E402
+import kc  # noqa: E402
 import rules_gen  # noqa: E402
 
 CAP = yaml.safe_load((SKILL / "reference" / "jlc_capabilities.yaml")
@@ -327,8 +329,9 @@ def _parse_clearance_rules(text):
 
 def test_class_clearance_rules_layers_and_skips():
     """A class only above the inner floor gets an inner-layer rule (the
-    outer floor already holds it); Default, classes at or under Default and
-    rules_gen's own HV classes (their aiee_hv_* rules carry them) get none."""
+    outer floor already holds it); a Default at the floor, classes at or
+    under it and rules_gen's own HV classes (their aiee_hv_* rules carry
+    them) get none."""
     cap = yaml.safe_load((SKILL / "reference" / "jlc_capabilities.yaml")
                          .read_text("utf-8"))["design_rules"]["4layer_2oz"]
     cls = [{"name": "Default", "clearance": 0.1016},
@@ -349,6 +352,42 @@ def test_class_clearance_rules_layers_and_skips():
         rules_gen.pro_classes({}, report["classes"], CAP), CAP) == ([], [])
 
 
+def test_default_class_wider_than_the_floor_gets_a_rule():
+    """Every class at 0.2 over a 0.127 floor, Default included, was graded
+    and poured at 0.127: no class was wider than Default, so none got a rule."""
+    only = [{"name": "Default", "clearance": 0.2}]
+    rules, _ = rules_gen.class_clearance_rules(only, CAP)
+    assert [(r.name, r.minv, r.layer, r.condition) for r in rules] == [
+        ("aiee_netclass_clr_Default", 0.2, None, "A.hasNetclass('Default')")]
+
+    # an equal class needs its own rule (hasNetclass('Default') does not
+    # match its nets); Default comes first so wider classes win
+    cls = only + [{"name": "Amp", "clearance": 0.2},
+                  {"name": "Mid", "clearance": 0.15},
+                  {"name": "Wide", "clearance": 0.3},
+                  {"name": "Floor", "clearance": 0.127}]
+    rules, facts = rules_gen.class_clearance_rules(cls, CAP)
+    assert [f["netclass"] for f in facts] == ["Mid", "Default", "Amp", "Wide"]
+    floor = [rules_gen.Rule("aiee_clearance_floor", "clearance", 0.127)]
+    cls_of = {"A": "Default", "B": "Default", "P1": "Amp", "P2": "Amp",
+              "M1": "Mid", "M2": "Mid", "W": "Wide",
+              "F1": "Floor", "F2": "Floor"}
+
+    def gap(a, b):
+        return _clearance_for(floor + rules, cls_of, a, b, "F.Cu")
+    assert gap("A", "B") == gap("P1", "P2") == gap("M1", "A") == 0.2
+    assert gap("A", "W") == 0.3
+    assert gap("M1", "M2") == 0.15
+    assert gap("F1", "F2") == 0.127
+
+    # the Default --pro writes on any fab row is not a designer's choice
+    rows = yaml.safe_load((SKILL / "reference" / "jlc_capabilities.yaml")
+                          .read_text("utf-8"))["design_rules"]
+    for cap in rows.values():
+        assert rules_gen.class_clearance_rules(
+            rules_gen.pro_classes({}, [], cap), cap) == ([], [])
+
+
 def test_layer_count_comes_from_the_board_when_not_given(tmp_path, capsys):
     """Without --layers a 10-layer card got the 4-layer stackup's pair widths."""
     inner = " ".join(f'({4 + 2 * i} "In{i + 1}.Cu" signal)' for i in range(8))
@@ -365,3 +404,128 @@ def test_layer_count_comes_from_the_board_when_not_given(tmp_path, capsys):
     assert stackup("--pcb", str(pcb)) == "JLC10161H-2116"
     assert stackup("--stackup", "JLC06161H-3313") == "JLC06161H-3313"
     assert stackup() == "JLC04161H-1080B"
+
+
+def _zone(net_no, net, layer, name, clr, pts="(xy 0 0) (xy 30 0) (xy 30 30) (xy 0 30)"):
+    return (f'  (zone (net {net_no}) (net_name "{net}") (layer "{layer}") '
+            f'(name "{name}") (connect_pads (clearance {clr})) '
+            f'(min_thickness 0.2)\n    (polygon (pts {pts})))\n')
+
+
+def _board(tmp_path, zones, default_clr):
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text(PCB.replace("  (gr_rect", zones + "  (gr_rect"),
+                   encoding="utf-8")
+    default = {**rules_gen.default_class(CAP), "clearance": default_clr}
+    pcb.with_suffix(".kicad_pro").write_text(json.dumps({"net_settings": {
+        "classes": [default], "netclass_patterns": []}}), encoding="utf-8")
+    return pcb
+
+
+def _run(pcb, capsys, *extra):
+    dru = pcb.with_suffix(".kicad_dru")
+    assert rules_gen.main(["--layers", "2", "--pcb", str(pcb),
+                           "--out-dru", str(dru), *extra]) == 0
+    return json.loads(capsys.readouterr().out), dru.read_text("utf-8")
+
+
+def test_a_pour_keeps_its_own_wider_gap(tmp_path, capsys):
+    """#2358: a pour set to 0.3 mm filled at the class or floor gap. Now it
+    has a rule on its own net, name and layer; the wider of pour and class
+    is written last, so it wins."""
+    pcb = _board(tmp_path, _zone(3, "GND", "B.Cu", "PLANE", 0.3)
+                 + _zone(3, "GND", "F.Cu", "PLANE", 0.15), 0.2)
+    out, text = _run(pcb, capsys)
+    assert [(f["name"], f["layer"], f["clearance_mm"])
+            for f in out["zone_clearance_rules"]] == [
+        ("PLANE", "F.Cu", 0.15), ("PLANE", "B.Cu", 0.3)]
+    assert out["zone_clearance_overridden"] == []
+    assert ("(condition \"A.Type == 'Zone' && A.NetName == 'GND' "
+            "&& A.Name == 'PLANE'\")") in text
+    names = out["rule_names"]
+    assert names.index("aiee_clearance_floor") \
+        < names.index("aiee_zone_clr_PLANE_F_Cu") \
+        < names.index("aiee_netclass_clr_Default") \
+        < names.index("aiee_zone_clr_PLANE_B_Cu")
+    # a second run writes the same file: none of it is taken for a hand rule
+    assert _run(pcb, capsys)[1] == text
+
+
+def test_kicads_own_half_mm_is_no_request(tmp_path, capsys):
+    """0.5 mm is what KiCad gives a pour nobody set; it counts when the
+    constraints say it."""
+    pcb = _board(tmp_path, _zone(3, "GND", "B.Cu", "PLANE", 0.5), 0.127)
+    out, _ = _run(pcb, capsys)
+    assert out["zone_clearance_rules"] == []
+    assert [z["layers"] for z in out["zone_clearance_overridden"]] == [["B.Cu"]]
+    con = tmp_path / "c.json"
+    con.write_text(json.dumps({"planes": [
+        {"layer": "B.Cu", "net": "GND", "clearance": 0.5}]}), "utf-8")
+    out, _ = _run(pcb, capsys, "--constraints", str(con))
+    assert [f["clearance_mm"] for f in out["zone_clearance_rules"]] == [0.5]
+    assert out["zone_clearance_overridden"] == []
+
+
+def test_a_raised_default_survives_a_pro_run(tmp_path, capsys):
+    """#2358: --pro put Default back to its own figure on every run."""
+    pcb = _board(tmp_path, "", 0.2)
+    pro = pcb.with_suffix(".kicad_pro")
+
+    def default(new=None):
+        d = json.loads(pro.read_text("utf-8"))
+        cl = next(c for c in d["net_settings"]["classes"]
+                  if c["name"] == "Default")
+        if new:
+            cl["clearance"] = new
+            pro.write_text(json.dumps(d), "utf-8")
+        return cl["clearance"]
+
+    # nothing says who wrote 0.2 (KiCad's new-project figure): reset, said
+    out, _ = _run(pcb, capsys, "--pro", str(pro))
+    own = default()
+    assert own < 0.2 and out["default_clearance_kept"] is None
+    assert any("Default net class was at 0.2 mm" in w for w in out["warnings"])
+    # raised after a run: kept, now and on the run after
+    default(0.25)
+    for _ in range(2):
+        out, text = _run(pcb, capsys, "--pro", str(pro))
+        assert default() == 0.25 and out["default_clearance_kept"] == 0.25
+        assert "aiee_netclass_clr_Default" in text
+
+
+def test_the_briefs_limits_raise_the_floors(tmp_path, capsys):
+    """#2358: a brief's 6 mil gap and track are the floors, in the rules and
+    in --check-dru; one under the fab's is a warning and changes nothing."""
+    pcb = _board(tmp_path, "", 0.127)
+    con = tmp_path / "c.json"
+    con.write_text(json.dumps({"layout_limits": {
+        "clearance_mm": 0.153, "track_width_mm": 0.16}}), "utf-8")
+    _, plain = _run(pcb, capsys)
+    old = tmp_path / "old.kicad_dru"
+    old.write_text(plain, "utf-8")
+    out, text = _run(pcb, capsys, "--constraints", str(con))
+    assert "(constraint clearance (min 0.1530mm))" in text
+    assert "(constraint track_width (min 0.1600mm))" in text
+    chk = ["--layers", "2", "--constraints", str(con), "--check-dru"]
+    assert rules_gen.main([*chk, str(pcb.with_suffix(".kicad_dru"))]) == 0
+    assert rules_gen.main([*chk, str(old)]) == 1
+    capsys.readouterr()
+    con.write_text(json.dumps({"layout_limits": {"clearance_mm": 0.05}}),
+                   "utf-8")
+    out, text = _run(pcb, capsys, "--constraints", str(con))
+    assert text == plain
+    assert any("under the fab's" in w for w in out["warnings"])
+
+
+@pytest.mark.skipif(env.find_kicad_cli() is None, reason="needs kicad-cli")
+def test_kicad_fills_a_pour_at_its_own_gap(tmp_path, capsys):
+    """The rule in KiCad itself: refill, then no pad within 0.3 mm of the
+    pour, and pads nearer than 0.31 (the gap is the rule's, not wider)."""
+    pcb = _board(tmp_path, _zone(3, "GND", "F.Cu", "PLANE", 0.3), 0.127)
+    _run(pcb, capsys)
+    kc.run_drc(env.find_kicad_cli(), pcb, refill=True, save_board=True)
+    bg = geom.BoardGeom.from_file(pcb)
+    fill = bg.zone_fill("GND", "F.Cu")
+    gaps = [p.poly.distance(fill) for p in bg.pads_of(layer="F.Cu")
+            if p.net != "GND"]
+    assert gaps and 0.295 <= min(gaps) <= 0.31, gaps

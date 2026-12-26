@@ -4853,3 +4853,186 @@ def test_a_pptc_with_no_vmax_field_is_rated_from_its_extraction(tmp_path):
     assert _errors(p) == [] and _rowless_nj(p, "F1") == []
     # with no extraction the hold current alone still judges it (no Vmax)
     assert _errors(run("c", 20, {})) == []
+
+
+# ------------------------------ a regulator's worst case on its rail (#1595)
+
+def _load(abs_max=None, rec=None, ptype="power_in"):
+    """An IC on a rail: pin 1 its supply, pin 2 ground."""
+    row = {"param": "Supply voltage VDD", "unit": "V"}
+    rows = [{**row, "value": abs_max}] if abs_max else []
+    if rec:
+        rows.append({"param": "Recommended supply voltage VDD", "unit": "V",
+                     "value": rec})
+    return {"mpn": "TESTLOAD", "pinout": [
+        {"pin": "1", "name": "VDD", "type": ptype},
+        {"pin": "2", "name": "GND", "type": "ground"}],
+        "abs_max": rows}
+
+
+def _win_ws(tmp_path, load, tol="1%", at="+3V3", more=(), gnd="GND"):
+    """AP63200 with 100k / 32k (3.3 V) on +3V3 and U5 on net `at`. 1 %
+    resistors make 3.22-3.38 V, 5 % ones 3.03-3.60 V."""
+    fps = [("U4", "C9", _buck_pads("FB_DIV")),
+           ("R1", "C1", {"1": "+3V3", "2": "FB_DIV"}, "R_0402", f"100k {tol}"),
+           ("R2", "C2", {"1": "FB_DIV", "2": "GND"}, "R_0402", f"32k {tol}"),
+           ("U5", "C7", {"1": at, "2": gnd}), *more]
+    return _ws(tmp_path, fps, {"C9": _fixed_buck("AP63200WU-7", **ADJ),
+                               "C7": load})
+
+
+def _worst(p):
+    return [(v["kind"], v["severity"], v["pin"]) for v in p["violations"]
+            if v.get("scenario") == "U4 worst case"]
+
+
+OVER, OUTSIDE = "rating_over_voltage", "rating_outside_recommended"
+
+
+@pytest.mark.parametrize("load,tol,want", [
+    (_load(3.5), "5%", [(OVER, "error", "U5.1")]),
+    (_load(3.5), "1%", []),
+    (_load(4.0, "3.0 to 3.5"), "5%", [(OUTSIDE, "warning", "U5.1")]),
+    (_load(4.0, "3.1 to 3.7"), "5%", [(OUTSIDE, "warning", "U5.1")]),
+    (_load(4.0, "3.1 to 3.7"), "1%", []),
+    # an input's recommended minimum is a level, not a supply it needs
+    (_load(4.0, "3.1 to 3.7", ptype="input"), "5%", []),
+    # both ends out: told once, at the worse one
+    (_load(3.5, "3.1 to 3.4"), "5%", [(OVER, "error", "U5.1")]),
+], ids=["over-abs", "within-abs", "over-rec", "under-rec", "within-rec",
+        "input-low", "both"])
+def test_a_regulators_worst_case_is_held_to_what_it_feeds(tmp_path, load, tol,
+                                                          want):
+    p = _run(_win_ws(tmp_path, load, tol))
+    assert _worst(p) == want
+    assert _out_errs(p) == []       # 3.3 V is what it makes
+    w, = p["regulator_windows"]
+    assert (w["ref"], w["net"], w["judged"]) == ("U4", "+3V3", ["U5.1"])
+    assert w["min"] < 3.3 < w["max"]
+
+
+def test_the_worst_case_message_names_the_regulator_and_both_figures(tmp_path):
+    v, = [v for v in _run(_win_ws(tmp_path, _load(3.5), "5%"))["violations"]
+          if v.get("scenario")]
+    assert v["refs"] == ["U5"] and v["net"] == "+3V3"
+    assert v["limit_v"] == 3.5
+    assert v["net_v"] == v["bound_v"][1] == pytest.approx(3.599, abs=0.002)
+    assert "U4 can put" in v["msg"] and "3.5 V" in v["msg"]
+
+
+def test_a_part_the_stated_volts_break_is_told_once(tmp_path):
+    p = _run(_win_ws(tmp_path, _load(3.2), "5%"))
+    assert [v["pin"] for v in p["violations"] if v["kind"] == OVER] == ["U5.1"]
+    assert _worst(p) == []
+
+
+def test_the_worst_case_reaches_a_part_past_a_bead(tmp_path):
+    bead = [("FB1", "C6", {"1": "+3V3", "2": "VDDA"}, "L_0603", "600R"),
+            ("C5", "C2", {"1": "VDDA", "2": "GND"}, "C_0402", "100n")]
+    p = _run(_win_ws(tmp_path, _load(3.5), "5%", at="VDDA", more=bead))
+    assert _worst(p) == [(OVER, "error", "U5.1")]
+
+
+def test_a_part_with_a_lifted_ground_is_not_judged_at_the_window(tmp_path):
+    p = _run(_win_ws(tmp_path, _load(3.5), "5%", gnd="-5V"))
+    assert _worst(p) == [] and p["regulator_windows"][0]["judged"] == []
+
+
+def test_a_trim_range_over_a_rating_only_warns(tmp_path):
+    """RV1 can be set to give more than 3.5 V; whoever sets it decides."""
+    fps = [("U4", "C9", _buck_pads("FB_DIV")),
+           _r("R1", "+3V3", "TR", "91k"),
+           ("RV1", "C4", {"1": "TR", "2": "FB_DIV", "3": "FB_DIV"},
+            "Potentiometer_Bourns_3296W", "20k"), _bot(),
+           ("U5", "C7", {"1": "+3V3", "2": "GND"})]
+    p = _run(_ws(tmp_path, fps, {"C9": _fixed_buck("AP63200WU-7", **ADJ),
+                                 "C7": _load(3.5)}))
+    assert _worst(p) == [(OVER, "warning", "U5.1")]
+
+
+def test_an_unverified_vref_only_warns(tmp_path, monkeypatch):
+    real = cr.divider_findings
+
+    def unverified(*a, **k):
+        out = real(*a, **k)
+        for x in a:
+            if isinstance(x, dict):
+                for w in x.get("windows") or []:
+                    w["vref_verified"] = False
+        return out
+    monkeypatch.setattr(cr, "divider_findings", unverified)
+    p = _run(_win_ws(tmp_path, _load(3.5), "5%"))
+    assert _worst(p) == [(OVER, "warning", "U5.1")]
+
+
+@pytest.mark.parametrize("mpn,vref", [
+    ("LM5017MRX/NOPB", 1.225), ("AP64350SP-13", 0.8), ("LMR33630ADDAR", 1.0),
+    ("TPS61023DRLR", 0.595), ("TPS54360DDAR", 0.8), ("LMR16006XDDCR", 0.765)])
+def test_the_vref_table_knows_the_regulators_on_our_boards(tmp_path, mpn, vref):
+    """10k over 10k makes twice Vref, so on +12V each is a wrong output."""
+    p = _run(_adj_ws(tmp_path, "+12V", "10k", "10k", mpn))
+    e, = _out_errs(p)
+    assert e["limit_v"] == pytest.approx(2 * vref, abs=0.01)
+
+
+# ------------------------------ a resistor to a line nothing states (#1595)
+
+def _assumed(p):
+    return [(v["refs"], v["severity"], v["assumed_v"])
+            for v in p["violations"] if "assumed_v" in v]
+
+
+def _far_ws(tmp_path, volts, val="47k", fp="R_0603", more=(), ic="U5"):
+    """R1 from VBUS to /EN, which goes on to an IC with no extraction."""
+    ws = _ws(tmp_path, [("R1", "C1", {"1": "VBUS", "2": "/EN"}, fp, val),
+                        (ic, "", {"1": "/EN", "2": "GND"}), *more], {})
+    c = tmp_path / "c.json"
+    c.write_text(json.dumps({"voltages": [{"net": "VBUS", "voltage": volts}]}))
+    return ws, c
+
+
+@pytest.mark.parametrize("volts,fp,val,bad", [
+    (72, "R_0603", "47k", True),        # 96 % of 75 V
+    (57, "R_0603", "47k", False),       # 76 %
+    (72, "R_0805", "47k", False),       # 150 V
+    (90, "R_0603", "47k", True),        # over it: still an assumed voltage
+    (72, "R_0603", "10R", False),       # in series with what it feeds
+], ids=["near", "below-80", "bigger", "over", "series"])
+def test_a_resistor_to_an_unstated_line_is_judged_at_the_rail(
+        tmp_path, volts, fp, val, bad):
+    p = _run(*_far_ws(tmp_path, volts, val, fp))
+    assert _assumed(p) == ([(["R1"], "warning", volts)] if bad else [])
+
+
+def test_a_string_of_resistors_shares_the_volts(tmp_path):
+    """400 V over four equal 1206s is 100 V each, half their rating."""
+    nets = ["VBUS", "/A", "/B", "/C", "GND"]
+    fps = [(f"R{i + 1}", "C1", {"1": a, "2": b}, "R_1206", "1M")
+           for i, (a, b) in enumerate(zip(nets, nets[1:]))]
+    c = tmp_path / "c.json"
+    c.write_text(json.dumps({"voltages": [{"net": "VBUS", "voltage": 400}]}))
+    assert _assumed(_run(_ws(tmp_path / "a", fps, {}), c)) == []
+    # with the top one 10M it takes 308 V of the 400
+    fps[0] = ("R1", "C1", {"1": "VBUS", "2": "/A"}, "R_1206", "10M")
+    p = _run(_ws(tmp_path / "b", fps, {}), c)
+    (refs, sev, v), = _assumed(p)
+    assert refs == ["R1"] and sev == "warning"
+    assert v == pytest.approx(400 * 10 / 13, abs=0.5)
+
+
+def test_a_line_with_a_known_range_is_judged_at_the_range(tmp_path):
+    """U5 drives /EN between its 0 V and 3.3 V rails; a 72 V pull-up there
+    sees 72 V at most, and a stated 60 V on the line leaves 12 V."""
+    ws, c = _far_ws(tmp_path, 72)
+    c.write_text(json.dumps({"voltages": [{"net": "VBUS", "voltage": 72},
+                                          {"net": "/EN", "voltage": 60}]}))
+    assert _assumed(_run(ws, c)) == []
+    drv = {"mpn": "TESTDRV", "pinout": [
+        {"pin": "1", "name": "OUT", "type": "output"},
+        {"pin": "2", "name": "GND", "type": "ground"},
+        {"pin": "3", "name": "VDD", "type": "power_in"}]}
+    ws = _ws(tmp_path / "b", [
+        ("R1", "C1", {"1": "VBUS", "2": "/EN"}, "R_0603", "47k"),
+        ("U5", "C7", {"1": "/EN", "2": "GND", "3": "+3V3"})], {"C7": drv})
+    c.write_text(json.dumps({"voltages": [{"net": "VBUS", "voltage": 72}]}))
+    assert _assumed(_run(ws, c)) == [(["R1"], "warning", 72)]

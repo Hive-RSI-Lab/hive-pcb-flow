@@ -629,26 +629,28 @@ def test_null_hash_is_binding(tmp_path):
     assert any("input parts" in p for p in v["problems"])
 
 
-def test_attestation_predating_place_waivers_kind(tmp_path):
+@pytest.mark.parametrize("kind", ["place_waivers", "dfm_waivers"])
+def test_attestation_predating_a_waiver_kind(tmp_path, kind):
     """place_waivers joined invalidation.yaml after boards were attested
-    (2026-10-05). An attestation that does not bind it stays valid while the
-    board has no place-waivers.json, and is invalid once one appears."""
+    (2026-10-05), and so did dfm_waivers (2026-12-26). An attestation that
+    does not bind it stays valid while the board has no such file, and is
+    invalid once one appears."""
     ws = green_ws(tmp_path)
     att, _ = releaselib.build(ws)
-    assert "place_waivers" in att["inputs"]
+    assert kind in att["inputs"]
     att = {k: v for k, v in att.items() if k != "attestation_sha256"}
     att["inputs"] = {k: v for k, v in att["inputs"].items()
-                     if k != "place_waivers"}
+                     if k != kind}
     att["input_paths"] = {k: v for k, v in att["input_paths"].items()
-                          if k != "place_waivers"}
+                          if k != kind}
     att["attestation_sha256"] = releaselib.seal(att)
     releaselib.write_attestation(ws, att)
     assert releaselib.verify(ws)["valid"], releaselib.verify(ws)["problems"]
-    (ws / "reports" / "place-waivers.json").write_text(
+    (ws / "reports" / f"{kind.replace('_', '-')}.json").write_text(
         '{"waivers": []}', encoding="utf-8")
     v = releaselib.verify(ws)
     assert not v["valid"]
-    assert "input place_waivers: not bound by the attestation" \
+    assert f"input {kind}: not bound by the attestation" \
         in v["problems"]
 
 

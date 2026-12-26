@@ -289,6 +289,17 @@ What moved where:
   a 0.2 mm class was graded at 0.127. It reads the classes `--pro` writes,
   else the `.kicad_pro` beside the board, and lists zones whose own
   clearance a rule still overrides (#1563, `tests/test_rules_gen_board.py`).
+  A Default class set wider than the one `--pro` writes gets a rule too,
+  and so does every class above the floor beside it: a board with all its
+  classes at 0.2 mm got no rule, and its pours filled at 0.127.
+  A pour set wider than the floor gets a rule on its net, name and layer,
+  sorted in with the class rules so the wider of the two wins; before, a
+  pour asking for 0.3 mm filled at its class's 0.2. KiCad's own 0.5 mm
+  counts only when constraints `planes` asks for it, and is listed under
+  `zone_clearance_overridden` otherwise. `--pro` keeps a Default raised by
+  hand after its last run, and constraints `layout_limits` puts a brief's
+  own smallest gap and track in the floor rules, the `.kicad_pro` and
+  `--check-dru` (#2358).
 - `zrules.layer_geometry` and `routelib.dru_barriers` read each
   `.kicad_dru` rule as its own balanced form. A rule closed inline, as
   KiCad allows, no longer runs on into the rules after it, which used to

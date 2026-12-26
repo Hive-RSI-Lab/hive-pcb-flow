@@ -13,6 +13,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -268,6 +269,47 @@ def test_add_classification(tmp_path):
     assert [e["ref"] for e in plan["add"]] == ["C99"]
     assert plan["add"][0]["pads"] == {"1": "VBUS", "2": "GND"}
     assert plan["del"] == plan["swap_same_fp"] == []
+
+
+def _open_net(tree, ref: str, pin: str) -> None:
+    """Give REF.PIN the netlist's name for a pin left open."""
+    _nets_sec(tree).append(
+        [S("net"), [S("code"), "9999"],
+         [S("name"), f"unconnected-({ref}-Pad{pin})"],
+         [S("node"), [S("ref"), ref], [S("pin"), pin],
+          [S("pintype"), "no_connect"]]])
+
+
+def _bare_open_pads(pcb: Path) -> None:
+    text = re.sub(r'\s*\(net "unconnected-[^"]*"\)', "",
+                  pcb.read_text(encoding="utf-8"))
+    pcb.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("bare", [False, True])
+def test_a_new_parts_open_pad_follows_the_boards_other_open_pads(
+        tmp_path, bare):
+    """#1772: parity refuses an unconnected-(...) name on a board of a
+    hierarchical schematic and wants it on a flat one's."""
+    pcb = _stage(tmp_path, PD_PCB)
+    if bare:
+        _bare_open_pads(pcb)
+    tree = _load_net(PD_NET)
+    _add_comp(tree, "C99", "100nF 50V X7R", "aiee:C0603", {"1": "VBUS"})
+    _open_net(tree, "C99", "2")
+    plan = _run(pcb, _dump_net(tree, tmp_path / "m.net"), "--dry-run")["plan"]
+    assert [e["ref"] for e in plan["add"]] == ["C99"]
+    assert plan["add"][0]["pads"] == {
+        "1": "VBUS", "2": "" if bare else "unconnected-(C99-Pad2)"}
+    assert any("open pad(s) get no net" in n for n in plan["notes"]) is bare
+
+
+@pytest.mark.parametrize("sheets, named", [(1, True), (4, False)])
+def test_with_no_open_pad_to_read_the_sheet_count_decides(sheets, named):
+    model = placelib.PlaceModel(PD_PCB)
+    assert bu.open_pads_named(model, {}, sheets) is named
+    assert bu._sheet_count(PD_NET) == 1
+    assert bu._sheet_count(CA_NET) > 1
 
 
 def test_del_classification(tmp_path):
@@ -794,6 +836,23 @@ def test_rewire_apply_on_unrouted_board(tmp_path):
         == [("rewire_pad", ["C5"])]
     # re-running is a no-op: the board now matches the netlist
     assert _run(pcb, net, "--dry-run")["changes"] == 0
+
+
+@pytest.mark.smoke
+def test_a_new_parts_open_pad_is_saved_with_no_net(tmp_path):
+    pcb = _stage(tmp_path, PD_PCB)
+    _bare_open_pads(pcb)
+    tree = _load_net(PD_NET)
+    _add_comp(tree, "C99", "100nF 50V X7R", "aiee:C0603", {"1": "VBUS"})
+    _open_net(tree, "C99", "2")
+    pl = tmp_path / "p.json"
+    pl.write_text(json.dumps({"C99": {"region": [40.0, 40.0, 50.0, 50.0]}}))
+    payload = _run(pcb, _dump_net(tree, tmp_path / "m.net"),
+                   "--placements", str(pl), "--lib", str(PD_LIB))
+    assert payload["status"] == "pass"
+    assert "unconnected-(" not in pcb.read_text(encoding="utf-8")
+    fp = placelib.PlaceModel(pcb).footprints["C99"]
+    assert {p.number: p.net or "" for p in fp.pads} == {"1": "VBUS", "2": ""}
 
 
 @pytest.mark.smoke
