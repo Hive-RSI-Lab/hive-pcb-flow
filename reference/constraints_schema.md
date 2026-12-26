@@ -1175,6 +1175,13 @@ Consumers per key (script -> phase):
                 "max_length_mm": 1, "width_ratio": 1, "max_width_mm": 2,
                 "filter_ratio": 0.9, "curved": false},
 
+  // rules_gen: the smallest gap and track the brief allows, when that is
+  // wider than the fab's (a house rule, a second fab). They replace the
+  // fab's figures in the floor rules, the .kicad_pro and --check-dru. One
+  // under the fab's is a warning and the fab's stays.
+  "layout_limits": {"clearance_mm": 0.153, "track_width_mm": 0.153,
+                    "why": "the brief: 6 mil gap and track"},
+
   // verify_all: a check that does not apply to this board, by its name (an
   // unknown name is an error), with reason and approved (who and when; a
   // placeholder such as TBD or <who> <when> is not an approval).
