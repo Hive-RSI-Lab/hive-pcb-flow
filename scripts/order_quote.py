@@ -30,7 +30,8 @@ Vias under JLC's free size add the via-size option the order will need
 (`pcb.via_tier`, `spec.via_tier`). --via-fill none,epoxy prices POFV as a
 separate row. --measured-pcb replaces the table's PCB line with a figure read
 from the cart, labelled as such (`pcb.measured`). `components` is the parts at
-parts.json's price breaks, respecting each part's minimum order.
+parts.json's price breaks, respecting each part's minimum order; a line with no
+refdes is counted by its LCSC code on the board.
 
 CLI:
   order_quote.py --pcb board.kicad_pcb [--qty 5,10,30] [--assembly]
@@ -46,6 +47,7 @@ import argparse
 import json
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -262,20 +264,41 @@ def _line_assembled(ent: dict) -> bool:
     return ent.get("assembly_class", PLACED) in ASSEMBLED
 
 
-def components_cost(parts_json: Path, boards: int) -> dict:
+def _board_pieces(bg) -> dict[str, int]:
+    """{LCSC code: pieces on one board} from the code each footprint carries.
+    `LCSC` is the schematic's pick; `LCSC Part` came with the library part, so
+    a green LED drawn from the red one's footprint has the red one's code
+    there. A panel's copies (<ref>_B<n>) are one board's part."""
+    seen: dict[str, str] = {}
+    for ref, fp in bg.footprints.items():
+        if NOT_PLACED & set(fp["attrs"]):
+            continue
+        props = fp.get("props") or {}
+        code = str(props.get("LCSC") or props.get("LCSC Part") or "").strip()
+        if code:
+            seen[PANEL_REF.sub("", ref)] = code
+    return dict(Counter(seen.values()))
+
+
+def components_cost(parts_json: Path, boards: int, bg=None) -> dict:
     """The placed parts for `boards` boards at parts.json's price breaks, each
-    bought in at least its minimum order. `unpriced` lists the lines the total
-    leaves out: no price, or no refdes to count the pieces from."""
+    bought in at least its minimum order. A line with no refdes is counted by
+    its LCSC code on the board `bg`. `unpriced` lists what the total leaves
+    out: a line with no price or no count, a code only the board has."""
     data = json.loads(Path(parts_json).read_text(encoding="utf-8"))
     items = data.get("parts", data) if isinstance(data, dict) else data
     total, unpriced = 0.0, []
+    on_board = _board_pieces(bg) if bg is not None else {}
+    listed = {str(e.get("lcsc")) for e in items if isinstance(e, dict)}
     for ent in items if isinstance(items, list) else []:
         if not isinstance(ent, dict) or not _line_assembled(ent):
             continue
-        if not ent.get("refdes"):
+        each = (len(_assembled_refs(ent)) if ent.get("refdes")
+                else on_board.get(str(ent.get("lcsc"))))
+        if each is None:
             unpriced.append(ent.get("lcsc") or ent.get("mpn") or "?")
             continue
-        need = len(_assembled_refs(ent)) * boards
+        need = each * boards
         if not need:
             continue
         buy = max(need, int(ent.get("min_qty") or 1))
@@ -288,6 +311,7 @@ def components_cost(parts_json: Path, boards: int) -> dict:
             unpriced.append(ent.get("lcsc") or str(ent.get("refdes")))
             continue
         total += float(price) * buy
+    unpriced += sorted(set(on_board) - listed)
     out = {"total": round(total, 2), "boards": boards}
     if unpriced:
         out["unpriced"] = unpriced
@@ -577,7 +601,7 @@ def run(pcb: Path, qtys: list[int], finishes: list[str], colors: list[str],
                         row["total"] = round(pc["total"] + ac["total"], 2)
                         if standard and parts_json is not None:
                             comp = components_cost(parts_json,
-                                                   qty * boards_per_panel)
+                                                   qty * boards_per_panel, bg)
                             row["components"] = comp
                             row["total"] = round(row["total"] + comp["total"],
                                                  2)

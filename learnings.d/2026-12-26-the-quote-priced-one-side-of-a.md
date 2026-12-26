@@ -8,4 +8,4 @@ reference names also came out as free parts.
 Lesson: the assembly service follows from the board: castellated pads or placed
 parts on both sides make it Standard PCBA, with a setup fee and a stencil for
 each side. Keep every part on one side unless the board needs the second one.
-Triage: now L1 | target L1 | owner scripts/order_quote.py | status done | note spec.both_sides and the *_both_sides fees in jlc_pricing.yaml; components.unpriced lists lines with no refdes; tests/test_order_quote_both_sides.py
+Triage: now L1 | target L1 | owner scripts/order_quote.py | status done | note spec.both_sides and the *_both_sides fees in jlc_pricing.yaml; components.unpriced lists what the total leaves out; tests/test_order_quote_both_sides.py

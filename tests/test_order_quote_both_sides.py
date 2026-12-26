@@ -118,3 +118,57 @@ def test_a_line_without_refs_is_listed_not_free(tmp_path):
                                          "refdes": ["C1"]}]}))
     got = order_quote.components_cost(pj, 5)
     assert got["total"] == pytest.approx(5.0) and got["unpriced"] == ["C9"]
+
+
+def coded(tmp_path, codes):
+    """A two-sided board whose footprints carry `codes`: {ref: (LCSC, LCSC Part)}."""
+    refs = list(codes)
+    f = board(tmp_path, front=refs[:-1], back=refs[-1:])
+    s = f.read_text()
+    for ref, (pick, lib) in codes.items():
+        head = f'(property "Reference" "{ref}" (at 0 0)'
+        props = "".join(f'(property "{k}" "{v}" (at 0 0) (layer "F.Fab"))\n'
+                        for k, v in (("LCSC", pick), ("LCSC Part", lib)) if v)
+        assert head in s
+        s = s.replace(head, props + head)
+    f.write_text(s)
+    return f
+
+
+def lines(tmp_path, *ents):
+    pj = tmp_path / "parts.json"
+    pj.write_text(json.dumps({"parts": [{"basic": True, **e} for e in ents]}))
+    return pj
+
+
+def test_lines_without_refs_are_counted_on_the_board(tmp_path):
+    pcb = coded(tmp_path, {"C1": ("C9", ""), "C2": ("C9", "C9"), "D1": ("C7", "C8"), "C3": ("", "C9")})
+    pj = lines(tmp_path, {"lcsc": "C9", "price": 0.1}, {"lcsc": "C7", "price": 1.0},
+               {"lcsc": "C8", "price": 50.0})
+    comp = quote(pcb, pj)["matrix"][0]["components"]
+    # C9 on C1 C2 C3; D1 is the schematic's C7, not its library part's C8
+    assert comp["total"] == pytest.approx(5 * (3 * 0.1 + 1.0))
+    assert comp["unpriced"] == ["C8"]        # on the list, on no footprint
+
+
+def test_a_code_only_the_board_has_is_named(tmp_path):
+    pcb = coded(tmp_path, {"C1": ("C9", ""), "C2": ("C5", "")})
+    comp = quote(pcb, lines(tmp_path, {"lcsc": "C9", "price": 0.1}))["matrix"][0]["components"]
+    assert comp["total"] == pytest.approx(0.5) and comp["unpriced"] == ["C5"]
+
+
+def test_a_hand_placed_line_is_neither_bought_nor_missing(tmp_path):
+    pcb = coded(tmp_path, {"C1": ("C9", ""), "J1": ("C6", ""), "C2": ("C9", "")})
+    pj = lines(tmp_path, {"lcsc": "C9", "price": 0.1},
+               {"lcsc": "C6", "price": 3.0, "assembly_class": "hand_install"})
+    comp = quote(pcb, pj)["matrix"][0]["components"]
+    assert comp["total"] == pytest.approx(1.0) and "unpriced" not in comp
+
+
+def test_a_panels_copies_count_once_per_board(tmp_path):
+    pcb = coded(tmp_path, {"C1_B1": ("C9", ""), "C1_B2": ("C9", ""), "C2_B1": ("C9", ""), "C2_B2": ("C9", "")})
+    rep = order_quote.run(pcb, [3], ["ENIG"], ["green"], assembly=True, boards_per_panel=2,
+                          parts_json=lines(tmp_path, {"lcsc": "C9", "price": 0.1}))
+    assert rep["matrix"][0]["components"]["total"] == pytest.approx(2 * 6 * 0.1)
+    import geom
+    assert order_quote._board_pieces(geom.load_board(pcb)) == {"C9": 2}
