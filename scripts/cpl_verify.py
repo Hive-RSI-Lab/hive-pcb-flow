@@ -342,12 +342,19 @@ def _nearest_corners(x: float, y: float, box) -> set[int]:
     return {i for i, v in enumerate(d) if v <= min(d) + CORNER_TIE_MM}
 
 
-def _cuts_a_corner(a, b, box) -> bool:
+def _line_width(node) -> float:
+    """A drawing's line width: under `stroke`, or its own in KiCad 6."""
+    return next(iter(_nums(_kid(_kid(node, "stroke") or node, "width"))), 0.0)
+
+
+def _cuts_a_corner(a, b, box, width: float = 0.0) -> bool:
     """A short 45 degree line square to the way out from the pad field's
-    centre, so a chamfer and not a spoke or a stroke of an outline."""
+    centre, so a chamfer and not a spoke or a stroke of an outline. One no
+    longer than its own `width` prints as a square corner: it only joins two
+    strokes of an outline (EasyEDA's MSOP-8 has them 0.03 mm long)."""
     dx, dy = b[0] - a[0], b[1] - a[1]
     length = math.hypot(dx, dy)
-    if not 0 < length <= CHAMFER_MAX_MM or abs(abs(dx) - abs(dy)) > 0.3 * length:
+    if not width < length <= CHAMFER_MAX_MM or abs(abs(dx) - abs(dy)) > 0.3 * length:
         return False
     ox = (a[0] + b[0]) / 2 - (box[0] + box[2]) / 2
     oy = (a[1] + b[1]) / 2 - (box[1] + box[3]) / 2
@@ -386,7 +393,7 @@ def _silk_mark(node, side: str, box) -> tuple[float, float] | None:
             at = (sum(xs) / len(xs), sum(ys) / len(ys))
     elif head == "fp_line":
         a, b = _nums(_kid(node, "start")), _nums(_kid(node, "end"))
-        if _cuts_a_corner(a, b, box):
+        if _cuts_a_corner(a, b, box, _line_width(node)):
             at = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
     # a mark dead centre points at no corner
     return at if at and len(_nearest_corners(*at, box)) < 4 else None

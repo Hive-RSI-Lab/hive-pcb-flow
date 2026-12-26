@@ -1818,6 +1818,29 @@ def test_a_second_dot_off_pin_1_is_wrong_and_named(tmp_path):
     assert row["silk_mark"] == "wrong" and row["silk_off"] == [(0.95, -0.45)]
 
 
+# coil-driver U301 (EasyEDA MSOP-8): 0.03 mm diagonals join the outline's
+# strokes at pin 1's corner and at the last pin's.
+JOINTS = ('(fp_line (start -1.73 1.65) (end -1.72 1.66) {w} (layer "F.SilkS"))'
+          '(fp_line (start -1.7 -1.73) (end -1.72 -1.71) {w} (layer "F.SilkS"))')
+
+
+@pytest.mark.parametrize("w", ["(stroke (width 0.25) (type solid))", "(width 0.25)"],
+                         ids=["stroke", "kicad6"])
+def test_an_outlines_joint_is_not_a_mark(w, tmp_path):
+    joints = JOINTS.format(w=w)
+    assert _quad_row(tmp_path, joints)["silk_mark"] == "none"
+    assert _quad_row(tmp_path, joints + _dot(-1.61, 1.6))["silk_mark"] == "ok"
+    assert _quad_row(tmp_path, joints + _dot(1.61, -1.6))["silk_mark"] == "wrong"
+
+
+def test_a_chamfer_longer_than_its_line_width_is_still_a_mark(tmp_path):
+    """The shortest one on our boards: 0.198 mm drawn 0.15 mm wide."""
+    line = ('(fp_line (start -1.5 {y}1.36) (end -1.36 {y}1.5) '
+            '(stroke (width 0.15) (type solid)) (layer "F.SilkS"))')
+    assert _quad_row(tmp_path, line.format(y=""))["silk_mark"] == "ok"
+    assert _quad_row(tmp_path, line.format(y="-"))["silk_mark"] == "wrong"
+
+
 def test_a_usb_c_named_like_balls_is_left_alone(tmp_path):
     """eda-crossover J5: pads in rows A, B and C, but slots and not balls."""
     pads = [f'(pad "{r}{k}" smd rect (at {k * 0.5 - 2} {i * 2.0}) (size 0.3 1.1) '
