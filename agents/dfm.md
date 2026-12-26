@@ -151,8 +151,8 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
    name. `dfm_net_tie_open` is a tie whose bridge the package's copper
    lacks: re-export, and if `check_net_tie` fails with `net_tie_open`, put
    the bridge back.
-   Keep dfm waivers in their own file, `reports/dfm-waivers.json`, and pass
-   it to the gate run with `--waivers`. attest applies waivers to verify
+   Keep dfm waivers in their own file, `reports/dfm-waivers.json`: the dfm
+   gates read it by themselves. attest applies waivers to verify
    reports only (`applied` in `releaselib.py`), so a waived dfm error still
    stops the release (issue #625): fix the finding, or report it as a
    release blocker. Never put a dfm waiver in `reports/verify-waivers.json`:

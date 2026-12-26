@@ -278,6 +278,39 @@ def test_place_gate_applies_and_hashes_place_waivers(tmp_path, capsys):
     assert fresh["gates"]["place"]["changed_inputs"] == ["place_waivers"]
 
 
+@pytest.mark.parametrize("gate_name", ["dfm", "dfm_release"])
+def test_dfm_gates_apply_and_hash_dfm_waivers(tmp_path, capsys, gate_name):
+    """#1772: the dfm gates had no default waiver file. The release gate says
+    that attest does not count what it waived (#625)."""
+    ws = make_ws(tmp_path, phase="P9")
+    board = ws / "kicad" / f"{BOARD}.kicad_pcb"
+    bad = {"check": "dfm", "source": "dfm.cpl", "kind": "cpl_no_model",
+           "severity": "error", "net": None, "refs": ["J3"], "pos": None,
+           "msg": "x"}
+    report = checklib.stamp(
+        {"script": "dfm_check", "board": board.name, "status": "violations",
+         "counts": checklib.summarize([bad]), "violations": [bad]}, board)
+    assert run_gate(ws, report, gate_name=gate_name) == 1
+    capsys.readouterr()
+    side = ws / "reports" / "dfm-waivers.json"
+    side.write_text(json.dumps({"waivers": [
+        {"check": "dfm", "kind": "cpl_no_model", "net": None, "refs": ["J3"],
+         "artifact": report["input_digest"], "expires": "2099-01-01",
+         "checker_version": checklib.CHECKER_VERSION,
+         "reason": "pin 1 read from the placement preview",
+         "approved": "test 2026-12-26"}]}), encoding="utf-8")
+    assert run_gate(ws, report, gate_name=gate_name) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["waived_count"] == 1
+    assert any("#625" in str(w) for w in out.get("warnings", [])) \
+        is (gate_name == "dfm_release")
+    assert load(ws)["gates"][gate_name]["last"]["inputs"]["dfm_waivers"] \
+        == statelib.hash_artifact(side, "json_canonical")
+    side.unlink()
+    fresh = state_mod.State.load(ws / "state.json").freshness()
+    assert fresh["gates"][gate_name]["changed_inputs"] == ["dfm_waivers"]
+
+
 # ------------------------------------------ 2. set-phase names the gap
 
 def test_set_phase_warns_when_leaving_an_unrecorded_gate_phase(tmp_path):

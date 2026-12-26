@@ -2139,6 +2139,24 @@ def neck_branch(bg: geom.BoardGeom, net: str, layer: str, fill,
     return far
 
 
+SPLIT_SIDES_MAX = 8      # more sides than this name no split (see neck_split)
+
+
+def neck_split(bg: geom.BoardGeom, net: str, layer: str, fill,
+               required: float, others: dict | None) -> list | None:
+    """The parts on each side of a failing neck, as sorted lists of refs: what
+    a waiver binds to (`split`, #1772). The reported point moves with the
+    copper around it, the parts it stands between don't. A side that reaches
+    no part (stitching vias) is left out. None when fewer than two sides
+    reach one, and on a pour in more than SPLIT_SIDES_MAX pieces, where each
+    side costs one graph of the whole net."""
+    sides = _neck_sides(bg, net, layer, fill, required, others)
+    if sides is None or len(sides.keys) > SPLIT_SIDES_MAX:
+        return None
+    split = sorted(sorted(refs) for refs, _ in sides if refs)
+    return split if len(split) > 1 else None
+
+
 def _cut_cluster(bg: geom.BoardGeom, net: str, group: list):
     """Cut a cluster's barrels: (ends, touched sides, side -> refs, nodes,
     root(i))."""
@@ -3382,6 +3400,10 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
                     msg += ("; advisory: derived return-net coverage "
                             "(no declared entry; budget = max declared rail)")
                     extras["advisory"] = True
+                split = neck_split(bg, net, layer, fill, req,
+                                   others_at(amps, layer))
+                if split:
+                    extras["split"] = split
                 violations.append(violation(
                     SCRIPT, "warning" if derived else "error", pos, layer,
                     net, [], msg, SCRIPT,

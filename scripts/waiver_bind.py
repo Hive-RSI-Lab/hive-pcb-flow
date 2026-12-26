@@ -71,12 +71,13 @@ def run(args) -> dict:
     if name is None:
         raise checklib.CheckError(
             f"{args.report}: not a report of {' or '.join(RELEASE_GATE)}")
-    pcb = gate_mod.validate_report(
-        name, gate_mod.load_gates(gate_mod.DEFAULT_GATES)[name], report, None)
+    gate = gate_mod.load_gates(gate_mod.DEFAULT_GATES)[name]
+    pcb = gate_mod.validate_report(name, gate, report, None)
+    sidecar = gate_mod.WAIVER_SIDECARS[gate["tool"]]
     path = Path(args.waivers) if args.waivers \
-        else releaselib.waivers_for_input(pcb)
+        else releaselib.waivers_for_input(pcb, sidecar)
     if path is None:
-        raise checklib.CheckError(f"no reports/verify-waivers.json for {pcb}")
+        raise checklib.CheckError(f"no reports/{sidecar} for {pcb}")
     res = releaselib.bind_waivers(gate_mod.load_waivers(path), report,
                                   args.expires, set(args.rebind))
     waivers = res.pop("waivers")
@@ -102,7 +103,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--report", required=True,
                     help="verify_all or dfm_check report the waivers answer")
     ap.add_argument("--waivers", help="waiver file (default: the workspace's "
-                                      "reports/verify-waivers.json)")
+                                      "reports/verify-waivers.json, or "
+                                      "dfm-waivers.json for a dfm report)")
     ap.add_argument("--expires", required=True, metavar="YYYY-MM-DD",
                     help="date the waivers stop holding")
     ap.add_argument("--rebind", type=int, action="append", default=[],

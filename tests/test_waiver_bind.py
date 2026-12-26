@@ -184,6 +184,20 @@ def test_the_lenient_gate_counts_what_release_would_refuse(case, capsys):
     assert "at release" not in cap.err
 
 
+def test_a_dfm_report_goes_with_the_dfm_waiver_file(tmp_path):
+    """#1772: without --waivers it looked for the verify file."""
+    (tmp_path / "state.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "reports").mkdir()
+    case = Case(tmp_path)
+    case.rep["script"] = "dfm_check"
+    case.save()
+    case.file = tmp_path / "reports" / "dfm-waivers.json"
+    case.put(_wv("VBUS"))
+    assert waiver_bind.main(["--report", str(case.report),
+                             "--expires", "2099-01-01"]) == 0
+    assert set(FIELDS) <= set(case.entries()[0])
+
+
 def test_release_tools_are_the_strict_gates_tools():
     gates = gate.load_gates(gate.DEFAULT_GATES)
     assert {g["tool"] for g in gates.values() if g.get("strict")} \

@@ -183,6 +183,48 @@ def _nets_equal(a: str | None, b: str | None) -> bool:
     return norm(a) == norm(b)
 
 
+def open_pads_named(model: placelib.PlaceModel, netmap: dict[str, str],
+                    sheets: int) -> bool:
+    """Whether this board's open pads carry the netlist's `unconnected-(...)`
+    name. KiCad's parity wants the name on a flat schematic and refuses it on
+    a hierarchical one (board_init._rejects_unconnected_nets), and board_init
+    has measured which: the pads that stay show the answer. A board with no
+    open pad to read goes by the sheet count."""
+    named = bare = 0
+    for ref, fp in model.footprints.items():
+        for p in fp.pads:
+            if not p.number or not netmap.get(
+                    f"{ref}.{p.number}", "").startswith("unconnected-"):
+                continue
+            if (p.net or "").startswith("unconnected-"):
+                named += 1
+            elif not p.net:
+                bare += 1
+    return named > bare if named != bare else sheets <= 1
+
+
+def leave_open_pads_bare(plan: dict) -> int:
+    """Take the `unconnected-(...)` names out of the pads the plan writes;
+    returns how many (#1772)."""
+    n = 0
+    for entry in plan["add"] + plan["swap_new_fp"] + plan["rewire"]:
+        for num, net in entry["pads"].items():
+            if net.startswith("unconnected-"):
+                entry["pads"][num] = ""
+                n += 1
+    return n
+
+
+def _sheet_count(netlist: Path) -> int:
+    """Sheets the netlist's `(design ...)` lists; 1 when it lists none."""
+    tree = sexpdata.loads(netlist.read_text(encoding="utf-8"))
+    for sec in tree[1:]:
+        if isinstance(sec, list) and sec and str(sec[0]) == "design":
+            return max(1, sum(1 for x in sec[1:] if isinstance(x, list)
+                              and x and str(x[0]) == "sheet"))
+    return 1
+
+
 # ---------------------------------------------------------------- board side
 
 def _board_fields(pcb: Path) -> dict[str, dict]:
@@ -1770,6 +1812,12 @@ def run(argv: list[str] | None = None):
     model = placelib.PlaceModel(pcb)
     warnings: list[str] = []
     plan = build_plan(model, _board_fields(pcb), comps, netmap)
+    if not open_pads_named(model, netmap, _sheet_count(netlist)):
+        bare = leave_open_pads_bare(plan)
+        if bare:
+            plan["notes"].append(
+                f"{bare} open pad(s) get no net, like this board's other "
+                "open pads: parity refuses an unconnected-(...) name here")
 
     payload = {"script": "board_update", "status": "pass",
                "board": str(pcb), "netlist": str(netlist),
