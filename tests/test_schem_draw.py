@@ -385,6 +385,28 @@ def draw(p):
     plan = sd.load(path, _plan(tmp_path, both))
     kinds = {k: [lb["kind"] for lb in s.labels] for k, s in plan.sections.items()}
     assert kinds["a"] == ["hierarchical_label"] and kinds["b"] == ["label"]
+    plan = sd.load(path, _plan(tmp_path, both.replace('s.put("R2", (0, 0), pin="1")', 's.ic("R2", (0, 0), left="1", right="2")')))
+    assert [lb["kind"] for lb in plan.sections["b"].labels] == ["hierarchical_label"]      # a chip's pin keeps the flag
+
+
+def test_a_mosfet_with_a_source_pin_for_the_gate_drive(tmp_path):
+    s = schlib.Sheet("fet")
+    s.add_component("Connector_Generic:Conn_01x05", "Q1", "EPC2307", (101.6, 76.2))
+    s.wire_pins("Q1", {"1": "GATE", "2": "RETURN", "3": "BUS", "4": "SW", "5": "SW"})
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    path = s.save(tmp_path, readable=False)
+    text = path.read_text(encoding="utf-8")
+    for n, name in zip("12345", "GSDSS"):
+        text = text.replace(f'(name "Pin_{n}"', f'(name "{name}"')
+    path.write_text(text, encoding="utf-8")
+    plan = sd.load(path, _plan(tmp_path, """
+def draw(p):
+    s = p.section("x", "1  Switch")
+    s.put("Q1", (0, 0), pin="1")
+"""))
+    q = plan.sections["x"].parts[0]
+    assert (q.kind, q.end.net.name()) == ("nmos", "SW")                     # two pins on SW: that is the source
+    assert (q["2"].x, q["2"].y) == (q["1"].x, q["1"].y + 1) and plan.lint() == []
 
 
 def test_a_button_with_two_pins_joined_to_nothing_is_still_a_button(tmp_path):

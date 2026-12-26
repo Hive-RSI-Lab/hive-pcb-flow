@@ -237,6 +237,7 @@ _BJT = [_poly((-1.27, 1.905), (-1.27, -1.905), w=0.4), _poly((-1.27, 0.635), (1.
         _poly((-1.27, -0.635), (1.27, -2.54))]
 # control pin left at (-5.08, 0), the pin current enters at the top, both at x 1.27
 _THREE = [(-5.08, 0, 0, 3.81), (1.27, 5.08, 270, 2.54), (1.27, -5.08, 90, 2.54)]
+_KELVIN = (-5.08, -2.54, 0, 2.54)      # a second source pin, the gate drive's return, under the gate
 THREE_PIN = {
     # kind: (graphics, pin names in the order of _THREE)
     "nmos": (_MOS_BODY + _NDIO + [_NARR], ("G", "D", "S")),
@@ -627,8 +628,10 @@ class Section:
             used = {p.num for p in sym.pins} - set(half[3:])
             unit = self.plan.next_unit(sym.ref)
         for want, base in zip(names, _THREE) if half is None else ():
-            hit = next((p for p in sym.pins if p.num not in used
-                        and plain(p.name).upper().rstrip("0123456789") in _PIN_ALIASES[want]), None)
+            hits = [p for p in sym.pins if p.num not in used
+                    and plain(p.name).upper().rstrip("0123456789") in _PIN_ALIASES[want]]
+            on = [self.plan.net_of(sym, p) for p in hits]      # most pins win: the odd source pin is the gate drive's return
+            hit = max(hits, key=lambda p: on.count(self.plan.net_of(sym, p)), default=None)
             if hit is None:
                 raise PlanError(f"{sym.ref} has no pin named {want}: draw it with ic()")
             used.add(hit.num)
@@ -637,6 +640,10 @@ class Section:
             if p.num not in used:
                 n = self.plan.net_of(sym, p)
                 twin = next((b for b in pins if self.plan.net_of(sym, b[0]) is n and n is not None), None)
+                if twin is None and n is not None and names[2] == "S" and graphics is THREE_PIN[kind][0] \
+                        and plain(p.name).upper().rstrip("0123456789") in ("S", "SOURCE", "KS", "SS", "K"):
+                    graphics = graphics + [_poly((-2.54, -2.54), (1.27, -2.54))]
+                    twin = (p, *_KELVIN)
                 if twin is None:
                     raise PlanError(f"{sym.ref} pin {p.num} has no place on a {kind}: draw it with ic()")
                 pins.append((p, *twin[1:]))
@@ -928,16 +935,16 @@ class Section:
         """Does this sheet write the net's page name as a plain name as well?"""
         return bool(net.hiers) and name in net.plain_too
 
-    def label(self, at, side="right", stub=None, net=None) -> Pt:
+    def label(self, at, side="right", stub=None, net=None, flag=False) -> Pt:
         """This net's name, written over a stub that runs out from the point."""
         at = pt(at)
         n = net or at.net
         if n is None:
             raise PlanError(f"label at {at}: this point's net isn't known; start from a pin")
         kind, name, shape = self.plan.tag(n)
-        if kind == "hierarchical_label" and self._plain_too(n, name) and any(
+        if kind == "hierarchical_label" and not flag and self._plain_too(n, name) and any(
                 lb["net"] is n and lb["kind"] == kind for s in self.plan.sections.values() for lb in s.labels):
-            kind = "label"                       # one flag to the other pages, plain names for the rest
+            kind = "label"                       # the first and every chip pin show the flag to the other pages
         dx, dy = DIRS[side]
         if kind in ("power",):
             return self.power(at if not stub else self.wire(at, at.out(stub)), side)
@@ -945,7 +952,7 @@ class Section:
         if dy:                                   # turn level: a name reads best flat
             turn = at.down(1) if dy > 0 else at.up(1)
             self.wire(at, turn)
-            return self.label(Pt(turn.x, turn.y, n), "right", stub)
+            return self.label(Pt(turn.x, turn.y, n), "right", stub, flag=flag)
         if kind == "label":
             length = stub if stub is not None else math.ceil((w + 0.6) / U * 2) / 2
             end = Pt(at.x + dx * length, at.y, n)
@@ -1241,7 +1248,7 @@ class Section:
             pick = (outs[-1] if low else outs[0]) if d in ("left", "right") else outs[len(outs) // 2]
             a = Pt(pick.x, pick.y, net, d)
         if kind != "power":
-            return self.label(a, d)
+            return self.label(a, d, flag=pl.kind == "ic")
         if d in ("up", "down"):
             want = "down" if net.low else "up"
             if want != d:                     # a ground on a top pin: hook round
