@@ -48,14 +48,19 @@ notes:
   - >-
     esr, slew when the guide does not state it, and every other key not given
     here are the block's own defaults: what a designer gets.
+  - >-
+    The load steps were recorded again on 2026-12-26, a little further off.
+    The bench now waits until a slow loop has settled before it reads the level a
+    step is measured from; it had read it while the rail was still moving
+    (eng/sim/MEASURED.md, "Boost loop"). Nothing about this board changed.
 rows:
   - key: dip
     kind: step_dv
     metric: step_dip
-    err: 2.9164
+    err: 3.0622
     cause: >-
-      Not the averaging: the same circuit stepped cycle by cycle gives the
-      same step (0.332 V dip, 0.346 V overshoot). The error amp's gm spread
+      Not the averaging: the same circuit stepped cycle by cycle gives nearly
+      the same step (0.332 V dip, 0.346 V overshoot; the block 0.346, 0.352). The error amp's gm spread
       (365 to 1265 uS) is too small to explain it. A current sense gain
       four times higher from COMP would (0.10 V), but the sheet does not
       state that gain, so this is a guess. The guide states no load edge
@@ -70,10 +75,10 @@ rows:
   - key: ovs
     kind: step_dv
     metric: step_ovs
-    err: 3.4442
+    err: 3.5038
     cause: >-
-      Not the averaging: the same circuit stepped cycle by cycle gives the
-      same step (0.332 V dip, 0.346 V overshoot). The error amp's gm spread
+      Not the averaging: the same circuit stepped cycle by cycle gives nearly
+      the same step (0.332 V dip, 0.346 V overshoot; the block 0.346, 0.352). The error amp's gm spread
       (365 to 1265 uS) is too small to explain it. A current sense gain
       four times higher from COMP would (0.10 V), but the sheet does not
       state that gain, so this is a guess. The guide states no load edge

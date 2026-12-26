@@ -67,6 +67,11 @@ notes:
     not the text's 0.1; with it the block gives 0.279 and 0.284 V, so it
     hardly matters here. The guide does not define its phase axis; it was
     read as the phase margin.
+  - >-
+    The load steps were recorded again on 2026-12-26, a little further off.
+    The bench now waits until a slow loop has settled before it reads the level a
+    step is measured from; it had read it while the rail was still moving
+    (eng/sim/MEASURED.md, "Boost loop"). Nothing about this board changed.
 rows:
   - key: fc_9v
     kind: loop_fc
@@ -99,7 +104,7 @@ rows:
     kind: step_dv
     with: {iout: 1.5, i_lo: 0.5, slew: 0.1e6}
     metric: step_dip
-    err: 0.066333
+    err: 0.086222
     meas: 0.27
     read: 0.012
     blind: 0.28791
@@ -111,7 +116,7 @@ rows:
     kind: step_dv
     with: {iout: 1.5, i_lo: 0.5, slew: 0.1e6}
     metric: step_ovs
-    err: 0.14183
+    err: 0.15012
     meas: 0.257
     read: 0.012
     blind: 0.29345

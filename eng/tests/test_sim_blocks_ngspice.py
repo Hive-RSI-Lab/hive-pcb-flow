@@ -746,7 +746,7 @@ def gaps(r):
 
 BUCK = {"topology": "buck", "vin": 12, "vout": 3.3, "iout": 3, "l": 4.7e-6,
         "cout": 94e-6, "fsw": 500e3, "rc": 127e3, "cc": 200e-12,
-        "temps": [25]}
+        "gm": 200e-6, "temps": [25]}
 LDO = {"topology": "ldo", "vin": 5, "vout": 3.3, "iout": 0.5, "cout": 10e-6,
        "temps": [25]}
 
@@ -780,6 +780,43 @@ def test_a_network_the_bench_designed_is_not_judged(floor):
         assert "not the board's" in c["note"]
         assert c not in r["checks"] and r["status"] == "reported"
         assert gaps(r) == {"rc, cc": {"step_dip", "step_ovs"}}
+
+
+SHEET = {"topology": "buck", "vin": 5, "vout": 3.3, "iout": 2, "l": 3.9e-6,
+         "cout": 39.5e-6, "fsw": 1.1e6, "ilim": 2.8, "tss": 4e-3, "rc": 18e3,
+         "cc": 7.6e-9, "ri": 0.2, "q_sample": 0.2, "slew": 1e6, "temps": [25],
+         "loop_src": "the sheet's block diagram"}
+
+
+@pytest.mark.parametrize("floor", [5, 89])
+def test_a_loop_read_off_a_data_sheet_gives_no_margin_verdict(floor):
+    r = run("regulator", {**SHEET, "gm": 300e-6, "pm_min": floor})
+    c = _pm(r)
+    assert c["ok"] is None and "no measured loop has checked" in c["note"]
+    assert c not in r["checks"] and gaps(r) == {}
+    # its load step is judged, on the loop given
+    assert {"step_dip", "step_ovs"} <= {c["measure"] for c in r["checks"]}
+
+
+def test_a_gm_nobody_gave_is_said_with_the_value_that_passes():
+    r = run("regulator", {**SHEET, "step_dv": 0.08})
+    assert gaps(r) == {"gm": {"step_dip", "step_ovs"}}
+    [g] = r["missing_inputs"]
+    assert g["taken"] == "200 uA/V"
+    [need] = [f["passes_above"] for f in g["flips"]
+              if f["measure"] == "step_dip"]
+    dip = run("regulator", {**SHEET, "gm": need})["nominal"]["step_dip"]
+    assert dip == pytest.approx(0.08, rel=0.1)
+
+
+def test_a_slow_loop_has_settled_before_the_rail_is_read():
+    """The AP63203's own loop crosses at 17 kHz, not at fsw/10. The bench
+    held each load for 40 cycles of fsw/10 and read the full-load rail 50 mV
+    low, on its way back: a false finding on one of our boards."""
+    n = run("regulator", {**SHEET, "gm": 200e-6})["nominal"]
+    assert n["loop_fc_hz"] < 20e3
+    assert n["vout_hi"] == pytest.approx(3.3, rel=2e-3)
+    assert n["step_dip"] == pytest.approx(n["step_ovs"], rel=0.02)
 
 
 def test_a_faster_edge_than_the_default_adds_little():

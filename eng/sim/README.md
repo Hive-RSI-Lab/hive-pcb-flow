@@ -52,6 +52,9 @@ corner that set it, not a veto. Every default a block fills in is listed in
   current mode. Given another `control` it checks start-up, steady volts and
   ripple only, and returns the load step, the loop and the start-up overshoot
   in `not_checked`. Such a result is `reported`, never `pass`.
+- **A loop read off a data sheet is no pass.** With `loop_src` set, the phase
+  margin is reported and never judged. A switcher given `rc` and `cc` but no `gm`
+  gets 200 uA/V, and `missing_inputs` says so.
 - **Single supply.** A vendor op-amp needs its input at mid-rail.
   `stage.py` biases the source there, or the output sits at a rail and the
   gain reads wrong.

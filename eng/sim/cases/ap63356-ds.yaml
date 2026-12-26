@@ -60,10 +60,20 @@ spec:
   ilim: 5.0
   tss: 4.0e-3
   cin: 10.0e-6
+  rc: 18.0e3
+  cc: 7.6e-9
+  gm: 300.0e-6
+  ri: 0.2
+  q_sample: 0.27857
+  cff: 47.0e-12
+  loop_src: "the sheet's block diagram, p4 Fig 4, and gm on p22"
 notes:
   - >-
     cout: the sheet says 2 x 22 uF and no size, rating or maker. Taken as in the
     AP63200's case, from the same maker: 25 V 1206 parts, 0.799 left at 5 V.
+  - >-
+    rc, cc, gm, ri, q_sample and cff are the sheet's loop (above). They went in
+    after the plots were read. blind is the bench's own network, without them.
   - >-
     The sheet doesn't say whether the plots were taken with the internal loop or
     with parts on the COMP pin. Taken as internal: its typical circuit (Fig 1)
@@ -85,6 +95,13 @@ rows:
     kind: step_dv
     with: {iout: 3.5, i_lo: 2.5}
     metric: step_dip
+    err: 0.36119
+    cause: >-
+      The sheet's loop is slower than the chip's, or its gm is higher than the
+      0.3 mS printed for an outside network: with 0.42 mS the block gives this
+      dip. Not known which. The step is too deep on this plot, so a report errs on
+      the safe side. blind, the bench's own network, was inside on this row and
+      outside on the overshoot.
     meas: 0.132
     read: 0.012
     blind: 0.1093
@@ -96,6 +113,10 @@ rows:
     kind: step_dv
     with: {iout: 3.5, i_lo: 2.5}
     metric: step_ovs
+    err: 0.088921
+    cause: >-
+      What blind missed by, 34 %: the network the bench designs is faster than
+      this chip's loop. With the sheet's loop it is inside.
     meas: 0.165
     read: 0.012
     blind: 0.1094
@@ -107,6 +128,13 @@ rows:
     kind: ripple
     with: {iout: 3.5, esr: 0.002}
     metric: ripple
+    err: -0.38827
+    cause: >-
+      Not known. The sheet names no size or rating for its output capacitors.
+      25 V 1206 parts were taken, with 0.799 left at 5 V. As 10 V 0805 parts they
+      would keep 0.49: the block then gives 0.0123 V here, and the dip hardly
+      moves (0.183 V). The AP63200, with the same assumption, is 30 % low as
+      well.
     meas: 0.0125
     read: 0.0008
     blind: 0.0076467
@@ -117,6 +145,7 @@ rows:
   - key: t_ss
     kind: t_start
     metric: t_start
+    err: 0.049104
     meas: 0.00345
     read: 5.0e-5
     blind: 0.0036017

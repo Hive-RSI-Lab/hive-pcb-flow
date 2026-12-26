@@ -241,7 +241,9 @@ weighed like any other report:
   `reference/mlcc_dcbias.yaml`. Any other gets a generic DC-bias curve and no
   loss for the swing, and the report names which. A buck's soft-start time and
   control mode come from `reference/converter_control.yaml`; without a row it
-  gets 1 ms and peak current mode, and the report says so. A buck in another mode
+  gets 1 ms and peak current mode, and the report says so. A row can hold the
+  control loop the chip's datasheet draws (`loop`). Without one the bench designs a
+  network of its own, and the load step is no guide (`eng/sim/MEASURED.md`). A buck in another mode
   (D-CAP2, constant on-time) gets no load step or loop number: the report lists
   them under `not_checked`. `reports/sim_blocks.json` gives each
   block's margins; a failed bound is a finding, never a veto (exit 0).

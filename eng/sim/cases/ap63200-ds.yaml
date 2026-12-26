@@ -47,14 +47,23 @@ spec:
   ilim: 2.8
   tss: 4.0e-3
   cin: 10.0e-6
+  rc: 18.0e3
+  cc: 7.6e-9
+  ri: 0.2
+  q_sample: 0.17352
+  cff: 100.0e-12
+  loop_src: "the sheet's block diagram, p3 Fig 3"
 notes:
   - >-
     cout: the sheet says 2 x 22 uF and no size, rating or maker. Taken as the
     25 V 1206 parts on the maker's own AP63203 board; the repo's generic curve
     then leaves 0.799 at 5 V. As 10 V 0805 parts they would keep 0.49.
   - >-
-    rc, cc and gm are left out, as a report on one of our boards leaves them
-    out: the bench then designs its own network for a crossover at fsw/10.
+    rc, cc, ri, q_sample and cff are the sheet's loop (above), as a report on
+    one of our boards now takes them. blind is from before that, when a report
+    left them out and the bench designed its own network for a crossover at
+    fsw/10. They went in after this plot had been read, and after the AP63356
+    had been predicted with its own sheet's loop. gm stays the block's 200 uA/V.
   - >-
     fsw, current limit, soft start and reference are the sheet's typical
     values. It gives no resistance for the inductor and no edge for the load
@@ -70,13 +79,14 @@ rows:
     kind: step_dv
     with: {iout: 2, i_lo: 1}
     metric: step_dip
-    err: -0.54477
+    err: 0.090917
     cause: >-
-      The network the bench designs when a case gives none is faster than this
-      chip's loop. With the loop the sheet's block diagram prints (above) the
-      block gives 0.232 V and 0.235 V, 8 % too deep and 7 % too small. A load
-      edge ten times slower takes 14 mV off the bench's own dip, further from
-      the plot, and under 1 mV off the sheet's loop.
+      What blind missed by, 54 % on the dip and 61 % on the overshoot: the
+      network the bench designs when a case gives none is faster than this
+      chip's loop. With the loop the sheet's block diagram prints (above) both
+      are inside. Part of that is the block's 200 uA/V, which the sheet doesn't
+      give. A load edge ten times slower takes 14 mV off the bench's own dip,
+      further from the plot, and under 1 mV off the sheet's loop.
     meas: 0.216
     read: 0.015
     blind: 0.098329
@@ -88,13 +98,14 @@ rows:
     kind: step_dv
     with: {iout: 2, i_lo: 1}
     metric: step_ovs
-    err: -0.61383
+    err: -0.068601
     cause: >-
-      The network the bench designs when a case gives none is faster than this
-      chip's loop. With the loop the sheet's block diagram prints (above) the
-      block gives 0.232 V and 0.235 V, 8 % too deep and 7 % too small. A load
-      edge ten times slower takes 14 mV off the bench's own dip, further from
-      the plot, and under 1 mV off the sheet's loop.
+      What blind missed by, 54 % on the dip and 61 % on the overshoot: the
+      network the bench designs when a case gives none is faster than this
+      chip's loop. With the loop the sheet's block diagram prints (above) both
+      are inside. Part of that is the block's 200 uA/V, which the sheet doesn't
+      give. A load edge ten times slower takes 14 mV off the bench's own dip,
+      further from the plot, and under 1 mV off the sheet's loop.
     meas: 0.253
     read: 0.015
     blind: 0.097701
@@ -117,7 +128,7 @@ rows:
   - key: t_ss
     kind: t_start
     metric: t_start
-    err: -0.013312
+    err: -0.0048712
     meas: 0.00365
     read: 6.0e-5
     blind: 0.0036014

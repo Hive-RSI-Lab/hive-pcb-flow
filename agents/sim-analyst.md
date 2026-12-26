@@ -107,7 +107,9 @@ what the bench has no model for, such as the load step of a buck that isn't
 peak current mode. Nothing in the report covers those, so take them from the
 datasheet's own plot or put them on the bring-up list. A converter with no row in
 `reference/converter_control.yaml` starts in a made-up 1 ms: add its row from
-the datasheet. `models` says which
+the datasheet. If the sheet's block diagram draws the control loop with its values,
+add them as the row's `loop`, and leave out what it doesn't print: without them a
+buck's load step comes from a network the bench made up. `models` says which
 parts ran on a vendor model (fetched by URL into a cache, sha256-pinned in
 `reference/spice_models.yaml`, never committed) and why the others ran on
 the generic one. Your own benches go where it skipped a block or left a
