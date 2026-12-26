@@ -21,7 +21,7 @@ permissions:
 env:
   # Both jobs leave out hdi_maze's two live mazes (see linux-aarch64's smoke step).
   HDI_MAZE: >-
-    --deselect=tests/test_hdi_maze.py::test_live_wlcsp49_maze_stops_at_2_of_49
+    --deselect=tests/test_hdi_maze.py::test_live_wlcsp49_maze_stops_at_1_of_49
     --deselect=tests/test_hdi_maze.py::test_live_fbga153_maze_stops_at_42_of_153
 jobs:
   linux-aarch64:

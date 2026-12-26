@@ -75,9 +75,8 @@ MAZES = {
         warnings={"lib_footprint_issues": 2,
                   "silk_over_copper": 2}),
     "wlcsp49_0.4": dict(
-        passes=[{"routed": 45, "failed": 4}, {"routed": 2, "failed": 2},
-                {"failed": 2}],
-        before=49, after=2,
+        passes=[{"routed": 48, "failed": 1}, {"failed": 1}],
+        before=49, after=1,
         warnings={"silk_over_copper": 15,
                   "lib_footprint_issues": 2}),
     "fbga153_0.5": dict(
@@ -123,10 +122,11 @@ def test_live_tfbga54_maze_finishes(tmp_path):
 
 
 @pytest.mark.smoke
-def test_live_wlcsp49_maze_stops_at_2_of_49(tmp_path):
-    """Smoke, not test-slow: 9 min on the loaded tower, one run. 95.9 % routed; pass
-    3 gains nothing, so the maze stops there. The 2 left are real work for the
-    escape or the router, not a goal. It was 45/1 routed and 3 left until the
+def test_live_wlcsp49_maze_stops_at_1_of_49(tmp_path):
+    """Smoke, not test-slow: 9 min on the loaded tower, one run. 98.0 % routed; pass
+    2 gains nothing, so the maze stops there. The 1 left is real work for the
+    escape or the router, not a goal. It was 45/2 routed and 2 left until main's
+    routing work of late 2026-12 (re-recorded on 94345174); 45/1 routed and 3 left until the
     router drew straighter paths (2026-12); 42/3 routed and 4 left until
     main's routing work of 2026-12 (#1759; re-recorded on a8dc4fc5); 41/3
     and 5 left until main's routing work of 2026-11 (#1403); before the maze
