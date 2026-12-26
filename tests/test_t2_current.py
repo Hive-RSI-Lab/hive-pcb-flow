@@ -4439,6 +4439,73 @@ def test_full_budget_neck_stays_when_the_solve_cannot_judge(pinch_bg):
     assert facts["solved_necks"]["why_not"]
 
 
+def _ball_field_body(run: float, track: float = 3.4) -> str:
+    """J1's pour, a 1 mm neck `run` long, then a column of holes 0.65 mm wide
+    on a 0.8 mm pitch, as a BGA's vias cut an inner pour: nine 0.15 mm webs
+    side by side, all on the way to J2. The wide track makes the first grid
+    too coarse to see them."""
+    x = 6 + run
+    boxes = [(0, 0, 6, 8), (6, 3.5, x, 4.5), (x, 0, x + 4, 8),
+             (x + 4.6, 0, x + 10, 8)]
+    boxes += [(x + 3.9, 0.725 + 0.8 * i, x + 4.7, 0.875 + 0.8 * i)
+              for i in range(9)]
+    fills = "".join(
+        f"""    (filled_polygon (layer "F.Cu") (pts (xy {a} {b}) (xy {c} {b})
+      (xy {c} {d}) (xy {a} {d})))\n""" for a, b, c, d in boxes)
+    pads = "".join(f"""  (footprint "t:C" (at {at} 4) (layer "F.Cu")
+    (property "Reference" "{ref}" (at 0 0 0))
+    (pad "1" smd rect (at 0 0) (size 0.8 7) (layers "F.Cu") (net "PWR")))
+""" for ref, at in (("J1", 0.6), ("J2", x + 9.4)))
+    vias = "".join(f"""  (via (at {at} 4) (size 0.6) (drill 0.3)
+    (layers "F.Cu" "B.Cu") (net "PWR"))\n""" for at in (4.5, x + 1, x + 7))
+    return f"""  (zone (net "PWR") (layer "F.Cu")
+    (polygon (pts (xy 0 0) (xy {x + 10} 0) (xy {x + 10} 8) (xy 0 8)))
+{fills})
+  (segment (start 2.5 4) (end 3 4) (width {track}) (layer "F.Cu") (net "PWR"))
+{vias}{pads}"""
+
+
+BALL_RAIL = {"net": "PWR", "current_a": 1.5, "dt_c": 10}
+BALL_LOADS = {"source_ref": "J1", "sinks": [{"ref": "J2", "current_a": 1.5}]}
+
+
+@pytest.mark.parametrize("track,delta,why", [
+    (3.4, 0.25, "disconnected from the source"),    # the webs are lost
+    (3.0, 0.20, "not converged")])                  # or read too roughly
+def test_webs_between_ball_vias_are_solved_on_a_grid_that_sees_them(
+        tmp_path_factory, monkeypatch, track, delta, why):
+    """#2106: each web is asked to carry the whole rail, and the message says
+    what the entry lacks. With it, the first grid can't tell; the second one,
+    sized for the web, clears them."""
+    monkeypatch.setattr(check_current, "SOLVED_NECK_DELTA", delta)
+    ball_bg = _board(tmp_path_factory, f"balls{track}",
+                     _ball_field_body(0.2, track))
+    vs, facts = check_current.check_net(ball_bg, dict(BALL_RAIL))
+    (v,) = _kinds(vs, "pour_neckdown")
+    assert v["neck_mm"] == pytest.approx(0.15, abs=0.01)
+    assert "source_ref and sinks that add up to 1.5 A" in v["msg"]
+    entry = dict(BALL_RAIL, **BALL_LOADS)
+    vs, facts = check_current.check_net(ball_bg, entry)
+    assert _kinds(vs, "pour_neckdown") == []
+    assert facts["solved_necks"]["cell_mm"] <= 0.051
+    monkeypatch.setattr(check_current, "NECK_GRID_CAP", 0)
+    vs, facts = check_current.check_net(ball_bg, entry)
+    (v,) = _kinds(vs, "pour_neckdown")
+    assert "solved" not in v and "source_ref" not in v["msg"]
+    assert why in facts["solved_necks"]["why_not"]
+
+
+def test_a_long_neck_beside_a_ball_field_stays_an_error(tmp_path_factory):
+    """The same rail with a real neck on the way to the balls: 1 mm wide and
+    30 mm long, carrying all 4 A."""
+    bg = _board(tmp_path_factory, "ballneck", _ball_field_body(30.0))
+    entry = dict(BALL_RAIL, current_a=4.0, source_ref="J1",
+                 sinks=[{"ref": "J2", "current_a": 4.0}])
+    vs, _ = check_current.check_net(bg, entry)
+    assert [(v["severity"], v["solved"], round(v["neck_mm"], 1))
+            for v in _kinds(vs, "pour_neckdown")] == [("error", True, 1.0)]
+
+
 def test_solved_neck_reads_high_by_the_grid_difference(pinch_bg):
     """A coarse grid is off by up to 25%: the voltage along the web is read
     that much higher; past 25% the full-budget error stays."""
