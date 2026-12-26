@@ -220,7 +220,7 @@ def read_chunk(facts: dict) -> dict:
         last = i == len(passes) - 1
         for c in p["connections"]:
             st, why = c.get("status"), c.get("reason", "")
-            if st in ("failed", "rolled_back"):
+            if st in ("failed", "rolled_back", "not_placed", "dropped"):
                 res["failed"].append(c)
             elif st == "routed":
                 bad = all_undone or p.get("kept") is False or (

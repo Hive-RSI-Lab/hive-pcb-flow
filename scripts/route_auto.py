@@ -41,10 +41,12 @@ needs that many, facts.maze_finish.wide_rip) - kept only if the board ends
 better (--no-maze-finish skips it).
 
 Both finishes run to a budget, so a dense board finishes inside
-heavy's memory and time: KRT gets at most min(--timeout-s, 600) s, and
+heavy's memory and time: KRT gets --krt-finish-s (default 600, or
+--timeout-s when that is shorter) for all its batches together, and
 more than KRT_BATCH nets go to it in batches, one process each, without
 rip-up (--max-ripup 0); a batch that runs out of time is dropped and the
-batches before it are kept (facts.krt_finish.batches). The maze rounds
+batches before it are kept (facts.krt_finish.batches), with a warning that
+says how many ran and names the flag. The maze rounds
 of one finish share --finish-s of wall clock (default 1800): a round's
 search stops at the deadline, and a retry round after it is skipped
 (facts.maze_finish.deadline_skipped, a list of the rounds skipped).
@@ -69,6 +71,7 @@ Contract:
       [--power-layers auto|"In1.Cu,In2.Cu"|none] [--max-rungs N]
       [--timeout-s S] [--work-dir DIR] [--out-report r.json] [--tries N]
       [--probe [--probe-passes N]] [--no-krt-finish] [--no-maze-finish]
+      [--krt-finish-s S]
       [--keep-escapes] [--keep-stubs] [--finish-s S]
       [--constraints c.json] [--no-planes]
   Freerouting runs single-threaded and sequential, so one board file routes
@@ -771,6 +774,24 @@ def _krt_finish(cli: Path, staged: Path, work: Path, drc: dict, *,
 
 
 KRT_BATCH = 12
+KRT_FINISH_S = 600
+
+
+def _krt_time_warning(facts: dict | None, limit_s: int) -> str | None:
+    """What the KRT finish left undone when its time ran out, and the flag
+    that gives it more (#2100: 1 batch of 11 ran on a 248-net board, and no
+    flag raised the cap). None when time wasn't what stopped it."""
+    facts = facts or {}
+    ran = facts.get("batches") or {}
+    cut = str(ran.get("cut") or facts.get("error") or "")
+    if "out of time" not in cut and "timed out" not in cut:
+        return None
+    n = len(facts.get("nets") or [])
+    total = ran.get("total") or len(_krt_batches(facts.get("nets") or []))
+    done, nets_done = ran.get("done", 0), ran.get("nets_done", 0)
+    return (f"the KRT finish ran out of time after {done} of {total} "
+            f"batch(es): {total - done} batch(es), {n - nets_done} of {n} "
+            f"nets, left out; --krt-finish-s gives it more than {limit_s} s")
 
 
 def _krt_batches(nets: list[str], size: int = KRT_BATCH) -> list[list[str]]:
@@ -1377,13 +1398,14 @@ def _maze_no_rip_retry(maze, deadline: float | None = None) -> dict:
     bench's U1 ripped /A4_1 and kept nothing, 19 left where the same pass
     without ripping ends at 7. Once more without ripping the board's
     tracks keeps the joins that need no rip; the first try's numbers ride
-    along as retry_no_rip_board. When finish_staged could lay the joins
-    that ripped nothing again (rip_joins_back), the retry goes on from
-    those, and the first try's facts stand if it adds nothing. Past
-    deadline (time.monotonic()) the retry is skipped (deadline_skipped)."""
+    along as retry_no_rip_board. When finish_staged kept something all the
+    same (joins laid again, rip_joins_back, or passes before the split,
+    #2100), the retry goes on from there, and the first try's facts stand
+    if it adds nothing. Past deadline (time.monotonic()) the retry is
+    skipped (deadline_skipped)."""
     facts = maze(True)
-    back = (facts.get("rip_joins_back") or {}).get("kept")
-    if not facts.get("rip_split_undone") or (facts.get("kept") and not back):
+    back = facts.get("kept")
+    if not facts.get("rip_split_undone"):
         return facts
     if deadline is not None and time.monotonic() >= deadline:
         facts.setdefault("deadline_skipped", []).append("no_rip_retry")
@@ -1396,7 +1418,7 @@ def _maze_no_rip_retry(maze, deadline: float | None = None) -> dict:
             "added": 0, "unconnected_after": again.get("unconnected_after")}
         return facts
     again["retry_no_rip_board"] = first
-    if back:
+    if back and "rip_joins_back" in facts:
         again["rip_joins_back"] = facts["rip_joins_back"]
     return again
 
@@ -1434,9 +1456,12 @@ def _maze_rounds(finish, drc: dict, deadline: float | None = None
     starts from the DRC of the board as the round before left it.
     finish(drc, rip_board, rip_nets) runs finish_staged. Returns (facts,
     the DRC of the board now)."""
+    dropped: set = set()    # nets a round left out (#2100)
+
     def maze(rip_board, rip_nets=4):
         nonlocal drc
         f = finish(drc, rip_board, rip_nets)
+        dropped.update(f.pop("dropped_nets", []))
         if f.get("kept"):
             drc = f["drc"]
         return f
@@ -1450,6 +1475,9 @@ def _maze_rounds(finish, drc: dict, deadline: float | None = None
             k: wide.get(k) for k in ("kept", "unconnected_before",
                                      "unconnected_after",
                                      "rip_split_undone")}}
+    dropped &= set(_drc_unrouted(drc))      # a later round's join
+    if dropped:
+        facts["dropped_nets"] = sorted(dropped)
     return facts, drc
 
 
@@ -1730,6 +1758,10 @@ def run(argv: list[str] | None = None):
                     help="HDI build: offer Freerouting each via span (#477)")
     ap.add_argument("--no-krt-finish", action="store_true",
                     help="skip the KRT mop-up pass after the ladder")
+    ap.add_argument("--krt-finish-s", type=int, default=None,
+                    help="wall-clock budget all batches of the KRT finish "
+                         "share (default 600, or --timeout-s when that is "
+                         "shorter)")
     ap.add_argument("--no-maze-finish", action="store_true",
                     help="skip route_finish's maze pass after KRT")
     ap.add_argument("--finish-s", type=int, default=1800,
@@ -1756,6 +1788,11 @@ def run(argv: list[str] | None = None):
                     help="route although the planned planes aren't poured "
                          "(#2102)")
     args = ap.parse_args(argv)
+    if args.krt_finish_s is None:
+        args.krt_finish_s = min(args.timeout_s, KRT_FINISH_S)
+    elif args.krt_finish_s <= 0:
+        raise CheckError("--krt-finish-s must be over 0 (--no-krt-finish "
+                         "skips the pass)")
     global OFFER_SPANS
     OFFER_SPANS = args.offer_spans
 
@@ -2078,7 +2115,7 @@ def run(argv: list[str] | None = None):
                                        skip_nets=plane_skip,
                                        refill=has_zones,
                                        parity=sch.is_file(),
-                                       timeout_s=min(args.timeout_s, 600))
+                                       timeout_s=args.krt_finish_s)
             if finish_facts and finish_facts.get("kept"):
                 drc = finish_facts.pop("drc")
         # 5c. maze finish: what the ladder and KRT left unconnected (pads
@@ -2236,6 +2273,16 @@ def run(argv: list[str] | None = None):
     payload["facts"]["preexisting"] = {"vias": len(pre["vias"]),
                                        "tracks": len(pre["tracks"]),
                                        "lost": lost}
+    krt_warn = _krt_time_warning(finish_facts, args.krt_finish_s)
+    if krt_warn:
+        payload.setdefault("warnings", []).append(krt_warn)
+    if maze_facts and maze_facts.get("dropped_nets"):
+        gone = maze_facts["dropped_nets"]
+        payload.setdefault("warnings", []).append(
+            f"the maze finish left out joins of {len(gone)} net(s) that "
+            "ended with a new DRC error or split another net, and kept the "
+            f"rest (facts.maze_finish.dropped_nets): {', '.join(gone[:10])}"
+            + (", ..." if len(gone) > 10 else ""))
     if layer_warns:
         payload.setdefault("warnings", []).extend(layer_warns)
     if needs_hdi:
