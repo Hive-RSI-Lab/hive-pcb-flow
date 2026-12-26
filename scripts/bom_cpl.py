@@ -85,7 +85,9 @@ Where a class comes from, highest priority first:
      `board_only`, `exclude_from_pos_files`, then `through_hole` -> tht),
      the placement type read off the pads where (attr) contradicts them
      (`attr_mismatch` in the report)
-  4. default `smt_placed`
+  4. default `smt_placed`. Every footprint on the board gets a class, so one
+     that the position file lacks is an `assembly_unplaced_smt` violation and
+     still has its BOM-full row (#1775)
 Instructions text: `refdes_notes: {ref: text}` > line `assembly_notes` >
 a per-class default sentence.
 
@@ -102,7 +104,10 @@ HWDE_STOCK_OFFLINE=1) skips it and says so.
 Warnings (`warnings` in the report, on stderr; they don't change the exit,
 #1582): `reverse_tht_unnoted`, a fitted through-hole part on B.Cu whose pads
 lie within 5 mm of a top-side SMD pad while parts.json gives it no
-refdes_notes or assembly_notes (its fitting order must be written down), and
+refdes_notes or assembly_notes (its fitting order must be written down);
+`bom_excluded_part`, a footprint marked exclude_from_bom that has a part
+number, and `bom_hand_unsourced`, a part left out of the position file with no
+number to buy it by (#1775); and
 `bom_stock_unchecked`, a bought BOM-full row (hand_install and distributor
 rows too) with no stock figure from the last 30 days: this run's check, the
 workspace ledger, or reports/stock_check_mpn.json.
@@ -167,6 +172,10 @@ CLASS_INSTRUCTION = {
     "select_on_test": "SELECT ON TEST - measured/chosen at the bench.",
     "board_feature": "Realised in copper - nothing to buy or place.",
 }
+
+
+# KiCad's test points that are only copper; the Keystone and loop ones are parts
+_COPPER_TP = re.compile(r"^TestPoint_(\d+Pads?|Pad|THTPad|Plated_Hole)", re.I)
 
 
 class AssemblyDataError(ValueError):
@@ -273,8 +282,13 @@ def lcsc_ordered(props) -> str | None:
     return code
 
 
-def board_part_fields(pcb: Path) -> dict[str, dict]:
+def board_part_fields(pcb: Path, everything: bool = False
+                      ) -> dict[str, dict]:
     """ref -> {lcsc, mpn, dnp, attr_class} read off the BOARD's own footprints.
+
+    A footprint with none of those says nothing and is left out; EVERYTHING
+    keeps it, and adds each one's `value` and `package`, so run() can hold the
+    BOM of record against every footprint on the board (#1775).
 
     board_init copies custom symbol fields (LCSC included) onto footprints
     since S14, so a pipeline board carries its own ref->LCSC mapping - the
@@ -317,11 +331,14 @@ def board_part_fields(pcb: Path) -> dict[str, dict]:
         fields: list[tuple[str, str]] = []
         attrs: set[str] = set()
         angle = 0.0
+        value = ""
         for sub in node[1:]:
             if head(sub) == "property" and len(sub) >= 3:
                 pname = sval(sub[1])
                 if pname == "Reference":
                     ref = sval(sub[2])
+                elif pname == "Value":
+                    value = sval(sub[2])
                 else:
                     fields.append((pname, sval(sub[2])))
             elif head(sub) == "attr":
@@ -348,9 +365,14 @@ def board_part_fields(pcb: Path) -> dict[str, dict]:
             attr_class = THT_CLASS
         else:
             attr_class = None
-        if ref and (lcsc or attr_class or mismatch):
+        if ref and (lcsc or attr_class or mismatch
+                    or (everything and not ref.startswith("#"))):
             out[ref] = {"lcsc": lcsc, "mpn": None,
                         "dnp": "dnp" in attrs, "attr_class": attr_class}
+            if everything:
+                lib = "" if isinstance(node[1], list) else sval(node[1])
+                out[ref].update(value=value,
+                                package=lib.rpartition(":")[2])
             if mismatch:
                 out[ref]["attr_mismatch"] = mismatch
     return out
@@ -497,9 +519,10 @@ def resolve_assembly(pos_refs: set[str], records: list[dict],
                                 dict[str, str]]:
     """-> (ref -> class, ref -> instructions, ref -> where the class came from).
 
-    Covers every ref in the position export plus every ref named in the
-    canonical parts data, so an off-board or customer-supplied part that has no
-    placement still reaches the BOM of record."""
+    Covers every ref in the position export, every ref named in the canonical
+    parts data, so an off-board or customer-supplied part that has no
+    placement still reaches the BOM of record, and every ref in BOARD_FIELDS:
+    a footprint the position export left out is still a part to buy (#1775)."""
     cls: dict[str, str] = {}
     src: dict[str, str] = {}
     note: dict[str, str] = {}
@@ -510,6 +533,8 @@ def resolve_assembly(pos_refs: set[str], records: list[dict],
     for ref, f in board_fields.items():
         if f.get("attr_class"):
             cls[ref], src[ref] = f["attr_class"], "board_attr"
+        elif ref not in cls:
+            cls[ref], src[ref] = PLACED_CLASS, "board"
     # 2. the parts line default
     for rec in records:
         for ref in rec["refs"]:
@@ -570,9 +595,12 @@ BOM_FULL_FIELDS = ["Comment", "Designator", "Qty Per Board", "Footprint",
 
 def build_bom_full(parts: list[dict], records: list[dict],
                    classes: dict[str, str], notes: dict[str, str],
-                   parts_map: dict[str, dict]) -> list[dict]:
+                   parts_map: dict[str, dict],
+                   board_fields: dict[str, dict] | None = None) -> list[dict]:
     """The BOM of record: every classified refdes, plus refdes-less lines that
-    declare a non-placed class (screws, straps, a heatsink)."""
+    declare a non-placed class (screws, straps, a heatsink). A part with no
+    position and no parts line takes its value and footprint from the board."""
+    board_fields = board_fields or {}
     pos_by_ref = {p["ref"]: p for p in parts}
     rec_by_ref: dict[str, dict] = {}
     for rec in records:
@@ -583,8 +611,11 @@ def build_bom_full(parts: list[dict], records: list[dict],
     for ref in sorted(classes, key=_natural_key):
         pos = pos_by_ref.get(ref)
         rec = rec_by_ref.get(ref, {})
-        comment = pos["val"] if pos else (rec.get("value") or "")
-        pkg = pos["package"] if pos else (rec.get("package") or "")
+        fp = board_fields.get(ref, {})
+        comment = pos["val"] if pos else (rec.get("value")
+                                          or fp.get("value") or "")
+        pkg = pos["package"] if pos else (rec.get("package")
+                                          or fp.get("package") or "")
         key = (comment, pkg, rec.get("mpn", ""),
                parts_map.get(ref, {}).get("lcsc", "") or rec.get("lcsc", ""),
                classes[ref], notes.get(ref, ""))
@@ -843,6 +874,58 @@ def board_pads(pcb: Path) -> dict[str, dict]:
     return out
 
 
+def lost_parts(classes: dict[str, str], sources: dict[str, str],
+               records: list[dict], board_fields: dict[str, dict]
+               ) -> list[dict]:
+    """Warnings for a real part nobody will buy (#1775).
+
+    bom_excluded_part  the footprint is marked exclude_from_bom, so the BOM of
+                       record calls it "nothing to buy", yet it carries an
+                       LCSC code or parts.json gives its number.
+    bom_hand_unsourced a part left out of the position file, so fitted by
+                       hand, with no LCSC code, MPN or distributor line: its
+                       BOM-full row doesn't say what to buy. A bare copper
+                       test point is no part and is left out.
+    """
+    bought: dict[str, str] = {}
+    for rec in records:
+        number = rec["lcsc"] or rec["mpn"] or rec["distributor_pn"]
+        if number:
+            for ref in rec["refs"]:
+                bought.setdefault(ref, number)
+    excluded, unnamed = {}, []
+    for ref in sorted(board_fields, key=_natural_key):
+        number = board_fields[ref].get("lcsc") or bought.get(ref)
+        if sources.get(ref) != "board_attr":
+            continue            # parts.json says the class: meant
+        if classes[ref] == "board_feature" and number:
+            excluded[ref] = number
+        elif classes[ref] == "hand_install" and not number \
+                and not _COPPER_TP.match(board_fields[ref].get("package")
+                                         or ""):
+            unnamed.append(ref)
+    out = []
+    if excluded:
+        out.append({
+            "kind": "bom_excluded_part", "refs": list(excluded),
+            "numbers": excluded,
+            "message": f"{', '.join(f'{r} ({n})' for r, n in excluded.items())}"
+                       ": the footprint is marked exclude_from_bom, so the "
+                       "BOM says there is nothing to buy, but it has a part "
+                       "number. For a part fitted by hand set only "
+                       "exclude_from_pos_files, or give parts.json its "
+                       "assembly_class"})
+    if unnamed:
+        out.append({
+            "kind": "bom_hand_unsourced", "refs": unnamed,
+            "message": f"{', '.join(unnamed)}: left out of the position file, "
+                       "so fitted by hand, and no LCSC code, MPN or "
+                       "distributor number says what to buy. Add its "
+                       "parts.json line, or mark it exclude_from_bom if it is "
+                       "no part"})
+    return out
+
+
 def reverse_tht(pcb: Path, classes: dict[str, str], records: list[dict],
                 limit_mm: float = REVERSE_THT_MM) -> list[dict]:
     """Fitted through-hole parts on the bottom whose pads lie within
@@ -952,7 +1035,7 @@ def run(pcb: Path, out_dir: Path, pos: Path | None = None,
     out_dir.mkdir(parents=True, exist_ok=True)
     rules = load_rotations(rotations or REF_ROTATIONS)
     parts = parse_pos_csv(_get_pos(pcb, pos, out_dir, name))
-    board_fields = board_part_fields(pcb)
+    board_fields = board_part_fields(pcb, everything=True)
     records = bind_refs_by_lcsc(load_parts_records(parts_json), board_fields)
     # board footprint LCSC fields first; per-ref parts.json entries override
     parts_map = {**{r: f for r, f in board_fields.items() if f.get("lcsc")},
@@ -973,7 +1056,8 @@ def run(pcb: Path, out_dir: Path, pos: Path | None = None,
                                   key=_natural_key)]
 
     bom_rows = build_bom(placed, parts_map)
-    bom_full_rows = build_bom_full(parts, records, classes, notes, parts_map)
+    bom_full_rows = build_bom_full(parts, records, classes, notes, parts_map,
+                                   board_fields)
     import cpl_verify
     cache = easyeda_cache or cpl_verify.default_cache(parts_json)
     fetch = (not cpl_verify.offline()) if fetch_models is None else fetch_models
@@ -1105,6 +1189,8 @@ def run(pcb: Path, out_dir: Path, pos: Path | None = None,
                        f"{', '.join(r['near'])}: say in parts.json "
                        f"(refdes_notes or assembly_notes) how and when it "
                        f"is fitted"})
+    for w in lost_parts(classes, sources, records, board_fields):
+        warnings.append(w)
     ws_dir = out_dir.resolve().parent
     unchecked = stock_unchecked(
         bom_full_rows, stock_rep if stock else {},

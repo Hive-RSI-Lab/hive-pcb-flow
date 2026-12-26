@@ -64,6 +64,11 @@ Findings:
   iso_thin_margin     warning  a basic, supplementary or reinforced outer gap
                                that is over the tables' answer by less than
                                MARGIN_FRAC: the worst pair per barrier and layer
+  iso_at_floor        warning  a functional barrier held at its bare minimum
+                               (under MARGIN_FRAC over it) while the parts of
+                               the two domains stand ROOM_FACTOR times that far
+                               apart, so the layout had room for more: the
+                               smallest gap per barrier (#1775)
   iso_grade_low       error    a barrier graded functional above FUNCTIONAL_V
                                with no reason in `grade_why`: functional insulation
                                protects no one from shock
@@ -84,6 +89,12 @@ Findings:
 
 A declaration the check can't read (missing value, unknown domain, one net in
 two domains, a voltage off the table) is exit 2, never a pass.
+
+Each barrier's facts carry `smallest`: the gap it got nearest its rule, on
+which layer, the rule, and `room_mm`, how far apart its parts leave the two
+domains. room_mm is the distance seen from above between the pads of parts that
+sit in one domain only, or the pin gap of a part that crosses if that is
+smaller; copper drawn wider than the parts could be pulled back that far.
 
 With --parts (the workspace parts dir, or its parts.json), each part that
 crosses a barrier is named with its parts.json MPN in its finding and in the
@@ -120,6 +131,7 @@ EPS = 1e-6
 SAMPLE_MM = 0.1        # boundary sampling for legs the nearest point can't take
 MAX_SAMPLES = 4000
 MARGIN_FRAC = 0.10      # a gap this close over its requirement is worth a look
+ROOM_FACTOR = 1.5       # parts this many times the requirement apart: room
 FUNCTIONAL_V = 50.0     # V rms: over the usual 50 V AC touch limit, a barrier
                         # that is only functional has to say why
 FUNCTIONAL_DC_V = 60.0  # the same for DC: peak_v given, and no higher than rms
@@ -534,6 +546,9 @@ def _layer_pass(bg, layer, keys, b, req, netmap, surf, viols, report):
         report.append({**fact, "note": "only spanning parts' pads here"})
         return
     gap = ua.distance(ub)
+    na, nb = nearest_points(ua, ub)
+    fact["at"] = [checklib.rnd((na.x + nb.x) / 2.0),
+                  checklib.rnd((na.y + nb.y) / 2.0)]
     if outer:
         length, path = creepage_path(ua, ub, surf)
         report.append({**fact, "clearance_mm": checklib.rnd(gap),
@@ -541,6 +556,61 @@ def _layer_pass(bg, layer, keys, b, req, netmap, surf, viols, report):
                        "path": [[checklib.rnd(x), checklib.rnd(y)] for x, y in path]})
     else:
         report.append({**fact, "gap_mm": checklib.rnd(gap)})
+
+
+def _room(bg, b, netmap, span) -> float | None:
+    """How far apart the placed parts leave a barrier's two domains, seen from
+    above; None when one of them has no part of its own."""
+    da, db = b["between"]
+    own = {da: [], db: []}
+    for p in bg.pads_of():
+        dom = netmap.get(p.net or "")
+        if dom in own and p.ref not in span:
+            own[dom].append(p.poly)
+    if not own[da] or not own[db]:
+        return None
+    room = unary_union(own[da]).distance(unary_union(own[db]))
+    for doms in span.values():
+        if da in doms and db in doms:
+            gap, _ = _pin_gap(doms[da], doms[db])
+            if gap is not None:
+                room = min(room, gap)
+    return room
+
+
+def _floor_pass(bg, b, req, netmap, span, viols, layers) -> dict | None:
+    """The barrier's smallest gap against its rule, for the facts, and a
+    warning when a functional one sits at the rule with room to spare. The
+    other grades have iso_thin_margin."""
+    seen = []
+    for f in layers:
+        for key, rule in (("clearance_mm", "clearance"),
+                          ("creepage_mm", "creepage"), ("gap_mm", "inner")):
+            need = req[rule]["mm"]
+            if f.get(key) is not None and f.get("at") and need > 0:
+                seen.append((f[key] / need, f[key], need, rule, f))
+    if not seen:
+        return None
+    ratio, got, need, rule, f = min(seen, key=lambda t: t[0])
+    room = _room(bg, b, netmap, span)
+    small = {"measure": rule, "layer": f["layer"], "got_mm": got,
+             "required_mm": checklib.rnd(need), "at": f["at"],
+             "room_mm": None if room is None else checklib.rnd(room)}
+    if b["grade"] == "functional" and room is not None \
+            and 1 - EPS <= ratio < 1 + MARGIN_FRAC \
+            and room + EPS >= need * ROOM_FACTOR:
+        da, db = b["between"]
+        viols.append(violation(
+            SCRIPT, "warning", tuple(f["at"]), f["layer"], None, [],
+            f"barrier {b['name']} ({da}/{db}) is held at its minimum: "
+            f"{got:.3f} mm {rule if rule != 'inner' else 'inner-layer gap'} on "
+            f"{f['layer']} against {need:.3f} mm, while its parts stand "
+            f"{room:.3f} mm apart. The gap passes; pull the copper back, or raise "
+            "min_clearance_mm so DRC holds a wider gap", SOURCE,
+            kind="iso_at_floor", barrier=b["name"], domains=[da, db],
+            measure=rule, spacing_mm=got, required_mm=checklib.rnd(need),
+            room_mm=checklib.rnd(room)))
+    return small
 
 
 def _solid_pass(bg, per_layer, b, req, netmap, viols, report):
@@ -861,13 +931,15 @@ def check(pcb: Path, cons: dict | None,
         parts: list[dict] = []
         for layer in bg.copper_layers:
             _layer_pass(bg, layer, per_layer[layer], b, req, netmap, surf, viols, layers)
+        smallest = _floor_pass(bg, b, req, netmap, span, viols, layers)
         _solid_pass(bg, per_layer, b, req, netmap, viols, layers)
         _floating_pass(bg, per_layer, b, req, netmap, viols, layers)
         for ref, doms in sorted(span.items()):
             _part_pass(ref, doms, b, req, rated, viols, parts, mpns)
         facts_b.append({
             "name": b["name"], "between": b["between"], "standard": b["standard"],
-            "grade": b["grade"], "required": req, "layers": layers, "parts": parts,
+            "grade": b["grade"], "required": req, "smallest": smallest,
+            "layers": layers, "parts": parts,
             "holes_with_credit": len(kept), "holes_ignored": len(holes) - len(kept),
             "mask_credit": False})
     pairs = {frozenset(b["between"]) for b in barriers}

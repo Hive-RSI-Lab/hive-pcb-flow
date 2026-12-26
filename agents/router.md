@@ -46,7 +46,10 @@ rules as routing constraints; cite the record id when you apply one.
    The same call reshapes an existing patch; `--remove` drops it and keeps
    its vias.
 0a. A board with a BGA (any fine-pitch ball grid; route_escape finds them
-   by geometry): `scripts/route_escape.py --pcb <board>` after rules_gen
+   by geometry): first look at place_metrics for `pair_balls_apart`,
+   `pair_sides_apart` and `pair_side_crowded`. They name differential pairs
+   that may find no way out, and a router can't mend them. Then
+   `scripts/route_escape.py --pcb <board>` after rules_gen
    and the planes. It fans each field out with KRT bga_fanout (dog-bone
    when the pitch budget allows, else between balls) at the fab floors,
    writes the courtyard clearance rule (`aiee_bga_escape_<ref>`, which

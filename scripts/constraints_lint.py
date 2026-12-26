@@ -892,6 +892,18 @@ class _FileLint:
                              f"{path}: mechanical.mounting must be {{by: one "
                              f"of {', '.join(MOUNTS_BY)}, why: "
                              "text}", path)
+                flo = val.get("floating_holes") \
+                    if isinstance(val, dict) else None
+                if flo is not None and not (
+                        isinstance(flo, dict)
+                        and isinstance(flo.get("refs"), list) and flo["refs"]
+                        and all(isinstance(x, str) and x for x in flo["refs"])
+                        and isinstance(flo.get("why"), str)
+                        and flo["why"].strip()):
+                    # check_mounting (#1775): plated holes meant to float
+                    self.add("error", "bad_type",
+                             f"{path}: mechanical.floating_holes must be "
+                             "{refs: [ref, ...], why: text}", path)
                 cap = val.get("outline_max_mm") \
                     if isinstance(val, dict) else None
                 if cap is not None and not (

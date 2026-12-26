@@ -2017,6 +2017,23 @@ modes:
   hit_on: []
   sources:
   - tests/test_pin_sides_2103.py
+- id: SI-18
+  category: SI
+  mode: Differential pairs whose balls leave them no way out of the grid
+  shows: two routing passes end with pairs trapped in the ball field, and the
+    cure is new pins and a new placement
+  catch: check each pair's balls, the sides its halves go to, and the pairs per
+    side against the ball rows, as soon as the parts are placed
+  coverage:
+    script: place_metrics
+    rule: pair_balls_apart, pair_sides_apart, pair_side_crowded
+    level: L2
+  target_level: L2
+  gap: the count per side is a rule of thumb from two boards and names no pair;
+    the place gate passes with the warnings
+  hit_on: []
+  sources:
+  - tests/test_pair_escape.py
 - id: ANA-01
   category: ANA
   mode: ADC reference or analog supply noisy

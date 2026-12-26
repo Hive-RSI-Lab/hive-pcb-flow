@@ -383,6 +383,62 @@ def via_sites(bga: Bga, ball_center, angle: float = 0.0) -> list[tuple]:
     return sites
 
 
+# the sides of the field, and which of them face a net's partner (#547)
+SIDE_NORMALS = {"left": (-1.0, 0.0), "right": (1.0, 0.0),
+                "up": (0.0, -1.0), "down": (0.0, 1.0)}
+OPEN_COS = 0.38            # a side opens when the partner lies within ~67 deg of it
+
+
+def open_sides(dx: float, dy: float) -> tuple[str, ...]:
+    """Field sides (board axes, up = -y) facing a partner at (dx, dy) from
+    the ball: one side within ~22 deg of an axis, else the two around it."""
+    d = (dx * dx + dy * dy) ** 0.5
+    if d < 1e-9:
+        return ()
+    return tuple(s for s, (nx, ny) in SIDE_NORMALS.items()
+                 if (nx * dx + ny * dy) / d >= OPEN_COS)
+
+
+def side_depths(bga: Bga, x: float, y: float) -> dict[str, int]:
+    """Ball rows from (x, y) to each field side (0: on the outer row)."""
+    x0, y0, x1, y1 = bga.bbox
+    return {s: round(d / bga.pitch) for s, d in
+            (("left", x - x0), ("right", x1 - x), ("up", y - y0),
+             ("down", y1 - y))}
+
+
+def partner_sides(bg, bga: Bga, nets, slack: int | None = None
+                  ) -> dict[str, tuple[str, ...]]:
+    """net -> the field sides facing that net's nearest pad on another part
+    (#547). Nets with no pad off this BGA are left out. With a slack (rows),
+    a side stays open only when it is at most that much deeper than the
+    ball's nearest side, and a net with no such side is not steered: forcing
+    a ball 4+ rows across the field to its partner's side costs the gap
+    sites of every ball it passes (linux-computer U100, all 49 nets 4-15
+    rows deeper; the default steers none of them there)."""
+    own: dict[str, list] = {}
+    for pd in bg.pads_of(ref=bga.ref):
+        if pd.net in nets:
+            own.setdefault(pd.net, []).append(pd.center)
+    out: dict[str, tuple[str, ...]] = {}
+    for net in sorted(own):
+        pts = own[net]
+        cx = sum(x for x, _ in pts) / len(pts)
+        cy = sum(y for _, y in pts) / len(pts)
+        far = [pd.center for pd in bg.pads_of(net=net) if pd.ref != bga.ref]
+        if not far:
+            continue
+        tx, ty = min(far, key=lambda q: (q[0] - cx) ** 2 + (q[1] - cy) ** 2)
+        sides = open_sides(tx - cx, ty - cy)
+        if sides and slack is not None:
+            d = side_depths(bga, cx, cy)
+            near = min(d.values())
+            sides = tuple(x for x in sides if d[x] <= near + slack)
+        if sides:
+            out[net] = sides
+    return out
+
+
 def pads_under_balls(bg, bgas: list[Bga], via_d: float, clearance: float,
                      track_w: float = 0.2) -> list[dict]:
     """Balls whose via sites sit under a pad of another net (#994): a cap
