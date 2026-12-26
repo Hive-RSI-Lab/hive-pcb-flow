@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import math
 import re
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -110,10 +111,10 @@ def _named(ref: str, fp: dict, table: dict) -> tuple[list, bool]:
 
 
 def plan(bg, table: dict | None = None) -> dict:
-    """{"areas": [{name, area, ref, family, layers, ground, poly,
-    source}], "connectors": [{ref, family, side, source} or {ref, covered_by}], "unread":
-    [{ref, footprint, why, at, side}], "own_nets": nets of pluggable parts'
-    pads inside a ground area}."""
+    """{"areas": [{name, area, ref, family, layers, ground, poly, source}],
+    "connectors": [{ref, family, side, source} or {ref, covered_by}],
+    "unread": [{ref, footprint, why, at, side}],
+    "own_nets": nets of pluggable parts' pads inside a ground area}."""
     table = table or load_table()
     pads: dict[str, list] = {}
     for p in bg.pads_of():
@@ -194,6 +195,9 @@ def rule_areas(planned: dict) -> list[dict]:
 def let_in(bg, planned: dict | None = None) -> set[str]:
     """The nets that may run through a ground area: the board's grounds and
     the cage legs' own net."""
+    scripts = str(Path(__file__).resolve().parents[1])
+    if scripts not in sys.path:
+        sys.path.append(scripts)
     from check_ratings import is_ground
     planned = planned or plan(bg)
     return {n for n in bg.nets if is_ground(n)} | planned["own_nets"]
