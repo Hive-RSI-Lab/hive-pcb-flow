@@ -1,8 +1,8 @@
 # Coverage checklist for the front end of a HIGH-VOLTAGE DETECTOR: a biased
 # sensor (a proportional tube, a photomultiplier, a silicon or diamond
 # detector) coupled through a capacitor into a charge or transimpedance
-# amplifier. Written for issue #2099 from nine documents read page by page.
-# Maturity draft: a second reader checks it and the owner approves it.
+# amplifier. Written for issue #2099 from ten documents read page by page.
+# Each class rests on a record that a second reader checked against its pages.
 id: hv-detector-front-end
 kind: coverage-checklist
 applies:
@@ -19,22 +19,33 @@ requires:
     min_level: topology
     note: >
       the coupling and feedback capacitors on the amplifier's input are C0G or
-      film, never X7R, Y5P or another piezoelectric ceramic. netlist_audit's
+      film, never X7R, Y5P or another class 2 or 3 ceramic. netlist_audit's
       charge_amp_dielectric warns when the value names the dielectric.
   - class: creepage
     min_level: topology
     note: >
       the input net is short, guarded on both sides and on the next layer, away
       from the bias net and from switching nets, and named as an analog victim
-      in constraints.json (si.victims) so that check_si judges it.
-maturity: draft
+      in constraints.json (si.victims) so that check_si judges crosstalk from
+      clock and data tracks onto it. Check a converter's switch node by hand.
+  - class: feedback
+    min_level: topology
+    note: >
+      the feedback resistor and capacitor are worked out, not copied: gain
+      q / Cf, low cutoff 1 / (2 pi Rf Cf) (the bandwidth in a transimpedance
+      stage), room at the output at the highest pulse rate, and a Cf large
+      enough to keep the loop stable with the detector's and the cable's
+      capacitance on the input.
+maturity: verified
 prose: >
   What a designer must hold before drawing a high-voltage detector's front
   end: (1) the energy in the coupling capacitor at full bias, and which part
-  takes it when the detector arcs; (2) that X7R, Y5P and similar ceramics are
-  piezoelectric, so on a charge amplifier's input they turn vibration into
-  signal; (3) that the input net needs a guard, a short trace and distance
-  from both the bias and any switching net. All three have draft records.
+  takes it when the detector arcs; (2) that class 2 and 3 ceramics such as X7R
+  and Y5P can be piezoelectric, so on a charge amplifier's input they turn
+  vibration into signal; (3) that the input net needs a guard, a short trace
+  and distance from both the bias and any switching net; (4) that the
+  feedback resistor and capacitor set the gain, the low cutoff, the output's
+  room and the loop's stability together.
 sources:
   - file: reference/knowledge/sources/pulsecapabilities.pdf
     page: 1
@@ -46,15 +57,62 @@ sources:
     section: "table 11, capacitor types"
     note: >
       C0G for the signal path, with minimal piezoelectric effect.
+  - file: reference/knowledge/sources/tl1963a.pdf
+    page: 29
+    section: "ceramic capacitors"
+    note: >
+      some ceramic capacitors have a piezoelectric response and generate a
+      voltage under vibration.
   - file: reference/knowledge/sources/sloa033a.pdf
     page: 4
     section: "fig 3, charge mode amplifier"
     note: >
-      the charge amplifier's parts: feedback capacitor, bleed resistor, input
-      protection resistor.
+      the charge amplifier's parts: feedback capacitor, bleed resistor that
+      keeps the output out of saturation, input protection resistor.
   - file: reference/knowledge/sources/opa928.pdf
     page: 42
     section: "Layout Guidelines"
     note: >
       guard from the source to the input pin and the feedback parts.
+  - file: reference/knowledge/sources/opa928.pdf
+    page: 37
+    section: "7.2.2.2.3 Stability"
+    note: >
+      a large feedback resistor with the input capacitance is the basis for
+      instability problems, and equation 2 gives a starting value for the
+      feedback capacitor.
 origin: issue:2099
+verification:
+  by: checklist-verifier-2026-12-26b
+  date: '2026-12-26'
+  note: 'Read visually: pulsecapabilities p1, slyw038d p18, tl1963a p29, sloa033a
+    p4, opa928 p36-37 and p42-43, dcrcw p5, sbaa506 p3. Library: knowledge --select
+    --blocks hv-detector-front-end (4 records), the power-loop records, resistor_pulse.yaml,
+    and the netlist_audit and check_si rules the notes name.'
+  digest: a5f4d6e2f3cc391c616a6c92a439fb5ca8ad5dc28047d3ea17bba540791c9b0d
+  key_sha256: 8520c3103856ee9e3f3546bfd0212ee3e7fa14ff8397577c88a7c612a59b25db
+  planted:
+    total: 3
+    caught: 3
+    kinds:
+    - add_foreign
+    - corrupt_number
+    - drop_row
+  basis:
+    esd:
+    - hv-detector-front-end-arc-energy-in-the-series-resistor
+    - reference/knowledge/sources/pulsecapabilities.pdf#1
+    - reference/knowledge/sources/dcrcw.pdf#5
+    - reference/knowledge/sources/sbaa506.pdf#3
+    selection:
+    - hv-detector-front-end-capacitor-dielectric
+    - reference/knowledge/sources/slyw038d.pdf#18
+    - reference/knowledge/sources/tl1963a.pdf#29
+    creepage:
+    - hv-detector-front-end-guarded-input-net
+    - reference/knowledge/sources/opa928.pdf#42
+    - reference/knowledge/sources/opa928.pdf#43
+    feedback:
+    - hv-detector-front-end-feedback-network
+    - reference/knowledge/sources/sloa033a.pdf#4
+    - reference/knowledge/sources/opa928.pdf#37

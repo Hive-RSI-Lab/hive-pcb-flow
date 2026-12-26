@@ -20,18 +20,19 @@ prose: >
   The series resistor takes nearly all of the energy, 0.5 x C x V^2, and the
   clamp takes the current. Work both out at FULL bias. Example: 1 nF at 2 kV
   through 100 ohm is 2 mJ, starts at 20 A and 40 kW, and dies with a 100 ns
-  time constant. The same energy at the same peak is a 50 ns rectangular pulse.
-  Three limits, all of which must hold. (1) Pulse power at that width: a 1206
-  thick film chip takes about 118 W for 1 us, which is 0.12 mJ. Below 1 us the
-  table has no data, so use the part's own chart and don't extrapolate. (2) Pulse
-  voltage: about 700 V for a 1206 and 1750 V for a 2512, so no single chip of
-  that series survives the 2 kV example, whatever its power. (3) Clamp current:
-  the diode's surge rating at that width, and the supply it dumps into must
-  sink the charge. To fix a miss, raise R, split it over several parts in
-  series, use a smaller capacitor, or pick a pulse-rated part: thin film MELF
-  beats thin film chips, which beat thick film chips. Behind the clamp, a
-  second resistor keeps the op-amp's own input diodes under their limit
-  (10 mA absolute maximum is usual, 1 mA is the design target).
+  time constant: the energy of a 50 ns rectangular pulse at that peak. Three
+  limits must all hold. (1) Pulse power at that width: a 1206 thick film chip
+  takes about 118 W for 1 us, 0.12 mJ. The table and chart start at 1 us; for
+  shorter pulses ask the maker, don't extrapolate. (2) Pulse voltage: about
+  700 V for a 1206 and 1750 V for a 2512, so no single chip of that series is
+  rated for 2 kV at any width on the chart. (3) Clamp current: the diode's
+  surge rating at that width, and the supply it dumps into must sink the
+  charge. To fix a miss, raise R, split it over several parts in series, use a
+  smaller capacitor, or pick a pulse-rated part. In a 16 ms discharge test at
+  similar body size, thin film MELF beat thin film chips, which beat thick
+  film; check the part's own chart at your width. Behind the clamp, a second
+  resistor keeps the op-amp's own input diodes under their limit (10 mA
+  absolute maximum is common, under 1 mA is the design target).
 sources:
   - file: reference/knowledge/sources/pulsecapabilities.pdf
     page: 1
@@ -46,12 +47,15 @@ sources:
       Maximum single-pulse power by chip size (the source of
       reference/resistor_pulse.yaml: 118 W for a 1206 at 1 us) and the pulse voltage
       limit, about 1750 V for 2512, 1400 V for 2010, 700 V for 1206, 520 V for 0805,
-      250 V for 0603 and 180 V for 0402 at short pulses. Read off the charts by hand.
+      260 V for 0603 and 180 V for 0402 at 1 us, where both
+      charts start. The limits are for the resistance change allowed over 8000 h of
+      operation, not for destruction. Read off the charts by hand.
   - file: reference/knowledge/sources/pulseloadsmdlimit.pdf
     page: 3
     section: "fig 4, capacitor discharge test"
     note: >
-      16 uF discharged into 1 kohm parts: thick film chips fail at much lower pulse
+      16 uF discharged into 1 kohm parts (time constant 16 ms, comparable
+      body size): thick film chips fail at much lower pulse
       loads than thin film chips, and thin film MELF parts beat both. The laser trim
       cut makes a hot spot.
   - file: reference/knowledge/sources/slvaex7.pdf
@@ -66,7 +70,7 @@ sources:
     note: >
       BAV199 or BAT54 clamps with a series resistor that limits the fault current; the
       supply may need a TVS or Zener to sink it.
-status: draft
+status: active
 origin: issue:2099
 level: topology
 envelope:
@@ -76,5 +80,6 @@ envelope_note: >
   holds less than 5 uJ, and ordinary ESD protection of the input covers it. A
   larger capacitor at a lower bias needs the same sums. There is no ceiling,
   because the energy grows with the square of the bias.
-maturity: draft
+maturity: verified
 generalizes: []
+verification: {by: "second-reader", date: "2026-12-26", note: "Read pulsecapabilities p1, dcrcw p5, pulseloadsmdlimit p3, slvaex7 p4, sbaa506 p3 and reference/resistor_pulse.yaml. 0.5CV^2 and t = RC, 3.25 J and 400 us are on p1. Measured off dcrcw p5 at 600 dpi: 1206 about 118 W at 1 us; pulse voltage 1746, 1396, 697, 522, 260 and 173 V for 2512 down to 0402, so none reaches 2 kV. The 8000 h condition is in the captions. Fig 4 gives 16 uF, 1 kohm, 16 ms and the order MELF, thin film, thick film. 10 mA and 1 mA are on slvaex7 p4, the clamp parts and supply TVS on sbaa506 p3. Sums redone: 2 mJ, 20 A, 40 kW, 100 ns, 50 ns, 0.12 mJ, 5 uJ at 100 V."}

@@ -52,8 +52,8 @@ What moved where:
   `reference/knowledge/sources/APT1608SGC.pdf.not-redistributed.md`, the
   sidecar (url + sha256) for the Kingbright datasheet they cite, which may
   not be copied and so isn't in `docs/knowledge-sources.txt`.
-  Also `reference/knowledge/checklists/hv-detector-front-end.yaml`, its three
-  draft `hv-detector-front-end-*` records and the nine
+  Also `reference/knowledge/checklists/hv-detector-front-end.yaml`, its four
+  `hv-detector-front-end-*` records and the nine
   `*.pdf.not-redistributed.md` notes for the Vishay and TI documents they
   cite, and the audit rule beside them (`scripts/lib/charge_amp.py`).
 - Fixes the Hive made while building boards, worth offering upstream:

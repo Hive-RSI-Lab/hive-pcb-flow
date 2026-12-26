@@ -10,7 +10,8 @@ resistor.
 `netlist_audit` now warns with `charge_amp_dielectric` when such a capacitor
 is on a charge amplifier's input or feedback. An AC-coupled audio stage stays
 quiet. The checklist `hv-detector-front-end` asks for the arc energy, the
-dielectric and the guard round the input net.
+dielectric, the guard round the input net, and the feedback resistor and
+capacitor. A blinded reader found the last one missing.
 
 Lesson: on a charge amplifier's input use C0G or film capacitors, write the
 dielectric in the value, and work out the arc energy at full bias against the

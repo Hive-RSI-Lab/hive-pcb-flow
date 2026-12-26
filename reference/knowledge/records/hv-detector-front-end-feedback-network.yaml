@@ -1,0 +1,96 @@
+id: hv-detector-front-end-feedback-network
+classes: [feedback]
+applies:
+  topologies: [hv-detector-front-end, detector-front-end, charge-amplifier, charge-sensitive-preamplifier]
+  packages: []
+  interfaces: []
+  parts: []
+rule:
+  enforced_by: null
+  output_step_v: q / Cf per pulse of charge q, if Cf is well above cf_starting_point; behind a coupling capacitor Cc, times Cc / (Cc + Cdet + Ccable)
+  decay_time_s: Rf x Cf
+  low_cutoff_hz: 1 / (2 pi Rf Cf) for a charge amplifier; in a transimpedance stage this is the bandwidth
+  mean_output_v: 'from the bias level, Rf x (mean detector current + input bias current) when DC-coupled; Rf x input bias current when AC-coupled'
+  cf_starting_point: (1 + sqrt(1 + 8 pi GBW Rf Ctotal)) / (4 pi GBW Rf)
+  input_capacitance: Ctotal is the op-amp's differential and common-mode capacitance, the detector, the cable and the trace; a coupling capacitor is in series with the detector and cable, not added
+  high_cutoff_hz: the lower of 1 / (2 pi R_series (Cdet + Ccable)) and opamp_cutoff_hz, for a charge amplifier
+  opamp_cutoff_hz: GBW x Cf / (Cf + Ctotal)
+  verify: simulate the loop with the detector's capacitance on the input; the equation is a starting point
+prose: >
+  The feedback capacitor Cf sets a charge amplifier's gain, q / Cf. Behind a
+  coupling capacitor only the share Cc / (Cc + Cdet + Ccable) of the charge
+  arrives, so make Cc much larger than the detector and cable capacitance. The
+  feedback resistor Rf bleeds Cf so that the output doesn't drift into
+  saturation, and gives the inverting input its bias path, so never leave it
+  out. In a charge amplifier the two together set the low cutoff,
+  1 / (2 pi Rf Cf): 100 Mohm with 1 pF is 1.6 kHz, and each pulse decays with
+  a 100 us time constant. In a transimpedance stage, which reads current, the
+  same expression is the bandwidth, so there Cf must stay small. Check the
+  output's room at the highest rate. With a DC-coupled detector its mean
+  current flows through Rf: 100,000 pulses a second of 1 pC are 100 nA, or
+  10 V across 100 Mohm, more than a 5 V supply has. Behind a coupling
+  capacitor that mean current doesn't flow in Rf, but the op-amp's input bias
+  current still does: 10 nA is 1 V across 100 Mohm. After a sudden change of
+  rate the output first moves as if it were DC-coupled, until the coupling
+  capacitor settles, so leave room for that too. Then check that the loop is
+  stable. Rf works against all the capacitance on the input (op-amp,
+  detector, cable, trace) and makes the noise gain rise with frequency, which
+  is the basis for ringing or oscillation. Cf stops the rise. The formula in
+  this record gives the starting value: with a 10 MHz op-amp and 100 pF on the
+  input it is 1.3 pF at 1 Mohm, 0.40 pF at 10 Mohm and 0.13 pF at 100 Mohm.
+  That value is for stability, not for gain: with it a charge pulse peaks at
+  only about 55% of q / Cf. A larger Cf adds phase margin; it costs a charge
+  amplifier gain and a transimpedance stage bandwidth. For a charge amplifier
+  choose Cf several times larger: 1 pF at 100 Mohm reaches about 95%. At these
+  values the resistor's and the board's own stray capacitance count as part of
+  Cf. A charge amplifier has two high cutoffs, and the lower one counts. The
+  op-amp's is GBW x Cf / (Cf + input capacitance): 10 MHz, 1 pF and 100 pF
+  give 99 kHz. The series resistor that protects the input makes the other
+  with the detector and cable capacitance, 1 / (2 pi R C): 10 kohm with 100 pF
+  is 160 kHz. Check both against the pulse's speed, and again when an arc asks
+  for a larger resistor.
+sources:
+  - file: reference/knowledge/sources/sloa033a.pdf
+    page: 4
+    section: "3.2 and fig 3, charge mode amplifier"
+    note: >
+      Gain 1 / Cf; Rf bleeds Cf so that the amplifier doesn't drift into
+      saturation, and is the DC bias path of the negative input; low cutoff
+      1 / (2 pi Rf Cf); the input resistor gives ESD protection and a high cutoff
+      1 / (2 pi Ri (Cp + Cc)).
+  - file: reference/knowledge/sources/opa928.pdf
+    page: 36
+    section: "fig 7-12, transimpedance amplifier DC model"
+    note: >
+      The output is the detector current times RF, plus the bias current times RF,
+      plus the offset voltage times its DC gain.
+  - file: reference/knowledge/sources/opa928.pdf
+    page: 37
+    section: "7.2.2.2.3 Stability, equations 2 and 3"
+    note: >
+      RF with the input, photodiode and stray capacitance makes a zero in the noise
+      gain, the basis for instability problems; CF adds a pole. Equation 2 is a good
+      starting point for CF. A larger CF gives more phase margin at the expense of
+      signal bandwidth, which equation 3 gives as 1 / (2 pi RF CF). In some cases
+      the resistor's and the board's parasitic capacitance is enough.
+status: active
+origin: issue:2099
+level: topology
+envelope:
+  rf_ohm: {min: 1000000}
+envelope_note: >
+  Equation 2 is written for a transimpedance amplifier with a photodiode on its
+  input, and is printed with a plus-minus sign; only the plus root is positive.
+  Using it for a charge amplifier is our judgement: the loop is the same, with
+  the detector and cable, in series with any coupling capacitor, in the
+  photodiode's place. The op-amp cutoff, the charge split at the coupling
+  capacitor, the pulse heights of 55% and 95% and the AC-coupled advice are our
+  own working, not from the cited pages. The 1 Mohm floor is a judgement that
+  matches the other records of this block. The pulse rate, the charge, the bias
+  current and the 10 MHz op-amp are examples, not limits.
+maturity: verified
+verification:
+  by: "second-reader"
+  date: "2026-12-26"
+  note: "Read sloa033a p4, opa928 p36 and p37; all notes match and equation 2 is its plus root. Redid every sum. Solved pulse response over 1 to 100 MHz, 1 to 100 Mohm: about 55% at the starting Cf, 95% in the 1 pF example. Simulated an AC-coupled rate step: 8.7 V against 10 V DC-coupled. Rule, prose, envelope_note agree."
+generalizes: []
