@@ -112,9 +112,12 @@ def resolve_workspace(ws: Path) -> dict:
 
 
 def match_net(nets, pattern: str) -> tuple[str | None, list[str]]:
-    """First (sorted) net whose name the pattern finds, and every match."""
+    """First (sorted) net whose name the pattern finds, and every match.
+    KiCad names an unused pin's net after the pin, `unconnected-(U1-ADC-Pad3)`;
+    that is no net the design drew, so it never counts."""
     rx = re.compile(pattern)
-    hits = sorted(n for n in nets if rx.search(n))
+    hits = sorted(n for n in nets
+                  if rx.search(n) and not n.startswith("unconnected-"))
     return (hits[0] if hits else None), hits
 
 
