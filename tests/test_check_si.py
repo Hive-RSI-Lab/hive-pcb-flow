@@ -344,3 +344,38 @@ def test_mutant_caught():
         ["--pcb", str(GOLDEN / "mutants" / "si-unterminated-clock" / "usbbuck4.kicad_pcb"),
          "--constraints", str(GOLDEN / "usbbuck4" / "constraints.json")])
     assert ("si_unterminated_clock", "/MCO") in kinds(payload)
+
+
+# ------------------------------------------------------- an aggressor's pour
+
+def _sw_pour(y0, filled=True, net="/SW"):
+    ring = f"(pts (xy 20 {y0}) (xy 60 {y0}) (xy 60 30) (xy 20 30))"
+    fill = f'\n    (filled_polygon (layer "F.Cu") {ring})' if filled else ""
+    return (f'  (zone (net "{net}") (layer "F.Cu")\n'
+            f'    (polygon {ring}){fill})\n')
+
+
+SW_SI = {"si": {"victims": {"/CSA": "analog"},
+                "nets": {"/SW": {"t_rise_ns": 5, "swing_v": 12}}}}
+
+
+@pytest.mark.parametrize("stub", ["", seg(40, 25, 44, 25, "/SW")])
+@pytest.mark.parametrize("filled", [True, False])
+def test_a_pour_beside_an_analog_net_is_named(tmp_path, stub, filled):
+    """The line model reads tracks, so a switch node's pour 0.2 mm from an
+    amplifier's input passed with nothing said once it had one track."""
+    body = seg(20, 20, 60, 20, "/CSA") + _sw_pour(20.3, filled) + stub
+    said = [n for n in board(tmp_path, body, SW_SI)["not_judged"]
+            if "pour" in n]
+    assert len(said) == 1
+    assert said[0].startswith("/SW (declared): its pour on F.Cu comes "
+                              "within 0.20 mm of analog /CSA, 40.")
+
+
+def test_a_pour_far_off_or_beside_a_digital_net_says_nothing(tmp_path):
+    far = seg(20, 20, 60, 20, "/CSA") + _sw_pour(28)
+    assert not any("pour" in n for n in
+                   board(tmp_path, far, SW_SI)["not_judged"])
+    near = seg(20, 20, 60, 20, "/LED") + _sw_pour(20.3)
+    assert not any("pour" in n for n in
+                   board(tmp_path, near, SW_SI)["not_judged"])

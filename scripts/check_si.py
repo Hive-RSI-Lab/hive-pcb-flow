@@ -60,7 +60,9 @@ interface, and asks of each the questions Johnson's and Bogatin's rules ask:
     swing and edge is worked out and the worse kept (#1989); the budget stays
     that share of the largest swing, or of the state's own when the victim
     has states too (both ports taken in the same one). A pair's own other
-    half (pair_of) isn't its victim.
+    half (pair_of) isn't its victim. Only the aggressor's tracks are worked
+    out: an analog net with a track that close to its pour (a converter's
+    switch node, declared in si.nets) is named in not_judged.
  7. TIMING (si_skew). Nets of one source-synchronous group (RMII TX, RMII
     RX with REF_CLK, I2S) are held to SKEW_UI of their unit interval in
     flight-time spread.
@@ -123,7 +125,7 @@ import re
 import sys
 from pathlib import Path
 
-from shapely.geometry import Point
+from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 from shapely.strtree import STRtree
 
@@ -475,6 +477,37 @@ def _seg_heading(line, pt):
     return _heading(line, d)
 
 
+def pours_beside(bg, lm: LineModel, aggressor: str, analog) -> list[str]:
+    """One line per analog net with a track in crosstalk's reach of the
+    aggressor's pour on the same layer. The line model takes tracks only, and
+    a converter's switch node is mostly a pour, so the pair is named."""
+    out = []
+    for layer in bg.copper_layers:
+        zones = [z for z in bg.zones_of(aggressor, layer) if not z.teardrop]
+        # an unfilled pour is read by its outline
+        pour = unary_union([
+            z.fill_on(layer) if z.fills.get(layer) else Polygon(z.outline).buffer(0)
+            for z in zones if z.fills.get(layer) or len(z.outline) > 2])
+        if pour.is_empty:
+            continue
+        reach = CROSSTALK_GAP_H * lm.height(layer)
+        near: dict = {}
+        for t in bg.tracks_of(layer=layer):
+            if t.net == aggressor or not t.net or not analog(t.net):
+                continue
+            gap = t.shape.distance(pour) - t.width / 2
+            if gap <= reach:
+                near.setdefault(t.net, []).append(
+                    (max(gap, 0.0), t.shape.intersection(
+                        pour.buffer(reach + t.width / 2)).length))
+        for v, hits in sorted(near.items()):
+            out.append(f"its pour on {layer} comes within "
+                       f"{min(g for g, _ in hits):.2f} mm of analog {v}, "
+                       f"{sum(n for _, n in hits):.1f} mm of it in reach; "
+                       "crosstalk reads tracks only, so check it by hand")
+    return out
+
+
 def crosstalk(bg, lm: LineModel, aggressor: str, t_r_ps: float, victims_ok,
               index) -> dict:
     """Victim net -> {next, fext, coupled_mm, min_gap_mm, layer, pos}."""
@@ -689,6 +722,10 @@ def run(argv=None):
     estimates: list[dict] = []
     not_judged: list[str] = unclassed_pairs(bg, cons, specs)
     for net, spec in specs.items():
+        if spec.get("aggressor", True):
+            not_judged += [f"{net} ({spec['class']}): {why}" for why in
+                           pours_beside(bg, lm, net, lambda v: victim_class(
+                               v, si, power_nets, specs) == "analog")]
         if not bg.tracks_of(net):
             not_judged.append(f"{net} ({spec['class']}): not routed")
             continue
