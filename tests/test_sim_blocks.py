@@ -735,9 +735,9 @@ def test_an_unreadable_frequency_resistor_falls_back_with_a_gap(
     assert why in r["gap"] and "500 kHz assumed" in r["gap"]
 
 
-def _fsw_buck(mpn, vin="+12V", rail="+5V", pin=None, ohms=None):
+def _fsw_buck(mpn, vin="+12V", rail="+5V", pin=None, ohms=None, top="45.3k"):
     """The SY8303 buck above as another chip from `vin` to `rail`, with `ohms`
-    from its frequency pin `pin` to ground."""
+    from its frequency pin `pin` to ground and `top` over 10k on FB."""
     parts = []
     for ref, value, fp, pins in _sy8303([]):
         pins = {n: ({"+3V3": rail, "+12V": vin}.get(net, net), fn)
@@ -747,6 +747,8 @@ def _fsw_buck(mpn, vin="+12V", rail="+5V", pin=None, ohms=None):
             pins.pop("2")
             if pin:
                 pins["2"] = ("/RT", pin)
+        if ref == "R1":
+            value = top
         parts.append((ref, value, fp, pins))
     if ohms:
         parts.append(("R3", ohms, "R_0402_1005Metric",
@@ -759,8 +761,8 @@ def _fsw_buck(mpn, vin="+12V", rail="+5V", pin=None, ohms=None):
     ("LMR51420XDDCR", {}, 500e3), ("LMR51420YFDDCR", {}, 1.1e6),
     ("TPS54560BQDDARQ1", {"pin": "RT/CLK", "ohms": "242k"}, 400e3),
     ("LM5164DDAR", {"vin": "+24V", "rail": "+12V", "pin": "RON",
-                    "ohms": "100k"}, 300e3),
-    ("LM5164DDAR", {"pin": "RON", "ohms": "100k"}, 125e3)])
+                    "ohms": "100k", "top": "90k"}, 300e3),
+    ("LM5164DDAR", {"pin": "RON", "ohms": "100k", "top": "31.6k"}, 125e3)])
 def test_our_last_four_bucks_run_at_their_own_frequency(tmp_path, mpn, kw, fsw):
     """Their frequency was 500 kHz, assumed. The TPS54560B's and the LM5164's
     are their sheets' worked examples: 242 kohm for 400 kHz, and 100 kohm for
