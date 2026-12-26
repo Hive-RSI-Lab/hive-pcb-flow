@@ -839,6 +839,98 @@ def test_cli_board_deck_only(tmp_path):
     assert rc == 0 and "Lorentz" in (tmp_path / "lossy" / "port0" / "deck.xml").read_text()
 
 
+# ------------------------------------------------ drawn and built impedance (#2101)
+
+MASK = '(layer "F.Mask" (type "Top Solder Mask") (thickness 0.01))'
+
+
+def _pair_report(tmp_path, capsys, mask=MASK, extra="", pairs=True):
+    pcb = tmp_path / "p.kicad_pcb"
+    reg, yp, yn = pair_coupon(pcb)
+    s = pcb.read_text().replace("(setup (stackup ", "(setup (stackup " + mask, 1)
+    pcb.write_text(s.rstrip()[:-1] + extra + ")\n")
+    arg = ["board", "--pcb", str(pcb), "--region", ",".join(map(str, reg)), "--json",
+           "--deck-only", str(tmp_path / "d")]
+    for y in (yp, yn):
+        arg += ["--port", f"0,{y},-x", "--port", f"8,{y},+x"]
+    if pairs:
+        arg += ["--pair", "0,2", "--pair", "1,3"]
+    assert sim_solve.main(arg) == 0
+    return json.loads(capsys.readouterr().out)["as_built"]
+
+
+def test_a_pair_reports_its_drawn_and_built_impedance_and_warns(tmp_path, capsys):
+    rows = _pair_report(tmp_path, capsys)
+    assert [r["ports"] for r in rows] == [[0, 2], [1, 3]]
+    for r in rows:
+        assert r["z_drawn"] == pytest.approx(117.5, abs=0.5)
+        assert r["z_built"] == pytest.approx(100.0, abs=0.5)
+        assert r["z_ref"] == pytest.approx(117.5, abs=0.5)
+        assert "renormalise" in r["warning"] and "note" not in r
+
+
+def test_no_mask_in_the_stackup_says_built_was_not_solved(tmp_path, capsys):
+    for r in _pair_report(tmp_path, capsys, mask=""):
+        assert r["z_drawn"] == pytest.approx(117.5, abs=0.5)
+        assert r["z_built"] is None and r["z_ref"] is None and "warning" not in r
+        assert "built not solved" in r["note"] and "no solder mask on F.Cu" in r["note"]
+
+
+def test_a_line_under_a_mask_opening_is_built_bare(tmp_path, capsys):
+    opening = '(gr_rect (start -1 -1) (end 9 5) (stroke (width 0) (type solid)) (fill yes) (layer "F.Mask"))'
+    for r in _pair_report(tmp_path, capsys, extra=opening):
+        assert r["mask"] == "open over the line"
+        assert r["z_built"] == pytest.approx(
+            imp.field_microstrip(0.2718, 0.2444, 0.035, 3.91, 0.2, None)["zdiff"], abs=0.1)
+
+
+def test_ports_not_given_as_a_pair_are_solved_alone(tmp_path, capsys):
+    rows = _pair_report(tmp_path, capsys, pairs=False)
+    assert [r["ports"] for r in rows] == [[0], [1], [2], [3]]
+    assert rows[0]["kind"] == "microstrip"
+    assert rows[0]["z_built"] == pytest.approx(imp.field_microstrip(0.2718, 0.2444, 0.035, 3.91)["z0"], abs=0.1)
+
+
+def _cpwg4_rows(cpwg4, line_layer="F.Cu", mask=MASK, pairs=()):
+    from lib import geom
+    s = cpwg4.read_text().replace("(setup (stackup ", "(setup (stackup " + mask, 1)
+    if line_layer != "F.Cu":    # the same line on In1, between two filled planes
+        s = s.replace('(width 0.4) (layer "F.Cu")', f'(width 0.4) (layer "{line_layer}")')
+        s = s.replace('(filled_polygon (layer "In1.Cu") (pts (xy 0 0) (xy 20 0) (xy 20 10) (xy 0 10)))',
+                      '(filled_polygon (layer "In1.Cu") (pts (xy 0 0) (xy 20 0) (xy 20 1) (xy 0 1)))')
+        s = s.replace('(layer "B.Cu") (hatch', '(layer "In2.Cu") (hatch').replace(
+            '(filled_polygon (layer "B.Cu")', '(filled_polygon (layer "In2.Cu")')
+        s = s.replace("(xy 20 4.45) (xy 0 4.45)", "(xy 20 5.55) (xy 0 5.55)")
+    pcb = cpwg4.with_name("m.kicad_pcb")
+    pcb.write_text(s)
+    geo = eb.extract(pcb, [0, 0, 20, 10])
+    _, where = eb.deck(geo, [eb.Port.parse(f"0,5,-x,{line_layer}"), eb.Port.parse(f"20,5,+x,{line_layer}")], 6e9)
+    return eb.as_built(geo, where["ports"], geom.load_board(pcb).stackup, pairs)
+
+
+def test_a_line_beside_ground_is_solved_as_cpwg(cpwg4):
+    for r in _cpwg4_rows(cpwg4):
+        assert r["kind"] == "cpwg"
+        assert r["z_drawn"] == pytest.approx(imp.field_cpwg(0.4, 0.35, 0.2, 1e-4, 3.9)["z0"], abs=0.1)
+        assert r["z_built"] == pytest.approx(
+            imp.field_cpwg(0.4, 0.35, 0.2, 0.035, 3.9, mask=imp.JLC_MASK)["z0"], abs=0.1)
+        assert "warning" in r
+
+
+def test_an_inner_stripline_has_no_mask_difference(cpwg4):
+    with_mask, without = _cpwg4_rows(cpwg4, "In1.Cu"), _cpwg4_rows(cpwg4, "In1.Cu", mask="")
+    assert with_mask == without
+    for r in with_mask:
+        assert r["kind"] == "stripline" and r["mask"] == "none on an inner layer"
+        assert r["z_built"] == pytest.approx(
+            imp.field_stripline(0.4, 1.0, 0.2, 0.015, 4.4, 3.9)["z0"], abs=0.1)
+
+
+def test_a_section_that_cannot_be_solved_is_a_note_not_a_crash(cpwg4):
+    r, = _cpwg4_rows(cpwg4, pairs=[(0, 1)])
+    assert r["z_built"] is None and "not side by side" in r["note"]
+
+
 # ---------------------------------------------------------------- live
 
 F_MAX = 6e9

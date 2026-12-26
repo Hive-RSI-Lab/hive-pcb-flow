@@ -167,6 +167,10 @@ weighed like any other report:
   `--pair I,J` reads two coupled feeds as one pair (even/odd modes):
   give it for every differential pair's ports, or each feed is fitted
   as its own line and the mixed-mode S is wrong.
+  The model has no solder mask and no copper thickness, so an outer line
+  reads high in it (a 100 ohm pair reads 117). The report gives each
+  port's impedance as drawn and as built and warns over 5 %. Judge return
+  loss on S renormalised to the reported `z_ref`, not to 50 or 100 ohm.
   docs/solvers.md.
 - `scripts/sparam.py check F.sNp` / `fit F.sNp --out F.cir [--verify]`:
   IEEE P370 passivity/reciprocity/causality of an EM or VNA S-parameter

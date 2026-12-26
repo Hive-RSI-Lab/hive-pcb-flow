@@ -31,6 +31,11 @@ The model:
     microstrip_line uses), so V and I are moved to the port's plane and
     the waves are referenced to 50 ohm there, whatever the feed's own
     impedance: a line drawn at the wrong width reads as mismatched;
+  - the deck has no solder mask and no copper thickness, so an outer line
+    reads higher than the board's: a 100 ohm pair (0.2718 mm, 0.20 mm gap)
+    is 117 ohm here (#2101). `as_built` solves each port's cross-section both
+    ways. S stays in 50 ohm (100 ohm for a pair); to judge the match on the
+    real board, renormalise it to as_built's `z_ref` first;
   - a derivative-of-Gaussian pulse (no DC; emsolve.Csx.dgauss) and MUR
     absorbing walls (PML_8 grew without bound on vna-verify's deck); the
     floor is a PEC wall at the bottom layer unless a port is on it.
@@ -1286,6 +1291,98 @@ def study(geo: dict, ports, f_max: float, f_min: float | None = None, points: in
             "region": where["region"], "fine": where["fine"], "floor": where["floor"],
             "feeds": [{"z_rms": round(ln["z_rms"], 3), "eps_rms": round(ln["eps_rms"], 4)}
                       for ln in lines]}
+
+# ================================================================ drawn and built
+
+Z_DIFF_MAX = 5.0        # %, drawn against built, before as_built warns
+
+
+def as_built(geo: dict, ports, stackup, pairs=(), openings=None) -> list[dict]:
+    """The impedance of each port's line twice from the 2D field solver: as the
+    deck draws it (zero-thickness copper, no mask) and as the board is built
+    (the stackup's copper, and impedance.JLC_MASK, the coating the design
+    rules' widths are solved with, on an outer layer).
+
+    ports: the study's `ports`; stackup: geom's. pairs: (a, b) port indices
+    solved as one odd-mode pair. openings: {outer layer: mask opening}; a line
+    inside one is built bare. One row per line: `ports`, `kind`, `z_drawn`,
+    `z_built`, `diff_pct`, `z_ref` (the impedance in the deck that stands for
+    50 ohm, or 100 ohm of a pair, on the board), `mask`, and `warning` or
+    `note`. An outer line whose stackup names no mask has z_built None."""
+    paired = {k: tuple(p) for p in pairs for k in p}
+    rows = []
+    for k, p in enumerate(ports):
+        both = paired.get(k, (k,))
+        if k != both[0]:
+            continue
+        try:
+            rows.append(_line_twice(geo, ports, both, stackup, (openings or {}).get(p["layer"])))
+        except (ValueError, RuntimeError) as e:     # never lose a finished run over this
+            rows.append({"ports": list(both), "layer": p["layer"], "kind": None, "z_drawn": None,
+                         "z_built": None, "diff_pct": None, "z_ref": None, "mask": None,
+                         "note": f"not solved: {e}"})
+    return rows
+
+
+def _line_twice(geo, ports, both, stackup, opening) -> dict:
+    from shapely.geometry import Point
+
+    from . import emloss, impedance
+    p, layer = ports[both[0]], ports[both[0]]["layer"]
+    row = {"ports": list(both), "layer": layer, "kind": None, "z_drawn": None, "z_built": None,
+           "diff_pct": None, "z_ref": None, "mask": None}
+    w, gap, key = p["w"], None, "z0"
+    if len(both) == 2:
+        q, across = ports[both[1]], "y" if p["dir"][1] == "x" else "x"
+        gap = abs(p[across] - q[across]) - (p["w"] + q["w"]) / 2
+        if (q["layer"], q["dir"]) != (layer, p["dir"]) or gap <= 0:
+            return {**row, "note": "not solved: the pair's two ports are not side by side on one layer"}
+        w, key = (p["w"] + q["w"]) / 2, "zdiff"
+    t0, t = 1e-4, stackup.copper_thickness.get(layer, 0.035)
+    notes = []
+
+    if stackup.is_outer(layer):
+        cu = {**geo, "copper": [c for c in geo["copper"] if c["net"] not in {q["net"] for q in ports}]}
+        g = min((v for v in (emloss.gap_at_port(cu, ports[k], max(5 * w, 5 * p["h"])) for k in both)
+                 if v is not None), default=None)
+        if g is not None and g >= 3 * p["h"]:
+            g = None
+        if g is not None and gap is not None:
+            notes.append(f"the coplanar ground {g:.3f} mm away is left out of both figures")
+            g = None
+        row["kind"] = "microstrip pair" if gap else "cpwg" if g else "microstrip"
+
+        def z(thick, mask):
+            if g:
+                return impedance.field_cpwg(w, g, p["h"], thick, p["er"], mask=mask)[key]
+            return impedance.field_microstrip(w, p["h"], thick, p["er"], gap, mask)[key]
+        drawn = z(t0, None)
+        d = 0.02 * (1 if p["dir"][0] == "-" else -1)
+        at = Point(p["x"] + d, p["y"]) if p["dir"][1] == "x" else Point(p["x"], p["y"] + d)
+        if layer not in stackup.masked:
+            return {**row, "z_drawn": round(drawn, 2),
+                    "note": "; ".join(["built not solved: the board's stackup names no solder mask on "
+                                       + layer] + notes)}
+        bare = opening is not None and opening.intersects(at)
+        row["mask"] = "open over the line" if bare else "JLC coating"
+        built = z(t, None if bare else impedance.JLC_MASK)
+    else:
+        above, below = stackup.adjacent(layer)
+        have = {c["layer"] for c in geo["copper"]}
+        if not {above, below} <= have:
+            return {**row, "note": "not solved: an inner line with copper on one side only"}
+        row["kind"], row["mask"] = "stripline pair" if gap else "stripline", "none on an inner layer"
+        (hb, eb), (hf, ef) = impedance.stripline_sides(stackup.side(layer, above), stackup.side(layer, below))
+        drawn, built = (impedance.field_stripline(w, hb, hf, v, eb, ef, gap)[key] for v in (t0, t))
+    diff = 100 * (drawn / built - 1)
+    row.update(z_drawn=round(drawn, 2), z_built=round(built, 2), diff_pct=round(diff, 1),
+               z_ref=round((2 if gap else 1) * ZREF * drawn / built, 2))
+    if abs(diff) > Z_DIFF_MAX:
+        row["warning"] = (f"the deck's line is {row['z_drawn']} ohm and the board's is {row['z_built']} "
+                          f"({diff:+.1f} %): renormalise S to {row['z_ref']} ohm to read its match")
+    if notes:
+        row["note"] = "; ".join(notes)
+    return row
 
 
 # ================================================================ convergence

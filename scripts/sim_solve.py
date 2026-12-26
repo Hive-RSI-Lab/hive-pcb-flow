@@ -642,6 +642,31 @@ def board_feed_alpha(pcb, geo):
     return alpha
 
 
+def board_mask_openings(pcb) -> dict:
+    """{outer copper layer: its solder-mask opening}, for emboard.as_built."""
+    import check_thermal
+    import sexpdata
+    from lib import geom as G
+    masked = G.load_board(pcb).stackup.masked
+    root = sexpdata.loads(Path(pcb).read_text(encoding="utf-8")) if masked else None
+    return {layer: check_thermal.mask_openings(root, layer[0]) for layer in masked}
+
+
+def _print_as_built(rows, file) -> None:
+    for r in rows:
+        name = "port" + "s"[:len(r["ports"]) - 1] + " " + ",".join(map(str, r["ports"]))
+        if r["z_built"] is not None:
+            print(f"{name} {r['kind']}: {r['z_drawn']} ohm as drawn in the deck, {r['z_built']} as built "
+                  f"(mask: {r['mask']})", file=file)
+        elif r["z_drawn"] is not None:
+            print(f"{name} {r['kind']}: {r['z_drawn']} ohm as drawn in the deck", file=file)
+        else:
+            print(f"{name}: impedance not solved", file=file)
+        for k in ("warning", "note"):
+            if k in r:
+                print(f"  {k}: {r[k]}", file=file)
+
+
 def board_study(pcb, region, ports, parts=None, f_max=6e9, f_min=None, points=201,
                 symmetric=False, fine=None, keep=None, deck_only=None,
                 refine=1.0, refine_max=None, converge=True, loss="line",
@@ -661,7 +686,9 @@ def board_study(pcb, region, ports, parts=None, f_max=6e9, f_min=None, points=20
         raise ValueError("--cross-check compares lossless solves; --loss deck puts loss "
                          "in the openEMS deck: use --loss line or none")
     from lib import emboard as eb
+    from lib import geom as G
     geo = eb.extract(pcb, region, parts)
+    openings = board_mask_openings(pcb)     # before the run: a bad board fails here, not after it
     kw = {}
     if loss == "deck":
         kw = {"dielectric": board_dielectric(pcb, f_min or f_max / 20, f_max)}
@@ -681,7 +708,8 @@ def board_study(pcb, region, ports, parts=None, f_max=6e9, f_min=None, points=20
             (d / "deck.xml").write_text(csx.xml())
             (d / "where.json").write_text(json.dumps(where, indent=1) + "\n")
             decks.append({"excite": e, "dir": str(d), "cells": where["cells"], "mesh": where["mesh"]})
-        return {"script": SCRIPT, "cmd": "board", "decks": decks, "ports": where["ports"]}
+        return {"script": SCRIPT, "cmd": "board", "decks": decks, "ports": where["ports"],
+                "as_built": eb.as_built(geo, where["ports"], G.load_board(pcb).stackup, pairs, openings)}
     if converge:
         res = eb.study_converged(geo, ports, f_max, f_min, points, refine=refine,
                                  refine_max=refine_max or eb.REFINE_MAX, keep=keep,
@@ -694,7 +722,6 @@ def board_study(pcb, region, ports, parts=None, f_max=6e9, f_min=None, points=20
     lossless = S
     res["loss"] = {"model": "none (--loss none): the S of lossless metal and dielectric"}
     if loss != "none":
-        from lib import geom as G
         got = emloss.sections_for_ports(geo, res["ports"], G.load_board(pcb).stackup, foil=foil,
                                         roughness=roughness, lengths=lengths)
         S = emloss.add_line_loss(S, freqs, got["sections"], dielectric=loss == "line").tolist()
@@ -709,7 +736,8 @@ def board_study(pcb, region, ports, parts=None, f_max=6e9, f_min=None, points=20
                                                       f"net {p['net']} w {p['w']}" for p in res["ports"])]
                                        + _loss_comments(res["loss"]))
     res["quality"] = _quality(freqs, {j: [[s[i][j] for i in range(n)] for s in S] for j in range(n)}, n)
-    res.update(script=SCRIPT, cmd="board", source=str(pcb))
+    res.update(script=SCRIPT, cmd="board", source=str(pcb),
+               as_built=eb.as_built(geo, res["ports"], G.load_board(pcb).stackup, pairs, openings))
     if cross_check:
         from lib import empalace, sparam
         kw = {"fine": fine} if fine else {}
@@ -1371,6 +1399,7 @@ def main(argv=None) -> int:
             for p in res["ports"]:
                 print(f"port {p['x']},{p['y']},{p['dir']}: {p['layer']} over {p['ref']} "
                       f"(h {p['h']}, er {p['er']}), net {p['net']}, w {p['w']}")
+            _print_as_built(res["as_built"], sys.stdout)
             for d in res.get("decks", []):
                 print(f"deck port{d['excite']}: {d['cells']} cells {d['mesh']} -> {d['dir']}")
             for w_ in res.get("loss", {}).get("warnings", []):
