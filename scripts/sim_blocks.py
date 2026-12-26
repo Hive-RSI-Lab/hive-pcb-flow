@@ -84,6 +84,7 @@ for _p in (str(ROOT), str(SCRIPTS), str(SCRIPTS / "lib")):
 
 import yaml  # noqa: E402
 
+import check_current  # noqa: E402
 import check_ldo_esr as ldo_esr  # noqa: E402
 import checklib  # noqa: E402
 import engcalc  # noqa: E402
@@ -283,16 +284,12 @@ def _fb_divider(bd: Board, c: dict, fb: str, out: str) -> dict:
     return {}
 
 
-# the datasheet's own end points sit a hair outside its equation (as in
-# check_current.RT_SLACK)
-RT_SLACK = 0.01
-
-
-def _row_fsw(bd: Board, c: dict, row: dict):
-    """(fsw, source) a converter_fsw.yaml row gives IC `c`, or a string
-    saying why it can't: check_current.row_fsw read off the schematic. A
-    fixed row gives fsw_hz; an `rt` row's frequency is k / (R + offset_ohm)
-    for the one resistor from the IC's rt.pin to ground, inside range_hz."""
+def _row_fsw(bd: Board, c: dict, row: dict, vout: float):
+    """(fsw, source) a converter_fsw.yaml row gives IC `c` at `vout` volts
+    out, or a string saying why it can't: check_current.row_fsw read off the
+    schematic. A fixed row gives fsw_hz; an `rt` row's frequency is the
+    datasheet's equation (check_current.rt_fsw) for the one resistor from the
+    IC's rt.pin to ground, inside range_hz."""
     rt = row.get("rt")
     if not rt:
         return float(row["fsw_hz"]), f"converter_fsw.yaml {row['match']}"
@@ -311,15 +308,15 @@ def _row_fsw(bd: Board, c: dict, row: dict):
                 f"{pin} pin ({net}), and it isn't one resistor to ground "
                 f"(parts on it: {', '.join(others) or 'none'})")
     e, = to_gnd
-    off = float(rt.get("offset_ohm", 0))
-    fsw = float(rt["k"]) / (e["value"] + off)
+    fsw, eqn = check_current.rt_fsw(rt, e["value"], vout)
     lo, hi = rt["range_hz"]
-    if not lo * (1 - RT_SLACK) <= fsw <= hi * (1 + RT_SLACK):
+    slack = check_current.RT_SLACK
+    if not lo * (1 - slack) <= fsw <= hi * (1 + slack):
         return (f"{ref}'s {pin} resistor {e['ref']} {e['value']:g} ohm gives "
                 f"{fsw / 1e3:.4g} kHz, outside the datasheet's "
                 f"{lo / 1e3:g}-{hi / 1e3:g} kHz")
     return fsw, (f"{e['ref']} {e['value']:g} ohm on its {pin} pin, fsw = "
-                 f"{float(rt['k']):g} / (R + {off:g}) = {fsw / 1e3:.4g} kHz "
+                 f"{eqn} = {fsw / 1e3:.4g} kHz "
                  f"(converter_fsw.yaml {row['match']})")
 
 
@@ -663,7 +660,7 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
             if dcr:
                 p["dcr"] = dcr
             frow = _row(fsw_rows, *texts)
-            got = _row_fsw(bd, c, frow) if frow else (
+            got = _row_fsw(bd, c, frow, vout) if frow else (
                 f"no converter_fsw.yaml row for {r['mpn']}")
             if isinstance(got, tuple):
                 p["fsw"], r["fsw_src"] = got

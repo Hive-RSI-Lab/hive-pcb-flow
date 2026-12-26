@@ -3785,6 +3785,30 @@ def test_boost_input_cap_reads_the_inductor_triangle(tmp_path_factory, sync):
     assert term["inputs"]["fsw_source"] == "boost block fsw_khz"
 
 
+@pytest.mark.parametrize("mpn,pin,ohms,fsw,eqn", [
+    # SLVSDP8 eq. 8, the sheet's own pair is 242 kohm for 400 kHz (eq. 27)
+    ("TPS54560BDDAR", "RT/CLK", "242k", 401.2e3, "8.6846e+10 / (R + 0)^0.991"),
+    # SNVSAU4D eq. 1: 5 V * 2500 / 50 kohm = 250 kHz
+    ("LM5164DDAR", "RON", "50k", 250e3, "2.5e+09 * Vout / (R + 0)")])
+def test_a_buck_whose_resistor_equation_has_a_power_or_vout(
+        tmp_path_factory, mpn, pin, ohms, fsw, eqn):
+    """The TPS54560B's equation raises the resistor to 0.991, and the LM5164
+    is constant on-time: its frequency goes with the output voltage too."""
+    bg = _board(tmp_path_factory, f"rt{mpn}", _cap_tap("22uF")
+                + _rpart("U9", 30, [("IN", "VIN"), ("/SW", "SW"), ("/RT", pin),
+                                    ("GND", "GND")], mpn)
+                + _rpart("L9", 36, [("PWR", ""), ("/SW", "")], "10uH")
+                + _rpart("R9", 40, [("/RT", ""), ("GND", "")], ohms))
+    rip = check_current.cap_ripple(bg, "PWR", ["C2"], {
+        "voltages": [{"net": "IN", "voltage": 24}, {"net": "PWR", "voltage": 5},
+                     {"net": "GND", "voltage": 0}]})
+    term, = rip["terms"]
+    assert term["inputs"]["fsw_hz"] == pytest.approx(fsw, rel=1e-3)
+    assert f"fsw = {eqn} (TI S" in term["inputs"]["fsw_source"]
+    assert rip["amps"] == pytest.approx(
+        5 * (1 - 5 / 24) / (10e-6 * fsw) / 12 ** 0.5, rel=1e-3)
+
+
 @pytest.mark.parametrize("sync", [False, True])
 def test_boost_output_cap_reads_lm3478_eq32(tmp_path_factory, sync):
     """LM3478 eq. 32, 33 at D = 1 - 5 / 12, Iout 0.5 A, dI = D * Vin / (2 L fsw)."""

@@ -8,8 +8,11 @@
 # from a datasheet in hand, never from memory.
 # rt: instead of fsw_hz, a part whose frequency one resistor sets, from the
 # IC's `pin` to ground: fsw = k / (R + offset_ohm), the datasheet's equation,
-# used only inside its range_hz (check_current.row_fsw). A part synchronised
-# to an outside clock runs at that clock instead, which no row knows.
+# used only inside its range_hz (check_current.row_fsw). `exp` is the power on
+# (R + offset_ohm) where the sheet prints one, else 1. `times_vout: true` is a
+# constant on-time part, whose frequency is also proportional to its output
+# voltage. A part synchronised to an outside clock runs at that clock instead,
+# which no row knows.
 regulators:
   - match: '^SCT2A25(?!\d)'
     fsw_hz: 300000
@@ -50,6 +53,51 @@ regulators:
   - match: '^TPS62A01(?!\d)'
     fsw_hz: 2400000
     source: TI SLUSEG9E p. 5, "fSW(FCCM) Switching frequency, FPWM operation VIN = 5 V; VOUT = 1.8 V 2400 kHz"
+    verified: true
+  - match: '^TPS62A02(?!\d)'
+    fsw_hz: 2400000
+    source: >-
+      TI SLUSEG9E (revised June 2024) p. 5, "fSW(FCCM) Switching frequency, FPWM
+      operation VIN = 5 V; VOUT = 1.8 V 2400 kHz" (typical only; adaptive off
+      time, so it moves a little). URL
+      https://www.ti.com/lit/ds/symlink/tps62a02a.pdf sha256
+      cad0b23ab86368916991fc9bb2840df5f9b8013320eb8b62b28ae517e53f6518
+    verified: true
+  - match: '^LMR51420X'
+    fsw_hz: 500000
+    source: >-
+      TI SLUSEF6C (revised November 2022) p. 5, "fSW1(CCM) Switching frequency,
+      CCM operation 500-kHz trim option 450 500 560 kHz"; p. 3, LMR51420X is
+      500 kHz. A bare "LMR51420" has no row: it doesn't say which of the two. URL
+      https://www.ti.com/lit/ds/symlink/lmr51420.pdf sha256
+      8cc7e8bc4ef9adbaaebf47d6059a847796b004ad3cd82ce99102a0fa590693ea
+    verified: true
+  - match: '^LMR51420Y'
+    fsw_hz: 1100000
+    source: >-
+      TI SLUSEF6C (revised November 2022) p. 5, "fSW2(CCM) Switching frequency,
+      CCM operation 1.1-MHz trim option 0.95 1.1 1.25 MHz"; p. 3, LMR51420Y is
+      1.1 MHz. URL https://www.ti.com/lit/ds/symlink/lmr51420.pdf sha256
+      8cc7e8bc4ef9adbaaebf47d6059a847796b004ad3cd82ce99102a0fa590693ea
+    verified: true
+  - match: '^TPS54560B'
+    rt: {pin: RT, k: 8.6846e+10, offset_ohm: 0, exp: 0.991, range_hz: [100000, 2500000]}
+    source: >-
+      TI SLVSDP8 (TPS54560B-Q1, February 2017) p. 14, 7.3.9 Equation 8,
+      "fsw (kHz) = 92417 / RT (kohm)^0.991", in Hz and ohm 92417e3 * 1000^0.991 =
+      8.6846e10; p. 5, "Switching frequency range using RT mode 100 2500 kHz"
+      and "RT = 200 kohm 450 500 550 kHz" (the equation gives 485). URL
+      https://www.ti.com/lit/ds/symlink/tps54560b-q1.pdf sha256
+      c76fa85971b8fcaf663466243611c77284bef4c2671d6eb6e78b6ffeb3529955
+    verified: true
+  - match: '^LM5164(?!\d)'
+    rt: {pin: RON, k: 2.5e+9, offset_ohm: 0, times_vout: true, range_hz: [0, 1000000]}
+    source: >-
+      TI SNVSAU4D (revised February 2026) p. 10, Equation 1, "FSW kHz = VOUT V x
+      2500 / RRON kohm", in continuous conduction; p. 12, "the maximum frequency
+      for this device is limited to 1MHz"; no minimum is printed. URL
+      https://www.ti.com/lit/ds/symlink/lm5164.pdf sha256
+      cce03619fbe13951eea47458cd45e140361637d8fef32ae143b82b16d597e32d
     verified: true
   - match: '^LMR54406(?!\d)'
     fsw_hz: 1100000
