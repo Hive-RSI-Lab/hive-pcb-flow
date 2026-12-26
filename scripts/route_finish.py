@@ -1811,6 +1811,14 @@ def no_path(gr: Grid) -> bool:
     never refutes a search that would have found a path."""
     if any(gr.a_plane) or any(gr.b_plane):
         return False
+    _, _, at_a, at_b = free_regions(gr)
+    return not at_a & at_b
+
+
+def free_regions(gr: Grid) -> tuple:
+    """(labels, find, at_a, at_b): per layer the grid's free cells numbered
+    by region (0 = blocked), the region of a number once vias join them, and
+    the regions sides A and B have a free cell in."""
     K = len(gr.layers)
 
     def cells(mask):
@@ -1819,8 +1827,6 @@ def no_path(gr: Grid) -> bool:
     free = [cells(b) == 0 for b in gr.blk]
     in_a = [(cells(b) > 0) & f for b, f in zip(gr.in_a, free)]
     in_b = [(cells(b) > 0) & f for b, f in zip(gr.in_b, free)]
-    if not any(a.any() for a in in_a) or not any(b.any() for b in in_b):
-        return True
     labels, regions = [], 0
     for k in range(K):
         lab, count = ndimage.label(free[k], np.ones((3, 3), bool))
@@ -1857,7 +1863,7 @@ def no_path(gr: Grid) -> bool:
         return {find(x) for k in range(K)
                 for x in np.unique(labels[k][side[k]]).tolist()}
 
-    return not reached(in_a) & reached(in_b)
+    return labels, find, reached(in_a), reached(in_b)
 
 
 _astar_lib = None
@@ -4007,7 +4013,7 @@ def run(argv: list[str] | None = None):
         routelib.swap_in(staged, pcb)
     left = unconnected_pairs(final)
     status = "pass" if final["counts"]["total"] == 0 else "violations"
-    runs = note_run(pcb, final, args)
+    runs = note_run(pcb, final, args, shut_in_of(facts))
     if runs.get("stalled"):
         print(f"route_finish: {runs['stalled']}", file=sys.stderr, flush=True)
     payload = {"script": "route_finish", "status": status, "board": str(pcb),
@@ -4018,7 +4024,15 @@ def run(argv: list[str] | None = None):
     return payload, args.out_report
 
 
-def note_run(pcb: Path, drc: dict, args) -> dict:
+def shut_in_of(facts: dict) -> int | None:
+    """How many connections the last pass that tried any found shut in at
+    their own pads by fixed copper (_walled), or None when no pass did."""
+    tried = [p["connections"] for p in facts.get("passes", ())
+             if p.get("connections")]
+    return sum(bool(c.get("walled")) for c in tried[-1]) if tried else None
+
+
+def note_run(pcb: Path, drc: dict, args, shut_in: int | None = None) -> dict:
     """Keep a whole run's end count beside the board, and say when the runs
     have stalled (lib/routeruns.py). A run cut short (--max-conns,
     --plan-seconds, a dry run, a route_close chunk), one told to leave
@@ -4033,7 +4047,7 @@ def note_run(pcb: Path, drc: dict, args) -> dict:
             or 2 * sum(by_net.get(n, 0) for n in nets) < left):
         return {}
     return routeruns.note_run(pcb, routeruns.board_id(pcb), left,
-                              "route_finish")
+                              "route_finish", shut_in=shut_in)
 
 
 def pair_nets(pcb) -> set:

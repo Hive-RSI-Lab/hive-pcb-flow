@@ -34,7 +34,10 @@ count for that (net, layer) dropped.
 
 Violations (checklib schema, source "check.plane_repair"):
   plane_split               anchored fill components electrically separate
-  plane_split_unrepairable  no legal bridge/jumper found (or bridge no-op)
+  plane_split_unrepairable  no legal bridge/jumper found (or bridge no-op);
+                            `tried` has, per layer and for the via jumper,
+                            which piece stopped it and the nets, board edge
+                            or rule area in its way
   dead_copper_island        warning: fill joined to no pad or via of its net
 
 CLI: plane_repair.py --pcb B.kicad_pcb [--net GND] [--layer In1.Cu]
@@ -53,6 +56,7 @@ from pathlib import Path
 
 import numpy as np
 import shapely
+from scipy import ndimage
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import nearest_points, unary_union
 
@@ -553,7 +557,10 @@ def island_violations(state: dict) -> list[dict]:
             f"{state['net']} fill of {f['area_mm2']:.2f} mm2 on "
             f"{state['layer']} touches no pad, via or track that joins it to "
             "its net: floating copper. Set the zone's island removal to "
-            "always and refill, or stitch it with a via", SOURCE,
+            "always and refill (route_edit --refill --op '{\"op\": "
+            f"\"set_zone_islands\", \"net\": \"{state['net']}\", \"layer\": "
+            f"\"{state['layer']}\", \"mode\": \"always\"}}'), or stitch it "
+            "with a via", SOURCE,
             kind="dead_copper_island", area_mm2=f["area_mm2"]))
     return out
 
@@ -690,6 +697,155 @@ def plan_bridge(bg: geom.BoardGeom, state: dict,
     return None
 
 
+# ============================================================ why no bridge
+
+def _rim_blockers(bg: geom.BoardGeom, net: str, layers, pts, reach: float,
+                  allowed, keepouts, ko_reach: float) -> list[str]:
+    """What stands within reach of the points on layers: nets, the board
+    edge, a rule area; what covers most points first, the edge last."""
+    if not len(pts):
+        return []
+    pts = shapely.points(pts[::max(1, len(pts) // 400)])
+    seen: dict[str, np.ndarray] = {}
+
+    def add(name, hit):
+        if hit.any():
+            seen[name] = seen.get(name, False) | hit
+
+    for layer in layers:
+        for n in bg.nets:
+            if n and n != net:
+                cu = bg.net_copper(n, layer)
+                if cu is not None and not cu.is_empty:
+                    add(n, shapely.dwithin(cu, pts, reach))
+    if keepouts is not None and not keepouts.is_empty:
+        add("a rule area", shapely.dwithin(keepouts, pts, ko_reach))
+    add("the board edge", ~shapely.covers(allowed, pts))
+    loose = ~np.logical_or.reduce(list(seen.values())) if seen \
+        else np.ones(len(pts), bool)
+    if loose.any():      # copper with no net, a drill of its own net
+        add("copper with no net or its own net's holes", loose)
+    return sorted(seen, key=lambda n: (n == "the board edge",
+                                       -int(seen[n].sum()), n))
+
+
+def _some(names: list[str]) -> str:
+    return ", ".join(names[:4]) + (
+        f" and {len(names) - 4} more" if len(names) > 4 else "")
+
+
+def explain_no_bridge(bg: geom.BoardGeom, state: dict,
+                      width: float = BRIDGE_WIDTH) -> list[dict]:
+    """Why plan_bridge found nothing (#1960), at its last and easiest rung
+    (the thin width on the fine grid): one entry per layer a track was tried
+    on, then the via jumper's, as {how, layer, piece, why, by, text}. piece
+    is a point on the piece that stopped it, by the nets (or board edge, or
+    rule area) in its way."""
+    pair = split_components(state)
+    if pair is None:
+        return []
+    net, layer = state["net"], state["layer"]
+    w, step = min(width, THIN_WIDTH), FINE_STEP
+    at = [(checklib.rnd(p.x), checklib.rnd(p.y))
+          for p in (c.representative_point() for c in pair)]
+    layer_comps, groups = net_groups(bg, net)
+    roots = [group_of(c, layer, layer_comps, groups) for c in pair]
+    if None in roots:
+        return []
+    out: list[dict] = []
+
+    def say(how, lyr, piece, why, by, text):
+        out.append({"how": how, "layer": lyr, "piece": list(at[piece]),
+                    "why": why, "by": by, "text": text})
+
+    def scene_on(lyr):
+        return PathScene(bg.outline, bg.layer_copper(lyr, exclude=net),
+                         keepouts=keepouts_on(bg, lyr),
+                         own=bg.net_copper(net, lyr), width=w, step=step)
+
+    def blockers(scene, lyr, mask):
+        r = scene.width / 2.0 + scene.margin + 0.01
+        return _rim_blockers(
+            bg, net, [lyr], [scene._xy(tuple(c)) for c in np.argwhere(mask)],
+            r + scene.clearance, unary_union([scene.allowed, scene.own]),
+            scene.keepouts, r)
+
+    def walled(scene, lyr, cells):
+        """(piece, what is along the rim of its free cells) for the piece
+        with less room, what the other piece runs into as well first. None
+        when both share a region."""
+        lab, _ = ndimage.label(scene.free, np.ones((3, 3), bool))
+        regs = [np.isin(lab, sorted({int(lab[c]) for c in cs})) & scene.free
+                for cs in cells]
+        if (regs[0] & regs[1]).any():
+            return None
+        names = [blockers(scene, lyr, ndimage.binary_dilation(
+            r, np.ones((3, 3), bool)) & ~scene.free) for r in regs]
+        i = int(regs[1].sum() < regs[0].sum())
+        return i, sorted(names[i], key=lambda n: n not in names[1 - i])
+
+    for lyr in [layer] + [x for x in bg.copper_layers if x != layer]:
+        terms = [group_copper(layer_comps, groups, lyr, r) for r in roots]
+        bare = [i for i in (0, 1) if terms[i].is_empty]
+        if bare:
+            say("track", lyr, bare[0], "no_copper", [],
+                f"on {lyr} the piece at {at[bare[0]]} has no copper")
+            continue
+        scene = scene_on(lyr)
+        ends = [erode_terminal(t) for t in terms]
+        cells = [scene.cells_on(e) for e in ends]
+        tight = [i for i in (0, 1) if not cells[i]]
+        if tight:
+            i = tight[0]
+            m = scene._mask(terms[i].buffer(step)).reshape(scene.ny, scene.nx)
+            by = blockers(scene, lyr, m & ~scene.free)
+            say("track", lyr, i, "no_room", by,
+                f"on {lyr} a {w:g} mm track has no room on the piece at "
+                f"{at[i]}" + (f", beside {_some(by)}" if by else ""))
+            continue
+        hit = walled(scene, lyr, cells)
+        if hit:
+            i, by = hit
+            say("track", lyr, i, "blocked", by,
+                f"on {lyr} the way from the piece at {at[i]} is blocked by "
+                f"{_some(by) or 'nothing it can name'}")
+
+    blocked = via_blocked_union(bg, net)
+    allowed = bg.outline.buffer(-(EDGE_INSET + VIA_SIZE / 2.0))
+    centres = [c.representative_point() for c in pair]
+    spots = [iter_via_spots(pair[i], blocked, allowed,
+                            toward=(centres[1 - i].x, centres[1 - i].y),
+                            step=step) for i in (0, 1)]
+    for i in (0, 1):
+        if spots[i]:
+            continue
+        # iter_via_spots' own shape, with nothing in the way
+        free = iter_via_spots(pair[i], None, None, toward=at[i], step=step,
+                              max_spots=400)
+        if not free:
+            say("via_jumper", layer, i, "no_room", [],
+                f"the piece at {at[i]} is too narrow for a {VIA_SIZE:g} mm "
+                "via")
+            continue
+        by = _rim_blockers(bg, net, bg.copper_layers, free,
+                           VIA_SIZE / 2.0 + CLEARANCE, allowed,
+                           all_keepouts(bg), VIA_SIZE / 2.0)
+        say("via_jumper", layer, i, "blocked", by,
+            f"no via fits on the piece at {at[i]}, beside {_some(by)}")
+    if all(spots):
+        for lyr in [x for x in bg.copper_layers if x != layer]:
+            scene = scene_on(lyr)
+            cells = [scene.cells_on(unary_union(
+                [Point(p).buffer(step * 0.51) for p in ps])) for ps in spots]
+            hit = walled(scene, lyr, cells) if all(cells) else None
+            if hit:
+                i, by = hit
+                say("via_jumper", lyr, i, "blocked", by,
+                    f"a via jumper on {lyr} is blocked by "
+                    f"{_some(by) or 'nothing it can name'}")
+    return out
+
+
 # ============================================================ repair driver
 
 def repair_board(pcb: Path, bg: geom.BoardGeom, planes: list[dict],
@@ -715,9 +871,12 @@ def repair_board(pcb: Path, bg: geom.BoardGeom, planes: list[dict],
                 break
             plan = plan_bridge(bg, cur, width)
             if plan is None:
-                violations.append(split_violation(
+                tried = explain_no_bridge(bg, cur, width)
+                violations.append({**split_violation(
                     cur, kind="plane_split_unrepairable",
-                    extra_msg="; no legal same-layer bridge or via jumper"))
+                    extra_msg="; no legal same-layer bridge or via jumper"
+                    + "".join(f"; {t['text']}" for t in tried)),
+                    "tried": tried})
                 break
             route_edit.apply_ops(pcb, plan["ops"])
             try:

@@ -767,3 +767,72 @@ def test_route_edit_rip_max_width_apply(kicad, pd):
     assert len(after.tracks_of(net="GND")) == keep > 0
     assert all(t.width > 0.2 for t in after.tracks_of(net="GND"))
     assert len(after.vias_of(net="GND")) == len(before.vias_of(net="GND"))
+
+
+# ------------------------------------- zone islands, refill alone (#1960)
+
+VBUS_ZONE = "7a436be0-2999-4f58-bc4c-bab947d6e41b"
+
+
+@pytest.mark.parametrize("op, msg", [
+    ({"uuid": "u", "mode": "sometimes"}, "always|never|area"),
+    ({"mode": "never"}, "uuid, or net and"),
+    ({"uuid": "u", "net": "GND", "layer": "B.Cu", "mode": "never"},
+     "uuid, or net and"),
+    ({"net": "GND", "mode": "never"}, "uuid, or net and"),
+    ({"uuid": "u", "mode": "area"}, "area needs it"),
+    ({"uuid": "u", "mode": "always", "min_area_mm2": 1}, "goes with"),
+    ({"uuid": "u", "mode": "area", "min_area_mm2": 0}, "positive"),
+])
+def test_zone_islands_refuses(op, msg):
+    import re
+    with pytest.raises(CheckError, match=re.escape(msg)):
+        _v({"op": "set_zone_islands", **op})
+
+
+def test_refill_needs_no_ops_but_an_empty_file_is_an_error(tmp_path):
+    assert route_edit.load_ops(None, [], refill=True) == []
+    with pytest.raises(CheckError, match="--refill alone"):
+        route_edit.load_ops(None, [])
+    f = tmp_path / "ops.json"
+    f.write_text('{"ops": []}', encoding="utf-8")
+    with pytest.raises(CheckError):
+        route_edit.load_ops(str(f), [], refill=True)
+
+
+def test_zone_islands_changes_one_zone_and_keeps_through_a_refill(kicad, pd):
+    def modes():
+        return route_edit._zone_islands(pd.read_text(encoding="utf-8"))
+    before = modes()
+    assert VBUS_ZONE in before
+    area = ["--pcb", str(pd), "--op", json.dumps(
+        {"op": "set_zone_islands", "uuid": VBUS_ZONE, "mode": "area",
+         "min_area_mm2": 2.5})]
+    payload, _ = route_edit.run(area)
+    [r] = payload["results"]
+    assert (r["status"], r["count"], r["uuids"]) == ("changed", 1, [VBUS_ZONE])
+    assert modes() == {**before, VBUS_ZONE: (2, 2.5)}
+    again, _ = route_edit.run(area)
+    assert again["results"][0]["status"] == "exists"
+    payload, _ = route_edit.run(["--pcb", str(pd), "--refill"])
+    assert payload["refilled"] and payload["results"] == []
+    assert modes()[VBUS_ZONE] == (2, 2.5)
+    for mode, n in (("never", 1), ("always", 0)):
+        route_edit.run(["--pcb", str(pd), "--op", json.dumps(
+            {"op": "set_zone_islands", "uuid": VBUS_ZONE, "mode": mode})])
+        assert modes()[VBUS_ZONE][0] == n
+    with pytest.raises(CheckError, match="no pour"):
+        route_edit.run(["--pcb", str(pd), "--op", json.dumps(
+            {"op": "set_zone_islands", "uuid": "nosuch", "mode": "never"})])
+
+
+def test_refill_alone_fills_an_emptied_zone(kicad, pd):
+    """A board whose fills are gone gets them back from --refill alone."""
+    import re
+    text = pd.read_text(encoding="utf-8")
+    bare = re.sub(r"\n\t\t\(filled_polygon\n.*?\n\t\t\)(?=\n)", "", text,
+                  flags=re.S)
+    assert bare != text and "(filled_polygon" not in bare
+    pd.write_text(bare, encoding="utf-8")
+    route_edit.run(["--pcb", str(pd), "--refill"])
+    assert "(filled_polygon" in pd.read_text(encoding="utf-8")

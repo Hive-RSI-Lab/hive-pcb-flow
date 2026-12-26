@@ -59,6 +59,13 @@ GROUP_ITERS = 30     # PathFinder rounds before it gives up
 PRES_START = 1.0    # PathFinder: the price of a cell another net uses...
 PRES_GROW = 1.5     # ...grows this much each round
 HIST_STEP = 0.5     # and a cell shared at the end of a round keeps this
+WIDE_GRID = 0.1       # mm: the coarsest pitch of a whole-board search; past
+#                       it the rules' margin no longer covers a diagonal step
+WIDE_CELLS = 12_000_000    # cells (all layers) one whole-board search may have
+WIDE_TOTAL = 48_000_000    # and all of one Router's together, so a reroute's
+#                            many tries end; a count, so a run repeats
+WIDE_SLOW = 20        # both are this many times less for the Python search
+FRONTIER_POINTS = 400 # cells of a region's rim read to name what blocks it
 REROUTE_TRIES = 6    # orders reroute tries before it gives up
 _WARNED: set = set()   # unread DRU rules already named on stderr
 
@@ -112,6 +119,9 @@ class Router:
         self.via_cost_mm = via_cost_mm
         self.max_nodes = max_nodes
         self._conn = 0
+        self.wide_left = WIDE_TOTAL
+        self.tried: list = []    # what each window of the last find came to
+        self.shut: dict = {}     # and what shut its ends in (_shut)
         self.cuts: list = []     # (net, rf.pour_cuts) of kept routes
         # power, pour and rule-width nets are never ripped (route_finish's
         # keep_nets): their copper is sized by rule. A teardrop is no pour.
@@ -212,7 +222,7 @@ class Router:
         return (min(gr.nx - 1, max(0, int(round((pb.x - gr.x0) / gr.g)))),
                 min(gr.ny - 1, max(0, int(round((pb.y - gr.y0) / gr.g)))))
 
-    def search(self, gr, a, b):
+    def search(self, gr, a, b, max_nodes=None):
         """A path on the grid, with too-close vias searched away the way
         route_finish does, or None."""
         if rf.no_path(gr):
@@ -220,7 +230,7 @@ class Router:
         tgt = self.target(gr, a, b)
         for _ in range(rf.VIA_RETRIES + 1):
             path = rf.astar(gr, tgt, via_cost=self.via_cost_mm / gr.g,
-                            max_nodes=self.max_nodes)
+                            max_nodes=max_nodes or self.max_nodes)
             near = path and rf.too_close_via(gr, path, self.rules)
             if not near:
                 return path
@@ -228,20 +238,58 @@ class Router:
             gr.blk[k] = gr.blk[k][:c] + b"\1" + gr.blk[k][c + 1:]
         return None
 
-    def find(self, net, a, b, width=None):
+    def _windows(self, net, a, b, whole: bool):
+        """(name, window, pitch, node limit) of each try, or (name, None,
+        why it is left out, 0): the ends with the margin round them, 2.5
+        times that, then the whole board (#1960: a way round that leaves
+        both was never found), at WIDE_GRID when the router's own pitch makes
+        too many cells, within WIDE_CELLS and WIDE_TOTAL."""
+        edge = self.bg.outline
+        board = None if edge is None or edge.is_empty else edge.bounds
+        for m in (self.margin, self.margin * 2.5):
+            win = self.window(a, b, m)
+            yield f"{m:g} mm round the ends", win, self.g, self.max_nodes
+        if not whole or board is None or box(*win).covers(box(*board)):
+            return
+        slow = 1 if rf._load_astar() and not getattr(
+            self.rules, "spans", None) else WIDE_SLOW
+        layers = len(self.rules.net_layers(net, self.layers))
+        for g in dict.fromkeys((self.g, max(self.g, WIDE_GRID))):
+            cells = layers * slow * int(
+                ((board[2] - board[0]) / g + 1) * ((board[3] - board[1]) / g + 1))
+            if cells <= WIDE_CELLS:
+                break
+        if cells > min(WIDE_CELLS, self.wide_left):
+            yield ("the whole board", None,
+                   "too many cells for one search" if cells > WIDE_CELLS else
+                   "this run's share of whole-board searches is used up", 0)
+            return
+        self.wide_left -= cells
+        yield f"the whole board at {g:g} mm", board, g, WIDE_CELLS
+
+    def find(self, net, a, b, width=None, whole=True):
         """(ops, path, grid) for a route from side a to side b over a
-        widening window, or None. A path that would cut a pour off a via or
+        widening window (_windows; whole=False leaves the whole board out),
+        or None, with what each window came to in self.tried and what shuts
+        the ends in in self.shut. A window no way out of an end reaches the
+        border of is the last: a larger one holds no more. A path that would cut a pour off a via or
         pad only the pour joins (rf.pour_cuts, #1311) is searched again
         round what it walled off, up to rf.LINK_ROUNDS times; one that still
         cuts is kept, and its cuts noted in self.cuts and on stderr."""
         w = width or self.rules.width(net)
         held = list(self.obs.guards)
+        self.tried, self.shut = [], {}
         try:
-            for m in (self.margin, self.margin * 2.5):
+            for name, win, g, nodes in self._windows(net, a, b, whole):
+                if win is None:
+                    self.tried.append(f"{name}: not searched, {g}")
+                    break
                 hit = None
                 for _ in range(rf.LINK_ROUNDS + 1):
-                    gr = self.grid(net, a, b, self.window(a, b, m), w)
-                    path = self.search(gr, a, b)
+                    gr = self.grid(net, a, b, win, w) if g == self.g else \
+                        rf.build_grid(self.obs, self.rules, net, a, b,
+                                      self.layers, win, g, width=w)
+                    path = self.search(gr, a, b, nodes)
                     if not path:
                         break
                     ops = rf.path_to_ops(gr, path, net, w, self.rules)
@@ -259,9 +307,127 @@ class Router:
                         print(f"mazeroute: {net}'s route {rf.cut_note(cuts)}",
                               file=sys.stderr)
                     return ops, path, gr
+                self.tried.append(name + (
+                    ": stopped at the node limit" if gr.gave_up
+                    else ": no path"))
+                if not gr.gave_up:
+                    self.shut = self._shut(gr, net, a, b, w)
+                    if any(s["closed"] for s in self.shut.values()):
+                        break
             return None
         finally:
             self.obs.guards = held
+
+    def _shut(self, gr, net, a, b, w) -> dict:
+        """Where side a's and side b's free cells end on a grid with no path
+        (#1960), as {"a": {...}, "b": {...}}:
+        closed  no way out reaches the window's border
+        held    nor gets past the margin round the side: it can't leave
+        bare    the side has no free cell of its own at all
+        by      {layer: what is along the rim, most of it first}
+        no_via  the way out has fewer layers than the net may use
+        A side with a plane is left out: it leaves by any via."""
+        labels, find, at_a, at_b = rf.free_regions(gr)
+        root = np.array([find(x) for x in range(
+            max(int(lab.max()) for lab in labels) + 1)])
+        out: dict = {}
+        for key, side, plane, ins, at in (
+                ("a", a, gr.a_plane, gr.in_a, at_a),
+                ("b", b, gr.b_plane, gr.in_b, at_b)):
+            if any(plane):
+                continue
+            region = [np.isin(root[lab], list(at)) & (lab > 0)
+                      for lab in labels]
+            bare = not any(r.any() for r in region)
+            closed = not any(r[[0, -1]].any() or r[:, [0, -1]].any()
+                             for r in region)
+            x0, y0, x1, y1 = _side_union(side).bounds
+            held = closed and max(x1 - x0, y1 - y0) < 10.0
+            by: dict = {}
+            for k, layer in enumerate(gr.layers):
+                blk = np.frombuffer(gr.blk[k], np.uint8).reshape(
+                    gr.ny, gr.nx) > 0
+                rim = (np.frombuffer(ins[k], np.uint8).reshape(gr.ny, gr.nx)
+                       > 0) if bare else blk & ndimage.binary_dilation(
+                           region[k], np.ones((3, 3), bool))
+                jj, ii = np.nonzero(region[k])
+                if held and len(ii):
+                    held = (gr.x0 + ii.min() * gr.g > x0 - self.margin
+                            and gr.x0 + ii.max() * gr.g < x1 + self.margin
+                            and gr.y0 + jj.min() * gr.g > y0 - self.margin
+                            and gr.y0 + jj.max() * gr.g < y1 + self.margin)
+                if rim.any():
+                    by[layer] = self._along(gr, net, layer, rim, w)
+            out[key] = {"closed": closed, "held": held, "bare": bare,
+                        "by": by, "no_via": not bare and any(
+                            not r.any() for r in region),
+                        "cells": sum(int(r.sum()) for r in region)}
+        return out
+
+    def _along(self, gr, net, layer, rim, w) -> list:
+        """What keeps the net's track off the rim's cells on layer: other
+        nets, the board edge, a rule area; those by most of it first."""
+        jj, ii = np.nonzero(rim)
+        step = max(1, len(ii) // FRONTIER_POINTS)
+        pts = shapely.points(gr.x0 + ii[::step] * gr.g,
+                             gr.y0 + jj[::step] * gr.g)
+        near = box(*shapely.total_bounds(pts)).buffer(1.0)
+        slack = w / 2 + gr.g
+        why: dict = {}
+
+        def add(name, shape, reach):
+            hit = shapely.dwithin(shape, pts, reach + slack)
+            if hit.any():
+                why[name] = why.get(name, False) | hit
+
+        for it in self.obs.near(near):
+            if it.net == net or net in it.tied:
+                continue
+            name = it.net or (f"{it.ref}'s copper" if it.ref
+                              else "copper with no net")
+            if layer in it.layers:
+                add(name, it.shape, it.half + self.rules.clr(net, it.net))
+            elif it.hole is not None:
+                add(name if it.net else "a hole", it.hole,
+                    self.rules.hole_clearance + self.rules.margin)
+        for znet, ly, poly in self.obs.fills_near(near):
+            if ly == layer and znet != net and self.obs.is_wall(znet):
+                add(f"{znet}'s pour", poly, 0.0)
+        for ra in self.bg.rule_areas + self.bg.footprint_rule_areas:
+            if layer in ra["layers"] and not ra["outline"].is_empty:
+                add("a rule area", ra["outline"], self.rules.margin)
+        edge = self.bg.outline
+        if edge is not None and not edge.is_empty:
+            add("the board edge", edge.boundary,
+                self.rules.edge_clearance + self.rules.margin)
+        return sorted(why, key=lambda n: (-int(why[n].sum()), n))
+
+    def why_not(self, net, a: str, b: str) -> str:
+        """The last find's None in words: which end can't leave and what
+        holds it, or what is in the way between, then the windows."""
+        def names(by):
+            return "; ".join(
+                ", ".join(ns[:4]) + (f" and {len(ns) - 4} more"
+                                     if len(ns) > 4 else "") + f" on {ly}"
+                for ly, ns in by.items() if ns) or "nothing it can name"
+
+        held = [(end, self.shut[k]) for k, end in (("a", a), ("b", b))
+                if self.shut.get(k, {}).get("held")]
+        said = []
+        for end, s in held:
+            said.append(f"{end} can't get out on any layer: " + (
+                "no track fits on it" if s["bare"] else "held in") + " by "
+                + names(s["by"]) + (", with no room for a via"
+                                    if s["no_via"] else ""))
+        if held:
+            said.append("move the part or what holds it, or give the net"
+                        " another layer")
+        elif self.shut:
+            s = min(self.shut.values(), key=lambda s: (not s["closed"],
+                                                       s["cells"]))
+            said.append("both ends get out and the way between them is"
+                        " blocked: by " + names(s["by"]))
+        return "; ".join(said + ["searched " + ", ".join(self.tried)])
 
     def commit(self, ops: list) -> None:
         """Later routes keep clear of these."""
@@ -276,7 +442,8 @@ class Router:
         hit = self.find(net, sa, sb, width)
         if hit is None:
             raise CheckError(f"route {net} {a} -> {b}: no path on "
-                             f"{self._on(net)} at the board's rules")
+                             f"{self._on(net)} at the board's rules; "
+                             + self.why_not(net, str(a), str(b)))
         ops = hit[0]
         if pull:
             ops = pulled_ops(hit[2], hit[1], ops,
@@ -290,7 +457,8 @@ class Router:
         sa, sb = self.end(a, net), self.end(b, net)
         hit = self.find(net, sa, sb, width or 2 * hw)
         if hit is None:
-            raise CheckError(f"corridor {net} {a} -> {b}: no path")
+            raise CheckError(f"corridor {net} {a} -> {b}: no path; "
+                             + self.why_not(net, str(a), str(b)))
         ops = hit[0]
         by_layer: dict = {}
         for op in ops:
@@ -430,8 +598,11 @@ class Router:
                 hit = self.find(net, sides[j], _merge(
                     *[s for k, s in enumerate(sides) if k != j]), width)
             if hit is None:
+                x, y = polys[j].representative_point().coords[0]
                 raise CheckError(f"{net}: {len(isl)} islands, no path joins"
-                                 f" them on {self._on(net)}")
+                                 f" them on {self._on(net)}; " + self.why_not(
+                                     net, f"the piece at ({x:.2f}, {y:.2f})",
+                                     f"the rest of {net}"))
             self.commit(hit[0])
             ops += hit[0]
         raise CheckError(f"{net}: islands won't join")
@@ -453,7 +624,7 @@ class Router:
             rest = _clip(_merge(*[s for k, s in enumerate(sides) if k != a]),
                          win)
             if rest:
-                hit = self.find(net, sides[a], rest, width)
+                hit = self.find(net, sides[a], rest, width, whole=False)
                 if hit is not None:
                     return hit
         return None

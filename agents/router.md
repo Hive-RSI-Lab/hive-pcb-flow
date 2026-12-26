@@ -163,7 +163,9 @@ rules as routing constraints; cite the record id when you apply one.
    Read `facts.stop_reason`, `facts.still_failing` and `facts.next`.
    When `facts.stalled` is set (route_finish says it too), the last runs of
    this board ended with about the same open count: don't start another. Go to
-   "When nets remain unrouted" and ask for a placement change there.
+   "When nets remain unrouted" and ask for a placement change there. It
+   counts the pads shut in where they sit (parts or clearance rules) apart
+   from the rest (what crosses further out, or a layer more).
    Traps found in use: `--protect-board start` can undo good routes after
    you hand-edit copper, so point it at the placed board file instead.
    route_finish keeps a pass only while the TOTAL unconnected count drops
@@ -215,9 +217,11 @@ rules as routing constraints; cite the record id when you apply one.
 4. `scripts/plane_repair.py --pcb <board>` - detects electrically-split
    pours and repairs (bridge/jumper ladder). Mutates in place; on exit 1
    with a `plane_split*` error restore the pre-step snapshot (orchestrator
-   has one) and report. Exit 1 with only `dead_copper_island` warnings:
-   keep the board, set those zones' island removal to always and refill,
-   or stitch the island, then rerun.
+   has one) and report: `plane_split_unrepairable` names, per layer, the
+   nets, board edge or rule area in the way (`tried`), so move those. Exit 1
+   with only `dead_copper_island` warnings: keep the board, set those zones'
+   island removal to always (`route_edit` op `set_zone_islands`, with
+   `--refill`) or stitch the island, then rerun.
 4a. Legal is not good: `scripts/route_quality.py --pcb <board>` scores
    every routed net against its shortest 45-degree route (length, excess
    vias, excess bends; a length_match group or pair against its longest
@@ -365,20 +369,21 @@ rules as routing constraints; cite the record id when you apply one.
   nearest same-net anchor) and `copy_from` (a selector's copper from an
   older copy of the board: rip it, then copy it back). `--refill` refills
   zones on the staged copy before the swap; use it after any edit that
-  crosses a zone fill. Pad nets, sizes and zone connections and DNP are
-  place_edit's `set_pad` / `set_dnp` (`"zone_connection": "solid"` joins a
-  pad to the pour without thermal spokes, for a power pin; pass
-  place_edit `--refill` so the fill follows); a part's own silk in a box is `silk_clear` with a
-  `region` (or `over_pads` for the silk on its own pads, `edge_mm` for silk
-  too near the board edge, `at`/`uuid` for one item). The silk DRC findings
-  silk_place could not place go to `pcb-flow silk_fix --pcb B`: it hides each
-  named Reference/Value field, deletes each named footprint graphic, and
-  checks DRC moved nothing else. It keeps a stroke the part's polarity or
-  pin-1 mark reads from and lists it in `left`: move the part or its
-  neighbour, never delete the stroke. A package swap is board_update with the new footprint in the
-  netlist: a pin-compatible one keeps its routing and rips only the other
-  nets' copper its new pads land on. Don't write a pcbnew script for an
-  edit these cover; if one is missing, add the op to pcb-flow.
+  crosses a zone fill, or alone, with no ops, to refill only. Pad nets, sizes
+  and zone connections and DNP are place_edit's `set_pad` / `set_dnp`
+  (`"zone_connection": "solid"` joins a pad to the pour without thermal
+  spokes, for a power pin; pass place_edit `--refill` so the fill follows); a
+  part's own silk in a box is `silk_clear` with a `region` (or `over_pads` for
+  the silk on its own pads, `edge_mm` for silk too near the board edge,
+  `at`/`uuid` for one item). The silk DRC findings silk_place could not place
+  go to `pcb-flow silk_fix --pcb B`: it hides each named Reference/Value
+  field, deletes each named footprint graphic, and checks DRC moved nothing
+  else. It keeps a stroke the part's polarity or pin-1 mark reads from and
+  lists it in `left`: move the part or its neighbour, never delete the stroke.
+  A package swap is board_update with the new footprint in the netlist: a
+  pin-compatible one keeps its routing and rips only the other nets' copper
+  its new pads land on. Don't write a pcbnew script for an edit these cover;
+  if one is missing, add the op to pcb-flow.
 
 ## Rules
 - Never hand-edit the file; never import a SES into a board that already
