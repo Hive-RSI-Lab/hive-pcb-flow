@@ -71,6 +71,18 @@ def test_a_supply_symbol_stands_on_the_capacitor_not_on_the_chips_name(tmp_path)
     assert [pw["c"] for pw in s.powers if pw["net"].name() == "+3V3"] == [sd.cell(c2.start)]
 
 
+def test_a_short_stack_beside_a_tall_box_keeps_its_own_height(tmp_path):
+    more = PLAN.replace('    p.rows(["reg", "div"])', """    s = p.section("why", "3  Why")
+    s.note("One line.")
+    p.sections["reg"].note("x\\n" * LINES)
+    p.rows(["reg", ("div", "why")])""")
+    near, far = (_load(tmp_path, more.replace("LINES", str(n))) for n in (1, 60))
+    assert far.sections["reg"].page[3] > near.sections["reg"].page[3] + 60
+    assert far.sections["why"].page[3] == pytest.approx(far.sections["why"].natural[1])
+    for plan in (near, far):
+        assert plan.lint() == []
+
+
 def test_listing_gives_each_pin_its_net(tmp_path):
     rows = {r["ref"]: r for r in sd.listing(_board(tmp_path))["parts"]["demo"]}
     assert rows["R1"]["kind"] == "r"

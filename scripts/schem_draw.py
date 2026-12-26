@@ -68,6 +68,7 @@ SERIES = ((24, 78, 142), (200, 80, 30), (30, 130, 90), (140, 60, 140))
 PAPERS = {"A4": (297, 210), "A3": (420, 297), "A2": (594, 420), "A1": (841, 594), "A0": (1189, 841)}
 MARGIN = 15.24           # page edge to the first box: outside KiCad's frame
 GAP = 3.81               # between section boxes
+STRETCH = 12.0           # mm a box in a stack may grow to end level with its neighbour
 PAD = 3.81               # inside a section box
 TITLE_BLOCK = (111.76, 40.64)   # what KiCad's title block takes, bottom right
 PAGE = "@page of {}@"      # stands for a sheet's page number until every sheet is placed
@@ -1497,6 +1498,8 @@ class Plan:
             sizes = [size(i) for i in item]
             if isinstance(item, tuple):
                 extra = (h - sum(z[1] for z in sizes) - GAP * (len(item) - 1)) / len(item)
+                if extra > STRETCH:              # half-empty boxes read worse than paper under the stack
+                    extra = 0.0
                 for i, z in zip(item, sizes):
                     put(i, x, y, w, z[1] + extra)
                     y += z[1] + extra + GAP
@@ -1539,7 +1542,7 @@ class Plan:
             put(self.order[-1], fx, fy, room - GAP, tall)
             fx, room = fx + room, 0.0
         for s in foot_items:
-            w = s.w + (room if s is foot_items[0] else 0)
+            w = s.w + (room if s is self.about_sec else 0)
             s.page = (fx, fy, w, tall)
             fx += w + GAP
         for s in self.all_sections():

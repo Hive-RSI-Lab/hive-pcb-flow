@@ -90,7 +90,7 @@ and add wires where they help.
 |---|---|
 | `p.section(key, title, purpose)` | a box; returns `s` |
 | `p.about(title)` | the box along the foot of the page |
-| `p.rows([a, b], [c, (d, e)])` | the boxes on the page: rows, `( )` stacks, `[ ]` inside a stack is a row |
+| `p.rows([a, b], [c, (d, e)])` | the boxes on the page: rows, `( )` stacks, `[ ]` inside a stack is a row. A stack ends level with its neighbour only if each box grows 12 mm or less |
 | `s.ic(ref, at, left=, right=, top=, bottom=, w=, h=)` | a chip or connector as a box. Pins by number or name, `-` is a gap. A name takes every pin called that. Call it again with the same ref, here or in another section, for the rest of a big chip |
 | `s.put(ref, at, dir)` | a part with a usual symbol: R, C, L, diode, LED, transistor, crystal, switch, test point. The pin on `at`'s net lands there, `dir` is where it goes. `pin=` picks the pin, `kind=` the symbol, `text=` the side of the name, `flip=` puts a transistor's gate on the right |
 | `s.chain(at, refs, dir, gap=)` | parts in series. Give a gap of 2 where the point between them needs its name |
