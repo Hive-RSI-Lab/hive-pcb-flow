@@ -68,11 +68,25 @@ notes:
   - >-
     The step starts from no load, where the chip skips pulses. The block has no
     such state.
+  - >-
+    Read on 2026-12-26, off the pictures' pixels, by the agent that made the
+    predictions. Those were committed and on GitHub before (a02c3d2c).
+  - >-
+    The load step's edge: 1.035 A in 57 us up (10 to 90 %) and 83 us down,
+    about 0.015 A/us. The nearest edge predicted for the rule is 0.025 A/us,
+    and that is the one that counts there.
 rows:
   - key: dip
     kind: step_dv
     with: {iout: 1.055, i_lo: 0.001}
     metric: step_dip
+    cause: >-
+      Not scored: the output falls to its full-load level and nothing
+      goes below that by more than the trace's own width, so the dip is
+      under 10 mV and can't be told from zero. The block gives 256 mV at
+      1 A/us, and 74 mV with the plot's own edge, about 0.015 A/us.
+    meas: null
+    read: 0.01
     blind: 0.25594
     scale: 4.984
     defn: >-
@@ -82,6 +96,17 @@ rows:
     kind: step_dv
     with: {iout: 1.055, i_lo: 0.001}
     metric: step_ovs
+    err: 1.9608
+    cause: >-
+      The step starts from no load, where the chip skips pulses and
+      holds its output about 87 mV higher. On the release the output
+      climbs to that level and stays: it is a shift, not a peak. The
+      block has no such state and lets the current run backwards, so its
+      258 mV is a real peak of a loop at fsw/10. With the plot's own
+      edge, about 0.015 A/us, it gives 74 mV. That is near the 87 by
+      luck, and the row keeps the 1 A/us it was predicted with.
+    meas: 0.087
+    read: 0.006
     blind: 0.25759
     scale: 4.984
     defn: >-
@@ -91,6 +116,14 @@ rows:
     kind: ripple
     with: {iout: 1.055, esr: 0.001}
     metric: ripple
+    err: -0.34284
+    cause: >-
+      Input, most likely the output capacitance. The plot's period is
+      1.86 us, 539 kHz where the sheet's typical value is 580. With that
+      the ripple fits 9.2 uF, and the generic curve leaves 12.1 of the
+      capacitors fitted. The other TPS563201 case misses the same way.
+    meas: 0.0414
+    read: 0.002
     blind: 0.027206
     scale: 4.984
     defn: >-
@@ -99,6 +132,15 @@ rows:
   - key: t_ss
     kind: t_start
     metric: t_start
+    err: -0.77444
+    cause: >-
+      The plot is not of the chip's soft start. The 12 V input takes
+      about 30 ms to come up. The chip starts when it is near 4 V,
+      brings the output to 3.6 V in about 1 ms, which is its soft start,
+      and then the output follows the input up, about half a volt below
+      it. The block takes an input that is already there.
+    meas: 0.004
+    read: 0.0002
     blind: 0.00090224
     defn: >-
       start-up: from the output starting to rise to 90 % of its final value, s

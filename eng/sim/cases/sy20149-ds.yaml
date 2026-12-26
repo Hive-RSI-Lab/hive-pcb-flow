@@ -53,11 +53,21 @@ notes:
   - >-
     fsw and soft start are the sheet's typical values. For the current limit it
     gives 3.5 A at least and 4.8 A at most: 3.5 A is taken, as for the SY8089A1.
+  - >-
+    Read on 2026-12-26, off the pictures' pixels, by the agent that made the
+    predictions. Those were committed and on GitHub before (a02c3d2c).
+  - >-
+    The step plot shows the inductor's current and not the load's, so its edge
+    is not known and the 0.2 A/us of the rule counts there. The inductor's
+    ripple on p5 is about 0.6 A peak to peak.
 rows:
   - key: dip
     kind: step_dv
     with: {iout: 2, i_lo: 0.2}
     metric: step_dip
+    err: -0.028155
+    meas: 0.0775
+    read: 0.006
     blind: 0.075318
     scale: 1.8
     defn: >-
@@ -67,6 +77,15 @@ rows:
     kind: step_dv
     with: {iout: 2, i_lo: 0.2}
     metric: step_ovs
+    err: -0.32675
+    cause: >-
+      Part of it is likely the output capacitance: the ripple on the
+      same sheet fits one 22 uF capacitor, not the two of Fig 1. With
+      one the block gives 0.156 V at 1 A/us and 0.116 V at 0.2. It then
+      misses the dip, 0.156 and 0.116 V against 0.078. The plot shows no
+      load edge.
+    meas: 0.113
+    read: 0.006
     blind: 0.076077
     scale: 1.8
     defn: >-
@@ -76,6 +95,14 @@ rows:
     kind: ripple
     with: {iout: 2, esr: 0.001}
     metric: ripple
+    err: -0.58754
+    cause: >-
+      Input, most likely the output capacitance: with one 22 uF
+      capacitor, as in the sheet's electrical table, the block gives
+      0.0034 V, inside. Fig 1 draws two. The sheet doesn't say which
+      circuit the plots are of.
+    meas: 0.0042
+    read: 0.0004
     blind: 0.0017323
     scale: 1.8
     defn: >-
@@ -84,6 +111,12 @@ rows:
   - key: t_ss
     kind: t_start
     metric: t_start
+    err: 0.35051
+    cause: >-
+      The chip's soft start is shorter than the typical 1.2 ms its sheet
+      prints: 0.8 ms to 90 % fits about 0.9 ms in all.
+    meas: 0.0008
+    read: 4e-05
     blind: 0.0010804
     defn: >-
       start-up: from the output starting to rise to 90 % of its final value, s
