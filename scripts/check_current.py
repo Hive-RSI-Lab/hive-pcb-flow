@@ -135,8 +135,10 @@ source_ref and sinks adding up to the budget, check_irdrop solves the net and
 its strips take the place of the full-budget necks: an error or warning per
 strip that is over its rating at its own current and gets warm, nothing for a
 short one its ends keep cool. facts["solved_necks"] lists what was replaced.
-When the solve can't be trusted (its two grids over 25% apart, a sink not reached, sinks
-short of the budget) the full-budget findings stay and "why_not" says so.
+When its two grids are over 25% apart, or lose a sink, it is solved once more,
+three cells across the narrowest neck (#2106: 0.14 mm webs between a BGA's ball vias).
+When the solve can't be trusted (still over 25% apart, a sink not reached,
+sinks short of the budget) the full-budget findings stay and "why_not" says so.
 
 Every undersized_track violation carries extras "bridge": true|false - true
 when the segment is a cut edge of the net's connectivity graph (tracks + vias
@@ -2931,13 +2933,41 @@ PULSE_KINDS = {"undersized_track", "pour_neckdown", "relief_on_power_pad",
                "pour_neck_pad"}
 PULSE_WHY = "pulsed current: the solve shares out a steady one"
 SOLVED_NECK_DELTA = 0.25     # the solve's two grids may differ by this much
+NECK_GRID_CELLS = 3.0        # a second try puts this many cells across the neck
+NECK_GRID_CAP = 3_000_000    # ... unless the net would need more than this
 
 
-def solved_pour_necks(bg: geom.BoardGeom, entry: dict, budget: float):
+def neck_cell_mm(bg: geom.BoardGeom, net: str, neck_mm: float):
+    """The grid cell that shows a neck this wide, or None when the net's
+    copper is too big to solve that finely."""
+    cell = neck_mm / NECK_GRID_CELLS
+    area = math.fsum(bg.net_area(net, layer) for layer in bg.copper_layers)
+    if cell <= 0 or area / (cell * cell) > NECK_GRID_CAP:
+        return None
+    return cell
+
+
+def _solve_necks(check_irdrop, bg: geom.BoardGeom, entry: dict):
+    """(findings, facts, why the answer can't be trusted or None)."""
+    try:
+        got, solved = check_irdrop.check_net(bg, entry)
+    except CheckError as e:
+        return [], {}, str(e)
+    bad = [v["msg"] for v in got if v["kind"] == "sink_disconnected"]
+    if solved["richardson_delta"] > SOLVED_NECK_DELTA:
+        bad += [v["msg"] for v in got if v["kind"] == "grid_unconverged"]
+    return got, solved, bad[0] if bad else None
+
+
+def solved_pour_necks(bg: geom.BoardGeom, entry: dict, budget: float,
+                      neck_mm: float = 0.0):
     """The net's pour necks judged at the current that crosses them (#2087):
     (findings, facts). Only an entry that says who feeds and who draws the
     whole budget (source_ref, and sinks adding up to it) is solved, by
-    check_irdrop. findings is None, and facts says why, when that answer
+    check_irdrop. A grid sized for the net's tracks can be too coarse for the
+    webs between a BGA's ball vias (#2106), so when its two grids disagree or
+    lose a sink it is solved once more on one sized for `neck_mm`, the
+    narrowest neck. findings is None, and facts says why, when that answer
     can't stand in for the full-budget test."""
     sinks = entry.get("sinks")
     if not entry.get("source_ref") or not sinks:
@@ -2953,15 +2983,14 @@ def solved_pour_necks(bg: geom.BoardGeom, entry: dict, budget: float):
     if drawn < budget * (1.0 - 1e-6):
         return None, {"why_not": f"sinks draw {drawn:g} A of the "
                                  f"{budget:g} A budget"}
-    try:
-        got, solved = check_irdrop.check_net(bg, entry)
-    except CheckError as e:
-        return None, {"why_not": str(e)}
-    bad = [v["msg"] for v in got if v["kind"] == "sink_disconnected"]
-    if solved["richardson_delta"] > SOLVED_NECK_DELTA:
-        bad += [v["msg"] for v in got if v["kind"] == "grid_unconverged"]
+    got, solved, bad = _solve_necks(check_irdrop, bg, entry)
+    if bad and not entry.get("cell_mm"):
+        cell = neck_cell_mm(bg, entry["net"], neck_mm)
+        if cell is not None:
+            got, solved, bad = _solve_necks(check_irdrop, bg,
+                                            dict(entry, cell_mm=cell))
     if bad:
-        return None, {"why_not": bad[0]}
+        return None, {"why_not": bad}
     out = []
     for v in got:
         if v["kind"] == "strip_over_current":
@@ -3348,7 +3377,15 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
                     required_mm=checklib.rnd(req), current_a=amps, **extras))
     solved_necks = None
     if len(violations) > necks_at and not derived:
-        found, solved_necks = solved_pour_necks(bg, entry, budget)
+        necks = violations[necks_at:]
+        found, solved_necks = solved_pour_necks(
+            bg, entry, budget, min(v["neck_mm"] for v in necks))
+        if solved_necks is None and not entry.get("pulse"):
+            for v in necks:
+                v["msg"] += (f"; if parallel copper shares it, give the entry "
+                             f"source_ref and sinks that add up to "
+                             f"{budget:g} A to judge it at the current that "
+                             f"crosses it")
         if found is not None:
             solved_necks["replaced"] = [
                 {"layer": v["layer"], "pos": v["pos"],

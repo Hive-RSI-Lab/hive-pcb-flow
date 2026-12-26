@@ -25,4 +25,13 @@ land on a ball of one part, split that part's load evenly over its balls on
 the net and judge the web against the balls on the smaller side of the cut.
 Necks outside courtyards keep the full-budget check.
 
-Triage: now L0 | target L2 | owner scripts/check_current.py | status open | note per-ball share for pour necks inside fine-pitch BGA fields; mains>1 in neck_leaf_bound; issue #2106
+Checked 2026-12-26 on the same board: the per-ball share is not safe to use.
+Solved, with +3V3's 0.8 A all drawn by the SoC, one 0.16 mm web carries
+0.40 A, five times the 0.073 A its ball draws, because it feeds the balls
+behind it. The webs pass for another reason: they are so short that their
+ends keep them cool (0.05 C over them). So the rail's entry names its
+source_ref and sinks, and check_current solves it (#2087), with a second try
+on a grid three cells across the narrowest web when the first is too coarse.
+Both rails then pass.
+
+Triage: now L2 | target L2 | owner scripts/check_current.py | status done | note solved_pour_necks tries again on neck_cell_mm's grid, and the full-budget message asks for source_ref and sinks; tests/test_t2_current.py test_webs_between_ball_vias_are_solved_on_a_grid_that_sees_them; issue #2106
