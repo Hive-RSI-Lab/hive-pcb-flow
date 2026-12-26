@@ -48,6 +48,9 @@ footprint, pos, edge_gap_mm}): an edge connector nobody showed faces off the
 board (#911, the laptop board's backwards microSD). verify_all --strict
 makes each an error (mating_edge_unjudged), so the release gate fails until
 a family row, a placement.mates entry or a waiver naming it covers it.
+
+A row of castellated pads (a module's half-holes) is soldered down, not
+plugged in: it is in soldered_edges, never in not_judged or edge_unjudged.
 """
 from __future__ import annotations
 
@@ -91,14 +94,15 @@ def run(argv=None):
         v["check"] = "mating"
         v["source"] = SCRIPT
     judged = {f["ref"] for f in facts}
+    soldered = matinglib.soldered_edges(model)
     unjudged = sorted(r for r in model.footprints
-                      if CONNECTOR_REF.match(r) and r not in judged)
+                      if CONNECTOR_REF.match(r) and r not in judged | soldered)
     left = [f"{r} ({matinglib._name(model.footprints[r].fpid)})"
             for r in unjudged]
     edge = matinglib.edge_unjudged(model, facts)
     return checklib.report(
         SCRIPT, str(pcb), violations, connectors=facts, not_judged=left,
-        edge_unjudged=edge,
+        edge_unjudged=edge, soldered_edges=sorted(soldered),
         nothing_to_judge=None if facts else
         "no connector reference/connector_mating.yaml knows"), args.out
 

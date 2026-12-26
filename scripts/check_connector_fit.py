@@ -49,7 +49,8 @@ Every mating connector's front vs Edge.Cuts is reported in the facts
 model's box or the courtyard), drawing or not; connectors whose extraction
 has no `mechanical` block are listed under `unverified`, so a review sees
 what this check could not hold to a drawing. A part with no extraction is
-never failed for it. A part with no `mechanical.pins` whose footprint is a
+never failed for it. A part whose pads are all castellated has no pins to fit
+and isn't listed. A part with no `mechanical.pins` whose footprint is a
 stock pin header is held to reference/tht_leads.yaml's lead instead (the
 part's fact says `lead_source: stock`). A row whose name does not say the
 pitch (a project's own `*Pin_Header*`, a Pro Micro's footprint: zxdiag Z101
@@ -582,6 +583,7 @@ def check(pcb: Path, parts: Path | None) -> tuple[list[dict], dict]:
     g = zconn = None
     viols: list[dict] = []
     facts = {"parts": [], "edges": [], "unverified": []}
+    no_pins = matinglib.soldered_edges(model, whole=True)
     for ref in sorted(model.footprints):
         f, b = model.footprints[ref], board.get(ref)
         if b is None:
@@ -590,7 +592,7 @@ def check(pcb: Path, parts: Path | None) -> tuple[list[dict], dict]:
         mech = (ext or {}).get("mechanical") or {}
         fam = matinglib.family_of(f.fpid, table)
         connector = fam is not None or bool(CONNECTOR_REF.match(ref))
-        if connector and not mech:
+        if connector and not mech and ref not in no_pins:
             facts["unverified"].append(
                 {"ref": ref, "lcsc": b["lcsc"] or None,
                  "why": "no extraction" if ext is None

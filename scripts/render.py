@@ -35,7 +35,8 @@ should face the camera: "mouth" (the mouth faces that edge, as it must),
 the edge), "side", "top" (vertical entry), "unknown" (a horizontal family
 whose mouth the pads do not tell), or "unjudged" (no family knows the part:
 the render is the only look anyone gets). A person reviewing the release
-looks at each and checks the picture agrees with `shows`.
+looks at each and checks the picture agrees with `shows`. A castellated row
+is soldered down, with nothing to face the camera, and gets no render.
 
 A connector whose 3D model is not in the picture (no model, or its file is
 in models_missing) renders as bare pads, so nothing shows which way it faces
@@ -121,13 +122,15 @@ def edge_plans(pcb: Path) -> list[dict]:
         return []
     facts = {f["ref"]: f for f in rep.get("connectors", [])}
     unjudged = {e["ref"] for e in rep.get("edge_unjudged", [])}
+    soldered = set(rep.get("soldered_edges", []))
     minx, miny, maxx, maxy = outline.bounds
     cx, cy = (minx + maxx) / 2, (miny + maxy) / 2
     span = max(maxx - minx, maxy - miny)
     plans = []
     for ref in sorted(model.footprints):
         f = model.footprints[ref]
-        if not check_mating.CONNECTOR_REF.match(ref):
+        if not check_mating.CONNECTOR_REF.match(ref) or (
+                ref in soldered and ref not in facts):
             continue
         gap = matinglib.edge_gap_mm(model, f)
         if gap is None or gap > matinglib.EDGE_NEAR_MM:
