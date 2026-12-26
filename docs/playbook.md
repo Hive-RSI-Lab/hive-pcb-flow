@@ -264,7 +264,9 @@ weighed like any other report:
   `not_checked` says where to look up its ripple, inductor peak and most load. For a buck
   in `reference/buck_load_step.yaml` it says what the datasheet measured, beside its own
   number or under `not_checked`. `reports/sim_blocks.json` gives each
-  block's margins; a failed bound is a finding, never a veto (exit 0).
+  block's margins; a failed bound is a finding, never a veto (exit 0). So is a board
+  with blocks and none of them judged: declare the input rail `skipped` names under
+  `voltages` in constraints, and run it again.
   The physics is in `eng/sim/` (see eng/sim/README.md).
 - `scripts/sim_inrush.py --workspace <ws>`: the board's load switches
   against a USB PD source (`lib/pdsource.py`: slewed steps behind a cable,
