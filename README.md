@@ -82,6 +82,10 @@ pcb-flow stands on other people's open-source tools: [KiCad](https://www.kicad.o
   minutes) while the machine is strained and other turns run one. A command
   already inside one (check-all's gates, a test that runs `bin/pcb-flow`), or a
   Hive without that op yet, runs bare (`tests/test_heavy.py`). On H2, which has no `hive heavy`, the suites, `check-all` and `score` queue under `heavy` instead (memory-capped); the single scripts run bare.
+- **Draw a schematic for people**, `bin/pcb-flow schem_draw --sch S --plan P`:
+  boxed and titled sections, notes, sums, tables and graphs, from a short plan
+  by somebody who understands the circuit. The netlist can't change
+  ([docs/drawing-schematics.md](docs/drawing-schematics.md)).
 - **Schematic drawings**, `bin/pcb-flow schem_compare`, on a change to
   `schem_layout.py`: draws the boards in `reference/schem_compare.yaml` with
   the layout before and after, lints both, and fails with the board, the sheet

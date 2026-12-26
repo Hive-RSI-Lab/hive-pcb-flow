@@ -56,9 +56,9 @@ def spice_value(tok: str) -> float | None:
     return simtol.spice_number(tok)
 
 
-def _lines(text: str):
+def _lines(text: str, subckts: bool = False):
     """The deck's top-level lines, `+` continuations joined, comments kept
-    apart: (body, marked)."""
+    apart: (body, marked). SUBCKTS adds the lines inside .subckt blocks."""
     joined: list[list] = []
     for raw in text.splitlines()[1:]:         # line 1 is always the title
         s = raw.strip()
@@ -80,7 +80,7 @@ def _lines(text: str):
             depth = max(0, depth - 1)
         elif word in (".control", ".endc"):
             control = word == ".control"
-        elif not depth and not control:
+        elif (subckts or not depth) and not control:
             yield body, marked
 
 

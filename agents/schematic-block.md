@@ -50,6 +50,12 @@ as generated; `layout_report` says which. So don't hand-place parts for looks,
 and name nets well: names are what a redrawn sheet shows between blocks. A
 sheet that a person drew, or a root with sheet boxes, isn't redrawn.
 
+That redraw knows geometry, not circuits. Once the circuit is settled, write a
+drawing plan, `kicad/gen/drawing.py` (`docs/drawing-schematics.md`): boxed
+sections with titles, the sums behind the values, a graph where it helps.
+`Project.save` draws from it from then on; `plan_failed` in the report says why
+when it couldn't.
+
 ## Every value you pick has a calc
 Each R, L, C, F and FB value you choose (not 0R; not RV, RT or crystals;
 not a supply cap of 1 uF or less) gets an entry in

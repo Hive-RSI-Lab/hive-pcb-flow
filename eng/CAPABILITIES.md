@@ -137,7 +137,7 @@ fixes or generalises the tools the run used.
 | `check_rf_match` | rf (inferred) | impedance matching network (Smith chart / ABCD) | test_check_rf_match.py, test_constraints_consumer_keys.py +3 | a matching network's populated values match the load it feeds across the band (P8 verify suite, hive-hwde #488). |
 | `check_route_style` | layout | routing geometry quality metrics | test_checks_s5.py, test_false_pass.py +4 | routing style score: straight and 45-degree copper. |
 | `check_si` | signal-integrity (inferred) | transmission line reflection and crosstalk | test_check_si.py, test_check_si_1632.py +9 | signal integrity on the nets that need it (SPEC 6.3). |
-| `check_silk` | manufacturing (inferred) | legibility and clearance rules on a printed layer | test_bench.py, test_bench_scorecard.py +18 | silkscreen / assembly legibility (SPEC 6.3, P8). |
+| `check_silk` | manufacturing (inferred) | legibility and clearance rules on a printed layer | test_bench.py, test_bench_scorecard.py +19 | silkscreen / assembly legibility (SPEC 6.3, P8). |
 | `check_stackup` | layout, manufacturing (inferred) | stackup as a manufacturable layer build | test_check_stackup.py, test_gate_strict.py +2 | copper thicknesses in a board's (stackup) block that no fab builds, and outer layers no order can state (P8 verify; board only;... |
 | `check_straps` | digital (inferred) | logic level and default state of a driven input | test_antenna_straps.py, test_check_reset_drive.py +12 | an MCU's strapping pins read the level they need at power-on and on an MCU-only reset, the pins it pulls at reset leave no load on, an... |
 | `check_surge` | safety (inferred) | surge and ESD current paths (clamp first, shortest return) | test_check_surge.py, test_check_surge_1634.py +5 | IEC 61000-4-5 surge and IEC 61000-4-4 EFT on declared cable ports (hive-hwde #492), and a braking motor's energy on its supply (#1634,... |
@@ -152,7 +152,7 @@ fixes or generalises the tools the run used.
 | `constraints_lint` | requirements (inferred) | requirement completeness lint | test_constraints_lint.py, test_body_clash.py +20 | machine-validate research fragments + merged constraints. |
 | `dfm_check` | manufacturing (inferred) | fabrication capability limits (minimum feature rules) | test_assembly.py, test_attest.py +34 | gerber-level DFM against jlc_capabilities.yaml (SPEC P9). |
 | `fp_verify` | parts (inferred) | pin-to-pad mapping against the part record (pinout, ball-grid view) | test_fp_verify_board.py, test_connector_fit.py +5 | footprint pad geometry vs. |
-| `netlist_audit` | requirements (inferred) | requirement completeness lint | test_netlist_audit_pcb.py, test_netlist_audit_precision.py +45 | netlist vs constraints.json cross-check (SPEC P4). |
+| `netlist_audit` | requirements (inferred) | requirement completeness lint | test_netlist_audit_pcb.py, test_netlist_audit_precision.py +49 | netlist vs constraints.json cross-check (SPEC P4). |
 | `route_quality` | layout (inferred) | routing geometry quality metrics | test_route_quality.py, test_check_detours.py +1 | how good the routing is, per net class, not only whether it is legal. |
 | `schem_compare` | layout, requirements (inferred) | regression testing of a drawing program (same input, old code and new code, compared output) | test_schem_compare.py | did a layout change make any schematic sheet worse? |
 | `schem_lint` | requirements (inferred) | schematic readability metrics | test_schem_lint.py, test_schem_class_d.py +5 | what makes a drawn schematic hard to read, as numbers. |
@@ -186,7 +186,7 @@ fixes or generalises the tools the run used.
 | `lib/emloss` | signal-integrity (inferred) | causal dielectric and conductor loss models | test_emloss.py, test_empalace.py | wideband causal loss for board S-parameters (#553). |
 | `lib/empalace` | - (inferred) | full-wave field solution (FDTD / FEM) | test_empalace.py | the same board region and ports as lib/emboard.py, solved by Palace (driven FEM), so a second solver checks the S-matrix (#616). |
 | `lib/emsolve` | - (inferred) | full-wave field solution (FDTD / FEM) | test_check_esd.py, test_emantenna.py +4 | decks for the field solvers in lib/solvers.py, and their readers. |
-| `lib/emvia` | manufacturing (inferred) | full-wave field solution (FDTD / FEM) | test_emvia.py | via transitions and launches in 3D (#479, #599 item 3). |
+| `lib/emvia` | manufacturing (inferred) | full-wave field solution (FDTD / FEM) | test_emvia.py, test_empalace.py | via transitions and launches in 3D (#479, #599 item 3). |
 | `lib/engcalc` | - (inferred) | closed-form engineering relations | test_engcalc_rf.py, test_capmap.py +3 | deterministic engineering calculations (no engine, no board). |
 | `lib/impedance` | signal-integrity (inferred) | transmission line field solution (2D cross-section) | test_impedance.py, test_board_setup.py +7 | controlled-impedance geometry (SPEC P5; V12, V18). |
 | `lib/isotables` | requirements, safety (inferred) | spacing tables by working voltage (IPC-2221 / IEC 60664-1) | test_check_isolation.py, test_isolation_rules.py | IEC 60664-1 / IEC 62368-1 spacing requirements for check_isolation (#353). |

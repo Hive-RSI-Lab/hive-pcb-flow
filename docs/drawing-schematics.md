@@ -1,0 +1,111 @@
+# Drawing a schematic for people
+
+A schematic is a document. Somebody who has never seen the board should be able
+to open it, find the part they care about, and see why each value is what it is.
+`scripts/schem_draw.py` draws one from a **plan**: a short Python file, written by
+an agent that read the design notes, that says which parts belong together, where
+they sit and what to explain. The tool does the wires, symbols, boxes and page.
+
+`scripts/schem_layout.py` still draws any sheet that has no plan. It knows
+geometry, not circuits, so use a plan for every board somebody will read.
+
+## The order of work
+
+1. **Understand the board first.** Read `requirements.md`, `architecture/`,
+   `design/`, `log/` and the generator in `kicad/gen/`. Say in one sentence what
+   each group of parts does. If you can't, keep reading.
+2. **List what there is**: `schem_draw.py --sch kicad/B.kicad_sch --list` prints
+   every part, pin and net.
+3. **Write the plan** at `kicad/gen/drawing.py`. A board of several sheets takes a
+   folder `kicad/gen/drawing/` with one file for each sheet, named like the sheet
+   (`power.py` for `power.kicad_sch`).
+4. **Draw it elsewhere and look**: `--plan kicad/gen/drawing.py --out-dir OUT --png`
+   writes a picture of each page and each section. Open every one. The lint finds
+   words on words and wires through parts; only looking finds an odd shape, a
+   lonely part or a box that is mostly empty. `--only SHEET` draws one sheet.
+5. **Draw it in place**: the same command without `--out-dir`. It writes only when
+   the netlist is identical and ERC is no worse. Then run the `erc` gate,
+   `drc_routed` and `dfm` again if the board has them recorded, and replace
+   `reports/schematic.pdf`.
+
+Commit the plan with the board. `schlib` finds it the next time the generator
+runs, so a changed value is redrawn the same way. `schem_layout.py` leaves a sheet
+drawn from a plan alone.
+
+## What good looks like
+
+- **One section, one job.** 3 to 12 parts, numbered in the order the power or the
+  signal flows: "1  USB power in", "2  Battery charger". A title says what the
+  section is, not the part number. Under it, one plain line on what it does.
+- **Reads left to right.** Inputs on the left of a chip, outputs on the right,
+  supply on top, ground at the bottom. Leave a gap (`-`) between groups of pins.
+- **Short wires inside a section, names between sections.** If a wire has to go
+  round something, move the part. Support parts sit at the pin they serve.
+- **Decoupling in a row**, on one rail, next to the chip it is for.
+- **Say why, briefly.** A sum for each value that was worked out ("0.595 V x
+  (1 + 732k / 100k) = 4.95 V"), how each strap or mode pin is set, what a jumper
+  does. Two to five lines. Skip what the drawing already shows.
+- **A graph or a table where it answers a question**: load current against battery
+  voltage, a filter's response, what each header pin is for. Not for decoration.
+- **Plain words.** Write for somebody clever who doesn't know this board. Don't
+  put review history, ticket numbers or "see above" on the page.
+- **True.** Take each number from the board's own files or the datasheet, or work
+  it out from the values drawn. Say "assumed" or "about" when it is. Leave out
+  what you can't back.
+- **A first page that explains the board**, when there are several sheets: the
+  sheet boxes placed in the order of the flow, and `about()` with `flow()`.
+- A4 when it is easy to read there, A3 when not. Two calm pages beat one full one,
+  but the tool can't move parts between sheets: that is the generator's job.
+
+## The plan
+
+```python
+def draw(p):
+    p.title("LiPo charger and 5 V boost", "PCB-0021-A.  Runs a 5 V gadget from one cell.")
+
+    s = p.section("boost", "1  5 V boost", "Lifts the battery to a steady 5 V, up to 1 A.")
+    u = s.ic("U2", (10, 4), left="VIN - EN", right="VOUT - FB", top="SW", bottom="GND")
+    c = s.bank(u["VIN"].left(12), ["C10", "C14"])          # side by side, one rail
+    s.wire(c[-1].start, u["VIN"])
+    s.power(c[0].start)
+    d = s.chain(u["VOUT"].right(3), ["R10", "R11"])        # the divider, top to bottom
+    s.wire(u["VOUT"], d[0].start)
+    s.wire(d[0].end, u["FB"])
+    s.note("0.595 V x (1 + 732k / 100k) = 4.95 V", title="Output voltage", side="right")
+
+    a = p.about("How it works")
+    a.flow([("Battery", "3.0 to 4.2 V"), ("Boost U2", "4.95 V")])
+    p.rows(["boost"])
+```
+
+One unit is 2.54 mm, the pitch of a chip's pins; y goes down; use steps of 0.5.
+Each section has its own origin, and its box is fitted round what you draw.
+
+You never say what connects to what. Each pin's net comes from the sheet, and a
+wire between two different nets is an error. A pin the plan leaves open gets its
+power symbol, its net name or its no-connect by itself, so start with the parts
+and add wires where they help.
+
+| Call | What it does |
+|---|---|
+| `p.section(key, title, purpose)` | a box; returns `s` |
+| `p.about(title)` | the box along the foot of the page |
+| `p.rows([a, b], [c, (d, e)])` | the boxes on the page: rows, `( )` stacks, `[ ]` inside a stack is a row |
+| `s.ic(ref, at, left=, right=, top=, bottom=, w=, h=)` | a chip or connector as a box. Pins by number or name, `-` is a gap. A name takes every pin called that. Call it again with the same ref, here or in another section, for the rest of a big chip |
+| `s.put(ref, at, dir)` | a part with a usual symbol: R, C, L, diode, LED, transistor, crystal, switch, test point. The pin on `at`'s net lands there, `dir` is where it goes. `pin=` picks the pin, `kind=` the symbol, `text=` the side of the name, `flip=` puts a transistor's gate on the right |
+| `s.chain(at, refs, dir, gap=)` | parts in series. Give a gap of 2 where the point between them needs its name |
+| `s.bank(at, refs)` | parts side by side between the same two nets |
+| `s.mark(ref, at)` | a mounting hole or fiducial |
+| `s.sheet(name, at, title=, says=, left=, right=)` | the box of another sheet |
+| `s.wire(a, b, ...)` | level first, then upright; `route="vh"` the other way. Returns the last point |
+| `s.label(at, side)`, `s.power(at)`, `s.name(at)` | a net's name on a stub, its power symbol, its name on the wire |
+| `s.note(text, title=, side=)`, `s.text(at, text)` | words under or beside the drawing, or at a point |
+| `s.table(rows)`, `s.plot(curves, x=, y=, points=)`, `s.flow(steps)` | a table, a line graph, boxes with arrows |
+
+A part has `.start`, `.end` and `part["PIN"]`: points on the pins' nets. A point
+moves with `.left(n)`, `.right(n)`, `.up(n)`, `.down(n)`, `.out(n)`, `.to_x(p)`,
+`.to_y(p)`.
+
+A plan is Python, so a sum in a note can be worked out in the plan and a graph
+can be computed. Keep it short: a plan of 60 lines for 40 parts is usual.
+Two worked examples are PCB-0021-A (one sheet) and PCB-0002-A (four) in hwde-boards.
