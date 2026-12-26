@@ -372,6 +372,11 @@ schematic-level structural problems BEFORE board work starts:
    states (VBUS, VBUS_*, VUSB, a connector's VBUS pin) at 5.5 V, the most
    a default 5 V USB 2.0/3.x VBUS reaches at the connector. Class 15 of docs/miss-taxonomy.md
    (#1691); fact supply_pins_judged (pins a verified row judged).
+ - uart_direction (warning): an MCU pin whose fixed UART function is the
+   opposite of the way its net's name gives (RX_FROM_AUX on a TX pin), or
+   both lines of a plainly named UART (TX/RX, UART1_TX/UART1_RX) on each
+   other's pins, where they lead to a connector and no other chip.
+   Functions come from the pin's own name or reference/mcu_pins.yaml.
  - uart_flow_swap (error, or a warning on names alone): a UART's
    flow-control pair wired straight, the same role (RTS, CTS, DTR, DSR)
    on two parts' pins on one net, one series resistor followed. An error
@@ -456,9 +461,10 @@ schematic-level structural problems BEFORE board work starts:
    the rest: on SCL and not on SDA, on both SPI data lines and not on the
    clock, or a flash with a data pin that goes nowhere. Fact
    serial_bus_lines_checked (lib/bus_lines.py).
- - pull_missing (warning): an ESP32's EN, a power-good output or a 74-series
-   buffer's output enable has no pull resistor and nothing that holds it. Not
-   raised where pin_state, pin_open or pin_undriven already names the pin. Fact
+ - pull_missing (warning): an ESP32's EN, a power-good output, a 74-series
+   buffer's output enable, a flash or PSRAM select set only by an FPGA or a
+   transistor's gate set only by port pins has no pull resistor and nothing
+   that holds it. Not raised where pin_state, pin_open or pin_undriven already names the pin. Fact
    pull_lines_checked (lib/missing_pull.py).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
@@ -3013,54 +3019,107 @@ def _uart_dir_row(ref: str, comp: dict, rows: list[dict],
     return _mcu_row(comp, rows)
 
 
+# A pin's own UART name: TXD, RXD0, U0TXD, UART1_RX (split at the "_").
+_UART_FUNC_RE = re.compile(r"(?:U(?:S?ART)?\d+)?(TX|RX)[DOI]?\d?")
+# A line named only TX or RX, with at most a word for the port itself. Any
+# other word may name the far end (GPS_TX, UART_RX_PI), whose view it is.
+_UART_PLAIN_RE = re.compile(
+    r"((?:LP)?US?ART_?\d*|U\d|CONSOLE|DEBUG|DBG|SERIAL|MCU)?_?(TX|RX)D?(\d?)")
+_MCU_PORT_RE = re.compile(r"(?:GPIO|IO|P[A-K])\d+")
+
+
+def _uart_pins(ref: str, nets: dict, comps: dict,
+               comp_pins: dict[str, dict[str, str]], table: dict,
+               stated: dict[str, str]):
+    """(row, [(func, pin, net, function)]) for REF's pins with one UART
+    function: by its own name (TX, U0RXD), the row's module_pins and the
+    chip's uart table, or the family's uart_fixed pins."""
+    rows = table.get("mcus") or []
+    row = _uart_dir_row(ref, comps[ref], rows, stated)
+    chip = row if row and row.get("uart") else None
+    if row and row.get("module_of"):
+        chip = next((r for r in rows if r.get("uart")
+                     and r["mpn"].startswith(row["module_of"])), None)
+    if not chip:
+        chip = _uart_dir_row(ref, comps[ref], table.get("uart_fixed") or [],
+                             stated)
+        row = chip or row
+    mod = (row or {}).get("module_pins") or {}
+    out = []
+    for func, (pn, net) in sorted(_pin_funcs(ref, nets, comp_pins).items()):
+        toks = _pin_tokens(func)
+        ways = {m[1] for t in toks if (m := _UART_FUNC_RE.fullmatch(t))}
+        fn = ways.pop() if len(ways) == 1 else None
+        if not fn and chip:
+            for t in sorted(toks):
+                g = str(mod.get(t, t))
+                if u := (chip.get("uart") or {}).get(g):
+                    fn = f"{g} {u}"
+                    break
+        if fn:
+            out.append((func, pn, net, fn))
+    return row, out
+
+
 def _uart_directions(nets: dict, comps: dict,
                      comp_pins: dict[str, dict[str, str]], table: dict,
                      stated: dict[str, str]):
     """Yield (ref, pin, func, function, net, way, row) for an MCU pin on a
     net whose name gives its direction (`way`, from this board's side)
-    when the pin's UART function, by its own name (TX, RXD) or the row's
-    module_pins and the chip's uart table, is the opposite. A series
+    when the pin's UART function (_uart_pins) is the opposite. A series
     resistor in between is followed. The last item is ('checked', n, ...)."""
-    rows = table.get("mcus") or []
-    chips = {r["mpn"]: r for r in rows if r.get("uart")}
     checked = 0
     for ref in sorted(comps):
         if comps[ref].get("dnp") or not ref.startswith(("U", "A", "M")):
             continue
-        row = _uart_dir_row(ref, comps[ref], rows, stated)
-        chip = row if row and row.get("uart") else None
-        if row and row.get("module_of"):
-            chip = next((c for m, c in chips.items()
-                         if m.startswith(row["module_of"])), None)
-        mod = (row or {}).get("module_pins") or {}
-        seen = False
-        for func, (pn, net) in sorted(_pin_funcs(ref, nets,
-                                                 comp_pins).items()):
-            toks = _pin_tokens(func)
-            fn = None
-            if toks & {"TX", "TXD", "TXO"}:
-                fn = "TX"
-            elif toks & {"RX", "RXD", "RXI"}:
-                fn = "RX"
-            elif chip:
-                for t in toks:
-                    g = str(mod.get(t, t))
-                    u = (chip.get("uart") or {}).get(g)
-                    if u:
-                        fn = f"{g} {u}"
-                        break
-            if not fn:
-                continue
-            seen = True
+        row, pins = _uart_pins(ref, nets, comps, comp_pins, table, stated)
+        for func, pn, net, fn in pins:
             for n in _debug_reach(net, nets, comps, comp_pins):
                 way = next((w for w, rx in _UART_NET_DIR
                             if rx.search(n.upper())), None)
                 if way and not fn.endswith(way):
                     yield ref, pn, func, fn, n, way, row
                     break
-        checked += seen
+        checked += bool(pins)
     yield "checked", checked, None, None, None, None, None
 
+
+def _uart_crossed(nets: dict, comps: dict,
+                  comp_pins: dict[str, dict[str, str]], table: dict,
+                  stated: dict[str, str]):
+    """Yield (ref, tx, rx, row) for an MCU with its TX pin on the line
+    named RX and its RX pin on the TX line of the same name; tx and rx are
+    (func, pin, net, function). Both must be crossed, and each must lead to
+    a connector and no other chip: a chip's side may be the one the name
+    is told from, and its own pins are judged elsewhere."""
+    for ref in sorted(comps):
+        if comps[ref].get("dnp") or not ref.startswith(("U", "A", "M")):
+            continue
+        row, pins = _uart_pins(ref, nets, comps, comp_pins, table, stated)
+        # a USB bridge or a GPS names its pins TXD and RXD too
+        if not row and not any(_MCU_PORT_RE.fullmatch(t) for f, *_ in pins
+                               for t in _pin_tokens(f)) \
+                and "ESP32" not in (comps[ref].get("value") or "").upper():
+            continue
+        crossed: dict[tuple, dict[str, tuple]] = {}
+        for pin in pins:
+            path, _, base = pin[2].upper().rpartition("/")
+            m = _UART_PLAIN_RE.fullmatch(base)
+            way = pin[3][-2:]
+            if not m or m[2] == way:
+                continue
+            # a pull resistor leads to a supply, which isn't the line
+            on = {x["ref"] for n in _debug_reach(pin[2], nets, comps,
+                                                 comp_pins)
+                  if n == pin[2] or not (_is_ground_name(n) or _supply_net(
+                      n, nets.get(n, []), set()))
+                  for x in nets.get(n, [])} - {ref}
+            if any(_OB_CONN_RE.match(r) for r in on) \
+                    and not any(r.startswith("U") for r in on):
+                crossed.setdefault((path, m[1], m[3]), {})[way] = pin
+        for both in crossed.values():
+            if len(both) == 2:
+                yield ref, both["TX"], both["RX"], row
 
 
 # A UART's flow-control pair wired straight (RTS to RTS, CTS to CTS) where
@@ -6902,6 +6961,18 @@ def audit(parsed: dict, constraints: dict,
           f"{src}",
           pin=pn, function=fn, way=way, part=part)
 
+    # 35a. both lines of a plainly named UART on the wrong pins of the MCU
+    for ref, tx, rx, row in _uart_crossed(nets, comps, comp_pins, mp_table,
+                                          stated):
+        src = (f" [{' '.join(row['source'].split())}]"
+               if row and row.get("source") else "")
+        v("warning", "uart_direction", rx[2], [ref],
+          f"{ref} ({comps[ref].get('value')}) sends on '{tx[2]}' and "
+          f"listens on '{rx[2]}': pin {tx[1]} ({tx[0]}) is a TX and pin "
+          f"{rx[1]} ({rx[0]}) an RX. Swap the two lines at {ref}. If the "
+          f"names are the far end's, put its name in them (GPS_TX){src}",
+          at=[f"{ref}.{tx[1]}", f"{ref}.{rx[1]}"], function=tx[3], way="RX")
+
     # 35b. a UART's flow-control pair wired straight: RTS on the far end's
     # RTS, CTS on CTS (holdout round 3; #1734)
     flow_checked = 0
@@ -7336,7 +7407,7 @@ def audit(parsed: dict, constraints: dict,
         v("warning", "pull_missing", hit["net"], [ref],
           f"{ref} ({comps[ref].get('value')}) pin {hit['pin']} "
           f"({hit['name']}) on '{hit['net']}' {hit['why']}",
-          at=[f"{ref}.{hit['pin']}"], case=hit["case"])
+          at=hit.get("at") or [f"{ref}.{hit['pin']}"], case=hit["case"])
 
     facts = {
         "nets": len(nets),

@@ -9,6 +9,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -129,6 +131,78 @@ def test_stated_module_maps_its_header_pins(tmp_path):
     nets, comps = _uart("/TX_TO_AUX", value="ABX00027", func="D1")
     assert _fired(_audit(tmp_path, nets, comps, cons, tag="b"),
                   "uart_direction") == []
+
+
+# ------------------------------------------- 35a a plain TX/RX pair crossed
+
+def _pair(tx_net, rx_net, value, tx, rx, more=()):
+    """An MCU whose TX and RX pins go to these nets, each to a header."""
+    nets = {tx_net: [("U1", "2", "bidirectional", tx), ("J1", "1", "passive")],
+            rx_net: [("U1", "3", "bidirectional", rx), ("J1", "2", "passive")],
+            "GND": [("U1", "1", "power_in", "GND"), ("J1", "3", "passive")]}
+    comps = [("U1", value, "QFN-48"), ("J1", "Conn", "PinHeader_1x03")]
+    for net, ref, pin, func in more:
+        nets[net].append((ref, pin, "passive", func))
+        comps.append((ref, "CH340C", "SOIC-16"))
+    return nets, comps
+
+
+@pytest.mark.parametrize("value,tx,rx", [
+    ("STM32L151C8T6A", "PA9", "PA10"),       # uart_fixed: the whole family
+    ("STM32C051C8T6", "PA9", "PA10"),        # an mcus row with no uart table
+    ("ATSAM4LC8A", "PA12", "PA11"),
+    ("RP2040", "GPIO0", "GPIO1"),
+    ("ESP32-C3-WROOM-02", "IO21/TXD", "IO20/RXD"),
+    ("ESP32-C3-MINI-1", "GPIO21/U0TXD", "GPIO20/U0RXD"),
+])
+def test_crossed_uart_pair_fires_and_the_straight_one_is_quiet(
+        tmp_path, value, tx, rx):
+    nets, comps = _pair("/CONSOLE_RX", "/CONSOLE_TX", value, tx, rx)
+    out = _audit(tmp_path, nets, comps, tag="a")
+    hits = [v for v in out["violations"] if v["kind"] == "uart_direction"]
+    assert [v["at"] for v in hits] == [["U1.2", "U1.3"]]
+    nets, comps = _pair("/CONSOLE_TX", "/CONSOLE_RX", value, tx, rx)
+    assert _fired(_audit(tmp_path, nets, comps, tag="b"),
+                  "uart_direction") == []
+
+
+def test_crossed_uart_pair_with_pull_ups_fires(tmp_path):
+    # the pull-ups lead to the rail, and the rail to every chip
+    nets, comps = _pair("/CONSOLE_RX", "/CONSOLE_TX", "RP2040",
+                        "GPIO0", "GPIO1")
+    nets["+3V3"] = [("U1", "4", "power_in", "VDD"),
+                    ("U2", "1", "power_in", "VCC")]
+    comps.append(("U2", "W25Q128", "SOIC-8"))
+    for ref, net in (("R1", "/CONSOLE_RX"), ("R2", "/CONSOLE_TX")):
+        nets[net].append((ref, "1", "passive"))
+        nets["+3V3"].append((ref, "2", "passive"))
+        comps.append((ref, "100k", "R_0402"))
+    hits = [v for v in _audit(tmp_path, nets, comps)["violations"]
+            if v["kind"] == "uart_direction"]
+    assert [v["at"] for v in hits] == [["U1.2", "U1.3"]]
+
+
+@pytest.mark.parametrize("tag,args", [
+    # named from the far end
+    ("far", ("/GPS_RX", "/GPS_TX", "RP2040", "GPIO0", "GPIO1")),
+    # GPIO2 has no TX or RX: only one line is known to be crossed
+    ("half", ("/RX", "/TX", "RP2040", "GPIO0", "GPIO2")),
+    # a USB bridge isn't the board's MCU: the names are the MCU's
+    ("bridge", ("/UART_RX", "/UART_TX", "CH340C", "TXD", "RXD")),
+    # some STM32H5 pins run both ways
+    ("h5", ("/RX", "/TX", "STM32H503CBT6", "PA2", "PA3")),
+])
+def test_uart_pair_that_may_be_right_is_quiet(tmp_path, tag, args):
+    nets, comps = _pair(*args)
+    assert _fired(_audit(tmp_path, nets, comps, tag=tag),
+                  "uart_direction") == []
+
+
+def test_uart_pair_that_meets_another_chip_is_quiet(tmp_path):
+    # the names may be the bridge's
+    nets, comps = _pair("/RX", "/TX", "RP2040", "GPIO0", "GPIO1",
+                        more=[("/RX", "U2", "3", "RXD")])
+    assert _fired(_audit(tmp_path, nets, comps), "uart_direction") == []
 
 
 # ----------------------------------------------- 35b uart_flow_swap (#1734)
