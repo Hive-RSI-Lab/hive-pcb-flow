@@ -239,7 +239,11 @@ weighed like any other report:
   and phase margin are "reported, not judged". An output ceramic counts what DC
   bias and a 10 mV swing leave of it, by the maker's curves, for a part in
   `reference/mlcc_dcbias.yaml`. Any other gets a generic DC-bias curve and no
-  loss for the swing, and the report names which. `reports/sim_blocks.json` gives each
+  loss for the swing, and the report names which. A buck's soft-start time and
+  control mode come from `reference/converter_control.yaml`; without a row it
+  gets 1 ms and peak current mode, and the report says so. A buck in another mode
+  (D-CAP2, constant on-time) gets no load step or loop number: the report lists
+  them under `not_checked`. `reports/sim_blocks.json` gives each
   block's margins; a failed bound is a finding, never a veto (exit 0).
   The physics is in `eng/sim/` (see eng/sim/README.md).
 - `scripts/sim_inrush.py --workspace <ws>`: the board's load switches

@@ -19,12 +19,12 @@ below), and two, whether a buck takes its chip's own slope ramp ("Buck phase mar
 | Buck phase margin | ten of fourteen boards within 9 deg, the other four 13 to 19 deg too high. Eight of the fourteen take their chip's own slope ramp, by part name (`RAMP_A` in `blocks/regulator.py`). For a chip that is not in that table the ramp is assumed, and with it the same boards read up to 45 deg too high (see the phase margin section) | a good number here is no pass: measure the loop. A low one is still a finding. It needs the board's own `rc`, `cc` and `gm`: without them the bench designs a network, and the margin is reported, never judged. Give `q_sample` too when the chip is not in `RAMP_A` and its maker publishes the ramp. `sim_blocks.py` cannot read them off a netlist, so it judges no switcher's margin |
 | Buck gain margin | 1 to 17 dB too high on the nine that could be scored; no value on four. The boards have more lag than the model (see the gain margin section) | don't rely on it |
 | Buck load-step dip, with the board's own `rc`, `cc` and `gm` | within 23 % on three of four when the load edge is known, and the overshoot within 29 %; twice too deep on the fourth, whose real step was slower than its text says | 30 %, and enter the real edge (`slew`; the report warns when it is left out) |
-| Buck load-step dip without them, as in every `sim_blocks.py` report | on four chips of ours: 24 % too deep on one, less than half the real dip on one, 3 to 9 times too deep on two (next section) | don't use it: measure the step. A report lists it as undecided |
+| Buck load-step dip without them, as in every `sim_blocks.py` report | on four chips of ours: 24 % too deep on one, less than half the real dip on one, 3 to 9 times too deep on two (next section) | don't use it: measure the step. A report lists it as undecided, and gives no number at all for a chip it knows isn't peak current mode |
 | Boost loop | right on two boards of three: phase margin within 4 deg, gain margin within 3 dB, crossover 8 and 15 % low, and 44 % high once at a low input. On the third, crossover up to 2.2 times too high and phase margin 47 deg too low, for no known reason (see the boost section) | measure the loop. A report never passes a boost's phase margin; one under the floor is still a finding |
 | Boost load-step dip | within 15 % on three, about 4 times too deep on the fourth | too deep is the safe side, but don't size from it |
 | LDO load step | too small on all four parts when predicted blind: the real dip or overshoot was 2.6 to 21 times the predicted one, or the block showed none. After the fixes it is still 1.1 to 3.7 times on the three parts they were made from, and 5 and 21 times on the fourth, which was given its capacitor's ESR and its sheet's bandwidth (see the LDO section) | measure the step. A report never passes an LDO's step; one over the limit is still a finding. Enter the part's `ugf`, off the crossover of the sheet's loop plot, the output capacitor's `esr` and the real edge (`slew`): they make the finding better, not a pass |
 | Output ripple, without the switching spikes | with the generic DC-bias curve the real one was higher on all seven plots: 1.1 to 1.4 times on three, 1.6 to 2.2 times on three, 5.9 times on the seventh. The makers' curves bring three of them, 1.7, 2.2 and 5.9, to 1.2, 1.5 and 4.8 (see the ripple section). On four chips of ours it was 0.9, 1.0, 1.4 and 3.3 times (next section) | keep the limit 2.5 times over the predicted ripple, which covers nine of the eleven, and measure it. The spikes are not in the number: they made the plots 1.0 to 7 times taller |
-| Soft-start time | within 16 % on six converters when the chip's own time is entered (`tss`). `sim_blocks.py` doesn't enter it: it takes 1 ms for every chip (next section). On five eFuse starts: within 11 % on three, 17 % short on one, 30 % long on one whose slew rate came from a table row at another input voltage | 30 %, and take the slew rate at your own input voltage |
+| Soft-start time | within 16 % on six converters when the chip's own time is entered (`tss`). `sim_blocks.py` takes it from `reference/converter_control.yaml`, which has the bucks on our own boards; a chip that isn't there gets 1 ms, and the report says so. On five eFuse starts: within 11 % on three, 17 % short on one, 30 % long on one whose slew rate came from a table row at another input voltage | 30 %, and take the slew rate at your own input voltage |
 | Inrush into the output capacitors (eFuse, load switch) | five starts on four boards, 0.3 to 55 A, all predicted blind: within 10 % on four, 28 % too low on the fifth, for the same slew rate (see the inrush section) | 40 %. The block has no current limit and does not see the short spike when a live supply is plugged in |
 | Sequencer gap | within 14 %, but it leaves out a converter's own turn-on delay when the spec doesn't give it (60 % short on one gap) | 25 %, and enter each converter's delay (`en.delay`; the report warns when it is left out) |
 | Filter and op-amp gain | within 0.1 dB | 0.3 dB |
@@ -50,24 +50,27 @@ Each cell is what a `sim_blocks.py` report would give for that circuit, then wha
 
 | Number | TPS54302 | AP63200 | SY8089A1 | TPS563201 |
 |---|---|---|---|---|
-| load-step dip | 163, 124 mV | 98, 216 mV | 204, 64 mV | 117, 11 mV |
-| load-step overshoot | 161, 136 mV | 98, 253 mV | 205, 73 mV | 118, 14 mV |
-| output ripple | 9.0, 8.0 mV | 4.7, 6.0 mV | 7.4, 6.7 mV | 7.0, 12.8 mV |
-| start-up to 90 % | 0.9, 5.4 ms | 0.9, 3.65 ms | 0.9, 0.79 ms | 0.9, 1.04 ms |
+| load-step dip | 163, 124 mV | 98, 216 mV | 204, 64 mV | not checked, 11 mV |
+| load-step overshoot | 163, 136 mV | 98, 253 mV | 205, 73 mV | not checked, 14 mV |
+| output ripple | 9.0, 8.0 mV | 4.7, 6.0 mV | 7.4, 6.7 mV | 5.6, 12.8 mV |
+| start-up to 90 % | 4.5, 5.4 ms | 3.6, 3.65 ms | 0.9, 0.79 ms | 0.9, 1.04 ms |
 
-These differ a little from the cases, which enter what the sheet gives (soft start, ESR, load
-edge, and 580 kHz for the TPS563201). A report enters none of those four.
+These differ a little from the cases, which also enter the ESR and the load edge where the sheet
+gives them. A report takes the soft start and the control mode from
+`reference/converter_control.yaml` and the frequency from `reference/converter_fsw.yaml`. When the
+plots were read it took none of these: every chip got 1 ms, and the TPS563201 got 500 kHz, a dip of
+117 mV and an overshoot of 118 mV.
 
 What can be trusted in a report on them:
 
-- **Ripple: yes, with the 2.5 times margin.** The real one was 0.9 to 1.8 times the report's on
-  all four. For the TPS563201 that is partly luck: with its real 580 kHz and ESR it is 3.3 times,
-  and we don't know why.
+- **Ripple: yes, with the 2.5 times margin.** The real one was 0.9 to 2.3 times the report's on
+  all four. The 2.3 is the TPS563201. With the sheet's ESR as well it is 3.3 times, and we don't
+  know why.
 - **Load step: no.** It can be off either way. On the AP63200 the real dip was more than twice the
   report's, which is the unsafe side. A report never has `rc`, `cc` and `gm`, because these chips
   keep them inside, so the bench designs its own network, and that isn't the chip's.
-- **Start-up time: no.** It is 1 ms for every chip. With the sheet's soft-start time in `tss` it
-  was within 16 % on all four.
+- **Start-up time: yes for a chip in `converter_control.yaml`, within 16 % on all four.** For any
+  other chip it is a made-up 1 ms, and the block's `assumed` list says so.
 - **Phase margin, gain margin and crossover: not checked.** Neither the sheets nor the guides
   of these chips show a loop plot. A report never judges the phase margin without `rc` and `cc`.
 
@@ -81,10 +84,11 @@ better guess, and a table of such loops is worth making. It prints no `gm`, and 
 (`cff`) counts: without it the sheet's loop gives 220 mV.
 
 **The TPS563201 isn't a peak-current chip.** It is D-CAP2: no error amplifier, no clock, and a
-new pulse as soon as the output sags. The block has no such mode, and a report on one
-of our boards says "averaged peak current mode" and gives it a compensation network it doesn't have.
-Don't use its load step or its loop numbers. The load edge doesn't explain it: at the plot's own,
-about 0.12 A/us, the block still gives 80 mV.
+new pulse as soon as the output sags. The block has no such mode, so a report on one of our boards
+checks its start-up, steady volts and ripple, and lists its load step, loop and start-up overshoot
+under `not_checked`. The SCT2A25 and the LM5164 are constant on-time and get the same. The case here
+still runs it through the peak current block, to score what that costs. The load edge doesn't
+explain the miss: at the plot's own, about 0.12 A/us, the block still gives 80 mV.
 
 **The SY8089A1 answers faster than the bench's network too**, and its note doesn't say how its
 loop works. The plot's load edge isn't shown. With 0.2 A/us and the 22 pF feed-forward capacitor

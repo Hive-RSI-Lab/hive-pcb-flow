@@ -43,6 +43,11 @@ p keys (SI units; * = required):
                 dmax (0.95 buck, 0.9 boost)
     q_sample    Ridley's sampling Q. Without it a buck whose mpn is in RAMP_A
                 gets its chip's own slope ramp, any other switcher Q_SAMPLE
+    control     switchers: how the chip's loop works ("peak current", what
+                this block models, taken when absent). Any other name
+                ("D-CAP2", "constant on-time") gets start-up, steady volts and
+                ripple from a stand-in loop, and its load step, loop and
+                start-up overshoot are left out and listed in "not_checked"
     tss, uvlo, vin_ramp, en_delay   start-up timing
     isat        inductor saturation current: bounds the start-up peak
     pm_min (45), step_dv (0.05), overshoot (0.05), settle_band (0.01)
@@ -53,8 +58,11 @@ t_start, il_pk, iin_pk, vout_dip / step_dip (the step's undershoot below
 the full-load level it settles to, a fraction of vout), vout_ovs / step_ovs
 (the release's overshoot above the light-load level), ts_step (settling to
 1% after the step), ripple (switchers, continuous conduction: peak to peak
-at iout, a fraction of vout, without switching spikes), loop_fc_hz, loop_pm_deg, loop_gm_db. Step bounds are
-deltas, so load regulation and reference error are not counted twice.
+at iout, a fraction of vout, without switching spikes), loop_fc_hz,
+loop_pm_deg, loop_gm_db. With another "control" there is no vout_su_max, no
+vout_dip / vout_ovs / step_* / ts_step and no loop_*, and il_pk is over
+start-up and the settled full load, not the step. Step bounds are deltas, so
+load regulation and reference error are not counted twice.
 """
 from __future__ import annotations
 
@@ -95,6 +103,10 @@ _OWN_LOOP = ("the bench designed this compensation (rc and cc not given), so "
              "the margin is its own design's, not the board's: give rc, cc, "
              "chf and gm from the sheet and the schematic, or measure the "
              "loop")
+# the control mode the switcher model has
+PEAK = "peak current"
+# what a switcher in another mode gets no number for
+_LOOP_SETS = ("vout_su_max", "step_dip", "step_ovs", "loop_pm_deg")
 # what an output capacitor's ESR moves
 _ESR_SETS = ("step_dip", "step_ovs", "loop_pm_deg")
 # tr * 2 pi fc up to this: the edge is an instant to the loop. A faster one
@@ -261,13 +273,23 @@ Bload out 0 I=V(ild)*max(0, min(1, V(out)/{0.5*vout}))
 .param ten={vin_ramp*min(1, uvlo/vin)+en_delay}
 .tran {tmax} {tstop} 0 {tmax}
 .meas tran vout_ss AVG v(out) FROM={tstep-0.25*thold} TO={tstep}
-.meas tran vout_su_max MAX v(out) FROM=0 TO={tstep}
 .meas tran t_90 WHEN v(out)={0.9*vout} RISE=1
-.meas tran il_pk MAX v(ilm) FROM=0 TO={tstop}
 .meas tran iin_pk MAX v(iin) FROM=0 TO={tstep}
-.meas tran vout_dip MIN v(out) FROM={tstep} TO={tstep2}
 .meas tran vout_hi AVG v(out) FROM={tstep2-0.25*thold} TO={tstep2}
+"""
+
+# what the loop decides: only for a chip whose loop the block has
+_TRAN_LOOP = """
+.meas tran vout_su_max MAX v(out) FROM=0 TO={tstep}
+.meas tran il_pk MAX v(ilm) FROM=0 TO={tstop}
+.meas tran vout_dip MIN v(out) FROM={tstep} TO={tstep2}
 .meas tran vout_ovs MAX v(out) FROM={tstep2} TO={tstop}
+"""
+
+# a stand-in loop: the inductor's peak away from the step
+_TRAN_STAND_IN = """
+.meas tran il_up MAX v(ilm) FROM=0 TO={tstep}
+.meas tran il_full MAX v(ilm) FROM={tstep2-0.25*thold} TO={tstep2}
 """
 
 _AC = """
@@ -319,10 +341,14 @@ def bench(p: dict) -> dict:
         "slew", 1e6, "load slew A/s"))
     if cfast:
         params.update(cfast=cfast, esr_fast=esr_fast)
+    # a control mode the block does not have, else None
+    other = p.get("control") if top != "ldo" else None
+    other = None if other == PEAK else other
     models = [{"ref": p.get("ref", ""), "mpn": p.get("mpn", ""),
                "source": "generic",
-               "model": "averaged peak current mode" if top != "ldo"
-               else "output-pole LDO"}]
+               "model": "output-pole LDO" if top == "ldo"
+               else f"start-up and steady state only: no {other} model"
+               if other else "averaged peak current mode"}]
     if top == "ldo":
         ugf = d.get("ugf", 300e3, "LDO loop unity gain, generic: the dip "
                                  "goes as 1/ugf, enter the part's")
@@ -348,25 +374,34 @@ def bench(p: dict) -> dict:
         body_dut = _LDO
     else:
         fsw, l = float(p["fsw"]), float(p["l"])
-        own_loop = not (p.get("rc") and p.get("cc"))
-        gm = d.get("gm", 200e-6, "error amp gm, generic")
-        ri = d.get("ri", 1.0 / ilim, "comp 1 V at the current limit")
+        own_loop = bool(other) or not (p.get("rc") and p.get("cc"))
+        # a stand-in loop's values are no claim about the chip
+        dl = d
+        if other:
+            dl = Defaults(p)
+            d.assumed.append(
+                f"{other} control: the block has no such mode. A stand-in "
+                "loop holds the rail for start-up, steady volts and ripple; "
+                "the load step, the loop and the start-up overshoot are not "
+                "checked")
+        gm = dl.get("gm", 200e-6, "error amp gm, generic")
+        ri = dl.get("ri", 1.0 / ilim, "comp 1 V at the current limit")
         duty = vout / vin if top == "buck" else 1 - vin / vout
         if not own_loop:
             rc, cc = p["rc"], p["cc"]
             chf = p.get("chf") or 1 / (2 * math.pi * rc * fsw / 2)
             fc_est = fsw / 10
         else:
-            rc, cc, chf, fc_est = _design_comp(top, d, vin, vout, vref, iout,
+            rc, cc, chf, fc_est = _design_comp(top, dl, vin, vout, vref, iout,
                                                l, cout, fsw, gm, ri, esr,
                                                cfast, esr_fast)
-        q = p.get("q_sample") or d.get("q_sample", *sampling_q(p))
+        q = p.get("q_sample") or dl.get("q_sample", *sampling_q(p))
         wn = math.pi * fsw
         cf = 1e-9
         lf = 1 / (wn * wn * cf)
         vk = vin if top == "buck" else vout
         params.update(fsw=fsw, l=l, dcr=d.get("dcr", 0.03, "inductor DCR"),
-                      gm=gm, ro_ea=d.get("ro_ea", 10e6, "error amp ro"),
+                      gm=gm, ro_ea=dl.get("ro_ea", 10e6, "error amp ro"),
                       rc=rc, cc=cc, chf=chf, ri=ri,
                       dmax=d.get("dmax", 0.95 if top == "buck" else 0.9,
                                  "max duty"),
@@ -386,7 +421,7 @@ def bench(p: dict) -> dict:
     ten = params["vin_ramp"] * min(1, params["uvlo"] / vin) + \
         params["en_delay"]
     missing = []
-    if p.get("slew") is None:
+    if p.get("slew") is None and not other:
         # an edge much faster than the loop is as deep as a dip gets
         fast = params["tr"] * 2 * math.pi * fc_est < FAST_EDGE
         say = ("a real edge can only be slower next to this loop, and dips "
@@ -397,7 +432,7 @@ def bench(p: dict) -> dict:
             "say": f"the load step's edge; {say}",
             "effects": dict.fromkeys(("step_dip", "step_ovs"),
                                      "high" if fast else "either")})
-    if top != "ldo" and own_loop:
+    if top != "ldo" and own_loop and not other:
         missing.append({
             "input": "rc, cc", "taken": "a network the bench designed",
             "say": "the loop's compensation; a slower real loop dips more, "
@@ -406,7 +441,7 @@ def bench(p: dict) -> dict:
                    "by this dip",
             "effects": dict.fromkeys(("step_dip", "step_ovs", "loop_pm_deg"),
                                      "either")})
-    if p.get("esr_unknown"):
+    if p.get("esr_unknown") and not other:
         missing.append({
             "input": "esr", "taken": f"{esr:.3g} ohm",
             "say": f"nothing states the ESR of {p['esr_unknown']}; a load "
@@ -481,6 +516,8 @@ def bench(p: dict) -> dict:
          "why": "phase margin"},
         {"measure": "t_start", "min": 0, "why": "the rail comes up"},
     ]
+    if other:
+        bounds = [b for b in bounds if b["measure"] not in _LOOP_SETS]
     for b in bounds:
         b["why"] += _MARGIN.get((top, b["measure"]), "")
         if top == "ldo" and b["measure"] in ("step_dip", "step_ovs"):
@@ -503,35 +540,46 @@ def bench(p: dict) -> dict:
                 "stands in): give the data sheet's")
     if p.get("isat"):
         bounds.append({"measure": "il_pk", "max": p["isat"],
-                       "why": "inductor peak under its saturation current"})
+                       "why": "inductor peak under its saturation current"
+                       + (" at start-up and full load, not in the step"
+                          if other else "")})
     if p.get("t_start_max"):
         bounds.append({"measure": "t_start", "max": p["t_start_max"],
                        "why": "start-up time"})
-    tran = body_dut + _TRAN
-    ac = body_dut + _AC
     post_tran = [
         {"expr": "t_90 - (vin_ramp*min(1, uvlo/vin) + en_delay)",
          "name": "t_start"},
-        {"expr": "(vout_hi - vout_dip) / vout", "name": "step_dip"},
-        {"expr": "(vout_ovs - vout_ss) / vout", "name": "step_ovs"},
-        {"expr": "(vout_ss - vout_hi) / vout", "name": "load_reg"},
-        {"settle": {"vector": "v(out)", "final": "vout_hi",
-                    "band": f"{band}*vout", "t0": "tstep",
-                    "t1": "tstep2"}, "name": "ts_step"}]
+        {"expr": "(vout_ss - vout_hi) / vout", "name": "load_reg"}]
+    if other:
+        post_tran.append({"expr": "max(il_up, il_full)", "name": "il_pk"})
+    else:
+        post_tran += [
+            {"expr": "(vout_hi - vout_dip) / vout", "name": "step_dip"},
+            {"expr": "(vout_ovs - vout_ss) / vout", "name": "step_ovs"},
+            {"settle": {"vector": "v(out)", "final": "vout_hi",
+                        "band": f"{band}*vout", "t0": "tstep",
+                        "t1": "tstep2"}, "name": "ts_step"}]
     if top != "ldo":
         post_tran.append({"ripple": top, "name": "ripple"})
+    analyses = [
+        {"name": "tran", "deck": body_dut + _TRAN
+         + (_TRAN_STAND_IN if other else _TRAN_LOOP),
+         "vectors": ["time", "v(out)"], "post": post_tran, "timeout": 60}]
+    if not other:
+        analyses.append(
+            {"name": "loop", "deck": body_dut + _AC,
+             "vectors": ["frequency", "v(out)", "v(fbt)"],
+             "post": [{"loop": {"ret": "v(out)", "inj": "v(fbt)"},
+                       "name": "loop"}]})
+    why = f"not checked, the block has no such mode ({other})"
     return {
         "id": p.get("id", f"{p.get('ref', 'U?')}:regulator"),
         "kind": "regulator",
-        "analyses": [
-            {"name": "tran", "deck": tran, "vectors": ["time", "v(out)"],
-             "post": post_tran, "timeout": 60},
-            {"name": "loop", "deck": ac,
-             "vectors": ["frequency", "v(out)", "v(fbt)"],
-             "post": [{"loop": {"ret": "v(out)", "inj": "v(fbt)"},
-                       "name": "loop"}]}],
+        "analyses": analyses,
         "params": params, "tol": tol,
         "tolerance": p.get("tolerance", {"analysis": "wca"}),
         "bounds": bounds, "models": models, "assumed": d.assumed,
         "missing": missing,
+        **({"not_checked": [{"what": w, "why": why} for w in (
+            "load step", "loop", "start-up overshoot")]} if other else {}),
     }

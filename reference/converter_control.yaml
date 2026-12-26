@@ -1,0 +1,129 @@
+# How a converter starts and how its loop works, for sim_blocks' regulator
+# bench. Without a row the bench takes a 1 ms soft start and peak current mode,
+# and its report says so.
+#
+# match: a regex tried against the part's Value and MPN fields
+# (case-insensitive).
+# tss_s: the datasheet's typical soft-start time, as the sheet gives it.
+# tss_cycles: instead of tss_s, a soft start counted in switching cycles:
+# tss = tss_cycles / fsw, at the board's own fsw.
+# tss_share: how much of the output's rise that time covers, when the sheet says
+# it is not all of it (0.8 for "10 % to 90 %"). The bench ramps its reference
+# over the whole rise, tss / tss_share. Default 1.
+# control: "peak current" (what the bench's averaged model is), or the sheet's
+# own name for another mode ("D-CAP2", "constant on-time"): the bench has no
+# such mode, so it gives no load step and no loop numbers for that part. Leave
+# it out when the sheet does not say; the report then says that.
+# source: where each was read. verified: true means the datasheet was read for
+# this row. Add a row only from a datasheet in hand, never from memory.
+regulators:
+  - match: '^TPS54302(?!\d)'
+    tss_s: 0.005
+    control: peak current
+    source: >-
+      TI SLVSDG6C (revised March 2026) p. 5, 6.5 Electrical Characteristics,
+      "tSS Soft-start time 5 ms"; p. 9, "fixed-frequency, peak current-mode
+      control". URL https://www.ti.com/lit/ds/symlink/tps54302.pdf sha256
+      d81679ba6ba0a366e372ff8184c4e4b6c20383bdad41c90d636b75d097ae51b8
+    verified: true
+  - match: '^AP6320[0135](?!\d)'
+    tss_s: 0.004
+    control: peak current
+    source: >-
+      Diodes DS41326 Rev. 3-2 p. 5, "tSS Soft-Start Period 4 ms"; p. 9,
+      "fixed-frequency peak current mode control". URL
+      https://www.diodes.com/assets/Datasheets/AP63200-AP63201-AP63203-AP63205.pdf
+      sha256 ef99daa3789d835bc025dfcb4c605c5c2e6d3e7223e86d40b33e6b497ea5a722
+    verified: true
+  - match: '^SY8089(?!\d)'
+    tss_s: 0.001
+    source: >-
+      Silergy AN_SY8089A1 Rev. 0.0 p. 4, Electrical Characteristics,
+      "Soft-start Time tSS 1 ms". No control: the note says only that the part
+      "integrates the compensation" (p. 7). URL
+      https://datasheet.lcsc.com/datasheet/pdf/0ca32da5d5c125881791fee9f2de17c1.pdf?productCode=C479074
+      sha256 8587214d50cc945ae8bfa57439a47c50f9fb38f83f52eb1b8088e94c84e6d171
+    verified: true
+  - match: '^TPS563201(?!\d)'
+    tss_s: 0.001
+    control: D-CAP2
+    source: >-
+      TI SLVSD90B (revised September 2024) p. 6, "Tss Soft-start time Internal
+      soft-start time 1.0 ms"; p. 10, "adaptive on-time pulse width modulation
+      (PWM) controller that supports a proprietary D-CAP2 control scheme". URL
+      https://www.ti.com/lit/ds/symlink/tps563201.pdf sha256
+      bfa2e8426e41600dadc18d5f6c69ff5cac31a23afa9433ca8010d7911c7afdbf
+    verified: true
+  - match: '^SY8303(?!\d)'
+    tss_s: 0.001
+    control: peak current
+    source: >-
+      Silergy AN_SY8303 Rev. 0.9A p. 3, "Soft-start Time TSS 1 ms"; p. 6,
+      "adopts peak current control scheme". URL
+      https://datasheet.lcsc.com/datasheet/pdf/e1a61b84c1934bfd84df3c719ade0020.pdf?productCode=C97054
+      sha256 337629d344cdcb835c77fe904b8314c875be0f93f7aa3a6019e4832745834373
+    verified: true
+  - match: '^SCT2A25(?!\d)'
+    tss_s: 0.004
+    control: constant on-time
+    source: >-
+      SCT SCT2A25 Rev. 1.0 p. 4, "Tss Internal soft start time 4 ms"; p. 8,
+      "ramps the reference voltage from zero volts to 1.2V reference voltage in
+      4ms"; p. 7, "constant on-time (COT) Mode control". URL
+      https://datasheet.lcsc.com/datasheet/pdf/0ae88cd30a7017ee4e9e604fa0000ddc.pdf?productCode=C5124114
+      sha256 872dbb03254ed9436a789be07c4d313a130fbb8962a55f799e0fd162595a657e
+    verified: true
+  - match: '^LMR54406(?!\d)'
+    tss_s: 0.0018
+    control: peak current
+    source: >-
+      TI SLUSEG8E (revised January 2026) p. 7, "tSS Internal soft-start time
+      1.8 ms"; p. 11, "fixed-frequency peak-current mode control". URL
+      https://www.ti.com/lit/ds/symlink/lmr54406.pdf sha256
+      f0dc0ace8430cad919ef1f590d65d217362ee3d3a975406ded57b98f228ffaf7
+    verified: true
+  - match: '^LMR51420(?!\d)'
+    tss_s: 0.004
+    control: peak current
+    source: >-
+      TI SLUSEF6C (revised November 2022) p. 5, "tSS Internal fixed soft-start
+      time 3.2 4.0 5.4 ms"; p. 9, "fixed-frequency peak-current mode control".
+      URL https://www.ti.com/lit/ds/symlink/lmr51420.pdf sha256
+      8cc7e8bc4ef9adbaaebf47d6059a847796b004ad3cd82ce99102a0fa590693ea
+    verified: true
+  - match: '^LM5164(?!\d)'
+    tss_s: 0.003
+    control: constant on-time
+    source: >-
+      TI SNVSAU4D (revised February 2026) p. 6, "tSS Internal soft-start time
+      1.75 3 4.75 ms"; p. 10, "constant on-time (COT) control scheme". URL
+      https://www.ti.com/lit/ds/symlink/lm5164.pdf sha256
+      cce03619fbe13951eea47458cd45e140361637d8fef32ae143b82b16d597e32d
+    verified: true
+  - match: '^TPS54560B'
+    tss_cycles: 1024
+    tss_share: 0.8
+    control: peak current
+    source: >-
+      TI SLVSDP8 (TPS54560B-Q1, February 2017) p. 14, 7.3.8 Equation 6,
+      "internal soft-start time (10% to 90%)", tSS (ms) = 1024 / fSW (kHz); p. 6,
+      "Soft-Start Time fSW = 500 kHz, 10% to 90% 2.1 ms". The same p. 14 also says
+      1024 cycles go "from zero volts to its final value", which can't both be
+      true. The plots settle it: on p. 32, Figures 36 and 37 (400 kHz) take 2.52
+      and 2.56 ms from 10 to 90 %, and 1024 cycles are 2.56 ms. p. 11, "fixed
+      frequency, peak current mode control". URL
+      https://www.ti.com/lit/ds/symlink/tps54560b-q1.pdf sha256
+      c76fa85971b8fcaf663466243611c77284bef4c2671d6eb6e78b6ffeb3529955
+    verified: true
+  - match: '^TPS62A02'
+    tss_s: 0.001
+    tss_share: 0.933
+    control: peak current
+    source: >-
+      TI SLUSEG9E (revised June 2024) p. 5, "Internal fixed soft-start time From
+      EN = High to VFB = 0.56 V 1 ms", and 0.56 V is 93.3 % of its 600 mV
+      reference; p. 8, "adaptive off time with a peak current control scheme",
+      so its frequency is not fixed (typically 2.4 MHz). URL
+      https://www.ti.com/lit/ds/symlink/tps62a02a.pdf sha256
+      cad0b23ab86368916991fc9bb2840df5f9b8013320eb8b62b28ae517e53f6518
+    verified: true

@@ -36,6 +36,10 @@ reads the board), run side by side through eng.sim.bench, and land in
      not state (a load's edge, an LDO's loop bandwidth, a switcher's
      compensation, a converter's enable delay): "input", the default "taken", "ok" with it and its
      "margin"; pin the input, then rerun],
+     "not_checked"?: [{"block", "kind", "what", "why"}: what a block's model
+     cannot say at all, such as the load step and loop of a buck that is not
+     peak current mode: no number is given, so read the datasheet's plot or
+     measure it],
      "blocks": [eng.sim.bench results, without decks],
      "skipped": [{"kind", "ref", "why", "finding"?}] (finding: true, e.g. a
      reversed TVS, is also in findings), "models": [vendor model lookups],
@@ -50,7 +54,8 @@ What it finds:
     regulator  a U with an LX/SW pin and an inductor on it (buck, or boost
                when the inductor's far end is the input), or IN and OUT pins
                (LDO); vout from the FB divider and regulator_vref.yaml, else
-               the rail; fsw from converter_fsw.yaml
+               the rail; fsw from converter_fsw.yaml; a switcher's soft start
+               and control mode from converter_control.yaml
     stage      each op-amp unit (+IN/-IN/OUT pins, a part in
                opamp_drive.yaml or a vendor model in spice_models.yaml):
                its R/C/L network out to the ICs or connectors that drive it
@@ -123,6 +128,7 @@ EN_PIN_TH = 1.2       # an EN pin's rising threshold when nothing says
 STAGE_MAX_PARTS = 60  # a stage bigger than this is not one block
 PROTECT_HOPS = 3
 DEFAULT_FSW = 500e3
+DEFAULT_TSS = 1e-3    # the regulator bench's own, for a switcher
 
 
 def _rows(name: str, key: str) -> list[dict]:
@@ -314,6 +320,14 @@ def _row_fsw(bd: Board, c: dict, row: dict):
                  f"(converter_fsw.yaml {row['match']})")
 
 
+def _row_tss(row: dict, fsw: float) -> float:
+    """The whole soft start of a converter_control.yaml row, s: the sheet's
+    time, or its count of switching cycles, over the share of the output's
+    rise that the sheet says it covers."""
+    tss = float(row["tss_s"]) if "tss_s" in row else row["tss_cycles"] / fsw
+    return tss / float(row.get("tss_share", 1))
+
+
 # an ohm figure anywhere in a text: "ESR 0.8ohm", "800m\u03a9@100kHz", "15 mOhm".
 # A bare R is left out: "X7R" holds "7R".
 _OHM_TEXT = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*([um\u00b5\u03bck]?)"
@@ -458,6 +472,7 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
     regs = []
     vrefs = sb.load_vrefs()
     fsw_rows = _rows("converter_fsw.yaml", "regulators")
+    ctl_rows = _rows("converter_control.yaml", "regulators")
     lim_rows = _rows("converter_limits.yaml", "regulators")
     ind_rows = _rows("inductor_ratings.yaml", "inductors")
     for ref in sorted(bd.comps, key=sb._natural):
@@ -614,6 +629,27 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
             else:
                 p["fsw"] = DEFAULT_FSW
                 r["gap"] = f"{got}: fsw {DEFAULT_FSW / 1e3:g} kHz assumed"
+            crow = _row(ctl_rows, *texts)
+            if crow is None:
+                r["control_gap"] = (
+                    f"no converter_control.yaml row for {r['mpn']}: a "
+                    f"{DEFAULT_TSS * 1e3:g} ms soft start and peak current "
+                    "mode assumed")
+            else:
+                p["tss"] = _row_tss(crow, p["fsw"])
+                r["tss_src"] = (
+                    f"converter_control.yaml {crow['match']}: "
+                    f"{p['tss'] * 1e3:.3g} ms" + (
+                        f", {crow['tss_cycles']} cycles of the assumed fsw"
+                        if "tss_cycles" in crow and r.get("gap") else ""))
+                if crow.get("control"):
+                    p["control"] = crow["control"]
+                    r["control_src"] = (f"converter_control.yaml "
+                                        f"{crow['match']}: {crow['control']}")
+                else:
+                    r["control_gap"] = (
+                        f"{ref}'s datasheet does not state its control mode: "
+                        "peak current mode assumed")
             if lim and lim.get("peak_limit_a"):
                 pk = lim["peak_limit_a"]
                 p["ilim"] = float(pk.get("typ") or pk.get("min"))
@@ -627,10 +663,11 @@ def regulator_spec(r: dict) -> dict:
     p = dict(r["p"], id=r["id"], mpn=r["mpn"])
     spec = eng_blocks.bench("regulator", p)
     spec.setdefault("assumed", [])
-    for k in ("vout_src", "iout_src", "fsw_src", "cout_src", "esr_src"):
+    for k in ("vout_src", "iout_src", "fsw_src", "tss_src", "control_src",
+              "cout_src", "esr_src"):
         if r.get(k):
             spec["assumed"].append(f"{r['ref']} {k[:-4]} from {r[k]}")
-    for k in ("gap", "cap_kind_gap"):
+    for k in ("gap", "control_gap", "cap_kind_gap"):
         if r.get(k):
             spec["assumed"].append(r[k])
     return spec
@@ -1188,6 +1225,7 @@ def sequence_spec(bd: Board, regs: list[dict], skipped: list):
                       "en": en,
                       "cout": r["cout_dc"],
                       "iout": r["p"]["iout"],
+                      **({"tss": r["p"]["tss"]} if r["p"].get("tss") else {}),
                       "linear": r["p"].get("topology") == "ldo"})
     for r in regs:
         if r not in chain:
@@ -1283,7 +1321,7 @@ def run(a) -> tuple[dict, str | None]:
     ws = Path(a.workspace) if a.workspace else inp["net"].parent.parent
     deck_dir = ws / "reports" / "sim_blocks"
     blocks, findings, reported, thin = [], [], [], []
-    undecided = []
+    undecided, not_checked = [], []
     for res in results:
         decks = res.pop("decks", None) or {}
         res.pop("runs", None)
@@ -1316,6 +1354,8 @@ def run(a) -> tuple[dict, str | None]:
             undecided += [{"block": res["id"], "kind": res["kind"],
                            "input": gap["input"], "taken": gap["taken"], **f}
                           for f in gap["flips"]]
+        not_checked += [{"block": res["id"], "kind": res["kind"], **n}
+                        for n in res.get("not_checked") or []]
         for ch in res.get("reported_checks") or []:
             # the bound falls inside the range of what the design leaves
             # open (eng.sim.bench "ends"): neither a pass nor a finding
@@ -1355,6 +1395,7 @@ def run(a) -> tuple[dict, str | None]:
            **({"reported": reported} if reported else {}),
            **({"thin": thin} if thin else {}),
            **({"undecided": undecided} if undecided else {}),
+           **({"not_checked": not_checked} if not_checked else {}),
            "blocks": blocks,
            "skipped": skipped, "models": models,
            "note": "a finding is a margin for the design agent to weigh, "

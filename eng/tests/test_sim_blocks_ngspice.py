@@ -56,6 +56,25 @@ def test_buck_regulates_and_has_a_loop():
     assert 30 < n["loop_pm_deg"] < 120
 
 
+def test_a_buck_in_another_mode_reads_its_steady_state_alone():
+    """The same buck twice. Naming a mode the block does not have takes the
+    numbers its loop decides away and leaves the rest where they were."""
+    p = {"topology": "buck", "vin": 12, "vout": 3.3, "iout": 2, "l": 4.7e-6,
+         "cout": 22e-6, "fsw": 1e6, "isat": 3.5, "tss": 3e-3}
+    peak = run("regulator", {**p, "control": "peak current"})
+    cot = run("regulator", {**p, "control": "constant on-time"})
+    assert "not_checked" not in peak and "loop_pm_deg" in peak["nominal"]
+    n, m = peak["nominal"], cot["nominal"]
+    for k in ("vout_ss", "vout_hi", "t_start", "ripple", "iin_pk"):
+        assert m[k] == pytest.approx(n[k], rel=1e-3), k
+    assert 2 <= m["il_pk"] <= n["il_pk"] * 1.001
+    assert not {"step_dip", "step_ovs", "ts_step", "vout_su_max",
+                "loop_pm_deg", "loop_fc_hz"} & set(m)
+    assert {c["measure"] for c in cot["checks"]} == {
+        "vout_ss", "vout_hi", "t_start", "il_pk"}
+    assert cot["status"] == "reported" and len(cot["not_checked"]) == 3
+
+
 def test_tvs_clamps_a_surge():
     out = run("protect", {
         "line": "VBUS_IN", "temps": [25],

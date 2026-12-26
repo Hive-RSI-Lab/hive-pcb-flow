@@ -80,6 +80,9 @@ Spec (every key but id and analyses optional):
                 goes as about one over it. Each one that touches a bound's
                 measure is a warning, and lands in result
                 "missing_inputs" with the checks it could turn over
+    not_checked [{"what", "why"}]: what a reader would look for here and the
+                model cannot say. Copied to the result, which is then never
+                a "pass"
 
 Post steps (Python on returned vectors, each adds one measure):
     {"loop": {"ret": "v(out)", "inj": "v(inj)"}, "name": "loop"}
@@ -97,7 +100,8 @@ Result:
     {"schema", "id", "kind",
      "status": "pass"|"finding"|"unjudged"|"reported"|"error",
      ("reported": it ran but the spec gave no bounds to judge, or a bound
-     straddled its range (see "ends"); "unjudged":
+     straddled its range (see "ends"), or it lists something
+     "not_checked"; "unjudged":
      no bound failed, but a varied point did not run or a sensitivity is
      unknown, so a bound's check has ok None and a "not judged" note),
      "checks": [{"measure", "nom", "min", "max", "lo_bound", "hi_bound",
@@ -118,6 +122,7 @@ Result:
      that failed a "report" bound or met a "no_pass" one ("reported":
      true); a result with
      one, and no finding or unjudged check, is "reported"],
+     "not_checked"?: [{"what", "why"}] (the spec's),
      "nominal": {measure: value}, "spread": eng.tolerance rows,
      "top3", "models", "assumed", "warnings", "runs", "elapsed_s",
      "converge"?: {"retried", "rescued", "fallback"?, "false_point"?,
@@ -909,6 +914,8 @@ def run_bench(spec: dict, *, solver=None, workers: int | None = None,
     out = {"schema": SCHEMA, "id": spec["id"], "kind": spec.get("kind", ""),
            "models": spec.get("models", []),
            "assumed": spec.get("assumed", [])}
+    if spec.get("not_checked"):
+        out["not_checked"] = spec["not_checked"]
     if not solver.available():
         out.update(status="error", error=f"solver {solver.name} unavailable")
         return out
@@ -1005,11 +1012,13 @@ def run_bench(spec: dict, *, solver=None, workers: int | None = None,
         if run.errors:
             out["run_errors"] = sorted(set(run.errors))[:8]
         # nothing judged is not a pass: the measures are there to read
-        # a straddled or "no_pass" bound is not a pass either: it is reported
+        # a straddled or "no_pass" bound is not a pass either: it is reported,
+        # and so is a block with something its model cannot check
         out["status"] = ("finding" if any(c["ok"] is False for c in checks)
                          else "unjudged" if any(c["ok"] is None
                                                 for c in checks)
                          else "reported" if straddled or not checks
+                         or spec.get("not_checked")
                          else "pass")
     return out
 

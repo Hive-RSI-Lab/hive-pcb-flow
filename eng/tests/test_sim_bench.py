@@ -128,6 +128,16 @@ def test_no_bounds_is_reported_not_pass():
     assert r["nominal"]["vout"] == pytest.approx(5.0)
 
 
+def test_what_a_model_cannot_check_is_said_and_is_never_a_pass():
+    left = [{"what": "loop", "why": "not checked, the block has no such mode"}]
+    r = B.run_bench(spec(not_checked=left), solver=Fake(divider), workers=1)
+    assert r["status"] == "reported" and r["not_checked"] == left
+    assert r["checks"][0]["ok"] and "reported_checks" not in r
+    worse = spec(not_checked=left, bounds=[{"measure": "vout", "min": 6}])
+    assert B.run_bench(worse, solver=Fake(divider),
+                       workers=1)["status"] == "finding"
+
+
 def test_temperature_and_tc_vary_the_value():
     s = spec(tol={}, temps=[-40, 85], tc={"rb": 1000.0}, bounds=[])
     r = B.run_bench(s, solver=Fake(divider), workers=1)
