@@ -11,4 +11,4 @@ For a design, use the plot in the sheet whose starting load, edge and output
 capacitor are the closest to the board's, then measure. A step that starts from
 no load is the bad case.
 
-Triage: now L2 | target L3 | owner eng/sim | status open | note eng/sim/MEASURED.md "LDO load step on five small parts"; next, show the sheet's own measured dip in the report
+Triage: now L3 | target L3 | owner scripts/sim_blocks.py | status done | note reference/ldo_load_step.yaml, quoted beside the bench's number; tests/test_sim_blocks.py (the TPS7A20, TLV757 and TLV767, and two parts with no row)

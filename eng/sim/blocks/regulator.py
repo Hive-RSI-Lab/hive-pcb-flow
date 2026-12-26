@@ -23,6 +23,9 @@ p keys (SI units; * = required):
     ugf         LDO: the loop's unity-gain frequency, Hz (300e3, generic:
                 the step's dip goes as about 1/ugf, down to about ESR times
                 the step when the edge is faster than the loop)
+    step_sheet  LDO: what the part's own data sheet measured on a load step,
+                {"step_dip": words, "step_ovs": words}: said beside the
+                bench's number, never used in it
     vref        feedback reference (0.8, assumed for a fixed-output part);
                 vref_tol; rtop / rbot the divider (from vout/vref when
                 absent: a fixed part's internal divider); r_tol (0.01)
@@ -549,6 +552,8 @@ def bench(p: dict) -> dict:
     for b in bounds:
         b["why"] += _MARGIN.get((top, b["measure"]), "")
         if top == "ldo" and b["measure"] in ("step_dip", "step_ovs"):
+            if said := (p.get("step_sheet") or {}).get(b["measure"]):
+                b["why"] += f"; {said}"
             b["no_pass"] = ("the model's LDO load step is not proven (on nine "
                             "measured parts the real one was from a fifteenth "
                             "of it to 21 times it): use the load-step plot in "

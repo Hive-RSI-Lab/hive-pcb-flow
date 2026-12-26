@@ -243,7 +243,10 @@ weighed like any other report:
   control mode come from `reference/converter_control.yaml`; without a row it
   gets 1 ms and peak current mode, and the report says so. A row can hold the
   control loop the chip's datasheet draws (`loop`). Without one the bench designs a
-  network of its own, and the load step is no guide (`eng/sim/MEASURED.md`). A buck in another mode
+  network of its own, and the load step is no guide (`eng/sim/MEASURED.md`). An
+  LDO's load step is no guide either: its loop is assumed at 300 kHz. For a part in
+  `reference/ldo_load_step.yaml` the report says beside its own number the worst dip and
+  overshoot the datasheet measured, and with what load, edge and capacitor. A buck in another mode
   (D-CAP2, constant on-time) gets no load step or loop number: the report lists
   them under `not_checked`. `reports/sim_blocks.json` gives each
   block's margins; a failed bound is a finding, never a veto (exit 0).

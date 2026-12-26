@@ -1146,11 +1146,12 @@ def test_a_resistance_is_read_out_of_a_text(text, ohms):
     assert got == (pytest.approx(ohms) if ohms else None)
 
 
-def _ldo_with(tmp_path, caps, attrs=None, cons=None):
+def _ldo_with(tmp_path, caps, attrs=None, cons=None,
+              mpn="AP2112K-3.3TRG1"):
     gnd = ("GND", "")
     parts = [
         ("J1", "Barrel_Jack", "BarrelJack", {"1": ("+5V", ""), "2": gnd}),
-        ("U1", "AP2112K-3.3TRG1", "SOT-23-5", {
+        ("U1", mpn, "SOT-23-5", {
             "1": ("+5V", "VIN"), "2": ("GND", "GND"), "3": ("+5V", "EN"),
             "5": ("+3V3", "VOUT")}),
         *((ref, val, fp, {"1": ("+3V3", ""), "2": gnd})
@@ -1163,6 +1164,90 @@ def _ldo_with(tmp_path, caps, attrs=None, cons=None):
 TANT = ("C1", "22uF 16V tantalum", "CASE-B_3528")
 CER = ("C2", "1uF", "C_0402")
 ESR_KEY = "Equivalent Series Resistance(ESR)"
+
+
+def test_every_load_step_row_says_where_it_was_read():
+    rows = sim_blocks._rows("ldo_load_step.yaml", "regulators")
+    assert len(rows) >= 8
+    for r in rows:
+        assert sim_blocks._row([r], r["mpn"]) is r
+        assert r["verified"] is True and r["doc"] in " ".join(
+            r["source"].split())
+        for part in (r"\bp\. \d", r"URL\s+https://", r"sha256\s+[0-9a-f]{64}\b"):
+            assert re.search(part, r["source"]), (r["match"], part)
+        for x in r["plots"]:
+            at = (r["match"], x["where"])
+            assert set(x) <= {"from_a", "to_a", "edge_us", "slew_a_us", "vout",
+                              "cout_uf", "dip_v", "ovs_v", "where"}, at
+            assert re.match(r"p\. \d", x["where"]), at
+            assert not ("edge_us" in x and "slew_a_us" in x), at
+            assert (x["from_a"] or 0) < x["to_a"] <= 3, at
+            assert 0.1 <= x["cout_uf"] <= 100, at
+            assert x["dip_v"] is not None or x["ovs_v"] is not None, at
+            for k in ("dip_v", "ovs_v"):    # volts, not millivolts
+                assert x[k] is None or 0.001 < x[k] < 0.6, at
+
+
+def _step_said(r):
+    """What the report says about an LDO's load step: in `assumed`, and
+    beside the dip and the overshoot."""
+    spec = sim_blocks.regulator_spec(r)
+    a = [x for x in spec["assumed"] if "load step:" in x]
+    why = {b["measure"]: b["why"] for b in spec["bounds"]}
+    assert len(a) == 1
+    return a[0], why["step_dip"], why["step_ovs"]
+
+
+@pytest.mark.parametrize("mpn, dip, ovs", [
+    # the worst of four plots, not the 39 mV of the first
+    ("TPS7A2033PDBVR", "169 mV (0.06 of 2.8 V) for 0 to 300 mA in 1 us with "
+     "1 uF (TI SBVS338H p. 17 Fig 5-55", "20 mV (0.0071 of 2.8 V) for 1 to "
+     "300 mA in 0.2 us"),
+    ("TLV75733PDBVR", None, None),
+    ("TLV76733DRVR", "375 mV (0.11 of 3.3 V) for 1 to 1000 mA at 0.5 A/us",
+     "260 mV"),
+])
+def test_an_ldos_report_shows_the_step_its_own_sheet_measured(
+        tmp_path, mpn, dip, ovs):
+    r = _ldo_with(tmp_path, [CER], mpn=mpn)
+    said, why_dip, why_ovs = _step_said(r)
+    assert "300 kHz assumed for the loop" in said
+    assert "its data sheet measured" in said and "mV" in said
+    for want, why in ((dip, why_dip), (ovs, why_ovs)):
+        assert "its data sheet measured" in why
+        if want:
+            assert want in why and want in said
+
+
+@pytest.mark.parametrize("mpn", ["AMS1117-3.3", "XC6206P332MR"])
+def test_an_ldo_not_in_the_table_says_so(tmp_path, mpn):
+    r = _ldo_with(tmp_path, [CER], mpn=mpn)
+    said, why_dip, why_ovs = _step_said(r)
+    assert "300 kHz assumed for the loop" in said
+    assert f"no ldo_load_step.yaml row for {mpn}" in said
+    assert "step_sheet" not in r["p"]
+    assert "data sheet measured" not in why_dip + why_ovs
+
+
+def test_a_sheet_without_an_overshoot_gives_only_the_dip(tmp_path):
+    r = _ldo_with(tmp_path, [CER])          # AP2112K
+    _, why_dip, why_ovs = _step_said(r)
+    assert set(r["p"]["step_sheet"]) == {"step_dip"}
+    assert "its data sheet measured" in why_dip
+    assert "its data sheet measured" not in why_ovs
+
+
+def test_the_sheets_step_is_words_and_never_an_input(tmp_path):
+    """The deck and the limits are the same with and without it."""
+    r = _ldo_with(tmp_path, [CER], mpn="TPS7A2033PDBVR")
+    assert "step_sheet" in r["p"]
+    bare = {**r, "p": {k: v for k, v in r["p"].items() if k != "step_sheet"}}
+    a, b = (sim_blocks.regulator_spec(x) for x in (r, bare))
+    for x in (a, b):
+        x["bounds"] = [{k: v for k, v in y.items() if k != "why"}
+                       for y in x["bounds"]]
+    for k in ("analyses", "params", "tol", "bounds", "missing"):
+        assert a[k] == b[k], k
 
 
 @pytest.mark.parametrize("cap, attrs, cons, esr, src", [

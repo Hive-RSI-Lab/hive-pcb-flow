@@ -572,6 +572,12 @@ mildest plot then hides the worst one, on the unsafe side.
 For a design: look up the load-step plot in the sheet whose starting load and edge are the closest to the
 board's. A step that starts from no load can dip 2 to 4 times deeper than one from 1 mA.
 
+A `sim_blocks.py` report now does the first half of that. For eight LDOs, from
+`reference/ldo_load_step.yaml`, it says beside its own number the worst dip and overshoot the sheet
+shows, with the load, edge and capacitor. The words change no number and no verdict. The worst
+can be far from the first: the TLV767 (3.3 V, 1 uF) dips 150 mV for 0 to 100 mA and about 375 mV for 1 mA to
+1 A at 0.5 A/us. For edges faster than that its sheet asks for 2.2 uF or more.
+
 ## Checking a change
 
 `python -m eng.sim.measured table` reruns every case and prints the tables
