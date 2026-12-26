@@ -78,6 +78,14 @@ no_mounting_holes is exempt, said in the report's facts (`mounts_by`):
                "stack" | "rail" | "edge_card" | "castellated" | "cable" |
                "none", why: "..."} says it mounts another way.
 
+A plated hole whose pad is on no net floats: a plated_hole_no_net warning, one
+per part with every such pad named (#1775). It counts for a part with no
+connected pad at all (a mounting hole, a standoff) and for a connected part's
+mechanical pads: no number, or one like MP, SH1, S2, TAB. A numbered pin left
+open is the schematic's business and is only counted in the facts, as
+`open_pins`. Constraints `mechanical.floating_holes`: {refs: [...], why:
+"..."} says those parts' holes are meant to float.
+
 Board size is the outline's bounding box and area (the largest Edge.Cuts
 face). Thresholds: MIN_AREA_MM2 2500 (a 50 x 50 mm board) or a long side of
 MIN_SIDE_MM 80; smaller boards (breakouts, sensor tabs, wearables) are often
@@ -129,6 +137,9 @@ EDGE_CONNECT_MM = 1.0   # a KiCad "connect" (edge connector) pad this near
 OUTLINE_TOL_MM = 0.1     # over the declared cap by more than this
 HOLE_POS_TOL_MM = 0.2    # a declared hole's centre
 HOLE_DRILL_TOL_MM = 0.1  # and its drill
+# a pad that holds the part or its shell, not a signal: unnumbered, or named so
+_MECH_PAD = re.compile(r"^((MP|MH|MNT|SH|SHELL|SHIELD|S|TAB|PEG|CASE)[_-]?\d*)?$",
+                       re.I)
 ORIGINS = ("top_left", "bottom_left", "file")
 WASHER_TOL_MM = 0.01     # copper that only touches the washer's edge
 KEEPOUT_CENTRE_MM = 0.5  # a keepout rect centred this near is the hole's
@@ -148,6 +159,55 @@ def declared(constraints: dict | None) -> dict | None:
             "constraints mechanical.mounting must be {by: one of "
             f"{', '.join(MOUNTS_BY)}, why: text}}")
     return m
+
+
+def floating_declared(constraints: dict | None) -> dict | None:
+    """constraints mechanical.floating_holes, checked, or None."""
+    m = _mechanical(constraints).get("floating_holes")
+    if m is None:
+        return None
+    if not (isinstance(m, dict) and isinstance(m.get("refs"), list)
+            and m["refs"] and all(isinstance(r, str) and r for r in m["refs"])
+            and isinstance(m.get("why"), str) and m["why"].strip()):
+        raise checklib.CheckError("constraints mechanical.floating_holes must "
+                                  "be {refs: [ref, ...], why: text}")
+    return m
+
+
+def plated_no_net(bg, constraints: dict | None
+                  ) -> tuple[list[dict], dict]:
+    """(a warning per part whose plated mechanical hole is on no net,
+    {plated_pads read, open_pins left out})."""
+    dec = floating_declared(constraints)
+    meant = set(dec["refs"]) if dec else set()
+    loose: dict[str, list] = {}
+    n = opened = 0
+    connected = {p.ref for p in bg.pads_of() if p.net}
+    for p in bg.pads_of():
+        if p.drill is None or p.kind != "thru_hole":
+            continue
+        n += 1
+        if p.net:
+            continue
+        if p.ref in connected and not _MECH_PAD.match(str(p.number or "")):
+            opened += 1
+        elif p.ref not in meant:
+            loose.setdefault(p.ref, []).append(p)
+    out = []
+    for ref in sorted(loose):
+        pads = loose[ref]
+        names = sorted({str(p.number) for p in pads if str(p.number)})
+        out.append(checklib.violation(
+            SCRIPT, "warning", tuple(checklib.rnd(c) for c in pads[0].center),
+            None, None, [ref],
+            f"{ref}: {len(pads)} plated hole(s) on no net"
+            + (f" (pad {', '.join(names[:8])}"
+               f"{', ...' if len(names) > 8 else ''})" if names else "")
+            + ", so the metal floats. Tie it to ground or the case net in the "
+            "schematic, use an unplated hole, or say it is meant in "
+            "constraints mechanical.floating_holes {refs, why}",
+            SOURCE, kind="plated_hole_no_net", pads=names, holes=len(pads)))
+    return out, {"plated_pads": n, "open_pins": opened}
 
 
 def mounting_holes(bg) -> list[dict]:
@@ -648,6 +708,9 @@ def check(pcb: Path, constraints: dict | None = None,
     if pattern:
         out += pattern_mismatch(bg, pattern)
     out += under_washers(bg, holes, constraints)
+    loose, plated = plated_no_net(bg, constraints)
+    seen.update(plated)
+    out += loose
     flex = flex_zone.find(bg, holes, part_texts(bg, parts))
     seen["flex_parts"] = [
         {k: row[k] for k in ("ref", "what", "chip", "soft", "edge_mm",
@@ -713,9 +776,10 @@ def run(argv=None):
         SCRIPT, pcb, vios, checked=[seen],
         nothing_to_judge=None if vios or seen["judged"] or seen["washers"]
         or seen["outline_max_mm"] or seen["pattern_holes"]
-        or seen["flex_parts"] else
+        or seen["flex_parts"] or seen["plated_pads"] else
         f"the board is under {MIN_AREA_MM2:g} mm2 and {MIN_SIDE_MM:g} mm a "
-        "side, too small to need mounting holes"), args.out
+        "side, too small to need mounting holes, and has no plated "
+        "hole"), args.out
 
 
 def main(argv=None) -> int:

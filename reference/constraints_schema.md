@@ -367,6 +367,9 @@ Consumers per key (script -> phase):
     // is judged. outline_max_mm [W, H]: the largest the outline may be, tried
     // both ways round; over by more than 0.1 mm: outline_over_cap, warning.
     "outline_max_mm": [50, 40],
+    // check_mounting (#1775): parts whose plated holes are on no net on
+    // purpose; the others get plated_hole_no_net. why is required.
+    "floating_holes": {"refs": ["H3"], "why": "nylon standoff, nothing to tie"},
     // mounting_holes: each hole the case has a boss for, x and y in mm from
     // the outline's bounding box. origin top_left (the default, y down) |
     // bottom_left (y up, as most mechanical drawings) | file (KiCad's own

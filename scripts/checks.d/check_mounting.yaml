@@ -7,6 +7,8 @@
 # mechanical.mounting_holes; and copper under a screw's washer.
 # And (#1644) an 0805 or longer ceramic capacitor or a BGA within 5 mm of the
 # board's outer edge or a mounting hole; parts.json clears a soft-termination one.
+# And (#1775) a plated mounting hole or a shell pin on no net; constraints
+# mechanical.floating_holes {refs, why} says which are meant to float.
 name: check_mounting
 needs: []
 args: []

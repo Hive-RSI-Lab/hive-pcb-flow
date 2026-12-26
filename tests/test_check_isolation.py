@@ -746,3 +746,50 @@ def test_a_clear_gap_past_metres_of_slotted_edge_is_found(tmp_path):
     viols, facts = ci.check(pcb, iso(barrier={"min_creepage_mm": 6.0, "working_v_rms": 50}))
     assert facts_layer(facts)["creepage_mm"] == pytest.approx(5.0, abs=0.01)
     assert "iso_creepage" in kinds(viols)
+
+
+def _floor(tmp_path, xb, barrier=None, extra=""):
+    """Two parts of their own domain 8 mm apart (pad edges), and B's pour
+    reaching back to xb from A's pad edge at x = 0.5."""
+    body = (part("U1", 0, 0, ["GND_A"]) + part("U2", 9, 0, ["GND_B"])
+            + zone("GND_B", xb, -0.5, 9.5, 0.5) + extra)
+    low = {"grade": "functional", "working_v_rms": 48, "impulse_v": 800,
+           "min_clearance_mm": 2.0, "min_creepage_mm": 2.0, **(barrier or {})}
+    viols, facts = ci.check(board(tmp_path, body), iso(barrier=low))
+    return ([v for v in viols if v["kind"] == "iso_at_floor"],
+            facts["barriers"][0]["smallest"])
+
+
+def test_a_functional_barrier_at_its_floor_with_room_warns(tmp_path):
+    (v,), small = _floor(tmp_path, 2.55)            # 2.05 mm, parts 8 mm apart
+    assert v["severity"] == "warning" and v["layer"] == "F.Cu"
+    assert v["spacing_mm"] == pytest.approx(2.05, abs=0.01)
+    assert v["required_mm"] == pytest.approx(2.0)
+    assert v["room_mm"] == pytest.approx(8.0, abs=0.01)
+    assert small["got_mm"] == v["spacing_mm"] and small["room_mm"] == v["room_mm"]
+
+
+@pytest.mark.parametrize("xb, barrier", [
+    (3.5, {}),                                       # 3.0 mm: half as much again
+    (2.55, {"grade": "basic"}),                      # iso_thin_margin's to judge
+    (6.55, {"min_clearance_mm": 6.0, "min_creepage_mm": 6.0}),  # 8 < 1.5 x 6
+    (2.0, {}),                                       # under the rule: an error
+])
+def test_the_floor_warning_stays_quiet(tmp_path, xb, barrier):
+    assert _floor(tmp_path, xb, barrier)[0] == []
+
+
+def test_a_crossing_parts_pins_limit_the_room(tmp_path):
+    """U3's pins stand 2.2 mm apart, so the layout had no more to give."""
+    cross = part("U3", 0, 20, ["GND_A", "GND_B"], dx=3.2)
+    vs, small = _floor(tmp_path, 2.55, extra=cross)
+    assert vs == [] and small["room_mm"] == pytest.approx(2.2, abs=0.01)
+
+
+def test_no_part_of_its_own_no_room_known(tmp_path):
+    low = {"grade": "functional", "working_v_rms": 48, "impulse_v": 800,
+           "min_clearance_mm": 7.9, "min_creepage_mm": 7.9}
+    viols, facts = ci.check(board(tmp_path, pads_8mm()), iso(barrier=low))
+    assert "iso_at_floor" not in kinds(viols)
+    small = facts["barriers"][0]["smallest"]
+    assert small["room_mm"] is None and small["got_mm"] == pytest.approx(8.0)

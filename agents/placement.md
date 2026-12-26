@@ -89,6 +89,13 @@ placement on the board, so another seed is a fair second try only from here.
 - `expander_far`: most lines of an I/O expander are over 20 mm long, and at
   the finding's `to` they would be much shorter. Place it beside the parts it
   serves, not beside the microcontroller: its bus is two or three wires.
+- `pair_balls_apart`, `pair_sides_apart`, `pair_side_crowded`: a differential
+  pair's pins on a ball grid leave it no good way out: balls that aren't
+  neighbours, halves that go to different sides, or more pairs on one side
+  than it has ball rows. Turn the part or move its partner first, then hand
+  the pins to the schematic. Settle it before routing: on one board two
+  routing passes were spent before ten such pairs meant new pins and a new
+  placement.
 - BOTH SIDES (U19): the annealer may move a free cluster to the BACK when
   that measurably wins, pricing the second reflow side (40 mm of weighted
   HPWL to open it + 4 mm per part), so it will not do it gratuitously. Read

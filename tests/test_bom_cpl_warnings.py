@@ -1,8 +1,10 @@
 """bom_cpl's two warnings from built boards' reviews and errata (#1582):
 a bottom THT part beside top SMD pads with no fitting note, and a bought BOM
-row (hand_install and distributor rows too) with no recent stock figure."""
+row (hand_install and distributor rows too) with no recent stock figure. And a
+fitted footprint that would reach no BOM row (#1775)."""
 from __future__ import annotations
 
+import csv
 import datetime as dt
 import json
 import sys
@@ -153,3 +155,71 @@ def test_this_runs_live_check_counts_as_a_figure(tmp_path):
             {"Designator": "TP1", "LCSC": "", "MPN": "",
              "Assembly Class": "smt_placed"}]
     assert bom_cpl.stock_unchecked(rows, rep, None) == []
+
+
+def _with(tmp_path, attr, ref="R9", props="", lib="Resistor_SMD:R_0402"):
+    """The board plus one more part that the position file doesn't list."""
+    pcb, pos, pj = _board(tmp_path, [])
+    extra = (f'  (footprint "{lib}" (layer "F.Cu") (at 30 10) (attr {attr})\n'
+             f'    (property "Reference" "{ref}") (property "Value" "4k7")\n'
+             f'    {props}\n'
+             '    (pad "1" smd rect (at 0 0) (size 0.5 0.5) (layers "F.Cu")))\n')
+    pcb.write_text(PCB.rstrip()[:-1] + extra + ")\n", encoding="utf-8")
+    return pcb, pos, pj
+
+
+def _run_with(tmp_path, *a, parts=(), **kw):
+    pcb, pos, pj = _with(tmp_path, *a, **kw)
+    pj.write_text(json.dumps({"parts": list(parts)}), encoding="utf-8")
+    rep = bom_cpl.run(pcb, tmp_path / "fab", pos=pos, parts_json=pj,
+                      fetch_models=False, easyeda_cache=tmp_path / "e")
+    with open(tmp_path / "fab" / "BOM-full.csv", encoding="utf-8-sig",
+              newline="") as fh:
+        rows = {r["Designator"]: r for r in csv.DictReader(fh)}
+    return rep, rows
+
+
+def test_a_fitted_footprint_missing_from_the_position_file_fails(tmp_path):
+    rep, rows = _run_with(tmp_path, "smd")
+    bad = [v for v in rep["violations"]
+           if v["kind"] == "assembly_unplaced_smt"]
+    assert len(bad) == 1 and "R9" in json.dumps(bad[0])
+    # and the BOM of record still has its row, read off the board
+    assert rows["R9"]["Comment"] == "4k7"
+    assert rows["R9"]["Footprint"] == "R_0402"
+
+
+def test_a_dnp_footprint_missing_from_the_position_file_is_fine(tmp_path):
+    rep, _ = _run_with(tmp_path, "smd dnp")
+    assert "R9" not in json.dumps(rep["violations"])
+    assert _kinds(rep, "bom_excluded_part") == []
+
+
+def test_a_part_with_a_number_marked_out_of_the_bom_warns(tmp_path):
+    rep, _ = _run_with(tmp_path, "smd exclude_from_pos_files exclude_from_bom",
+                       props='(property "LCSC" "C333")')
+    (w,) = _kinds(rep, "bom_excluded_part")
+    assert w["refs"] == ["R9"] and w["numbers"] == {"R9": "C333"}
+
+
+def test_a_plain_board_feature_out_of_the_bom_is_quiet(tmp_path):
+    rep, _ = _run_with(tmp_path, "smd exclude_from_pos_files exclude_from_bom")
+    assert _kinds(rep, "bom_excluded_part") == []
+    assert _kinds(rep, "bom_hand_unsourced") == []
+
+
+def test_a_hand_fitted_part_with_nothing_to_buy_it_by_warns(tmp_path):
+    rep, _ = _run_with(tmp_path, "smd exclude_from_pos_files")
+    assert [w["refs"] for w in _kinds(rep, "bom_hand_unsourced")] == [["R9"]]
+    rep, _ = _run_with(tmp_path, "smd exclude_from_pos_files",
+                       parts=[{"refdes": ["R9"], "mpn": "RC0402FR-074K7L"}])
+    assert _kinds(rep, "bom_hand_unsourced") == []
+
+
+def test_a_copper_test_point_is_no_part_to_buy(tmp_path):
+    rep, _ = _run_with(tmp_path, "smd exclude_from_pos_files", ref="TP1",
+                       lib="TestPoint:TestPoint_Pad_D1.0mm")
+    assert _kinds(rep, "bom_hand_unsourced") == []
+    rep, _ = _run_with(tmp_path, "smd exclude_from_pos_files", ref="TP1",
+                       lib="TestPoint:TestPoint_Keystone_5015_Micro-Minature")
+    assert len(_kinds(rep, "bom_hand_unsourced")) == 1

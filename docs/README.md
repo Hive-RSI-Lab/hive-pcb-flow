@@ -818,7 +818,9 @@ whether it fits its case. It warns when a board big enough to need screws has no
 place for one (`no_mounting_holes`), and when copper on a net other than ground
 or the hole's own lies under a screw's head or washer (`copper_under_washer`): a
 washer is one drill diameter in radius unless a `placement.keepouts` rect that
-names the hole says otherwise. State the case in constraints and it is compared
+names the hole says otherwise. It warns too when a plated mounting hole, or a
+connector's metal shell pin, is on no net (`plated_hole_no_net`, #1775), unless
+`mechanical.floating_holes` says why. An open signal pin is only counted. State the case in constraints and it is compared
 too: `mechanical.outline_max_mm` (`outline_over_cap`, a warning) and
 `mechanical.mounting_holes` (`mounting_pattern_mismatch`, an error). Neither is
 judged when it isn't declared. On a board of any size it also warns about each
@@ -848,7 +850,10 @@ judged in it: the verify reviewer reads those against the board.
 `check_isolation` also fails a barrier above 50 V rms (60 V DC) graded `functional`
 with no reason of three words or more in `grade_why` (`iso_grade_low`), because that grade protects no one from shock, and warns
 when a gap has under 10 % to spare over the tables (`iso_thin_margin`); a gap drawn to
-the board's own larger floor is no thin margin.
+the board's own larger floor is no thin margin. A `functional` barrier with under 10 % to
+spare gets `iso_at_floor` when the two sides' parts stand 1.5 times the rule or more
+apart, so the copper could go further apart (#1775). Each barrier's `smallest` gives its
+tightest gap, the rule and the room.
 
 `lib_pull` runs the same fit on every footprint it pulls
 (`check_model_fit.fit_footprint`) and writes the fitted `(offset)`,
@@ -898,6 +903,11 @@ HTSSOP-32 stays `smd`. Parts marked `board_only`, `exclude_from_bom` or
   lands crossed out, then a table of the parts that aren't machine-placed SMT.
   `attest` names those parts in `assembly_drawing` when the drawing is missing
   or shows an older board; it doesn't refuse.
+- `bom_cpl` holds the parts lists against every footprint on the board
+  (#1775). A fitted part the position file lacks fails
+  (`assembly_unplaced_smt`). It warns about a part with a number that is
+  marked `exclude_from_bom` (`bom_excluded_part`), and about a hand-fitted
+  part with no number to buy it by (`bom_hand_unsourced`).
 - `check_fp_attr` (verify suite) fails each placed footprint whose attr its
   pads contradict (`fp_attr_mismatch`), or that has both kinds of pad and no
   type (`fp_attr_unspecified`, which the position export drops). Planted

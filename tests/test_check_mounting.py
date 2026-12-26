@@ -292,6 +292,7 @@ def test_the_check_and_the_lint_refuse_the_same_declarations(tmp_path, fields):
 
 def test_the_lint_takes_what_the_check_takes(tmp_path):
     good = _mech(outline_max_mm=[50, 40.5],
+                 floating_holes={"refs": ["H1"], "why": "nylon screw"},
                  mounting_holes={"origin": "file", "holes": [H4]})
     assert _lint_errors(tmp_path, good) == []
 
@@ -480,3 +481,61 @@ def test_small_board_with_a_judged_capacitor_is_not_nothing(tmp_path):
     rep, _ = check_mounting.run(
         ["--pcb", str(_board(tmp_path, 45, 40, _cap(20, 20)))])
     assert not rep.get("nothing_to_judge") and rep["violations"] == []
+
+
+def _plated(ref, *pads, x=20, y=20) -> str:
+    """A footprint of plated holes: (number, net or None) for each pad."""
+    out = "".join(
+        f' (pad "{n}" thru_hole circle (at {3 * i} 0) (size 2 2) (drill 1) '
+        f'(layers "*.Cu" "*.Mask"){f' (net "{net}")' if net else ''})\n'
+        for i, (n, net) in enumerate(pads))
+    return (f'(footprint "t:P" (layer "F.Cu") (at {x} {y})\n'
+            f' (property "Reference" "{ref}" (at 0 -3 0) (layer "F.SilkS"))\n'
+            f'{out})\n')
+
+
+def _loose(tmp_path, item, cons=None):
+    vios, seen = check_mounting.check(_board(tmp_path, 45, 40, item), cons)
+    return [v for v in vios if v["kind"] == "plated_hole_no_net"], seen
+
+
+def test_plated_mounting_hole_on_no_net_warns(tmp_path):
+    (v,), seen = _loose(tmp_path, _plated("H1", ("1", None)))
+    assert (v["severity"], v["refs"], v["holes"]) == ("warning", ["H1"], 1)
+    assert seen["plated_pads"] == 1
+    # the quiet twin: the same hole on ground
+    assert _loose(tmp_path, _plated("H1", ("1", "GND")))[0] == []
+
+
+def test_a_connectors_loose_shell_is_one_warning(tmp_path):
+    (v,), _ = _loose(tmp_path, _plated(
+        "J1", ("1", "N1"), ("SH", None), ("SH2", None), ("", None)))
+    assert v["holes"] == 3 and v["pads"] == ["SH", "SH2"]
+
+
+def test_an_open_signal_pin_is_counted_not_warned(tmp_path):
+    vs, seen = _loose(tmp_path, _plated("J1", ("1", "N1"), ("2", None)))
+    assert vs == [] and seen["open_pins"] == 1
+
+
+def test_an_unplated_hole_has_no_metal_to_float(tmp_path):
+    vs, seen = _loose(tmp_path, _hole(20, 20))
+    assert vs == [] and seen["plated_pads"] == 0
+
+
+def test_holes_meant_to_float_are_declared(tmp_path):
+    item = _plated("H1", ("1", None)) + _plated("H2", ("1", None), y=30)
+    cons = {"mechanical": {"floating_holes": {
+        "refs": ["H1"], "why": "nylon screw"}}}
+    (v,), _ = _loose(tmp_path, item, cons)
+    assert v["refs"] == ["H2"]
+
+
+@pytest.mark.parametrize("bad", [
+    ["H1"], {"refs": ["H1"]}, {"refs": [], "why": "x"},
+    {"refs": ["H1"], "why": " "}, {"refs": [1], "why": "x"}])
+def test_a_floating_holes_entry_with_no_reason_is_refused(tmp_path, bad):
+    cons = {"mechanical": {"floating_holes": bad}}
+    with pytest.raises(checklib.CheckError):
+        _loose(tmp_path, _plated("H1", ("1", None)), cons)
+    assert _lint_errors(tmp_path, cons) == ["bad_type"]
