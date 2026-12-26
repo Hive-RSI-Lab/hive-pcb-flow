@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import sim_solve  # noqa: E402
 from lib import emsolve as em  # noqa: E402
+from lib import empalace  # noqa: E402
 from lib import solvers  # noqa: E402
 
 HAVE_TREE = solvers.toolchain_root() is not None
@@ -77,13 +78,26 @@ def test_mpirun_starts_in_a_loopback_only_network(tmp_path, monkeypatch, capsys,
     bwrap.write_text(f"#!/bin/sh\nexit {0 if allowed else 1}\n")
     bwrap.chmod(0o755)
     monkeypatch.setenv("PATH", str(bwrap.parent))
-    argv, _ = solvers.mpi_command("palace", ["c.json"], 2, t)
+    argv, env = solvers.mpi_command("palace", ["c.json"], 2, t)
     argv2, _ = solvers.mpi_command("palace", ["c.json"], 2, t)
-    ld = argv.index(str(t / "lib64/ld-linux-x86-64.so.2"))
-    assert argv == argv2 and argv[ld + 3] == str(t / "usr/bin/orterun")
-    assert argv[:ld] == ([str(bwrap), *solvers.OWN_NET] if allowed else [])
-    # refused: it still runs, and says once that the ports are open
-    assert capsys.readouterr().err.count("listens on every interface") == (0 if allowed else 1)
+    assert argv == argv2
+    if allowed:
+        ld = argv.index(str(t / "lib64/ld-linux-x86-64.so.2"))
+        assert argv[:ld] == [str(bwrap), *solvers.OWN_NET]
+        assert argv[ld + 3] == str(t / "usr/bin/orterun")
+    else:       # one rank and no mpirun, so nothing listens
+        assert (argv, env) == solvers.command("palace", ["c.json"], t)
+    assert capsys.readouterr().err.count("use one process") == (0 if allowed else 1)
+
+
+@pytest.mark.parametrize("net, limit", [(("bwrap",), 100), ((), 400)])
+def test_one_rank_gets_the_time_of_the_ranks_it_replaces(tmp_path, monkeypatch, net, limit):
+    seen = {}
+    monkeypatch.setattr(solvers, "own_net", lambda: net)
+    monkeypatch.setattr(solvers, "mpi_command", lambda *a: (["palace"], {}))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: seen.update(k) or subprocess.CompletedProcess(a, 0, "", ""))
+    empalace._run_palace("c.json", tmp_path, 4, 100)
+    assert seen["timeout"] == limit
 
 
 def _at_work_in(d: Path) -> list[str]:

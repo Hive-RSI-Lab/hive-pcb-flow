@@ -89,7 +89,9 @@ machine.
   `solvers.mpi_command`. `mpirun` listens on every interface, and
   `oob_tcp_if_include` doesn't stop it, so it runs under
   `bwrap --unshare-net`: a network with only loopback in it. Where `bwrap` is
-  missing or refused, it says so once and runs without.
+  missing or refused, it says so once and runs one rank without `mpirun`, which
+  opens no port. That is slower, so `empalace` allows it as many times longer
+  as it asked for ranks.
 - **Heavy.** `bin/pcb-flow` runs `sim_solve` under `hive heavy`, one heavy
   job on the machine at a time. Palace and the thermal cases take seconds;
   openEMS takes minutes.
