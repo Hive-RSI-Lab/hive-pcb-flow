@@ -12,6 +12,7 @@ qualifies: >-
 group: hold
 spec:
   topology: boost
+  mpn: TPS43061
   vin: 9
   vout: 14.98
   iout: 2.0
@@ -21,6 +22,7 @@ spec:
   l: 3.3e-6
   dcr: 0.040
   cout: 28.15e-6
+  esr: 0.0015
   fsw: 750e3
   gm: 1.1e-3
   ro_ea: 10e6
@@ -50,10 +52,8 @@ notes:
     period around 40 % duty (72.4 mV at 30 %, 70.0 at 50 %). Against the
     sensed inductor slope of 27.3 mV/us at 9 V in that is mc = 1.33, Q 1.07.
   - >-
-    esr and every other key not given here are the block's own defaults:
-    what a designer gets. ripple: esr is 4 mOhm over the number of output
-    ceramics, as eng/sim/MEASURED.md says to enter it. The step's 0.1 A/us
-    is the guide's own.
+    keys not given here are the block's own defaults: what a designer gets.
+    The step's 0.1 A/us is the guide's own.
   - >-
     Written before the predictions: this board alone cannot take a boost's
     phase margin off the don't-rely-on list, because the TPS55340's 47 deg
@@ -72,11 +72,16 @@ notes:
     The bench now waits until a slow loop has settled before it reads the level a
     step is measured from; it had read it while the rail was still moving
     (eng/sim/MEASURED.md, "Boost loop"). Nothing about this board changed.
+  - >-
+    esr: no document states it. Four ceramics at 6 mOhm each, in parallel, the
+    repo's value for a ceramic of 1 to 10 uF (scripts/lib/pdnlib.py
+    ESR_CERAMIC, makers' curves), as eng/sim/MEASURED.md says to enter it.
+    Until 2026-12-26 this case took the block's 5 mOhm.
 rows:
   - key: fc_9v
     kind: loop_fc
     metric: loop_fc_hz
-    err: -0.15114
+    err: -0.16346
     meas: 19300
     read: 400
     blind: 16383
@@ -85,7 +90,7 @@ rows:
   - key: pm_9v
     kind: loop_pm
     metric: loop_pm_deg
-    err: 3.2708
+    err: -0.74358
     meas: 68.6
     read: 1.5
     blind: 71.871
@@ -94,7 +99,7 @@ rows:
   - key: gm_9v
     kind: loop_gm
     metric: loop_gm_db
-    err: 2.9234
+    err: 2.6477
     meas: 12.4
     read: 0.4
     blind: 15.323
@@ -104,7 +109,7 @@ rows:
     kind: step_dv
     with: {iout: 1.5, i_lo: 0.5, slew: 0.1e6}
     metric: step_dip
-    err: 0.086222
+    err: 0.11996
     meas: 0.27
     read: 0.012
     blind: 0.28791
@@ -116,7 +121,7 @@ rows:
     kind: step_dv
     with: {iout: 1.5, i_lo: 0.5, slew: 0.1e6}
     metric: step_ovs
-    err: 0.15012
+    err: 0.18304
     meas: 0.257
     read: 0.012
     blind: 0.29345
@@ -126,17 +131,17 @@ rows:
       level, V
   - key: ripple_9v
     kind: ripple
-    with: {iout: 2.0, esr: 0.001}
+    with: {iout: 2.0}
     metric: ripple
-    err: -0.37841
+    err: -0.35839
     meas: 0.065
     read: 0.004
     cause: >-
       Input: the output capacitance. The repo's generic DC-bias curve leaves
       28 of the 40 uF fitted; the data sheet's own design example takes 22
-      uF for the same four capacitors. With 22 the block gives 0.051 V here
-      (-22 %) and the other five numbers stay inside, with 21.0 kHz, 68.3 deg
-      and 13.1 dB. The crossover alone fits about 24 uF, the ripple about
+      uF for the same four capacitors. With 22 the block gives 0.052 V here
+      (-20 %) and the other five numbers stay inside, with 20.6 kHz, 63.5 deg
+      and 12.9 dB. The crossover alone fits about 23 uF, the ripple about
       17. The parts list names no maker, so no curve settles it.
     blind: 0.040403
     scale: 14.98

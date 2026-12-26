@@ -14,7 +14,6 @@ lag"; it was committed before the plots were read for this.
 """
 from __future__ import annotations
 
-import math
 from pathlib import Path
 
 import numpy as np
@@ -29,18 +28,17 @@ NOTHING = 5.0    # deg: less than this at every point needs no explaining
 
 
 def boards() -> dict:
-    """{case: {ceramics, khz, phase}}; phase is above -180 deg."""
+    """{case: {khz, phase}}; phase is above -180 deg."""
     return yaml.safe_load(READ.read_text())["boards"]
 
 
-def spec_of(cid: str, ceramics: int) -> dict:
+def spec_of(cid: str) -> dict:
     """The case's circuit as its loop plot was taken."""
     from eng.sim import measured
     c = measured.load_case(cid)
     row = next(r for r in c["rows"] if r["key"] == "pm")
     s = {**c["spec"], **row.get("with", {})}
-    s = {"esr": switched.ESR_ONE / ceramics, "ro_ea": 10e6,
-         "chf": 1 / (math.pi * s["rc"] * s["fsw"]), **s}
+    s = {"ro_ea": 10e6, **s}
     return {**s, "q_sample": s.get("q_sample") or sampling_q(s)[0]}
 
 
@@ -102,7 +100,7 @@ def verdict(lag, fit: dict) -> str:
 
 def table() -> list[dict]:
     got = boards()
-    specs = [spec_of(cid, b["ceramics"]) for cid, b in got.items()]
+    specs = [spec_of(cid) for cid in got]
     tones = [np.array(b["khz"]) * 1e3 for b in got.values()]
     block = block_phase(specs, tones)
     five = block_phase([{**s, "esr": switched.ESR} for s in specs], tones)

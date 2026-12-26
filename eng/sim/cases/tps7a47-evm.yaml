@@ -17,6 +17,7 @@ spec:
   iout: 1.0
   i_lo: 0.01
   cout: 48.4e-6
+  esr: 0.0012
   cin: 10e-6
   vdo: 0.307
   ilim: 1.26
@@ -30,13 +31,18 @@ notes:
     gives no loop bandwidth, so this case tests the block's default (ugf 300
     kHz).
   - >-
-    esr, slew when the guide does not state it, and every other key not given
-    here are the block's own defaults: what a designer gets.
+    slew when the guide does not state it, and every other key not given here
+    are the block's own defaults: what a designer gets.
+  - >-
+    esr: no document states it. Five ceramics at 6 mOhm each, in parallel, the
+    repo's value for a ceramic of 1 to 10 uF (scripts/lib/pdnlib.py
+    ESR_CERAMIC, makers' curves), as eng/sim/MEASURED.md says to enter it.
+    Until 2026-12-26 this case took the block's 5 mOhm.
 rows:
   - key: dip
     kind: step_dv
     metric: step_dip
-    err: -0.52737
+    err: -0.50889
     cause: >-
       Model: the LDO's error amp had a flat gain, so the rail sagged and
       stayed there, and no dip was left. It now has an integrator. What
@@ -53,7 +59,7 @@ rows:
   - key: ovs
     kind: step_dv
     metric: step_ovs
-    err: -0.56876
+    err: -0.55189
     cause: >-
       Model: the LDO's error amp had a flat gain, so the rail sagged and
       stayed there, and no dip was left. It now has an integrator. What

@@ -22,6 +22,7 @@ spec:
   l: 3.3e-6
   dcr: 0.0104
   cout: 100.0e-6
+  esr: 0.002
   fsw: 480e3
   gm: 1300e-6
   ro_ea: 2.38e6
@@ -47,24 +48,27 @@ notes:
   - >-
     tss = 10 nF x 0.8 V / 2.3 uA. The guide does not state the step's slew.
   - >-
-    esr, slew when the guide does not state it, and every other key not given
-    here are the block's own defaults: what a designer gets.
+    slew when the guide does not state it, and every other key not given here
+    are the block's own defaults: what a designer gets.
   - >-
     fc, pm and gm: the first run gave no value (the AC sweep began above the
     low poles). They were predicted after that fix to the sweep, before any
     plot was read. A gm still null means the model's phase does not reach
     zero below half the switching frequency.
   - >-
-    ripple: esr is 4 mOhm over the number of output ceramics, as
-    eng/sim/MEASURED.md told a designer to enter it before any ripple was
-    predicted. Before the prediction was frozen its author had seen the
-    guide's rounded summary-table figure, not the plot; nothing was changed
-    after that.
+    ripple: before the prediction was frozen its author had seen the guide's
+    rounded summary-table figure, not the plot; nothing was changed after
+    that.
+  - >-
+    esr: no document states it. Two ceramics at 4 mOhm each, in parallel, the
+    repo's value for a ceramic over 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC,
+    makers' curves), as eng/sim/MEASURED.md says to enter it. Until 2026-12-26
+    this case took the block's 5 mOhm.
 rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
-    err: -0.13357
+    err: -0.13619
     cause: >-
       Predicted blind with the generic derating curve, which left 142 uF. With
       the maker's curves, 100 uF, and the assumed slope ramp the crossover was
@@ -79,7 +83,7 @@ rows:
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
-    err: 2.4722
+    err: -1.5872
     cause: >-
       Model: the block took a sampling Q of 1.0. The default is now 0.45, made
       from the three find bucks. This board was held back from that fix, and
@@ -94,14 +98,14 @@ rows:
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
-    err: null
+    err: -4.3485
     cause: >-
-      Not the averaging: the same circuit stepped cycle by cycle
-      (eng.sim.switched) has no gain margin below fsw/2 either, even with its
-      gain raised to the board's crossover. Where the reading was taken the
-      board has more phase lag than either circuit, about that of a 90 ns
-      delay. The plot's phase also flattens near zero from 250 to 310 kHz, so
-      the reading is loose.
+      Too low by a little more than the allowed 4 dB. The block gives one
+      since the ceramics' own ESR went in; before, its phase never reached
+      zero. The same circuit stepped cycle by cycle (eng.sim.switched) still
+      has none below fsw/2, so the block's 27 dB comes from the averaging. The
+      plot's phase flattens near zero from 250 to 310 kHz, so the reading is
+      loose.
     meas: 31
     read: 3
     blind: null
@@ -111,11 +115,13 @@ rows:
     kind: step_dv
     with: {iout: 4.5, i_lo: 1.5}
     metric: step_dip
-    err: 0.21469
+    err: 0.26574
     cause: >-
       the block takes the slope ramp of TI's average model of the TPS54623
       now, and its loop is slower than the board's; with the assumed one it
-      was 2 % too deep (MEASURED.md, the slope ramp).
+      was 2 % too deep (MEASURED.md, the slope ramp). The ceramics' own ESR, 2
+      mOhm in place of the default 5, took it from 21 to 27 % too deep, and
+      the overshoot from 28 to 32 %.
     meas: 0.097
     read: 0.005
     blind: 0.086507
@@ -127,7 +133,7 @@ rows:
     kind: step_dv
     with: {iout: 4.5, i_lo: 1.5}
     metric: step_ovs
-    err: 0.27509
+    err: 0.32397
     cause: >-
       see dip.
     meas: 0.092
@@ -149,7 +155,7 @@ rows:
       start-up: from the output starting to rise to 90 % of its final value, s
   - key: ripple
     kind: ripple
-    with: {iout: 6, esr: 0.002}
+    with: {iout: 6}
     metric: ripple
     err: -0.79194
     cause: >-

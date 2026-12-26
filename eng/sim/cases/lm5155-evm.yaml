@@ -12,6 +12,7 @@ qualifies: >-
 group: hold
 spec:
   topology: boost
+  mpn: LM5155
   vin: 6
   vout: 24.5
   iout: 2.0
@@ -52,8 +53,8 @@ notes:
     against the sensed inductor slope (Ridley): 0.941 at 6 V in, 0.389 at 18
     V in. tss is 0.22 uF to 1 V at 10 uA.
   - >-
-    esr, slew when the guide does not state it, and every other key not given
-    here are the block's own defaults: what a designer gets.
+    slew when the guide does not state it, and every other key not given here
+    are the block's own defaults: what a designer gets.
   - >-
     The load steps were recorded again on 2026-12-26, a little further off, at 18 V for the load falling; the other three came closer.
     The bench now waits until a slow loop has settled before it reads the level a
@@ -63,7 +64,7 @@ rows:
   - key: fc_6v
     kind: loop_fc
     metric: loop_fc_hz
-    err: 0.44417
+    err: 0.44059
     cause: >-
       Most likely the lab's input supply, not the model. The measured
       gain has a narrow notch at 2.2 kHz, where it crosses zero: 1.9 dB deep
@@ -82,7 +83,7 @@ rows:
   - key: pm_6v
     kind: loop_pm
     metric: loop_pm_deg
-    err: 2.4034
+    err: 1.8755
     blind: 67.403
     meas: 65
     read: 1.5
@@ -91,7 +92,7 @@ rows:
   - key: gm_6v
     kind: loop_gm
     metric: loop_gm_db
-    err: 1.0432
+    err: 1.507
     blind: 14.443
     meas: 13.4
     read: 0.4
@@ -101,7 +102,7 @@ rows:
     kind: step_dv
     with: {i_lo: 1.0}
     metric: step_dip
-    err: -0.097719
+    err: -0.092763
     blind: 0.19847
     meas: 0.228
     read: 0.005
@@ -113,7 +114,7 @@ rows:
     kind: step_dv
     with: {i_lo: 1.0}
     metric: step_ovs
-    err: -0.064679
+    err: -0.059679
     blind: 0.20182
     meas: 0.218
     read: 0.005
@@ -125,7 +126,7 @@ rows:
     kind: loop_fc
     with: {vin: 18, q_sample: 0.389, cin: 142e-6}
     metric: loop_fc_hz
-    err: -0.080358
+    err: -0.085975
     blind: 8938.9
     meas: 9720
     read: 200
@@ -135,7 +136,7 @@ rows:
     kind: loop_pm
     with: {vin: 18, q_sample: 0.389, cin: 142e-6}
     metric: loop_pm_deg
-    err: 1.4794
+    err: -0.053242
     blind: 76.479
     meas: 75
     read: 1.5
@@ -145,7 +146,7 @@ rows:
     kind: loop_gm
     with: {vin: 18, q_sample: 0.389, cin: 142e-6}
     metric: loop_gm_db
-    err: 1.7233
+    err: 2.0776
     blind: 22.123
     meas: 20.4
     read: 0.4
@@ -155,7 +156,7 @@ rows:
     kind: step_dv
     with: {vin: 18, q_sample: 0.389, cin: 142e-6, i_lo: 1.0}
     metric: step_dip
-    err: -0.0048
+    err: 0.0041333
     blind: 0.07142
     meas: 0.075
     read: 0.005
@@ -167,7 +168,7 @@ rows:
     kind: step_dv
     with: {vin: 18, q_sample: 0.389, cin: 142e-6, i_lo: 1.0}
     metric: step_ovs
-    err: 0.065857
+    err: 0.075143
     blind: 0.07303
     meas: 0.07
     read: 0.005

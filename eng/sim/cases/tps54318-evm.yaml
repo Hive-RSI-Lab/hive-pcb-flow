@@ -39,6 +39,7 @@ spec:
   l: 1.5e-6
   dcr: 0.0121
   cout: 64.64e-6
+  esr: 0.00133
   fsw: 1009e3
   gm: 225e-6
   rc: 14.3e3
@@ -62,8 +63,7 @@ notes:
     The guide's table gives the loop test 3 A of load and the text above the
     plot 4 A, on a 3 A board. 3 A is used.
   - >-
-    esr and every other key not given here are the block's own defaults: what
-    a designer gets.
+    keys not given here are the block's own defaults: what a designer gets.
   - >-
     Written and predicted before anybody here had read the plot. The author
     had read the test's conditions with the results blanked out.
@@ -71,6 +71,11 @@ notes:
     The guide's own table prints 35 kHz and 74 deg for its loop, and the
     TPS54218 guide's prints 45 kHz and 58 deg, which is what the plot in both
     shows. A table without its plot is not scored.
+  - >-
+    esr: no document states it. Three ceramics at 4 mOhm each, in parallel,
+    the repo's value for a ceramic over 10 uF (scripts/lib/pdnlib.py
+    ESR_CERAMIC, makers' curves), as eng/sim/MEASURED.md says to enter it.
+    Until 2026-12-26 this case took the block's 5 mOhm.
 rows:
   - key: fc
     kind: loop_fc

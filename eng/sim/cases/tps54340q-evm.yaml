@@ -29,6 +29,7 @@ spec:
   l: 11e-6
   dcr: 0.014
   cout: 73.68e-6
+  esr: 0.002
   fsw: 400e3
   gm: 350e-6
   ro_ea: 28.6e6
@@ -51,16 +52,20 @@ notes:
     start are the data sheet's typical values (SLVSBZ1A); fsw from RT 243k by
     its equation.
   - >-
-    esr and every other key not given here are the block's own defaults: what
-    a designer gets.
+    keys not given here are the block's own defaults: what a designer gets.
   - >-
     Written and predicted before anybody here had read the plot. The author
     had read the test's conditions with the results blanked out.
+  - >-
+    esr: no document states it. Two ceramics at 4 mOhm each, in parallel, the
+    repo's value for a ceramic over 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC,
+    makers' curves), as eng/sim/MEASURED.md says to enter it. Until 2026-12-26
+    this case took the block's 5 mOhm.
 rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
-    err: 0.17579
+    err: 0.16983
     blind: 20218
     meas: 13400
     read: 200
@@ -73,7 +78,7 @@ rows:
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
-    err: -4.0134
+    err: -6.5763
     blind: 67.237
     meas: 75
     read: 0.5
@@ -82,7 +87,7 @@ rows:
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
-    err: 1.2549
+    err: -1.7263
     blind: 20.565
     meas: 22.4
     read: 0.2

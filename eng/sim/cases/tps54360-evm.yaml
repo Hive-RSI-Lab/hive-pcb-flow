@@ -22,6 +22,7 @@ spec:
   l: 8.2e-6
   dcr: 0.0253
   cout: 43.9e-6
+  esr: 0.002
   fsw: 597e3
   gm: 350e-6
   ro_ea: 28.6e6
@@ -46,29 +47,32 @@ notes:
     start are the data sheet's typical values; fsw from RT 162k by its
     equation.
   - >-
-    esr, slew when the guide does not state it, and every other key not given
-    here are the block's own defaults: what a designer gets.
+    slew when the guide does not state it, and every other key not given here
+    are the block's own defaults: what a designer gets.
   - >-
     fc, pm and gm: the first run gave no value (the AC sweep began above the
     low poles). They were predicted after that fix to the sweep, before any
     plot was read. A gm still null means the model's phase does not reach
     zero below half the switching frequency.
   - >-
-    ripple: esr is 4 mOhm over the number of output ceramics, as
-    eng/sim/MEASURED.md told a designer to enter it before any ripple was
-    predicted. Before the prediction was frozen its author had seen the
-    guide's rounded summary-table figure, not the plot; nothing was changed
-    after that.
+    ripple: before the prediction was frozen its author had seen the guide's
+    rounded summary-table figure, not the plot; nothing was changed after
+    that.
   - >-
     The load steps were recorded again on 2026-12-26, a little further off.
     The bench now waits until a slow loop has settled before it reads the level a
     step is measured from; it had read it while the rail was still moving
     (eng/sim/MEASURED.md, "Boost loop"). Nothing about this board changed.
+  - >-
+    esr: no document states it. Two ceramics at 4 mOhm each, in parallel, the
+    repo's value for a ceramic over 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC,
+    makers' curves), as eng/sim/MEASURED.md says to enter it. Until 2026-12-26
+    this case took the block's 5 mOhm.
 rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
-    err: 0.23027
+    err: 0.21819
     meas: 25100
     read: 600
     blind: 19881
@@ -77,7 +81,7 @@ rows:
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
-    err: -0.068952
+    err: -4.4759
     meas: 70.8
     read: 1.5
     blind: 79.47
@@ -86,14 +90,13 @@ rows:
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
-    err: 4.512
+    err: 1.2679
     cause: >-
-      Not the averaging: the same circuit stepped cycle by cycle
-      (eng.sim.switched) reads 20.6 dB. Of the 4.5 dB, the default 5 mOhm ESR
-      is 1.8 (two ceramics are nearer 2 mOhm) and phase lag that neither
-      circuit has 6.2; the board's lower crossover takes 1.9 back and the
-      averaging 1.6. The lag is that of a 570 ns delay. The sheet gives no
-      value that would explain it.
+      Inside since two inputs its documents give went in: the error
+      amplifier's own capacitance, 22 pF (1.7 dB), and the output ceramics'
+      own ESR, 2 mOhm in place of the default 5 (1.5 dB). It was 4.5 dB too
+      high. The circuit stepped cycle by cycle reads 19.0 dB. The board still
+      lags more than either (MEASURED.md, the missing lag).
     meas: 16.3
     read: 0.5
     blind: 22.47
@@ -103,7 +106,7 @@ rows:
     kind: step_dv
     with: {iout: 2.625, i_lo: 0.875, slew: 1e5}
     metric: step_dip
-    err: 0.19435
+    err: 0.21945
     meas: 0.15
     read: 0.004
     blind: 0.16952
@@ -115,7 +118,7 @@ rows:
     kind: step_dv
     with: {iout: 2.625, i_lo: 0.875, slew: 1e5}
     metric: step_ovs
-    err: 0.079265
+    err: 0.10195
     meas: 0.166
     read: 0.004
     blind: 0.16969
@@ -125,7 +128,7 @@ rows:
       level, V
   - key: ripple
     kind: ripple
-    with: {iout: 3.5, esr: 0.002}
+    with: {iout: 3.5}
     metric: ripple
     err: -0.32482
     cause: >-

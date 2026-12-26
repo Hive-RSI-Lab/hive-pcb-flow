@@ -43,6 +43,9 @@ p keys (SI units; * = required):
                 when rc/cc are absent the bench designs them for crossover
                 at fsw/10 (boost: below the RHP zero), says so, and judges
                 no phase margin: it would be the bench's own
+    c_ea        the error amp's own capacitance, beside chf: gm / (2 pi
+                bandwidth). Without it a chip in EA_BW gets its data
+                sheet's, any other none
     loop_src    where rc and cc were read when they are the chip's own, off the
                 block diagram in its data sheet. No measured loop has checked
                 that reading, so the phase margin is reported, not judged
@@ -106,10 +109,23 @@ RAMP_A = {
     "TPS54623": (9, "TPS54623"),
     "TPS57114": (8.56, "TPS54388-Q1"),
 }
+# An error amp whose data sheet prints its unity gain bandwidth: (gm in S, the
+# bandwidth in Hz, the F it was measured with). Its own capacitance follows.
+# The TPS54620, TPS54622 and TPS54623 print none: enter theirs in chf.
+EA_BW = {
+    "LM5155": (2e-3, 7e6, 0),
+    "TPS43061": (1.1e-3, 2e6, 0),
+    "TPS54331": (92e-6, 2.7e6, 5e-12),
+    "TPS54340": (350e-6, 2.5e6, 0),
+    "TPS54360": (350e-6, 2.5e6, 0),
+    "TPS54361": (350e-6, 2.5e6, 0),
+    "TPS54561": (350e-6, 2.5e6, 0),
+    "TPS55340": (360e-6, 500e3, 0),
+}
 # What eng/sim/MEASURED.md asks for on top of a pass, said beside the check;
 # WANT_BUCK_PM and a limit over BOOST_STEP are where a pass counts as thin.
 WANT_BUCK_PM = 90
-# A boost's load step, real over predicted, was up to 1.52 on five boards.
+# A boost's load step, real over predicted, was up to 1.46 on five boards.
 BOOST_STEP = 1.6
 _OWN_LOOP = ("the bench designed this compensation (rc and cc not given), so "
              "the margin is its own design's, not the board's: give rc, cc, "
@@ -145,10 +161,10 @@ _LDO_STEP = "; the LDO's step missed its measurement: measure it"
 _BOOST_STEP = ("; the real step was 1.5 times the model's on one of five "
                f"measured boosts: want the limit {BOOST_STEP:g} times over it")
 _MARGIN = {
-    ("buck", "loop_pm_deg"): "; read up to 45 deg high on measured boards, "
-                             "19 with the chip's own slope ramp: want 90",
+    ("buck", "loop_pm_deg"): "; read up to 29 deg high on measured boards, "
+                             "8 with the chip's own slope ramp: want 90",
     ("boost", "loop_pm_deg"): "; the boost loop missed its measurement by "
-                              "24 to 47 deg on two of four boards, both "
+                              "27 to 49 deg on two of four boards, both "
                               "TPS55340: measure it",
     ("boost", "step_dip"): _BOOST_STEP,
     ("boost", "step_ovs"): _BOOST_STEP,
@@ -168,11 +184,30 @@ def q_of_ramp(p: dict, amps: float) -> float:
     return 1 / (math.pi * x)
 
 
+def _chip(p: dict) -> str:
+    """The chip a part name starts with: TPS54318 of TPS54318RTER."""
+    m = re.match(r"[A-Z]+\d+", str(p.get("mpn") or "").strip().upper())
+    return m[0] if m else ""
+
+
+def comp_cap(p: dict) -> float:
+    """What sits from COMP to ground beside rc and cc: chf and the error
+    amp's own. Without chf, the default pole at half the switching frequency
+    stands for both."""
+    c_ea = p.get("c_ea")
+    if c_ea is None:
+        gm, bw, load = EA_BW.get(_chip(p), (0, 1, 0))
+        c_ea = gm / (2 * math.pi * bw) - load
+    if p.get("chf"):
+        return p["chf"] + c_ea
+    return max(c_ea, 1 / (math.pi * p["rc"] * p["fsw"]))
+
+
 def sampling_q(p: dict) -> tuple[float, str]:
     """(Q, where it comes from) for a switcher whose p has no q_sample."""
-    chip = re.match(r"TPS5\d{4}(?!\d)", str(p.get("mpn") or "").strip().upper())
-    if p["topology"] == "buck" and chip and chip[0] in RAMP_A:
-        amps, model = RAMP_A[chip[0]]
+    chip = _chip(p)
+    if p["topology"] == "buck" and chip in RAMP_A:
+        amps, model = RAMP_A[chip]
         return q_of_ramp(p, amps), (f"slope ramp of {amps:g} A per cycle, "
                                     f"TI's average model of the {model}")
     return Q_SAMPLE, "sampling Q, slope compensation unknown" + (
@@ -439,8 +474,7 @@ def bench(p: dict) -> dict:
         ri = dl.get("ri", 1.0 / ilim, "comp 1 V at the current limit")
         duty = vout / vin if top == "buck" else 1 - vin / vout
         if not own_loop:
-            rc, cc = p["rc"], p["cc"]
-            chf = p.get("chf") or 1 / (2 * math.pi * rc * fsw / 2)
+            rc, cc, chf = p["rc"], p["cc"], comp_cap(p)
             fc_est = fsw / 10
         else:
             rc, cc, chf, fc_est = _design_comp(top, dl, vin, vout, vref, iout,
@@ -596,7 +630,7 @@ def bench(p: dict) -> dict:
         elif top == "buck" and b["measure"] == "loop_pm_deg":
             b["want"] = {"min": WANT_BUCK_PM}
         elif top == "boost" and b["measure"] == "loop_pm_deg":
-            b["no_pass"] = ("the model's boost loop is not proven (24 to 47 "
+            b["no_pass"] = ("the model's boost loop is not proven (27 to 49 "
                             "deg too low and 1.4 to 2.2 times too fast on two "
                             "of four measured boards, both TPS55340): measure "
                             "the loop")

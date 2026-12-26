@@ -56,7 +56,7 @@ fixes or generalises the tools the run used.
 | `eng/mutation` | requirements | mutation testing of checks | test_mutation.py | Seeded-fault bench: how much of what a checker should find it finds, and how much it finds that isn't there. |
 | `eng/sim/bench` | analog, power, safety | checking a parametrised model against bounds over its tolerances | test_sim_bench.py, test_sim_blocks_ngspice.py +1 | Bench: a spec (JSON) -> decks -> one result (JSON) with margins. |
 | `eng/sim/blocks/protect` | safety | a nonlinear shunt network driven by a standard current pulse | test_sim_blocks.py, test_sim_blocks_ngspice.py | Protection testbench: a clamp network under IEC surge and ESD pulses. |
-| `eng/sim/blocks/regulator` | power | a feedback loop around a plant, broken for its loop gain | test_sim_blocks_ngspice.py | Regulator testbench: start-up, load step and loop phase margin. |
+| `eng/sim/blocks/regulator` | power | a feedback loop around a plant, broken for its loop gain | test_sim_blocks_ngspice.py, test_sim_switched.py | Regulator testbench: start-up, load step and loop phase margin. |
 | `eng/sim/blocks/sequence` | power | a timed dependency graph of threshold-gated sources | test_sim_blocks_ngspice.py | Sequencing testbench: rails that enable each other, from the input ramp. |
 | `eng/sim/blocks/stage` | analog | a linear R, C, L and op-amp network, driven and read at nodes | test_sim_blocks_ngspice.py | Stage testbench: an op-amp stage or passive filter, small signal. |
 | `eng/sim/deck` | analog, power, safety | rendering a solver input from a template and a parameter point | test_sim_deck_post.py | SPICE deck text: numbers, parameters, temperature, the measure check. |

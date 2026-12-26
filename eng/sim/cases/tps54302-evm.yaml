@@ -41,6 +41,7 @@ spec:
   l: 10.0e-6
   dcr: 0.023
   cout: 39.89e-6
+  esr: 0.002
   fsw: 400e3
   ilim: 5.0
   tss: 5.0e-3
@@ -64,12 +65,17 @@ notes:
     ovs is read from the level before the load falls. From the level it settles
     to after, it is 0.120 V. The plot's edge takes about 9 us for 1.6 A, slower
     than stated; at that edge the block gives 0.145 V for both.
+  - >-
+    esr: no document states it. Two ceramics at 4 mOhm each, in parallel, the
+    repo's value for a ceramic over 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC,
+    makers' curves), as eng/sim/MEASURED.md says to enter it. Until 2026-12-26
+    this case took the block's 5 mOhm.
 rows:
   - key: dip
     kind: step_dv
     with: {iout: 2.25, i_lo: 0.75, slew: 0.25e+6}
     metric: step_dip
-    err: 0.23837
+    err: 0.26985
     meas: 0.124
     read: 0.005
     blind: 0.15356
@@ -81,7 +87,7 @@ rows:
     kind: step_dv
     with: {iout: 2.25, i_lo: 0.75, slew: 0.25e+6}
     metric: step_ovs
-    err: 0.13382
+    err: 0.1569
     meas: 0.136
     read: 0.005
     blind: 0.1542
@@ -91,7 +97,7 @@ rows:
       level, V (Fig 2-5, 0.75 to 2.25 A)
   - key: ripple
     kind: ripple
-    with: {iout: 3, esr: 0.002}
+    with: {iout: 3}
     metric: ripple
     err: 0.003924
     meas: 0.008

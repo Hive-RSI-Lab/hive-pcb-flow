@@ -35,7 +35,7 @@ def test_the_read_phases_follow_the_rule_and_their_cases():
     assert len(boards) >= 8
     for cid, b in boards.items():
         rows = {r["key"]: r for r in measured.load_case(cid)["rows"]}
-        f, spec = np.array(b["khz"]) * 1e3, lag.spec_of(cid, b["ceramics"])
+        f, spec = np.array(b["khz"]) * 1e3, lag.spec_of(cid)
         assert len(f) == len(b["phase"]) == 5, cid
         assert f[-1] <= 0.4 * spec["fsw"] * 1.001, cid
         assert np.ptp(np.diff(np.log(f))) < 0.02, cid
@@ -49,7 +49,7 @@ def test_the_block_phase_is_the_phase_margin_at_its_crossover():
     cid = "tps54331-evm"
     case = measured.load_case(cid)
     case["rows"] = [r for r in case["rows"] if r["key"] in ("fc", "pm")]
-    case["spec"] = spec = lag.spec_of(cid, 2)
+    case["spec"] = spec = lag.spec_of(cid)
     got = measured.predict(case)
     (phase,) = lag.block_phase([spec], [np.array([got["fc"]])])
     assert phase[0] == pytest.approx(got["pm"], abs=0.5)

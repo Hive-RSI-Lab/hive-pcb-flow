@@ -62,6 +62,7 @@ spec:
   i_lo: 0.001
   slew: 1.495e+6
   cout: 0.965e-6
+  esr: 0.015
   cin: 1.0e-6
   vdo: 0.14
   ilim: 0.52
@@ -75,18 +76,23 @@ notes:
     vdo is the sheet's largest at 300 mA (it gives no typical), ilim its
     typical.
   - >-
-    esr, vref and every other key not given here are the block's own defaults:
-    what a designer gets.
+    vref and every other key not given here are the block's own defaults: what
+    a designer gets.
   - >-
     Read off the pixels of the rendered page against its grid lines. The
     agent that made the predictions also read the plots, after they were
     pushed (097022ed).
+  - >-
+    esr: no document states it. One ceramic at 15 mOhm, the repo's value for a
+    ceramic up to 1 uF (scripts/lib/pdnlib.py ESR_CERAMIC, makers' curves), as
+    eng/sim/MEASURED.md says to enter it. Until 2026-12-26 this case took the
+    block's 5 mOhm.
 rows:
   - key: dip_200n
     kind: step_dv
     with: {i_lo: 0.001, slew: 1.495e+6}
     metric: step_dip
-    err: 0.97434
+    err: 0.95962
     cause: >-
       Model: a report takes 300 kHz as the loop speed of any LDO, and
       this chip is faster on a 1 uF output: the plot read first has a 39
@@ -106,7 +112,7 @@ rows:
     kind: step_dv
     with: {i_lo: 0.001, slew: 1.495e+6}
     metric: step_ovs
-    err: 6.8746
+    err: 6.815
     cause: >-
       Model: a report takes 300 kHz as the loop speed of any LDO, and
       this chip is faster on a 1 uF output: the plot read first has a 39
@@ -126,7 +132,7 @@ rows:
     kind: step_dv
     with: {i_lo: 0.0, slew: 0.3e+6}
     metric: step_dip
-    err: -0.035012
+    err: -0.040675
     meas: 0.169
     read: 0.003
     blind: 0.16308
@@ -154,7 +160,7 @@ rows:
     kind: step_dv
     with: {i_lo: 0.0, slew: 1.5e+6}
     metric: step_dip
-    err: -0.0048631
+    err: -0.011613
     meas: 0.168
     read: 0.003
     blind: 0.16718
@@ -166,7 +172,7 @@ rows:
     kind: step_dv
     with: {i_lo: 0.0, slew: 1.5e+6}
     metric: step_ovs
-    err: 14.304
+    err: 14.186
     cause: >-
       Model: a report takes 300 kHz as the loop speed of any LDO, and
       this chip is faster on a 1 uF output: the plot read first has a 39

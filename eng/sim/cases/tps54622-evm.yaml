@@ -29,6 +29,7 @@ spec:
   l: 3.3e-6
   dcr: 0.0104
   cout: 49.79e-6
+  esr: 0.004
   fsw: 480e3
   gm: 1300e-6
   ro_ea: 2.38e6
@@ -53,17 +54,21 @@ notes:
   - >-
     chf is the 47 pF fitted and the error amplifier's own 20.7 pF.
   - >-
-    esr and every other key not given here are the block's own defaults: what
-    a designer gets.
+    keys not given here are the block's own defaults: what a designer gets.
   - >-
     Written and predicted before anybody here had read the plot. The author
     had read the test's conditions with the results blanked out.
+  - >-
+    esr: no document states it. One ceramic at 4 mOhm, the repo's value for a
+    ceramic over 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC, makers' curves), as
+    eng/sim/MEASURED.md says to enter it. Until 2026-12-26 this case took the
+    block's 5 mOhm.
 rows:
   - key: fc
     kind: loop_fc
     with: {iout: 1.9}
     metric: loop_fc_hz
-    err: -0.1518
+    err: -0.15178
     cause: >-
       the block takes the slope ramp of TI's average model of the TPS54623
       now; with the assumed one it was 42.9 kHz, 5 % low (MEASURED.md, the
@@ -78,7 +83,7 @@ rows:
     kind: loop_pm
     with: {iout: 1.9}
     metric: loop_pm_deg
-    err: -3.8501
+    err: -4.5568
     blind: 55.137
     meas: 53.9
     read: 0.5
@@ -88,7 +93,7 @@ rows:
     kind: loop_gm
     with: {iout: 1.9}
     metric: loop_gm_db
-    err: 3.8708
+    err: 2.3945
     cause: >-
       the slope ramp, as for fc: with the assumed one it was 19.2 dB
       (MEASURED.md, the gain margin).

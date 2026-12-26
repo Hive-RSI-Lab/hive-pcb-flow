@@ -37,6 +37,7 @@ spec:
   l: 1.5e-6
   dcr: 0.02145
   cout: 43.09e-6
+  esr: 0.002
   fsw: 1009e3
   gm: 245e-6
   rc: 7.68e3
@@ -57,16 +58,20 @@ notes:
     the block's default. No HF compensation capacitor is fitted; chf is the
     block's default, a pole at half the switching frequency.
   - >-
-    esr and every other key not given here are the block's own defaults: what
-    a designer gets.
+    keys not given here are the block's own defaults: what a designer gets.
   - >-
     Written and predicted before anybody here had read the plot. The author
     had read the test's conditions with the results blanked out.
+  - >-
+    esr: no document states it. Two ceramics at 4 mOhm each, in parallel, the
+    repo's value for a ceramic over 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC,
+    makers' curves), as eng/sim/MEASURED.md says to enter it. Until 2026-12-26
+    this case took the block's 5 mOhm.
 rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
-    err: 0.010223
+    err: 0.012125
     blind: 55647
     meas: 43500
     read: 1500
@@ -80,25 +85,28 @@ rows:
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
-    err: -8.2576
+    err: -10.55
     blind: 67.026
     meas: 52.4
     read: 1.5
     cause: >-
       in part the slope ramp: the block assumed a less steep one than the chip
       has. It now takes the one in TI's average model, and the error went from
-      17 to -8 deg (MEASURED.md, the slope ramp). Read off the curve; the
-      guide's table prints 49 at 50 kHz, where the curve has 46.
+      17 to -8 deg (MEASURED.md, the slope ramp). The output ceramics' own
+      ESR, 2 mOhm in place of the default 5, took it to -11, just outside. The
+      block now lags more than the board at the crossover and less than it
+      higher up (MEASURED.md, the missing lag). Why is not found. Read off the
+      curve; the guide's table prints 49 at 50 kHz, where the curve has 46.
     defn: >-
       phase margin at that crossover, degrees
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
-    err: 5.1797
+    err: -0.17838
     cause: >-
-      the board has more lag than the block (MEASURED.md, the gain margin).
-      The chip's own slope ramp made this one worse: 25 dB, where the assumed
-      one gave 22. The circuit stepped cycle by cycle has 29.
+      Inside since the output ceramics' own ESR went in, 2 mOhm in place of
+      the default 5: it was 5 dB too high. Higher up the board still lags more
+      than the block (MEASURED.md, the missing lag).
     blind: 21.895
     meas: 19.8
     read: 0.5
