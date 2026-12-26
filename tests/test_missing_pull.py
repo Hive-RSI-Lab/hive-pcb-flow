@@ -163,6 +163,38 @@ def test_a_gate_that_something_holds_is_quiet(comp, line):
     assert _run({**comps, **comp}, nets)[0] == []
 
 
+LOW_SIDE = {"PWR_EN": "U1.GPIO5:b Q5.G:i", "GND": "U1.GND Q5.S",
+            "LOAD": "Q5.D J1.1", "+3V3": "U1.VDD J1.2"}
+HIGH_SIDE = {"PWR_EN": "U1.GPIO5:b Q5.G:i", "GND": "U1.GND J1.2",
+             "LOAD": "Q5.D J1.1", "+3V3": "U1.VDD Q5.S"}
+
+
+@pytest.mark.parametrize("chip,nets,says", [
+    ("RP2040", LOW_SIDE, None),                 # its pull-down holds it off
+    ("RP2350A", LOW_SIDE, None),
+    ("RP2040", HIGH_SIDE, "GPIO5 low"),         # and turns a P channel on
+    ("TCA9554", HIGH_SIDE, None),               # a pull-up does the reverse
+    ("PCF8574", HIGH_SIDE, None),
+    ("TCA9554", LOW_SIDE, "GPIO5 high"),
+    ("PCF8574", LOW_SIDE, "GPIO5 high"),
+    ("ICE40UP5K-SG48", LOW_SIDE, "GPIO5 high"),
+    ("TCA9534", LOW_SIDE, "floats"),            # no pull inside this one
+    ("TCA9535", HIGH_SIDE, "floats"),
+    ("STM32H743", LOW_SIDE, "floats"),
+])
+def test_a_port_pins_own_pull_decides_a_bare_gate(chip, nets, says):
+    hits, _ = _run({"U1": chip, "Q5": "FET", "J1": "Conn"}, nets)
+    assert [h["case"] for h in hits] == (["gate"] if says else [])
+    if says:
+        assert says in (hits[0].get("detail") or str(hits[0]))
+
+
+def test_a_transistors_symbol_beats_its_source():
+    # an N channel wired as a reverse-polarity switch: low keeps it off
+    comps = {"U1": "RP2040", "Q5": "Q_NMOS_GDS", "J1": "Conn"}
+    assert _run(comps, HIGH_SIDE)[0] == []
+
+
 @pytest.mark.parametrize("change", [
     {"U1": "RP2040"},       # its own pin has a pull
     {"U2": "W9825G6KH"},    # SDRAM waits for a clock

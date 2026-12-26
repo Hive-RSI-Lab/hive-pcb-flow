@@ -2234,7 +2234,7 @@ modes:
     rule: pull_missing
     level: L2
   target_level: L2
-  gap: warns only; doesn't judge sleep, reset or chip-select lines set only by an MCU, because the part may have its own pull
+  gap: warns only; doesn't judge sleep, reset or chip-select lines set only by an MCU, because the part may have its own pull; a gate's driver is taken to float unless it is a chip whose power-up pull is known (RP2040, RP2350, TCA/PCA9554 and 9555, PCF8574, iCE40)
   hit_on: []
   sources:
   - tests/golden/manifest.d/netlist_audit_prelayout.yaml
