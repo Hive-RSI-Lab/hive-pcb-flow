@@ -327,8 +327,9 @@ def _parse_clearance_rules(text):
 
 def test_class_clearance_rules_layers_and_skips():
     """A class only above the inner floor gets an inner-layer rule (the
-    outer floor already holds it); Default, classes at or under Default and
-    rules_gen's own HV classes (their aiee_hv_* rules carry them) get none."""
+    outer floor already holds it); a Default at the floor, classes at or
+    under it and rules_gen's own HV classes (their aiee_hv_* rules carry
+    them) get none."""
     cap = yaml.safe_load((SKILL / "reference" / "jlc_capabilities.yaml")
                          .read_text("utf-8"))["design_rules"]["4layer_2oz"]
     cls = [{"name": "Default", "clearance": 0.1016},
@@ -347,6 +348,42 @@ def test_class_clearance_rules_layers_and_skips():
                                 CAP, STACKUP, False)
     assert rules_gen.class_clearance_rules(
         rules_gen.pro_classes({}, report["classes"], CAP), CAP) == ([], [])
+
+
+def test_default_class_wider_than_the_floor_gets_a_rule():
+    """Every class at 0.2 over a 0.127 floor, Default included, was graded
+    and poured at 0.127: no class was wider than Default, so none got a rule."""
+    only = [{"name": "Default", "clearance": 0.2}]
+    rules, _ = rules_gen.class_clearance_rules(only, CAP)
+    assert [(r.name, r.minv, r.layer, r.condition) for r in rules] == [
+        ("aiee_netclass_clr_Default", 0.2, None, "A.hasNetclass('Default')")]
+
+    # an equal class needs its own rule (hasNetclass('Default') does not
+    # match its nets); Default comes first so wider classes win
+    cls = only + [{"name": "Amp", "clearance": 0.2},
+                  {"name": "Mid", "clearance": 0.15},
+                  {"name": "Wide", "clearance": 0.3},
+                  {"name": "Floor", "clearance": 0.127}]
+    rules, facts = rules_gen.class_clearance_rules(cls, CAP)
+    assert [f["netclass"] for f in facts] == ["Mid", "Default", "Amp", "Wide"]
+    floor = [rules_gen.Rule("aiee_clearance_floor", "clearance", 0.127)]
+    cls_of = {"A": "Default", "B": "Default", "P1": "Amp", "P2": "Amp",
+              "M1": "Mid", "M2": "Mid", "W": "Wide",
+              "F1": "Floor", "F2": "Floor"}
+
+    def gap(a, b):
+        return _clearance_for(floor + rules, cls_of, a, b, "F.Cu")
+    assert gap("A", "B") == gap("P1", "P2") == gap("M1", "A") == 0.2
+    assert gap("A", "W") == 0.3
+    assert gap("M1", "M2") == 0.15
+    assert gap("F1", "F2") == 0.127
+
+    # the Default --pro writes on any fab row is not a designer's choice
+    rows = yaml.safe_load((SKILL / "reference" / "jlc_capabilities.yaml")
+                          .read_text("utf-8"))["design_rules"]
+    for cap in rows.values():
+        assert rules_gen.class_clearance_rules(
+            rules_gen.pro_classes({}, [], cap), cap) == ([], [])
 
 
 def test_layer_count_comes_from_the_board_when_not_given(tmp_path, capsys):
