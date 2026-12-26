@@ -454,7 +454,7 @@ class Sheet:
                 shape = str(sr._tok(shape[1])) if shape is not None else ""
                 tags[("c", c)].append((kind, name, shape))
                 # the same name on one sheet is one net
-                union(("c", c), (kind, name))
+                union(("c", c), ("sheet" if kind != "global_label" else kind, name))
 
         attach = []
         for s in self.syms:

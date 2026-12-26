@@ -71,6 +71,116 @@ def test_a_supply_symbol_stands_on_the_capacitor_not_on_the_chips_name(tmp_path)
     assert [pw["c"] for pw in s.powers if pw["net"].name() == "+3V3"] == [sd.cell(c2.start)]
 
 
+def test_a_short_stack_beside_a_tall_box_keeps_its_own_height(tmp_path):
+    more = PLAN.replace('    p.rows(["reg", "div"])', """    s = p.section("why", "3  Why")
+    s.note("One line.")
+    p.sections["reg"].note("x\\n" * LINES)
+    p.rows(["reg", ("div", "why")])""")
+    near, far = (_load(tmp_path, more.replace("LINES", str(n))) for n in (1, 60))
+    assert far.sections["reg"].page[3] > near.sections["reg"].page[3] + 60
+    assert far.sections["why"].page[3] == pytest.approx(far.sections["why"].natural[1])
+    for plan in (near, far):
+        assert plan.lint() == []
+
+
+def test_the_frame_goes_round_a_bare_chips_pins_and_crosses(tmp_path):
+    s = _load(tmp_path).sections["reg"]
+    u = next(pl for pl in s.parts if pl.sym.ref == "U1")
+    x0, y0, x1, y1 = u.box()
+    assert x1 - x0 > u.box(pins=False)[2] - u.box(pins=False)[0]
+    e = s.extent()
+    assert e[0] <= x0 and e[1] <= y0 and e[2] >= x1 and e[3] >= y1
+    s.nc((90, 0))
+    assert s.extent()[2] > 90 * sd.U
+
+
+@pytest.mark.parametrize("num, units", [("5", 1), ("12", 2), ("H10", 2), ("A4-B9", 3)])
+def test_a_long_pin_number_gets_a_pin_it_fits_on(tmp_path, num, units):
+    plan = sd.Plan(sd.Page(_board(tmp_path)))
+    next(p for p in plan.syms[("U1", 1)].pins if p.num == "3").num = num
+    u = plan.section("reg", "1  Regulator").ic("U1", (0, 0), left=[num], right="VO", bottom="GND")
+    assert {n / sd.U for *_p, n in u.shape.pins} == {units}
+    assert sd.text_w(num) < units * sd.U + 0.1
+
+
+def test_a_two_digit_number_stays_short_when_no_pin_is_left_open(tmp_path):
+    plan = sd.Plan(sd.Page(_board(tmp_path)))
+    pin = next(p for p in plan.syms[("U1", 1)].pins if p.num == "3")
+    plan.sheet.pin_net[(("U1", 1), "12")] = plan.net_of(plan.syms[("U1", 1)], pin)
+    pin.num = "12"
+    u = plan.section("reg", "1  Regulator").ic("U1", (0, 0), left=["12"], right="VO", bottom="GND")
+    assert {n / sd.U for *_p, n in u.shape.pins} == {1}
+
+
+def test_lint_names_a_word_on_a_pin_number(tmp_path):
+    plan = _load(tmp_path)
+    s = plan.sections["reg"]
+    assert not [x for x in plan.lint() if "pin number" in x]
+    u = next(pl for pl in s.parts if pl.sym.ref == "U1")
+    _num, (x0, y0, _x1, _y1) = u.number_boxes()[0]
+    s._text(x0, y0, "oops")
+    assert [x for x in plan.lint() if x.startswith("reg: oops is on U1's pin number")]
+
+
+def test_a_name_on_an_upright_wire_starts_beside_it(tmp_path):
+    plan = sd.Plan(sd.Page(_board(tmp_path)))
+    s = plan.section("x", "X")
+    s.segs.append(((0, 0), (0, 8)))
+    s._name_beside((0, 4), net=None, kind="label", name="LED_A", shape="", room=None)
+    assert s.labels[0]["c"] == (1, 4) and s.labels[0]["just"] == "left"
+    assert ((0, 4), (1, 4)) in s.segs
+    s.segs.append(((0, 12), (8, 12)))            # a level wire carries its name as before
+    s._name_beside((2, 12), net=None, kind="label", name="LED_K", shape="", room=None)
+    assert s.labels[1]["c"] == (2, 12)
+
+
+def test_a_page_just_over_a_paper_size_says_by_how_much(tmp_path):
+    plan = _load(tmp_path)
+    assert plan.paper == "A4" and plan.over == ""
+    room = sd.PAPERS["A4"][0]
+    for x in range(12, 80):                      # push the divider right until the page tips over
+        plan = _load(tmp_path, PLAN.replace("s.chain((12, 0)", f"s.chain(({x}, 0)"))
+        if plan.paper != "A4":
+            break
+    assert plan.need[0] > room
+    assert plan.over.startswith("A4 if it were ") and plan.over.endswith(" mm narrower")
+
+
+def test_every_missing_thing_is_named_at_once(tmp_path):
+    text = PLAN.replace('["R1", "R2"], gap=2', '["R1"]').replace('right="1 2 3"', 'right="1 2"')
+    with pytest.raises(sd.PlanError, match="not drawn: R2; J1: pins not placed: 3"):
+        _load(tmp_path, text)
+    plan = sd.load(_board(tmp_path), _plan(tmp_path, text), draft=True)
+    assert plan.todo[0] == "not drawn: R2" and plan.todo[1].startswith("J1: pins not placed: 3")
+    assert plan.paper
+
+
+def test_lint_names_a_value_that_runs_into_the_next_part(tmp_path):
+    plan = _load(tmp_path)
+    s = plan.sections["reg"]
+    c1 = next(pl for pl in s.parts if pl.sym.ref == "C1")
+    assert plan.lint() == []
+    x0, y0, x1, y1 = c1.leads()[0][1]
+    s._text(x0 - 6, (y0 + y1) / 2 - 0.6, "PESDNC2FD5VB")
+    assert any(x.startswith("reg: PESDNC2FD5VB is on C1's pin") for x in plan.lint())
+
+
+def test_a_test_pad_named_for_its_net_says_it_once(tmp_path):
+    s = schlib.Sheet("pads")
+    s.add_component("Connector:TestPoint", "TP1", "SIG", (50.8, 50.8))
+    s.wire_pins("TP1", {"1": "SIG"})
+    s.add_component("Connector:TestPoint", "TP2", "probe here", (63.5, 50.8))
+    s.wire_pins("TP2", {"1": "SIG"})
+    path = s.save(tmp_path, readable=False)
+    plan = sd.load(path, _plan(tmp_path, '''
+def draw(p):
+    s = p.section("pads", "Pads")
+    s.put("TP1", (0, 0), "down")
+    s.put("TP2", (12, 0), "down")
+'''))
+    assert [sorted(pl.fields) for pl in plan.sections["pads"].parts] == [["Reference"], ["Reference", "Value"]]
+
+
 def test_listing_gives_each_pin_its_net(tmp_path):
     rows = {r["ref"]: r for r in sd.listing(_board(tmp_path))["parts"]["demo"]}
     assert rows["R1"]["kind"] == "r"
@@ -118,3 +228,81 @@ def test_live_save_draws_from_the_plan_beside_the_sheet_or_says_why_not(tmp_path
     top = _board(tmp_path)
     (tmp_path / "gen" / "drawing.py").write_text(PLAN, encoding="utf-8")
     assert schlib._readable(top)["written"] == str(top)
+
+
+def test_live_supply_flags_on_a_page_with_no_parts_pass_the_rule_check(tmp_path):
+    s = schlib.Sheet("cover")
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    s.power_flag("+5V", (50.8, 127.0), sym="power:+5V")
+    top = s.save(tmp_path, readable=False)
+    rep, _ = sd.run(top, _plan(tmp_path, "def draw(p):\n    p.title('Cover')\n    p.about().note('Two supplies.')\n"), None, False)
+    assert (rep["netlist_changes"], rep["erc_errors"][1], rep["lint"]) == ([], 0, [])
+
+
+def test_boxes_end_at_their_content_not_at_the_page(tmp_path):
+    plan = _load(tmp_path)
+    x, _y, w, _h = plan.sections["reg"].page
+    x2, _y2, w2, _h2 = plan.sections["div"].page
+    assert w <= plan.sections["reg"].natural[0] / sd.WIDEN and w2 <= plan.sections["div"].natural[0] / sd.WIDEN
+
+
+def test_boxes_out_of_reading_order_are_named(tmp_path):
+    plan = _load(tmp_path, PLAN.replace('["reg", "div"]', '["div", "reg"]'))
+    assert plan.lint() == ["reg: box 1 comes after box 2 on the page: number them in reading order"]
+
+
+def test_a_connector_says_what_its_pins_are_for(tmp_path):
+    plan = _load(tmp_path, PLAN.replace('right="1 2 3")', 'right="1 2 3", says={"1": "5 V in", "3": "ground"})'))
+    words = [t["s"] for t in plan.sections["div"].texts]
+    assert "5 V in" in words and "ground" in words and plan.lint() == []
+    with pytest.raises(sd.PlanError, match="aren't drawn here: 9"):
+        _load(tmp_path, PLAN.replace('right="1 2 3")', 'right="1 2 3", says={"9": "x"})'))
+
+
+def test_a_part_that_is_not_fitted_is_crossed_out(tmp_path):
+    s = schlib.Sheet("spare")
+    s.add_component("Device:R", "R1", "22R", (101.6, 76.2), fields={"Variant": "DNP"})
+    s.add_component("Device:R", "R2", "10k", (127.0, 76.2))
+    s.wire_pins("R1", {"1": "SIG", "2": "GND"})
+    s.wire_pins("R2", {"1": "SIG", "2": "GND"})
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    path = s.save(tmp_path, readable=False)
+    plan = sd.load(path, _plan(tmp_path, '''
+def draw(p):
+    s = p.section("x", "1  Spare part")
+    s.bank((0, 0), ["R1", "R2"])
+'''))
+    lines = [g for g in plan.sections["x"].shapes if g[0] == "line" and g[3] == sd.OUT]
+    assert len(lines) == 2
+    x0, y0, x1, y1 = plan.sections["x"].parts[0].box()
+    assert all(x0 - 2 <= x <= x1 + 2 and y0 <= y <= y1 for g in lines for x, y in g[1])
+
+
+def test_a_pair_of_transistors_is_drawn_as_two(tmp_path):
+    s = schlib.Sheet("pair")
+    s.add_component("Connector_Generic:Conn_01x06", "Q1", "BC847BS", (101.6, 76.2))
+    s.wire_pins("Q1", {"1": "GND", "2": "IN", "3": "OUT", "4": "GND", "5": "MID", "6": "MID"})
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    path = s.save(tmp_path, readable=False)
+    text = path.read_text(encoding="utf-8")
+    for n, name in zip("123456", "EBCEBC"):
+        assert f'(name "Pin_{n}"' in text
+        text = text.replace(f'(name "Pin_{n}"', f'(name "{name}"')
+    path.write_text(text, encoding="utf-8")
+    both = '''
+def draw(p):
+    s = p.section("x", "1  Two switches")
+    a = s.put("Q1", (0, 0), pin="2", half="2 6 1")
+    b = s.put("Q1", s.wire(a["6"], a["6"].up(1), a["6"].up(1).right(6)), pin="5", half="5 3 4")
+'''
+    plan = sd.load(path, _plan(tmp_path, both))
+    assert [(pl.sym.ref, pl.unit, pl.kind) for pl in plan.sections["x"].parts] == [("Q1", 1, "npn"), ("Q1", 2, "npn")]
+    assert plan.lint() == []
+    with pytest.raises(sd.PlanError, match="is called E, not B"):
+        sd.load(path, _plan(tmp_path, both.replace('half="2 6 1"', 'half="1 6 2"')))
+    boxed = '''
+def draw(p):
+    p.section("x", "1  Two switches").ic("Q1", (0, 0), left="2 - 5", right="6 - 3", bottom="1 4")
+'''
+    plan = sd.load(path, _plan(tmp_path, boxed))
+    assert any("Q1 is a plain box: draw each half" in x for x in plan.lint())
