@@ -458,6 +458,11 @@ What moved where:
   that, not as an open trunk (`tests/test_t2_diffpair.py`).
 - `scripts/check_esd.py`: a pull-up to a clamped rail is not a clamp on the
   line (`tests/test_check_esd.py`).
+- `scripts/check_esd.py`: a soldered-on module is known by its footprint's
+  own name or its castellated pads, not by the library's name. SparkFun's Pro
+  Micro RP2040 keeps its USB-C socket in a library called
+  `SparkFun_ProMicro-RP2040`, so the check judged no connector on that board
+  (`tests/test_check_esd.py`).
 - `scripts/lib/pkgname.py`: a 5- or 6-lead TSSOP is the SC-70 body
   (`tests/test_check_fp_package.py`).
 - `matinglib.soldered_edges`: a row of castellated pads is soldered down and

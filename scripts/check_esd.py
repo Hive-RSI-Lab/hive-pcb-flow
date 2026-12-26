@@ -25,7 +25,8 @@ board-to-board families by footprint or Value (backplane, module
 receptacle, mezzanine, flat-flex: B2B_RE), a connector whose listing
 (footprint Description / Datasheet / MPN, or its parts.json row) says FFC,
 FPC or flat flex (G13: FFC_LISTING_RE), and (G7) a soldered-on
-module's pinout by footprint (ProMicro, signpost module: MODULE_FP_RE);
+module's pinout: by the footprint's own name (ProMicro, signpost module:
+MODULE_FP_RE), or by castellated pads (this board is the module);
 old header library names (Pin_Headers:, PINHEAD: OLD_HEADER_RE) clear a
 line only when it does not wire straight to an IC pin; a Tag-Connect
 (TC2030 / TC2050 footprint or library: TAGCONNECT_RE, G8) the same, and a
@@ -366,7 +367,9 @@ OLD_HEADER_RE = re.compile(r"(?:^|:)Pin_Headers:|(?:^|:)Pin_Header_|PINHEAD",
                            re.I)
 # a soldered-on module's own pins (G7): a ProMicro or a signpost module
 # footprint is the module's pinout on this board, not a cable. Matched on
-# the library / footprint name, never on the ref.
+# the footprint's own name, never on the ref nor on the library's name: a
+# board of a Pro Micro keeps its USB-C socket in a library called
+# SparkFun_ProMicro-RP2040, and that hid every connector on it.
 MODULE_FP_RE = re.compile(r"ProMicro|SIGNPOST_MODULE", re.I)
 # a Tag-Connect programming footprint (G8): TC2030 / TC2050 (and TC2070),
 # matched on the footprint or library name, never on the ref or Value. Its
@@ -1912,7 +1915,8 @@ def check(pcb: Path, constraints: dict | None = None,
                 b2b.append(r)
                 ffc_by_listing[r] = by
                 continue
-            if MODULE_FP_RE.search(fps[r].get("lib") or ""):
+            if (MODULE_FP_RE.search((fps[r].get("lib") or "").split(":")[-1])
+                    or any(p.castellated for p in bg.pads_of(ref=r))):
                 modules.append(r)
                 continue
             if OLD_HEADER_RE.search(fps[r].get("lib") or ""):
