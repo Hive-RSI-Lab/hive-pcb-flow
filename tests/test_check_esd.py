@@ -1087,6 +1087,75 @@ def test_small_or_late_shunt_cap_is_no_clamp(tmp_path, value, x):
     assert kinds == {"esd_unclamped"}
 
 
+def _ac_coupled(value: str, ic_first: bool = False, net="IN", **kw) -> str:
+    """J1 -- C1 -- far net with the TVS D1 and U1, as an SMA input has it."""
+    far = kw.get("far", "SIG")
+    j = _fp("J1", "SMA", "5 10", [("1", 0, 0, net), ("2", 0, 2, "GND")])
+    c = _fp("C1", value, "10 10", [("1", 0, 0, net), ("2", 2, 0, far)])
+    d = _fp("D1", "PESD5V0S1BL", "15 10", [("1", 0, 0, far),
+                                           ("2", 0, 2, "GND")])
+    u2 = _fp("U2", "LNA", "8 10", [("1", 0, 0, net)]) if ic_first else ""
+    return (j + c + d + u2 + U1 + _seg(5, 10, 10, 10, net)
+            + _seg(12, 10, 30, 10, far) + _via(15, 13))
+
+
+def _j1(payload) -> dict:
+    return payload["checked"][0]["lines"][0]
+
+
+def test_clamp_behind_a_series_capacitor_that_takes_the_charge(tmp_path):
+    payload, kinds = _run(_pcb(tmp_path, _ac_coupled("100nF 50V")))
+    assert payload["status"] == "pass", kinds
+    # 150 pF at 8 kV is 1.2 uC: 12 V on 100 nF
+    assert _j1(payload)["series_c"] == {
+        "ref": "C1", "clamp": "D1", "nf": 100, "est_v": 12.0, "rated_v": 50}
+    assert _j1(payload)["clamp"] == "D1"
+    assert "not_judged" not in payload
+
+
+def test_series_capacitor_with_no_rating_is_not_judged(tmp_path):
+    payload, kinds = _run(_pcb(tmp_path, _ac_coupled("100nF")))
+    assert payload["status"] == "pass", kinds
+    assert payload["not_judged"] == [
+        "J1 pin 1 (IN): clamp D1 behind series capacitor C1, which takes "
+        "12 V of the strike, rating unknown"]
+
+
+def test_small_series_capacitor_breaks_so_the_line_is_unclamped(tmp_path):
+    # 1.2 uC on 1 nF is 1.2 kV: a 50 V part fails, a 2000 V one holds
+    payload, kinds = _run(_pcb(tmp_path, _ac_coupled("1nF 50V")))
+    assert kinds == {"esd_unclamped"}
+    assert "would take 1200 V of the strike and is rated 50 V" in (
+        payload["violations"][0]["msg"])
+    # with no rating given, 1.2 kV is still too much
+    payload, kinds = _run(_pcb(tmp_path, _ac_coupled("1nF")))
+    assert kinds == {"esd_unclamped"}
+    assert "has no rating given" in payload["violations"][0]["msg"]
+    payload, kinds = _run(_pcb(tmp_path, _ac_coupled("1nF 2000V")))
+    assert payload["status"] == "pass", kinds
+
+
+def test_ic_ahead_of_the_series_capacitor_is_struck_first(tmp_path):
+    _, kinds = _run(_pcb(tmp_path, _ac_coupled("100nF 50V", ic_first=True)))
+    assert kinds == {"esd_behind_series"}
+
+
+def test_capacitor_to_a_clamped_rail_is_no_series_clamp(tmp_path):
+    _, kinds = _run(_pcb(tmp_path, _ac_coupled("100nF 50V", ic_first=True,
+                                               far="+5V")))
+    assert kinds == {"esd_unclamped"}
+
+
+@pytest.mark.parametrize("fp,row,volts", [
+    ({"value": "100nF", "props": {"Voltage": "16V"}}, None, 16),
+    ({"value": "100nF"}, {"attributes": [
+        {"name": "Voltage Rating", "value": "25V"}]}, 25),
+    ({"value": "100nF"}, {"description": "50V 100nF X7R 0402"}, 50),
+    ({"value": "100nF"}, {}, None)])
+def test_cap_rated_v_reads_field_then_row(fp, row, volts):
+    assert check_esd.cap_rated_v(fp, row) == volts
+
+
 def _magjack(value: str, props: dict | None = None) -> str:
     return _fp_lib("J1", value, "5 10", J_PADS,
                    "Connector_RJ:RJ45_Hanrun_HR911105A_Horizontal"

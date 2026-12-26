@@ -59,7 +59,20 @@ warns as esd_behind_series with the parts named (series_chain): the order
 is on purpose on a reverse-polarity input, but the strike crosses them. With
 no clamp, a capacitor of at least 1 uF from the line to ground that the
 strike reaches before any IC pin is the charge sink (the IEC source's 150 pF
-x 8 kV is 1.2 uC, 1.2 V on 1 uF; shunt_c records the estimate). Distances
+x 8 kV is 1.2 uC, 1.2 V on 1 uF; shunt_c records the estimate).
+
+A clamp behind a series capacitor (an AC-coupled input: SMA, 100 nF, TVS at
+the IC's bias) holds when the capacitor survives the strike: the whole
+charge crosses it, so it takes STRIKE_F x level / C on top of the clamp's
+volts (12 V on 100 nF, 1.2 kV on 1 nF). The line passes when that is within
+the capacitor's voltage rating (Value, a footprint field named like
+"Voltage", or the parts.json row) and no IC pin sits on the connector side;
+with no rating found it is recorded not judged up to CAP_UNRATED_V (50 V,
+the usual small chip capacitor), and over either it is esd_unclamped. An IC on the connector side is esd_behind_series. series_c
+records the estimate. The capacitor's DC bias and its fall under bias are
+not counted.
+
+Distances
 are along the routed tracks (Dijkstra over the net's segments, vias and
 pads); a net with no routed path falls back to the straight line and says
 so.
@@ -541,6 +554,56 @@ def shunt_cap(bg, cp, on_net: list, best: dict) -> dict | None:
         mm, routed = reach(p)
         if mm < first_ic and (out is None or mm < out["mm"]):
             out = {"ref": p.ref, "farads": f, "mm": mm, "routed": routed}
+    return out
+
+
+# With no rating found, a series capacitor the strike charges past this is
+# taken to break (judgement: 50 V is the common rating of a small MLCC).
+CAP_UNRATED_V = 50.0
+VOLT_FIELD_RE = re.compile(r"volt", re.I)
+
+
+def cap_rated_v(fp: dict, row: dict | None) -> float | None:
+    """A capacitor's voltage rating: its Value ("100nF 50V"), a footprint
+    field named like Voltage, else its parts.json row (a voltage attribute,
+    then the description)."""
+    row = row or {}
+    texts = [fp.get("value")]
+    texts += [v for k, v in (fp.get("props") or {}).items()
+              if VOLT_FIELD_RE.search(str(k))]
+    texts += [a.get("value") for a in row.get("attributes") or []
+              if isinstance(a, dict) and VOLT_FIELD_RE.search(
+                  str(a.get("name")))]
+    texts += [row.get("value"), row.get("description")]
+    return next((v for v in map(engcalc.parse_volts, texts)
+                 if v is not None), None)
+
+
+def series_cap(bg, on_net: list, net: str, clamps: set, level_kv: float,
+               prow: dict) -> dict | None:
+    """The fitted two-pin capacitor from signal `net` to another signal that
+    has a clamp, the largest when there are several: {ref, farads, clamp,
+    est_v: the volts the strike's charge leaves on it, rated_v or None}."""
+    from check_decoupling import parse_farads
+    if is_power(net) or is_power(_leaf(net)):
+        return None
+    out = None
+    for p in on_net:
+        fp = bg.footprints.get(p.ref) or {}
+        if not CAP_REF_RE.match(p.ref) or "dnp" in (fp.get("attrs") or ()):
+            continue
+        far = _far_pad(bg, p, net)
+        if far is None or is_power(far.net) or is_power(_leaf(far.net)):
+            continue
+        clamp = next((q.ref for q in bg.pads_of(far.net) if q.ref in clamps),
+                     None)
+        f = parse_farads(fp.get("value"))
+        if clamp is None or not f or f >= 1.0:
+            continue
+        if out is None or f > out["farads"]:
+            out = {"ref": p.ref, "farads": f, "clamp": clamp,
+                   "est_v": STRIKE_F * level_kv * 1e3 / f,
+                   "rated_v": cap_rated_v(fp, prow.get(p.ref))}
     return out
 
 
@@ -1997,6 +2060,39 @@ def check(pcb: Path, constraints: dict | None = None,
                         "est_v": checklib.rnd(STRIKE_F * level_kv * 1e3
                                               / shunt["farads"], 3)})
                     continue
+                sc = series_cap(bg, on_net, net, clamps, level_kv, prow)
+                struck = next((p.ref for p in on_net
+                               if IC_REF_RE.match(p.ref)), None)
+                over = sc and sc["est_v"] > (sc["rated_v"] or CAP_UNRATED_V)
+                if sc:
+                    fact["series_c"] = {
+                        "ref": sc["ref"], "clamp": sc["clamp"],
+                        "nf": checklib.rnd(sc["farads"] * 1e9, 3),
+                        "est_v": checklib.rnd(sc["est_v"], 1),
+                        "rated_v": sc["rated_v"]}
+                if sc and struck and not over:
+                    fact["clamp"] = sc["clamp"]
+                    viols.append(checklib.violation(
+                        SCRIPT, "warning", cp.copper_center, None, net,
+                        [ref, struck, sc["ref"], sc["clamp"]],
+                        f"{ref} pin {cp.number} ({net}): the clamp "
+                        f"{sc['clamp']} sits behind series capacitor "
+                        f"{sc['ref']} and {struck} is on the connector side "
+                        "of it, so the strike reaches the IC first: put a "
+                        "clamp on the connector side", SOURCE,
+                        kind="esd_behind_series"))
+                    continue
+                if sc and not over:
+                    fact["clamp"] = sc["clamp"]
+                    if sc["rated_v"] is None:
+                        why = (f"clamp {sc['clamp']} behind series capacitor "
+                               f"{sc['ref']}, which takes "
+                               f"{sc['est_v']:.0f} V of the strike, rating "
+                               "unknown")
+                        fact["not_judged"] = why
+                        not_judged.append(
+                            f"{ref} pin {cp.number} ({net}): {why}")
+                    continue
                 if no_victim(bg, net, ref, not_victims):
                     # the line runs on to another connector or an LED
                     # through series parts only: nothing here to hurt
@@ -2050,10 +2146,14 @@ def check(pcb: Path, constraints: dict | None = None,
                                       f"{why}")
                     continue
                 sev = "warning" if power else "error"
+                behind = (f" ({sc['clamp']} sits behind {sc['ref']}, which "
+                          f"would take {sc['est_v']:.0f} V of the strike and "
+                          + (f"is rated {sc['rated_v']:g} V)" if sc["rated_v"]
+                             else "has no rating given)") if over else "")
                 viols.append(checklib.violation(
                     SCRIPT, sev, cp.copper_center, None, net, [ref],
                     f"{ref} pin {cp.number} ({net}) leaves the board with no "
-                    "ESD clamp on its line: add a TVS / ESD array at the "
+                    f"ESD clamp on its line{behind}: add a TVS / ESD array at the "
                     "connector, or list the connector as internal "
                     "(constraints esd.internal) or the net as exempt",
                     SOURCE, kind="esd_unclamped", power=power))

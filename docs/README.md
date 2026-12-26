@@ -766,7 +766,10 @@ corridor's width is a judgement derived from those volts (`esd.corridor_mm`,
 `esd.corridor_v`). A pin header or small JST counts as internal by its
 footprint, but one of up to 10 pins with signal pins straight on an IC and
 no clamp gets one warning (`esd_header_unclamped`) until `esd.internal` says
-it stays inside a housing; programming headers are left out. The pin beside
+it stays inside a housing; programming headers are left out. A clamp behind
+a series capacitor (an AC-coupled SMA input) counts when the capacitor's
+rating holds the strike's charge (12 V on 100 nF, 1.2 kV on 1 nF); with no
+rating given the line is listed under `not_judged`. The pin beside
 those signals that is a regulator's bare output is `check_backfeed`'s
 (`regulator_output_on_connector`: a host may drive it from its own supply;
 `backfeed.load_only` clears it). `constraints.json` `esd.internal`, `esd.exempt_nets`,
