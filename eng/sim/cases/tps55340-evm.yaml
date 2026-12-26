@@ -61,8 +61,10 @@ rows:
       board's own load steps fit the full gain: at half they come out about
       40 to 60 % too deep. The two measurements disagree with each other
       about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz,
-      66.5 deg) disagrees with its own plot. Which is right is not known,
-      so no fix was made and a boost's phase margin never counts as a pass.
+      66.5 deg) disagrees with its own plot. A second board with this chip
+      (tps55340-pmp10486) misses its loop plot the same way, and there the
+      load steps agree with the plot. So the chip's real loop has less gain;
+      why this board's steps say otherwise is not known.
     meas: 11640
     read: 300
     blind: 18320
@@ -79,8 +81,10 @@ rows:
       board's own load steps fit the full gain: at half they come out about
       40 to 60 % too deep. The two measurements disagree with each other
       about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz,
-      66.5 deg) disagrees with its own plot. Which is right is not known,
-      so no fix was made and a boost's phase margin never counts as a pass.
+      66.5 deg) disagrees with its own plot. A second board with this chip
+      (tps55340-pmp10486) misses its loop plot the same way, and there the
+      load steps agree with the plot. So the chip's real loop has less gain;
+      why this board's steps say otherwise is not known.
     meas: 74.5
     read: 1.5
     blind: 27.364
@@ -97,8 +101,10 @@ rows:
       board's own load steps fit the full gain: at half they come out about
       40 to 60 % too deep. The two measurements disagree with each other
       about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz,
-      66.5 deg) disagrees with its own plot. Which is right is not known,
-      so no fix was made and a boost's phase margin never counts as a pass.
+      66.5 deg) disagrees with its own plot. A second board with this chip
+      (tps55340-pmp10486) misses its loop plot the same way, and there the
+      load steps agree with the plot. So the chip's real loop has less gain;
+      why this board's steps say otherwise is not known.
     meas: 11.7
     read: 0.5
     blind: 5.9176
@@ -116,8 +122,10 @@ rows:
       board's own load steps fit the full gain: at half they come out about
       40 to 60 % too deep. The two measurements disagree with each other
       about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz,
-      66.5 deg) disagrees with its own plot. Which is right is not known,
-      so no fix was made and a boost's phase margin never counts as a pass.
+      66.5 deg) disagrees with its own plot. A second board with this chip
+      (tps55340-pmp10486) misses its loop plot the same way, and there the
+      load steps agree with the plot. So the chip's real loop has less gain;
+      why this board's steps say otherwise is not known.
     meas: 3805
     read: 100
     blind: 8373.3
@@ -135,8 +143,10 @@ rows:
       board's own load steps fit the full gain: at half they come out about
       40 to 60 % too deep. The two measurements disagree with each other
       about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz,
-      66.5 deg) disagrees with its own plot. Which is right is not known,
-      so no fix was made and a boost's phase margin never counts as a pass.
+      66.5 deg) disagrees with its own plot. A second board with this chip
+      (tps55340-pmp10486) misses its loop plot the same way, and there the
+      load steps agree with the plot. So the chip's real loop has less gain;
+      why this board's steps say otherwise is not known.
     meas: 77.8
     read: 1.5
     blind: 30.371
@@ -154,8 +164,10 @@ rows:
       board's own load steps fit the full gain: at half they come out about
       40 to 60 % too deep. The two measurements disagree with each other
       about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz,
-      66.5 deg) disagrees with its own plot. Which is right is not known,
-      so no fix was made and a boost's phase margin never counts as a pass.
+      66.5 deg) disagrees with its own plot. A second board with this chip
+      (tps55340-pmp10486) misses its loop plot the same way, and there the
+      load steps agree with the plot. So the chip's real loop has less gain;
+      why this board's steps say otherwise is not known.
     meas: 14.4
     read: 0.5
     blind: 5.7753

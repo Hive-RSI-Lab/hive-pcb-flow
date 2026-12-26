@@ -78,6 +78,22 @@ def test_a_boosts_phase_margin_is_never_a_pass():
     assert pm("tps54331-evm", 5)[1] is True
 
 
+@needs_ngspice
+def test_a_boosts_load_step_near_its_limit_is_a_thin_pass():
+    """The real one was up to 1.52 times the block's (tps55340-pmp10486)."""
+    spec = {**measured.load_case("tps55340-pmp10486")["spec"], "i_lo": 0.25}
+
+    def dip(limit):
+        r = bench.run_bench(blocks.bench("regulator",
+                                         {**spec, "step_dv": limit}),
+                            workers=2)
+        c = next(c for c in r["checks"] if c["measure"] == "step_dip")
+        return c["ok"], c.get("thin")
+    ok, thin = dip(0.015)
+    assert ok is True and thin == pytest.approx(0.015 / 1.6)
+    assert dip(0.05) == (True, None)
+
+
 def test_a_chips_ramp_in_amps_is_the_ramp_the_circuit_gets():
     for case, (average, _) in switched.RAMPS.items():
         if average:

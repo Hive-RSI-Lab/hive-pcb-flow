@@ -66,11 +66,25 @@ notes:
     enter it.
   - >-
     Not predicted: start-up, as on the other boosts.
+  - >-
+    What the plots said, against the rule above: the phase margins are 24 to 28
+    deg too low, past the 20. The crossovers are 1.67 and 1.51 times too high at
+    4.5 and 5 V in, past the 1.5, and 1.44 times at 5.5 V, just under it. Read
+    as: the chip does something the block does not.
 rows:
   - key: fc_4v5
     kind: loop_fc
     with: {vin: 4.5, q_sample: 0.0326}
     metric: loop_fc_hz
+    err: 0.66724
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
     meas: 4194
     read: 60
     blind: 6992.4
@@ -80,6 +94,15 @@ rows:
     kind: loop_pm
     with: {vin: 4.5, q_sample: 0.0326}
     metric: loop_pm_deg
+    err: -28.019
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
     meas: 62.2
     read: 1
     blind: 34.181
@@ -89,6 +112,15 @@ rows:
     kind: loop_gm
     with: {vin: 4.5, q_sample: 0.0326}
     metric: loop_gm_db
+    err: -5.5024
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
     meas: 13.0
     read: 0.5
     blind: 7.4976
@@ -97,6 +129,15 @@ rows:
   - key: fc_5v
     kind: loop_fc
     metric: loop_fc_hz
+    err: 0.50984
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
     meas: 5086
     read: 60
     blind: 7679.1
@@ -105,6 +146,15 @@ rows:
   - key: pm_5v
     kind: loop_pm
     metric: loop_pm_deg
+    err: -25.472
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
     meas: 61.2
     read: 1
     blind: 35.728
@@ -113,6 +163,15 @@ rows:
   - key: gm_5v
     kind: loop_gm
     metric: loop_gm_db
+    err: -4.4542
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
     meas: 12.9
     read: 0.5
     blind: 8.4458
@@ -122,6 +181,15 @@ rows:
     kind: loop_fc
     with: {vin: 5.5, q_sample: 0.0366}
     metric: loop_fc_hz
+    err: 0.44104
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
     meas: 5796
     read: 60
     blind: 8352.3
@@ -131,6 +199,15 @@ rows:
     kind: loop_pm
     with: {vin: 5.5, q_sample: 0.0366}
     metric: loop_pm_deg
+    err: -24.307
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
     meas: 61.1
     read: 1
     blind: 36.793
@@ -140,6 +217,7 @@ rows:
     kind: loop_gm
     with: {vin: 5.5, q_sample: 0.0366}
     metric: loop_gm_db
+    err: -3.5132
     meas: 12.8
     read: 0.5
     blind: 9.2868
@@ -149,6 +227,15 @@ rows:
     kind: step_dv
     with: {i_lo: 0.75}
     metric: step_dip
+    err: -0.34044
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
     meas: 0.09
     read: 0.007
     blind: 0.05936
@@ -160,6 +247,7 @@ rows:
     kind: step_dv
     with: {i_lo: 0.75}
     metric: step_ovs
+    err: -0.2705
     meas: 0.08
     read: 0.007
     blind: 0.05836
@@ -171,6 +259,15 @@ rows:
     kind: step_dv
     with: {i_lo: 0.5}
     metric: step_dip
+    err: -0.32407
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
     meas: 0.172
     read: 0.007
     blind: 0.11626
@@ -182,6 +279,7 @@ rows:
     kind: step_dv
     with: {i_lo: 0.5}
     metric: step_ovs
+    err: -0.26857
     meas: 0.154
     read: 0.007
     blind: 0.11264
@@ -193,6 +291,15 @@ rows:
     kind: step_dv
     with: {i_lo: 0.25}
     metric: step_dip
+    err: -0.30573
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
     meas: 0.246
     read: 0.007
     blind: 0.17079
@@ -204,6 +311,7 @@ rows:
     kind: step_dv
     with: {i_lo: 0.25}
     metric: step_ovs
+    err: -0.25288
     meas: 0.219
     read: 0.007
     blind: 0.16362
@@ -215,6 +323,11 @@ rows:
     kind: ripple
     with: {vin: 4.5, q_sample: 0.0326, esr_fast: 0.004}
     metric: ripple
+    err: -0.48824
+    cause: >-
+      Input, most likely the Oscon capacitor's inductance, which the block does
+      not have: the plot shows a hump in each cycle, as the ceramic and the
+      Oscon would ring. Not checked.
     meas: 0.146
     read: 0.005
     blind: 0.074717
@@ -225,6 +338,11 @@ rows:
     kind: ripple
     with: {vin: 5.5, q_sample: 0.0366, esr_fast: 0.004}
     metric: ripple
+    err: -0.48055
+    cause: >-
+      Input, most likely the Oscon capacitor's inductance, which the block does
+      not have: the plot shows a hump in each cycle, as the ceramic and the
+      Oscon would ring. Not checked.
     meas: 0.12
     read: 0.005
     blind: 0.062334
