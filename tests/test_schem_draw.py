@@ -134,6 +134,34 @@ def test_a_name_on_an_upright_wire_starts_beside_it(tmp_path):
     assert s.labels[1]["c"] == (2, 12)
 
 
+def test_a_page_just_over_a_paper_size_says_by_how_much(tmp_path):
+    plan = _load(tmp_path)
+    assert plan.paper == "A4" and plan.over == ""
+    room = sd.PAPERS["A4"][0] - 2 * sd.MARGIN
+    for x in range(12, 80):                      # push the divider right until the page tips over
+        plan = _load(tmp_path, PLAN.replace("s.chain((12, 0)", f"s.chain(({x}, 0)"))
+        if plan.paper != "A4":
+            break
+    assert plan.need[0] > room
+    assert plan.over.startswith("A4 if it were ") and plan.over.endswith(" mm narrower")
+
+
+def test_a_test_pad_named_for_its_net_says_it_once(tmp_path):
+    s = schlib.Sheet("pads")
+    s.add_component("Connector:TestPoint", "TP1", "SIG", (50.8, 50.8))
+    s.wire_pins("TP1", {"1": "SIG"})
+    s.add_component("Connector:TestPoint", "TP2", "probe here", (63.5, 50.8))
+    s.wire_pins("TP2", {"1": "SIG"})
+    path = s.save(tmp_path, readable=False)
+    plan = sd.load(path, _plan(tmp_path, '''
+def draw(p):
+    s = p.section("pads", "Pads")
+    s.put("TP1", (0, 0), "down")
+    s.put("TP2", (12, 0), "down")
+'''))
+    assert [sorted(pl.fields) for pl in plan.sections["pads"].parts] == [["Reference"], ["Reference", "Value"]]
+
+
 def test_listing_gives_each_pin_its_net(tmp_path):
     rows = {r["ref"]: r for r in sd.listing(_board(tmp_path))["parts"]["demo"]}
     assert rows["R1"]["kind"] == "r"
@@ -181,3 +209,12 @@ def test_live_save_draws_from_the_plan_beside_the_sheet_or_says_why_not(tmp_path
     top = _board(tmp_path)
     (tmp_path / "gen" / "drawing.py").write_text(PLAN, encoding="utf-8")
     assert schlib._readable(top)["written"] == str(top)
+
+
+def test_live_supply_flags_on_a_page_with_no_parts_pass_the_rule_check(tmp_path):
+    s = schlib.Sheet("cover")
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    s.power_flag("+5V", (50.8, 127.0), sym="power:+5V")
+    top = s.save(tmp_path, readable=False)
+    rep, _ = sd.run(top, _plan(tmp_path, "def draw(p):\n    p.title('Cover')\n    p.about().note('Two supplies.')\n"), None, False)
+    assert (rep["netlist_changes"], rep["erc_errors"][1], rep["lint"]) == ([], 0, [])

@@ -718,7 +718,8 @@ class Section:
             raise PlanError(f"text={side!r}: use " + ", ".join(two))
         val = pl.sym.value
         a, b = two[side]
-        if not val or val == pl.sym.ref or pl.kind == "tp" and val.upper() in ("TESTPOINT", "TP"):
+        said = pl.kind == "tp" and (val.upper() in ("TESTPOINT", "TP") or any(n and val == n.name() for n in (q.net for _p, q in pl.pins)))
+        if not val or val == pl.sym.ref or said:     # a test pad named for its net: the wire says it already
             pl.fields = {"Reference": (a[0], (a[1] + b[1]) / 2 if side in ("left", "right") else b[1], a[2])}
         else:
             pl.fields = {"Reference": a, "Value": b}
@@ -1334,6 +1335,7 @@ class Plan:
         self.heading = self.sub = None
         self.about_sec = None
         self.paper = None
+        self.over = ""                           # what would put it on the next smaller paper
         self.aux: Section | None = None
         dup = len([s for s in sheet.syms if not s.is_power]) - len(self.syms)
         if dup:
@@ -1417,6 +1419,18 @@ class Plan:
         self._name_wires()
         for s in self.all_sections():
             s.close()
+
+    def _just_over(self, names, needs) -> str:
+        """How far the page missed the next smaller paper, when a little tightening would do."""
+        i = names.index(self.paper)
+        if not i:
+            return ""
+        w, h = (d - 2 * MARGIN for d in PAPERS[names[i - 1]])
+        miss = min(((max(0.0, a - w), max(0.0, b - h)) for a, b, _fh in map(needs, (False, True) if self.order else (False,))), key=sum)
+        if miss[0] > w * 0.15 or miss[1] > h * 0.15:
+            return ""
+        return f"{names[i - 1]} if it were " + " and ".join(
+            f"{math.ceil(m)} mm {word}" for m, word in zip(miss, ("narrower", "shorter")) if m)
 
     def all_sections(self):
         return [*self.sections.values(), *([self.about_sec] if self.about_sec else []),
@@ -1524,6 +1538,9 @@ class Plan:
             wide = max([text_w(k[1]) for k in kinds] + [text_w("PWR_FLAG") if n.flags else 0]) / U + 1
             half = text_w("PWR_FLAG") / 2 / U        # it is centred on the flag, so half of it reaches back to the name
             wide = max(wide, max(text_w(k[1]) for k in kinds) / U + half + 1) if n.flags and kinds else wide
+            bare = bool(n.power and n.flags and not n.pins)      # its wire carries the name too, clear of the symbol's own text
+            lead = (1 if n.low else math.ceil(max(text_w(k[1]) for k in kinds) / 2 / U + 0.5)) if bare else 0
+            wide += lead
             at = Pt(x, 0, n)
             here = at
             for k, (kind, name, shape) in enumerate(kinds):
@@ -1539,6 +1556,11 @@ class Plan:
                 nxt = here.right(math.ceil(wide))
                 if k < len(kinds) - 1 or n.flags:
                     s.wire(here, nxt)
+                if kind == "power" and n.flags and not n.pins:
+                    # no part on this sheet has the net: ERC calls the symbol unconnected until its wire has a name
+                    c1 = cell(here.right(lead))
+                    s.labels.append(dict(net=n, kind="label", name=name, shape="", c=c1, just="left", ang=0, room=None))
+                    s.ends.add(c1)
                 here = nxt
             for i, fl in enumerate(n.flags):
                 s.powers.append(dict(net=n, proto=fl, c=cell(here), side="up", flag=True))
@@ -1600,6 +1622,7 @@ class Plan:
             raise PlanError(f"needs {w:.0f} x {h:.0f} mm: too big for {names[-1]}; split rows or sections")
         self.paper, low, need_w, need_h, foot_h = pick
         self.need = (round(need_w), round(need_h))
+        self.over = self._just_over(names, needs)
         pw, ph = PAPERS[self.paper]
         x, y, inner = MARGIN, MARGIN + head, pw - 2 * MARGIN
         n_up = len(sizes) - (1 if low else 0)
@@ -2158,7 +2181,7 @@ def run(top: Path, plan_file: Path, out_dir: Path | None, png: bool, only: str |
     more = {k: [w0[k], n] for k, n in sorted(w1.items()) if n > w0[k]}
     ok = not diff and e1 <= e0 and not more
     rep = {"sheet": str(top),
-           "pages": [{"sheet": p.stem, "page": pages.get(p), "paper": plan.paper, "needs_mm": plan.need,
+           "pages": [{"sheet": p.stem, "page": pages.get(p), "paper": plan.paper, "needs_mm": plan.need, "fits": plan.over,
                       "sections": len(plan.sections), "parts": len(plan.claims) - len(plan.sheet.boxes)}
                      for p, plan in plans.items()],
            "not_drawn": left, "netlist_changes": diff, "erc_errors": [e0, e1], "erc_new_warnings": more,

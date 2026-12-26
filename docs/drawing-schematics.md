@@ -56,6 +56,11 @@ drawn from a plan alone.
   sheet boxes placed in the order of the flow, and `about()` with `flow()`.
 - A4 when it is easy to read there, A3 when not. Two calm pages beat one full one,
   but the tool can't move parts between sheets: that is the generator's job.
+  The sections, title and title block have 266 x 179 mm on A4 and 389 x 266 mm on
+  A3. When the report's `fits` says "A3 if it were 6 mm shorter", tighten the
+  plan (a note beside instead of below, a smaller gap), don't take the bigger page.
+- **A red cross is a part nobody fits.** KiCad draws it. Say what it is in the
+  section's `says`: "A red cross is a bare pad."
 
 ## The plan
 
