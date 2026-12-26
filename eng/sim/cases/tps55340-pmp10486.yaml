@@ -71,6 +71,8 @@ rows:
     kind: loop_fc
     with: {vin: 4.5, q_sample: 0.0326}
     metric: loop_fc_hz
+    meas: 4194
+    read: 60
     blind: 6992.4
     defn: >-
       0 dB crossover frequency of the measured loop gain, Hz
@@ -78,6 +80,8 @@ rows:
     kind: loop_pm
     with: {vin: 4.5, q_sample: 0.0326}
     metric: loop_pm_deg
+    meas: 62.2
+    read: 1
     blind: 34.181
     defn: >-
       phase margin at that crossover, degrees
@@ -85,24 +89,32 @@ rows:
     kind: loop_gm
     with: {vin: 4.5, q_sample: 0.0326}
     metric: loop_gm_db
+    meas: 13.0
+    read: 0.5
     blind: 7.4976
     defn: >-
       gain margin where the phase margin reaches zero, dB
   - key: fc_5v
     kind: loop_fc
     metric: loop_fc_hz
+    meas: 5086
+    read: 60
     blind: 7679.1
     defn: >-
       0 dB crossover frequency of the measured loop gain, Hz
   - key: pm_5v
     kind: loop_pm
     metric: loop_pm_deg
+    meas: 61.2
+    read: 1
     blind: 35.728
     defn: >-
       phase margin at that crossover, degrees
   - key: gm_5v
     kind: loop_gm
     metric: loop_gm_db
+    meas: 12.9
+    read: 0.5
     blind: 8.4458
     defn: >-
       gain margin where the phase margin reaches zero, dB
@@ -110,6 +122,8 @@ rows:
     kind: loop_fc
     with: {vin: 5.5, q_sample: 0.0366}
     metric: loop_fc_hz
+    meas: 5796
+    read: 60
     blind: 8352.3
     defn: >-
       0 dB crossover frequency of the measured loop gain, Hz
@@ -117,6 +131,8 @@ rows:
     kind: loop_pm
     with: {vin: 5.5, q_sample: 0.0366}
     metric: loop_pm_deg
+    meas: 61.1
+    read: 1
     blind: 36.793
     defn: >-
       phase margin at that crossover, degrees
@@ -124,6 +140,8 @@ rows:
     kind: loop_gm
     with: {vin: 5.5, q_sample: 0.0366}
     metric: loop_gm_db
+    meas: 12.8
+    read: 0.5
     blind: 9.2868
     defn: >-
       gain margin where the phase margin reaches zero, dB
@@ -131,6 +149,8 @@ rows:
     kind: step_dv
     with: {i_lo: 0.75}
     metric: step_dip
+    meas: 0.09
+    read: 0.007
     blind: 0.05936
     scale: 15.12
     defn: >-
@@ -140,6 +160,8 @@ rows:
     kind: step_dv
     with: {i_lo: 0.75}
     metric: step_ovs
+    meas: 0.08
+    read: 0.007
     blind: 0.05836
     scale: 15.12
     defn: >-
@@ -149,6 +171,8 @@ rows:
     kind: step_dv
     with: {i_lo: 0.5}
     metric: step_dip
+    meas: 0.172
+    read: 0.007
     blind: 0.11626
     scale: 15.12
     defn: >-
@@ -158,6 +182,8 @@ rows:
     kind: step_dv
     with: {i_lo: 0.5}
     metric: step_ovs
+    meas: 0.154
+    read: 0.007
     blind: 0.11264
     scale: 15.12
     defn: >-
@@ -167,6 +193,8 @@ rows:
     kind: step_dv
     with: {i_lo: 0.25}
     metric: step_dip
+    meas: 0.246
+    read: 0.007
     blind: 0.17079
     scale: 15.12
     defn: >-
@@ -176,6 +204,8 @@ rows:
     kind: step_dv
     with: {i_lo: 0.25}
     metric: step_ovs
+    meas: 0.219
+    read: 0.007
     blind: 0.16362
     scale: 15.12
     defn: >-
@@ -185,6 +215,8 @@ rows:
     kind: ripple
     with: {vin: 4.5, q_sample: 0.0326, esr_fast: 0.004}
     metric: ripple
+    meas: 0.146
+    read: 0.005
     blind: 0.074717
     scale: 15.12
     defn: >-
@@ -193,6 +225,8 @@ rows:
     kind: ripple
     with: {vin: 5.5, q_sample: 0.0366, esr_fast: 0.004}
     metric: ripple
+    meas: 0.12
+    read: 0.005
     blind: 0.062334
     scale: 15.12
     defn: >-
