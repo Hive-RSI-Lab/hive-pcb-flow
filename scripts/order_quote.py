@@ -29,16 +29,26 @@ have placed (dnp, hand_install) leaves the board one-sided.
 Vias under JLC's free size add the via-size option the order will need
 (`pcb.via_tier`, `spec.via_tier`). --via-fill none,epoxy prices POFV as a
 separate row. --measured-pcb replaces the table's PCB line with a figure read
-from the cart, labelled as such (`pcb.measured`). `components` is the parts at
-parts.json's price breaks, respecting each part's minimum order; a line with no
-refdes is counted by its LCSC code on the board.
+from the cart, labelled as such (`pcb.measured`). With --assembly and --parts,
+`components` is the parts at parts.json's price breaks, respecting each part's
+minimum order, and it is in `total` and `unit_cost`; a line with no refdes is
+counted by its LCSC code on the board.
+
+--target N (the brief's cost per board, in the price table's currency) compares
+the cheapest row at each quantity with it: `cost_target.by_quantity` gives each
+unit cost, its split, what it leaves out (`assembly`, `parts`) and the unpriced
+lines.
+A quantity over the target is a finding:
+  cost_over_target   warning: PCB, assembly and parts per board cost more than
+                     the target. The status stays pass: this is an estimate,
+                     and the person may take the board anyway.
 
 CLI:
   order_quote.py --pcb board.kicad_pcb [--qty 5,10,30] [--assembly]
                  [--parts parts.json] [--finish HASL,ENIG] [--colors green,black]
                  [--pricing jlc_pricing.yaml] [--out quote.json]
                  [--boards-per-panel N] [--via-fill none,epoxy]
-                 [--measured-pcb USD]
+                 [--measured-pcb USD] [--target N]
 Exit 0 ok / 2 error.
 """
 from __future__ import annotations
@@ -488,12 +498,59 @@ def _offered(asked: list[str], allowed) -> list[str]:
     return [x for x in asked if x.lower() in low] or allowed
 
 
+def judge_target(matrix: list[dict], target: float,
+                 currency: str) -> tuple[dict, list[dict]]:
+    """(cost_target, findings): the cheapest row at each quantity against the
+    brief's cost per board."""
+    rows, findings = [], []
+    best: dict[int, dict] = {}
+    for r in matrix:
+        n = r.get("boards", r["qty"])
+        if n not in best or r["total"] < best[n]["total"]:
+            best[n] = r
+    for n, r in sorted(best.items()):
+        parts = r.get("components")
+        unpriced = (parts or {}).get("unpriced") or []
+        out = [k for k, v in (("assembly", r.get("assembly")),
+                              ("parts", parts)) if v is None]
+        over = r["total"] / n > target
+        split = {"pcb": r["pcb"]["total"],
+                 **({"assembly": r["assembly"]["total"]}
+                    if r.get("assembly") else {}),
+                 **({"parts": parts["total"]} if parts else {})}
+        split = {k: round(v / n, 2) for k, v in split.items()}
+        line = {"boards": n, "unit_cost": r["unit_cost"], "over": over,
+                "per_board": split}
+        if out:
+            line["leaves_out"] = out
+        if unpriced:
+            line["unpriced"] = unpriced
+        rows.append(line)
+        if not over:
+            continue
+        msg = (f"{n} boards cost about {r['unit_cost']:.2f} {currency} each ("
+               + ", ".join(f"{k} {v:.2f}" for k, v in split.items())
+               + f"), over the {target:.2f} target")
+        if out or unpriced:
+            n_un = len(unpriced)
+            gaps = out + ([f"{n_un} unpriced part line{'s' * (n_un > 1)}"]
+                          if n_un else [])
+            msg += "; the real cost is higher still, without " + " or ".join(gaps)
+        findings.append({"kind": "cost_over_target", "severity": "warning",
+                         "boards": n, "unit_cost": r["unit_cost"],
+                         "target": target, "per_board": split, "msg": msg})
+    return {"per_board": target, "by_quantity": rows}, findings
+
+
 def run(pcb: Path, qtys: list[int], finishes: list[str], colors: list[str],
         assembly: bool = False, parts_json: Path | None = None,
         pricing_path: Path | None = None, thickness: float | None = None,
         vendor: str | None = None, boards_per_panel: int = 1,
         via_fills: list[str] | None = None,
-        measured_pcb: float | None = None) -> dict:
+        measured_pcb: float | None = None,
+        target: float | None = None) -> dict:
+    if target is not None and not target > 0:
+        raise ValueError(f"--target {target}: a cost per board is over 0")
     meta_v: dict = {}
     lead_v: dict = {}
     if vendor and not pricing_path:
@@ -599,7 +656,8 @@ def run(pcb: Path, qtys: list[int], finishes: list[str], colors: list[str],
                                             n_extended))
                         row["assembly"] = ac
                         row["total"] = round(pc["total"] + ac["total"], 2)
-                        if standard and parts_json is not None:
+                        if parts_json is not None and (
+                                standard or Path(parts_json).exists()):
                             comp = components_cost(parts_json,
                                                    qty * boards_per_panel, bg)
                             row["components"] = comp
@@ -699,6 +757,9 @@ def run(pcb: Path, qtys: list[int], finishes: list[str], colors: list[str],
         "matrix": matrix,
         "cheapest": matrix[0] if matrix else None,
     }
+    if target is not None:
+        payload["cost_target"], payload["findings"] = judge_target(
+            matrix, target, payload["currency"])
     if calibration is not None:
         payload["calibration"] = calibration
     if meta_v:
@@ -749,6 +810,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--measured-pcb", type=float,
                     help="the cart's PCB price for this order, replacing the "
                          "table's")
+    ap.add_argument("--target", type=float,
+                    help="the brief's cost per board: warn at each quantity "
+                         "that costs more (cost_over_target)")
     ap.add_argument("--out", help="write JSON here instead of stdout")
     args = ap.parse_args(argv)
 
@@ -764,7 +828,7 @@ def main(argv: list[str] | None = None) -> int:
                   boards_per_panel=args.boards_per_panel,
                   via_fills=[f.strip() for f in args.via_fill.split(",")
                              if f.strip()],
-                  measured_pcb=args.measured_pcb)
+                  measured_pcb=args.measured_pcb, target=args.target)
     except Exception as exc:  # noqa: BLE001
         err = {"script": "order_quote", "status": "error",
                "error": f"{type(exc).__name__}: {exc}"}

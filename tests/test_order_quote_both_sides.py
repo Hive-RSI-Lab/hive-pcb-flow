@@ -68,10 +68,16 @@ def test_a_back_part_nobody_places_leaves_it_one_sided(tmp_path, why):
     assert "service" not in rep["matrix"][0]["assembly"]
 
 
-def test_one_sided_board_is_quoted_as_before(tmp_path):
-    rep = quote(board(tmp_path, back=(), front=("C1", "C2", "U1")), parts(tmp_path))
-    assert "both_sides" not in rep["spec"]
-    assert "components" not in rep["matrix"][0]
+def test_one_sided_board_stays_economic_with_its_parts_in_the_total(tmp_path):
+    pcb = board(tmp_path, back=(), front=("C1", "C2", "U1"))
+    rep = quote(pcb, parts(tmp_path))
+    row = rep["matrix"][0]
+    assert "both_sides" not in rep["spec"] and "service" not in row["assembly"]
+    assert row["components"]["total"] == pytest.approx(1.5)     # 3 parts, 5 boards, 0.1
+    assert row["total"] == pytest.approx(row["pcb"]["total"] + row["assembly"]["total"] + 1.5)
+    # no list, or a list that isn't there yet: no parts line
+    assert "components" not in quote(pcb)["matrix"][0]
+    assert "components" not in quote(pcb, tmp_path / "no.json")["matrix"][0]
 
 
 def test_every_part_on_the_back_is_still_one_side(tmp_path):
