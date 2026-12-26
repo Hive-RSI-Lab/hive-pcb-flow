@@ -53,7 +53,8 @@ From a checkout of hive-hwde, with the module's `bin/hwde` (see `docs/README.md`
 ```sh
 cd boards/hwde-led-test
 eval "$(../../bin/hwde env)"
-PYTHONPATH=$HWDE_SKILL/scripts:$HWDE_SKILL/scripts/lib $HWDE_PY kicad/gen/root.py   # schematic + decoupling.json, rebuilt in place (keeps its UUIDs)
+PYTHONPATH=$HWDE_SKILL/scripts:$HWDE_SKILL/scripts/lib $HWDE_PY kicad/gen/root.py   # circuit + decoupling.json, rebuilt in place (keeps its UUIDs)
+../../bin/hwde schem_draw --sch kicad/hwde-led-test.kicad_sch --plan kicad/gen/drawing.py   # the drawing: boxes, notes and the current plot; run it after root.py
 ../../bin/hwde datasheet_extract --fetch .   # datasheets into parts/datasheets/, not committed; delete the PDFs before `hwde score`, whose pin digest counts every file here
 ../../bin/hwde lib_pull --parts parts/parts.json --project kicad   # 3D models (not committed); the parts in lib/ stay as they are
 for g in erc place drc_routed verify dfm; do f=kicad/hwde-led-test.kicad_pcb; [ $g = erc ] && f=kicad/hwde-led-test.kicad_sch; ../../bin/hwde gate --gate $g $f --workspace .; done

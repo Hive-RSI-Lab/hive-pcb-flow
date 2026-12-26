@@ -4,20 +4,20 @@
  "workspace_schema": 2,
  "workspace": "/work/boards/hwde-led-test",
  "created": "2026-10-28T09:25:11",
- "updated": "2026-10-29T09:24:13",
+ "updated": "2026-12-26T09:35:11",
  "phase": "P9",
  "gates": {
   "erc": {
    "phase": "P4",
    "status": "pass",
-   "attempts": 4,
+   "attempts": 6,
    "last": {
-    "ts": "2026-10-28T10:08:43",
+    "ts": "2026-12-26T09:35:08",
     "status": "pass",
     "failing_count": 0,
     "total": 0,
     "inputs": {
-     "sch": "sexpr_no_uuid:da9f643229a5c58243697d85be8e76f367a3fe30a8fd57091b29691439f2654d",
+     "sch": "sexpr_no_uuid:dbb42513c20e10d8c3b528aa6257fb76e1c8f377d7305304e7a0959c2f8d9a60",
      "pro": "json_canonical:e4273b875a1af71d31be97619c9361b8d5f1a06299781c4148aea6f1c8dee338"
     }
    },
@@ -59,6 +59,26 @@
      "total": 0,
      "inputs": {
       "sch": "sexpr_no_uuid:da9f643229a5c58243697d85be8e76f367a3fe30a8fd57091b29691439f2654d",
+      "pro": "json_canonical:e4273b875a1af71d31be97619c9361b8d5f1a06299781c4148aea6f1c8dee338"
+     }
+    },
+    {
+     "ts": "2026-12-26T09:35:02",
+     "status": "pass",
+     "failing_count": 0,
+     "total": 0,
+     "inputs": {
+      "sch": "sexpr_no_uuid:02114ce1faebd7c5a38e1ccc753fe595108a21e622c3b8bb6d7fba2c20289883",
+      "pro": "json_canonical:e4273b875a1af71d31be97619c9361b8d5f1a06299781c4148aea6f1c8dee338"
+     }
+    },
+    {
+     "ts": "2026-12-26T09:35:08",
+     "status": "pass",
+     "failing_count": 0,
+     "total": 0,
+     "inputs": {
+      "sch": "sexpr_no_uuid:dbb42513c20e10d8c3b528aa6257fb76e1c8f377d7305304e7a0959c2f8d9a60",
       "pro": "json_canonical:e4273b875a1af71d31be97619c9361b8d5f1a06299781c4148aea6f1c8dee338"
      }
     }
@@ -170,15 +190,15 @@
   "drc_routed": {
    "phase": "P7",
    "status": "pass",
-   "attempts": 4,
+   "attempts": 6,
    "last": {
-    "ts": "2026-10-28T11:31:06",
+    "ts": "2026-12-26T09:35:09",
     "status": "pass",
     "failing_count": 0,
     "total": 0,
     "inputs": {
-     "pcb": "sexpr_no_uuid:59701912fac4c00817e3cc96f3f53991d498476b375e8a7d555c321c13922f55",
-     "sch": "sexpr_no_uuid:da9f643229a5c58243697d85be8e76f367a3fe30a8fd57091b29691439f2654d",
+     "pcb": "sexpr_no_uuid:263fb1fc7e6ac9390f64cc1bb790f8cb79f5c2aad64d7214e2d744297572609e",
+     "sch": "sexpr_no_uuid:dbb42513c20e10d8c3b528aa6257fb76e1c8f377d7305304e7a0959c2f8d9a60",
      "pro": "json_canonical:e4273b875a1af71d31be97619c9361b8d5f1a06299781c4148aea6f1c8dee338",
      "dru": "text_eol:d8ebadd7e1821eed90c01ad39683046c5fb68bb2272f3906811d2453b3aa31f0"
     }
@@ -231,24 +251,105 @@
       "pro": "json_canonical:e4273b875a1af71d31be97619c9361b8d5f1a06299781c4148aea6f1c8dee338",
       "dru": "text_eol:d8ebadd7e1821eed90c01ad39683046c5fb68bb2272f3906811d2453b3aa31f0"
      }
+    },
+    {
+     "ts": "2026-12-26T09:35:03",
+     "status": "pass",
+     "failing_count": 0,
+     "total": 0,
+     "inputs": {
+      "pcb": "sexpr_no_uuid:263fb1fc7e6ac9390f64cc1bb790f8cb79f5c2aad64d7214e2d744297572609e",
+      "sch": "sexpr_no_uuid:02114ce1faebd7c5a38e1ccc753fe595108a21e622c3b8bb6d7fba2c20289883",
+      "pro": "json_canonical:e4273b875a1af71d31be97619c9361b8d5f1a06299781c4148aea6f1c8dee338",
+      "dru": "text_eol:d8ebadd7e1821eed90c01ad39683046c5fb68bb2272f3906811d2453b3aa31f0"
+     }
+    },
+    {
+     "ts": "2026-12-26T09:35:09",
+     "status": "pass",
+     "failing_count": 0,
+     "total": 0,
+     "inputs": {
+      "pcb": "sexpr_no_uuid:263fb1fc7e6ac9390f64cc1bb790f8cb79f5c2aad64d7214e2d744297572609e",
+      "sch": "sexpr_no_uuid:dbb42513c20e10d8c3b528aa6257fb76e1c8f377d7305304e7a0959c2f8d9a60",
+      "pro": "json_canonical:e4273b875a1af71d31be97619c9361b8d5f1a06299781c4148aea6f1c8dee338",
+      "dru": "text_eol:d8ebadd7e1821eed90c01ad39683046c5fb68bb2272f3906811d2453b3aa31f0"
+     }
     }
    ]
   },
   "verify": {
    "phase": "P8",
    "status": "pass",
-   "attempts": 7,
+   "attempts": 9,
    "last": {
-    "ts": "2026-10-29T09:23:20",
+    "ts": "2026-12-26T09:35:11",
     "status": "pass",
     "failing_count": 0,
-    "total": 2,
+    "total": 7,
     "inputs": {
-     "pcb": "sexpr_no_uuid:59701912fac4c00817e3cc96f3f53991d498476b375e8a7d555c321c13922f55",
+     "pcb": "sexpr_no_uuid:263fb1fc7e6ac9390f64cc1bb790f8cb79f5c2aad64d7214e2d744297572609e",
+     "sch": "sexpr_no_uuid:dbb42513c20e10d8c3b528aa6257fb76e1c8f377d7305304e7a0959c2f8d9a60",
+     "pro": "json_canonical:e4273b875a1af71d31be97619c9361b8d5f1a06299781c4148aea6f1c8dee338",
+     "dru": "text_eol:d8ebadd7e1821eed90c01ad39683046c5fb68bb2272f3906811d2453b3aa31f0",
+     "netlist": "netlist_canonical:a7e67aab26693e03ef395d29a30915e2c246bb3068fa0b54592846de58120b14",
      "constraints": "json_canonical:73e8b0368ced8fe49bc907c7f30f56bb9db5d47c2a3cd22117cc152d754596de",
      "decoupling": "json_canonical:c156461ca8fe5b4e410206e593718e19ebf76532923b2a38b2b926bc970c87b7",
-     "waivers": null
-    }
+     "parts": null,
+     "parts_dir": "dir_text:c879a6ee92167cf6dfb2542998f007b04394675aaecf0991d4c1506962099601",
+     "power_tree": "text_eol:04f2fc58f3872aeba78b7ff90249b1e57c7d8da74fbf78b40299f357751d8265",
+     "waivers": null,
+     "bom": "text_eol:d4adbb2fd318d2f1cb3ffacda87c892438e5ccb39c6ef8a25f899832e797e005",
+     "bom_full": "text_eol:180248bcb36c1f057f98053e4831a0a4a161bdda93b47c40d1d7c8321c99a570",
+     "cpl": "text_eol:adceda436e04d28c59fa353cca2559fc4b0f53ce0a581ff198acc7c0cb9fedf0"
+    },
+    "not_run": [],
+    "partly_judged": {
+     "check_body_clash": 4,
+     "check_brief": 3,
+     "check_connector_fit": 1,
+     "check_fp_geometry": 1,
+     "check_fp_package": 1,
+     "check_power_path": 1
+    },
+    "nothing_to_judge": [
+     "check_amp_input",
+     "check_antenna",
+     "check_backfeed",
+     "check_body_clash",
+     "check_calcs",
+     "check_cap_load",
+     "check_converter",
+     "check_creepage",
+     "check_crystal",
+     "check_ddr_timing",
+     "check_diffpair",
+     "check_esd",
+     "check_fw",
+     "check_isolation",
+     "check_keepout",
+     "check_kelvin",
+     "check_ldo_esr",
+     "check_length_groups",
+     "check_model_fit",
+     "check_mounting",
+     "check_net_tie",
+     "check_pin_caps",
+     "check_pinouts",
+     "check_power_path",
+     "check_rail_budget",
+     "check_reset_drive",
+     "check_return_path",
+     "check_rf_match",
+     "check_si",
+     "check_straps",
+     "check_surge",
+     "check_thermal",
+     "check_transformer",
+     "check_usb_phy",
+     "check_via_stubs",
+     "fp_verify"
+    ]
    },
    "history": [
     {
@@ -334,6 +435,144 @@
       "decoupling": "json_canonical:c156461ca8fe5b4e410206e593718e19ebf76532923b2a38b2b926bc970c87b7",
       "waivers": null
      }
+    },
+    {
+     "ts": "2026-12-26T09:35:06",
+     "status": "pass",
+     "failing_count": 0,
+     "total": 7,
+     "inputs": {
+      "pcb": "sexpr_no_uuid:263fb1fc7e6ac9390f64cc1bb790f8cb79f5c2aad64d7214e2d744297572609e",
+      "sch": "sexpr_no_uuid:02114ce1faebd7c5a38e1ccc753fe595108a21e622c3b8bb6d7fba2c20289883",
+      "pro": "json_canonical:e4273b875a1af71d31be97619c9361b8d5f1a06299781c4148aea6f1c8dee338",
+      "dru": "text_eol:d8ebadd7e1821eed90c01ad39683046c5fb68bb2272f3906811d2453b3aa31f0",
+      "netlist": "netlist_canonical:a7e67aab26693e03ef395d29a30915e2c246bb3068fa0b54592846de58120b14",
+      "constraints": "json_canonical:73e8b0368ced8fe49bc907c7f30f56bb9db5d47c2a3cd22117cc152d754596de",
+      "decoupling": "json_canonical:c156461ca8fe5b4e410206e593718e19ebf76532923b2a38b2b926bc970c87b7",
+      "parts": null,
+      "parts_dir": "dir_text:c879a6ee92167cf6dfb2542998f007b04394675aaecf0991d4c1506962099601",
+      "power_tree": "text_eol:04f2fc58f3872aeba78b7ff90249b1e57c7d8da74fbf78b40299f357751d8265",
+      "waivers": null,
+      "bom": "text_eol:d4adbb2fd318d2f1cb3ffacda87c892438e5ccb39c6ef8a25f899832e797e005",
+      "bom_full": "text_eol:180248bcb36c1f057f98053e4831a0a4a161bdda93b47c40d1d7c8321c99a570",
+      "cpl": "text_eol:adceda436e04d28c59fa353cca2559fc4b0f53ce0a581ff198acc7c0cb9fedf0"
+     },
+     "not_run": [],
+     "partly_judged": {
+      "check_body_clash": 4,
+      "check_brief": 3,
+      "check_connector_fit": 1,
+      "check_fp_geometry": 1,
+      "check_fp_package": 1,
+      "check_power_path": 1
+     },
+     "nothing_to_judge": [
+      "check_amp_input",
+      "check_antenna",
+      "check_backfeed",
+      "check_body_clash",
+      "check_calcs",
+      "check_cap_load",
+      "check_converter",
+      "check_creepage",
+      "check_crystal",
+      "check_ddr_timing",
+      "check_diffpair",
+      "check_esd",
+      "check_fw",
+      "check_isolation",
+      "check_keepout",
+      "check_kelvin",
+      "check_ldo_esr",
+      "check_length_groups",
+      "check_model_fit",
+      "check_mounting",
+      "check_net_tie",
+      "check_pin_caps",
+      "check_pinouts",
+      "check_power_path",
+      "check_rail_budget",
+      "check_reset_drive",
+      "check_return_path",
+      "check_rf_match",
+      "check_si",
+      "check_straps",
+      "check_surge",
+      "check_thermal",
+      "check_transformer",
+      "check_usb_phy",
+      "check_via_stubs",
+      "fp_verify"
+     ]
+    },
+    {
+     "ts": "2026-12-26T09:35:11",
+     "status": "pass",
+     "failing_count": 0,
+     "total": 7,
+     "inputs": {
+      "pcb": "sexpr_no_uuid:263fb1fc7e6ac9390f64cc1bb790f8cb79f5c2aad64d7214e2d744297572609e",
+      "sch": "sexpr_no_uuid:dbb42513c20e10d8c3b528aa6257fb76e1c8f377d7305304e7a0959c2f8d9a60",
+      "pro": "json_canonical:e4273b875a1af71d31be97619c9361b8d5f1a06299781c4148aea6f1c8dee338",
+      "dru": "text_eol:d8ebadd7e1821eed90c01ad39683046c5fb68bb2272f3906811d2453b3aa31f0",
+      "netlist": "netlist_canonical:a7e67aab26693e03ef395d29a30915e2c246bb3068fa0b54592846de58120b14",
+      "constraints": "json_canonical:73e8b0368ced8fe49bc907c7f30f56bb9db5d47c2a3cd22117cc152d754596de",
+      "decoupling": "json_canonical:c156461ca8fe5b4e410206e593718e19ebf76532923b2a38b2b926bc970c87b7",
+      "parts": null,
+      "parts_dir": "dir_text:c879a6ee92167cf6dfb2542998f007b04394675aaecf0991d4c1506962099601",
+      "power_tree": "text_eol:04f2fc58f3872aeba78b7ff90249b1e57c7d8da74fbf78b40299f357751d8265",
+      "waivers": null,
+      "bom": "text_eol:d4adbb2fd318d2f1cb3ffacda87c892438e5ccb39c6ef8a25f899832e797e005",
+      "bom_full": "text_eol:180248bcb36c1f057f98053e4831a0a4a161bdda93b47c40d1d7c8321c99a570",
+      "cpl": "text_eol:adceda436e04d28c59fa353cca2559fc4b0f53ce0a581ff198acc7c0cb9fedf0"
+     },
+     "not_run": [],
+     "partly_judged": {
+      "check_body_clash": 4,
+      "check_brief": 3,
+      "check_connector_fit": 1,
+      "check_fp_geometry": 1,
+      "check_fp_package": 1,
+      "check_power_path": 1
+     },
+     "nothing_to_judge": [
+      "check_amp_input",
+      "check_antenna",
+      "check_backfeed",
+      "check_body_clash",
+      "check_calcs",
+      "check_cap_load",
+      "check_converter",
+      "check_creepage",
+      "check_crystal",
+      "check_ddr_timing",
+      "check_diffpair",
+      "check_esd",
+      "check_fw",
+      "check_isolation",
+      "check_keepout",
+      "check_kelvin",
+      "check_ldo_esr",
+      "check_length_groups",
+      "check_model_fit",
+      "check_mounting",
+      "check_net_tie",
+      "check_pin_caps",
+      "check_pinouts",
+      "check_power_path",
+      "check_rail_budget",
+      "check_reset_drive",
+      "check_return_path",
+      "check_rf_match",
+      "check_si",
+      "check_straps",
+      "check_surge",
+      "check_thermal",
+      "check_transformer",
+      "check_usb_phy",
+      "check_via_stubs",
+      "fp_verify"
+     ]
     }
    ]
   },
@@ -394,32 +633,32 @@
   "sch": {
    "path": "kicad/hwde-led-test.kicad_sch",
    "kind": "sch",
-   "sha256": "sexpr_no_uuid:cc19139cf03581dc464e07f424bad251e06aa545876810a8041450c8d9c60610",
-   "hashed": "2026-10-29T09:24:13"
+   "sha256": "sexpr_no_uuid:dbb42513c20e10d8c3b528aa6257fb76e1c8f377d7305304e7a0959c2f8d9a60",
+   "hashed": "2026-12-26T09:35:11"
   },
   "pro": {
    "path": "kicad/hwde-led-test.kicad_pro",
    "kind": "pro",
    "sha256": "json_canonical:e4273b875a1af71d31be97619c9361b8d5f1a06299781c4148aea6f1c8dee338",
-   "hashed": "2026-10-28T11:31:06"
+   "hashed": "2026-12-26T09:35:11"
   },
   "pcb": {
    "path": "kicad/hwde-led-test.kicad_pcb",
    "kind": "pcb",
-   "sha256": "sexpr_no_uuid:59701912fac4c00817e3cc96f3f53991d498476b375e8a7d555c321c13922f55",
-   "hashed": "2026-10-29T09:24:13"
+   "sha256": "sexpr_no_uuid:263fb1fc7e6ac9390f64cc1bb790f8cb79f5c2aad64d7214e2d744297572609e",
+   "hashed": "2026-12-26T09:35:11"
   },
   "constraints": {
    "path": "kicad/constraints.json",
    "kind": "constraints",
    "sha256": "json_canonical:73e8b0368ced8fe49bc907c7f30f56bb9db5d47c2a3cd22117cc152d754596de",
-   "hashed": "2026-10-29T09:23:20"
+   "hashed": "2026-12-26T09:35:11"
   },
   "decoupling": {
    "path": "kicad/decoupling.json",
    "kind": "decoupling",
    "sha256": "json_canonical:c156461ca8fe5b4e410206e593718e19ebf76532923b2a38b2b926bc970c87b7",
-   "hashed": "2026-10-29T09:23:20"
+   "hashed": "2026-12-26T09:35:11"
   },
   "place_waivers": {
    "path": "reports/place-waivers.json",
@@ -484,19 +723,55 @@
    "path": "kicad/hwde-led-test.kicad_dru",
    "kind": "dru",
    "sha256": "text_eol:d8ebadd7e1821eed90c01ad39683046c5fb68bb2272f3906811d2453b3aa31f0",
-   "hashed": "2026-10-28T11:31:06"
+   "hashed": "2026-12-26T09:35:11"
   },
   "waivers": {
    "path": "reports/verify-waivers.json",
    "kind": "waivers",
    "sha256": null,
-   "hashed": "2026-10-29T09:23:20"
+   "hashed": "2026-12-26T09:35:11"
   },
   "parts": {
    "path": "kicad/parts.json",
    "kind": "parts",
    "sha256": null,
-   "hashed": "2026-10-29T09:24:13"
+   "hashed": "2026-12-26T09:35:11"
+  },
+  "netlist": {
+   "path": "kicad/hwde-led-test.net",
+   "kind": "netlist",
+   "sha256": "netlist_canonical:a7e67aab26693e03ef395d29a30915e2c246bb3068fa0b54592846de58120b14",
+   "hashed": "2026-12-26T09:35:11"
+  },
+  "parts_dir": {
+   "path": "parts",
+   "kind": "parts_dir",
+   "sha256": "dir_text:c879a6ee92167cf6dfb2542998f007b04394675aaecf0991d4c1506962099601",
+   "hashed": "2026-12-26T09:35:11"
+  },
+  "power_tree": {
+   "path": "architecture/power_tree.md",
+   "kind": "power_tree",
+   "sha256": "text_eol:04f2fc58f3872aeba78b7ff90249b1e57c7d8da74fbf78b40299f357751d8265",
+   "hashed": "2026-12-26T09:35:11"
+  },
+  "bom": {
+   "path": "fab/BOM.csv",
+   "kind": "bom",
+   "sha256": "text_eol:d4adbb2fd318d2f1cb3ffacda87c892438e5ccb39c6ef8a25f899832e797e005",
+   "hashed": "2026-12-26T09:35:11"
+  },
+  "bom_full": {
+   "path": "fab/BOM-full.csv",
+   "kind": "bom_full",
+   "sha256": "text_eol:180248bcb36c1f057f98053e4831a0a4a161bdda93b47c40d1d7c8321c99a570",
+   "hashed": "2026-12-26T09:35:11"
+  },
+  "cpl": {
+   "path": "fab/CPL.csv",
+   "kind": "cpl",
+   "sha256": "text_eol:adceda436e04d28c59fa353cca2559fc4b0f53ce0a581ff198acc7c0cb9fedf0",
+   "hashed": "2026-12-26T09:35:11"
   }
  },
  "open_issues": [],
@@ -1259,6 +1534,54 @@
    "gate": "dfm",
    "status": "pass",
    "attempt": 3,
+   "failing_count": 0
+  },
+  {
+   "ts": "2026-12-26T09:35:02",
+   "event": "gate",
+   "gate": "erc",
+   "status": "pass",
+   "attempt": 5,
+   "failing_count": 0
+  },
+  {
+   "ts": "2026-12-26T09:35:03",
+   "event": "gate",
+   "gate": "drc_routed",
+   "status": "pass",
+   "attempt": 5,
+   "failing_count": 0
+  },
+  {
+   "ts": "2026-12-26T09:35:06",
+   "event": "gate",
+   "gate": "verify",
+   "status": "pass",
+   "attempt": 8,
+   "failing_count": 0
+  },
+  {
+   "ts": "2026-12-26T09:35:08",
+   "event": "gate",
+   "gate": "erc",
+   "status": "pass",
+   "attempt": 6,
+   "failing_count": 0
+  },
+  {
+   "ts": "2026-12-26T09:35:09",
+   "event": "gate",
+   "gate": "drc_routed",
+   "status": "pass",
+   "attempt": 6,
+   "failing_count": 0
+  },
+  {
+   "ts": "2026-12-26T09:35:11",
+   "event": "gate",
+   "gate": "verify",
+   "status": "pass",
+   "attempt": 9,
    "failing_count": 0
   }
  ]

@@ -41,6 +41,8 @@
   \KOMAoptions{parskip=half}}
 \makeatother
 \usepackage{longtable,booktabs,array}
+\usepackage{caption}
+\captionsetup[table]{skip=6pt}
 \newcounter{none} % for unnumbered tables
 \usepackage{calc} % for calculating minipage widths
 % Correct order of tables after \paragraph or \subparagraph
@@ -48,9 +50,6 @@
 \makeatletter
 \patchcmd\longtable{\par}{\if@noskipsec\mbox{}\fi\par}{}{}
 \makeatother
-% Allow footnotes in longtable head/foot
-\IfFileExists{footnotehyper.sty}{\usepackage{footnotehyper}}{\usepackage{footnote}}
-\makesavenoteenv{longtable}
 \usepackage{graphicx}
 \makeatletter
 \newsavebox\pandoc@box
@@ -78,6 +77,10 @@
 \usepackage{bookmark}
 \IfFileExists{xurl.sty}{\usepackage{xurl}}{} % add URL line breaks if available
 \urlstyle{same}
+% fallback for those not using the hyperref driver hyperxmp:
+\makeatletter
+\@ifundefined{xmpquote}{\newcommand{\xmpquote}[1]{#1}}{}
+\makeatother
 \hypersetup{
   pdftitle={hwde-led-test: board report},
   colorlinks=true,
@@ -145,7 +148,8 @@ Run time & about 45 minutes, brief to DFM-clean package; 9 subagents,
 
 \begin{figure}
 \centering
-\includegraphics[width=0.85\linewidth,height=\textheight,keepaspectratio,alt={The board, 3D render (iso)}]{img/hwde-led-test_iso.png}
+\includegraphics[width=0.85\linewidth,height=\textheight,keepaspectratio,alt={The
+board, 3D render (iso)}]{img/hwde-led-test_iso.png}
 \caption{The board, 3D render (iso)}
 \end{figure}
 
@@ -185,7 +189,8 @@ that sheet.
 
 \begin{figure}
 \centering
-\includegraphics[width=1\linewidth,height=\textheight,keepaspectratio,alt={Schematic (cropped from reports/schematic.pdf)}]{img/hwde-led-test_schematic.png}
+\includegraphics[width=1\linewidth,height=\textheight,keepaspectratio,alt={Schematic
+(cropped from reports/schematic.pdf)}]{img/hwde-led-test_schematic.png}
 \caption{Schematic (cropped from reports/schematic.pdf)}
 \end{figure}
 
@@ -196,6 +201,12 @@ other (\hyperref[snags-the-run-hit]{snag 14}). \texttt{schlib} now turns
 every label away from its pin, hides the pin names of two-pin parts, and
 sizes the paper to the drawing (A5 here) with the drawing centred on it.
 The netlist and the symbols' UUIDs didn't change.
+
+On 2026-12-26 the sheet was redrawn with \texttt{schem\_draw} from
+\texttt{kicad/gen/drawing.py}. It now has a box for the power input and
+LED, and a box with the LED current sums and plot. The netlist is the
+same, and \texttt{erc}, \texttt{drc\_routed} and \texttt{verify} pass
+again.
 
 \section{Layout}\label{layout}
 
@@ -214,13 +225,17 @@ and \texttt{img/hwde-led-test\_B\_Cu.pdf}.
 
 \begin{figure}
 \centering
-\includegraphics[width=0.62\linewidth,height=\textheight,keepaspectratio,alt={Top copper (F.Cu), with top silk, fab and courtyard}]{img/hwde-led-test_F_Cu.png}
+\includegraphics[width=0.62\linewidth,height=\textheight,keepaspectratio,alt={Top
+copper (F.Cu), with top silk, fab and
+courtyard}]{img/hwde-led-test_F_Cu.png}
 \caption{Top copper (F.Cu), with top silk, fab and courtyard}
 \end{figure}
 
 \begin{figure}
 \centering
-\includegraphics[width=0.62\linewidth,height=\textheight,keepaspectratio,alt={Bottom copper (B.Cu): the GND pour, seen from the top}]{img/hwde-led-test_B_Cu.png}
+\includegraphics[width=0.62\linewidth,height=\textheight,keepaspectratio,alt={Bottom
+copper (B.Cu): the GND pour, seen from the
+top}]{img/hwde-led-test_B_Cu.png}
 \caption{Bottom copper (B.Cu): the GND pour, seen from the top}
 \end{figure}
 
@@ -235,7 +250,9 @@ pulled fresh for this report:
 
 \begin{figure}
 \centering
-\includegraphics[width=0.85\linewidth,height=\textheight,keepaspectratio,alt={Bottom: J1's two through-hole pads, the GND pour and the two GND vias}]{img/hwde-led-test_bottom.png}
+\includegraphics[width=0.85\linewidth,height=\textheight,keepaspectratio,alt={Bottom:
+J1's two through-hole pads, the GND pour and the two GND
+vias}]{img/hwde-led-test_bottom.png}
 \caption{Bottom: J1's two through-hole pads, the GND pour and the two
 GND vias}
 \end{figure}
@@ -301,10 +318,11 @@ Extended & \$0.0117 \\
   your JLC parts inventory first (\texttt{fab/prebuy.csv}). There is no
   Basic green LED in 0603, only in 0805.
 \item
-  \textbf{J1 in the CPL:} \texttt{fab/CPL.csv} lists J1 as a top-side
-  SMT placement (\texttt{smt\_placed}), even though it is through-hole.
-  At order time, either hand-solder J1 or order it as THT assembly
-  (\hyperref[snags-the-run-hit]{snag 13}).
+  \textbf{J1 is through-hole:} the BOM of record classes J1 \texttt{tht}
+  (it was \texttt{smt\_placed} until \hyperref[snags-the-run-hit]{snag
+  13} was fixed). It stays in \texttt{fab/BOM.csv} and
+  \texttt{fab/CPL.csv} for JLC's THT assembly step; at order time,
+  either order it as THT assembly or hand-solder it.
 \end{itemize}
 
 The fab package is in \texttt{fab/}: \texttt{hwde-led-test\_gerbers.zip}
@@ -593,10 +611,12 @@ tolerance & 261028-141932-4f01e64893 \\
 8 & \texttt{knowledge/checklists/} & There is no LED-indicator
 checklist, so every LED reads as a coverage gap &
 261028-141932-9b95b3083b \\
-9 & datasheets from wmsc.lcsc.com & They arrive as a
-\textasciitilde140-byte stub through the proxy, so there were no
-extractions or \texttt{fp\_verify} and D1's polarity is unconfirmed &
-261028-141933-6a25b2c09c \\
+9 & datasheets from wmsc.lcsc.com & They arrived as a 140-byte stub, so
+there were no extractions or \texttt{fp\_verify} and D1's polarity was
+unconfirmed. The stub is a script redirect to datasheet.lcsc.com, and
+the fetch now follows it (\texttt{datasheet\_extract.py\ -\/-fetch}).
+D1's polarity is confirmed (README) & 261028-141933-6a25b2c09c
+(fixed) \\
 10 & \texttt{kicad/gen/root.py} regeneration & New instance UUIDs break
 board parity & 261028-141934-60618887e0 \\
 11 & KiCadRoutingTools & It wasn't in \texttt{/hive/tools}; it is now,
@@ -605,7 +625,9 @@ and the skill still has to find it & 261028-141924-4dae199a93 \\
 pdf-material-builder house style, which isn't here, so this report was
 built with pandoc and lualatex instead & 261028-141935-42bdc24230 \\
 13 & \texttt{bom\_cpl.py} assembly class & J1 (THT) is classed
-\texttt{smt\_placed} and placed in the CPL & 261028-144247-0a37b2952e \\
+\texttt{smt\_placed} and placed in the CPL (fixed: a
+\texttt{through\_hole} footprint is now class \texttt{tht}) &
+261028-144247-0a37b2952e \\
 14 & \texttt{kicad/gen} schematic generator & Net labels sat on pin
 numbers, D1's pin names overlapped, and the circuit was tiny in one
 corner of an A4 sheet; fixed in \texttt{schlib} (labels turn outward,
