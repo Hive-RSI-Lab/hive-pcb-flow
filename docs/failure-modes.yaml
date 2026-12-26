@@ -2002,6 +2002,21 @@ modes:
   hit_on: []
   sources:
   - tests/test_lane_order_2104.py
+- id: SI-17
+  category: SI
+  mode: Plain port pins leave a chip on the side facing away from their parts
+  shows: the router stalls at the same count whatever the placement
+  catch: compare each port pin's side with where its net goes, before routing
+  coverage:
+    script: place_metrics
+    rule: pins_wrong_side
+    level: L2
+  target_level: L2
+  gap: what pin a net needs is read from names; ball grids are not judged; the
+    place gate passes with the warning
+  hit_on: []
+  sources:
+  - tests/test_pin_sides_2103.py
 - id: ANA-01
   category: ANA
   mode: ADC reference or analog supply noisy

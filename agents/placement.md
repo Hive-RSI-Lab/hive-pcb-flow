@@ -78,6 +78,14 @@ placement on the board, so another seed is a fair second try only from here.
   parts does not mend it. Before you place, hand the order in the finding's
   `best` to the schematic, or have `placement.lane_order_fixed` say who sets
   the lane map.
+- `pins_wrong_side`: four or more plain nets leave a microcontroller or an I/O
+  expander on the side facing away from the part they go to. Another placement
+  or more router rounds rarely mend it. Hand the finding's `swaps` to the
+  schematic before routing, and have the firmware's pin table changed with it.
+  Nets in `fixed` need the pin they are on.
+- `expander_far`: most lines of an I/O expander are over 20 mm long, and at
+  the finding's `to` they would be much shorter. Place it beside the parts it
+  serves, not beside the microcontroller: its bus is two or three wires.
 - BOTH SIDES (U19): the annealer may move a free cluster to the BACK when
   that measurably wins, pricing the second reflow side (40 mm of weighted
   HPWL to open it + 4 mm per part), so it will not do it gratuitously. Read
