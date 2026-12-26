@@ -11,3 +11,14 @@ mutants:
     expect:
       kind: keepout_uncovered
       pos: [129, 116]
+  keepout-connector-unread:
+    board: blinky2
+    script: mutations/keepout_connector_unread.py
+    check: check_keepout
+    defect: >-
+      declaration fault: J2 is an XFP module's connector, whose standard bars
+      traces under its cage, and no trace_keepouts row holds those areas
+      (KiCad's DRC passes it)
+    expect:
+      kind: keepout_unread
+      ref: J2

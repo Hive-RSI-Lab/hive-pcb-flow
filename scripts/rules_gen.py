@@ -80,6 +80,7 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 import check_current  # noqa: E402  (required_width_mm)
+import connkeep  # noqa: E402  (pluggable connectors' keep-outs, #2154)
 import fabfloors  # noqa: E402  (the single source of fab minimums)
 import fabmaterial  # noqa: E402  (which laminate: floors + order)
 import fpwaivers  # noqa: E402  (vendor-geometry floors, #813)
@@ -1599,6 +1600,27 @@ def keep_custom(dru_text: str, custom: list[tuple[str, str, bool]]) -> str:
     return dru_text + "".join(t + "\n" for _, t, trailing in custom if trailing)
 
 
+def connector_rules(constraints: dict, bg) -> list[Rule]:
+    """The rule that keeps every net but ground out of the areas a pluggable
+    connector's standard hatches (lib/connkeep.py). keepout_gen draws them; a
+    KiCad rule area can't let one net in, so the ban is here."""
+    if bg is None or not (constraints.get("placement") or {}).get(
+            "connector_keepouts", True):
+        return []
+    planned = connkeep.plan(bg)
+    if not any(a["ground"] for a in planned["areas"]):
+        return []
+    nets = sorted(connkeep.let_in(bg, planned))
+    refs = sorted({a["ref"] for a in planned["areas"] if a["ground"]})
+    return [Rule(
+        connkeep.RULE, "disallow track via zone",
+        condition=" && ".join(
+            [f"A.intersectsArea('{connkeep.GROUND}*')"]
+            + [f"A.NetName != '{n}'" for n in nets]),
+        comment=f"only ground under {', '.join(refs)}: the areas keepout_gen "
+                "draws from each connector's standard")]
+
+
 def build(constraints: dict, cap: dict, stackup: dict, baseline_only: bool,
           bg=None) -> tuple[list[Rule], dict]:
     """bg: the board (geom.BoardGeom), when there is one: its pads give the
@@ -1643,6 +1665,7 @@ def build(constraints: dict, cap: dict, stackup: dict, baseline_only: bool,
         # the sense-line widths (#1042) come after the necks: they win
         # on the line's own tracks, inside its aiee_sensew_* marks
         rules += pr + sw_width + nr + snr + sw_other + dr + zr + br + hr + kr + ir
+        rules += connector_rules(constraints, bg)
         report["package_rules"] = kf
         report["isolation_rules"] = if_
         report["necks"] = nf

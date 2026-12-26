@@ -47,6 +47,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import loadlib
+import connkeep
 from checklib import CheckError, term_raises
 
 WORKER = Path(__file__).resolve().parent / "route_swig.py"
@@ -1549,7 +1550,8 @@ def dru_layer_bans(dru_text: str, signal_layers: list[str], *,
     known = set(_KICAD_LAYERS) | set(own) | set(signal)
     bans = DruBans(net_classes=dict(net_classes or {}))
     for name, body in _sexp_bodies(dru_text or "", "rule"):
-        if re.search(r"\(\s*severity\s+ignore\s*\)", body):
+        if re.search(r"\(\s*severity\s+ignore\s*\)", body) \
+                or name == connkeep.RULE:   # by area: routers read those
             continue
         kinds: set = set()
         for cm in re.finditer(r"\(\s*constraint\s+disallow\b([^()]*)\)", body):
