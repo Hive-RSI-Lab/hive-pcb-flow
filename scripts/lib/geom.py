@@ -438,6 +438,7 @@ class Stackup:
     copper_thickness: dict[str, float]
     assumed: bool
     source: str
+    masked: tuple = ()       # outer copper layers the block puts a solder mask on
 
     def index(self, layer: str) -> int:
         return self.copper_layers.index(layer)
@@ -759,8 +760,11 @@ def _build_stackup(root, copper_layers: list[str], total_thickness: float) -> St
                     acc_lt.append((entry["height"], entry["loss_tangent"]))
                 acc_mat = acc_mat or entry["material"]
         if len(dielectrics) == n - 1:
+            named = {name for name, _ in order}
             return Stackup(copper_layers, total_thickness, dielectrics, cu_th,
-                           assumed=False, source="board (stackup)")
+                           assumed=False, source="board (stackup)",
+                           masked=tuple(l for l in ("F.Cu", "B.Cu")
+                                        if l in cu_names and l.replace(".Cu", ".Mask") in named))
 
     # No usable stackup block -> documented FR4 defaults.
     cu_total = sum(cu_th.values())

@@ -239,6 +239,16 @@ machine.
   boundary condition, and the run still solves (S21 about -500 dB). `surface()`
   now winds it right, and `physical()` refuses any volume left with no faces.
 
+  **Drawn and built impedance (#2101).** The deck draws copper as sheets and
+  leaves the solder mask out, so an outer line reads high: a pair 0.2718 mm
+  wide with a 0.20 mm gap is 117.5 ohm in the deck and 100.0 ohm on the board.
+  `emboard.as_built` solves every port's cross-section both ways with
+  `lib/impedance` (the built one with the stackup's copper and the coating the
+  width rules use) and warns over 5 %. `z_ref` is the deck's equivalent of
+  50 ohm (100 ohm for a pair): renormalise S to it before you judge a match.
+  A line under a mask opening is built bare. If the stackup names no mask, the
+  built figure isn't solved and the report says so.
+
   **Mesh convergence (#616).** `sim_solve board` refines the mesh by 1.5 until
   two runs in a row agree (`emboard.study_converged`): largest |dS| 0.05, a
   transmission dip within 0.5 %, from f_max/8 up. It stops at `--refine-max`
