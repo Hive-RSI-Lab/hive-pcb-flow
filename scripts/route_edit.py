@@ -1015,6 +1015,8 @@ def _close(a: tuple[float, float], b) -> bool:
 
 
 def _verify(staged: Path, ops: list[dict]) -> list[str]:
+    from shapely.geometry import Point
+
     bg = geom.BoardGeom.from_file(staged)
     text = staged.read_text(encoding="utf-8")
     fills = _via_fills(staged) if any(
@@ -1053,10 +1055,18 @@ def _verify(staged: Path, ops: list[dict]) -> list[str]:
                     and ("top" not in op or {op["top"], op["bot"]}
                          == {v.layers[0], v.layers[-1]})]
             if not hits:
-                # say what is there instead: the cause was never found (#2100)
+                # say what is there instead (#2100)
+                at = [v for v in bg.vias_of() if _close(want, v.at)]
                 near = [f"{v.net or 'no net'} {v.kind} {v.diameter:g}/"
-                        f"{v.drill:g}" for v in bg.vias_of()
-                        if _close(want, v.at)]
+                        f"{v.drill:g}" for v in at]
+                spot = Point(want)
+                if any(v.net != op["net"] for v in at) and not any(
+                        it.poly.distance(spot) <= op["size"] / 2
+                        for it in bg.tracks_of(net=op["net"])
+                        + bg.pads_of(net=op["net"])):
+                    near[-1] += (f" (no track or pad of {op['net']} touches "
+                                 "it: KiCad saves such a via on the net of "
+                                 "the pour round it)")
                 problems.append(f"ops[{i}]: via at {want} ({op['net']}) "
                                 "not in saved board"
                                 + (f", there: {', '.join(near)}" if near

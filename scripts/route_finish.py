@@ -36,6 +36,8 @@ time, on a fine grid (default 0.1 mm) with 8-way moves and through vias:
   board copper is passable at a price, ripping the fewest signal nets in the
   way (never a pour net or a net with a width rule; at most 4 nets). Ripped
   nets come back unconnected and the next pass routes them again.
+  A join that ended on the ripped copper goes for what is left of its net
+  (k5346).
   A side no track can leave even then, with only fixed copper about (every
   cell of its own copper inside a neighbour's clearance), fails with the
   pad, the value and the rule that wall it in, and no rip is tried (#682).
@@ -633,13 +635,17 @@ def pair_rules(pcb: Path, dru_text: str, old, floor: float):
 
 # ---------------------------------------------------------------- islands
 
-def net_islands(bg: geom.BoardGeom, net: str) -> list[dict]:
+def net_islands(bg: geom.BoardGeom, net: str, without=()) -> list[dict]:
     """The net's copper as islands: [{layer: [Polygon, ...]}], polygons on
     different layers joined when a via or plated hole of the net touches
-    both."""
+    both. without: uuids of tracks and vias to leave out."""
     polys: list[tuple[str, object]] = []
     for layer in bg.copper_layers:
-        g = bg.net_copper(net, layer)
+        g = bg.net_copper(net, layer) if not without else shapely.union_all(
+            [it.poly for it in bg.tracks_of(net, layer)
+             + bg.vias_of(net, layer) if it.uuid not in without]
+            + [p.poly for p in bg.pads_of(net, layer)]
+            + [z.fill_on(layer) for z in bg.zones_of(net, layer)])
         if g.is_empty:
             continue
         for p in getattr(g, "geoms", [g]):
@@ -653,7 +659,8 @@ def net_islands(bg: geom.BoardGeom, net: str) -> list[dict]:
             i = parent[i]
         return i
 
-    links = [Point(v.at) for v in bg.vias_of(net=net)]
+    links = [Point(v.at) for v in bg.vias_of(net=net)
+             if v.uuid not in without]
     links += [Point(p.center) for p in bg.pads_of(net=net) if p.drill]
     for pt in links:
         hit = [i for i, (_, p) in enumerate(polys) if p.distance(pt) < 1e-3]
@@ -2683,6 +2690,60 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
                    vias=sum(op["op"] == "add_via" for op in ops))
         obs.added.extend(ops_items(ops, n, bg.copper_layers))
 
+    def after_rip(nets) -> None:
+        """Take copper this pass ripped out of the ends of the jobs on nets
+        (k5346). A job not laid yet goes for what is left of its two sides; one
+        that ended on the ripped copper alone comes off and is queued again.
+        Otherwise a via lands where the ripped tracks met, nothing of its net
+        touches it, and KiCad saves it on the net of the pour round it."""
+        for net in sorted(nets):
+            isl = net_islands(bg, net, obs.hidden)
+            left = [{ly: shapely.union_all(ps) for ly, ps in i.items()}
+                    for i in isl]
+            pads = [(p.poly, set(p.layers)) for p in bg.pads_of(net=net)]
+            has_pad = [any(g.intersects(poly) for ly, g in i.items()
+                           for poly, on in pads if ly in on) for i in left]
+            for n, job in enumerate(todo):
+                if job["net"] != net or job.get("status") == "skipped":
+                    continue
+                laid = ops_items(job["ops"], n, bg.copper_layers) \
+                    if job.get("status") == "routed" else []
+                holds, new = True, {}
+                for key, end in (("side_a", "pa"), ("side_b", "pb")):
+                    old = {ly: shapely.union_all(ps).buffer(1e-3)
+                           for ly, ps in job[key].items()}
+                    parts = [i for i, sd in enumerate(left) if any(
+                        ly in old and old[ly].contains(g)
+                        for ly, g in sd.items())]
+                    holds = holds and any(
+                        ly in it.layers and it.shape.distance(g) <= it.half
+                        for i in parts for ly, g in left[i].items()
+                        for it in laid)
+                    parts = [i for i in parts if has_pad[i]] or parts
+                    if parts:
+                        at = Point(job[end])
+                        new[key] = isl[min(parts, key=lambda i: min(
+                            g.distance(at) for g in left[i].values()))]
+                if laid and holds:
+                    continue
+                if laid:
+                    obs.added = [it for it in obs.added if it.conn != n]
+                    job.pop("ops", None)
+                    job.update(status="ripped")
+                    queue.append(n)
+                if len(new) < 2:
+                    if n in queue:
+                        queue.remove(n)
+                    job.update(status="skipped",
+                               reason="its copper was ripped in this pass")
+                    continue
+                pa, pb = shapely.ops.nearest_points(*(
+                    shapely.union_all([p for ps in new[k].values()
+                                       for p in ps])
+                    for k in ("side_a", "side_b")))
+                job.update(new, pa=(pa.x, pa.y), pb=(pb.x, pb.y),
+                           dist=pa.distance(pb))
+
     # power and pour nets are never ripped: their copper is sized by rule
     # nor are constraints diff pairs: a pair ripped here comes back single-ended (#613)
     keep_nets = pour_nets(bg) | set(rules.net_width) | rules.sized_nets | {""}
@@ -2980,6 +3041,7 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
                     commit(n, job, path, gr, w)
                     job["rip_uuids"] = sorted(set(board_rip))
                     job["ripped_nets"] = sorted(nets)
+                    after_rip(nets)
         if job.get("status") not in ("routed",):
             if expired():
                 job.update(status="skipped", reason="cut by the deadline")
