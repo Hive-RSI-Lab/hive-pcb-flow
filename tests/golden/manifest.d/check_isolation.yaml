@@ -30,3 +30,13 @@ mutants:
     expect:
       kind: iso_thin_margin
       net: +5V
+  iso-at-floor:
+    board: blinky2
+    script: mutations/iso_at_floor.py
+    check: check_isolation
+    defect: >-
+      SIDECAR fault (copper unchanged): a functional barrier's copper stands
+      7.916 mm apart on a declared 7.5 mm floor, while the parts of its two
+      nets are 12.05 mm apart, so the track gave away room the board had
+    expect:
+      kind: iso_at_floor

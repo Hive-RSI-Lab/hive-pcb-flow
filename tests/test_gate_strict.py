@@ -1109,7 +1109,7 @@ def test_place_metrics_strict_coverage(tmp_path):
     assert payload["status"] != "error"
     assert sorted(payload["coverage"]["skipped_error"]) == \
         ["decoupler_distance", "edges", "keepouts", "lane_order",
-         "pair_parts", "power_corridor", "sides"]
+         "pair_escape", "pair_parts", "power_corridor", "sides"]
     strict, _ = place_metrics.run(["--pcb", str(board), "--strict"])
     assert strict["status"] == "error"
     assert "never ran" in strict["error"]

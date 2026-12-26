@@ -59,3 +59,14 @@ mutants:
       ref: C90
       pos: [108.1, 133.0]
       radius_mm: 2.0
+  plated-hole-floating:
+    board: blinky2
+    script: mutations/plated_hole_floating.py
+    check: check_mounting
+    defect: >-
+      MECHANICAL fault: an M3 mounting hole is plated and its pad is on no net,
+      so the screw and the case metal it touches float beside the circuit
+    expect:
+      kind: plated_hole_no_net
+      ref: H1
+      pos: [105.0, 136.0]

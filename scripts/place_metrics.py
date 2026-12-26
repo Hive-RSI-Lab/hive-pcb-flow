@@ -17,7 +17,9 @@ the other side of the board than placement.sides says; crystal_far when a crysta
 sits over 12 mm from the chip it clocks, lib/crystallib.py; lane_order_crosses when
 the lane order makes pairs between the same two parts cross, lib/lanelib.py;
 pins_wrong_side when plain port pins leave a chip facing away from their parts, and
-expander_far when an I/O expander sits far from its loads, lib/pinsidelib.py) plus decoupler DISTANCE violations (reusing S4
+expander_far when an I/O expander sits far from its loads, lib/pinsidelib.py;
+pair_balls_apart, pair_sides_apart and pair_side_crowded when a differential pair's
+pins on a ball grid leave it no good way out, lib/pair_escape.py) plus decoupler DISTANCE violations (reusing S4
 check_decoupling's association logic, filtered to kind=decoupler_distance -
 loop/via inductance stays P8's job because it needs routing), and a `metrics`
 facts block for the annealer/agent:
@@ -39,6 +41,7 @@ facts block for the annealer/agent:
     lane_order: [{refs, pairs, crossings, best}],    # pairs sharing both parts
     port_pins: [{ref, ports, wrong_side, fixed,      # per chip with 8 or more
                  swaps, expander}],                  # port pins (pinsidelib)
+    pair_escape: [{ref, pairs, sides, ...}],         # pairs per ball grid
     channel_symmetry: {score, channels: [...]}       # only with constraints
                                                      # `channels` (#482)
   }
@@ -56,7 +59,8 @@ S10/S11 route feedback.
 
 U2 (codex C7): the payload carries a `coverage` matrix over the legality
 families {courtyard, outline, edges, keepouts, decoupler_distance, mating,
-ball_via_sites, power_corridor, pair_parts, sides, crystal, lane_order, port_pins} (mating, ball_via_sites, crystal and port_pins need only
+ball_via_sites, power_corridor, pair_parts, sides, crystal, lane_order, port_pins,
+pair_escape} (mating, ball_via_sites, crystal and port_pins need only
 the board, so they always run). A missing
 sidecar lands its families in coverage.skipped_error in BOTH modes (visible
 coverage hole); --strict additionally makes that a status "error" (exit 2) -
@@ -79,6 +83,7 @@ import crystallib  # noqa: E402
 import geom  # noqa: E402
 import lanelib  # noqa: E402
 import matinglib  # noqa: E402
+import pair_escape  # noqa: E402
 import pinsidelib  # noqa: E402
 import placelib  # noqa: E402
 import power_corridor  # noqa: E402
@@ -145,6 +150,7 @@ PLACE_FAMILIES = {
     "crystal": crystallib.KINDS,
     "lane_order": ("lane_order_crosses",),
     "port_pins": pinsidelib.KINDS,
+    "pair_escape": pair_escape.KINDS,
 }
 
 
@@ -157,6 +163,7 @@ def coverage_matrix(violations: list[dict], have_constraints: bool,
         skipped["pair_parts"] = "no constraints.json"
         skipped["sides"] = "no constraints.json"
         skipped["lane_order"] = "no constraints.json"
+        skipped["pair_escape"] = "no constraints.json"
     if not have_decoupling:
         skipped["decoupler_distance"] = "no decoupling.json"
     ran = [f for f in PLACE_FAMILIES if f not in skipped]
@@ -178,9 +185,11 @@ def coverage_matrix(violations: list[dict], have_constraints: bool,
 # Kinds that say a rule had nothing to judge, not that the placement breaks
 # one. Scores that count illegality (the bench's legality penalty, which the
 # placement tuning chases) leave them out: counting them would pay a placer
-# to pull a connector off the edge just to drop the note. A lane order and a
-# pin table are the schematic's, and wire length already scores the move.
-NOTE_KINDS = ("mating_edge_unjudged", "lane_order_crosses", *pinsidelib.KINDS)
+# to pull a connector off the edge just to drop the note. A lane order, a pin
+# table and a pair's balls are the schematic's, and wire length already scores
+# the move.
+NOTE_KINDS = ("mating_edge_unjudged", "lane_order_crosses", *pinsidelib.KINDS,
+              *pair_escape.KINDS)
 # Kinds that fault the library footprint, not where it sits: no move or turn
 # clears them, so a placement score leaves them out too (#1591, silk entry
 # arrows printed off a screw terminal's mouth face).
@@ -299,6 +308,10 @@ def collect(pcb: Path, constraints_path: Path | None,
     pin_v, pin_facts = pinsidelib.judge(
         model.bg, frozenset().union(*placelib.class_sets(constraints, meta)))
     violations.extend(pin_v)
+    import rules_gen
+    escape_v, escape_facts = pair_escape.judge(
+        model.bg, rules_gen.detect_diff_pairs(constraints))
+    violations.extend(escape_v)
     decoupling_facts: list[dict] = []
     if decoupling_path:
         import check_decoupling
@@ -330,6 +343,7 @@ def collect(pcb: Path, constraints_path: Path | None,
         "crystals": crystal_facts,
         "lane_order": lane_facts,
         "port_pins": pin_facts,
+        "pair_escape": escape_facts,
         "utilization": {"component_mm2": checklib.rnd(comp),
                         "board_mm2": checklib.rnd(model.outline.area),
                         "ratio": checklib.rnd(

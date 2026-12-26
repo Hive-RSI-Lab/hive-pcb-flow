@@ -247,6 +247,7 @@
     "allow_off_board": [{"refs": ["J1"], "why": "overhangs the edge"}],
     "mounting": {"by": "clip", "why": "snaps into the case's clips"},
     "outline_max_mm": [200, 200],
+    "floating_holes": {"refs": ["H1"], "why": "nylon standoff"},
     "mounting_holes": {"origin": "bottom_left",
                        "holes": [{"x": 4, "y": 4, "drill_mm": 3.2}]},
     "mount_heights": {"U1": {"height_mm": 16.0, "datum": "body_underside",
