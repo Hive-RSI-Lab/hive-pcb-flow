@@ -189,7 +189,7 @@ fixes or generalises the tools the run used.
 | `lib/emsolve` | - (inferred) | full-wave field solution (FDTD / FEM) | test_check_esd.py, test_emantenna.py +4 | decks for the field solvers in lib/solvers.py, and their readers. |
 | `lib/emvia` | manufacturing (inferred) | full-wave field solution (FDTD / FEM) | test_emvia.py, test_empalace.py | via transitions and launches in 3D (#479, #599 item 3). |
 | `lib/engcalc` | - (inferred) | closed-form engineering relations | test_engcalc_rf.py, test_capmap.py +3 | deterministic engineering calculations (no engine, no board). |
-| `lib/impedance` | signal-integrity (inferred) | transmission line field solution (2D cross-section) | test_impedance.py, test_board_setup.py +7 | controlled-impedance geometry (SPEC P5; V12, V18). |
+| `lib/impedance` | signal-integrity (inferred) | transmission line field solution (2D cross-section) | test_impedance.py, test_board_setup.py +8 | controlled-impedance geometry (SPEC P5; V12, V18). |
 | `lib/isotables` | requirements, safety (inferred) | spacing tables by working voltage (IPC-2221 / IEC 60664-1) | test_check_isolation.py, test_isolation_rules.py | IEC 60664-1 / IEC 62368-1 spacing requirements for check_isolation (#353). |
 | `lib/mlcc` | parts, thermal (inferred) | capacitance vs DC bias of class-II dielectrics | test_check_ratings.py, test_measured_cout.py +3 | effective capacitance of a ceramic capacitor at DC bias and temperature, and what kind of capacitor a board part is. |
 | `lib/netconn` | layout | copper connectivity graph | test_netlist_compare.py, test_pairlaunch.py +1 | per-net copper connectivity graph (tracks + vias + pads + zones). |

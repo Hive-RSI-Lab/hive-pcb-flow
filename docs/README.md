@@ -898,6 +898,11 @@ HTSSOP-32 stays `smd`. Parts marked `board_only`, `exclude_from_bom` or
   and no type at all is residue: only the part's drawing settles it.
 - `bom_cpl` classes a part by its pads where the attr contradicts them,
   and lists each one under `attr_mismatch` in its report (and on stderr).
+- `bom_cpl` also draws `fab/<board>_assembly.pdf` (`assembly_drawing.py`):
+  each side with refdes, pin 1 and polarity, hand-fitted parts shaded and DNP
+  lands crossed out, then a table of the parts that aren't machine-placed SMT.
+  `attest` names those parts in `assembly_drawing` when the drawing is missing
+  or shows an older board; it doesn't refuse.
 - `bom_cpl` holds the parts lists against every footprint on the board
   (#1775). A fitted part the position file lacks fails
   (`assembly_unplaced_smt`). It warns about a part with a number that is

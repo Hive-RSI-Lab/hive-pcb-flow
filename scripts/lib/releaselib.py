@@ -577,6 +577,37 @@ def _report_input(ws: Path, inp, by_name: dict) -> Path | None:
     return hits[0] if len(hits) == 1 else None
 
 
+def assembly_drawing_gap(ws: Path) -> dict | None:
+    """The parts somebody fits by hand or leaves off (BOM-full.csv classes
+    tht, hand_install, customer_supplied, select_on_test, dnp) when fab/ has
+    no assembly drawing of the board as it is now (#1638):
+    {"state": "missing" | "stale", "path", "refs"}. None when no such part is
+    on the board, or the drawing is current, or it is a PDF from another tool,
+    whose age can't be told. A warning, never a refusal."""
+    assembly_drawing = _import_script("assembly_drawing")
+    ws = Path(ws)
+    bom = ws / "fab" / "BOM-full.csv"
+    if not bom.is_file():
+        return None
+    refs = sorted((r for r, p in assembly_drawing.read_bom_full(bom).items()
+                   if p["cls"] in assembly_drawing.LISTED),
+                  key=assembly_drawing.natural)
+    if not refs:
+        return None
+    try:
+        data = load_state(ws)
+        pcb = ws / statelib.kind_path(
+            "pcb", data.get("board") or "", statelib.load_map(),
+            data.get("artifacts") or {}, ws)
+    except Exception:  # noqa: BLE001  (no state: no board to compare with)
+        return None
+    if not pcb.is_file():
+        return None
+    drawn = assembly_drawing.status(ws / "fab", pcb)
+    return {**drawn, "refs": refs} \
+        if drawn["state"] in ("missing", "stale") else None
+
+
 def stale_reports(ws: Path) -> list[dict]:
     """Every stamped report under reports/ (one carrying report_schema) that
     no longer describes the current tree (#1609): report_schema or

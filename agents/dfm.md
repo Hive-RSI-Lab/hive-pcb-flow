@@ -55,6 +55,12 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
    carries it never asks EasyEDA again. In `dfm_check` a fetch failure that
    is the run's only error reads as UNVERIFIED (status error, exit 2,
    `unverified` naming the parts), never as a failed board.
+   - `<board>_assembly.pdf` is the drawing for whoever fits the parts: pin 1,
+   polarity, hand-fitted parts shaded, DNP lands crossed out, and a table of
+   both. Look at it. `assembly_drawing.polarity_unknown` in the report lists the
+   polar parts it could only mark "?": say which way round each one goes in
+   its `refdes_notes` and rerun. Rerun after any board change too: attest
+   names a missing or older drawing.
    - Membership comes from `assembly_class` in canonical parts data
    (`smt_placed`, `tht`, `hand_install`, `off_board`, `dnp`, `customer_supplied`,
    `select_on_test`, `board_feature`), per-ref via `refdes_class` /

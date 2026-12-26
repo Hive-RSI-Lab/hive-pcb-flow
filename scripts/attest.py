@@ -27,7 +27,9 @@ Subcommands:
                never changes the answer.
   build and verify both name, in `stale_reports`, every stamped report
   under reports/ that no longer matches the current board, its constraints
-  or the checkers (a warning: it changes no exit code).
+  or the checkers (a warning: it changes no exit code). `assembly_drawing`
+  names the through-hole, hand-fitted and DNP parts when fab/ has no
+  assembly drawing of the current board (also a warning).
   disposition  Print the DERIVED release disposition (never hand-set):
                draft, engineering-validated, release-candidate, order-ready,
                ordered, built, bring-up-passed, derated, rework-required,
@@ -76,9 +78,12 @@ def _notes(ws: Path) -> dict:
     """The ledger notes plus stale_reports: stamped reports under reports/
     that no longer match the current board, constraints or checkers (#1609,
     releaselib.stale_reports). Named, never refused: regenerate or remove
-    them before the release package ships."""
+    them before the release package ships. And assembly_drawing: parts fitted
+    by hand or left off with no current drawing that says so (#1638)."""
     stale = releaselib.stale_reports(ws)
-    return {**_ledger_notes(ws), **({"stale_reports": stale} if stale else {})}
+    gap = releaselib.assembly_drawing_gap(ws)
+    return {**_ledger_notes(ws), **({"stale_reports": stale} if stale else {}),
+            **({"assembly_drawing": gap} if gap else {})}
 
 
 def _cause(ws: Path, problems: list[str]) -> dict:
