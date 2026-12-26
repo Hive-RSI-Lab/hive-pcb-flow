@@ -29,7 +29,11 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
    EVERY figure is `estimated: true` (transcribed headline prices, not a
    quote); the payload carries the authoritative quote URL - always present
    it alongside. Pass `--parts`: placed parts on both sides (`spec.both_sides`)
-   make it Standard PCBA, about twice the Economic price on a small order. `--vendor <id>` prices at another vendor's profile.
+   make it Standard PCBA, about twice the Economic price on a small order. If
+   requirements.md section 6 states a cost per board, pass it as `--target` with
+   `--qty` at the build quantity, and give each `cost_over_target` warning to the
+   person before they pay. Where the stated cost leaves the assembly out, read
+   the split in `per_board` instead. `--vendor <id>` prices at another vendor's profile.
 2. Recommend ONE row (cheapest that satisfies requirements; call out where
    +$N buys something real, e.g. ENIG for fine-pitch).
 3. `scripts/order_submit.py --pcb ... --quote <chosen>` - locates + hashes
