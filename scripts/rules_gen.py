@@ -25,10 +25,11 @@ expressible as a rule becomes a named DRC violation, so the standard DRC gate
          a fact, and a layer-scoped track_width rule per stripline layer
        - voltages / voltage_pairs -> named HV clearance rules from the IPC-2221
          table in check_creepage (T6 P5-3; carrier hand-authored these before)
-       - net classes wider than Default (the ones --pro writes, else those in
-         the .kicad_pro beside the board) -> one `A.hasNetclass` clearance
-         rule each, right after the baseline: the unconditioned floor would
-         otherwise win over every class clearance in KiCad (#1563)
+       - net classes wider than the fab floor, Default included (the ones
+         --pro writes, else those in the .kicad_pro beside the board) -> one
+         `A.hasNetclass` clearance rule each, right after the baseline: the
+         unconditioned floor would otherwise win over every class clearance
+         in KiCad (#1563)
      Baseline rules are emitted FIRST and per-net rules LAST: when two rules of the
      same constraint type match one item, the LATER rule wins (LEARNINGS [drc]), so
      the specific per-net rule overrides the generic floor.
@@ -1528,8 +1529,8 @@ _HV_CLASS_RE = re.compile(r"(^|_)HV_[0-9p]+mm$")
 
 def class_clearance_rules(classes: list[dict], cap: dict
                           ) -> tuple[list[Rule], list[dict]]:
-    """One clearance rule per net class wider than Default and the fab
-    floor (#1563). aiee_clearance_floor has no condition, and in KiCad a
+    """One clearance rule per net class wider than the fab floor, Default
+    included (#1563). aiee_clearance_floor has no condition, and in KiCad a
     matching custom rule wins outright: without these, every net class
     clearance in the .kicad_pro (0.2 mm on an LDO board's +5V/+3V3/GND
     over a 0.127 mm Default) was graded at the floor. `A.hasNetclass('X')`
@@ -1538,7 +1539,13 @@ def class_clearance_rules(classes: list[dict], cap: dict
     Inserted right after the baseline, so every design rule after it (a
     footprint waiver, an HV pair, a package rating) still wins.
 
-    A class at or under Default adds nothing Default nets do not get, and
+    Default counts as wider only above the clearance --pro itself gives it
+    (the row's own, raised for the router), which no designer asked for.
+    When it is, every other class above the floor needs its rule too, even
+    one at or under Default: hasNetclass('Default') does not match a net
+    in another class, so two such nets would still be graded at the floor.
+    When it is not, a class at or under Default adds nothing.
+
     rules_gen's own HV classes (HV_<c>mm, <class>_HV_<c>mm) are carried
     by their aiee_hv_* rules, which know the pair and land splits. A
     class only above the inner floor (the outer floor already covers it)
@@ -1552,6 +1559,9 @@ def class_clearance_rules(classes: list[dict], cap: dict
              if fabfloors.OUTER_CLEARANCE_KEY in cap else inner)
     default = next((float(c.get("clearance") or 0.0) for c in classes
                     if c.get("name") == "Default"), 0.0)
+    bar = max(inner, round(pro_classes({}, [], cap)[0]["clearance"], 4))
+    if default <= bar + 1e-9:
+        bar = max(default, inner)
     rows = []
     for c in classes:
         name = str(c.get("name") or "")
@@ -1559,16 +1569,17 @@ def class_clearance_rules(classes: list[dict], cap: dict
             clr = round(float(c.get("clearance") or 0.0), 4)
         except (TypeError, ValueError):
             continue
-        if (not name or name == "Default" or _HV_CLASS_RE.search(name)
+        if (not name or _HV_CLASS_RE.search(name)
                 or "'" in name or '"' in name or "\\" in name):
             continue
-        if clr <= max(default, inner) + 1e-9:
+        if clr <= bar + 1e-9:
             continue
         layer = None if clr > outer + 1e-9 else "inner"
         rows.append((clr, name, layer))
     rules, facts = [], []
     seen: set[str] = set()
-    for clr, name, layer in sorted(rows):
+    for clr, name, layer in sorted(
+            rows, key=lambda r: (r[0], r[1] != "Default", r[1])):
         rname = base = f"aiee_netclass_clr_{_safe(name) or 'class'}"
         k = 2
         while rname in seen:
