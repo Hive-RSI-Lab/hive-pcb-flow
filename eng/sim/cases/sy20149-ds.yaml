@@ -1,0 +1,90 @@
+id: sy20149-ds
+block: regulator
+title: "SY20149 buck, 5 V to 1.8 V, 2 A (the SY8089A1's 1 MHz sister)"
+doc: "Silergy DS_SY20149/A Rev. 1.0B"
+url: https://www.silergy.com/download/downloadFile?id=3158&type=product&ftype=note
+schematic: "p1 Fig 1"
+plot: "p5 (ripple at 2 A, start-up from enable), p6 (load step)"
+qualifies: >-
+  Oscilloscope plots in the maker's data sheet, with the schematic of the
+  typical circuit. No loop plot, so phase margin is not tested.
+group: hold
+# Here for the rule in tps563201-pmp21065.yaml. No second document with a load
+# step was found for the SY8089A1 itself, so its speed is tried on this chip: the
+# same maker, package and pin-out, and the same 0.2 to 2 A step at 5 V to 1.8 V,
+# with 1 MHz in place of 1.5 MHz. A hit here says nothing sure about the SY8089A1.
+# The plot read before: sy8089a1-ds, p6, 0.2 to 2 A. It shows no load edge; 0.2
+# A/us is taken for the fit, about as fast as its inductor current moves. That chip's
+# other plot, 0 to 1 A, asks for k = 0.28 with the same edge, so its two plots
+# do not agree on one speed to begin with.
+sheet:
+  read_first: {case: sy8089a1-ds, dip: 0.064, ovs: 0.073, slew: 2.0e+5}
+  # crossover / fsw
+  k_a: 0.158
+  k_b: {dip: 0.164, ovs: 0.151}
+  # edge, A/us: [dip, overshoot], V
+  at_tenth: {0.05: [0.0259, 0.0259], 0.12: [0.0471, 0.0471], 0.2: [0.0581, 0.0581], 0.5: [0.0717, 0.0717], 1: [0.0753, 0.0761], 2.5: [0.0771, 0.0771]}
+  a: {0.05: [0.0110, 0.0110], 0.12: [0.0233, 0.0233], 0.2: [0.0319, 0.0319], 0.5: [0.0477, 0.0479], 1: [0.0553, 0.0580], 2.5: [0.0573, 0.0659]}
+  b: {0.05: [0.0101, 0.0119], 0.12: [0.0218, 0.0250], 0.2: [0.0301, 0.0338], 0.5: [0.0458, 0.0499], 1: [0.0538, 0.0590], 2.5: [0.0561, 0.0664]}
+spec:
+  topology: buck
+  mpn: SY20149AAC
+  vin: 5
+  vout: 1.8
+  iout: 2
+  vref: 0.6
+  rtop: 200.0e3
+  rbot: 100.0e3
+  l: 2.2e-6
+  cout: 38.77e-6
+  fsw: 1000e3
+  ilim: 3.5
+  tss: 1.2e-3
+notes:
+  - >-
+    cout: Fig 1 gives 2 x 22 uF and no size or rating. Taken as 10 V X5R 0805,
+    as in sy8089a1-ds; the repo's generic curve then leaves 0.881 at 1.8 V. The
+    electrical table is taken with one 22 uF, and the plots do not say which
+    circuit they are of: Fig 1 is taken.
+  - >-
+    rc, cc and gm are left out, as a report on one of our boards leaves them
+    out: the bench then designs its own network for a crossover at fsw/10. The
+    22 pF across the upper resistor is left out too.
+  - >-
+    fsw and soft start are the sheet's typical values. For the current limit it
+    gives 3.5 A at least and 4.8 A at most: 3.5 A is taken, as for the SY8089A1.
+rows:
+  - key: dip
+    kind: step_dv
+    with: {iout: 2, i_lo: 0.2}
+    metric: step_dip
+    blind: 0.075318
+    scale: 1.8
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V (p6, 0.2 to 2 A)
+  - key: ovs
+    kind: step_dv
+    with: {iout: 2, i_lo: 0.2}
+    metric: step_ovs
+    blind: 0.076077
+    scale: 1.8
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its full-load
+      level, V (p6, 0.2 to 2 A)
+  - key: ripple
+    kind: ripple
+    with: {iout: 2, esr: 0.001}
+    metric: ripple
+    blind: 0.0017323
+    scale: 1.8
+    defn: >-
+      steady output ripple, peak to peak, without the switching spikes
+      (p5, 2 A), V
+  - key: t_ss
+    kind: t_start
+    metric: t_start
+    blind: 0.0010804
+    defn: >-
+      start-up: from the output starting to rise to 90 % of its final value, s
+      (p5, from enable)
