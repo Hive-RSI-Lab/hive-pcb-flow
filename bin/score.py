@@ -62,7 +62,7 @@ OFFLINE = {"HWDE_EASYEDA_OFFLINE": "1", "HWDE_STOCK_OFFLINE": "1"}
 PINS = {
     "core": "3a00c61bcecc33d9bffa04ac7865086e10ae6b05bc92a58d348c094ac6e95c50",
     "digits-v1": "dd32196281fb3dce6f50c183267563b9786ab8e2686bb55fa2110ef6ca6969b8",
-    "hwde-led-test": "cf886cbc5c7a1be705dd336d949405920d11a94c76582890debf821a0a891a33",
+    "hwde-led-test": "59fca924c04af3e1b097ca1049ff669fe6925fcd4b342bf951e534c90420b80d",
     "lite-main": "4af75f0d71412c840068b99aa2a9c87641a3676d9b0f2719735afeb094f54653",
     "minuet-v3": "d107e3f135275a96ef478ecd3352b45c666cfad29484e00eadca6693640fbbba",
     "oasis-v0-2": "0b01f0387bc1da1984fad95ff93bff7c05868deffda6646e8030fdc276c1f843",
@@ -94,10 +94,11 @@ def read_pin(path: Path) -> Pin:
 
 def _local_state(p: Path) -> bool:
     """KiCad's per-machine files (git-ignored): kicad-cli writes a .kicad_prl
-    beside any board it opens, and an editor leaves lock/autosave files. They
-    are not the design, so they stay out of the pin digest."""
+    beside any board it opens, and an editor leaves lock/autosave files. A
+    recorded gate leaves state.json.lock. They are not the design, so they stay
+    out of the pin digest."""
     n = p.name
-    return (n.endswith(".kicad_prl") or n.endswith(".lck")
+    return (n.endswith(".kicad_prl") or n.endswith((".lck", ".lock"))
             or n.startswith("_autosave-") or n == "fp-info-cache")
 
 

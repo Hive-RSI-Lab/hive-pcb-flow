@@ -4,6 +4,7 @@
  "commit": "",
  "dir": "boards/hwde-led-test",
  "design": [
+  "kicad/gen/drawing.py",
   "kicad/gen/root.py",
   "report/build.sh"
  ],

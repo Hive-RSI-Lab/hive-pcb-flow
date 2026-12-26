@@ -232,7 +232,7 @@ def test_digest_ignores_kicad_local_state(tmp_path):
     (tmp_path / "a.kicad_pcb").write_text("x", encoding="utf-8")
     before = score.files(tmp_path)
     for name in ("a.kicad_prl", "~a.kicad_pcb.lck", "_autosave-a.kicad_pcb",
-                 "fp-info-cache"):
+                 "state.json.lock", "fp-info-cache"):
         (tmp_path / name).write_text("local", encoding="utf-8")
     assert score.files(tmp_path) == before == ["a.kicad_pcb"]
 
