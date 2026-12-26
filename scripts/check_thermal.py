@@ -141,6 +141,17 @@ every entry on its net within REACH_MM; over budget is one warning per group
 more copper than the A_SAT_MM2 the reading credits, so its figure can't tell
 one layout from another.
 
+Necks (#2095). Copper the part reaches only through a strip under 3 mm wide
+counts through that strip's own resistance (length / (380 W/m-K x width x
+thickness)), not as if it touched the part, and a second heat source past
+the strip adds the rise its loss gives here. A neighbour on the part's own
+side of any neck stays with the shared-copper warning above. Same-net copper
+that no copper path joins to the part within reach counts for nothing. The
+facts give the strip (neck_width_mm, neck_length_mm, neck_at, neck_layer,
+neck_r_cw), the copper past it (area_past_neck_mm2) and the rise from each
+part there (neck_loss_c); an error names the strip to widen. lib/heatpath.py
+has the model.
+
 A heatsink's place on the board. A heatsink with side ("top" | "bottom") and
 rect ([x1, y1, x2, y2], board mm) is checked where it sits. On the side away
 from the part it cools through the board, so copper and the solder-mask
@@ -427,6 +438,7 @@ import check_silk  # noqa: E402
 import check_wicking  # noqa: E402
 import checklib  # noqa: E402
 import geom  # noqa: E402
+import heatpath  # noqa: E402
 import releaselib  # noqa: E402
 import thermal_load  # noqa: E402
 from checklib import CheckError, violation  # noqa: E402
@@ -439,6 +451,7 @@ DEFAULT_DT_C = 40.0
 VIA_PITCH_MM = 1.1           # recommended thermal-via pitch
 VIA_BENEFIT_CAP = 36         # array benefit flattens past ~36 vias
 VIA_CREDIT_MIN = 4           # 4+ layers: vias near the part before its planes count (module doc)
+NECK_MIN_SHARE = 0.02         # a neck that moves theta less isn't reported
 REACH_MM = (A_SAT_MM2 / math.pi) ** 0.5   # ~14.3 mm: heat spreads only so far
 K_CU_W_MK = 380.0            # copper thermal conductivity
 H_SPREAD_W_M2K = 10.0        # per face, still air: ~5 convection + ~5 radiation
@@ -926,7 +939,10 @@ def check_shared_copper(bg: geom.BoardGeom, judged):
                 if g["net"] == f["net"] and g["power_w"] > 0
                 and math.dist((x, y), at[g["ref"]][0]) <= REACH_MM}
         near[f["ref"]] = f["power_w"]
-        rise = sum(near.values()) * f["theta_ja"]
+        # a neighbour past a neck is in rise_c already, through the neck
+        rise = f["rise_c"] + f["theta_ja"] * sum(
+            w for r, w in near.items()
+            if r != f["ref"] and r not in f.get("neck_loss_c", {}))
         f["rise_shared_c"] = checklib.rnd(rise)
         if len(near) > 1 and rise > f["dt_allowed_c"] + 1e-6:
             groups.setdefault(frozenset(near), []).append(
@@ -1255,12 +1271,65 @@ def theta_2l_network(a_top: float, a_bot: float, r_vias: float,
     return 1.0 / (1.0 / top + 1.0 / (r_vias + theta_ja(a_bot, False)))
 
 
-def _connected_area(copper, seeds, reach) -> float:
-    """Area of the copper pieces within reach that touch any seed shape."""
-    local = copper.intersection(reach)
-    pieces = getattr(local, "geoms", [local])
-    return sum(g.area for g in pieces
-               if not g.is_empty and any(g.intersects(s) for s in seeds))
+def _area_for(theta: float, multilayer: bool) -> float:
+    """The copper area the calibrated curve gives `theta` for."""
+    t0, floor, tau = MODEL_ML if multilayer else MODEL_2L
+    return max(0.0, -tau * math.log((theta - floor) / (t0 - floor)))
+
+
+def _by_layer(pads, layers) -> dict:
+    return {lyr: [p.poly for p in pads if lyr in p.layers] for lyr in layers}
+
+
+def _connected_area(bg, net, layer, pads, seeds, reach, multilayer) -> float:
+    """What the net's copper on one layer is worth to `seeds` as area: the
+    pieces they touch within reach, less what a neck holds back (heatpath)."""
+    path = heatpath.solve(
+        {layer: bg.net_copper(net, layer).intersection(reach)},
+        {layer: _cu_mm(bg, layer)}, {layer: pads},
+        lambda a: theta_ja(min(A_SAT_MM2, a), multilayer),
+        home={layer: seeds})
+    return 0.0 if path is None else _area_for(path.theta, multilayer)
+
+
+def _cu_mm(bg, layer) -> float:
+    return bg.stackup.copper_thickness.get(layer) or DEFAULT_CU_MM
+
+
+def heat_path(bg, entry, reach, vias, drilled, multilayer, others=()):
+    """heatpath.solve over every layer of the entry's net. Its near vias put
+    the copper they land in on the other layers at the part; with none, the
+    copper under its pads is taken as touching it, as the screen always has."""
+    net, ref, layers = entry["net"], entry["ref"], bg.copper_layers
+    pads = _by_layer(bg.pads_of(net=net, ref=ref), layers)
+    home = dict(pads)
+    under = [p for polys in pads.values() for p in polys]
+    lands = [(v.poly, v.layers) for v in vias] + [
+        (p.poly, p.layers) for p in drilled]
+    for lyr in layers:
+        home[lyr] = pads[lyr] + ([s for s, on in lands if lyr in on]
+                                 if lands else under)
+    sources = {}
+    for e in others:
+        if (e.get("net") == net and e.get("ref") != ref
+                and float(e.get("power_w") or 0) > 0
+                and reach.contains(Point(part_region(bg, e["ref"])[0]))):
+            sources[e["ref"]] = _by_layer(
+                bg.pads_of(net=net, ref=e["ref"]), layers)
+    board_mm = bg.stackup.total_thickness or DEFAULT_BOARD_MM
+    gap = board_mm / max(1, len(layers) - 1)
+
+    def barrel(drill, a, b):
+        return via_r_cw(drill, gap * abs(layers.index(a) - layers.index(b)))
+    drills = [(v.poly, v.drill, v.layers) for v in bg.vias_of(net)
+              if v.poly.intersects(reach)]
+    drills += [(p.poly, min(p.drill), p.layers) for p in bg.pads_of(net=net)
+               if p.drill and len(p.layers) > 1 and p.poly.intersects(reach)]
+    return heatpath.solve(
+        {lyr: bg.net_copper(net, lyr).intersection(reach) for lyr in layers},
+        {lyr: _cu_mm(bg, lyr) for lyr in layers}, pads,
+        lambda a: theta_ja(min(A_SAT_MM2, a), multilayer), home=home,
+        drills=drills, barrel_r=barrel, sources=sources)
 
 
 def part_region(bg: geom.BoardGeom, ref: str):
@@ -1277,10 +1346,11 @@ def part_region(bg: geom.BoardGeom, ref: str):
 
 
 def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None,
-               waived=frozenset()):
+               waived=frozenset(), others=()):
     """(violations, facts) for one dissipating part; air_c is the air it
     sits in (the enclosure's, or ambient_c), None when unknown; waived holds
-    the refs whose switched-off via check a waiver covers."""
+    the refs whose switched-off via check a waiver covers; others are the
+    board's thermal entries, whose loss counts on copper past a neck."""
     ref = entry.get("ref")
     net = entry.get("net")
     if not ref or not net or "power_w" not in entry:
@@ -1305,7 +1375,6 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None,
     a_raw = sum(bg.net_copper(net, layer).intersection(reach).area
                 for layer in bg.copper_layers)
     a_eff = min(A_SAT_MM2, a_raw)
-    theta = theta_ja(a_eff, multilayer)
 
     # past A_SAT copper still helps (module doc): the spreading model's area
     # and theta, advice only - pass/fail keeps the clamped screen above
@@ -1334,6 +1403,12 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None,
                and region.contains(Point(p.center))]
     n_vias = len(vias) + len(drilled)
 
+    # copper the part reaches only through a narrow strip counts through the
+    # strip's resistance, and carries the loss of a part on its far side
+    path = heat_path(bg, entry, reach, vias, drilled, multilayer, others)
+    theta = theta_ja(a_eff, multilayer) if path is None else path.theta
+    neck_cw = theta - theta_ja(a_eff, multilayer)
+
     network = {}
     if not multilayer and len(bg.copper_layers) == 2:
         bot = next(lyr for lyr in bg.copper_layers if lyr != side)
@@ -1341,11 +1416,10 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None,
         r_vias = via_array_r_cw(
             [v.drill for v in vias] + [min(p.drill) for p in drilled], board_mm)
         seeds = [v.poly for v in vias] + [p.poly for p in drilled]
-        a_top = min(A_SAT_MM2, _connected_area(
-            bg.net_copper(net, side),
-            [p.poly for p in bg.pads_of(net=net, ref=ref)], reach))
-        a_bot = min(A_SAT_MM2, _connected_area(
-            bg.net_copper(net, bot), seeds, reach)) if seeds else 0.0
+        own = [p.poly for p in bg.pads_of(net=net, ref=ref)]
+        a_top = _connected_area(bg, net, side, own, own, reach, False)
+        a_bot = (_connected_area(bg, net, bot, [], seeds, reach, False)
+                 if seeds else 0.0)
         theta_net = theta_2l_network(a_top, a_bot, r_vias, min_bot=fp_area)
         best_drill = max([BEST_VIA_DRILL_MM] + [v.drill for v in vias]
                          + [min(p.drill) for p in drilled])
@@ -1424,7 +1498,16 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None,
                      airflow_lfm=checklib.rnd(lfm),
                      airflow_factor=checklib.rnd(af))
         theta *= af
-    rise = power * theta
+    copper_model = not (rated or slug or has_hs or datasheet)
+    # the loss of a part past a neck, at this part (a neighbour on the same
+    # side of it is thermal_shared_copper's)
+    far_loss = {}
+    if copper_model and path is not None:
+        far_loss = {e["ref"]: float(e["power_w"]) * path.shared[e["ref"]]
+                    * theta / path.theta
+                    for e in others if e.get("ref") in path.shared}
+    far_rise = sum(far_loss.values())
+    rise = power * theta + far_rise
 
     # copper alone bottoms out at theta_ja(A_SAT) (the clamp), NOT the model's
     # asymptotic floor - if the target is below that, only vias/planes reach it.
@@ -1445,7 +1528,6 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None,
         min_vias = min(VIA_BENEFIT_CAP,
                        max(4, math.ceil(fp_area / VIA_PITCH_MM ** 2)))
 
-    copper_model = not (rated or slug or has_hs or datasheet)
     # 4+ layers: a_eff sums the net's inner planes, which the part reaches
     # only through vias. Short of VIA_CREDIT_MIN (or a lower explicit floor,
     # but at least one) the screen also reads the part on its own side's
@@ -1457,11 +1539,10 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None,
     not_judged: list[str] = []
     side_facts = {}
     if bounded:
-        a_side = min(A_SAT_MM2, _connected_area(
-            bg.net_copper(net, side),
-            [p.poly for p in bg.pads_of(net=net, ref=ref)], reach))
+        own = [p.poly for p in bg.pads_of(net=net, ref=ref)]
+        a_side = _connected_area(bg, net, side, own, own, reach, True)
         theta_side = theta_ja(a_side, True) * af
-        rise_side = power * theta_side
+        rise_side = power * theta_side + far_rise
         # a small part's own copper can be its pads alone (a fraction of a mm2)
         side_mm2 = f"{a_side:.0f}" if a_side >= 10 else f"{a_side:.1f}"
         side_facts = {"planes_credited": credited,
@@ -1470,12 +1551,33 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None,
                       "theta_side_cw": checklib.rnd(theta_side),
                       "rise_side_c": checklib.rnd(rise_side),
                       "power_limit_side_w": checklib.rnd(
-                          dt / theta_side if theta_side > 0 else math.inf)}
+                          max(0.0, dt - far_rise) / theta_side if theta_side > 0 else math.inf)}
     side_note = ("" if credited else
                  f"; only {n_vias} via(s) near it reach the {net} planes "
                  f"(the screen credits them from {credit_vias}), and on its "
                  f"own {side} copper ({side_mm2} mm2) it rises "
                  f"~{rise_side:.0f} C")
+
+    neck_facts, neck_where, neck_fix = {}, "", ""
+    if copper_model and path is not None and path.neck and (
+            neck_cw > NECK_MIN_SHARE * theta or far_rise > 0):
+        n = path.neck
+        x, y = n["at"]
+        neck_facts = {"neck_width_mm": checklib.rnd(n["width_mm"]),
+                      "neck_length_mm": checklib.rnd(n["length_mm"]),
+                      "neck_at": [checklib.rnd(x), checklib.rnd(y)],
+                      "neck_layer": n["layer"],
+                      "neck_r_cw": checklib.rnd(n["r_cw"]),
+                      "area_past_neck_mm2": checklib.rnd(path.far_mm2)}
+        strip = (f"{n['width_mm']:.2f} mm strip at {x:.1f}, {y:.1f} "
+                 f"({n['layer']})")
+        neck_where = (f", {min(path.far_mm2, a_raw):.0f} mm2 of it past the "
+                      f"{strip}")
+        neck_fix = f"widen the {strip}: copper past it hardly helps"
+        if far_loss:
+            neck_facts["neck_loss_c"] = {r: checklib.rnd(c)
+                                         for r, c in far_loss.items()}
+            neck_where += ", which " + ", ".join(sorted(far_loss)) + " heats"
 
     def grow_hint(theta_big: float, what: str) -> str:
         """', or grow ...' when copper past the screen's 1 in^2 would meet
@@ -1504,7 +1606,11 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None,
                       "datasheet theta_JA (theta_ja_c_w with theta_source), "
                       "or add a heatsink or forced air") + grow_hint(
                 spread["theta"](spread["sat_mm2"]), f"the {net} pour")
-        where = f"into {a_eff:.0f} mm2 of {net} copper"
+        if neck_fix and not need_vias:
+            remedy = neck_fix
+        elif neck_fix:
+            remedy = f"{neck_fix}; then {remedy}"
+        where = f"into {a_eff:.0f} mm2 of {net} copper{neck_where}"
         if rated:
             r = entry["rating"]
             where = (f"by its own rating ({float(r['rise_c']):.0f} C at "
@@ -1530,7 +1636,7 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None,
         elif network:
             where = (f"through {network['area_top_mm2']:.0f} mm2 top + "
                      f"{network['area_bottom_mm2']:.0f} mm2 back {net} copper "
-                     f"and {n_vias} thermal via(s)")
+                     f"and {n_vias} thermal via(s){neck_where}")
             best = network["theta_best_2l_cw"] * af
             if power * best > dt + 1e-6:
                 remedy = (f"even the best 2-layer case ({VIA_BENEFIT_CAP} vias "
@@ -1542,6 +1648,8 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None,
                 remedy = f"add thermal vias into a back-side {net} pour"
             else:
                 remedy = f"grow the top and back {net} pours"
+            if neck_fix:
+                remedy = f"{neck_fix}; then {remedy}"
         if lfm > 0:
             where += f" at {lfm:.0f} LFM"
         violations.append(violation(
@@ -1592,32 +1700,33 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None,
             f"via(s), want >= {min_vias}", SCRIPT, kind="thermal_vias",
             vias=n_vias, required=min_vias, power_w=power))
 
-    power_limit = dt / theta if theta > 0 else math.inf
+    power_limit = (max(0.0, dt - far_rise) / theta if theta > 0
+                   else math.inf)
     if "power_max_w" in entry:
         pmax = _num(entry, "power_max_w", f"thermal {ref}")
-        extra["rise_max_c"] = checklib.rnd(pmax * theta)
+        extra["rise_max_c"] = checklib.rnd(pmax * theta + far_rise)
         if not credited:
-            extra["rise_max_side_c"] = checklib.rnd(pmax * theta_side)
+            extra["rise_max_side_c"] = checklib.rnd(pmax * theta_side + far_rise)
         gov = str(entry.get("governor", "")).strip()
         if gov:
             extra["governor"] = gov
-        elif pmax * theta > dt + 1e-6:
+        elif pmax * theta + far_rise > dt + 1e-6:
             side_limit = ("" if credited else
-                          f"; ~{dt / theta_side:.1f} W on its own {side} "
+                          f"; ~{max(0.0, dt - far_rise) / theta_side:.1f} W on its own {side} "
                           f"copper, with only {n_vias} via(s) to the planes")
             violations.append(violation(
                 SCRIPT, "warning", (cx, cy), side, net, [ref],
                 f"{ref} at its continuous maximum ({pmax:g} W) rises "
-                f"~{pmax * theta:.0f} C, over the {dt:.0f} C allowed: it "
+                f"~{pmax * theta + far_rise:.0f} C, over the {dt:.0f} C allowed: it "
                 f"needs a limit in firmware holding it under "
                 f"~{power_limit:.1f} W{side_limit} (name it in governor)",
                 SCRIPT, kind="thermal_governor", power_max_w=pmax,
                 power_limit_w=checklib.rnd(power_limit)))
-        elif not credited and pmax * theta_side > dt + 1e-6:
+        elif not credited and pmax * theta_side + far_rise > dt + 1e-6:
             not_judged.append(
                 f"{ref}: at its continuous maximum ({pmax:g} W) it rises "
-                f"~{pmax * theta:.0f} C with the {net} planes credited, "
-                f"~{pmax * theta_side:.0f} C on its own {side} copper, "
+                f"~{pmax * theta + far_rise:.0f} C with the {net} planes credited, "
+                f"~{pmax * theta_side + far_rise:.0f} C on its own {side} copper, "
                 f"against {dt:.0f} C allowed; with {n_vias} via(s) near it "
                 "the screen can't tell whether it needs a limit in firmware "
                 f"(add >= {credit_vias} vias to the planes, or name one in "
@@ -1632,6 +1741,7 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None,
              "theta_ja": checklib.rnd(theta), "rise_c": checklib.rnd(rise), "dt_allowed_c": dt,
              "vias_near_part": n_vias, "multilayer": multilayer, **network,
              **(spread_facts if copper_model else {}), **side_facts,
+             **neck_facts,
              **({"min_vias": min_vias} if explicit else {}), **extra}
     if not_judged:
         facts["not_judged"] = not_judged
@@ -2369,7 +2479,7 @@ def run(argv=None):
         encoding="utf-8")) if entries else None
     judged = []
     for entry in entries:
-        vs, facts = check_part(bg, entry, air_c, waived)
+        vs, facts = check_part(bg, entry, air_c, waived, entries)
         violations.extend(vs)
         vs, pad_facts = check_in_pad_vias(bg, entry)
         facts.update(pad_facts)
