@@ -348,10 +348,17 @@ def test_a_wired_hole_has_a_pin_to_wire_from(tmp_path):
 
 def test_a_diode_with_numbered_pins_takes_its_anode_from_the_plan(tmp_path):
     d = {"D1": ("Connector_Generic:Conn_01x02", "BZT52C12", {"1": "SIG", "2": "GND"})}
-    with pytest.raises(sd.PlanError, match="anode="):
+    with pytest.raises(sd.PlanError, match="p.anodes"):
         _spares(tmp_path, '    s.put("D1", (0, 0), kind="zener")\n', **d)
     plan = _spares(tmp_path, '    s.put("D1", (0, 0), kind="zener", anode="2")\n', **d)
     assert plan.sections["x"].parts[0].start.net.name() == "GND"
+
+
+@pytest.mark.parametrize("value, kind", [("SMBJ15A", "zener"), ("SMF5.0A", "zener"), ("SMBJ26CA", "tvs")])
+def test_a_surge_diode_that_clamps_one_way_is_drawn_that_way(tmp_path, value, kind):
+    d = dict(D1=("Connector_Generic:Conn_01x02", value, {"1": "SIG", "2": "GND"}))
+    plan = _spares(tmp_path, '    p.anodes(D1="2")\n    s.bank((0, 0), ["D1"])\n', **d)
+    assert (plan.sections["x"].parts[0].kind, plan.sections["x"].parts[0].start.net.name()) == (kind, "GND")
 
 
 def test_names_that_touch_are_named(tmp_path):

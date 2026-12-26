@@ -539,12 +539,14 @@ class Section:
         sym = self._sym(ref)
         at = pt(at)
         kind = kind or guess_kind(sym, len(sym.pins) - self.plan.spare(sym))
+        if kind == "tvs" and ONE_WAY.search(f"{sym.value} {sym.lib_id}".upper()):
+            kind = "zener"
         if half is not None:
             if kind not in THREE_PIN:
                 raise PlanError(f"{ref}: half= is for a pair of transistors; say kind= " + "/".join(THREE_PIN))
             return self._put_three(sym, at, dir, pin, kind, text, flip, half.split())
         if kind in TWO_PIN:
-            return self._put_two(sym, at, dir, pin, kind, text, anode)
+            return self._put_two(sym, at, dir, pin, kind, text, anode or self.plan.anode_pins.get(sym.ref))
         if kind in THREE_PIN:
             return self._put_three(sym, at, dir, pin, kind, text, flip)
         if kind == "tp":
@@ -1402,11 +1404,14 @@ def two_ends(sym, kind, anode=None):
             return a, k
         if kind != "tvs" and kind != "cp":
             raise PlanError(f"{sym.ref}: can't tell its anode from its cathode ({', '.join(up)}): "
-                            "read which it is in the datasheet and say anode='2'")
+                            f"read which it is in the datasheet and say p.anodes({sym.ref}='2')")
     order = sorted(ps, key=lambda p: (len(p.num), p.num))
     first = order[0]
     second = next((p for p in order[1:]), None)
     return first, second
+
+
+ONE_WAY = re.compile(r"\bSM[ABCDF]J?\d+(\.\d+)?A\b")      # SMBJ15A clamps one way, SMBJ15CA both
 
 
 def guess_kind(sym, n=None) -> str:
@@ -1433,7 +1438,7 @@ def guess_kind(sym, n=None) -> str:
                 return "schottky"
         return k
     if pre in ("Q", "M", "T") and {"G", "D", "S"} <= names:
-        return "pmos" if re.search(r"P-?CH|PMOS|AO3401|SI2301|DMP|FDN340P|BSS84|IRLML6402|P-MOS", words) else "nmos"
+        return "pmos" if re.search(r"P-?CH|PMOS|AO3401|SI2301|DMP|FDN\d+P|BSS84|IRLML6402|P-MOS", words) else "nmos"
     if pre in ("Q", "T") and {"B", "C", "E"} <= names:
         return "pnp" if re.search(r"PNP|3906|BC807|BC85[678]|SS8550|S8550", words) else "npn"
     return "ic"
@@ -1459,6 +1464,7 @@ class Plan:
         self.todo: list[str] = []                # what a draft still lacks
         self.over = ""                           # what would put it on the next smaller paper
         self.aux: Section | None = None
+        self.anode_pins: dict[str, str] = {}
         dup = len([s for s in sheet.syms if not s.is_power]) - len(self.syms)
         if dup:
             raise PlanError(f"{dup} parts share a reference: annotate the sheet first")
@@ -1483,6 +1489,11 @@ class Plan:
         """How the boxes sit: each row is a list of section names, left to
         right; a tuple inside a row is a stack, top to bottom."""
         self.order = [list(r) for r in rows]
+
+    def anodes(self, **pins):
+        """p.anodes(D1="2"): which pin is the anode, for diodes whose symbols
+        only number them, wherever they are drawn (put, bank or chain)."""
+        self.anode_pins.update({k: str(v) for k, v in pins.items()})
 
     # ---- used by sections
 
