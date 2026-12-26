@@ -167,7 +167,7 @@ _MARGIN = {
     ("buck", "loop_pm_deg"): "; read up to 29 deg high on measured boards, "
                              "8 with the chip's own slope ramp: want 90",
     ("boost", "loop_pm_deg"): "; the boost loop missed its measurement by "
-                              "27 to 49 deg on two of four boards, both "
+                              "27 to 49 deg on three of five boards, all "
                               "TPS55340: measure it",
     ("boost", "step_dip"): _BOOST_STEP,
     ("boost", "step_ovs"): _BOOST_STEP,
@@ -653,9 +653,9 @@ def bench(p: dict) -> dict:
             b["want"] = {"min": WANT_BUCK_PM}
         elif top == "boost" and b["measure"] == "loop_pm_deg":
             b["no_pass"] = ("the model's boost loop is not proven (27 to 49 "
-                            "deg too low and 1.4 to 2.2 times too fast on two "
-                            "of four measured boards, both TPS55340): measure "
-                            "the loop")
+                            "deg too low and 1.4 to 7.8 times too fast on "
+                            "three of five measured boards, all TPS55340): "
+                            "measure the loop")
         elif top == "boost" and b["measure"] in ("step_dip", "step_ovs"):
             b["want"] = {"max": f"({dv})/{BOOST_STEP:g}"}
         if top != "ldo" and own_loop and b["measure"] == "loop_pm_deg":

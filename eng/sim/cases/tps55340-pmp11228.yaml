@@ -84,22 +84,55 @@ notes:
     least one is outside with 15. Then a report uses it for this chip. In any
     other case it is dropped, and the 50 mA plot being close to the block's
     edge is no excuse.
+  - >-
+    Read afterwards, off the picture's pixels. The curves cross 0 dB at 380 and
+    815 Hz with 125.5 and 129 deg; the report prints 376.6 and 814.5 Hz, 124.9
+    and 129.1 deg beside them. `read` on a crossover is 0.2 dB of gain.
 rows:
   - key: fc_100ma
     kind: loop_fc
     metric: loop_fc_hz
+    err: 2.6156
+    cause: >-
+      The chip, a third time: the plot has the block's shape and less gain.
+      Near the crossover the block is about 7.5 dB too high at 100 mA and 10
+      at 50 mA, and the curve is so flat there (7 to 9 dB a decade) that this
+      moves the crossover a long way. 27.5 mOhm takes off about 5 dB: 1334 Hz
+      and 109.9 deg at 100 mA, 1356 Hz and 109.6 deg at 50 mA, all four still
+      outside, so it was dropped by the rule above. No one current sense gain
+      fits both loads: the board's gain falls 2.4 dB from 100 to 50 mA and the
+      block's stays put. Why is not known.
+    meas: 815
+    read: 50
     blind: 2946.7
     defn: >-
       0 dB crossover frequency of the measured loop gain, Hz
   - key: pm_100ma
     kind: loop_pm
     metric: loop_pm_deg
+    err: -44.393
+    cause: >-
+      The chip, a third time: the plot has the block's shape and less gain.
+      Near the crossover the block is about 7.5 dB too high at 100 mA and 10
+      at 50 mA, and the curve is so flat there (7 to 9 dB a decade) that this
+      moves the crossover a long way. 27.5 mOhm takes off about 5 dB: 1334 Hz
+      and 109.9 deg at 100 mA, 1356 Hz and 109.6 deg at 50 mA, all four still
+      outside, so it was dropped by the rule above. No one current sense gain
+      fits both loads: the board's gain falls 2.4 dB from 100 to 50 mA and the
+      block's stays put. Why is not known.
+    meas: 129
+    read: 1.5
     blind: 84.607
     defn: >-
       phase margin at that crossover, degrees
   - key: gm_100ma
     kind: loop_gm
     metric: loop_gm_db
+    cause: >-
+      not scored: the phase comes down to 3 deg near 39 kHz and turns back up,
+      so it never reaches zero inside the plot. By the rule above that is no
+      number.
+    meas: null
     blind: 24.956
     defn: >-
       gain margin where the phase margin reaches zero, dB
@@ -107,6 +140,18 @@ rows:
     kind: loop_fc
     with: {iout: 0.05}
     metric: loop_fc_hz
+    err: 6.8304
+    cause: >-
+      The chip, a third time: the plot has the block's shape and less gain.
+      Near the crossover the block is about 7.5 dB too high at 100 mA and 10
+      at 50 mA, and the curve is so flat there (7 to 9 dB a decade) that this
+      moves the crossover a long way. 27.5 mOhm takes off about 5 dB: 1334 Hz
+      and 109.9 deg at 100 mA, 1356 Hz and 109.6 deg at 50 mA, all four still
+      outside, so it was dropped by the rule above. No one current sense gain
+      fits both loads: the board's gain falls 2.4 dB from 100 to 50 mA and the
+      block's stays put. Why is not known.
+    meas: 380
+    read: 25
     blind: 2975.5
     defn: >-
       0 dB crossover frequency of the measured loop gain, Hz
@@ -114,6 +159,18 @@ rows:
     kind: loop_pm
     with: {iout: 0.05}
     metric: loop_pm_deg
+    err: -40.904
+    cause: >-
+      The chip, a third time: the plot has the block's shape and less gain.
+      Near the crossover the block is about 7.5 dB too high at 100 mA and 10
+      at 50 mA, and the curve is so flat there (7 to 9 dB a decade) that this
+      moves the crossover a long way. 27.5 mOhm takes off about 5 dB: 1334 Hz
+      and 109.9 deg at 100 mA, 1356 Hz and 109.6 deg at 50 mA, all four still
+      outside, so it was dropped by the rule above. No one current sense gain
+      fits both loads: the board's gain falls 2.4 dB from 100 to 50 mA and the
+      block's stays put. Why is not known.
+    meas: 125.5
+    read: 1.5
     blind: 84.596
     defn: >-
       phase margin at that crossover, degrees
@@ -121,6 +178,11 @@ rows:
     kind: loop_gm
     with: {iout: 0.05}
     metric: loop_gm_db
+    cause: >-
+      not scored: the phase comes down to 3 deg near 39 kHz and turns back up,
+      so it never reaches zero inside the plot. By the rule above that is no
+      number.
+    meas: null
     blind: 25.899
     defn: >-
       gain margin where the phase margin reaches zero, dB
