@@ -8,25 +8,27 @@ applies:
 rule:
   enforced_by: null
   input_trace: as short as possible, detector capacitor to amplifier pin
-  guard_potential: the amplifier's other input, or ground when that input is grounded
+  guard_potential: 'inverting stage: the low-impedance reference on the noninverting input, or ground when that input is grounded; noninverting stage: a follower that tracks the input'
   guard_extent: from the source to the input pin and to the middle of the feedback parts, on both sides of the trace, on the next layer, joined by vias
   solder_mask: none over the guard and the input trace
-  constraints_keys: 'si.victims, with the input net set to "analog", so check_si judges crosstalk onto it'
+  constraints_keys: 'si.victims, with the input net set to "analog", so check_si judges crosstalk onto it from same-layer tracks of the nets it classes as fast or si.nets declares'
 prose: >
-  The input of a charge amplifier or a transimpedance amplifier with megohms of
-  feedback is the most sensitive net on the board. Leakage from the bias net
-  adds current, and a switching net next to it couples charge through stray
-  capacitance: 1 fF from a 5 V edge is 5 fC, about 31,000 electrons. Keep the
-  trace as short as possible and put it on one layer. Ring it with a guard at
-  its own potential, driven from low impedance, from the source all the way to
-  the pin. In an inverting stage the guard also runs to the middle of the
-  feedback parts, because their input end is the same net. Leave solder mask off
-  the guard, repeat the guard on the next layer, and fence it with vias. Keep
-  every other potential as far away as possible, above all the detector bias,
-  which also needs its own creepage distance. Keep switching converters, clocks
-  and digital lines away. Name the input net as an analog victim in
-  constraints.json so that check_si judges the coupling onto it. The feedback
-  resistor's own body is part of the guarded area.
+  The input of a charge amplifier or a transimpedance amplifier with megohms
+  of feedback is the most sensitive net on the board. Leakage from the bias
+  net adds current, and a switching net next to it couples charge through
+  stray capacitance: 1 fF from a 5 V edge is 5 fC, about 31,000 electrons.
+  Keep the trace short and on one layer. Ring it with a guard at its own
+  potential, driven from low impedance, from the source all the way to the
+  pin. In an inverting stage the guard also runs to the middle of the feedback
+  parts: the input half of each body is inside it, the output half outside.
+  Leave solder mask off the guard, repeat the guard on the next layer, and
+  fence it with vias. Keep every potential except the guard and ground as far
+  away as possible, above all the detector bias, which also needs its own
+  creepage distance. Keep converters, clocks and digital lines away. Name the
+  input net as an analog victim in constraints.json, so that check_si judges
+  crosstalk from clock and data tracks beside it on the same layer, against 1%
+  of their swing. It doesn't know a converter's switch node unless si.nets
+  declares it, and it doesn't work out femtocoulombs, so check those by hand.
 sources:
   - file: reference/knowledge/sources/opa928.pdf
     page: 42
@@ -34,13 +36,21 @@ sources:
     note: >
       Shortest input traces; guard from the source to the input pin and, for an
       inverting stage, to the middle of the feedback components; no solder mask over it;
-      guard on the next layer with a via fence; other potentials as far away as
-      possible.
+      guard on the next layer with a via fence; potentials other than guard and ground
+      as far away as possible.
   - file: reference/knowledge/sources/opa928.pdf
     page: 43
     section: "fig 7-22, layout example"
     note: >
-      The guard drawn round the input net and its feedback parts.
+      The guard drawn round the input net and under the input half of CF and RF,
+      ending at mid-body.
+  - file: reference/knowledge/sources/opa928.pdf
+    page: 28
+    section: "7.1.2 Guarding Considerations"
+    note: >
+      Inverting: tie the guard to ground or to the low-impedance reference on the
+      noninverting input. Noninverting: drive it with a voltage follower that tracks
+      the input.
 status: draft
 origin: issue:2099
 level: topology
