@@ -217,6 +217,9 @@ Consumers per key (script -> phase):
   // check_diffpair (P8), rules_gen gap rules (P5), route_critical (P7).
   // Omit entirely to auto-discover pairs by name suffix (_P/_N, DP/DM,
   // D+/D-); an EXPLICIT empty list disables the check.
+  // The router finds a pair by the end of its two names: _P/_N, P/N, DP/DM,
+  // +/- or _t/_c. constraints_lint fails any other pair (CANH/CANL,
+  // CLK_ACP/CLK_ACM) and gives names that work (pair_name_unroutable)
   "diff_pairs": [{
     "p": "/USB_DP", "n": "/USB_DM", "base": "USB",
     "impedance_ohm": 90,             // differential target

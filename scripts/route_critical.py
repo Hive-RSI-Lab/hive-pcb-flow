@@ -184,6 +184,7 @@ import impedance as imp  # noqa: E402
 import kc  # noqa: E402
 import check_kelvin  # noqa: E402  (#1043 sense_walk / _pad_named)
 import sense_mark  # noqa: E402  (#1077 mark_areas)
+import krt_pairs  # noqa: E402  (#1712 which names KRT pairs)
 import mazeroute  # noqa: E402  (#1043 sense lines)
 import pairlaunch  # noqa: E402  (#546 pair stubs a coupled router can launch from)
 import route_edit  # noqa: E402  (width normalization ops)
@@ -1628,7 +1629,9 @@ def run_krt(krt_dir: Path, script: str, staged: Path, out: Path,
 def _pair_outcome(summary: dict, p: str, n: str) -> tuple[bool, str]:
     """(routed_as_coupled_pair, reason) from a route_diff JSON_SUMMARY."""
     for rep in summary.get("pair_reports", []) or []:
-        if rep.get("p_net") == p and rep.get("n_net") == n:
+        # KRT calls the net ending in P, + or t the positive one; the
+        # constraints may name the two the other way round
+        if {rep.get("p_net"), rep.get("n_net")} == {p, n}:
             if rep.get("outcome") == "coupled" and \
                     rep.get("pair") in (summary.get("routed_diff_pairs") or []):
                 return True, "coupled"
@@ -1973,10 +1976,10 @@ def route_diff_item(ctx: dict, spec: dict) -> tuple[dict | None, dict | None]:
         if last_reason == "fanout-self-overlap":
             hint += pair_pinch(bg, p, n, floors["clearance"])
         if last_reason == "pair-not-detected":
-            hint += ("; KRT pairs nets by the end of their names (_P/_N, "
-                     "P/N, DP/DM, +/-) and does not pair these two: rename "
-                     "them (CAN_P/CAN_N), or lay both with route_edit.py "
-                     "route_group")
+            hint += (f"; KRT pairs nets by the end of their names "
+                     f"({krt_pairs.FORMS}) and does not pair these two: "
+                     f"{krt_pairs.advice(p, n)}, or lay both with "
+                     f"route_edit.py route_group")
         return None, violation(
             SCRIPT, "error", None, None, p, [],
             f"critical diff pair {p}/{n} failed to route as a coupled pair "
