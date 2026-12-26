@@ -352,3 +352,52 @@ def test_a_diode_with_numbered_pins_takes_its_anode_from_the_plan(tmp_path):
         _spares(tmp_path, '    s.put("D1", (0, 0), kind="zener")\n', **d)
     plan = _spares(tmp_path, '    s.put("D1", (0, 0), kind="zener", anode="2")\n', **d)
     assert plan.sections["x"].parts[0].start.net.name() == "GND"
+
+
+def test_names_that_touch_are_named(tmp_path):
+    plan = _load(tmp_path, PLAN)
+    sec = plan.sections["div"]
+    r1 = next(pl for pl in sec.parts if pl.sym.ref == "R1")
+    x, y, just = r1.fields["Value"]
+    w = sd.text_w(r1.sym.value)
+    r2 = next(pl for pl in sec.parts if pl.sym.ref == "R2")
+    r2.fields["Reference"] = (x + w + 0.2, y, just)
+    assert [m for m in plan.lint() if "touches" in m]
+
+
+def test_a_plain_name_joins_a_sheet_label_drawn_elsewhere(tmp_path):
+    s = schlib.Sheet("two")
+    for i, ref in enumerate(("R1", "R2")):
+        s.add_component("Device:R", ref, "1k", (76.2 + 25.4 * i, 76.2))
+        s.wire_pins(ref, {"1": "SW", "2": "GND"})
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    path = s.save(tmp_path, readable=False)
+    text = path.read_text(encoding="utf-8")
+    k = text.index('(label "SW"')
+    path.write_text(text[:k] + text[k:].replace('(label "SW"', '(hierarchical_label "SW" (shape input)', 1), encoding="utf-8")
+    both = """
+def draw(p):
+    s = p.section("a", "1  One")
+    s.label(s.put("R1", (0, 0), pin="1").start, "left")
+    s = p.section("b", "2  Two")
+    s.put("R2", (0, 0), pin="1")
+"""
+    plan = sd.load(path, _plan(tmp_path, both))
+    kinds = {k: [lb["kind"] for lb in s.labels] for k, s in plan.sections.items()}
+    assert kinds["a"] == ["hierarchical_label"] and kinds["b"] == ["label"]
+
+
+def test_a_button_with_two_pins_joined_to_nothing_is_still_a_button(tmp_path):
+    s = schlib.Sheet("btn")
+    s.add_component("Connector_Generic:Conn_01x04", "SW1", "BOOT", (76.2, 76.2))
+    s.wire_pins("SW1", {"1": "EN", "2": "NC", "3": "NC", "4": "GND"})
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    path = s.save(tmp_path, readable=False)
+    plan = sd.load(path, _plan(tmp_path, """
+def draw(p):
+    s = p.section("x", "1  Button")
+    s.put("SW1", (0, 0), kind="sw")
+"""))
+    sw = plan.sections["x"].parts[0]
+    assert {sw.start.net.name(), sw.end.net.name()} == {"EN", "GND"}
+    assert plan.lint() == []

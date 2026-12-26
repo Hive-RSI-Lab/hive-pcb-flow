@@ -562,15 +562,17 @@ class Section:
         first, second = two_ends(sym, kind, anode)
         if len(sym.pins) > 2 and not self.plan.spare(sym):   # a 4-pin button: pins 1 and 2 may be the same end
             n = self.plan.net_of(sym, first)
-            second = next((p for p in sym.pins if self.plan.net_of(sym, p) is not n), second)
+            second = next((p for p in sym.pins if self.plan.net_of(sym, p) not in (n, None)), second)
         graphics, body = TWO_PIN[kind]
         base = _two(body)
         pins = [(first, *base[0]), (second, *base[1])]
         extra = [p for p in sym.pins if p is not first and p is not second]
+        bare = [p for p in extra if self.plan.net_of(sym, p) is None]
         for p in extra:       # a pin that repeats an end (a 4-pin button) sits on that end
             n = self.plan.net_of(sym, p)
-            if n is None and len(extra) == 1:     # joined to nothing: a stub at the side, with its cross
-                pins.append((p, -3.81, 0, 0, 2.54))
+            if n is None and len(bare) <= 2:      # joined to nothing: a stub at the side, with its cross
+                y = 0 if len(bare) == 1 else 1.27 if p is bare[0] else -1.27
+                pins.append((p, -3.81, y, 0, 2.54))
                 continue
             end = 0 if n is self.plan.net_of(sym, first) else 1
             if n is None or (end == 1 and n is not self.plan.net_of(sym, second)):
@@ -921,6 +923,11 @@ class Section:
         last = pts[-1]
         return Pt(last.x, last.y, net, last.dir)
 
+    @staticmethod
+    def _plain_too(net, name) -> bool:
+        """Does this sheet write the net's page name as a plain name as well?"""
+        return bool(net.hiers) and name in net.plain_too
+
     def label(self, at, side="right", stub=None, net=None) -> Pt:
         """This net's name, written over a stub that runs out from the point."""
         at = pt(at)
@@ -928,6 +935,9 @@ class Section:
         if n is None:
             raise PlanError(f"label at {at}: this point's net isn't known; start from a pin")
         kind, name, shape = self.plan.tag(n)
+        if kind == "hierarchical_label" and self._plain_too(n, name) and any(
+                lb["net"] is n and lb["kind"] == kind for s in self.plan.sections.values() for lb in s.labels):
+            kind = "label"                       # one flag to the other pages, plain names for the rest
         dx, dy = DIRS[side]
         if kind in ("power",):
             return self.power(at if not stub else self.wire(at, at.out(stub)), side)
@@ -986,6 +996,8 @@ class Section:
         if at.net is None:
             raise PlanError(f"name at {at}: this point's net isn't known")
         kind, name, shape = self.plan.tag(at.net)
+        if self._plain_too(at.net, name):
+            kind = "label"
         if kind != "label":
             raise PlanError(f"{name} is a {kind.replace('_', ' ')}: use label()")
         self.ends.add(cell(at))
@@ -1643,6 +1655,8 @@ class Plan:
                     c = row[len(row) // 2] if net.low else (over or row)[0]
                     sec.powers.append(dict(net=net, proto=net.power[0], c=c, side="down" if net.low else "up"))
                     continue
+                if kind == "hierarchical_label" and any(k == kind for _s, h, _m in items for k, _nm, _t in h["tags"]):
+                    kind = "label"               # the sheet label is drawn elsewhere: a plain name joins it
                 if kind == "hierarchical_label":
                     where = ", ".join(f"{pl.sym.ref}.{plain(p.name) or p.num}" for pl, p, _x in g["pins"][:4])
                     raise PlanError(f"section {sec.key}: the wire at {where} is on {name} but nothing on it says so: "
@@ -1836,6 +1850,8 @@ class Plan:
                 for _k2, w2, b2 in words[i + 1:]:
                     if hit(b, b2, 0.25):
                         out.append(f"{s.key}: {w} is on {w2}")
+                    elif w.split()[:1] != w2.split()[:1] and hit((b[0] - 0.4, b[1], b[2] + 0.4, b[3]), b2, 0.02):
+                        out.append(f"{s.key}: {w} touches {w2}: leave a gap")
                 for k2, w2, b2 in solid:
                     if hit(b, b2, 0.25):
                         out.append(f"{s.key}: {w} is on {k2} {w2}")
