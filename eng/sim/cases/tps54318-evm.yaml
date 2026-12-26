@@ -17,6 +17,8 @@ group: hold
 # this ramp and with the assumed one. The published ramp is the nearer one if
 # the plot reads below 57.8 deg, the assumed one above 62.3; between the two the
 # averaged block and the stepped circuit disagree and the board says neither.
+# It read 53.8, but the plot turned out to be the TPS54218's, so it says nothing
+# about this board.
 ramp:
   amps: 8.56
   q_sample: 0.08203
