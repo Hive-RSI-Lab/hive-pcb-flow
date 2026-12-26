@@ -1,0 +1,2129 @@
+#!/usr/bin/env python
+"""schem_draw.py - draw a schematic the way a person would, from a plan.
+
+schem_layout.py arranges parts by geometry alone, so it can't know that ten
+parts are "the battery charger". Here somebody who understands the circuit (an
+agent that read the design notes) writes a short plan in Python: which parts
+make a section, where they sit, what the section is for, and the sums behind
+its values. This module turns the plan into the .kicad_sch:
+
+- every section is a box with a title and a line that says what it does;
+- wires stay inside their section, and nets go between sections by name;
+- an IC is redrawn as a box with the pins on the sides the plan gives
+  (inputs left, outputs right, supply top, ground bottom);
+- resistors, capacitors, diodes and transistors take the usual symbols;
+- notes, tables and graphs are real KiCad text and lines, so they print sharp.
+
+The plan never states connectivity. Each pin's net is read from the schematic
+being redrawn, and whatever a plan leaves open is finished with a label, a
+power symbol or a no-connect. The result is written only when kicad-cli's
+netlist is the same as before (net names, pins, part stamps) and ERC finds no
+more errors and no new wiring warnings, so a plan can be ugly but it can't be
+wrong.
+
+A plan is a file with a function draw(p); see docs/drawing-schematics.md. A
+schematic of several sheets takes a folder with one plan for each, named like
+its sheet, and is checked as a whole from the top sheet down.
+
+  schem_draw.py --sch kicad/b.kicad_sch --list                              # what there is to draw
+  schem_draw.py --sch kicad/b.kicad_sch --plan kicad/gen/drawing.py --out-dir OUT --png
+  schem_draw.py --sch kicad/b.kicad_sch --plan kicad/gen/drawing.py          # in place
+  schem_draw.py --sch kicad/b.kicad_sch --plan kicad/gen/drawing --only power --out-dir OUT --png
+
+Contract (SPEC section 6): argparse, JSON to stdout or --out, exit 0/1/2.
+  0 = drawn, netlist identical, no lint findings
+  1 = drawn with lint findings, or refused by the gate (see "written")
+  2 = internal error / bad plan
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import traceback
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+
+import schem_layout as sl  # noqa: E402
+import schem_refdes as sr  # noqa: E402
+
+U = 2.54                 # one plan unit, mm: the pitch of an IC's pins
+C = 1.27                 # the grid everything electrical sits on, mm
+LIB = "drawn"            # the board library the redrawn symbols go to
+INK = (30, 41, 59)       # body text
+MUTED = (92, 104, 122)   # purpose lines, axes
+ACCENT = (24, 78, 142)   # titles
+FRAME = (120, 134, 156)  # section boxes
+SERIES = ((24, 78, 142), (200, 80, 30), (30, 130, 90), (140, 60, 140))
+PAPERS = {"A4": (297, 210), "A3": (420, 297), "A2": (594, 420), "A1": (841, 594), "A0": (1189, 841)}
+MARGIN = 15.24           # page edge to the first box: outside KiCad's frame
+GAP = 3.81               # between section boxes
+PAD = 3.81               # inside a section box
+TITLE_BLOCK = (111.76, 40.64)   # what KiCad's title block takes, bottom right
+PAGE = "@page of {}@"      # stands for a sheet's page number until every sheet is placed
+DIRS = {"left": (-1, 0), "right": (1, 0), "up": (0, -1), "down": (0, 1)}
+ROT = {"down": 0, "right": 90, "up": 180, "left": 270}   # first pin at top when 0
+
+
+class PlanError(RuntimeError):
+    """The plan can't be drawn; the message says what to change."""
+
+
+def q(s: str) -> str:
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+
+
+def f(v: float) -> str:
+    return sl.fmt(v)
+
+
+def text_w(s: str, size: float = 1.27) -> float:
+    return max((sl.ink_w(line) for line in s.split("\n")), default=0) * size / 1.27
+
+
+def text_h(s: str, size: float = 1.27) -> float:
+    n = s.count("\n") + 1
+    return size + (n - 1) * size * 1.62
+
+
+def plain(name: str) -> str:
+    """A pin name as a plan writes it: ~{CHG} is CHG."""
+    return re.sub(r"~\{([^}]*)\}", r"\1", name)
+
+
+class Pt:
+    """A point in a section, in plan units, with the net it is on if known."""
+
+    def __init__(self, x, y, net=None, dir=None):
+        self.x, self.y, self.net, self.dir = float(x), float(y), net, dir
+
+    def _to(self, x, y):
+        return Pt(x, y, self.net, self.dir)
+
+    def left(self, n=1.0):
+        return self._to(self.x - n, self.y)
+
+    def right(self, n=1.0):
+        return self._to(self.x + n, self.y)
+
+    def up(self, n=1.0):
+        return self._to(self.x, self.y - n)
+
+    def down(self, n=1.0):
+        return self._to(self.x, self.y + n)
+
+    def to_x(self, x):
+        return self._to(x.x if isinstance(x, Pt) else x, self.y)
+
+    def to_y(self, y):
+        return self._to(self.x, y.y if isinstance(y, Pt) else y)
+
+    def out(self, n=1.0):
+        """n units on, the way a wire leaves this pin."""
+        dx, dy = DIRS[self.dir or "right"]
+        return self._to(self.x + dx * n, self.y + dy * n)
+
+    def __repr__(self):
+        return f"({self.x:g}, {self.y:g})"
+
+
+def pt(p) -> Pt:
+    return p if isinstance(p, Pt) else Pt(*p)
+
+
+def cell(p) -> tuple[int, int]:
+    """Plan units -> grid steps. A point off the grid would not connect."""
+    p = pt(p)
+    cx, cy = p.x * 2, p.y * 2
+    if abs(cx - round(cx)) > 1e-6 or abs(cy - round(cy)) > 1e-6:
+        raise PlanError(f"point {p} is off the half-unit grid")
+    return round(cx), round(cy)
+
+
+# -------------------------------------------------------------------- symbols
+
+def _poly(*pts, w=0.0, fill="none"):
+    return ("poly", pts, w, fill)
+
+
+def _circle(x, y, r, w=0.0, fill="none"):
+    return ("circle", (x, y), r, w, fill)
+
+
+def _arc(a, m, b, w=0.0):
+    return ("arc", (a, m, b), w)
+
+
+T = 0.2032               # a symbol's body line
+_LEAD = 3.81             # two-pin parts: pins at +-3.81, as KiCad's own Device parts
+
+
+def _two(body: float) -> list:
+    """Pins 1 (top) and 2 (bottom) of an upright two-pin part."""
+    n = _LEAD - body
+    return [(0, _LEAD, 270, n), (0, -_LEAD, 90, n)]
+
+
+def _zigzag():
+    pts, n = [(0, 2.54)], 6
+    for i in range(n):
+        pts.append(((1.016 if i % 2 == 0 else -1.016), 2.54 - (i + 0.5) * 5.08 / n))
+    return _poly(*pts, (0, -2.54), w=T)
+
+
+_COIL = [_arc((0, 2.54 - i * 1.27), (0.635, 1.905 - i * 1.27), (0, 1.27 - i * 1.27), w=T) for i in range(4)]
+_TRI = _poly((-1.27, 1.27), (1.27, 1.27), (0, -1.27), (-1.27, 1.27), w=T)     # anode on top
+_RAYS = [_poly((1.6, 0.6), (2.9, -0.4), w=0), _poly((2.4, -0.35), (2.9, -0.4), (2.75, 0.1), w=0),
+         _poly((1.6, -0.5), (2.9, -1.5), w=0), _poly((2.4, -1.45), (2.9, -1.5), (2.75, -1.0), w=0)]
+
+
+def _bar(*extra):
+    return [_TRI, _poly((-1.27, -1.27), (1.27, -1.27), w=T), *extra]
+
+
+TWO_PIN = {
+    "r": ([_zigzag()], 2.54),
+    "c": ([_poly((-2.032, 0.508), (2.032, 0.508), w=0.4), _poly((-2.032, -0.508), (2.032, -0.508), w=0.4)], 0.508),
+    "cp": ([_poly((-2.032, 0.508), (2.032, 0.508), w=0.4), _arc((-2.032, -1.016), (0, -0.508), (2.032, -1.016), w=0.4),
+            _poly((-1.778, 1.524), (-1.016, 1.524)), _poly((-1.397, 1.143), (-1.397, 1.905))], 0.508),
+    "l": (_COIL, 2.54),
+    "fb": ([_poly((-1.016, 2.032), (1.016, 2.032), (1.016, -2.032), (-1.016, -2.032), (-1.016, 2.032), w=T),
+            _poly((-1.778, -0.762), (1.778, 0.762), w=T)], 2.032),
+    "fuse": ([_poly((-0.762, 2.54), (0.762, 2.54), (0.762, -2.54), (-0.762, -2.54), (-0.762, 2.54), w=T),
+              _poly((0, 2.54), (0, -2.54))], 2.54),
+    "d": (_bar(), 1.27),
+    "led": (_bar(*_RAYS), 1.27),
+    "zener": (_bar(_poly((-1.27, -1.27), (-1.27, -0.762), w=T), _poly((1.27, -1.27), (1.27, -1.778), w=T)), 1.27),
+    "schottky": (_bar(_poly((-1.27, -1.27), (-1.27, -0.762), (-0.762, -0.762), w=T),
+                      _poly((1.27, -1.27), (1.27, -1.778), (0.762, -1.778), w=T)), 1.27),
+    "tvs": ([_poly((-1.27, 2.54), (1.27, 2.54), (-1.27, -2.54), (1.27, -2.54), (-1.27, 2.54), w=T),
+             _poly((-1.778, 0.508), (-1.27, 0), (1.27, 0), (1.778, -0.508), w=T)], 2.54),
+    "xtal": ([_poly((-1.27, 1.016), (1.27, 1.016), w=0.4), _poly((-1.27, -1.016), (1.27, -1.016), w=0.4),
+              _poly((-1.143, 0.508), (1.143, 0.508), (1.143, -0.508), (-1.143, -0.508), (-1.143, 0.508), w=T)], 1.016),
+    "sw": ([_circle(0, 2.032, 0.508, w=T), _circle(0, -2.032, 0.508, w=T),
+            _poly((1.27, 2.54), (1.27, -2.54), w=T), _poly((1.27, 0), (2.54, 0), w=T)], 2.54),
+    "jumper": ([_circle(0, 1.27, 0.508, w=T), _circle(0, -1.27, 0.508, w=T),
+                _arc((0.6, 1.27), (1.27, 0), (0.6, -1.27), w=T)], 1.778),
+}
+
+_MOS_BODY = [
+    _poly((-1.27, 1.905), (-1.27, -1.905), w=0.3),                     # gate plate
+    _poly((-0.508, 2.286), (-0.508, 1.27), w=0.3), _poly((-0.508, 0.508), (-0.508, -0.508), w=0.3),
+    _poly((-0.508, -1.27), (-0.508, -2.286), w=0.3),
+    _poly((-0.508, 1.778), (1.27, 1.778), (1.27, 2.54)), _poly((-0.508, -1.778), (1.27, -1.778), (1.27, -2.54)),
+    _poly((-0.508, 0), (1.27, 0), (1.27, -1.778)),
+    _poly((1.27, 1.778), (2.794, 1.778), (2.794, -1.778), (1.27, -1.778))]
+_NDIO = [_poly((2.286, -0.381), (3.302, -0.381), (2.794, 0.381), (2.286, -0.381), fill="outline"),
+         _poly((2.286, 0.381), (3.302, 0.381))]
+_PDIO = [_poly((2.286, 0.381), (3.302, 0.381), (2.794, -0.381), (2.286, 0.381), fill="outline"),
+         _poly((2.286, -0.381), (3.302, -0.381))]
+_NARR = _poly((-0.4, 0), (0.6, 0.45), (0.6, -0.45), (-0.4, 0), fill="outline")
+_PARR = _poly((1.0, 0), (0.0, 0.45), (0.0, -0.45), (1.0, 0), fill="outline")
+_BJT = [_poly((-1.27, 1.905), (-1.27, -1.905), w=0.4), _poly((-1.27, 0.635), (1.27, 2.54)),
+        _poly((-1.27, -0.635), (1.27, -2.54))]
+# control pin left at (-5.08, 0), the pin current enters at the top, both at x 1.27
+_THREE = [(-5.08, 0, 0, 3.81), (1.27, 5.08, 270, 2.54), (1.27, -5.08, 90, 2.54)]
+THREE_PIN = {
+    # kind: (graphics, pin names in the order of _THREE)
+    "nmos": (_MOS_BODY + _NDIO + [_NARR], ("G", "D", "S")),
+    "pmos": (_MOS_BODY + _PDIO + [_PARR], ("G", "D", "S")),
+    "npn": (_BJT + [_poly((1.27, -2.54), (0.2, -2.25), (0.75, -1.55), (1.27, -2.54), fill="outline")], ("B", "C", "E")),
+    "pnp": (_BJT + [_poly((-1.0, -0.84), (0.05, -1.15), (-0.5, -1.85), (-1.0, -0.84), fill="outline")], ("B", "C", "E")),
+}
+_PIN_ALIASES = {"G": ("G", "GATE"), "D": ("D", "DRAIN"), "S": ("S", "SOURCE"),
+                "B": ("B", "BASE"), "C": ("C", "COLLECTOR"), "E": ("E", "EMITTER")}
+_ANODE = ("A", "+", "ANODE", "P", "POS")
+_CATHODE = ("K", "C", "-", "CATHODE", "N", "NEG")
+
+
+def _g_bounds(g):
+    if g[0] == "poly":
+        xs, ys = [p[0] for p in g[1]], [p[1] for p in g[1]]
+    elif g[0] == "circle":
+        (x, y), r = g[1], g[2]
+        xs, ys = [x - r, x + r], [y - r, y + r]
+    elif g[0] == "arc":
+        xs, ys = [p[0] for p in g[1]], [p[1] for p in g[1]]
+    else:
+        (x0, y0), (x1, y1) = g[1]
+        xs, ys = [x0, x1], [y0, y1]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _g_text(g) -> str:
+    def st(w):
+        return f"(stroke (width {f(w)}) (type default))"
+    if g[0] == "poly":
+        body = " ".join(f"(xy {f(x)} {f(y)})" for x, y in g[1])
+        return f"(polyline (pts {body}) {st(g[2])} (fill (type {g[3]})))"
+    if g[0] == "circle":
+        (x, y), r = g[1], g[2]
+        return f"(circle (center {f(x)} {f(y)}) (radius {f(r)}) {st(g[3])} (fill (type {g[4]})))"
+    if g[0] == "arc":
+        a, m, b = g[1]
+        return (f"(arc (start {f(a[0])} {f(a[1])}) (mid {f(m[0])} {f(m[1])}) (end {f(b[0])} {f(b[1])}) "
+                f"{st(g[2])} (fill (type none)))")
+    (x0, y0), (x1, y1) = g[1]
+    return (f"(rectangle (start {f(x0)} {f(y0)}) (end {f(x1)} {f(y1)}) {st(g[2])} (fill (type {g[3]})))")
+
+
+class Shape:
+    """One unit of a redrawn library symbol, in library coordinates (mm, y up)."""
+
+    def __init__(self, graphics, pins, numbers=True, names=True, offset=0.508):
+        self.graphics, self.pins = graphics, pins      # pins: (sl.Pin, x, y, angle, length)
+        self.numbers, self.names, self.offset = numbers, names, offset
+
+    def key(self):
+        return (tuple(map(str, self.graphics)), self.numbers, self.names, self.offset,
+                tuple((p.num, p.name, p.type, x, y, a, n) for p, x, y, a, n in self.pins))
+
+
+_FONT = "(effects (font (size 1.27 1.27)))"
+
+
+def _lib_symbol(lib_id: str, ref: str, units: dict[int, Shape]) -> str:
+    short = lib_id.split(":")[-1]
+    first = next(iter(units.values()))
+    out = [f"(symbol {q(lib_id)}"]
+    if not first.numbers:
+        out.append("(pin_numbers (hide yes))")
+    out.append(f"(pin_names (offset {f(first.offset)}){'' if first.names else ' (hide yes)'})")
+    out.append("(exclude_from_sim no) (in_bom yes) (on_board yes)")
+    for name, val in (("Reference", ref), ("Value", short), ("Footprint", ""), ("Datasheet", ""), ("Description", "")):
+        hide = "" if name in ("Reference", "Value") else " (hide yes)"
+        out.append(f"(property {q(name)} {q(val)} (at 0 0 0) (effects (font (size 1.27 1.27)){hide}))")
+    for u, sh in sorted(units.items()):
+        out.append(f"(symbol {q(f'{short}_{u}_1')}")
+        out += [_g_text(g) for g in sh.graphics]
+        for p, x, y, a, n in sh.pins:
+            out.append(f"(pin {p.type} line (at {f(x)} {f(y)} {f(a)}) (length {f(n)}) "
+                       f"(name {q(p.name)} {_FONT}) (number {q(p.num)} {_FONT}))")
+        out.append(")")
+    out.append("(embedded_fonts no))")
+    return "\n".join(out)
+
+
+# --------------------------------------------------------------------- sheets
+
+class SheetBox(sl.Sym):
+    """The box on a sheet that stands for another sheet, read as a part whose
+    pins are its sheet pins, so a net knows the sheets it runs into."""
+
+    def __init__(self, raw, text):
+        props = {str(sr._tok(p[1])): str(sr._tok(p[2])) for p in sr._kids(raw, "property")}
+        self.text = text
+        self.value = props.get("Sheetname", "")
+        self.file = props.get("Sheetfile", "")
+        self.ref = f"sheet {self.value}"
+        self.lib_id, self.geo, self.unit = "", None, 1
+        self.at, self.new_at, self.placed = (0.0, 0.0, 0.0), None, False
+        self.mirror = self.mirror0 = None
+        self.uuid = str(sr._tok(sr._kid(raw, "uuid")[1]))
+        self.is_power = self.is_flag = False
+        self.pins = []
+        for p in sr._kids(raw, "pin"):
+            x, y, a = sr._nums(sr._kid(p, "at"))[:3]
+            name = str(sr._tok(p[1]))
+            self.pins.append(sl.Pin(name, name, str(sr._tok(p[2])), x, -y, (a + 180) % 360, 1, False, 0.0))
+
+
+class Page(sl.Sheet):
+    """A sheet whose sheet boxes are on its nets too, and whose chips are whole:
+    a unit an earlier drawing split off is put back, so a plan can split it anew."""
+
+    def _connect(self):
+        texts = [self.text[a:b] for h, a, b in self.top_forms if h == "sheet"]
+        self.boxes = [SheetBox(r, t) for r, t in zip(sr._kids(self.root, "sheet"), texts)]
+        self.syms += self.boxes
+        super()._connect()
+        for s in [s for s in self.syms if s.unit > 1 and s.uuid == split_uuid(self.path.stem, s.ref, s.unit, 1)]:
+            base = next((b for b in self.syms if b.ref == s.ref and b is not s
+                         and b.uuid != split_uuid(self.path.stem, b.ref, b.unit, 1)), None)
+            if base is None:
+                continue
+            for p in s.pins:
+                if (s.key(), p.num) in self.pin_net:
+                    self.pin_net[(base.key(), p.num)] = self.pin_net[(s.key(), p.num)]
+            base.pins += s.pins
+            spans = [(a, b) for h, a, b in sl.forms(base.text, 1, len(base.text) - 1) if h == "pin"]
+            more = [s.text[a:b] for h, a, b in sl.forms(s.text, 1, len(s.text) - 1) if h == "pin"]
+            if spans:
+                both = sorted([base.text[a:b] for a, b in spans] + more, key=_pin_order)
+                base.text = base.text[:spans[0][0]] + "\n\t\t".join(both) + base.text[spans[-1][1]:]
+            self.syms.remove(s)
+
+
+def _pin_order(form: str) -> list:
+    """Pin 9 before pin 10, and A9 before B1."""
+    num = re.match(r'\(pin\s+"((?:[^"\\]|\\.)*)"', form)[1]
+    return [(0, int(x), "") if x.isdigit() else (1, 0, x) for x in re.findall(r"\d+|\D+", num)]
+
+
+def split_uuid(stem: str, ref: str, unit: int, i: int) -> str:
+    """The stamp of a unit that the drawing added: the sheet it came from has none."""
+    return sl._uuid(stem, "unit", ref, unit, i)
+
+
+# --------------------------------------------------------------------- placing
+
+class Placed:
+    """A part on a section: where its pins landed, by number or by name."""
+
+    def __init__(self, sec, sym, unit, shape, at, rot, mirror, kind):
+        self.sec, self.sym, self.unit, self.shape = sec, sym, unit, shape
+        self.at, self.rot, self.mirror, self.kind = at, rot, mirror, kind   # at in mm, section coordinates
+        self.fields: dict[str, tuple] = {}
+        self.lib_id = None
+        self.pins: list[tuple[sl.Pin, Pt]] = []
+        net_of = sec.plan.net_of
+        for p, x, y, a, _n in shape.pins:
+            px, py = self._page(x, y)
+            r = math.radians(a)
+            ix, iy = self._page(x + math.cos(r), y + math.sin(r))
+            d = (round(px - ix), round(py - iy))
+            dname = next((k for k, v in DIRS.items() if v == d), None)
+            self.pins.append((p, Pt(px / U, py / U, net_of(sym, p), dname)))
+
+    def _page(self, x, y):
+        return sr.to_page(x, y, (*self.at, self.rot), self.mirror)
+
+    def box(self, pins=True) -> tuple:
+        pts = []
+        for g in self.shape.graphics:
+            x0, y0, x1, y1 = _g_bounds(g)
+            pts += [self._page(x, y) for x in (x0, x1) for y in (y0, y1)]
+        if pins or not pts:
+            pts += [(p.x * U, p.y * U) for _q, p in self.pins]
+        return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
+
+    def __getitem__(self, name) -> Pt:
+        name = str(name)
+        for p, at in self.pins:
+            if p.num == name:
+                return at
+        hits = [at for p, at in self.pins if plain(p.name) == name or p.name == name]
+        if hits:
+            return hits[0]
+        hits = [at for _p, at in self.pins if at.net is not None and name in at.net.names()]
+        if hits:
+            return hits[0]
+        raise PlanError(f"{self.sym.ref} has no pin or net called {name!r}; it has "
+                        + ", ".join(f"{p.num}:{plain(p.name)}" for p, _a in self.pins))
+
+    @property
+    def a(self) -> Pt:
+        return self.start
+
+    @property
+    def b(self) -> Pt:
+        return self.end
+
+    @property
+    def x(self):
+        return self.at[0] / U
+
+    @property
+    def y(self):
+        return self.at[1] / U
+
+
+class Section:
+    def __init__(self, plan, name, title, purpose):
+        self.plan, self.key, self.title, self.purpose = plan, name, title, purpose
+        self.parts: list[Placed] = []
+        self.segs: list[tuple] = []           # ((cx, cy), (cx, cy))
+        self.ends: set = set()                # cells where a drawn wire ends
+        self.labels: list[dict] = []
+        self.powers: list[dict] = []
+        self.ncs: list[tuple] = []
+        self.texts: list[dict] = []           # mm
+        self.shapes: list[tuple] = []         # graphics, mm, page y down
+        self.below: list[tuple] = []          # (kind, args) stacked under the drawing
+        self.beside: list[tuple] = []
+        self.done = False
+
+    # ---- parts
+
+    def _sym(self, ref, unit=1):
+        s = self.plan.syms.get((ref, unit)) or self.plan.syms.get((ref, 1))
+        if s is None:
+            raise PlanError(f"{ref} is not on this sheet")
+        return s
+
+    def _place(self, sym, unit, shape, at, rot, mirror, kind):
+        self.plan.claim(sym, unit, shape, self)
+        pl = Placed(self, sym, unit, shape, at, rot, mirror, kind)
+        self.parts.append(pl)
+        return pl
+
+    def put(self, ref, at, dir="down", pin=None, kind=None, text=None, flip=False) -> Placed:
+        """Place a two-pin part from a point, leading away in a direction; or a
+        transistor (dir is then the way its current pins run, top to bottom).
+
+        For a two-pin part the pin at the point is the one on that point's net,
+        else pin=, else the one drawn first by convention (supply side of a
+        resistor, anode of a diode). For the rest pin= says which pin lands on
+        the point, and flip=True mirrors it so the control pin is on the right.
+        text= is where the name goes: right, left, above, below."""
+        sym = self._sym(ref)
+        at = pt(at)
+        kind = kind or guess_kind(sym)
+        if kind in TWO_PIN:
+            return self._put_two(sym, at, dir, pin, kind, text)
+        if kind in THREE_PIN:
+            return self._put_three(sym, at, dir, pin, kind, text, flip)
+        if kind == "tp":
+            p = sym.pins[0]
+            sh = Shape([_circle(0, 3.302, 0.762, w=T)], [(p, 0, 0, 90, 2.54)], numbers=False, names=False)
+            pl = self._place(sym, sym.unit, sh, (at.x * U, at.y * U), ROT_TP[dir], None, kind)
+            pl.start = pl.end = pl.pins[0][1]
+            self._fields(pl, text or ("right" if dir in ("up", "down") else "above"))
+            return pl
+        raise PlanError(f"{ref} is a {len(sym.pins)}-pin part with no usual symbol: draw it with ic(), "
+                        "or say kind= " + "/".join([*TWO_PIN, *THREE_PIN, "tp"]))
+
+    def _put_two(self, sym, at, dir, pin, kind, text):
+        if len(sym.pins) < 2:
+            raise PlanError(f"{sym.ref} has {len(sym.pins)} pins; kind {kind!r} needs two")
+        first, second = two_ends(sym, kind)
+        if len(sym.pins) > 2:                    # a 4-pin button: pins 1 and 2 may be the same end
+            n = self.plan.net_of(sym, first)
+            second = next((p for p in sym.pins if self.plan.net_of(sym, p) is not n), second)
+        graphics, body = TWO_PIN[kind]
+        base = _two(body)
+        pins = [(first, *base[0]), (second, *base[1])]
+        extra = [p for p in sym.pins if p is not first and p is not second]
+        for p in extra:       # a pin that repeats an end (a 4-pin button) sits on that end
+            n = self.plan.net_of(sym, p)
+            end = 0 if n is self.plan.net_of(sym, first) else 1
+            if n is None or (end == 1 and n is not self.plan.net_of(sym, second)):
+                raise PlanError(f"{sym.ref} pin {p.num} is on neither end's net: draw it with ic()")
+            pins.append((p, *base[end]))
+        nets = [self.plan.net_of(sym, first), self.plan.net_of(sym, second)]
+        start = 0
+        if pin is not None:
+            names = [{first.num, plain(first.name)}, {second.num, plain(second.name)}]
+            for i in (0, 1):
+                names[i] |= set(nets[i].names()) if nets[i] else set()
+            hits = [i for i in (0, 1) if str(pin) in names[i]]
+            if not hits:
+                raise PlanError(f"{sym.ref} has no end {pin!r}: {sorted(names[0])} / {sorted(names[1])}")
+            start = hits[0]
+        elif at.net is not None and at.net in nets:
+            start = nets.index(at.net)
+        elif at.net is not None:
+            raise PlanError(f"{sym.ref} isn't on {at.net.name()}: it joins "
+                            f"{' and '.join(n.name() if n else 'nothing' for n in nets)}")
+        elif kind in ("r", "c", "l", "fb", "fuse", "sw", "jumper", "cp") and all(nets):
+            down = dir in ("down", "right")
+            low = [n.low for n in nets]
+            rail = [n.rail and not n.low for n in nets]
+            if low[0] != low[1]:
+                start = low.index(not down)
+            elif rail[0] != rail[1]:
+                start = rail.index(down)
+        dx, dy = DIRS[dir]
+        mid = ((at.x + 1.5 * dx) * U, (at.y + 1.5 * dy) * U)
+        rot = (ROT[dir] + (180 if start else 0)) % 360
+        sh = Shape(graphics, pins, numbers=False, names=False)
+        pl = self._place(sym, sym.unit, sh, mid, rot, None, kind)
+        pl.start, pl.end = pl.pins[start][1], pl.pins[1 - start][1]
+        self._fields(pl, text or ("right" if dir in ("up", "down") else "above"))
+        return pl
+
+    def _put_three(self, sym, at, dir, pin, kind, text, flip):
+        graphics, names = THREE_PIN[kind]
+        used, pins = set(), []
+        for want, base in zip(names, _THREE):
+            hit = next((p for p in sym.pins if p.num not in used
+                        and plain(p.name).upper().rstrip("0123456789") in _PIN_ALIASES[want]), None)
+            if hit is None:
+                raise PlanError(f"{sym.ref} has no pin named {want}: draw it with ic()")
+            used.add(hit.num)
+            pins.append((hit, *base))
+        for p in sym.pins:
+            if p.num not in used:
+                n = self.plan.net_of(sym, p)
+                twin = next((b for b in pins if self.plan.net_of(sym, b[0]) is n and n is not None), None)
+                if twin is None:
+                    raise PlanError(f"{sym.ref} pin {p.num} has no place on a {kind}: draw it with ic()")
+                pins.append((p, *twin[1:]))
+        upright = kind in ("nmos", "npn")
+        # dir down: current runs down, so the drain of an N part and the source of a P part are up
+        turn = {"down": 0, "up": 180, "right": 90, "left": 270}[dir]
+        if not upright:
+            turn = (turn + 180) % 360
+        # half a turn puts the control pin on the right: mirror it back
+        mirror = None
+        if (turn == 180) != bool(flip):
+            mirror = "y"
+        if turn in (90, 270):
+            mirror = "x" if flip else None
+        sh = Shape(graphics, pins, numbers=False, names=False)
+        probe = Placed(self, sym, sym.unit, sh, (0.0, 0.0), turn, mirror, kind)
+        ref_pin = probe[pin] if pin is not None else (
+            next((a for _p, a in probe.pins if at.net is not None and a.net is at.net), None) or probe.pins[0][1])
+        pl = self._place(sym, sym.unit, sh, ((at.x - ref_pin.x) * U, (at.y - ref_pin.y) * U), turn, mirror, kind)
+        pl.start, pl.end = pl.pins[1][1], pl.pins[2][1]
+        self._fields(pl, text or ("left" if flip and turn % 180 == 0 else "right"))
+        return pl
+
+    def ic(self, ref, at, left="", right="", top="", bottom="", unit=None, w=None, h=None, pin=None,
+           text=None, pitch=1.0, names=True) -> Placed:
+        """Draw a part as a box with its pins where the plan says.
+
+        Each side is a string of pin numbers or names, top to bottom or left to
+        right; a name takes every pin with that name not already used, and "-"
+        leaves a gap. at is the box's top left corner, or, with pin=, where
+        that pin's tip lands. Call it again with the same ref for another part
+        of the same chip (its power pins, a bank): that makes a second unit."""
+        sides = {k: v.split() if isinstance(v, str) else list(v) for k, v in
+                 (("left", left), ("right", right), ("top", top), ("bottom", bottom))}
+        plan = self.plan
+        n_units = len([k for k in plan.syms if k[0] == ref])
+        if unit is None:
+            unit = plan.next_unit(ref) if n_units <= 1 else 1
+        sym = self._sym(ref, unit)
+        pool = [p for p in sym.pins if (ref, p.num) not in plan.used_pins]
+        placed: dict[str, list] = {}
+        taken = set()
+        for side, toks in sides.items():
+            row = []
+            for tok in toks:
+                if set(tok) == {"-"}:
+                    row += [None] * len(tok)
+                    continue
+                hit = [p for p in pool if p.num == tok and p.num not in taken]
+                if not hit:
+                    hit = [p for p in pool if p.num not in taken and tok in (plain(p.name), p.name)]
+                if not hit:
+                    left_over = ", ".join(f"{p.num}:{plain(p.name)}" for p in pool if p.num not in taken)
+                    raise PlanError(f"{ref} has no free pin {tok!r}. Free: {left_over or 'none'}")
+                taken |= {p.num for p in hit}
+                row += hit
+            placed[side] = row
+        plan.used_pins |= {(ref, n) for n in taken}
+        nl, nr, nt, nb = (len(placed[k]) for k in ("left", "right", "top", "bottom"))
+
+        def nw(side):
+            return max([text_w(plain(p.name)) for p in placed[side] if p is not None and names
+                        and p.name != p.num] or [0.0])
+        lw, rw, th, bh = nw("left"), nw("right"), nw("top"), nw("bottom")
+        need_w = max(lw + rw + 5.08, (max(nt, nb) + 1) * pitch * U, 4 * U)
+        if nt or nb:
+            need_w = max(need_w, 2 * max(lw, rw) + (max(nt, nb) + 0.5) * pitch * U) if lw or rw else need_w
+        width = max(math.ceil(need_w / U - 1e-6), w or 0)
+        if (max(nt, nb) % 2 == 0) == (width % 2 == 0):      # so a middle pin sits on the grid
+            width += 0 if width * 2 % 2 == 0 else 1
+        head = math.ceil((th + 0.6) / U) if nt and (nl or nr) else 0
+        foot = math.ceil((bh + 0.6) / U) if nb and (nl or nr) else 0
+        rows = max(nl, nr) * pitch
+        height = max(rows + head + foot, h or 0, 2 if (nl or nr) else 3)
+        W, H = width * U, height * U
+        ln = U
+        pins = []
+        for side, row in placed.items():
+            n = len(row)
+            for i, p in enumerate(row):
+                if p is None:
+                    continue
+                if side in ("left", "right"):
+                    y = -(head + 0.5 + i * pitch) * U
+                    pins.append((p, -ln if side == "left" else W + ln, y, 0 if side == "left" else 180, ln))
+                else:
+                    x0 = math.floor((width - (n - 1) * pitch) / 2 * 2) / 2
+                    x = (x0 + i * pitch) * U
+                    pins.append((p, x, ln if side == "top" else -H - ln, 270 if side == "top" else 90, ln))
+        same = all(p.name == p.num or not p.name for p, *_ in pins)
+        sh = Shape([("rect", ((0, 0), (W, -H)), 0.254, "background")], pins, names=names and not same)
+        ox, oy = pt(at).x * U, pt(at).y * U
+        if pin is not None:
+            want = [t for t in pins if t[0].num == str(pin)] or [t for t in pins if plain(t[0].name) == str(pin)]
+            if not want:
+                raise PlanError(f"{ref} has no pin {pin!r} in this unit")
+            ox, oy = ox - want[0][1], oy + want[0][2]
+        else:                    # rows sit half a pitch in: keep pins on whole units
+            oy -= U / 2
+        pl = self._place(sym, unit, sh, (ox, oy), 0, None, "ic")
+        pl.start = pl.end = pl.pins[0][1] if pl.pins else Pt(ox / U, oy / U)
+        pl.size = (width, height)
+        self._ic_fields(pl, text, nt, nb)
+        return pl
+
+    def _ic_fields(self, pl, text, nt, nb):
+        x0, y0, x1, y1 = pl.box(pins=False)
+        ref, val = pl.sym.ref, pl.sym.value
+        mode = text or "above"
+        if mode == "above":
+            if nt:                       # beside the top pins
+                left_pin = min(p.x for _q, p in pl.pins if p.dir == "up") * U
+                need = max(text_w(ref), text_w(val)) + 1.5
+                last = max((p for _q, p in pl.pins if p.dir == "up"), key=lambda p: p.x)
+                wide = text_w(last.net.name()) / 2 + 0.9 if last.net and last.net.power else 0
+                x = x0 if left_pin - x0 > need else last.x * U + max(1.9, wide)
+            else:
+                x = x0
+            just = "left"
+            if not nt and text_w(val) > x1 - x0 and not any(p.dir == "left" for _q, p in pl.pins):
+                x, just = x1, "right"    # a long value runs away from the pins, not over them
+            pl.fields = {"Reference": (x, y0 - 3.05, just), "Value": (x, y0 - 1.15, just)}
+        elif mode == "below":
+            pl.fields = {"Reference": (x0, y1 + 1.4, "left"), "Value": (x0, y1 + 3.3, "left")}
+        elif mode == "right":
+            pl.fields = {"Reference": (x1 + 1.27, (y0 + y1) / 2 - 1.0, "left"),
+                         "Value": (x1 + 1.27, (y0 + y1) / 2 + 1.0, "left")}
+        elif mode == "inside":
+            pl.fields = {"Reference": ((x0 + x1) / 2, (y0 + y1) / 2 - 1.0, None),
+                         "Value": ((x0 + x1) / 2, (y0 + y1) / 2 + 1.0, None)}
+        else:
+            raise PlanError(f"text={mode!r}: use above, below, right or inside")
+
+    def _fields(self, pl, side):
+        x0, y0, x1, y1 = pl.box(pins=False)
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        two = {"right": ((x1 + 0.9, cy - 0.98, "left"), (x1 + 0.9, cy + 0.98, "left")),
+               "left": ((x0 - 0.9, cy - 0.98, "right"), (x0 - 0.9, cy + 0.98, "right")),
+               "above": ((cx, y0 - 2.95, None), (cx, y0 - 1.05, None)),
+               "below": ((cx, y1 + 1.05, None), (cx, y1 + 2.95, None)),
+               "split": ((cx, y0 - 1.05, None), (cx, y1 + 1.05, None))}
+        if side not in two:
+            raise PlanError(f"text={side!r}: use " + ", ".join(two))
+        val = pl.sym.value
+        a, b = two[side]
+        if not val or val == pl.sym.ref or pl.kind == "tp" and val.upper() in ("TESTPOINT", "TP"):
+            pl.fields = {"Reference": (a[0], (a[1] + b[1]) / 2 if side in ("left", "right") else b[1], a[2])}
+        else:
+            pl.fields = {"Reference": a, "Value": b}
+
+    def mark(self, ref, at, text="above") -> Placed:
+        """A part with no pins to wire (a mounting hole, a logo, a fiducial)."""
+        sym = self._sym(ref)
+        pins = [(p, 0, 0, 270, 0.0) for p in sym.pins]
+        sh = Shape([_circle(0, 0, 1.27, w=T), _circle(0, 0, 0.635)], pins, numbers=False, names=False)
+        p = pt(at)
+        pl = self._place(sym, sym.unit, sh, (p.x * U, p.y * U), 0, None, "mark")
+        pl.start = pl.end = pl.pins[0][1] if pl.pins else p
+        self._fields(pl, text)
+        return pl
+
+    def sheet(self, name, at, title=None, says="", left="", right="", w=None) -> Placed:
+        """The box for another sheet: its title, what is on it, and its pins on
+        the sides given (left= and right= as for ic()). Pages are numbered in
+        the order their boxes are placed."""
+        sym = self._sym(f"sheet {name}")
+        rows = {}
+        by = {p.name: p for p in sym.pins}
+        for side, toks in (("left", left), ("right", right)):
+            row = rows[side] = []
+            for tok in toks.split() if isinstance(toks, str) else toks:
+                if set(tok) == {"-"}:
+                    row += [None] * len(tok)
+                elif tok not in by:
+                    raise PlanError(f"sheet {name} has no pin {tok!r}; it has {', '.join(p.name for p in sym.pins)}")
+                else:
+                    row.append(by.pop(tok))
+        if by:
+            raise PlanError(f"sheet {name}: pins not placed: {', '.join(by)}")
+        title = title or sym.value
+        page = f"page {PAGE.format(sym.file)}"
+        head = 2.0 + text_h(title, 1.8) + (1.3 + text_h(says) if says else 0) + 0.8
+        head = math.ceil(head / U)
+        n = max(len(rows["left"]), len(rows["right"]))
+        names = [max([text_w(p.name) for p in rows[k] if p] or [0]) for k in rows]
+        width = max(math.ceil((max(sum(names) + 9.0, text_w(title, 1.8) * 1.1 + 16, text_w(says) + 4)) / U), w or 0)
+        W, H = width * U, (head + n + (0.5 if n else 0)) * U
+        pins = [(p, 0 if side == "left" else W, -(head + 0.5 + i) * U, 0 if side == "left" else 180, 0.0)
+                for side, row in rows.items() for i, p in enumerate(row) if p]
+        sh = Shape([("rect", ((0, 0), (W, -H)), 0.2, "none")], pins)
+        ox, oy = pt(at).x * U, (pt(at).y - 0.5) * U
+        pl = self._place(sym, 1, sh, (ox, oy), 0, None, "sheet")
+        pl.start = pl.end = pl.pins[0][1] if pl.pins else pt(at)
+        pl.size = (width, H / U)
+        self._text(ox + 2, oy + 1.8, title, 1.8, True, ACCENT)
+        self.texts[-1]["inside"] = True
+        self._text(ox + W - 2, oy + 2.1, page, 1.27, False, MUTED, "right")
+        self.texts[-1]["inside"] = True
+        if says:
+            self._text(ox + 2, oy + 3.1 + text_h(title, 1.8), says)
+            self.texts[-1]["inside"] = True
+        return pl
+
+    # ---- groups of parts
+
+    def chain(self, at, refs, dir="down", gap=0.0, **kw) -> list[Placed]:
+        """Two-pin parts in series from a point, each on the net the last ended on."""
+        out, here = [], pt(at)
+        for r in refs:
+            pl = self.put(r, here, dir, **kw)
+            out.append(pl)
+            here = pl.end
+            if gap and r is not refs[-1]:
+                dx, dy = DIRS[dir]
+                nxt = Pt(here.x + dx * gap, here.y + dy * gap, here.net)
+                self.wire(here, nxt)
+                here = nxt
+        return out
+
+    def bank(self, at, refs, pitch=None, text="right") -> list[Placed]:
+        """Parts side by side between the same two nets: one wire along the
+        top, one along the bottom, and one symbol for each. Without pitch=
+        they stand as close as their values allow."""
+        at = pt(at)
+        if pitch is None:
+            wide = max(max(text_w(self._sym(r).value), text_w(r)) for r in refs)
+            pitch = math.ceil((wide + 2 * 2.032 + 0.9 + 1.0) / U * 2) / 2
+        out = []
+        first = None
+        for i, r in enumerate(refs):
+            net = at.net if first is None else first.start.net
+            pl = self.put(r, Pt(at.x + i * pitch, at.y, net), "down", text=text)
+            if first is not None:
+                if pl.end.net is not first.end.net:
+                    raise PlanError(f"{r} and {refs[0]} don't join the same two nets: draw them apart")
+                self.wire(out[-1].start, pl.start)
+                self.wire(out[-1].end, pl.end)
+            first = first or pl
+            out.append(pl)
+        return out
+
+    # ---- wires and names
+
+    def wire(self, *pts, route="hv") -> Pt:
+        """A wire through these points. Where two aren't in line it turns once:
+        level first (hv) or upright first (vh)."""
+        pts = [pt(p) for p in pts]
+        net = next((p.net for p in pts if p.net is not None), None)
+        cs = [cell(p) for p in pts]
+        self.ends |= {cs[0], cs[-1]} | set(cs)
+        for a, b in zip(cs, cs[1:]):
+            if a[0] != b[0] and a[1] != b[1]:
+                k = (b[0], a[1]) if route == "hv" else (a[0], b[1])
+                self.segs += [(a, k), (k, b)]
+            elif a != b:
+                self.segs.append((a, b))
+        last = pts[-1]
+        return Pt(last.x, last.y, net, last.dir)
+
+    def label(self, at, side="right", stub=None, net=None) -> Pt:
+        """This net's name, written over a stub that runs out from the point."""
+        at = pt(at)
+        n = net or at.net
+        if n is None:
+            raise PlanError(f"label at {at}: this point's net isn't known; start from a pin")
+        kind, name, shape = self.plan.tag(n)
+        dx, dy = DIRS[side]
+        if kind in ("power",):
+            return self.power(at if not stub else self.wire(at, at.out(stub)), side)
+        w = text_w(name)
+        if dy:                                   # turn level: a name reads best flat
+            turn = at.down(1) if dy > 0 else at.up(1)
+            self.wire(at, turn)
+            return self.label(Pt(turn.x, turn.y, n), "right", stub)
+        if kind == "label":
+            length = stub if stub is not None else math.ceil((w + 0.6) / U * 2) / 2
+            end = Pt(at.x + dx * length, at.y, n)
+            if length:
+                self.wire(at, end)
+            # on the stub's free end, the name running back over the wire (or on
+            # outward, when the stub is too short for it): a label at the pin
+            # leaves that end bare, and ERC calls it unconnected
+            back = (dx < 0) == (length * U >= w)
+            self.labels.append(dict(net=n, kind=kind, name=name, shape=shape, c=cell(end),
+                                    just="left" if back else "right", ang=0 if back else 180,
+                                    room=length * U))
+        else:
+            length = stub if stub is not None else 1.0
+            end = Pt(at.x + dx * length, at.y, n)
+            if length:
+                self.wire(at, end)
+            self.labels.append(dict(net=n, kind=kind, name=name, shape=shape, c=cell(end),
+                                    just="left" if dx > 0 else "right", ang=0 if dx > 0 else 180, room=None))
+        return end
+
+    def name(self, at) -> None:
+        """This net's name on a wire that is already there, reading right from the point."""
+        at = pt(at)
+        if at.net is None:
+            raise PlanError(f"name at {at}: this point's net isn't known")
+        kind, name, shape = self.plan.tag(at.net)
+        if kind != "label":
+            raise PlanError(f"{name} is a {kind.replace('_', ' ')}: use label()")
+        self.ends.add(cell(at))
+        self.labels.append(dict(net=at.net, kind=kind, name=name, shape=shape, c=cell(at), just="left", ang=0,
+                                room=None))
+
+    def power(self, at, side=None) -> Pt:
+        """The power symbol of this point's net: supplies up, grounds down, or
+        turned to a side where there is no room."""
+        at = pt(at)
+        if at.net is None or not at.net.power:
+            raise PlanError(f"{at.net.name() if at.net else at} has no power symbol")
+        side = side or ("down" if at.net.low else "up")
+        self.powers.append(dict(net=at.net, proto=at.net.power[0], c=cell(at), side=side))
+        self.ends.add(cell(at))
+        return at
+
+    gnd = power
+
+    def nc(self, at):
+        self.ncs.append(cell(at))
+
+    # ---- words, tables, graphs
+
+    def text(self, at, s, size=1.27, bold=False, color=INK, just="left", italic=False):
+        """Text whose first line starts at a point (plan units)."""
+        p = pt(at)
+        self._text(p.x * U, p.y * U, s, size, bold, color, just, italic)
+
+    def _text(self, x, y, s, size=1.27, bold=False, color=INK, just="left", italic=False):
+        self.texts.append(dict(x=x, y=y, s=s, size=size, bold=bold, color=color, just=just, italic=italic))
+
+    def note(self, s, title=None, at=None, side="below"):
+        """A few lines that explain or work something out. Without at= it goes
+        under the drawing (or side="right" of it)."""
+        if at is not None:
+            p = pt(at)
+            return self._note(p.x * U, p.y * U, s, title)
+        (self.below if side == "below" else self.beside).append(("note", (s, title)))
+
+    def _note(self, x, y, s, title):
+        """Draw it; returns its size in mm."""
+        w, h = 0.0, 0.0
+        if title:
+            self._text(x, y, title, 1.27, True, ACCENT)
+            w, h = text_w(title) * 1.08, 2.4
+        s = s.strip("\n")
+        self._text(x, y + h, s)
+        return max(w, text_w(s)), h + text_h(s) + 0.6
+
+    def table(self, rows, title=None, at=None, side="below"):
+        """Rows of words; the first row is the heading."""
+        rows = [[str(c) for c in r] for r in rows]
+        if at is not None:
+            p = pt(at)
+            return self._table(p.x * U, p.y * U, rows, title)
+        (self.below if side == "below" else self.beside).append(("table", (rows, title)))
+
+    def _table(self, x, y, rows, title):
+        top = y
+        if title:
+            self._text(x, y, title, 1.27, True, ACCENT)
+            y += 2.6
+        cols = [max(text_w(r[i]) for r in rows if i < len(r)) + 2.4 for i in range(max(map(len, rows)))]
+        rh = 2.6
+        w = sum(cols)
+        self.shapes.append(("rect", (x, y), (x + w, y + rh), 0, FRAME, (226, 233, 243)))
+        self.shapes.append(("rect", (x, y), (x + w, y + rh * len(rows)), 0.15, FRAME, None))
+        for i in range(1, len(rows)):
+            self.shapes.append(("line", [(x, y + rh * i), (x + w, y + rh * i)], 0.1, FRAME))
+        cx = x
+        for i, cw in enumerate(cols):
+            if i:
+                self.shapes.append(("line", [(cx, y), (cx, y + rh * len(rows))], 0.1, FRAME))
+            for j, r in enumerate(rows):
+                if i < len(r):
+                    self._text(cx + 1.0, y + rh * j + 0.66, r[i], 1.27, j == 0)
+            cx += cw
+        return w, y + rh * len(rows) - top + 0.8
+
+    def plot(self, curves, x="", y="", title=None, points=(), size=(20, 10), at=None, side="below",
+             xlim=None, ylim=None):
+        """A small line graph. curves: [(xs, ys, name)], points: [(x, y, words)]."""
+        args = (curves, x, y, title, points, size, xlim, ylim)
+        if at is not None:
+            p = pt(at)
+            return self._plot(p.x * U, p.y * U, *args)
+        (self.below if side == "below" else self.beside).append(("plot", args))
+
+    def _plot(self, x, y, curves, xl, yl, title, points, size, xlim, ylim):
+        top = y
+        if title:
+            self._text(x, y, title, 1.27, True, ACCENT)
+            y += 3.0
+        xs = [v for c in curves for v in c[0]] + [p[0] for p in points]
+        ys = [v for c in curves for v in c[1]] + [p[1] for p in points]
+        xt, yt = nice_ticks(*(xlim or (min(xs), max(xs)))), nice_ticks(*(ylim or (min(ys), max(ys))))
+        ylw = max(text_w(tick(v, yt)) for v in yt)
+        w, h = size[0] * U, size[1] * U
+        if yl:
+            self._text(x, y, yl, 1.27, False, MUTED)
+            y += 2.8
+        x0, y1 = x + ylw + 1.4, y + h
+        pw = w - ylw - 1.4
+
+        def X(v):
+            return x0 + (v - xt[0]) / (xt[-1] - xt[0]) * pw
+
+        def Y(v):
+            return y1 - (v - yt[0]) / (yt[-1] - yt[0]) * h
+        for v in yt:
+            self.shapes.append(("line", [(x0, Y(v)), (x0 + pw, Y(v))], 0.05, (205, 211, 221)))
+            self._text(x0 - 0.9, Y(v) - 0.635, tick(v, yt), 1.27, False, MUTED, "right")
+        for v in xt:
+            self.shapes.append(("line", [(X(v), y), (X(v), y1)], 0.05, (205, 211, 221)))
+            self._text(X(v), y1 + 0.9, tick(v, xt), 1.27, False, MUTED, "center")
+        self.shapes.append(("line", [(x0, y), (x0, y1), (x0 + pw, y1)], 0.15, MUTED))
+        if xl:
+            self._text(x0 + pw / 2, y1 + 3.0, xl, 1.27, False, MUTED, "center")
+        for i, (cx, cy, name) in enumerate(curves):
+            col = SERIES[i % len(SERIES)]
+            self.shapes.append(("line", [(X(a), Y(b)) for a, b in zip(cx, cy)], 0.3, col))
+            if name:
+                k = len(cx) - 1
+                self._text(min(X(cx[k]), x0 + pw) - 0.6, Y(cy[k]) - 2.4, name, 1.27, False, col, "right")
+        for px, py, words in points:
+            self.shapes.append(("dot", (X(px), Y(py)), 0.55, SERIES[1]))
+            right = X(px) + 1.2 + text_w(words) > x0 + pw
+            self._text(X(px) + (-1.2 if right else 1.2), Y(py) - 2.2, words, 1.27, True, SERIES[1],
+                       "right" if right else "left")
+        return w + 2, y1 - top + (4.8 if xl else 2.6)
+
+    def flow(self, steps, at=None, side="below"):
+        """A row of boxes with arrows between: [(title, words)] or titles."""
+        if at is not None:
+            p = pt(at)
+            return self._flow(p.x * U, p.y * U, steps)
+        (self.below if side == "below" else self.beside).append(("flow", (steps,)))
+
+    def _flow(self, x, y, steps):
+        steps = [(s, "") if isinstance(s, str) else s for s in steps]
+        h, cx = 7.6, x
+        for i, (head, words) in enumerate(steps):
+            w = max(text_w(head) * 1.08, text_w(words)) + 3.6
+            self.shapes.append(("rect", (cx, y), (cx + w, y + h), 0.2, ACCENT, (240, 245, 251)))
+            self._text(cx + w / 2, y + (1.6 if words else 3.1), head, 1.27, True, ACCENT, "center")
+            if words:
+                self._text(cx + w / 2, y + 4.5, words, 1.27, False, INK, "center")
+            cx += w
+            if i < len(steps) - 1:
+                self.shapes.append(("line", [(cx, y + h / 2), (cx + 6, y + h / 2)], 0.25, ACCENT))
+                self.shapes.append(("line", [(cx + 4.6, y + h / 2 - 0.8), (cx + 6, y + h / 2),
+                                             (cx + 4.6, y + h / 2 + 0.8)], 0.25, ACCENT))
+                cx += 6
+        return cx - x, h + 1
+
+    # ---- what the plan left open
+
+    def _touch(self) -> dict:
+        """cell -> how many pins of placed parts sit there."""
+        t = defaultdict(int)
+        for pl in self.parts:
+            for _p, a in pl.pins:
+                t[cell(a)] += 1
+        return t
+
+    def _on_wire(self, c) -> bool:
+        return any((a[0] == b[0] == c[0] and min(a[1], b[1]) <= c[1] <= max(a[1], b[1])) or
+                   (a[1] == b[1] == c[1] and min(a[0], b[0]) <= c[0] <= max(a[0], b[0])) for a, b in self.segs)
+
+    def finish(self):
+        """End every pin nothing was drawn to: its power symbol, its name, or a
+        no-connect. Neighbouring pins on one net share one end."""
+        if self.done:
+            return
+        self.done = True
+        tags = {lb["c"] for lb in self.labels} | {pw["c"] for pw in self.powers} | set(self.ncs)
+        touch = self._touch()
+        for pl in self.parts:
+            todo = []
+            for p, a in pl.pins:
+                c = cell(a)
+                if c in tags or self._on_wire(c) or (touch[c] > 1 and not all(
+                        cell(a2) == c for _q, a2 in pl.pins if cell(a2) == c)):
+                    continue
+                if touch[c] > sum(1 for _q, a2 in pl.pins if cell(a2) == c):
+                    continue                       # another part's pin meets it
+                if a.net is None:
+                    if c not in self.ncs:
+                        self.ncs.append(c)
+                    continue
+                todo.append((p, a))
+            seen = set()
+            for i, (_p, a) in enumerate(todo):
+                if i in seen:
+                    continue
+                run = [a]
+                for j in range(i + 1, len(todo)):
+                    b = todo[j][1]
+                    last = run[-1]
+                    near = abs(b.x - last.x) + abs(b.y - last.y) <= 1.01 and (b.x == last.x or b.y == last.y)
+                    if b.net is a.net and b.dir == a.dir and near:
+                        run.append(b)
+                        seen.add(j)
+                self._end(pl, run, [x[1] for x in todo])
+
+    def _end(self, pl, run, others):
+        a = run[0]
+        net, d = a.net, a.dir
+        if not net.names() and len(net.pins) == 1:
+            return None                           # it was left open, and still is
+        kind, _name, _shape = self.plan.tag(net)
+        stub = 1.0
+        if len(run) > 1:
+            outs = [r.out(stub) for r in run]
+            for r, o in zip(run, outs):
+                self.wire(r, o)
+            self.wire(outs[0], outs[-1])
+            low = net.low
+            pick = (outs[-1] if low else outs[0]) if d in ("left", "right") else outs[len(outs) // 2]
+            a = Pt(pick.x, pick.y, net, d)
+        if kind != "power":
+            return self.label(a, d)
+        if d in ("up", "down"):
+            want = "down" if net.low else "up"
+            if want != d:                     # a ground on a top pin: hook round
+                side = a.right(1.5)
+                self.wire(a, a.out(0.5 if len(run) == 1 else 0), a.out(0.5 if len(run) == 1 else 0).to_x(side.x))
+                return self.power(Pt(side.x, a.out(0.5 if len(run) == 1 else 0).y, net), want)
+            return self.power(a, d)
+        # a side pin: upright symbol when the rows beyond it are free, else on its side
+        ys = [o.y for o in others if o.dir == d and o.net is not net] + \
+             [o.y for _p, o in pl.pins if o.dir == d and o.net is not net]
+        clear = not any(0 < (y - a.y) * (1 if net.low else -1) <= 2.01 for y in ys)
+        if clear:
+            if len(run) == 1:
+                a = self.wire(a, a.out(stub))
+            return self.power(Pt(a.x, a.y, net), None)
+        return self.power(a, d)
+
+    # ---- extent
+
+    def boxes(self) -> list[tuple]:
+        """(kind, what, box) of everything drawn, mm in section coordinates."""
+        out = []
+        for pl in self.parts:
+            out.append(("part", pl.sym.ref, pl.box(pins=False)))
+            for nm, (x, y, just) in pl.fields.items():
+                s = pl.sym.ref if nm == "Reference" else pl.sym.value
+                out.append(("text", f"{pl.sym.ref} {nm.lower()} {s!r}", sl.text_box(s, (x, y), just)))
+        for a, b in self.segs:
+            out.append(("wire", None, (min(a[0], b[0]) * C, min(a[1], b[1]) * C,
+                                       max(a[0], b[0]) * C, max(a[1], b[1]) * C)))
+        for lb in self.labels:
+            x, y = lb["c"][0] * C, lb["c"][1] * C
+            if lb["kind"] == "label":
+                b = sl.label_text_box(lb["name"], (x, y), lb["just"], False)
+            else:
+                k = sl.PORT_TEXT[lb["kind"]]
+                b = sl.text_box(lb["name"], (x + (k if lb["ang"] == 0 else -k), y), lb["just"])
+                b = (min(b[0], x), b[1] - 0.3, max(b[2], x), b[3] + 0.3)
+            out.append(("name", lb["name"], b))
+        for pw in self.powers:
+            out.append(("power", pw["net"].name(), power_box(pw)))
+        for t in self.texts:
+            w, h = text_w(t["s"], t["size"]) * (1.08 if t["bold"] else 1), text_h(t["s"], t["size"])
+            x = t["x"] - (w if t["just"] == "right" else w / 2 if t["just"] == "center" else 0)
+            out.append(("art" if t.get("inside") else "text", t["s"].split("\n")[0][:40], (x, t["y"], x + w, t["y"] + h)))
+        for s in self.shapes:
+            pts = [s[1], s[2]] if s[0] == "rect" else s[1] if s[0] == "line" else [s[1]]
+            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+            out.append(("art", None, (min(xs), min(ys), max(xs), max(ys))))
+        return out
+
+    def extent(self) -> tuple:
+        bs = [b for _k, _w, b in self.boxes()] or [(0, 0, 0, 0)]
+        return (min(b[0] for b in bs), min(b[1] for b in bs), max(b[2] for b in bs), max(b[3] for b in bs))
+
+    def close(self):
+        """Finish the circuit, then set the notes that flow round it."""
+        self.finish()
+        draw = {"note": self._note, "table": self._table, "plot": self._plot, "flow": self._flow}
+        bare = not self.parts and not self.texts and not self.shapes
+        order = ((self.beside, True), (self.below, False))
+        for group, right in order[::-1] if bare else order:     # with no circuit the notes come first, on the left
+            if not group:
+                continue
+            empty = not self.parts and not self.texts and not self.shapes
+            x0, y0, x1, y1 = self.extent()
+            x, y = (x1 + 6.35, y0) if right else (x0, y1 + (0 if empty else 4.4))
+            for kind, args in group:
+                _w, h = draw[kind](x, y, *args)
+                y += h + 1.8
+        x0, y0, x1, y1 = self.extent()
+        head = 4.6 + (2.6 if self.purpose else 0)
+        tw = max(text_w(self.title, 2.0) * 1.1, text_w(self.purpose or ""))
+        self.head = head
+        self.origin = (x0, y0)
+        self.w = max(x1 - x0, tw) + 2 * PAD
+        self.content_w = x1 - x0
+        self.h = y1 - y0 + 2 * PAD + head
+        self.natural = (self.w, self.h)
+
+
+ROT_TP = {"up": 0, "left": 90, "down": 180, "right": 270}
+
+
+def power_box(pw) -> tuple:
+    """Box of a power symbol and its name, mm."""
+    x, y = pw["c"][0] * C, pw["c"][1] * C
+    dx, dy = DIRS[pw["side"]]
+    s = pw["net"].name() if not pw.get("proto") else pw["proto"].value
+    w = text_w(s)
+    r = 1.27
+    if dy:
+        a = (x - max(w / 2, r), min(y, y + dy * 4.6), x + max(w / 2, r), max(y, y + dy * 4.6))
+    else:
+        a = (min(x, x + dx * (3.2 + w)), y - r, max(x, x + dx * (3.2 + w)), y + r)
+    return a
+
+
+def nice_ticks(lo, hi, n=5):
+    if hi == lo:
+        hi = lo + 1
+    raw = (hi - lo) / n
+    mag = 10 ** math.floor(math.log10(raw))
+    step = next(m * mag for m in (1, 2, 2.5, 5, 10) if m * mag >= raw * 0.999)
+    a = math.floor(lo / step + 1e-9) * step
+    out = [a]
+    while out[-1] < hi - step * 1e-6:
+        out.append(out[-1] + step)
+    return out
+
+
+def tick(v, ticks) -> str:
+    step = ticks[1] - ticks[0]
+    d = max(0, -math.floor(math.log10(step) + 1e-9))
+    if abs(step * 10 ** d - round(step * 10 ** d)) > 1e-6:
+        d += 1
+    return f"{v:.{d}f}"
+
+
+def two_ends(sym, kind):
+    """The pin drawn first (top) and the other: anode first for a diode, + for
+    an electrolytic, the lower pin number for the rest."""
+    ps = sym.pins
+    if kind in ("d", "led", "zener", "schottky", "tvs", "cp"):
+        up = [plain(p.name).upper() for p in ps]
+        a = next((p for p, n in zip(ps, up) if n in _ANODE), None)
+        k = next((p for p, n in zip(ps, up) if n in _CATHODE), None)
+        if a is not None and k is not None and a is not k:
+            return a, k
+        if kind != "tvs" and kind != "cp":
+            raise PlanError(f"{sym.ref}: can't tell its anode from its cathode ({', '.join(up)}); draw it with ic()")
+    order = sorted(ps, key=lambda p: (len(p.num), p.num))
+    first = order[0]
+    second = next((p for p in order[1:]), None)
+    return first, second
+
+
+def guess_kind(sym) -> str:
+    pre = re.match(r"[A-Z]+", sym.ref.upper())
+    pre = pre[0] if pre else ""
+    n = len(sym.pins)
+    words = f"{sym.value} {sym.lib_id}".upper()
+    names = {plain(p.name).upper().rstrip("0123456789") for p in sym.pins}
+    if pre == "TP" or n == 1:
+        return "tp"
+    if n == 2 or pre in ("SW", "S") and n == 4:
+        table = {"R": "r", "C": "c", "L": "l", "FB": "fb", "F": "fuse", "D": "d", "LED": "led", "Y": "xtal", "X": "xtal",
+                 "SW": "sw", "S": "sw", "JP": "jumper", "RT": "r", "RV": "r", "RS": "r", "TVS": "tvs", "Z": "zener"}
+        k = table.get(pre, "ic")
+        if k == "d":
+            if re.search(r"LED|RED|GREEN|BLUE|ORANGE|YELLOW|WHITE|AMBER", words):
+                return "led"
+            if re.search(r"TVS|SMAJ|SMBJ|SMCJ|SMF\d|ESD|PESD", words):
+                return "tvs"
+            if re.search(r"BZT|BZX|MMSZ|ZENER", words):
+                return "zener"
+            if re.search(r"SCHOTTKY|SS\d\d|B5819|BAT\d|MBR|SK\d|PMEG|SB\d", words):
+                return "schottky"
+        return k
+    if pre in ("Q", "M", "T") and {"G", "D", "S"} <= names:
+        return "pmos" if re.search(r"P-?CH|PMOS|AO3401|SI2301|DMP|FDN340P|BSS84|IRLML6402|P-MOS", words) else "nmos"
+    if pre in ("Q", "T") and {"B", "C", "E"} <= names:
+        return "pnp" if re.search(r"PNP|3906|BC807|BC85[678]|SS8550|S8550", words) else "npn"
+    return "ic"
+
+
+# ------------------------------------------------------------------------ plan
+
+class Plan:
+    """What draw(p) fills in: sections, and how they sit on the page."""
+
+    def __init__(self, sheet: sl.Sheet):
+        self.sheet = sheet
+        self.syms = {s.key(): s for s in sheet.syms if not s.is_power}
+        self.flags = [s for s in sheet.syms if s.is_flag]
+        self.sections: dict[str, Section] = {}
+        self.order: list = []
+        self.used_pins: set = set()
+        self.claims: dict[str, dict[int, tuple]] = defaultdict(dict)   # ref -> unit -> (sym, shape)
+        self.heading = self.sub = None
+        self.about_sec = None
+        self.paper = None
+        self.aux: Section | None = None
+        dup = len([s for s in sheet.syms if not s.is_power]) - len(self.syms)
+        if dup:
+            raise PlanError(f"{dup} parts share a reference: annotate the sheet first")
+
+    # ---- used by plans
+
+    def title(self, text, sub=""):
+        self.heading, self.sub = text, sub
+
+    def section(self, name, title, purpose="") -> Section:
+        if name in self.sections:
+            raise PlanError(f"two sections called {name!r}")
+        s = self.sections[name] = Section(self, name, title, purpose)
+        return s
+
+    def about(self, title="About this board", purpose="") -> Section:
+        """The box along the foot of the page, beside the title block."""
+        self.about_sec = Section(self, "about", title, purpose)
+        return self.about_sec
+
+    def rows(self, *rows):
+        """How the boxes sit: each row is a list of section names, left to
+        right; a tuple inside a row is a stack, top to bottom."""
+        self.order = [list(r) for r in rows]
+
+    # ---- used by sections
+
+    def net_of(self, sym, pin):
+        for u in {sym.unit, 1}:
+            n = self.sheet.pin_net.get(((sym.ref, u), pin.num))
+            if n is not None:
+                return n
+        return None
+
+    def next_unit(self, ref):
+        return max(self.claims[ref], default=0) + 1
+
+    def claim(self, sym, unit, shape, sec):
+        if unit in self.claims[sym.ref]:
+            raise PlanError(f"{sym.ref} is drawn twice (again in section {sec.key})")
+        self.claims[sym.ref][unit] = (sym, shape)
+        self.used_pins |= {(sym.ref, p.num) for p, *_ in shape.pins}
+
+    def tag(self, net):
+        """(kind, name, shape) of the name to write for a net."""
+        if net.power:
+            return "power", net.power[0].value, ""
+        if net.hiers:
+            return "hierarchical_label", *net.hiers[0]
+        if net.globals:
+            return "global_label", *net.globals[0]
+        if net.locals:
+            return "label", net.locals[0], ""
+        raise PlanError(f"the net at {', '.join(f'{s.ref}.{p.num}' for s, p in net.pins)} has no name, "
+                        "so it can't leave its wire: draw all of it in one section")
+
+    # ---- checks and completion
+
+    def complete(self):
+        missing = sorted({s.ref for k, s in self.syms.items()
+                          if (s.ref not in self.claims) or (k[1] > 1 and k[1] not in self.claims[s.ref])})
+        if missing:
+            raise PlanError(f"not drawn: {', '.join(missing)}")
+        for ref, units in self.claims.items():
+            pins = {p.num for k, s in self.syms.items() if k[0] == ref for p in s.pins}
+            left = sorted(pins - {p.num for _s, sh in units.values() for p, *_ in sh.pins})
+            if left:
+                names = {p.num: plain(p.name) for k, s in self.syms.items() if k[0] == ref for p in s.pins}
+                raise PlanError(f"{ref}: pins not placed: " + ", ".join(f"{n}:{names[n]}" for n in left))
+        flat = [n for r in self.order for n in _names(r)]
+        if not self.order:
+            self.order = [[n] for n in self.sections]
+        else:
+            odd = set(flat) ^ set(self.sections)
+            if odd or len(flat) != len(set(flat)):
+                raise PlanError(f"rows() and the sections don't match: {sorted(odd) or 'one is listed twice'}")
+        for s in self.sections.values():
+            s.finish()
+        self._extras()
+        self._name_wires()
+        for s in self.all_sections():
+            s.close()
+
+    def all_sections(self):
+        return [*self.sections.values(), *([self.about_sec] if self.about_sec else []),
+                *([self.aux] if self.aux else [])]
+
+    def _groups(self, sec):
+        """Connected pieces of a section: [(cells, pin nets, tag names)]."""
+        parent: dict = {}
+
+        def find(a):
+            parent.setdefault(a, a)
+            while parent[a] != a:
+                parent[a] = parent[parent[a]]
+                a = parent[a]
+            return a
+        nodes = set(sec.ends) | {lb["c"] for lb in sec.labels} | {p["c"] for p in sec.powers}
+        pins = [(pl, p, a, cell(a)) for pl in sec.parts for p, a in pl.pins if a.net is not None]
+        nodes |= {c for *_x, c in pins}
+        for a, b in sec.segs:
+            nodes |= {a, b}
+        for a, b in sec.segs:
+            parent[find(a)] = find(b)
+            for c in nodes:
+                if a[0] == b[0] == c[0] and min(a[1], b[1]) <= c[1] <= max(a[1], b[1]) or \
+                   a[1] == b[1] == c[1] and min(a[0], b[0]) <= c[0] <= max(a[0], b[0]):
+                    parent[find(c)] = find(a)
+        out = defaultdict(lambda: dict(cells=set(), pins=[], tags=[], segs=[], at=[]))
+        for c in nodes:
+            out[find(c)]["cells"].add(c)
+        for pl, p, a, c in pins:
+            out[find(c)]["pins"].append((pl, p, a.net))
+            out[find(c)]["at"].append((pl, p, a))
+        for lb in sec.labels:
+            out[find(lb["c"])]["tags"].append((lb["kind"], lb["name"], lb["net"]))
+        for pw in sec.powers:
+            out[find(pw["c"])]["tags"].append(("power", pw["proto"].value, pw["net"]))
+        for a, b in sec.segs:
+            out[find(a)]["segs"].append((a, b))
+        return list(out.values())
+
+    def _name_wires(self):
+        """Refuse a wire that joins two nets, and name every piece of a net
+        that has to be found by name."""
+        pieces = defaultdict(list)
+        for sec in [s for s in self.all_sections() if s is not self.about_sec]:
+            for g in self._groups(sec):
+                nets = {id(n): n for _pl, _p, n in g["pins"]}
+                nets.update({id(t[2]): t[2] for t in g["tags"]})
+                if len(nets) > 1:
+                    where = ", ".join(f"{pl.sym.ref}.{plain(p.name) or p.num} ({n.name()})" for pl, p, n in g["pins"][:6])
+                    raise PlanError(f"section {sec.key}: one wire joins {' and '.join(sorted(n.name() for n in nets.values()))}: {where}")
+                if nets:
+                    pieces[next(iter(nets))].append((sec, g, next(iter(nets.values()))))
+        for items in pieces.values():
+            net = items[0][2]
+            named = bool(net.names())
+            if not named and len(items) > 1:
+                raise PlanError(f"the net at {', '.join(f'{s.ref}.{p.num}' for s, p in net.pins)} has no name and is "
+                                f"drawn in {len(items)} pieces: wire it together")
+            if not named:
+                continue
+            for sec, g, _n in items:
+                if g["tags"]:
+                    continue
+                kind, name, _s = self.tag(net)
+                if kind == "power":              # on the lowest wire for a ground, the highest for a supply
+                    edge = (max if net.low else min)(c[1] for c in g["cells"])
+                    row = sorted(c for c in g["cells"] if c[1] == edge)
+                    # a supply sits on a part's upper pin, clear of a chip's name
+                    over = [c for c in row if any(cell(a) == c and a.dir == "up" for _pl, _p, a in g["at"])]
+                    c = row[len(row) // 2] if net.low else (over or row)[0]
+                    sec.powers.append(dict(net=net, proto=net.power[0], c=c, side="down" if net.low else "up"))
+                    continue
+                if kind == "hierarchical_label":
+                    where = ", ".join(f"{pl.sym.ref}.{plain(p.name) or p.num}" for pl, p, _x in g["pins"][:4])
+                    raise PlanError(f"section {sec.key}: the wire at {where} is on {name} but nothing on it says so: "
+                                    "end it with label()")
+                flat = [(abs(a[0] - b[0]), min(a[0], b[0]), a[1]) for a, b in g["segs"] if a[1] == b[1]]
+                w = text_w(name) / C
+                tall = [(abs(a[1] - b[1]), a[0], (a[1] + b[1]) // 2) for a, b in g["segs"] if a[0] == b[0]]
+                if flat and (max(flat)[0] >= w or not tall):
+                    n, x, y = max(flat)
+                    x += max(0, math.floor((n - w) / 2))
+                elif tall:                       # beside an upright wire, reading right
+                    n, x, y = max(tall)
+                else:                            # two pins that meet
+                    n, (x, y) = 0, min(g["cells"])
+                sec.ends.add((x, y))
+                sec.labels.append(dict(net=net, kind=kind, name=name, shape=_s, c=(x, y), ang=0,
+                                       just="left", room=n * C, auto=True))
+
+    def _extras(self):
+        """PWR_FLAGs, and names a net has beyond the one drawn, in a small box."""
+        todo = []
+        for n in sorted(self.sheet.nets, key=lambda n: (not n.low, n.name() if n.names() else "")):
+            kinds = [("power", v, "") for v in dict.fromkeys(s.value for s in n.power)] + \
+                    [("hierarchical_label", *h) for h in n.hiers] + [("global_label", *g) for g in n.globals] + \
+                    [("label", v, "") for v in n.locals]
+            if len(kinds) > 1 or n.flags or (kinds and not n.pins):
+                todo.append((n, kinds if len(kinds) > 1 else kinds[:1]))
+        if not todo:
+            return
+        s = self.aux = Section(self, "flags", "Power flags", "Tell the rule check where power enters")
+        x = 0.0
+        for n, kinds in todo:
+            wide = max([text_w(k[1]) for k in kinds] + [text_w("PWR_FLAG") if n.flags else 0]) / U + 1
+            at = Pt(x, 0, n)
+            here = at
+            for k, (kind, name, shape) in enumerate(kinds):
+                c = cell(here)
+                if kind == "power":
+                    proto = next(p for p in n.power if p.value == name)
+                    s.powers.append(dict(net=n, proto=proto, c=c, side="down" if n.low else "up"))
+                elif kind == "label":
+                    s.labels.append(dict(net=n, kind=kind, name=name, shape=shape, c=c, just="left", ang=0, room=None))
+                else:
+                    s.labels.append(dict(net=n, kind=kind, name=name, shape=shape, c=c, just="right", ang=180, room=None))
+                s.ends.add(c)
+                nxt = here.right(math.ceil(wide))
+                if k < len(kinds) - 1 or n.flags:
+                    s.wire(here, nxt)
+                here = nxt
+            for i, fl in enumerate(n.flags):
+                s.powers.append(dict(net=n, proto=fl, c=cell(here), side="up", flag=True))
+                s.ends.add(cell(here))
+                if i < len(n.flags) - 1:
+                    s.wire(here, here.right(4))
+                    here = here.right(4)
+            x = here.x + math.ceil(wide) + 1
+
+    # ---- page
+
+    def arrange(self):
+        """Give every section its place and size, mm on the page."""
+        def size(item):
+            if isinstance(item, str):
+                s = self.sections[item]
+                return s.natural
+            if isinstance(item, tuple):
+                ws, hs = zip(*(size(i) for i in item))
+                return max(ws), sum(hs) + GAP * (len(item) - 1)
+            ws, hs = zip(*(size(i) for i in item))
+            return sum(ws) + GAP * (len(item) - 1), max(hs)
+
+        def put(item, x, y, w, h):
+            if isinstance(item, str):
+                s = self.sections[item]
+                s.page = (x, y, w, h)
+                return
+            sizes = [size(i) for i in item]
+            if isinstance(item, tuple):
+                extra = (h - sum(z[1] for z in sizes) - GAP * (len(item) - 1)) / len(item)
+                for i, z in zip(item, sizes):
+                    put(i, x, y, w, z[1] + extra)
+                    y += z[1] + extra + GAP
+            else:
+                extra = (w - sum(z[0] for z in sizes) - GAP * (len(item) - 1)) / len(item)
+                for i, z in zip(item, sizes):
+                    put(i, x, y, z[0] + extra, h)
+                    x += z[0] + extra + GAP
+        sizes = [size(r) for r in self.order]
+        head = 12.0 if self.heading else 0.0
+        foot_items = [s for s in (self.about_sec, self.aux) if s]
+        foot_h = max([TITLE_BLOCK[1]] + [s.h for s in foot_items])
+        foot_w = sum(s.w + GAP for s in foot_items) + TITLE_BLOCK[0]
+
+        def needs(low):
+            """Width and height wanted; low puts the last row beside the title block."""
+            up = sizes[:-1] if low else sizes
+            fh, fw = (max(foot_h, sizes[-1][1] + 3.0), sizes[-1][0] + GAP + foot_w) if low else (foot_h, foot_w)
+            return max([z[0] for z in up] + [fw]), head + sum(z[1] + GAP for z in up) + fh, fh
+
+        names = [self.paper] if self.paper else list(PAPERS)
+        tries = [(n, low, *needs(low)) for n in names for low in ((False, True) if self.order else (False,))]
+        pick = next((t for t in tries if PAPERS[t[0]][0] - 2 * MARGIN >= t[2] and PAPERS[t[0]][1] - 2 * MARGIN >= t[3]), None)
+        if pick is None:
+            w, h, _fh = needs(False)
+            raise PlanError(f"needs {w:.0f} x {h:.0f} mm: too big for {names[-1]}; split rows or sections")
+        self.paper, low, need_w, need_h, foot_h = pick
+        self.need = (round(need_w), round(need_h))
+        pw, ph = PAPERS[self.paper]
+        x, y, inner = MARGIN, MARGIN + head, pw - 2 * MARGIN
+        n_up = len(sizes) - (1 if low else 0)
+        for r, z in zip(self.order[:n_up], sizes):
+            put(r, x, y, inner, z[1])
+            y += z[1] + GAP
+        tall = max([s.h for s in foot_items] + ([sizes[-1][1]] if low else []) + [0.0])
+        fy = min(y, ph - MARGIN - tall)          # beside the title block, never under it
+        fx = MARGIN
+        room = inner - foot_w
+        if low:
+            put(self.order[-1], fx, fy, room - GAP, tall)
+            fx, room = fx + room, 0.0
+        for s in foot_items:
+            w = s.w + (room if s is foot_items[0] else 0)
+            s.page = (fx, fy, w, tall)
+            fx += w + GAP
+        for s in self.all_sections():
+            px, py, w, h = s.page
+            ox = px + PAD + max(0.0, (w - 2 * PAD - s.content_w) / 2 if s.parts and s is not self.aux else 0) - s.origin[0]
+            oy = py + PAD + s.head - s.origin[1]
+            s.off = (sl.snap(ox, C), sl.snap(oy, C))
+
+    # ---- lint
+
+    def lint(self) -> list[str]:
+        out = []
+        pw, ph = PAPERS[self.paper]
+        block = (pw - MARGIN + 5.0 - TITLE_BLOCK[0], ph - MARGIN + 5.0 - TITLE_BLOCK[1])
+        pages = {s.key: s.page for s in self.all_sections()}
+        for k, (x, y, w, h) in pages.items():
+            if x < MARGIN - 0.1 or y < MARGIN - 0.1 or x + w > pw - MARGIN + 0.1 or y + h > ph - MARGIN + 0.1:
+                out.append(f"{k}: its box leaves the page")
+            if x + w > block[0] and y + h > block[1]:
+                out.append(f"{k}: its box is over the title block")
+            for k2, (x2, y2, w2, h2) in pages.items():
+                if k < k2 and x < x2 + w2 and x2 < x + w and y < y2 + h2 and y2 < y + h:
+                    out.append(f"{k}: its box is over the box {k2}")
+
+        def hit(a, b, m=0.0):
+            return min(a[2], b[2]) - max(a[0], b[0]) > m and min(a[3], b[3]) - max(a[1], b[1]) > m
+        for s in self.all_sections():
+            bs = [(k, w, b) for k, w, b in s.boxes() if k != "art"]
+            words = [(k, w, b) for k, w, b in bs if k in ("text", "name")]
+            solid = [(k, w, b) for k, w, b in bs if k in ("part", "power")]
+            wires = [b for k, _w, b in bs if k == "wire"]
+            for i, (k, w, b) in enumerate(words):
+                for _k2, w2, b2 in words[i + 1:]:
+                    if hit(b, b2, 0.25):
+                        out.append(f"{s.key}: {w} is on {w2}")
+                for k2, w2, b2 in solid:
+                    if hit(b, b2, 0.25):
+                        out.append(f"{s.key}: {w} is on {k2} {w2}")
+                for wb in wires:
+                    if k == "name" and wb[0] == wb[2] and abs(wb[0] - b[0]) < 0.6:
+                        continue                 # the upright wire this name starts on
+                    if hit(b, (wb[0] - 0.05, wb[1] - 0.05, wb[2] + 0.05, wb[3] + 0.05), 0.09):
+                        out.append(f"{s.key}: a wire runs through {w}")
+                        break
+            for i, (k, w, b) in enumerate(solid):
+                for k2, w2, b2 in solid[i + 1:]:
+                    if hit(b, b2, 0.25):
+                        out.append(f"{s.key}: {k} {w} is on {k2} {w2}")
+                if k == "part":
+                    for wb in wires:
+                        if hit(b, (wb[0] - 0.05, wb[1] - 0.05, wb[2] + 0.05, wb[3] + 0.05), 0.09):
+                            out.append(f"{s.key}: a wire runs through {w}")
+                            break
+        return list(dict.fromkeys(out))
+
+
+def _names(item):
+    if isinstance(item, str):
+        return [item]
+    return [n for i in item for n in _names(i)]
+
+
+# ------------------------------------------------------------------------ emit
+
+def _rgb(c, a=1):
+    return f"(color {c[0]} {c[1]} {c[2]} {a})"
+
+
+def _runs(sec) -> tuple[list, list]:
+    """Wires split where something joins them, and the junction dots."""
+    nodes = set(sec.ends)
+    pins = defaultdict(int)
+    for pl in sec.parts:
+        for at in {cell(a) for _p, a in pl.pins}:
+            pins[at] += 1
+    for pw in sec.powers:
+        pins[pw["c"]] += 1
+    nodes |= set(pins) | {lb["c"] for lb in sec.labels}
+    for a, b in sec.segs:
+        nodes |= {a, b}
+    steps = set()
+    for a, b in sec.segs:
+        d = (sl_sign(b[0] - a[0]), sl_sign(b[1] - a[1]))
+        c = a
+        while c != b:
+            n = (c[0] + d[0], c[1] + d[1])
+            steps.add((min(c, n), max(c, n)))
+            c = n
+    arms = defaultdict(set)
+    for a, b in steps:
+        arms[a].add(b)
+        arms[b].add(a)
+    joints = []
+    for c in nodes:
+        if len(arms[c]) + pins[c] >= 3 and arms[c]:
+            joints.append(c)
+    stop = {c for c in nodes if len(arms[c]) != 2 or c in pins or c in joints}
+    for c, ar in arms.items():          # a corner
+        if len(ar) == 2:
+            (x0, y0), (x1, y1) = ar
+            if x0 != x1 and y0 != y1:
+                stop.add(c)
+    runs, seen = [], set()
+    for a, b in sorted(steps):
+        if (a, b) in seen:
+            continue
+        d = (b[0] - a[0], b[1] - a[1])
+        lo, hi = a, b
+        seen.add((a, b))
+        while lo not in stop:
+            n = (lo[0] - d[0], lo[1] - d[1])
+            if (n, lo) not in steps:
+                break
+            seen.add((n, lo))
+            lo = n
+        while hi not in stop:
+            n = (hi[0] + d[0], hi[1] + d[1])
+            if (hi, n) not in steps:
+                break
+            seen.add((hi, n))
+            hi = n
+        runs.append((lo, hi))
+    return runs, sorted(joints)
+
+
+def sl_sign(v):
+    return (v > 0) - (v < 0)
+
+
+class Drawn:
+    """The symbols drawn so far, over every sheet of a project: one library."""
+
+    def __init__(self):
+        self.libs, self.names, self.by_key, self.n_pwr = [], {}, {}, [0]
+
+    def text(self) -> str:
+        return "(kicad_symbol_lib (version 20241209) (generator \"schem_draw\")\n" + \
+            "\n".join(_lib_symbol(n, r, u) for n, r, u in self.libs) + "\n)\n"
+
+
+def emit(plan: Plan, drawn: Drawn) -> str:
+    """The sheet's text. The symbols it needs are added to the library."""
+    sh = plan.sheet
+    stem = sh.path.stem
+    names, by_key, mine = drawn.names, drawn.by_key, set()
+    for ref, units in sorted(plan.claims.items()):
+        sym = units[min(units)][0]
+        if isinstance(sym, SheetBox):
+            continue
+        shapes = {u: s for u, (_y, s) in units.items()}
+        base = re.sub(r"[^A-Za-z0-9_.+-]", "_", sym.lib_id.split(":")[-1])
+        key = (base, tuple((u, s.key()) for u, s in sorted(shapes.items())))
+        if key not in by_key:
+            n = base if base not in names else next(f"{base}_{i}" for i in range(2, 999) if f"{base}_{i}" not in names)
+            names[n] = key
+            by_key[key] = n
+            drawn.libs.append((n, re.match(r"[A-Za-z#]*", ref)[0] or "U", shapes))
+        mine.add(by_key[key])
+        plan.claims[ref]["id"] = f"{LIB}:{by_key[key]}"
+    out = [f'(kicad_sch\n(version 20250114)\n(generator "eeschema")\n(generator_version "9.0")']
+    keep = {h: sh.text[a:b] for h, a, b in sh.top_forms}
+    out.append(keep["uuid"])
+    out.append(f'(paper "{plan.paper}")')
+    if "title_block" in keep:
+        out.append(re.sub(r'\(title "(?:[^"\\]|\\.)*"\)', lambda m: f"(title {q(plan.heading)})" if plan.heading else m[0],
+                          keep["title_block"], count=1))
+    out.append("(lib_symbols")
+    out += [_lib_symbol(f"{LIB}:{n}", r, u) for n, r, u in drawn.libs if n in mine]
+    used = {pw["proto"].lib_id for s in plan.all_sections() for pw in s.powers}
+    block = next((a, b) for h, a, b in sh.top_forms if h == "lib_symbols")
+    inner = sh.text[block[0] + 1:block[1] - 1]
+    for h, a, b in sl.forms(inner):
+        m = re.match(r'\(symbol "((?:[^"\\]|\\.)*)"', inner[a:b])
+        if h == "symbol" and m and m[1] in used:
+            out.append(inner[a:b])
+    out.append(")")
+
+    for s in plan.all_sections():
+        ox, oy = s.off
+        px, py, w, h = s.page
+        uid = lambda *k: sl._uuid(stem, "draw", s.key, *k)  # noqa: E731
+        out.append(_rect(px, py, px + w, py + h, 0.2, FRAME, None, uid("box")))
+        out.append(_rect(px, py, px + w, py + s.head + 0.4, 0.2, FRAME, (236, 241, 248), uid("head")))
+        out.append(_text(px + 2.4, py + 1.3, s.title, 2.0, True, ACCENT, "left", False, uid("title")))
+        if s.purpose:
+            out.append(_text(px + 2.4, py + 4.6, s.purpose, 1.27, False, MUTED, "left", False, uid("purpose")))
+        for i, g in enumerate(s.shapes):
+            out.append(_shape(g, ox, oy, uid("art", i)))
+        for i, t in enumerate(s.texts):
+            out.append(_text(t["x"] + ox, t["y"] + oy, t["s"], t["size"], t["bold"], t["color"], t["just"],
+                             t["italic"], uid("text", i)))
+        runs, joints = _runs(s)
+        for a, b in runs:
+            out.append(f"(wire (pts (xy {f(a[0] * C + ox)} {f(a[1] * C + oy)}) (xy {f(b[0] * C + ox)} {f(b[1] * C + oy)})) "
+                       f'(stroke (width 0) (type default)) (uuid "{uid("w", a, b)}"))')
+        for c in joints:
+            out.append(f"(junction (at {f(c[0] * C + ox)} {f(c[1] * C + oy)}) (diameter 0) (color 0 0 0 0) "
+                       f'(uuid "{uid("j", c)}"))')
+        for c in dict.fromkeys(s.ncs):
+            out.append(f'(no_connect (at {f(c[0] * C + ox)} {f(c[1] * C + oy)}) (uuid "{uid("nc", c)}"))')
+        for lb in s.labels:
+            x, y = lb["c"][0] * C + ox, lb["c"][1] * C + oy
+            shape = f'(shape {lb["shape"] or "passive"}) ' if lb["kind"] != "label" else ""
+            just = lb["just"] + (" bottom" if lb["kind"] == "label" else "")
+            out.append(f'({lb["kind"]} {q(lb["name"])} {shape}(at {f(x)} {f(y)} {lb["ang"]}) '
+                       f'(effects (font (size 1.27 1.27)) (justify {just})) (uuid "{uid("l", lb["name"], lb["c"])}"))')
+        for pl in s.parts:
+            out.append(_sheet_box(pl, ox, oy) if pl.kind == "sheet" else _instance(plan, pl, ox, oy, stem))
+        for pw in s.powers:
+            out.append(_power(pw, ox, oy, stem, drawn.n_pwr, s))
+    if plan.heading:
+        out.append(_text(MARGIN, MARGIN - 1.5, plan.heading, 3.5, True, INK, "left", False, sl._uuid(stem, "draw", "h1")))
+        if plan.sub:
+            out.append(_text(MARGIN, MARGIN + 5.2, plan.sub, 1.8, False, MUTED, "left", False, sl._uuid(stem, "draw", "h2")))
+    for h in ("sheet_instances", "embedded_fonts"):
+        if h in keep:
+            out.append(keep[h])
+    out.append(")\n")
+    return "\n".join(out)
+
+
+def _rect(x0, y0, x1, y1, w, col, fill, uid):
+    fl = f"(fill (type color) {_rgb(fill)})" if fill else "(fill (type none))"
+    st = f"(stroke (width {f(w)}) (type solid) {_rgb(col)})" if w else f"(stroke (width 0) (type solid) {_rgb(fill or col)})"
+    return f'(rectangle (start {f(x0)} {f(y0)}) (end {f(x1)} {f(y1)}) {st} {fl} (uuid "{uid}"))'
+
+
+def _shape(g, ox, oy, uid):
+    if g[0] == "rect":
+        _k, a, b, w, col, fill = g
+        return _rect(a[0] + ox, a[1] + oy, b[0] + ox, b[1] + oy, w, col, fill, uid)
+    if g[0] == "dot":
+        _k, a, r, col = g
+        return (f"(circle (center {f(a[0] + ox)} {f(a[1] + oy)}) (radius {f(r)}) (stroke (width 0) (type solid) {_rgb(col)}) "
+                f'(fill (type color) {_rgb(col)}) (uuid "{uid}"))')
+    _k, pts, w, col = g
+    body = " ".join(f"(xy {f(x + ox)} {f(y + oy)})" for x, y in pts)
+    return (f"(polyline (pts {body}) (stroke (width {f(w)}) (type solid) {_rgb(col)}) (fill (type none)) "
+            f'(uuid "{uid}"))')
+
+
+def _text(x, y, s, size, bold, col, just, italic, uid):
+    j = {"left": "left top", "right": "right top", "center": "top"}[just]
+    style = (" (bold yes)" if bold else "") + (" (italic yes)" if italic else "")
+    return (f"(text {q(s)} (exclude_from_sim no) (at {f(x)} {f(y)} 0) (effects (font (size {f(size)} {f(size)}){style} "
+            f'{_rgb(col)}) (justify {j})) (uuid "{uid}"))')
+
+
+def _instance(plan, pl, ox, oy, stem) -> str:
+    sym, t = pl.sym, pl.sym.text
+    end = t.find("(property")
+    head = t[:end]
+    head = re.sub(r"\s*\(lib_name [^)]*\)", "", head)
+    head = re.sub(r'\(lib_id "(?:[^"\\]|\\.)*"\)', lambda _m: f'(lib_id {q(plan.claims[sym.ref]["id"])})', head, count=1)
+    head = re.sub(r"\s*\(mirror \S+\)", "", head)
+    mir = f" (mirror {pl.mirror})" if pl.mirror else ""
+    x, y = pl.at[0] + ox, pl.at[1] + oy
+    head = re.sub(r"\(at \S+ \S+(?: \S+)?\)", f"(at {f(x)} {f(y)} {pl.rot}){mir}", head, count=1)
+    body, extra = t[end:], pl.unit != sym.unit
+    out, last = [], 0
+    pins = {p.num for p, _a in pl.pins}
+    for h, a, b in sl.forms(body):
+        if h == "property":
+            m = re.match(r'\(property\s+"((?:[^"\\]|\\.)*)"\s+"((?:[^"\\]|\\.)*)"', body[a:b])
+            name = m[1]
+            val = m[2].replace('\\"', '"').replace("\\\\", "\\")
+            spot = pl.fields.get(name)
+            at = (spot[0] + ox, spot[1] + oy) if spot else (x, y)
+            out += [body[last:a], sl._property_form(name, val, at, spot[2] if spot else None, spot is None, pl.rot)]
+            last = b
+        elif h == "pin":
+            m = re.match(r'\(pin\s+"((?:[^"\\]|\\.)*)"', body[a:b])
+            if len(plan.claims[sym.ref]) > 2 and m and m[1] not in pins:
+                out.append(body[last:a].rstrip())
+                last = b
+    out.append(body[last:])
+    t = re.sub(r"\n[ \t]*(?=\n)", "", head + "".join(out))
+    if extra:                    # a unit the source sheet didn't have
+        t = re.sub(r"\(unit \d+\)", f"(unit {pl.unit})", t)
+        i = [0]
+
+        def fresh(_m):
+            i[0] += 1
+            return f'(uuid "{split_uuid(stem, sym.ref, pl.unit, i[0])}")'
+        t = re.sub(r'\(uuid "[^"]*"\)', fresh, t)
+    return t
+
+
+def _sheet_box(pl, ox, oy) -> str:
+    """A sheet box at its new place: its id, file and page stay."""
+    x0, y0, x1, y1 = (v + o for v, o in zip(pl.box(), (ox, oy, ox, oy)))
+    at = {p.name: a for p, a in pl.pins}
+    out = []
+    for h, a, b in sl.forms(pl.sym.text, 1, len(pl.sym.text) - 1):
+        form = pl.sym.text[a:b]
+        if h == "at":
+            form = f"(at {f(x0)} {f(y0)})"
+        elif h == "size":
+            form = f"(size {f(x1 - x0)} {f(y1 - y0)})"
+        elif h == "stroke":
+            form = f"(stroke (width 0.2) (type solid) {_rgb(ACCENT)})"
+        elif h == "fill":
+            form = f"(fill {_rgb((240, 245, 251))})"
+        elif h == "fields_autoplaced":
+            continue
+        elif h == "property":
+            m = re.match(r'\(property\s+("(?:[^"\\]|\\.)*")\s+("(?:[^"\\]|\\.)*")', form)
+            show = m[1] == '"Sheetfile"'
+            form = (f"(property {m[1]} {m[2]} (at {f(x0)} {f(y1 + 0.8)} 0) (effects (font (size 1.27 1.27) {_rgb(MUTED)}) "
+                    f"(justify left top){'' if show else ' (hide yes)'}))")
+        elif h == "pin":
+            m = re.match(r'\(pin\s+"((?:[^"\\]|\\.)*)"\s+(\S+)', form)
+            uid = re.search(r'\(uuid "[^"]*"\)', form)[0]
+            p = at[m[1].replace('\\"', '"').replace("\\\\", "\\")]
+            ang, just = (180, "left") if p.dir == "left" else (0, "right")
+            form = (f'(pin "{m[1]}" {m[2]} (at {f(p.x * U + ox)} {f(p.y * U + oy)} {ang}) {uid} '
+                    f"(effects (font (size 1.27 1.27)) (justify {just})))")
+        out.append(form)
+    return "(sheet " + "\n".join(out) + ")"
+
+
+def number_pages(texts: dict[Path, str], top: Path) -> dict[Path, int]:
+    """Number the pages in the order the sheet boxes come, in place. Returns
+    each file's (first) page. Boards made by script had every sheet on page 2."""
+    boxes: dict[Path, list] = {}
+    for p, t in texts.items():
+        a0, b0 = next(((a, b) for _h, a, b in sl.forms(t)))[:2]
+        boxes[p] = []
+        for h, a, b in sl.forms(t, a0 + 1, b0 - 1):
+            if h == "sheet":
+                uid = next(t[c + 7:d - 2] for k, c, d in sl.forms(t, a + 1, b - 1) if k == "uuid")
+                name = re.search(r'\(property "Sheetfile" "([^"]+)"', t[a:b])
+                boxes[p].append((a, b, uid, p.parent / name[1] if name else None))
+    root = re.search(r'\(uuid "([^"]+)"\)', texts[top])[1]
+    pages, number = {top: 1}, {}
+
+    def walk(p, path):
+        for _a, _b, uid, child in boxes.get(p, ()):
+            n = number[(path, uid)] = len(number) + 2
+            pages.setdefault(child, n)
+            walk(child, f"{path}/{uid}")
+    walk(top, f"/{root}")
+    for p, items in boxes.items():
+        t = texts[p]
+        for a, b, uid, _c in reversed(items):
+            new = re.sub(r'(\(path "([^"]*)"\s*\(page )"[^"]*"',
+                         lambda m, u=uid: f'{m[1]}"{number[(m[2], u)]}"' if (m[2], u) in number else m[0], t[a:b])
+            t = t[:a] + new + t[b:]
+        for child, n in pages.items():
+            t = t.replace(PAGE.format(os.path.relpath(child, p.parent)), str(n))
+        texts[p] = t
+    return pages
+
+
+def _power(pw, ox, oy, stem, count, sec) -> str:
+    proto, side = pw["proto"], pw["side"]
+    x, y = pw["c"][0] * C + ox, pw["c"][1] * C + oy
+    down = sl._power_points_down(proto)
+    rot = {"up": 0, "left": 90, "down": 180, "right": 270}[side]
+    if down:
+        rot = (rot + 180) % 360
+    dx, dy = DIRS[side]
+    if dy:
+        at, just = (x, y + dy * 3.75), None
+    else:
+        at, just = (x + dx * 3.1, y), ("left" if dx > 0 else "right")
+    if pw.get("flag"):
+        t = proto.text
+        end = t.find("(property")
+        head = re.sub(r"\(at \S+ \S+(?: \S+)?\)", f"(at {f(x)} {f(y)} {rot})", t[:end], count=1)
+        t = head + t[end:]
+        t = sl._rewrite_property(t, "Reference", proto.ref, (x, y), None, True, rot)
+        return sl._rewrite_property(t, "Value", proto.value, at, just, False, rot)
+    count[0] += 1
+    return sl._clone_text(proto, f"#PWR{count[0]:03d}", (x, y, rot), at, just, stem + "/draw/" + sec.key, count[0])
+
+
+# ------------------------------------------------------------------------- run
+
+def load(sch: Path, plan_file: Path) -> Plan:
+    sheet = Page(sch)
+    plan = Plan(sheet)
+    scope = {"__file__": str(plan_file), "__name__": "schem_plan"}
+    exec(compile(plan_file.read_text(encoding="utf-8"), str(plan_file), "exec"), scope)  # noqa: S102
+    if "draw" not in scope:
+        raise PlanError(f"{plan_file.name} has no draw(p)")
+    scope["draw"](plan)
+    plan.complete()
+    plan.arrange()
+    return plan
+
+
+def _same_parts(a: dict, b: dict) -> list[str]:
+    """Netlist differences, less what a chip drawn in several parts adds: its
+    extra stamps, and the A or B in the made-up name of a pin left open."""
+    def named(n):
+        return {f"open pin {v[0][0]}.{v[0][1]}" if k.startswith("unconnected-(") and len(v) == 1 else k: v
+                for k, v in n.items()}
+    a, b, out = named(a), named(b), []
+    for k in sorted(set(a) | set(b)):
+        x, y = a.get(k), b.get(k)
+        if k.startswith("#comp ") and x and y and (set(x) <= set(y) or set(y) <= set(x)) and x[-1] == y[-1]:
+            continue
+        if x != y:
+            out.append(f"{k}: {x} -> {y}")
+    return out
+
+
+def add_lib(folder: Path, lib_text: str) -> None:
+    """Write the drawn symbols beside the sheet and list them in its table."""
+    (folder / f"{LIB}.kicad_sym").write_text(lib_text, encoding="utf-8")
+    table = folder / "sym-lib-table"
+    t = table.read_text(encoding="utf-8") if table.exists() else "(sym_lib_table\n  (version 7)\n)\n"
+    if f'(name "{LIB}")' not in t:
+        row = f'  (lib (name "{LIB}")(type "KiCad")(uri "${{KIPRJMOD}}/{LIB}.kicad_sym")(options "")(descr "Symbols as schem_draw drew them"))\n'
+        i = t.rstrip().rfind(")")
+        t = t[:i].rstrip() + "\n" + row + ")\n"
+        table.write_text(t, encoding="utf-8")
+
+
+def pictures(top: Path, drawn: list[tuple[Path, int, Plan]], out: Path, dpi: int = 110) -> list[str]:
+    """Each page drawn, and each section cut out of it, as PNG."""
+    pdf = out / f"{top.stem}.pdf"
+    sl.kicad([sl._cli(), "sch", "export", "pdf", "-o", str(pdf), str(top)])
+    tool = shutil.which("mutool")
+    from PIL import Image
+    Image.MAX_IMAGE_PIXELS = None
+
+    def one(job):
+        sch, number, plan = job
+        page = out / f"{sch.stem}.png"
+        if tool:
+            cmd = [tool, "draw", "-q", "-r", str(dpi * 2), "-o", str(page), str(pdf), str(number)]
+        else:
+            cmd = ["pdftoppm", "-r", str(dpi * 2), "-f", str(number), "-l", str(number), "-singlefile", "-png",
+                   str(pdf), str(page.with_suffix(""))]
+        subprocess.run(cmd, check=True)
+        im = Image.open(page).convert("RGB")
+        k = dpi * 2 / 25.4
+        made = [str(page)]
+        for s in plan.all_sections():
+            x, y, w, h = s.page
+            p = out / f"{sch.stem}.{s.key}.png"
+            im.crop((int((x - 1) * k), int((y - 1) * k), int((x + w + 1) * k), int((y + h + 1) * k))).save(p)
+            made.append(str(p))
+        im.resize((im.width // 2, im.height // 2), Image.LANCZOS).save(page)
+        return made
+    with ThreadPoolExecutor(4) as ex:
+        return [p for made in ex.map(one, drawn) for p in made]
+
+
+def plans_for(files: list[Path], plan: Path, only: str | None) -> dict[Path, Path]:
+    """Which plan draws which sheet."""
+    if plan.is_dir():
+        have = {p.stem: p for p in sorted(plan.glob("*.py")) if not p.stem.startswith("_")}
+        odd = set(have) - {p.stem for p in files}
+        if odd:
+            raise PlanError(f"no sheet for the plan {', '.join(sorted(odd))}: the sheets are "
+                            + ", ".join(p.stem for p in files))
+        out = {p: have[p.stem] for p in files if p.stem in have}
+    elif len(files) > 1:
+        raise PlanError(f"{files[0].name} has {len(files) - 1} sheets under it: --plan takes a folder with "
+                        + ", ".join(f"{p.stem}.py" for p in files))
+    else:
+        out = {files[0]: plan}
+    if only:
+        out = {p: v for p, v in out.items() if p.stem == only}
+    if not out:
+        raise PlanError(f"no plan to draw in {plan}")
+    return out
+
+
+# what a drawing can break without changing the netlist: the erc gate stops on these
+# warnings as well as on errors
+WIRING = ("unconnected_wire_endpoint", "wire_dangling", "label_dangling", "endpoint_off_grid",
+          "no_connect_dangling", "no_connect_connected", "multiple_net_names", "similar_labels",
+          "single_global_label", "isolated_pin_label", "four_way_junction", "label_multiple_wires")
+
+
+def erc_counts(sch: Path) -> tuple[int, Counter]:
+    """(errors, warnings about the wiring by type) in kicad-cli's ERC."""
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "erc.json"
+        cp = sl.kicad([sl._cli(), "sch", "erc", "--format", "json", "--severity-all", "-o", str(out), str(sch)])
+        if not out.exists():
+            raise sl.LayoutError(f"erc failed: {cp.stderr[-300:]}")
+        found = [v for s in json.loads(out.read_text(encoding="utf-8")).get("sheets", [])
+                 for v in s.get("violations", [])]
+    return (sum(v["severity"] == "error" for v in found),
+            Counter(v["type"] for v in found if v["severity"] == "warning" and v["type"] in WIRING))
+
+
+def listing(top: Path) -> dict:
+    """What a plan has to place, sheet by sheet: parts, pins and the net on each."""
+    out = {}
+    for path in sl.sheet_files(top):
+        plan = Plan(Page(path))
+        parts = []
+        for (ref, unit), s in sorted(plan.syms.items(), key=lambda kv: (sl._ref_key(kv[0][0]), kv[0][1])):
+            pins = []
+            for p in s.pins:
+                n = plan.net_of(s, p)
+                pins.append(" ".join([p.num, plain(p.name) if p.name not in ("~", p.num) else "-",
+                                      p.type, "->", n.name() if n else "nc"]))
+            parts.append({"ref": ref, "unit": unit, "value": s.value, "kind": "sheet" if isinstance(s, SheetBox) else guess_kind(s), "pins": pins})
+        out[path.stem] = parts
+    return {"sheet": str(top), "parts": out}
+
+
+def run(top: Path, plan_file: Path, out_dir: Path | None, png: bool, only: str | None = None) -> tuple[dict, int]:
+    files = sl.sheet_files(top)
+    todo = plans_for(files, plan_file, only)
+    left = [p.stem for p in files if p not in todo]
+    if left and out_dir is None:
+        raise PlanError(f"no plan for {', '.join(left)}: in place, every sheet is drawn at once")
+    drawn = Drawn()
+    plans = {p: load(p, v) for p, v in todo.items()}
+    texts = {p: p.read_text(encoding="utf-8") for p in files if p not in todo}
+    texts.update({p: emit(plan, drawn) for p, plan in plans.items()})
+    pages = number_pages(texts, top)
+    findings = [(f"{p.stem}: " if len(files) > 1 else "") + s for p, plan in plans.items() for s in plan.lint()]
+    work = (out_dir or top.parent / ".draw").resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    new = {p: work / p.relative_to(top.parent) for p in files}
+    if top.with_suffix(".kicad_pro").exists():
+        shutil.copy(top.with_suffix(".kicad_pro"), work)
+    for t in ("sym-lib-table", "fp-lib-table"):
+        if (top.parent / t).exists():
+            shutil.copy(top.parent / t, work / t)
+    for p, t in texts.items():
+        new[p].parent.mkdir(parents=True, exist_ok=True)
+        new[p].write_text(t, encoding="utf-8")
+    add_lib(work, drawn.text())
+    with ThreadPoolExecutor(4) as ex:
+        n0, n1 = ex.submit(sl.netlist, top), ex.submit(sl.netlist, new[top])
+        r0, r1 = ex.submit(erc_counts, top), ex.submit(erc_counts, new[top])
+        diff, (e0, w0), (e1, w1) = _same_parts(n0.result(), n1.result()), r0.result(), r1.result()
+    more = {k: [w0[k], n] for k, n in sorted(w1.items()) if n > w0[k]}
+    ok = not diff and e1 <= e0 and not more
+    rep = {"sheet": str(top),
+           "pages": [{"sheet": p.stem, "page": pages.get(p), "paper": plan.paper, "needs_mm": plan.need,
+                      "sections": len(plan.sections), "parts": len(plan.claims) - len(plan.sheet.boxes)}
+                     for p, plan in plans.items()],
+           "not_drawn": left, "netlist_changes": diff, "erc_errors": [e0, e1], "erc_new_warnings": more,
+           "lint": findings, "written": None}
+    if png:
+        rep["pictures"] = pictures(new[top], [(p, pages.get(p, 1), plan) for p, plan in plans.items()], work)
+    if out_dir is not None:
+        rep["written"] = str(new[top])
+    elif ok:
+        for p in files:
+            os.replace(new[p], p)
+        add_lib(top.parent, drawn.text())
+        rep["written"] = str(top)
+    if out_dir is None:
+        shutil.rmtree(work)
+    return rep, 0 if ok and not findings else 1
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--sch", required=True, type=Path)
+    ap.add_argument("--plan", type=Path, help="a plan, or a folder of them named like the sheets")
+    ap.add_argument("--list", action="store_true", help="list the parts, pins and nets a plan has to place")
+    ap.add_argument("--out-dir", type=Path, help="write the drawing here, not over the sheet")
+    ap.add_argument("--only", metavar="SHEET", help="with --out-dir: draw this one sheet of the project")
+    ap.add_argument("--png", action="store_true", help="also cut pictures of the page and each section")
+    ap.add_argument("--out", type=Path, help="write the JSON report here")
+    a = ap.parse_args(argv)
+    if not a.list and not a.plan:
+        ap.error("say --plan, or --list to see what there is to draw")
+    try:
+        rep, code = (listing(a.sch), 0) if a.list else run(a.sch, a.plan, a.out_dir, a.png, a.only)
+    except (PlanError, sl.LayoutError) as e:
+        line = next((f"{Path(fr.filename).name}:{fr.lineno}" for fr in reversed(traceback.extract_tb(e.__traceback__))
+                     if a.plan and fr.filename.startswith(str(a.plan))), None)
+        rep, code = {"sheet": str(a.sch), "error": str(e), "plan_line": line, "written": None}, 2
+    s = json.dumps(rep, indent=2)
+    if a.out:
+        a.out.write_text(s + "\n", encoding="utf-8")
+    else:
+        print(s)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
