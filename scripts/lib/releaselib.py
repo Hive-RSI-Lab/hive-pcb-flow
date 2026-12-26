@@ -95,8 +95,10 @@ POS_TOL_MM = 0.01
 # once the file exists the board must be re-attested. place_waivers:
 # 2026-10-05, when the place gate began applying reports/place-waivers.json.
 # parts_dir, power_tree: 2026-12-21, when verify's freshness began to cover
-# parts/ and architecture/power_tree.md.
-LATE_KINDS = frozenset({"place_waivers", "parts_dir", "power_tree"})
+# parts/ and architecture/power_tree.md. dfm_waivers: 2026-12-26, when the dfm
+# gates began applying reports/dfm-waivers.json.
+LATE_KINDS = frozenset({"place_waivers", "parts_dir", "power_tree",
+                        "dfm_waivers"})
 # Gates added to the owed set after attestations were already being sealed.
 # An attestation that predates one does not bind it, and that is accepted
 # only while state.json records no result for it (the state it was attested
@@ -197,6 +199,36 @@ def _pos_problem(pos) -> str | None:
     return None if good else f"pos must be [x, y] in mm, got {pos!r}"
 
 
+def split_key(split) -> list | None:
+    """A pour neck's `split` in one order whichever way it was written, or
+    None where it isn't lists of refdes strings, two or more, none empty."""
+    if not isinstance(split, list) or len(split) < 2 or not all(
+            isinstance(side, list) and side
+            and all(isinstance(r, str) and r for r in side)
+            for side in split):
+        return None
+    return sorted(sorted(set(side)) for side in split)
+
+
+def _split_problem(w: dict) -> str | None:
+    """Why a waiver's `split` can't be matched, or None. It names a pour neck by
+    the parts on each side of it, so it also states how narrow and at what
+    current the neck was accepted: the parts stay the same while a later edit
+    pinches the copper between them."""
+    if w.get("split") is None:
+        return None
+    if split_key(w["split"]) is None:
+        return ("split must be the finding's own: two or more lists of refdes "
+                f"strings, got {w['split']!r}")
+    for key in ("neck_mm", "current_a"):
+        v = w.get(key)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) \
+                or not math.isfinite(v) or v <= 0:
+            return (f"split needs the finding's {key} beside it (a number "
+                    f"above 0), got {v!r}")
+    return None
+
+
 # An entry's deepest field is pos, four levels in; this leaves room for a note.
 # Far deeper, repr and str raise RecursionError where the file loaded fine (#748)
 WAIVER_MAX_DEPTH = 32
@@ -228,7 +260,7 @@ def waiver_shape_problem(w) -> str | None:
     rather than read as ["U1"], since a strict gate already refused it and
     "U1,U2" could not be read the same way, and an empty "" or 0 is refused
     since treating it as no refs would widen the waiver to every ref on the
-    net. `pos` is as in _pos_problem."""
+    net. `pos` is as in _pos_problem, `split` as in _split_problem."""
     if not isinstance(w, dict):
         return f"entry must be an object, got {w!r}"
     if not str(w.get("reason") or "").strip() \
@@ -248,7 +280,7 @@ def waiver_shape_problem(w) -> str | None:
     if refs is not None and not (isinstance(refs, list)
                                  and all(isinstance(r, str) for r in refs)):
         return f"refs must be a list of refdes strings, got {refs!r}"
-    return _pos_problem(w.get("pos"))
+    return _pos_problem(w.get("pos")) or _split_problem(w)
 
 
 def _signer(value) -> str:
@@ -442,8 +474,8 @@ def waivers_for_input(input_file: Path,
     reports/ dir (the T6-documented location, kept as fallback). LEARNINGS
     2026-08-08: the old input-dir-only default silently ignored every
     workspace waiver file. `name` picks the sidecar: verify-waivers.json for
-    the verify gates, place-waivers.json for the place gate (gate.py
-    WAIVER_SIDECARS)."""
+    the verify gates, place-waivers.json for the place gate,
+    dfm-waivers.json for the dfm gates (gate.py WAIVER_SIDECARS)."""
     p = Path(input_file)
     candidates = []
     parents = list(p.resolve().parents)

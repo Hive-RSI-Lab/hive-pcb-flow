@@ -7,7 +7,8 @@ whole rail even when every track passes.
 
 - Emitted by: scripts/check_current.py (kind="pour_neckdown")   Gate: verify (P8, via verify_all.py)
 - Fixer domain: router (cluster_violations.py)   Scripts you may use: route_edit.py, kc.py, render.py, stitch_vias.py, route_cleanup.py
-- Fields: pos (a representative point of the SPLIT, not the whole neck), layer, net, neck_mm,
+- Fields: pos (a representative point of the SPLIT, not the whole neck), split (the parts on each
+  side of it; absent when a side reaches no part), layer, net, neck_mm,
   required_mm, current_a. Severity: error for a declared power entry - plane_fed does NOT downgrade
   it (a trunk neck is real); WARNING with `derived: true` when the entry was synthesized return-net
   coverage (T6: the budget is then a heuristic, max of the declared rails).

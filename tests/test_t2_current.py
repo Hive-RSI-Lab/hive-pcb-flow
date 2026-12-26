@@ -28,7 +28,9 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 import _boards  # noqa: E402
 import check_current  # noqa: E402
+import gate  # noqa: E402
 import geom  # noqa: E402
+import releaselib  # noqa: E402
 
 
 
@@ -4228,6 +4230,74 @@ def test_pour_neck_position_at_a_cut_off_via(tmp_path_factory):
     width, pos = check_current.pour_neck(bg, "PWR", "F.Cu", plane, 1.0)
     assert width < 0.35
     assert pos[0] > 9.0, pos
+
+
+# ---- a neck names the parts on its sides (#1772) ----------------------------
+
+def _split_neck(tmp_path_factory, name, neck_w, cut=0.0, current=2.0):
+    """The _necked_plane as a real fill, a part on each block. `cut` mm of the
+    left block's edge is gone, as beside another net's track, so the strip
+    is that much longer."""
+    from shapely.geometry import box
+    plane = _necked_plane(neck_w, False)
+    if cut:
+        plane = plane.difference(box(9 - cut, 0, 9, 5 - neck_w / 2)) \
+            .difference(box(9 - cut, 5 + neck_w / 2, 9, 10))
+    pts = " ".join(f"(xy {x:.3f} {y:.3f})" for x, y in plane.exterior.coords)
+    pad = '    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "PWR"))\n'
+    zone = ('  (zone (net "PWR") (layer "F.Cu")\n'
+            f"    (polygon (pts {pts}))\n"
+            f'    (filled_polygon (layer "F.Cu") (pts {pts})))\n')
+    bg = _board(tmp_path_factory, name, _NECK_VIAS + zone
+                + _fp("U1", 4, 7, pad) + _fp("U2", 16, 7, pad))
+    vs, _ = check_current.check_net(bg, {"net": "PWR", "current_a": current})
+    return _kinds(vs, "pour_neckdown")
+
+
+def _split_waiver(v):
+    return {"kind": "pour_neckdown", "net": "PWR", "reason": "r",
+            "approved": "someone, 2026-12-26",
+            **{k: v[k] for k in ("split", "neck_mm", "current_a")}}
+
+
+def test_split_waiver_follows_the_neck_when_it_moves(tmp_path_factory):
+    """The planted fault: another net's track beside the strip moves the
+    reported point, so a waiver on `pos` is lost; the parts on each side are
+    the same."""
+    (v,) = _split_neck(tmp_path_factory, "splita", 0.4)
+    assert v["split"] == [["U1"], ["U2"]]
+    (moved,) = _split_neck(tmp_path_factory, "splitb", 0.4, cut=0.8)
+    assert math.dist(v["pos"], moved["pos"]) > 0.01
+    w = _split_waiver(v)
+    assert not gate.waiver_matches(
+        {"kind": w["kind"], "net": "PWR", "pos": v["pos"], "reason": "r",
+         "approved": w["approved"]}, moved)
+    assert gate.waiver_matches(w, v) and gate.waiver_matches(w, moved)
+
+
+def test_split_waiver_stops_at_a_worse_neck(tmp_path_factory):
+    """Narrower copper, more current or other parts need a new approval."""
+    (v,) = _split_neck(tmp_path_factory, "splitc", 0.4)
+    w = _split_waiver(v)
+    (thin,) = _split_neck(tmp_path_factory, "splitd", 0.25)
+    assert thin["split"] == v["split"] and not gate.waiver_matches(w, thin)
+    (more,) = _split_neck(tmp_path_factory, "splite", 0.4, current=2.5)
+    assert more["split"] == v["split"] and not gate.waiver_matches(w, more)
+    assert not gate.waiver_matches(w, {**v, "split": [["U1"], ["U3"]]})
+    assert not gate.waiver_matches(w, {k: x for k, x in v.items()
+                                       if k != "split"})
+
+
+@pytest.mark.parametrize("bad", [
+    {"split": "U1"}, {"split": [["U1"]]}, {"split": [["U1"], []]},
+    {"split": [["U1"], [2]]}, {"neck_mm": None}, {"neck_mm": True},
+    {"current_a": 0}, {"current_a": float("nan")}])
+def test_split_waiver_shape(bad):
+    w = {"kind": "pour_neckdown", "net": "PWR", "reason": "r",
+         "approved": "someone, 2026-12-26", "split": [["U1"], ["U2"]],
+         "neck_mm": 0.4, "current_a": 2.0}
+    assert releaselib.waiver_shape_problem(w) is None
+    assert "split" in releaselib.waiver_shape_problem({**w, **bad})
 
 
 # ---- layout checks (#1586) --------------------------------------------------

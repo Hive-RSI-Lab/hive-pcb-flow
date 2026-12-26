@@ -108,7 +108,9 @@ the fail bar count as matches, since bin/score.py applies waivers to them.
 2026-10-05: the place gate applies <workspace>/reports/place-waivers.json by
 default too (WAIVER_SIDECARS). Before, only the verify tool looked for a
 sidecar, so PCB-0018-A's 14 documented place waivers were never read and its
-place gate failed every one of them.
+place gate failed every one of them. The dfm gates apply
+<workspace>/reports/dfm-waivers.json the same way (#1772); a dfm_release that
+passes on one warns that attest counts no dfm waiver (#625).
 
 U16 additions (the bb-buck defect - running a gate and recording it were two
 steps and only the first was enforced, so a board reached P9 with six passing
@@ -178,11 +180,13 @@ MAX_REPORT_AGE_H = 24.0
 
 # The waiver sidecar each gate tool applies when no --waivers is given,
 # resolved workspace-first by releaselib.waivers_for_input. invalidation.yaml
-# hashes the same file into that gate's inputs (`waivers`, `place_waivers`),
-# so freshness binds the file the gate actually applied. Tools absent here
+# hashes the same file into that gate's inputs (`waivers`, `place_waivers`,
+# `dfm_waivers`), so freshness binds the file the gate actually applied. Tools
+# absent here
 # take waivers only through --waivers.
 WAIVER_SIDECARS = {"verify": "verify-waivers.json",
                    "place": "place-waivers.json",
+                   "dfm": "dfm-waivers.json",
                    # the same findings verify reports, waived in one file
                    "power_width": "verify-waivers.json"}
 # tools whose report a strict gate grades again at release (gates.yaml)
@@ -535,7 +539,22 @@ def _in_scope(w: dict, v: dict) -> bool:
                 return False
         except (TypeError, ValueError):
             return False
+    if w.get("split") is not None and not _same_split(w, v):
+        return False
     return True
+
+
+def _same_split(w: dict, v: dict) -> bool:
+    """The finding is the pour neck a `split` waiver was signed for: the same
+    parts on each side, no narrower than the signed `neck_mm` (to 0.01 mm) and
+    asked to carry no more than the signed `current_a` (#1772)."""
+    try:
+        return releaselib.split_key(w["split"]) == releaselib.split_key(
+            v.get("split")) \
+            and float(v["neck_mm"]) >= w["neck_mm"] - releaselib.POS_TOL_MM \
+            and float(v["current_a"]) <= w["current_a"] + 1e-6
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 def waiver_matches(w: dict, v: dict) -> bool:
@@ -544,7 +563,8 @@ def waiver_matches(w: dict, v: dict) -> bool:
     empty set is a subset of everything, so any ref-scoped waiver used to
     swallow every anonymous finding of the same kind - the rf-de-20m
     footgun). A waiver carrying `pos` additionally requires the finding to
-    sit within releaselib.POS_TOL_MM of it. An entry of a bad shape
+    sit within releaselib.POS_TOL_MM of it. One carrying `split` follows a pour
+    neck by the parts on its sides instead (_same_split). An entry of a bad shape
     (releaselib.waiver_shape_problem) matches nothing."""
     return not releaselib.waiver_shape_problem(w) and _in_scope(w, v)
 
@@ -555,7 +575,8 @@ def unmatched_waiver(i: int, w: dict, violations: list[dict]) -> dict | None:
     fix is usually among them); None when it matches one."""
     if any(waiver_matches(w, v) for v in violations):
         return None
-    what = {k: w.get(k) for k in ("check", "kind", "net", "refs", "pos")}
+    what = {k: w.get(k) for k in ("check", "kind", "net", "refs", "pos",
+                                "split")}
     label = " ".join(f"{k}={what[k]}" for k in what if what[k] not in (None, []))
     same = {k: w[k] for k in ("check", "kind") if w.get(k)}
     nets = sorted({str(v.get("net")) for v in violations
@@ -1148,7 +1169,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="git commit the workspace on gate pass with this message")
     ap.add_argument("--waivers", help="waiver sidecar JSON (default: the "
                     "workspace reports/verify-waivers.json for verify gates, "
-                    "reports/place-waivers.json for the place gate)")
+                    "reports/place-waivers.json for the place gate, "
+                    "reports/dfm-waivers.json for the dfm gates)")
     ap.add_argument("--workspace", help="workspace whose state.json records "
                     "this result (default: the first parent of the input "
                     "holding a state.json; U16)")
@@ -1215,6 +1237,11 @@ def main(argv: list[str] | None = None) -> int:
         result = evaluate(args.gate, gate, report, waivers=waivers)
         if before:
             result["input_hashes"] = before
+        if gate.get("tool") == "dfm" and gate.get("strict") \
+                and result.get("waived_count"):
+            result.setdefault("warnings", []).append(
+                f"{result['waived_count']} dfm finding(s) waived: attest "
+                "counts no dfm waiver, so they still stop the release (#625)")
         if gate.get("tool") == "erc" and eff_input is not None \
                 and Path(eff_input).suffix == ".kicad_sch":
             cov = pin_type_coverage(Path(eff_input))
