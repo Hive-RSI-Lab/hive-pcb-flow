@@ -103,7 +103,8 @@ with the repo venv python (`.venv/bin/python` on Linux,
    With no pdf-material-builder on the machine (`pcb-flow env` names no
    `HWDE_PDF_MATERIAL_BUILDER`), write the same sections in a plain
    `article` with `\usepackage{housestyle}` and build it with lualatex, twice,
-   with `HWDE_HOUSE_STYLE` (the module's stand-in) first on `TEXINPUTS`; there
+   with `HWDE_HOUSE_STYLE` (the module's stand-in) first on `TEXINPUTS`. A
+   guide already written with the skill rebuilds the same way, unchanged. There
    is no style-check, so say `style-check: n/a (no pdf-material-builder)`.
 4. Copy the final PDF to `fab/<board>-guide.pdf` (the `guide_pdf` field).
    Leave no `_tmp_*` files behind.

@@ -2,11 +2,17 @@
 % style. bin/hwde points HWDE_HOUSE_STYLE here only when the real one
 % (references/house-style/ of the pdf-material-builder skill) isn't on this
 % machine, so report_gen still builds its PDF instead of degrading to
-% --tex-only. It defines just the commands report_gen.py writes, on stock
-% LaTeX packages and fonts; it is plainer than the house style, not a copy.
+% --tex-only, and a board guide written with the skill still rebuilds.
+% It defines every command, environment, colour and column type a document
+% uses from the house style, with the same arguments, on stock LaTeX packages
+% and fonts, and the diagram kit's node and arrow styles. It is plainer than
+% the house style, not a copy.
+% tests/test_house_style_fallback.py checks the list against the real style.
 \NeedsTeXFormat{LaTeX2e}
-\ProvidesPackage{housestyle}[2026/10/28 hwde fallback]
-\DeclareOption{nodiagramkit}{}
+\ProvidesPackage{housestyle}[2026/12/26 hwde fallback]
+\newif\ifhs@diagramkit\hs@diagramkittrue
+\DeclareOption{nodiagramkit}{\hs@diagramkitfalse}
+\DeclareOption{justified}{}
 \DeclareOption*{}
 \ProcessOptions\relax
 \providecommand\hspaper{a4paper}
@@ -15,6 +21,9 @@
 \ifLuaTeX\RequirePackage{fontspec}\fi
 \RequirePackage{xcolor}
 \RequirePackage{fancyhdr}
+% Guide preambles restyle \part and \subsection with titlesec's commands.
+\RequirePackage[newparttoc]{titlesec}
+\RequirePackage{titletoc}
 \RequirePackage{booktabs}
 \RequirePackage{array}
 \RequirePackage{colortbl}
@@ -24,28 +33,198 @@
 \RequirePackage{amsmath}
 \RequirePackage{needspace}
 \RequirePackage{etoolbox}
+\RequirePackage{fvextra}
 \RequirePackage[hidelinks]{hyperref}
 \RequirePackage{xurl}
 \definecolor{ink}{gray}{0.1}
+\definecolor{inkseventy}{gray}{0.3}
+\definecolor{inkfiftyfive}{gray}{0.45}
+\definecolor{paper}{gray}{1}
+\definecolor{fill}{gray}{0.93}
+\definecolor{codefill}{gray}{0.95}
 \definecolor{rulegrey}{gray}{0.75}
 \definecolor{accent}{HTML}{1F5A96}
 \newcommand{\hsslug}[1]{\def\hs@slug{#1}}\hsslug{}
 \newcommand{\hssection}[1]{\def\hs@section{#1}}\hssection{}
+\newcommand{\hsgsection}[1]{\gdef\hs@section{#1}}
+\newcommand{\hsrunlabel}[1]{{\small #1}}
+% The copyright line is printed only once a holder is named.
+\newcommand{\hs@copyrightyear}{\number\year}
+\newcommand{\hscopyrightyear}[1]{\def\hs@copyrightyear{#1}}
+\newcommand{\hscopyright}{}
+\newcommand{\hscopyrightholder}[1]{%
+  \def\hscopyright{\textcopyright{} \hs@copyrightyear{} #1}}
+\newcommand{\hsdate}[1]{\def\hs@date{#1}}\hsdate{\today}
 \pagestyle{fancy}
 \fancyhf{}
 \fancyhead[L]{\small\hs@slug}
 \fancyhead[R]{\small\hs@section}
-\fancyfoot[C]{\small\thepage}
+\fancyfoot[L]{\hsrunlabel{\hscopyright}}
+\fancyfoot[R]{\small\thepage}
 \renewcommand{\headrulewidth}{0.4pt}
+\fancypagestyle{hsfirst}{\fancyhead{}\renewcommand{\headrulewidth}{0pt}}
+\fancypagestyle{hstitlepage}{\fancyhead[R]{\small\hs@date}\fancyfoot[R]{}}
 \newcommand{\hslabel}[1]{{\small\bfseries\MakeUppercase{#1}}}
 \newcommand{\hshead}[1]{\hslabel{#1}}
 \newcommand{\hstoprule}{\arrayrulecolor{ink}\hline\arrayrulecolor{rulegrey}}
 \setlength{\arrayrulewidth}{0.6pt}
 \arrayrulecolor{rulegrey}
 \renewcommand{\arraystretch}{1.3}
+\newcommand{\hsaccentlabel}[1]{\textcolor{accent}{\hslabel{#1}}}
+\newcommand{\hsaccenthead}[1]{\hsaccentlabel{#1}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{R}[1]{>{\raggedleft\arraybackslash}p{#1}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt plus 1pt}
+% ---- text -------------------------------------------------------------------
+\providecommand{\hssubheadfont}{\normalfont}
+\providecommand{\hsdisplayfont}{\normalfont}
+\newcommand{\hsfull}{\rightskip=0pt plus 1fil\relax}
+\newcommand{\hsragged}{\rightskip=0pt plus 3em\relax}
+\newcommand{\hsjustified}{\rightskip=0pt\relax}
+\newcommand{\hsprose}{\hsjustified}
+\newcommand{\hsrule}{{\noindent\color{ink}\rule{\linewidth}{0.6pt}\par}}
+\newcommand{\hsthinrule}{{\noindent\color{rulegrey}\rule{\linewidth}{0.6pt}\par}}
+\newcommand{\hslead}[1]{{\noindent\hsfull\large\color{inkseventy}#1\par}}
+\newcommand{\hsurl}[1]{\url{#1}}
+% Headings carry no number, as in the house style; \hsnumbersections adds them.
+\setcounter{secnumdepth}{0}
+\newcommand{\hsnumbersections}{%
+  \setcounter{secnumdepth}{2}%
+  \titleformat{\section}{\normalfont\Large\bfseries}{\thesection}{1em}{}%
+  \titleformat{\subsection}{\normalfont\large\bfseries}{\thesubsection}{1em}{}}
+% ---- title ------------------------------------------------------------------
+% \hstitle[size]{title}
+\newcommand{\hstitle}[2][26pt]{%
+  {\hsfull\noindent\fontsize{#1}{\dimexpr #1*23/20\relax}\selectfont #2\par}}
 % \hstitleblock{eyebrow}{title}{lead}
 \newcommand{\hstitleblock}[3]{%
-  {\color{accent}\hslabel{#1}}\par\vspace{8pt}
-  {\raggedright\fontsize{26pt}{30pt}\selectfont #2\par}\vspace{10pt}
-  {\large #3\par}\vspace{16pt}}
+  {\noindent\hsaccentlabel{#1}\par}\vspace{8pt}
+  \hstitle{#2}\vspace{10pt}
+  {\noindent\large #3\par}\vspace{16pt}}
+% ---- figures ----------------------------------------------------------------
+% \hsdiagram[includegraphics keys]{file}: own size, or shrunk to the measure
+\newsavebox{\hs@picture}
+\newcommand{\hsdiagram}[2][]{%
+  \sbox{\hs@picture}{\includegraphics[#1]{#2}}%
+  {\hsfull\noindent\ifdim\wd\hs@picture>\linewidth
+    \resizebox{\linewidth}{!}{\usebox{\hs@picture}}%
+  \else\usebox{\hs@picture}\fi\par}}
+\newcommand{\hsfailnote}[1]{\par{\noindent\small\itshape\color{accent}#1\par}}
+% \begin{hsfigure}{label}{legend}
+\newenvironment{hsfigure}[2]{%
+  \par\vspace{12pt}\noindent\hslabel{#1}\par\nopagebreak\vspace{6pt}%
+  \def\hs@legend{#2}\hsfull\noindent\ignorespaces}{%
+  \par\nopagebreak\vspace{6pt}{\noindent\small\color{inkseventy}\hs@legend\par}%
+  \vspace{12pt}}
+% \hsplate{file}{name}{grey facts}{status}{caption}
+\newcommand{\hsplate}[5]{%
+  \par\vspace{10pt}{\noindent\includegraphics[width=\linewidth]{#1}\par}%
+  \nopagebreak\vspace{6pt}%
+  {\hsfull\noindent\small\textbf{#2}\quad\textcolor{inkfiftyfive}{#3}\quad
+    \textcolor{accent}{#4}\par}%
+  \nopagebreak\vspace{4pt}{\hsfull\noindent\small #5\par}\vspace{14pt}}
+% ---- diagram kit (skipped with the nodiagramkit option) ---------------------
+\ifhs@diagramkit
+\RequirePackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,calc}
+\definecolor{slate}{HTML}{4F6D8A}
+\definecolor{sage}{HTML}{5E7A5A}
+\definecolor{ochre}{HTML}{A07A2C}
+\colorlet{slatetint}{slate!10}
+\colorlet{sagetint}{sage!10}
+\colorlet{ochretint}{ochre!10}
+\colorlet{accenttint}{accent!10}
+\tikzset{
+  hsbox/.style={rounded corners=2pt,line width=0.6pt,inner sep=6pt,align=left,
+    font=\small},
+  hsslate/.style={draw=slate,fill=slatetint},
+  hssage/.style={draw=sage,fill=sagetint},
+  hsochre/.style={draw=ochre,fill=ochretint},
+  hsaccentrole/.style={draw=accent,fill=accenttint},
+  hsquiet/.style={draw=rulegrey,fill=paper,text=inkseventy},
+  hsnode/.style={hsbox,hsslate},
+  hswork/.style={hsbox,hssage},
+  hsgate/.style={hsbox,hsaccentrole},
+  hsrole/.style={hsbox,fill=paper,text width=84pt,minimum height=28pt,
+    align=center},
+  hslane/.style={hsrole,text width=66pt,minimum height=30pt},
+  hsfilled/.style={hsslate},
+  hsoutlined/.style={hssage},
+  hsground/.style={hsochre},
+  hsmarked/.style={hsaccentrole},
+  hslife/.style={draw=rulegrey,line width=0.6pt},
+  hsstep/.style={hsrole,draw=rulegrey,fill=fill,font=\footnotesize},
+  hsann/.style={font=\scriptsize\itshape,text=inkfiftyfive,fill=paper,
+    inner sep=2pt,align=center},
+  hsarrow/.style={-{Stealth[length=4pt]},draw=inkfiftyfive,line width=0.6pt},
+  hsfail/.style={hsarrow,draw=accent,dashed},
+  hsreturn/.style={hsarrow,dashed},
+}
+\newlength{\hs@nodew}\setlength{\hs@nodew}{81pt}
+\newlength{\hs@nodeh}\setlength{\hs@nodeh}{46pt}
+\newcommand{\hsnodesize}[2]{\setlength{\hs@nodew}{#1}\setlength{\hs@nodeh}{#2}}
+% \hsnodetext{eyebrow}{name}{note}
+\newcommand{\hsnodetext}[3]{%
+  \begin{minipage}[t][\hs@nodeh][t]{\hs@nodew}\raggedright\hyphenpenalty=10000
+    \setlength{\parskip}{0pt}%
+    {\fontsize{7pt}{8pt}\selectfont\color{inkfiftyfive}#1\par}\vspace{2pt}
+    {\fontsize{9pt}{10pt}\selectfont #2\par}\vspace{2pt}
+    {\fontsize{7pt}{8pt}\selectfont #3\par}%
+  \end{minipage}}
+\newcommand{\hsrolename}[2]{%
+  {\scriptsize\color{inkfiftyfive}#1\par}\vspace{2pt}{\footnotesize #2\par}}
+\fi
+% ---- blocks -----------------------------------------------------------------
+\newenvironment{hsblock}{\par\begingroup\hsfull\noindent\ignorespaces}%
+  {\par\endgroup}
+% \begin{hsstatrow}[n] \hsstat{figure}{caption} ... : n abreast, four at most
+\newcounter{hs@stats}\newcounter{hs@statmax}
+\newlength{\hs@statwidth}
+\newcommand{\hsstat}[2]{%
+  \stepcounter{hs@stats}%
+  \ifnum\value{hs@stats}>\value{hs@statmax}
+    \PackageError{housestyle}{More than \thehs@statmax\space figures in one
+      hsstatrow}{Split into two rows, or use a table.}%
+  \fi
+  \begin{minipage}[t]{\hs@statwidth}\raggedright
+    {\LARGE #1\par}\vspace{4pt}{\small\color{inkseventy}#2\par}%
+  \end{minipage}\hfill\ignorespaces}
+\newenvironment{hsstatrow}[1][4]{%
+  \setcounter{hs@stats}{0}\setcounter{hs@statmax}{#1}%
+  \setlength{\hs@statwidth}{\dimexpr\linewidth/#1-12pt\relax}%
+  \par\vspace{10pt}\hsrule\nopagebreak\vspace{8pt}\noindent\ignorespaces}%
+  {\par\nopagebreak\vspace{8pt}\hsthinrule\vspace{10pt}}
+% \hsclaim{claim}{attribution}
+\newcommand{\hsclaim}[2]{%
+  \par\vspace{10pt}\hsrule\nopagebreak\vspace{8pt}
+  {\hsfull\noindent\Large #1\par}\nopagebreak\vspace{6pt}
+  {\noindent\hslabel{#2}\par}\nopagebreak\vspace{4pt}\hsrule\vspace{10pt}}
+% \begin{hscallout}{label}
+\newenvironment{hscallout}[1]{%
+  \par\vspace{8pt}\hsthinrule\nopagebreak\vspace{6pt}%
+  \noindent\hsaccentlabel{#1}\par\nopagebreak\vspace{4pt}\noindent\ignorespaces}%
+  {\par\nopagebreak\vspace{6pt}\hsthinrule\vspace{8pt}}
+% ---- provenance, sources, code ----------------------------------------------
+% A command's "--flag" keeps both hyphens instead of turning into a dash.
+\ExplSyntaxOn
+\tl_new:N \l__hs_note_tl
+\cs_new_protected:Npn \__hs_note:n #1
+  {
+    \tl_set:Nn \l__hs_note_tl {#1}
+    \tl_replace_all:Nnn \l__hs_note_tl { -- } { - \kern 0pt - }
+    \tl_replace_all:Nnn \l__hs_note_tl { -- } { - \kern 0pt - }
+    \tl_use:N \l__hs_note_tl
+  }
+\cs_new_eq:NN \hs@note \__hs_note:n
+\ExplSyntaxOff
+\newcommand{\hsprovenance}[1]{%
+  \par\vfill\hsthinrule\vspace{4pt}%
+  {\hsfull\noindent\footnotesize\color{inkfiftyfive}\hs@note{#1}\par}}
+\newlist{hssources}{enumerate}{1}
+\setlist[hssources]{label=\arabic*,before=\hsgsection{Sources}\small\raggedright}
+\newcommand{\hssourcespage}{\clearpage\section*{Sources}\hsgsection{Sources}}
+\fvset{fontsize=\small,breaklines=true,breakanywhere=true}
+\newcommand{\hslisting}[1]{\par\vspace{12pt}{\noindent\hslabel{#1}\par}%
+  \nobreak\vspace{4pt}\@nobreaktrue}
 \endinput
