@@ -695,6 +695,27 @@ def test_a_feed_forward_capacitor_speeds_the_loop_up():
     assert some["step_dip"] < 0.9 * none["step_dip"]
 
 
+def test_a_whole_feedback_network_goes_into_the_loop():
+    """The resistor in series with cff, the capacitor across rbot and the
+    resistor above them change the loop by what the network passes at the
+    crossover; at values too small to matter they change nothing."""
+    p = {"topology": "boost", "vin": 12, "vout": 28, "iout": 0.1,
+         "vref": 1.229, "rtop": 49.9e3, "rbot": 2.32e3, "cff": 0.1e-6,
+         "l": 33e-6, "cout": 990e-6, "esr": 0.497, "cfast": 4.46e-6,
+         "fsw": 1006e3, "gm": 360e-6, "rc": 1.5e3, "cc": 0.47e-6,
+         "ri": 0.015, "ilim": 6.6, "q_sample": 0.0162, "temps": [25]}
+    none = run("regulator", {**p, "cff": 1e-12})["nominal"]
+    tiny = run("regulator", {**p, "cff": 1e-12, "rser": 0.01})["nominal"]
+    for k in ("step_dip", "loop_fc_hz"):
+        assert tiny[k] == pytest.approx(none[k], rel=0.01), k
+    lower = run("regulator", {**p, "rff": 3.01e3, "cbot": 0.1e-6,
+                              "rser": 634})["nominal"]
+    alone = run("regulator", {**p, "rff": 3.01e3})["nominal"]
+    assert lower["loop_fc_hz"] < 0.5 * alone["loop_fc_hz"]
+    with pytest.raises(ValueError, match="give cff"):
+        run("regulator", {**p, "cff": 0, "rff": 3.01e3})
+
+
 def test_a_ceramic_beside_a_tantalum_takes_the_edge():
     p = {"topology": "ldo", "vin": 5, "vout": 3.3, "iout": 0.3,
          "cout": 22e-6, "esr": 2.3, "temps": [25]}
