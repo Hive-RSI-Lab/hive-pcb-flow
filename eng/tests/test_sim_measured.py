@@ -44,6 +44,31 @@ def test_the_case_file_is_whole(cid):
             assert ok or r.get("cause"), f"{r['key']} missed, no cause given"
 
 
+def _one_plot(cases) -> list:
+    """Pairs of cases whose loop plots are the same one, as near as a plot
+    can be read: crossover within 2 %, phase margin 1.5 deg, gain margin
+    0.3 dB."""
+    got = [(c["id"], {r["kind"]: r["meas"] for r in c["rows"]
+                      if r["kind"] in ("loop_fc", "loop_pm", "loop_gm")
+                      and r.get("meas") is not None}) for c in cases]
+    got = [(i, m) for i, m in got if len(m) == 3]
+    return [(i, j) for n, (i, a) in enumerate(got) for j, b in got[n + 1:]
+            if abs(a["loop_fc"] / b["loop_fc"] - 1) < 0.02
+            and abs(a["loop_pm"] - b["loop_pm"]) < 1.5
+            and abs(a["loop_gm"] - b["loop_gm"]) < 0.3]
+
+
+def test_no_loop_plot_counts_twice():
+    """TI printed one chip's plot in another's guide twice (TPS54623,
+    TPS54318). Compare the two pictures before counting such a pair."""
+    assert _one_plot(CASES.values()) == []
+    twin = dict(CASES["tps54318-evm"], rows=[
+        {"kind": "loop_fc", "meas": 45300}, {"kind": "loop_pm", "meas": 53.8},
+        {"kind": "loop_gm", "meas": 17.8}])
+    assert _one_plot([CASES["tps54218-evm"], twin]) == [
+        ("tps54218-evm", "tps54318-evm")]
+
+
 def test_ci_runs_the_comparison():
     """Without the library the comparison below skips and guards nothing."""
     assert UP or not os.environ.get("CI"), "no ngspice library in CI"

@@ -1,8 +1,9 @@
 # How far the simulator is from a real circuit
 
-Forty-seven circuits that TI, Renesas, Diodes and Silergy measured and published, predicted by
-this engine from the schematic alone. (Two more cases have no plot that counts: the TPS54623's guide
-prints another chip's, and the AP63203's doesn't fit its own caption.) We have not measured any of them ourselves.
+Forty-six circuits that TI, Renesas, Diodes and Silergy measured and published, predicted by
+this engine from the schematic alone. (Three more cases have no plot that counts: the guides of the
+TPS54623 and the TPS54318 print another chip's, and the AP63203's doesn't fit its own caption.)
+We have not measured any of them ourselves.
 The allowed errors (`cases/allowed.yaml`) were committed first, then the
 predictions, and only then did someone who had not seen them read the plots.
 (On the AP63356, the five small LDOs and the last two bucks one agent did both, in separate commits.)
@@ -10,7 +11,7 @@ The engine was then fixed where it was wrong, so read the two error columns
 differently: "blind" is what it did on circuits it had never seen, "now" is
 after the fixes. Cases marked hold were not used to make a fix, but some of them
 decided one: nine, whether to keep a factor on the output capacitors ("The 77 %"
-below), two, whether a buck takes its chip's own slope ramp ("Buck phase margin"), five,
+below), one, whether a buck takes its chip's own slope ramp ("Buck phase margin"), five,
 whether an LDO takes a loop speed read off its sheet ("LDO load step on five small parts"), and two,
 whether a fast buck does ("Two fast bucks").
 
@@ -18,9 +19,9 @@ whether a fast buck does ("Two fast bucks").
 
 | Number | What to expect | Margin to keep |
 |---|---|---|
-| Buck crossover | with the generic DC-bias curve the real one was 0.8 to 2.1 times the prediction over fourteen boards, and higher on eight; with the capacitor makers' curves 0.8 to 1.5 times on the four that have them (next two sections) | keep 2.5 times the predicted crossover under fsw/5. `sim_blocks.py` uses the maker's DC and AC curves for a part in `mlcc_dcbias.yaml`, else the generic DC curve alone; its report names which parts got which |
-| Buck phase margin | ten of fourteen boards within 9 deg, the other four 13 to 19 deg too high. Eight of the fourteen take their chip's own slope ramp, by part name (`RAMP_A` in `blocks/regulator.py`). For a chip that is not in that table the ramp is assumed, and with it the same boards read up to 45 deg too high (see the phase margin section) | a good number here is no pass: measure the loop. A low one is still a finding. It needs the board's own `rc`, `cc` and `gm`: without them the bench designs a network, and the margin is reported, never judged. Give `q_sample` too when the chip is not in `RAMP_A` and its maker publishes the ramp. `sim_blocks.py` cannot read them off a netlist, so it judges no switcher's margin, not even with a loop from the data sheet: no loop plot has checked one |
-| Buck gain margin | 1 to 17 dB too high on the nine that could be scored; no value on four. The boards have more lag than the model (see the gain margin section) | don't rely on it |
+| Buck crossover | with the generic DC-bias curve the real one was 0.8 to 2.1 times the prediction over thirteen boards, and higher on seven; with the capacitor makers' curves 0.8 to 1.5 times on the four that have them (next two sections) | keep 2.5 times the predicted crossover under fsw/5. `sim_blocks.py` uses the maker's DC and AC curves for a part in `mlcc_dcbias.yaml`, else the generic DC curve alone; its report names which parts got which |
+| Buck phase margin | nine of thirteen boards within 9 deg, the other four 13 to 19 deg too high. Seven of the thirteen take their chip's own slope ramp, by part name (`RAMP_A` in `blocks/regulator.py`). For a chip that is not in that table the ramp is assumed, and with it the same boards read up to 45 deg too high (see the phase margin section) | a good number here is no pass: measure the loop. A low one is still a finding. It needs the board's own `rc`, `cc` and `gm`: without them the bench designs a network, and the margin is reported, never judged. Give `q_sample` too when the chip is not in `RAMP_A` and its maker publishes the ramp. `sim_blocks.py` cannot read them off a netlist, so it judges no switcher's margin, not even with a loop from the data sheet: no loop plot has checked one |
+| Buck gain margin | 1 to 9 dB too high on the eight that could be scored; no value on four. The boards have more lag than the model (see the gain margin section) | don't rely on it |
 | Buck load-step dip, with the board's own `rc`, `cc` and `gm` | within 23 % on three of four when the load edge is known, and the overshoot within 29 %; twice too deep on the fourth, whose real step was slower than its text says | 30 %, and enter the real edge (`slew`; the report warns when it is left out) |
 | Buck load-step dip with the loop drawn in the chip's data sheet, as a `sim_blocks.py` report has it for the AP6320x and AP6335x | two chips of one maker: the dip 9 and 36 % too deep, the overshoot 7 % too small and 9 % too deep (next section) | 40 %, and measure the step. It is still a guess for another maker's chip. Where the sheet prints no `gm` the report says 200 uA/V was taken, and the dip goes as about 1/`gm` |
 | Buck load-step dip without any of these, as in a `sim_blocks.py` report on every other buck | on four chips of ours: 24 % too deep on one, less than half the real dip on one, 3 to 9 times too deep on two (next section). On a sister of one of them the dip was right and the overshoot a third too small, and a second board with another had no dip at all where the block gives 256 mV ("Two fast bucks") | don't use it: measure the step. A report lists it as undecided, and gives no number at all for a chip it knows isn't peak current mode. For the SY8089A1 and the TPS563201 it says what their own sheets measured |
@@ -39,7 +40,7 @@ whether a fast buck does ("Two fast bucks").
 Never checked against a measurement: ESD peaks, the spike when a live
 supply is plugged in, a converter's own inrush, anything over temperature.
 
-These are few circuits, twenty-one bucks, nine LDOs and one to five of each other kind, all from the chip
+These are few circuits, twenty bucks, nine LDOs and one to five of each other kind, all from the chip
 makers' own papers. Treat the margins as the best we have, not as limits.
 
 ## The buck chips on our own boards
@@ -260,8 +261,7 @@ does not test it; the next section does. No delay was added to the model: one re
 off these boards would be a fit.
 
 A steeper ramp lowers the crossover, so it makes the gain margin read higher still.
-With TI's ramps the TPS54218, TPS54318, TPS54319 and TPS54622 read 9, 17, 5 and 4 dB
-too high.
+With TI's ramps the TPS54218, TPS54319 and TPS54622 read 9, 5 and 4 dB too high.
 
 ## Buck phase margin: the slope ramp
 
@@ -292,7 +292,6 @@ margin error in deg, simulated less measured, averaged block / stepped cycle by 
 | TPS54361 | 76.3 | -0.1 / +0.3 | none | none |
 | TPS54561 | 67.4 | +1.6 / +2.3 | none | none |
 | TPS54622 | 53.9 | +8.7 / +10.1 | -3.9 / -2.6 | +8.5 / +9.8 |
-| TPS54318 | 53.8 | +20.8 / +21.4 | -4.8 / -4.2 | +4.0 / +4.6 |
 | TPS54319 | 52.4 | +16.5 / +17.4 | -8.3 / -7.5 | none |
 
 "None": we found no such model of the chip that can be read (some are encrypted). The
@@ -311,6 +310,14 @@ ramps, in A of switch current per whole cycle:
   the [TPS54318](https://www.ti.com/lit/zip/slvm640) (from a tenth of it on), 6.1
   for the [TPS54331](https://www.ti.com/lit/zip/slvm659).
 
+**One of the two blind boards wasn't one.** On 2026-12-26 we found that the TPS54318's guide
+([SLVU330](https://www.ti.com/lit/pdf/slvu330)) prints the loop plot of the TPS54218's
+([SLVU331](https://www.ti.com/lit/pdf/slvu331)): the same picture, pixel for pixel. The
+TPS54218's table fits it (45 kHz, 58 deg). The TPS54318's own table says 35 kHz and 74 deg,
+which it doesn't. So the TPS54318 has no plot of its own, its three numbers no longer
+count, and we had read that picture before the test. Only the TPS54319 was blind. The
+test and the second look are left below as they were run, with that board marked.
+
 **The blind test.** On the first twelve boards we had read the plots before we looked for
 the ramps. So the TPS54318 and TPS54319 boards were predicted with the assumed ramp and with
 the average model's, and committed, before anybody here opened their plots. The rule was
@@ -320,7 +327,7 @@ These are the numbers as committed, from before the block had the output resista
 
 | Board | Measured | Assumed ramp: block / stepped | Average model's ramp: block / stepped | Nearer |
 |---|---|---|---|---|
-| TPS54318 | 53.8 deg | 73.1 / 75.1 | 42.6 / 49.5 | the average model's, in both |
+| TPS54318 (the TPS54218's plot, doesn't count) | 53.8 deg | 73.1 / 75.1 | 42.6 / 49.5 | the average model's, in both |
 | TPS54319 | 52.4 deg | 67.0 / 69.4 | 37.0 / 44.7 | the average model's in the stepped circuit; in the block the assumed one, by 0.8 deg, less than the 1.5 deg the plot can be read to |
 
 It won one board and not the other, so the block kept its assumed ramp that day. The
@@ -330,15 +337,14 @@ TPS54319's switching model is encrypted.
 What the first table does and doesn't say:
 
 - The ramp is the one cause we found a source for. With the average models' ramps both
-  circuits are nearer than with the assumed one on all eight boards that have one. They are
-  within 5 deg on the TPS54218, TPS54620, TPS54622 and TPS54318 and within 9 on the
-  TPS54319, and over half the miss is gone on the TPS54388 and TPS57114.
+  circuits are nearer than with the assumed one on all seven boards that have one. They are
+  within 5 deg on the TPS54218, TPS54620 and TPS54622 and within 9 on the TPS54319, and over
+  half the miss is gone on the TPS54388 and TPS57114.
 - It is not all of it. 18 to 20 deg stay on those two and 13 on the TPS54618. The
   TPS54424 has no published ramp to try.
 - TI's two models of one chip disagree, by 1.5 to 2.4 times, and we can't tell which one
-  the chip is. On the TPS54318 both circuits miss by 4 to 5 deg with either. The switching
-  models' ramps leave the TPS54620 where it was and put the TPS54331, right today, 12 deg
-  too low.
+  the chip is. The switching models' ramps leave the TPS54620 where it was and put the
+  TPS54331, right today, 12 deg too low.
 - What still tests the assumed ramp is the TPS54340-Q1, TPS54361 and TPS54561. It is right
   on all three, within 4 deg.
 
@@ -378,13 +384,14 @@ with the size of the test tone.
 
 | Board | Measured | Assumed ramp | Average model's ramp | Nearer |
 |---|---|---|---|---|
-| TPS54318 | 53.8 | 74.6 / 75.2 | 49.0 / 49.6 | the average model's, in both |
+| TPS54318 (the TPS54218's plot, doesn't count) | 53.8 | 74.6 / 75.2 | 49.0 / 49.6 | the average model's, in both |
 | TPS54319 | 52.4 | 68.9 / 69.8 | 44.1 / 44.9 | the average model's, in both |
 
 By the rule, the block now takes the average model's ramp for every chip that has one. The
-TPS54218, TPS54620, TPS54622 and TPS57114 take their nearest relative's, as in the first
-table. Numbers inside the allowed error, of the 123 there were
-then (before the chips of our own):
+TPS54319 alone says the same, in both circuits, so the ramp stays. But it's one board, and
+this look at it wasn't blind. The TPS54218, TPS54620, TPS54622 and TPS57114 take their
+nearest relative's, as in the first table. Numbers inside the allowed error, of the 123 there were
+then (before the chips of our own; three of the 123 were the TPS54318's):
 
 | | Inside |
 |---|---|
@@ -395,9 +402,9 @@ then (before the chips of our own):
 
 A steeper ramp also made some numbers worse:
 
-- Gain margin on the four boards named in the section above. The TPS54319's went outside the
-  allowed 4 dB; the TPS54218's and TPS54318's already were.
-- Crossover on the TPS54218, TPS54318, TPS54620 and TPS54622. It now reads 13 to 20 % low,
+- Gain margin on the three boards named in the section above. The TPS54319's went outside the
+  allowed 4 dB; the TPS54218's already was.
+- Crossover on the TPS54218, TPS54620 and TPS54622. It now reads 13 to 16 % low,
   inside the allowed 25.
 - The TPS54620's dip and overshoot. They are 21 and 28 % too deep, inside the allowed 30.
 
@@ -409,7 +416,7 @@ with the assumed ramp, so with TI's ramps they need less:
 | Cause | Needed to close the miss | Against it |
 |---|---|---|
 | Comparator and driver delay | 0.32 to 1.4 us | The delays in TI's TPS54618, TPS54388-Q1 and TPS57114-Q1 switching models are 15 to 151 ns each. A delay that fits the phase margin also leaves 3 to 20 dB less gain margin than measured, on all six |
-| Capacitance inside the COMP pin | 100 to 181 pF | 0.2 to 21 pF in TI's models |
+| Capacitance inside the COMP pin | 100 to 181 pF | 0.2 to 21 pF in TI's models (22 pF by the sheets of four other chips, next section) |
 | Capacitance on the feedback pin | 17 to 128 pF, a different value for each chip | no sheet or model gives any such value |
 | A slow error amp | a pole at 90 to 490 kHz | none of the six sheets gives a bandwidth; five of the other chips' sheets give 2.5 MHz or more at unity gain, and the one TI model with such a pole, the TPS54623's, has it at 2 MHz |
 | The averaging | | the stepped circuit misses by the same 16 to 45 deg |
@@ -437,6 +444,50 @@ read before.
 - **The answer** is the shape that fits the most boards that have something to explain, with the
   count, and "none" if that is under half of them.
 - No number from this goes into the block. Only one from a data sheet or a maker's model may.
+
+**The answer: none.** Eleven of thirteen boards lag 5 deg or more behind the block somewhere. A
+delay fits two of them (the TPS54331 with 392 ns, the TPS54424 with 235), a pole fits the
+TPS54424 too, and a wrong ramp fits none. The fourteenth board, the TPS54318, has no plot of its
+own (see the blind test above). The phases read off the plots are in `loop_phase.yaml`;
+`python -m eng.sim.lag` prints this table (about 10 s). A minus sign: the block lags more than the board.
+
+| Board | At, kHz | Missing lag, deg | By the stepped circuit | More with the default 5 mOhm | Shape that fits |
+|---|---|---|---|---|---|
+| TPS54218 | 45, 78, 135, 234, 404 | -12, -10, -2, 19, 44 | -11, -8, 0, 23, 51 | 2, 4, 6, 10, 16 | none |
+| TPS54319 | 44, 76, 132, 231, 404 | -9, -5, 1, 19, 44 | -9, -4, 4, 23, 51 | 2, 4, 6, 10, 16 | none |
+| TPS54331 | 25, 44, 76, 131, 228 | 1, 7, 12, 21, 30 | 1, 8, 15, 26, 38 | 1, 2, 3, 6, 10 | delay |
+| TPS54340-Q1 | 13, 22, 37, 60, 100 | -4, 3, 9, 15, 21 | -4, 4, 10, 17, 27 | 1, 2, 3, 5, 8 | none |
+| TPS54360 | 25, 44, 77, 136, 239 | 0, 15, 25, 49, 73 | 1, 16, 28, 54, 81 | 1, 2, 4, 6, 11 | none |
+| TPS54361 | 17, 27, 42, 64, 100 | -1, 6, 13, 19, 26 | -1, 7, 14, 21, 29 | 1, 2, 3, 5, 8 | none |
+| TPS54388-Q1 | 88, 153, 266, 463, 805 | 5, 9, 15, 39, 89 | 5, 10, 18, 43, 95 | 14, 23, 34, 44, 46 | none |
+| TPS54424 | 79, 108, 149, 204, 280 | 9, 11, 14, 17, 22 | 11, 15, 19, 24, 29 | 2, 2, 3, 4, 5 | delay or pole |
+| TPS54561 | 20, 30, 45, 67, 100 | 0, 5, 9, 13, 18 | 1, 6, 11, 16, 23 | 3, 4, 6, 10, 14 | none |
+| TPS54618 | 60, 99, 161, 263, 430 | -5, -2, -2, -2, 11 | -4, -1, 1, 3, 18 | 10, 16, 24, 34, 43 | none |
+| TPS54620 | 44, 63, 92, 133, 192 | -5, -3, 0, 1, 0 | -4, -1, 3, 6, 7 | 5, 7, 10, 13, 18 | nothing to explain |
+| TPS54622 | 45, 65, 93, 134, 192 | -10, -11, -9, -6, 1 | -8, -8, -5, -1, 8 | 1, 1, 2, 2, 3 | nothing to explain |
+| TPS57114-Q1 | 88, 153, 266, 463, 805 | 4, 17, 61, 83, 77 | 5, 18, 64, 87, 84 | 14, 23, 34, 44, 46 | none |
+
+What it shows besides:
+
+- More than one thing is wrong. On five of the seven chips with TI's average ramp the block lags
+  too much at the crossover, by 5 to 12 deg, and on five of the seven too little at the highest
+  frequency, by 11 to 89. One number can't do both. A milder ramp and a delay together come
+  within 3 deg on five boards (TPS54218, TPS54319, TPS54424, TPS54620, TPS54622), but with
+  delays from 35 to 325 ns. We tried that after seeing the table, so it's a hint and no result.
+- **The default 5 mOhm is most of the phase margin miss on two boards.** They have five output
+  ceramics side by side, nearer 0.8 mOhm. With that the TPS54388-Q1 goes from 19 to 6 deg too
+  high and the TPS57114-Q1 from 18 to 5. The TPS54618, five ceramics too, goes from 13 to 8.
+  The TPS54424, the fourth board that reads too high, has one ceramic and stays at 17.
+- **Four cases leave out the error amplifier's own capacitance, which their data sheets give.** The
+  TPS54340-Q1, TPS54360, TPS54361 and TPS54561 sheets have it as gm / (2 * pi * bandwidth)
+  ([TPS54360, equation 16](https://www.ti.com/lit/ds/symlink/tps54360.pdf)), 22 pF at the
+  2.5 MHz they print. It sits beside `chf` and explains 7 to 13 deg at the highest frequency,
+  from a sixth to just over half of what is missing there. The TPS54620 and TPS54622 cases have
+  theirs, and those two boards miss nothing.
+- The TPS54388-Q1 and TPS57114-Q1 cases are the same circuit, value for value, and their plots are
+  46 deg apart at 266 kHz. No model can get both right up there.
+
+Nothing in the block changed for this.
 
 A chip in `RAMP_A` gets its ramp from the spec's `mpn`. For another, with a ramp of A amps
 per cycle, enter `q_sample` = 1 / (pi * (0.5 - vout/vin + A * fsw * l / vin)). In a TI average model A is
@@ -701,7 +752,7 @@ change `blind` or widen `allowed.yaml`. The plots were read by eye; each
 number's reading error is in its case file, with the link to the source.
 
 <!-- table -->
-100 of 191 numbers are inside their allowed error now; 84 were when predicted blind.
+98 of 188 numbers are inside their allowed error now; 83 were when predicted blind.
 
 | case | number | measured | blind | error | now | error | allowed | |
 |---|---|---|---|---|---|---|---|---|
@@ -791,9 +842,6 @@ number's reading error is in its case file, with the link to the source.
 | tps54302-evm | ovs | 0.136 | 0.1542 | +13 % | 0.1542 | +13 % | ±30 % | ok |
 | tps54302-evm | ripple | 0.008 | 0.008031 | +0 % | 0.008031 | +0 % | ±30 % | ok |
 | tps54302-evm | t_ss | 0.00538 | 0.004501 | -16 % | 0.004501 | -16 % | ±25 % | ok |
-| tps54318-evm | fc | 4.53e+04 | 4.516e+04 | -0 % | 3.646e+04 | -20 % | ±25 % | ok |
-| tps54318-evm | pm | 53.8 | 73.06 | +19.3 | 48.98 | -4.8 | ±10.0 | ok |
-| tps54318-evm | gm | 17.8 | 25.79 | +8.0 | 35.05 | +17.2 | ±4.0 | MISS |
 | tps54319-evm | fc | 4.35e+04 | 5.565e+04 | +28 % | 4.394e+04 | +1 % | ±25 % | ok |
 | tps54319-evm | pm | 52.4 | 67.03 | +14.6 | 44.14 | -8.3 | ±10.0 | ok |
 | tps54319-evm | gm | 19.8 | 21.89 | +2.1 | 24.98 | +5.2 | ±4.0 | MISS |
@@ -902,9 +950,9 @@ number's reading error is in its case file, with the link to the source.
 | corner | 4 | 6 % | -9 % | 6 % | -9 % |
 | gain | 5 | 0.1 dB | +0.1 dB | 0.1 dB | +0.1 dB |
 | i_inrush | 5 | 5 % | -28 % | 5 % | -28 % |
-| loop_fc | 22 | 42 % | +120 % | 17 % | +120 % |
-| loop_gm | 17 | 3.4 dB | +9.2 dB | 4.5 dB | +17.2 dB |
-| loop_pm | 22 | 14.7 deg | -47.4 deg | 4.7 deg | -47.4 deg |
+| loop_fc | 21 | 44 % | +120 % | 16 % | +120 % |
+| loop_gm | 16 | 3.3 dB | +9.2 dB | 4.5 dB | +9.1 dB |
+| loop_pm | 21 | 14.6 deg | -47.4 deg | 4.6 deg | -47.4 deg |
 | noise | 1 | 69 % | -69 % | 8 % | -8 % |
 | peaking | 1 | 0.1 dB | -0.1 dB | 0.1 dB | -0.1 dB |
 | ripple | 16 | 38 % | -83 % | 33 % | -79 % |
@@ -940,9 +988,6 @@ number's reading error is in its case file, with the link to the source.
 - **tps54218-evm** fc: the 0.77 assumed for the capacitors' small-ripple loss, since taken out: with the DC-bias loss alone the block gave 45.1 kHz. The chip's own slope ramp, which it takes now, makes that 37.9, 16 % low (MEASURED.md, the slope ramp).
 - **tps54218-evm** pm: in part the slope ramp: the block assumed a less steep one than the chip has. It now takes the one in TI's average model of the TPS54418, and the error went from 18 to -5 deg (MEASURED.md, the slope ramp). Read off the curve; the guide's table prints 58.
 - **tps54218-evm** gm: the board has more lag than the block (MEASURED.md, the gain margin). The chip's own slope ramp made this one worse: 27 dB, where the assumed one gave 24. The circuit stepped cycle by cycle has 30.
-- **tps54318-evm** fc: the block takes the chip's own slope ramp now; with the assumed one it was 45.0 kHz, 1 % low (MEASURED.md, the slope ramp).
-- **tps54318-evm** pm: in part the slope ramp: the block assumed a less steep one than the chip has. It now takes the one in TI's average model, and the error went from 21 to -5 deg (MEASURED.md, the slope ramp). Read off the curve: the guide's table prints 74 at 35 kHz, where its own curve still has 3 dB of gain and 64 deg.
-- **tps54318-evm** gm: the board has more lag than the block (MEASURED.md, the gain margin). The chip's own slope ramp made this one worse: 35 dB, where the assumed one gave 26. The circuit stepped cycle by cycle has none.
 - **tps54319-evm** fc: the assumed slope ramp, which gives 55.4 kHz. With the one in TI's average model, which the block takes now, it is 43.9, 1 % high (MEASURED.md, the slope ramp).
 - **tps54319-evm** pm: in part the slope ramp: the block assumed a less steep one than the chip has. It now takes the one in TI's average model, and the error went from 17 to -8 deg (MEASURED.md, the slope ramp). Read off the curve; the guide's table prints 49 at 50 kHz, where the curve has 46.
 - **tps54319-evm** gm: the board has more lag than the block (MEASURED.md, the gain margin). The chip's own slope ramp made this one worse: 25 dB, where the assumed one gave 22. The circuit stepped cycle by cycle has 29.

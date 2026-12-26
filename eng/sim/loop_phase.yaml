@@ -1,0 +1,58 @@
+# Phase of thirteen measured buck loops, in degrees above -180, read off the
+# loop plot each case in cases/ names, at five frequencies evenly spaced in
+# log f from the measured crossover to 0.4 fsw. On the TPS54340-Q1, TPS54361
+# and TPS54561 the plot stops at 100 kHz. ceramics: how many are on the output.
+# Where to read and why: MEASURED.md, "The missing lag". Used by lag.py.
+boards:
+  tps54218-evm:
+    ceramics: 2
+    khz: [45.2, 78.1, 135.1, 233.5, 403.6]
+    phase: [54.0, 32.1, 6.8, -31.3, -74.2]
+  tps54319-evm:
+    ceramics: 2
+    khz: [43.5, 75.9, 132.5, 231.3, 403.6]
+    phase: [51.8, 27.0, 2.9, -31.2, -74.3]
+  tps54331-evm:
+    ceramics: 2
+    khz: [25.1, 43.6, 75.6, 131.3, 228.0]
+    phase: [56.1, 38.0, 10.3, -32.4, -80.7]
+  tps54340q-evm:
+    ceramics: 2
+    khz: [13.4, 22.1, 36.6, 60.5, 100.0]
+    phase: [75.0, 63.3, 46.5, 22.6, -11.6]
+  tps54360-evm:
+    ceramics: 2
+    khz: [25.1, 44.1, 77.4, 136.0, 238.8]
+    phase: [71.7, 47.3, 18.7, -33.6, -97.2]
+  tps54361-evm:
+    ceramics: 2
+    khz: [17.2, 26.7, 41.5, 64.4, 100.0]
+    phase: [76.2, 65.5, 51.6, 33.6, 8.9]
+  tps54388-evm:
+    ceramics: 5
+    khz: [88.2, 153.3, 266.4, 463.1, 804.8]
+    phase: [41.9, 19.9, -4.7, -45.1, -109.9]
+  tps54424-evm:
+    ceramics: 1
+    khz: [79.0, 108.4, 148.8, 204.3, 280.4]
+    phase: [49.6, 37.8, 23.2, 5.6, -15.2]
+  tps54561-evm:
+    ceramics: 3
+    khz: [19.9, 29.8, 44.6, 66.8, 100.0]
+    phase: [67.3, 55.2, 39.6, 18.9, -9.2]
+  tps54618-evm:
+    ceramics: 5
+    khz: [60.4, 98.7, 161.2, 263.2, 430.0]
+    phase: [57.6, 39.3, 19.0, -2.2, -37.5]
+  tps54620-evm:
+    ceramics: 2
+    khz: [43.7, 63.3, 91.6, 132.6, 192.0]
+    phase: [51.6, 39.0, 24.6, 13.5, 4.4]
+  tps54622-evm:
+    ceramics: 1
+    khz: [45.0, 64.7, 93.0, 133.6, 192.0]
+    phase: [54.0, 43.1, 28.9, 13.6, -4.9]
+  tps57114-evm:
+    ceramics: 5
+    khz: [88.1, 153.2, 266.3, 462.9, 804.8]
+    phase: [42.5, 11.6, -50.8, -88.8, -98.8]

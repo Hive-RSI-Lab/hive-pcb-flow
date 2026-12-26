@@ -57,8 +57,9 @@ ESR = 5e-3            # likewise
 # chip have it: (average model, switching model), None where there is no
 # readable one. The block takes the average model's (RAMP_A). Files and
 # stand-ins: MEASURED.md, "Buck phase margin". They were looked up after the
-# plots were read, but none is chosen by its own board's result; the last two
-# boards were predicted with their average model's ramp before that.
+# plots were read, but none is chosen by its own board's result; the TPS54319
+# was predicted with its average model's ramp before that. The TPS54318 has no
+# plot of its own: it checks the block against this circuit only.
 RAMPS = {f"{chip.lower()}-evm": (RAMP_A.get(chip[:8], (None,))[0], switching)
          for chip, switching in {
              "TPS54218": None, "TPS54618": 5.76, "TPS54388": 5.82,
@@ -138,12 +139,14 @@ class _Cell:
 def loop_gain(specs: list[dict], esr: list[float], q: float | None = None,
               points: int = 20, steps: int = 200, settle: int = 250,
               cycles: int = 1500, amp: float = 7e-4,
-              low: float = 0.02) -> list:
+              low: float = 0.02, tones=None) -> list:
     """Every board and tone is one column, so all step together. q: the
-    sampling Q for all of them, else each spec's own q_sample."""
+    sampling Q for all of them, else each spec's own q_sample. tones: each
+    board's own list of `points` frequencies in Hz, else low to 0.48 fsw."""
     c = _Cell(specs, esr, points, q, steps)
-    # Tones sit on the window's own grid (whole periods), low to 0.48 fsw.
-    f = np.tile(np.geomspace(low, 0.48, points), len(specs))
+    f = (np.tile(np.geomspace(low, 0.48, points), len(specs))
+         if tones is None else np.ravel(tones) / c.fsw)
+    # Tones sit on the window's own grid (whole periods).
     f = np.round(f * cycles) / cycles * c.fsw
     w = 2 * np.pi * f
     a, b = np.zeros(len(f), complex), np.zeros(len(f), complex)
@@ -279,15 +282,16 @@ def ramps() -> int:
     """Every measured buck: phase margin error with the assumed slope ramp,
     then with TI's own, in the averaged block and in this circuit."""
     from eng.sim import measured
-    meas = {cid: next(r["meas"] for r in measured.load_case(cid)["rows"]
-                      if r["key"] == "pm") for cid in RAMPS}
+    meas = {cid: r["meas"] for cid in RAMPS
+            for r in measured.load_case(cid)["rows"]
+            if r["key"] == "pm" and "meas" in r}
     got = {k: [m["pm"] - meas[k[0]] for m in v]
-           for k, v in every_ramp().items()}
+           for k, v in every_ramp().items() if k[0] in meas}
     print("phase margin error, simulated less measured, deg: "
           "averaged block / switched")
     print(f"{'board':14}{'measured':>9}{'assumed ramp':>16}"
           f"{'average model':>16}{'switching model':>17}")
-    for cid in RAMPS:
+    for cid in meas:
         print(f"{cid:14}{meas[cid]:9.1f}" + "".join(
             format("{:+.1f} / {:+.1f}".format(*got[cid, i])
                    if (cid, i) in got else "-", f">{w}")
