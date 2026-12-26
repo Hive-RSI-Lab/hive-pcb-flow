@@ -28,7 +28,8 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
    computed from real board geometry against `reference/jlc_pricing.yaml`.
    EVERY figure is `estimated: true` (transcribed headline prices, not a
    quote); the payload carries the authoritative quote URL - always present
-   it alongside. `--vendor <id>` prices at another vendor's profile.
+   it alongside. Pass `--parts`: placed parts on both sides (`spec.both_sides`)
+   make it Standard PCBA, about twice the Economic price on a small order. `--vendor <id>` prices at another vendor's profile.
 2. Recommend ONE row (cheapest that satisfies requirements; call out where
    +$N buys something real, e.g. ENIG for fine-pitch).
 3. `scripts/order_submit.py --pcb ... --quote <chosen>` - locates + hashes

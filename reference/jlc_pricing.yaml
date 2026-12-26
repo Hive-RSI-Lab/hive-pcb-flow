@@ -125,12 +125,16 @@ assembly:
   min_qty: 2
   note: "Basic parts incur no feeder fee; Extended parts do (per unique part)."
 
-# Standard PCBA: what a castellated board has to use (castellated_assembly in
-# jlc_capabilities.yaml). jlcpcb.com/help/article/PCB-Assembly-Price, updated
-# 2026-10-22, read 2026-11-01. One side. Components come on top.
+# Standard PCBA: what a castellated board or one with parts on both sides has
+# to use (castellated_assembly in jlc_capabilities.yaml; Economic PCBA solders
+# one side only). jlcpcb.com/help/article/PCB-Assembly-Price, updated
+# 2026-10-22, read 2026-11-01, the both-sides fees 2026-12-25. Components come
+# on top.
 assembly_standard:
   setup_fee: 25.56
+  setup_fee_both_sides: 51.12
   stencil: 8.21
+  stencil_both_sides: 16.42
   per_joint: 0.0016
   per_part_feeder: 1.53       # every distinct part, Basic or Extended
   packing_base: 0.50

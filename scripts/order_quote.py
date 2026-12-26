@@ -21,6 +21,11 @@ builds it, and `spec.pcba` says so; under 70 mm a side it says a panel with
 rails and fiducials is needed. Quote that panel with --boards-per-panel: --qty
 stays panels, `unit_cost` is per board.
 
+A board with placed parts on both sides is priced as Standard PCBA too
+(`spec.both_sides`, `spec.pcba`), with a setup fee and a stencil for each side:
+JLC's Economic PCBA solders one side only. A bottom part parts.json doesn't
+have placed (dnp, hand_install) leaves the board one-sided.
+
 Vias under JLC's free size add the via-size option the order will need
 (`pcb.via_tier`, `spec.via_tier`). --via-fill none,epoxy prices POFV as a
 separate row. --measured-pcb replaces the table's PCB line with a figure read
@@ -213,7 +218,8 @@ def _at_most(table: list, n: int) -> float:
 
 def standard_assembly_cost(pricing: dict, panels: int, n_parts: int,
                            n_joints: int, n_distinct: int, n_xray: int,
-                           boards_per_panel: int, area_cm2: float) -> dict:
+                           boards_per_panel: int, area_cm2: float,
+                           both_sides: bool = False) -> dict:
     """Standard PCBA for `panels` panels. n_* are per panel, except n_distinct."""
     a = pricing.get("assembly_standard")
     if not a:
@@ -227,7 +233,8 @@ def standard_assembly_cost(pricing: dict, panels: int, n_parts: int,
                + float(a["packing_per_cm2"]) * area_cm2 * panels)
     n_x = n_xray * panels
     xray = _at_most(a["xray"], n_x) * n_x if n_x else 0.0
-    setup, stencil = float(a["setup_fee"]), float(a["stencil"])
+    side = "_both_sides" if both_sides else ""
+    setup, stencil = float(a["setup_fee" + side]), float(a["stencil" + side])
     return {"service": "standard", "setup": round(setup, 2),
             "stencil": round(stencil, 2), "feeders": round(feeders, 2),
             "joints": round(joints, 2), "fixture": round(fixture, 2),
@@ -257,12 +264,16 @@ def _line_assembled(ent: dict) -> bool:
 
 def components_cost(parts_json: Path, boards: int) -> dict:
     """The placed parts for `boards` boards at parts.json's price breaks, each
-    bought in at least its minimum order. None priced: `unpriced` lists them."""
+    bought in at least its minimum order. `unpriced` lists the lines the total
+    leaves out: no price, or no refdes to count the pieces from."""
     data = json.loads(Path(parts_json).read_text(encoding="utf-8"))
     items = data.get("parts", data) if isinstance(data, dict) else data
     total, unpriced = 0.0, []
     for ent in items if isinstance(items, list) else []:
         if not isinstance(ent, dict) or not _line_assembled(ent):
+            continue
+        if not ent.get("refdes"):
+            unpriced.append(ent.get("lcsc") or ent.get("mpn") or "?")
             continue
         need = len(_assembled_refs(ent)) * boards
         if not need:
@@ -300,15 +311,16 @@ def assembly_cost(pricing: dict, qty: int, n_parts: int, n_joints: int,
 PLACED = "smt_placed"
 PANEL_REF = re.compile(r"_B\d+$")
 ASSEMBLED = (PLACED, "tht")   # bom_cpl.ASSEMBLED_CLASSES: in the upload
+NOT_PLACED = {"dnp", "board_only", "exclude_from_pos_files"}   # KiCad attrs
 
 
 LEADLESS = re.compile(r"QFN|DFN|BGA|LGA|SON", re.I)
 
 
-def _xray_parts(bg) -> int:
-    """Leadless packages on the board, which Standard PCBA X-rays."""
-    return sum(1 for fp in bg.footprints.values()
-               if LEADLESS.search(fp.get("lib") or ""))
+def _xray_parts(bg, placed) -> int:
+    """Leadless packages among the placed refs, which Standard PCBA X-rays."""
+    return sum(1 for ref in placed
+               if LEADLESS.search(bg.footprints[ref].get("lib") or ""))
 
 
 def _placed_refs(parts_json: Path | None) -> set[str] | None:
@@ -349,6 +361,34 @@ def _unplaced_refs(parts_json: Path | None) -> set[str]:
     return out
 
 
+def _placed_joints(bg, parts_json: Path | None) -> dict[str, int]:
+    """{ref: joints} of the parts the assembler places."""
+    unplaced = _unplaced_refs(parts_json)
+    listed = _placed_refs(parts_json)
+    refs: dict[str, int] = {}
+    for pad in bg.pads_of():
+        if pad.net is None or pad.ref in unplaced:
+            continue
+        # a panel's copies are <ref>_B<n>; parts.json has the single board's
+        if listed is not None and PANEL_REF.sub("", pad.ref) not in listed:
+            continue
+        refs[pad.ref] = refs.get(pad.ref, 0) + 1
+    return refs
+
+
+def _both_sides(bg, parts_json: Path | None) -> bool:
+    """Whether the assembler places parts on both sides of the board. With no
+    refs in parts.json the footprint's own attributes say what isn't placed
+    (a test point or logo on the back doesn't make a board two-sided)."""
+    placed = set(_placed_joints(bg, parts_json))
+    unplaced = _unplaced_refs(parts_json)
+    if _placed_refs(parts_json) is None:
+        placed = {r for r in placed
+                  if not NOT_PLACED & set(bg.footprints[r]["attrs"])}
+    return len({p["side"] for p in bg.placements if p["ref"] in placed
+                and PANEL_REF.sub("", p["ref"]) not in unplaced}) == 2
+
+
 def _assembly_counts(pcb: Path,
                      parts_json: Path | None) -> tuple[int, int, int, str]:
     """(n_parts, n_joints, n_extended, n_extended_source) from the board's
@@ -361,16 +401,7 @@ def _assembly_counts(pcb: Path,
     produced n_extended == 0 on every pipeline board (13 of 24 Extended on
     pd-trigger priced at $0)."""
     bg = geom.load_board(pcb)
-    unplaced = _unplaced_refs(parts_json)
-    listed = _placed_refs(parts_json)
-    refs: dict[str, int] = {}
-    for pad in bg.pads_of():
-        if pad.net is None or pad.ref in unplaced:
-            continue
-        # a panel's copies are <ref>_B<n>; parts.json has the single board's
-        if listed is not None and PANEL_REF.sub("", pad.ref) not in listed:
-            continue
-        refs[pad.ref] = refs.get(pad.ref, 0) + 1
+    refs = _placed_joints(bg, parts_json)
     n_parts = len(refs)
     n_joints = sum(refs.values())
     n_extended = 0
@@ -474,7 +505,9 @@ def run(pcb: Path, qtys: list[int], finishes: list[str], colors: list[str],
     tier = via_tier(bg)
     via_fills = via_fills or ["none"]
     # Standard PCBA prices are JLC's: another vendor's table has no such row
-    standard = bool(assembly and n_cast and pricing.get("assembly_standard"))
+    both_sides = bool(assembly) and _both_sides(bg, parts_json)
+    standard = bool(assembly and (n_cast or both_sides)
+                    and pricing.get("assembly_standard"))
     # the board's laminate decides the product line and the options it
     # has: a RO4350B board is ENIG + green only, at JLC's HF prices
     material = fabmaterial.board_family(pcb)
@@ -508,8 +541,15 @@ def run(pcb: Path, qtys: list[int], finishes: list[str], colors: list[str],
 
     n_distinct, n_xray = 0, 0
     if standard:
-        n_xray = _xray_parts(bg)
-        n_distinct = _distinct_placed(parts_json)
+        placed = _placed_joints(bg, parts_json)
+        n_xray = _xray_parts(bg, placed)
+        if n_cast or (parts_json is not None and Path(parts_json).exists()):
+            n_distinct = _distinct_placed(parts_json)
+        else:
+            # no parts list: a footprint and value is a part
+            n_distinct = len({(bg.footprints[r]["lib"],
+                               bg.footprints[r]["value"])
+                              for r in placed})
 
     matrix = []
     for qty in qtys:
@@ -528,7 +568,8 @@ def run(pcb: Path, qtys: list[int], finishes: list[str], colors: list[str],
                     if assembly:
                         ac = (standard_assembly_cost(
                                 pricing, qty, n_parts, n_joints, n_distinct,
-                                n_xray, boards_per_panel, w * h / 100.0)
+                                n_xray, boards_per_panel, w * h / 100.0,
+                                both_sides=both_sides)
                               if standard else
                               assembly_cost(pricing, qty, n_parts, n_joints,
                                             n_extended))
@@ -592,8 +633,11 @@ def run(pcb: Path, qtys: list[int], finishes: list[str], colors: list[str],
     if n_cast:
         # only on a castellated board, so every other spec stays as it was
         spec["castellated_pads"] = n_cast
-        if assembly:
-            spec["pcba"] = castellation.needs_standard_pcba(w, h)
+    if both_sides:
+        # only when it is, for the same reason
+        spec["both_sides"] = True
+    if standard or (assembly and n_cast):
+        spec["pcba"] = castellation.needs_standard_pcba(w, h)
     if n_fingers:
         # the pricing table has no row for it, so say so beside the count
         spec["gold_fingers"] = n_fingers
