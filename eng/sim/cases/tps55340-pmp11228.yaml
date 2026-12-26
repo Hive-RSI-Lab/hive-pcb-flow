@@ -1,0 +1,126 @@
+id: tps55340-pmp11228
+block: regulator
+title: "TPS55340-Q1 boost, 12 V to 28 V, 0.1 A"
+doc: "TI PMP11228 Rev B test results (TIDUCI1), schematic TIDROB3, parts TIDROB4"
+url: https://www.ti.com/lit/pdf/tiduci1
+schematic: "TIDROB3 (one page), parts TIDROB4"
+plot: "p9, the second plot (loop with the output voltage regulated, 50 and 100 mA)"
+qualifies: >-
+  Vendor reference design whose test report shows this board on the bench
+  (oscilloscope and loop-analyzer plots); full schematic and parts list from
+  the same design.
+group: hold
+spec:
+  topology: boost
+  mpn: TPS55340
+  vin: 12
+  vout: 28.0
+  iout: 0.1
+  vref: 1.229
+  rtop: 49.9e3
+  rbot: 2.32e3
+  cff: 0.1e-6
+  rff: 3.01e3
+  cbot: 0.1e-6
+  rser: 634
+  l: 33e-6
+  dcr: 0.42
+  cout: 990e-6
+  esr: 0.497
+  cfast: 4.46e-6
+  esr_fast: 0.006
+  fsw: 1006e3
+  gm: 360e-6
+  ro_ea: 10e6
+  rc: 1.50e3
+  cc: 0.47e-6
+  chf: 100e-12
+  ri: 0.015
+  ilim: 6.6
+  q_sample: 0.0162
+  cin: 49.6e-6
+notes:
+  - >-
+    Why this board: two boards with this chip miss their loop plots the same
+    way, and 27.5 mOhm in place of the sheet's 15 mOhm current sense gain fits
+    the second one. That value was picked with the plots open. This is the test
+    of it, with both values predicted before the plots here are opened.
+  - >-
+    What its author had seen of the report: its text with every number in the
+    loop section hidden but the input voltage and the loads, and that the
+    bandwidths of the two voltage loops are printed in Hz. No figure.
+  - >-
+    The report has two loop plots. The first is of the output current's loop
+    and is not used. In the second the converter regulates its output voltage.
+  - >-
+    cout is the three 330 uF 35 V electrolytics; esr is a third of their
+    80 mOhm plus the 0.47 ohm current sense resistor R1, which sits between
+    them and the point the divider senses. cfast is the 10 uF 35 V X7R 1210
+    before R1, 0.446 left at 28 V by the repo's generic curve
+    (scripts/lib/mlcc.py bias_fraction, typical, 25 C). The load is drawn on
+    the converter's side of R1 in the block and on the other side on the board.
+  - >-
+    The divider: R7 above R8 with C16 and R100 across it, C100 across R10. An
+    op-amp follower with a diode in its loop (TLV272, 3 MHz) carries it to FB
+    and is taken as perfect.
+  - >-
+    q_sample from the data sheet's slope equations 6 to 8 with R5 = 46.4 k. The
+    slope ramp is 46 times the sensed slope, more than on the other two boards
+    (24 to 33), and the sheet warns its own model stops holding there. It is
+    the same in both predictions, as it was when 27.5 mOhm was picked.
+  - >-
+    By the same numbers the inductor current stays continuous down to 45 mA,
+    so the 50 mA plot is close to where the block stops being right.
+  - >-
+    Written before the plots were opened. `blind` below is with the sheet's 15
+    mOhm. With ri 0.0275 and nothing else changed, the block gives at 100 mA
+    1334 Hz, 109.9 deg and 30.3 dB; at 50 mA 1356 Hz, 109.6 deg and 31.2 dB.
+  - >-
+    The rule, written at the same time. Each number is read off the curves,
+    not off the values the report prints beside them; where the two differ,
+    the curve counts. A gain margin whose phase never reaches zero inside the
+    plot is no number and is left out. 27.5 mOhm has held if every number that
+    can be read, at both loads, is inside the allowed error with it, and at
+    least one is outside with 15. Then a report uses it for this chip. In any
+    other case it is dropped, and the 50 mA plot being close to the block's
+    edge is no excuse.
+rows:
+  - key: fc_100ma
+    kind: loop_fc
+    metric: loop_fc_hz
+    blind: 2946.7
+    defn: >-
+      0 dB crossover frequency of the measured loop gain, Hz
+  - key: pm_100ma
+    kind: loop_pm
+    metric: loop_pm_deg
+    blind: 84.607
+    defn: >-
+      phase margin at that crossover, degrees
+  - key: gm_100ma
+    kind: loop_gm
+    metric: loop_gm_db
+    blind: 24.956
+    defn: >-
+      gain margin where the phase margin reaches zero, dB
+  - key: fc_50ma
+    kind: loop_fc
+    with: {iout: 0.05}
+    metric: loop_fc_hz
+    blind: 2975.5
+    defn: >-
+      0 dB crossover frequency of the measured loop gain, Hz
+  - key: pm_50ma
+    kind: loop_pm
+    with: {iout: 0.05}
+    metric: loop_pm_deg
+    blind: 84.596
+    defn: >-
+      phase margin at that crossover, degrees
+  - key: gm_50ma
+    kind: loop_gm
+    with: {iout: 0.05}
+    metric: loop_gm_db
+    blind: 25.899
+    defn: >-
+      gain margin where the phase margin reaches zero, dB

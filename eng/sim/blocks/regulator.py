@@ -32,6 +32,9 @@ p keys (SI units; * = required):
                 absent: a fixed part's internal divider); r_tol (0.01)
     cff         feed-forward capacitor across rtop (switchers; none unless
                 given). A network the bench designs does not allow for it
+    rff, cbot, rser   with cff: a resistor in series with it, a capacitor
+                across rbot, and a resistor from the output to the top of
+                rtop and cff (all none unless given)
     l, dcr, l_tol     inductor (switchers)*
     cout*, esr, cout_tol   output cap after DC-bias derating
     cfast, esr_fast, cfast_tol   ceramics beside a bulk output capacitor,
@@ -342,6 +345,15 @@ _FF = """
 Cff fbt fb {cff}
 """
 
+# the same with a resistor in series, a capacitor across rbot, and a resistor
+# above both rtop and cff
+_FF_NET = """
+Cff fbd ffm {cff}
+Rff ffm fb {rff}
+Cbot fb 0 {cbot}
+Rser fbt fbd {rser}
+"""
+
 _TRAN = """
 Vsrc vs 0 PWL(0 0 {vin_ramp} {vin})
 Bref ref 0 V={vref}*min(1, max(0, (time-{ten})/{tss}))
@@ -499,7 +511,17 @@ def bench(p: dict) -> dict:
         body_dut = _SW_COMMON + (_BUCK if top == "buck" else _BOOST)
         if p.get("cff"):
             params["cff"] = float(p["cff"])
-            body_dut += _FF
+            net = [float(p.get(k) or 0) for k in ("rff", "cbot", "rser")]
+            if any(net):
+                # a value left out is one too small to matter
+                params.update(zip(("rff", "cbot", "rser"), (
+                    max(v, tiny) for v, tiny in zip(net, (1e-3, 1e-18, 1e-3)))))
+                body_dut = body_dut.replace("Rtop fbt fb", "Rtop fbd fb")
+                body_dut += _FF_NET
+            else:
+                body_dut += _FF
+        elif any(p.get(k) for k in ("rff", "cbot", "rser")):
+            raise ValueError("rff, cbot and rser go with cff: give cff")
         models[0]["duty_nom"] = round(duty, 4)
     if cfast:
         body_dut += _FAST
