@@ -207,6 +207,15 @@ SHIP_JSON_KEYS = {"shippingAddress", "billingAddress", "taxOrVATNumber",
 
 _OZ_ID_RE = re.compile(r"_(\d+(?:\.\d+)?)\s*oz\b", re.IGNORECASE)
 _OZ_MENTION_RE = re.compile(r"(\d+(?:\.\d+)?)\s*oz\b", re.IGNORECASE)
+# File paths inside an order note. A folder's name is no order note: a run in
+# /dev/shm/hwde-test-Drf9OZ/ was refused for "9 oz". The two steps this script
+# writes a path into may hold spaces in it; any other absolute path ends at the next one. Its first folder
+# starts with a letter, "." or "_", so "1oz /2oz/" is still read.
+_OWN_STEP_PATH_RE = re.compile(
+    r"^(?:Upload .*\.zip(?= to " + re.escape(JLCDFM_URL) + ")"
+    r"|API quote in .*\.json(?=: REAL grand total ))")
+_ABS_PATH_RE = re.compile(
+    r"(?<![\w.])(?:[A-Za-z]:)?[\\/][A-Za-z._][^\s\\/]*[\\/]\S*")
 
 # Prefixes of every human_steps line THIS script generates (run() boilerplate
 # + API-leg notes). Anything else in a prior order.json - hand-written
@@ -428,6 +437,11 @@ def derive_copper_oz(workspace: Path) -> tuple[float | None, str]:
                   "known to reference/stackups.yaml and carries no oz marker")
 
 
+def _without_paths(step: str) -> str:
+    """An order note with its file paths taken out; every other word stays."""
+    return _ABS_PATH_RE.sub(" ", _OWN_STEP_PATH_RE.sub(" ", step))
+
+
 def _check_oz_mentions(man: dict, prior_steps, oz: float,
                        waived: bool = False) -> None:
     """Refuse the quote when order notes demand a heavier copper than the
@@ -438,7 +452,7 @@ def _check_oz_mentions(man: dict, prior_steps, oz: float,
     job is to prevent SILENT downgrades, not human decisions."""
     steps = list(man.get("human_steps") or []) + list(prior_steps or [])
     mentioned = [float(m.group(1)) for s in steps
-                 for m in _OZ_MENTION_RE.finditer(str(s))]
+                 for m in _OZ_MENTION_RE.finditer(_without_paths(str(s)))]
     if mentioned and max(mentioned) > float(oz):
         if waived:
             note = (f"COPPER WAIVER: ordered at {oz:g} oz despite the "

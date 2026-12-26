@@ -1565,6 +1565,45 @@ def test_board_note_survives_rewrites_and_guard_stays_armed(tmp_path,
     assert "copper-weight mismatch" in order2["api"]["note"]
 
 
+@pytest.mark.parametrize("folder", ["hwde-test-Drf9OZ", "My boards 2oz"])
+def test_a_folder_name_is_not_a_copper_note(tmp_path, monkeypatch, api_env,
+                                            capsys, folder):
+    """The upload and quote steps name a full path. A folder called ...9OZ in it
+    read as "9 oz" and refused a 1 oz board; a rerun reads the old steps too."""
+    ws = tmp_path / folder
+    ws.mkdir()
+    pcb, fab, qj = make_fab(ws)
+    for _ in range(2):
+        fake = quote_session(price=33.0)
+        monkeypatch.setattr(order_submit, "_make_session", lambda f=fake: f)
+        assert order_submit.main(submit_argv(pcb, fab, qj, "--api")) == 0
+        order = json.loads((fab / "order.json").read_text(encoding="utf-8"))
+        assert any(folder in s for s in order["human_steps"])
+
+
+@pytest.mark.parametrize("note", [
+    "BOARD-SPECIFIC: 2oz copper MUST be selected",
+    "copper: 1oz/2oz outer, see the drawing",
+    "copper 1oz /2oz/ outer",
+    "order as JLC2313_1.6_2oz",
+    "Upload the zip and pick 2 oz",
+    "Upload /a/b/x_gerbers.zip to https://jlcdfm.com/ and pick 2 oz",
+    "/srv/boards/b1/fab/b1.zip needs 2 oz copper",
+    r"C:\boards\b1\fab\b1.zip needs 2OZ copper",
+])
+def test_a_heavier_copper_note_beside_a_path_still_refuses(note):
+    with pytest.raises(order_submit.ApiRefused, match="mention 2 oz"):
+        order_submit._check_oz_mentions({"human_steps": [note]}, None, 1.0)
+
+
+@pytest.mark.parametrize("note", [
+    "BOARD NOT READ: '/tmp/tmp_9oz/b1.kicad_pcb' is missing",
+    r"see C:\boards\2oz\b1.zip",
+])
+def test_a_path_alone_is_no_copper_note(note):
+    order_submit._check_oz_mentions({"human_steps": [note]}, None, 1.0)
+
+
 # ========================== N3: freight is inside the attested grand total
 
 def test_api_create_ship_method_not_in_shiplist_refused(tmp_path,
