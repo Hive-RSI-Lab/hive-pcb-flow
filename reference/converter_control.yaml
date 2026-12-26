@@ -4,7 +4,9 @@
 #
 # match: a regex tried against the part's Value and MPN fields
 # (case-insensitive).
-# tss_s: the datasheet's typical soft-start time, as the sheet gives it.
+# tss_s: the datasheet's typical soft-start time, as the sheet gives it. Leave
+# it out when the sheet gives none, and say so in `source` ("No tss: ..."): the
+# bench then takes 1 ms and its report says that.
 # tss_cycles: instead of tss_s, a soft start counted in switching cycles:
 # tss = tss_cycles / fsw, at the board's own fsw.
 # tss_share: how much of the output's rise that time covers, when the sheet says
@@ -12,8 +14,11 @@
 # over the whole rise, tss / tss_share. Default 1.
 # control: "peak current" (what the bench's averaged model is), or the sheet's
 # own name for another mode ("D-CAP2", "constant on-time"): the bench has no
-# such mode, so it gives no load step and no loop numbers for that part. Leave
-# it out when the sheet does not say; the report then says that.
+# such mode, so it gives no load step and no loop numbers for that part.
+# "PFM" is for a chip without a clock, which sends a pulse of one peak current
+# whenever the output sags: it gets no ripple, inductor peak or full load
+# either. Not for a clocked chip that skips pulses at light load. Leave control
+# out when the sheet does not say; the report then says that.
 # loop: the control loop inside the chip, for a sheet whose block diagram draws
 # one with its values. Without it the bench designs a network of its own. Take
 # only what the sheet prints, and leave the rest out: the report then says what
@@ -170,4 +175,14 @@ regulators:
       so its frequency is not fixed (typically 2.4 MHz). URL
       https://www.ti.com/lit/ds/symlink/tps62a02a.pdf sha256
       cad0b23ab86368916991fc9bb2840df5f9b8013320eb8b62b28ae517e53f6518
+    verified: true
+  - match: '^TPS6104[01](?!\d)'
+    control: PFM
+    source: >-
+      TI SLVS413L (revised August 2026) p. 10, 6.4.1, "operates in a
+      pulse-frequency-modulation (PFM) scheme with constant peak current
+      control". No tss: the soft start is the current limit held at a quarter
+      and then half for 256 cycles each (p. 10, 6.3.2), so its time goes with
+      the load. URL https://www.ti.com/lit/ds/symlink/tps61040.pdf sha256
+      279330d35424cc3bba166755f52de918d296eec19b290ad0f1e19e9161d3b11e
     verified: true

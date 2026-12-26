@@ -252,8 +252,12 @@ weighed like any other report:
   `reference/ldo_load_step.yaml` the report says beside its own number the worst dip and
   overshoot the datasheet measured, and with what load, edge and capacitor. A buck in another mode
   (D-CAP2, constant on-time) gets no load step or loop number: the report lists
-  them under `not_checked`. For a buck in `reference/buck_load_step.yaml` it says what the
-  datasheet measured, beside its own number or under `not_checked`. `reports/sim_blocks.json` gives each
+  them under `not_checked`. A boost that rectifies with its own diode has no OUT pin,
+  so its output is found through the diode on its switch pin. A chip without a clock
+  (PFM, the TPS61040) gets its output voltage and its place in the power-up order, and
+  `not_checked` says where to look up its ripple, inductor peak and most load. For a buck
+  in `reference/buck_load_step.yaml` it says what the datasheet measured, beside its own
+  number or under `not_checked`. `reports/sim_blocks.json` gives each
   block's margins; a failed bound is a finding, never a veto (exit 0).
   The physics is in `eng/sim/` (see eng/sim/README.md).
 - `scripts/sim_inrush.py --workspace <ws>`: the board's load switches

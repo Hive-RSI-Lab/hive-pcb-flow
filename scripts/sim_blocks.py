@@ -39,8 +39,9 @@ reads the board), run side by side through eng.sim.bench, and land in
      "margin"; pin the input, then rerun],
      "not_checked"?: [{"block", "kind", "what", "why"}: what a block's model
      cannot say at all, such as the load step and loop of a buck that is not
-     peak current mode: no number is given, so read the datasheet's plot or
-     measure it],
+     peak current mode, or the ripple, inductor peak and full load of a chip
+     without a clock (PFM): no number is given, so read the datasheet's plot
+     or measure it],
      "blocks": [eng.sim.bench results, without decks],
      "skipped": [{"kind", "ref", "why", "finding"?}] (finding: true, e.g. a
      reversed TVS, is also in findings), "models": [vendor model lookups],
@@ -53,8 +54,10 @@ does not say is filled with a stated default and listed in the block's
 
 What it finds:
     regulator  a U with an LX/SW pin and an inductor on it (buck, or boost
-               when the inductor's far end is the input), or IN and OUT pins
-               (LDO); vout from the FB divider and regulator_vref.yaml, else
+               when the inductor's far end is the input; a boost with no OUT
+               pin feeds its output through a diode of its own, and the FB
+               divider picks between several), or IN and OUT pins (LDO); vout
+               from the FB divider and regulator_vref.yaml, else
                the rail; fsw from converter_fsw.yaml; a switcher's soft
                start, control mode and, where its datasheet draws one, control
                loop from converter_control.yaml
@@ -95,7 +98,7 @@ from lib import env, mlcc  # noqa: E402
 
 from eng.sim import bench as eng_bench  # noqa: E402
 from eng.sim import blocks as eng_blocks  # noqa: E402
-from eng.sim.blocks.regulator import q_of_ramp  # noqa: E402
+from eng.sim.blocks.regulator import PFM, q_of_ramp  # noqa: E402
 from eng.sim.models import ModelStore  # noqa: E402
 from eng.sim.ngspice import NgSpice  # noqa: E402
 
@@ -529,6 +532,38 @@ def _sheet_step(row: dict, key: str) -> str | None:
             + (f"; {row['note']}" if row.get("note") else ""))
 
 
+def _behind_diode(bd: Board, c: dict, lx: str, n_in: str | None):
+    """The output of a boost whose rectifier is a diode of its own, so the
+    chip has no OUT pin (TPS55340, TPS61040): (net, None), or (None, why).
+
+    The diode's anode is on the switch pin and its cathode on the output. With
+    several (a clamp into a capacitor beside the rectifier) the output is the
+    one the FB divider reads. A zener or a TVS there protects the switch and
+    feeds nothing."""
+    nets: list[str] = []
+    for e in bd.on.get(lx, []):
+        if e["kind"] != "D" or e["type"] not in ("schottky", "diode") \
+                or not bd.same(e["a"], lx):
+            continue
+        k = e["k"]
+        if k and k not in bd.gnd and not bd.same(k, lx) \
+                and not bd.same(k, n_in) \
+                and not any(bd.same(k, n) for n in nets):
+            nets.append(k)
+    if len(nets) > 1:
+        fb = bd.pin_net(c, sb.FB_FN)
+        read = [n for n in nets if fb and _fb_divider(bd, c, fb, n)]
+        if len(read) != 1:
+            return None, (f"{len(nets)} nets behind its diodes "
+                          f"({', '.join(sorted(nets))}), and the FB divider "
+                          "does not say which is the output")
+        nets = read
+    if not nets:
+        return None, (f"no OUT pin, and no diode leads from its switch pin "
+                      f"{lx} to an output")
+    return nets[0], None
+
+
 def find_regulators(bd: Board, skipped: list) -> list[dict]:
     regs = []
     vrefs = sb.load_vrefs()
@@ -553,6 +588,7 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
         if any(VREF_FAMILY.match(t or "") for t in texts):
             continue  # a reference, not a block: not counted either way
         r = {"ref": ref, "mpn": bd.mpn(ref), "in": n_in}
+        no_out = None
 
         def coils(net):
             return [e for e in bd.on.get(net, []) if e["kind"] == "L" and
@@ -575,7 +611,10 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
             ind = ls[0]
             far = sb._other(ind, lx)
             if bd.same(far, n_in):
-                r.update(topology="boost", out=n_out)
+                fed, no_out = _behind_diode(bd, c, lx, n_in)
+                n_out = n_out or fed
+                r.update(topology="boost", out=n_out,
+                         boost="diode" if bd.same(fed, n_out) else "sync")
             else:
                 r.update(topology="buck", out=far)
             r["ind"] = ind
@@ -586,7 +625,8 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
         name = f"{r['topology']} {ref}"
         if not r.get("out"):
             skipped.append({"kind": "regulator", "ref": ref,
-                            "why": f"{name}: output net not found"})
+                            "why": f"{name}: output net not found"
+                                   + (f" ({no_out})" if no_out else "")})
             continue
         vin = bd.volts(n_in)
         if vin is None:
@@ -695,27 +735,35 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
             dcr = ohms_in(txt) or engcalc.parse_value(txt or "")
             if dcr:
                 p["dcr"] = dcr
+            crow = _row(ctl_rows, *texts)
             frow = _row(fsw_rows, *texts)
             got = _row_fsw(bd, c, frow, vout) if frow else (
                 f"no converter_fsw.yaml row for {r['mpn']}")
-            if isinstance(got, tuple):
+            if crow and crow.get("control") == PFM:
+                p["fsw"] = DEFAULT_FSW
+                r["gap"] = (f"{ref} has no fixed switching frequency ({PFM}): "
+                            f"the stand-in runs at {DEFAULT_FSW / 1e3:g} kHz")
+            elif isinstance(got, tuple):
                 p["fsw"], r["fsw_src"] = got
             else:
                 p["fsw"] = DEFAULT_FSW
                 r["gap"] = f"{got}: fsw {DEFAULT_FSW / 1e3:g} kHz assumed"
-            crow = _row(ctl_rows, *texts)
             if crow is None:
                 r["control_gap"] = (
                     f"no converter_control.yaml row for {r['mpn']}: a "
                     f"{DEFAULT_TSS * 1e3:g} ms soft start and peak current "
                     "mode assumed")
             else:
-                p["tss"] = _row_tss(crow, p["fsw"])
-                r["tss_src"] = (
-                    f"converter_control.yaml {crow['match']}: "
-                    f"{p['tss'] * 1e3:.3g} ms" + (
-                        f", {crow['tss_cycles']} cycles of the assumed fsw"
-                        if "tss_cycles" in crow and r.get("gap") else ""))
+                if "tss_s" in crow or "tss_cycles" in crow:
+                    p["tss"] = _row_tss(crow, p["fsw"])
+                    r["tss_src"] = (
+                        f"converter_control.yaml {crow['match']}: "
+                        f"{p['tss'] * 1e3:.3g} ms" + (
+                            f", {crow['tss_cycles']} cycles of the assumed fsw"
+                            if "tss_cycles" in crow and r.get("gap") else ""))
+                else:
+                    r["tss_gap"] = ("its datasheet gives no soft-start time: "
+                                    f"{DEFAULT_TSS * 1e3:g} ms assumed")
                 if crow.get("control"):
                     p["control"] = crow["control"]
                     r["control_src"] = (f"converter_control.yaml "
@@ -754,7 +802,8 @@ def regulator_spec(r: dict) -> dict:
               "loop_src", "cff_src", "cout_src", "esr_src"):
         if r.get(k):
             spec["assumed"].append(f"{r['ref']} {k[:-4]} from {r[k]}")
-    for k in ("gap", "control_gap", "loop_gap", "cap_kind_gap", "step_gap"):
+    for k in ("gap", "tss_gap", "control_gap", "loop_gap", "cap_kind_gap",
+              "step_gap"):
         if r.get(k):
             spec["assumed"].append(r[k])
     return spec
@@ -1313,6 +1362,7 @@ def sequence_spec(bd: Board, regs: list[dict], skipped: list):
                       "cout": r["cout_dc"],
                       "iout": r["p"]["iout"],
                       **({"tss": r["p"]["tss"]} if r["p"].get("tss") else {}),
+                      **({"boost": r["boost"]} if r.get("boost") else {}),
                       "linear": r["p"].get("topology") == "ldo"})
     for r in regs:
         if r not in chain:
