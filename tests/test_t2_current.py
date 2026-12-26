@@ -3619,6 +3619,72 @@ def test_block_sides_with_unmatched_sources_and_an_unbounded_port(
         bg, "PWR", t, ({"X9"}, set(), set())) is None
 
 
+# ---- #2091: a sense line's last bit on the pad the wide track ends on ----
+# Rail KP, 3 A: L911 (122, 134) to C911 (134, 134) on a 1.8 mm track. R911's
+# sense line (0.2 mm) comes up from (127, 137.5) and ends on C911's pad, its
+# last 0.14 mm at the coordinates KRT 0.24 drew.
+
+def _kp_pad(ref: str, value: str, x: float, y: float, size: float,
+            other: str) -> str:
+    return f"""  (footprint "t:{ref}" (at {x} {y})
+    (layer "F.Cu")
+    (property "Reference" "{ref}" (at 0 0 0))
+    (property "Value" "{value}" (at 0 0 0))
+    (pad "1" smd rect (at 0 0) (size {size} {size}) (layers "F.Cu") (net "KP"))
+    (pad "2" smd rect (at 0 6) (size 0.5 0.5) (layers "F.Cu") (net "{other}")))
+"""
+
+
+def _kp_track(*pts, w: float) -> str:
+    return "".join(
+        f'  (segment (start {a[0]} {a[1]}) (end {b[0]} {b[1]}) (width {w}) '
+        f'(layer "F.Cu") (net "KP"))\n' for a, b in zip(pts, pts[1:]))
+
+
+_KP_PARTS = (_kp_pad("L911", "4.7uH", 122, 134, 2, "SW")
+             + _kp_pad("C911", "22u", 134, 134, 2, "GND")
+             + _kp_pad("R911", "100k", 127, 137.5, 1, "KFB"))
+_KP_WIDE = _kp_track((134, 134), (122, 134), w=1.8)
+_KP_SENSE = _kp_track((127.45, 137.05), (132.85, 135.3), (133.5, 135.05),
+                      (133.6, 134.95), w=0.2)
+# L911's 3 A brought to R911's pad on wide copper: the sense line is then a
+# way to C911
+_KP_TO_R911 = _kp_track((122, 134), (122, 137.5), (127.45, 137.5), w=1.8)
+_KP_CONS = {"power": [{"net": "KP", "current_a": 3.0,
+                       "sense_pads": {"R911.1": "C911.1"}}]}
+
+
+@pytest.mark.parametrize("name,body,flagged", [
+    ("kp", _KP_WIDE, False),
+    ("kpcut", _KP_TO_R911, True),
+    ("kpring", _KP_WIDE + _KP_TO_R911, True)],
+    ids=["as_drawn", "wide_track_cut", "both_ways"])
+def test_sense_line_ending_on_the_rail_pad(tmp_path_factory, name, body,
+                                           flagged):
+    """The last bit of a sense line meets the wide track only inside C911's
+    pad, so it carries R911's microamps. Twins that must stay errors: with
+    the wide track cut, the 3 A crosses that bit; with both, it closes a
+    loop beside the wide track and nothing bounds its share."""
+    bg = _board(tmp_path_factory, name, _KP_PARTS + body + _KP_SENSE)
+    vs, _facts = check_current.check_net(bg, _KP_CONS["power"][0], _KP_CONS)
+    ends = [v["segment"]["start"] for v in _kinds(vs, "undersized_track")]
+    assert ([133.5, 135.05] in ends) is flagged, ends
+    if not flagged:
+        assert ends == []
+
+
+def test_sense_line_bit_needs_the_pad_trim(tmp_path_factory):
+    """Cause of #2091: with the copper as drawn, that bit joins two ports
+    of unknown load; with tracks ending at the pads, R911 is all past it."""
+    bg = _board(tmp_path_factory, "kpports", _KP_PARTS + _KP_WIDE + _KP_SENSE)
+    [t] = [t for t in bg.tracks_of("KP")
+           if tuple(t.shape.coords[0]) == (133.5, 135.05)]
+    cache: dict = {}
+    assert check_current.block_sides(bg, "KP", t, None, cache) is None
+    assert check_current.block_sides(bg, "KP", t, None, cache,
+                                     trim=True) == [{"R911"}]
+
+
 # ---- #1169: a non-bridge track in a loop through a plane -----------------
 # B.Cu plane 0..8 x 0..4; U1 (the source) on it at (1, 2); U2 on F.Cu at
 # (6, 2), fed by a thin F.Cu track from a via at (2.5, 2). _LOOP_WIDE adds a
