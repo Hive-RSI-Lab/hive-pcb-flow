@@ -21,9 +21,15 @@
 #   shared      a pin's other role at reset (PA14: BOOT0 on STM32G0/C0)
 #   uart        GPIO: the UART block and line (UART1_TX) its alternate
 #               function brings out; a net named RX_FROM_x or TX_TO_x on a
-#               pin that runs the other way is uart_direction (rule 35)
+#               pin that runs the other way is uart_direction (rule 35),
+#               and so is a plain TX/RX pair wired to the MCU's
+#               pins the wrong way round (rule 35a)
 #   module_of   a module row: the chip row (by mpn prefix) whose tables
 #               apply, through module_pins (header pin name -> chip GPIO)
+#
+# uart_fixed: families whose UART pins run one way whatever UART they are
+# given to, for an MCU with no uart table of its own under mcus. A list of
+# its own, because a row under mcus switches on the other pin-function rules.
 #
 # loads: parts whose inputs need an MCU function.
 #   pwm_group   the inputs that take PWM; every such input of every load of
@@ -324,6 +330,48 @@ mcus:
       A1: GPIO27
       A2: GPIO28
       A3: GPIO29
+
+uart_fixed:
+  - mpn: STM32 (F0 to F7, G0, G4, L0 to L5, C0, U0 to U5, WB1x to WB5x, WL5x/WLEx)
+    # not H5, H7, MP, N6, WBA, WB0 or WL3: one of these pins runs the other
+    # way, or both ways, on some of them
+    match: '^STM32(C0|F[0-7]|G[04]|L[0145]|U[0-9]|WB[1-5]|WL[E5])'
+    verified: true   # all 1615 XML files of these families read 2026-12-25
+    source: >-
+      STMicroelectronics STM32_open_pin_data, commit 45c04599e2e0,
+      mcu/STM32*.xml: every USART, UART or LPUART signal on the pin runs
+      this way. USART_CR2 SWAP can trade the two in firmware on some parts
+    uart:
+      PA2: TX
+      PA3: RX
+      PA9: TX
+      PA10: RX
+      PB6: TX
+      PB7: RX
+      PC4: TX
+      PC5: RX
+      PC10: TX
+      PC11: RX
+      PC12: TX
+      PD2: RX
+      PD5: TX
+      PD6: RX
+      PD8: TX
+      PD9: RX
+
+  - mpn: ATSAM4L
+    match: '^(AT)?SAM4L[CS]'
+    verified: true   # read 2026-12-25; pins with one direction only
+    source: >-
+      Microchip ATSAM4L8/L4/L2 datasheet 42023H (11/2016), table 3-1, GPIO
+      function A
+    uart:
+      PA11: USART0_RX
+      PA12: USART0_TX
+      PA15: USART1_RX
+      PA16: USART1_TX
+      PA19: USART2_RX
+      PA20: USART2_TX
 
 loads:
   - mpn: DRV8874
