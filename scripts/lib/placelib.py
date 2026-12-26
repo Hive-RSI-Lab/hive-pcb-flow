@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -709,6 +710,7 @@ class Satellite:
     # It rides the cluster, slotted at its parent's pin once the parent has
     # a slot.
     parent: str | None = None
+    feedback: bool = False      # found by feedback_parts, in no entry (#2015)
 
 
 @dataclass
@@ -742,11 +744,63 @@ def _shared_pin(model: PlaceModel, parent: str,
     return parent, best.number
 
 
+# a regulator's feedback input, by its symbol's pin name
+FEEDBACK_PIN = re.compile(r"V?FB\d?|FBK|ADJ|VSENSE")
+FEEDBACK_MAX_PADS = 6       # a divider tap; more pads is a rail
+# our own line: held at the pin, #2015's boards had them 1.8 to 3.2 mm away
+FEEDBACK_NEAR_MM = 5.0
+_NO_REGULATOR = re.compile(r"(?:J|P|X|CN|CON|TP|SW|RV|VR)\d")
+
+
+def feedback_parts(model: PlaceModel) -> list[tuple[str, str, str]]:
+    """(part, regulator, feedback pad): the two-pad resistors and capacitors
+    on a regulator's feedback net - the divider and the feed-forward
+    capacitor. Nothing ties them to a pin as a decoupler is tied, so on three
+    FPGA boards the anneal left them 10 to 14 mm from it (#2015). A net with
+    an inductor, or with more pads than a divider tap has, is an output
+    rail: a fixed-output part's FB pin sits on one. Two feedback pins on one
+    net leave no single place to hold the parts."""
+    pins: dict[str, set[tuple[str, str]]] = {}
+    for p in model.bg.pads_of():
+        fn = (p.pinfunction or "").strip()
+        if p.number and fn.endswith(f"_{p.number}"):
+            fn = fn[:-len(p.number) - 1]
+        f = model.footprints.get(p.ref or "")
+        if p.net and f is not None and len(f.pads) > 2 \
+                and not _NO_REGULATOR.match(f.ref) \
+                and FEEDBACK_PIN.fullmatch(fn.strip("~{}").upper()):
+            pins.setdefault(p.net, set()).add((p.ref, p.number))
+    out = []
+    for net, at in sorted(pins.items()):
+        pads = model.bg.pads_of(net=net)
+        if len(at) != 1 or len(pads) > FEEDBACK_MAX_PADS \
+                or any(re.match(r"L\d", p.ref or "") for p in pads):
+            continue
+        (ref, number), = at
+        for r in sorted({p.ref for p in pads if p.ref}):
+            f = model.footprints.get(r)
+            if re.match(r"[RC]\d", r) and f is not None and len(f.pads) == 2:
+                out.append((r, ref, number))
+    return out
+
+
+def feedback_dist(model: PlaceModel, sat: Satellite) -> float | None:
+    """Pad centre to pad centre, a feedback part to its regulator's pin."""
+    ref, number = sat.target_pin
+    pin = next((p for p in model.bg.pads_of(ref=ref) if p.number == number),
+               None)
+    near = [math.dist(p.center, pin.center)
+            for p in model.bg.pads_of(ref=sat.ref)
+            if p.net == pin.net] if pin is not None else []
+    return min(near, default=None)
+
+
 def build_clusters(model: PlaceModel, decoupling: dict | None,
                    placement: dict | None, *, with_fixed: bool = False
                    ) -> tuple[list[Cluster], list[str]]:
     """Satellite clusters from decoupling associations + explicit placement
-    groups; every remaining movable footprint is a singleton. Returns
+    groups, then a regulator's feedback parts no entry names (at its feedback
+    pin, #2015); every remaining movable footprint is a singleton. Returns
     (clusters sorted by anchor, warnings). Missing refs warn, never raise.
 
     A satellite of a satellite (an IC group member's decoupler) is folded
@@ -799,6 +853,11 @@ def build_clusters(model: PlaceModel, decoupling: dict | None,
         for m in g.get("members", []):
             claim(m, anchor, str(pin) if pin is not None else None,
                   f"group {g.get('name', anchor)}")
+    for part, reg, pin in feedback_parts(model):
+        if part not in owner and part not in sat_of:  # an entry wins
+            claim(part, reg, pin, "feedback")
+            if owner.get(part) == reg:
+                sat_of[reg][-1].feedback = True
 
     def top(ref: str) -> str:
         while ref in owner:

@@ -390,10 +390,11 @@ def layout_satellites(model: PlaceModel, cluster: Cluster,
         # 11 mm trimmer C1 1.6 mm off J1 and J1 short of its pos
         reach = r_sat if pin is not None else _support(poly0, toward)
         tries = [(off, push) for off in NUDGE_ANGLES for push in range(14)]
-        if sat.parent is not None:
+        if sat.parent is not None or sat.feedback:
             # out from its parent can be straight into the anchor: turn to
             # the nearest free spot before going further out, or a crystal's
-            # load capacitor lands on the far side of the chip
+            # load capacitor lands on the far side of the chip. A divider's
+            # parts share one pin, and would line up away from it (#2015)
             tries.sort(key=lambda t: t[1])
         for off, push in tries:
             d = _unit(_rot(base_dir[0], base_dir[1], off))
