@@ -17,6 +17,8 @@ group: hold
 # this ramp and with the assumed one. The published ramp is the nearer one if
 # the plot reads below 57.8 deg, the assumed one above 62.3; between the two the
 # averaged block and the stepped circuit disagree and the board says neither.
+# It read 53.8, but the plot turned out to be the TPS54218's, so it says nothing
+# about this board.
 ramp:
   amps: 8.56
   q_sample: 0.08203
@@ -65,45 +67,36 @@ notes:
   - >-
     Written and predicted before anybody here had read the plot. The author
     had read the test's conditions with the results blanked out.
+  - >-
+    The guide's own table prints 35 kHz and 74 deg for its loop, and the
+    TPS54218 guide's prints 45 kHz and 58 deg, which is what the plot in both
+    shows. A table without its plot is not scored.
 rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
-    err: -0.19523
-    cause: >-
-      the block takes the chip's own slope ramp now; with the assumed one it
-      was 45.0 kHz, 1 % low (MEASURED.md, the slope ramp).
     blind: 45159
-    meas: 45300
-    read: 900
+    cause: >-
+      not counted: this guide prints the TPS54218 guide's plot (SLVU331), the
+      same picture pixel for pixel, so it is no measurement of this board.
     defn: >-
       0 dB crossover frequency of the measured loop gain at 3.3 V in and 3 A,
       Hz
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
-    err: -4.8178
     blind: 73.058
-    meas: 53.8
-    read: 1.2
     cause: >-
-      in part the slope ramp: the block assumed a less steep one than the chip
-      has. It now takes the one in TI's average model, and the error went from
-      21 to -5 deg (MEASURED.md, the slope ramp). Read off the curve: the
-      guide's table prints 74 at 35 kHz, where its own curve still has 3 dB of
-      gain and 64 deg.
+      not counted: this guide prints the TPS54218 guide's plot (SLVU331), the
+      same picture pixel for pixel, so it is no measurement of this board.
     defn: >-
       phase margin at that crossover, degrees
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
-    err: 17.246
     blind: 25.794
-    meas: 17.8
-    read: 0.4
     cause: >-
-      the board has more lag than the block (MEASURED.md, the gain margin).
-      The chip's own slope ramp made this one worse: 35 dB, where the assumed
-      one gave 26. The circuit stepped cycle by cycle has none.
+      not counted: this guide prints the TPS54218 guide's plot (SLVU331), the
+      same picture pixel for pixel, so it is no measurement of this board.
     defn: >-
       gain margin where the phase margin reaches zero, dB

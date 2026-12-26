@@ -60,6 +60,7 @@ fixes or generalises the tools the run used.
 | `eng/sim/blocks/sequence` | power | a timed dependency graph of threshold-gated sources | test_sim_blocks_ngspice.py | Sequencing testbench: rails that enable each other, from the input ramp. |
 | `eng/sim/blocks/stage` | analog | a linear R, C, L and op-amp network, driven and read at nodes | test_sim_blocks_ngspice.py | Stage testbench: an op-amp stage or passive filter, small signal. |
 | `eng/sim/deck` | analog, power, safety | rendering a solver input from a template and a parameter point | test_sim_deck_post.py | SPICE deck text: numbers, parameters, temperature, the measure check. |
+| `eng/sim/lag` | power | validation of a numerical model against measured plots | **none** | What a measured buck's loop lags by, beyond the simulated one. |
 | `eng/sim/measured` | - (inferred) | validation of a numerical model against published measurements | test_sim_measured.py | The simulator against circuits somebody really measured. |
 | `eng/sim/models` | analog, power, safety | resolving a named artefact via a pinned index to a verified copy | test_sim_models.py | Vendor simulation models: an index, a fetch, a cache, a safety check. |
 | `eng/sim/ngspice` | analog, power, safety | a circuit solver behind the eng.sim Solver interface | test_sim_blocks_ngspice.py | ngspice backend: the shared library through ctypes, one killable worker process per batch of decks. |
@@ -321,6 +322,7 @@ shared engine; a family of one is a parent with a single case.
 - **transmission line field solution (2D cross-section)** (1): `lib/impedance`
 - **type II compensator placed symmetrically about crossover (k factor)** (1): `eng.calcs:comp_type2`
 - **validation of a numerical model against a finer one** (1): `eng/sim/switched`
+- **validation of a numerical model against measured plots** (1): `eng/sim/lag`
 - **validation of a numerical model against published measurements** (1): `eng/sim/measured`
 - **voltage budget along a supply path (drops and tolerances)** (1): `check_rail_budget`
 - **voltage divider at a regulated reference node** (1): `eng.calcs:fb`
@@ -333,4 +335,4 @@ None.
 
 ## No test names them
 
-`eng/sim/switched`
+`eng/sim/lag`, `eng/sim/switched`
