@@ -346,6 +346,45 @@ def test_ground_island_quiet_when_a_net_tie_or_power_pin_joins_it(tmp_path):
     assert not [k for k in kinds(netlist(tmp_path, nets, {})) if k[0] == "ground_island"]
 
 
+def _split_ground(**extra):
+    """U2 and its capacitor on /GND_B, U1 on GND, joined only by /TX."""
+    nets = {"GND": [("U1", "1", "power_in", "GND"), ("C1", "2", "passive", ""),
+                    ("C2", "2", "passive", ""), ("C3", "2", "passive", "")],
+            "/GND_B": [("U2", "1", "power_in", "GND"),
+                       ("C4", "2", "passive", "")],
+            "+3V3": [("C1", "1", "passive", ""), ("C2", "1", "passive", ""),
+                     ("C3", "1", "passive", ""), ("C4", "1", "passive", "")],
+            "/TX": [("U1", "2", "output", "TX"), ("U2", "2", "input", "RX")]}
+    for net, pins in extra.items():
+        nets.setdefault({"ISO": "/GND_B"}.get(net, net), []).extend(pins)
+    return nets
+
+
+def _islands(tmp_path, nets):
+    return [k for k in kinds(netlist(tmp_path, nets, {}))
+            if k[0] == "ground_island"]
+
+
+def test_ground_island_fires_on_a_chip_that_shares_a_line_across_it(tmp_path):
+    assert _islands(tmp_path, _split_ground()) == [
+        ("ground_island", "/GND_B", ["C4", "U2"])]
+
+
+def test_ground_island_quiet_on_an_isolated_or_switched_ground(tmp_path):
+    # a part on both grounds (an isolator), a low-side switch, a cable
+    for iso, gnd in ((("U3", "8", "power_in", "GND2"),
+                      ("U3", "1", "power_in", "GND1")),
+                     (("Q1", "3", "passive", "D"), ("Q1", "2", "passive", "S")),
+                     (("J1", "1", "passive", ""), ("J2", "1", "passive", "")),
+                     (("R1", "1", "passive", ""), ("R1", "2", "passive", ""))):
+        assert not _islands(tmp_path, _split_ground(ISO=[iso], GND=[gnd]))
+    # nothing crosses: it may be a separate circuit
+    nets = _split_ground()
+    nets["/TX"] = nets["/TX"][:1] + [("R5", "1", "passive", "")]
+    nets["/RX"] = [("U2", "2", "input", "RX"), ("R6", "1", "passive", "")]
+    assert not _islands(tmp_path, nets)
+
+
 def test_pin_net_swap_sda_on_scl(tmp_path):
     # pandore rev A0: CTL.SDA lands on the CS4272's SCL pin
     nets = {"/Audio/CODEC/CTL.SDA": [("U24", "7", "bidirectional", "SDA2"),
