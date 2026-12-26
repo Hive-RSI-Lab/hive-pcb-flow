@@ -97,6 +97,16 @@ mutants:
     expect:
       kind: pull_missing
       ref: U92
+  charge-amp-dielectric:
+    board: usbbuck4
+    script: mutations/charge_amp_dielectric.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: a charge amplifier's input coupling capacitor is Y5P, a
+      piezoelectric ceramic
+    expect:
+      kind: charge_amp_dielectric
+      ref: C91
   enable-held-off:
     board: usbbuck4
     script: mutations/enable_held_off.py

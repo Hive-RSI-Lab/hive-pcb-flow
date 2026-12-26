@@ -2282,6 +2282,20 @@ modes:
   hit_on: []
   sources:
   - tests/golden/manifest.d/netlist_audit_prelayout.yaml
+- id: ANA-19
+  category: ANA
+  mode: A piezoelectric capacitor on a charge amplifier's input
+  shows: tapping or flexing the board makes pulses that look like signal
+  catch: use C0G or film capacitors for the input coupling and the feedback
+  coverage:
+    script: netlist_audit
+    rule: charge_amp_dielectric
+    level: L2
+  target_level: L2
+  gap: warns only; needs the capacitor's value or part number to name its dielectric; doesn't see a front end built round a discrete transistor
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: FAB-01
   category: FAB
   mode: Track width or spacing below fab minimum
