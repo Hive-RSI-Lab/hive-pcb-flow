@@ -490,6 +490,18 @@ def diff_pair(zdiff_target: float, h: float, t: float, er: float,
     return round(w, 4), round(s, 4)
 
 
+def diff_pair_at_pitch(zdiff_target: float, h: float, t: float, er: float,
+                       pitch: float) -> tuple[float, float]:
+    """diff_pair with the pair held at a centre-to-centre `pitch`: the gap is
+    what the width leaves of it (0.05 mm at least), so a wider pitch asks for
+    a wider track."""
+    w, s = diff_pair(zdiff_target, h, t, er)
+    for _ in range(8):
+        s = max(pitch - w, 0.05)
+        w, s = diff_pair(zdiff_target, h, t, er, gap=s)
+    return w, s
+
+
 def is_edge_gap(pitch: float, width: float) -> bool:
     """True when a pair's `pitch` can't be centre to centre: at or under the
     solved track width the two tracks would touch, so somebody wrote the

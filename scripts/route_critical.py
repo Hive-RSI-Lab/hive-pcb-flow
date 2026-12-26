@@ -1106,11 +1106,8 @@ def pair_geometry(bg: geom.BoardGeom, impedance_ohm: float,
         w, s = imp.diff_pair(float(impedance_ohm), h, t, er)
         if imp.is_edge_gap(float(gap_c2c_mm), w):
             return w, s
-        # re-solve with gap pinned so pitch holds approximately
-        for _ in range(8):
-            s = max(float(gap_c2c_mm) - w, 0.05)
-            w, s = imp.diff_pair(float(impedance_ohm), h, t, er, gap=s)
-        return w, s
+        return imp.diff_pair_at_pitch(float(impedance_ohm), h, t, er,
+                                      float(gap_c2c_mm))
     return imp.diff_pair(float(impedance_ohm), h, t, er)
 
 

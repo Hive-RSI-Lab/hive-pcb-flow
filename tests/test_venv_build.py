@@ -85,7 +85,7 @@ def test_test_end_line_carries_pytests_rc(tmp_path):
     py.chmod(0o755)
     (venv / ".hwde-lock").write_text(LOCK.read_text())
     env = dict(os.environ, HWDE_VENV=str(venv), HWDE_HOME=str(tmp_path / "state"),
-               DISPLAY=":99")
+               DISPLAY=":99", HWDE_HEAVY_HELD="1")   # never the job queue
     out = subprocess.run([str(ROOT / "bin" / "pcb-flow"), "test", "-k", "none"], env=env,
                          cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert out.returncode == 3
