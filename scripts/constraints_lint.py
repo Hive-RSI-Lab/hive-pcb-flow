@@ -72,6 +72,8 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
         "optional": {"dt_c": "num", "via_amps": "num", "pdn": "bool",
                      "plane_fed": "bool", "tap_current_a": "num",
                      "overrides": "overrides",
+                     # check_current: current that comes in pulses (#2093)
+                     "pulse": "pulse",
                      # switch-node rules (#924, #923 point 6)
                      "min_width_mm": "num", "max_length_mm": "num", "max_area_mm2": "num", "switch_node": "switch_node",
                      # check_kelvin sense taps (#936)
@@ -323,7 +325,7 @@ PLACEMENT_JUDGE = {"required": {}, "optional": {
     "ambient_c": "num", "h_w_m2k": "num", "airflow_lfm": "num",
     "airflow_source": "str", "heat_source": "str"}}
 OVERRIDE = {"required": {"near": "pair", "radius_mm": "num",
-                         "current_a": "num"}, "optional": {}}
+                         "current_a": "num"}, "optional": {"pulse": "pulse"}}
 COATINGS = {"none", "soldermask", "conformal"}
 EDGES = {"left", "right", "top", "bottom"}
 SIDES = {"front", "back"}
@@ -338,6 +340,10 @@ MICROSTRIP = {"h_mm": "num", "h": "num", "er": "num", "epsilon_r": "num"}
 NESTED: dict[str, tuple[str, dict]] = {
     "microstrip": ("object", {"required": {}, "optional": MICROSTRIP}),
     "overrides": ("list", OVERRIDE),
+    # check_current: refused without a source, or with rms above the peak
+    "pulse": ("object", {"required": {"peak_a": "num", "width_s": "num",
+                                      "rms_a": "num", "source": "str"},
+                         "optional": {}}),
     # check_irdrop: the parts drawing the rail's current
     "sinks": ("list", {"required": {"ref": "str", "current_a": "num"},
                        "optional": {}}),
@@ -623,6 +629,36 @@ class _FileLint:
                 continue
             else:
                 self._unknown_key(key, known, json_path, strict)
+        if shape["optional"].get("pulse") == "pulse" \
+                and isinstance(entry.get("pulse"), dict):
+            self.pulse(entry, json_path)
+
+    def pulse(self, row: dict, json_path: str) -> None:
+        """What check_current refuses in a power row's or override's pulse
+        (#2093); a missing key or a wrong type is entry()'s to report."""
+        p, path = row["pulse"], f"{json_path}.pulse"
+        for key in ("peak_a", "width_s", "rms_a"):
+            if _is_num(p.get(key)) and not (
+                    math.isfinite(p[key]) and p[key] > 0):
+                self.add("error", "bad_type",
+                         f"{path}.{key}: must be above 0, got {p[key]}",
+                         f"{path}.{key}")
+        if isinstance(p.get("source"), str) and not p["source"].strip():
+            self.add("error", "bad_type",
+                     f"{path}.source: say where the peak, width and rms come "
+                     f"from", f"{path}.source")
+        if not _is_num(p.get("peak_a")):
+            return
+        if _is_num(p.get("rms_a")) and p["rms_a"] > p["peak_a"]:
+            self.add("error", "bad_type",
+                     f"{path}.rms_a: {p['rms_a']:g} is above peak_a "
+                     f"{p['peak_a']:g}", f"{path}.rms_a")
+        if _is_num(row.get("current_a")) and not math.isclose(
+                p["peak_a"], row["current_a"], rel_tol=1e-6):
+            self.add("error", "bad_type",
+                     f"{path}.peak_a: {p['peak_a']:g} must equal current_a "
+                     f"{row['current_a']:g}: every other check reads the peak "
+                     f"there", f"{path}.peak_a")
 
     def _nested(self, spec: str, val, json_path: str) -> None:
         """Lint the entries a NESTED spec holds (its type is checked)."""

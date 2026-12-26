@@ -58,6 +58,19 @@ Consumers per key (script -> phase):
     // Neck nuance: a neck is re-tested against an override only after it
     // FAILS at the full budget (a higher override never tightens a neck).
     "overrides": [{"near": [118.5, 108.0], "radius_mm": 5, "current_a": 0.2}],
+    // pulse (check_current, #2093): the rail's current comes in pulses.
+    // Optional here and on an override; current_a is the peak and equals
+    // peak_a, since the voltage-drop and connector readers take the peak
+    // from it. Copper and vias are judged twice against dt_c:
+    // IPC-2152 at rms_a, and one pulse of peak_a for width_s with no heat
+    // leaving the copper. rms_a is over the whole cycle at the fastest
+    // repeat rate the board allows, so say in `source` what limits that rate
+    // (a charger's current limit, firmware alone, a measurement). An error
+    // without a source, with rms_a above peak_a, or with a figure of 0.
+    // rules_gen sizes the rail's DRU width the same way. The placer, the
+    // router and power_width still plan for the peak, so they ask for more.
+    "pulse": {"peak_a": 0.4, "width_s": 0.025, "rms_a": 0.15,
+              "source": "U3 current limit 0.15 A avg, LED driver ds p. 9"},
     // plane_fed (T2): the rail's trunk is a plane - every via is a leaf tap,
     // so via-count/track findings outside override regions downgrade to
     // advisory WARNINGS (extras advisory:true); override regions stay ERROR
