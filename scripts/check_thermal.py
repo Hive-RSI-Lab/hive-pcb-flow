@@ -145,7 +145,9 @@ Necks (#2095). Copper the part reaches only through a strip under 3 mm wide
 counts through that strip's own resistance (length / (380 W/m-K x width x
 thickness)), not as if it touched the part, and a second heat source past
 the strip adds the rise its loss gives here. A neighbour on the part's own
-side of any neck stays with the shared-copper warning above. Same-net copper
+side of any neck stays with the shared-copper warning above; a part that
+passes until the loss past a neck is added is thermal_shared_copper too, as an
+error, since widening the strip won't help it. Same-net copper
 that no copper path joins to the part within reach counts for nothing. The
 facts give the strip (neck_width_mm, neck_length_mm, neck_at, neck_layer,
 neck_r_cw), the copper past it (area_past_neck_mm2) and the rise from each
@@ -928,28 +930,34 @@ def check_via_landing(bg: geom.BoardGeom, entry: dict, planes):
 def check_shared_copper(bg: geom.BoardGeom, judged):
     """Parts that pass alone on copper they share. judged: [(entry, facts)].
     A part's rise on its copper is worked out again with the power of every
-    entry on the same net within REACH_MM; one warning per group."""
+    entry on the same net within REACH_MM; one finding per group. It is an
+    error when the loss that comes in past a neck is enough by itself: that
+    rise is worked out through the strip, not summed as if on one spot."""
     at = {f["ref"]: part_region(bg, f["ref"]) for _, f in judged}
     groups: dict[frozenset, list] = {}
     for _, f in judged:
-        if "copper_sat_mm2" not in f or f["rise_c"] > f["dt_allowed_c"]:
+        past = f.get("neck_loss_c", {})
+        own = f["rise_c"] - sum(past.values())
+        if "copper_sat_mm2" not in f or own > f["dt_allowed_c"]:
             continue                 # not on the copper model, or it fails
         (x, y), *_ = at[f["ref"]]
         near = {g["ref"]: g["power_w"] for _, g in judged
                 if g["net"] == f["net"] and g["power_w"] > 0
-                and math.dist((x, y), at[g["ref"]][0]) <= REACH_MM}
+                and (g["ref"] in past
+                     or math.dist((x, y), at[g["ref"]][0]) <= REACH_MM)}
         near[f["ref"]] = f["power_w"]
         # a neighbour past a neck is in rise_c already, through the neck
         rise = f["rise_c"] + f["theta_ja"] * sum(
             w for r, w in near.items()
-            if r != f["ref"] and r not in f.get("neck_loss_c", {}))
+            if r != f["ref"] and r not in past)
         f["rise_shared_c"] = checklib.rnd(rise)
         if len(near) > 1 and rise > f["dt_allowed_c"] + 1e-6:
             groups.setdefault(frozenset(near), []).append(
-                (rise - f["dt_allowed_c"], rise, sum(near.values()), f))
+                (rise - f["dt_allowed_c"], rise, sum(near.values()), f, own))
     violations = []
     for refs, hits in groups.items():
-        _, rise, total, f = max(hits, key=lambda h: h[0])
+        _, rise, total, f, own = max(hits, key=lambda h: h[0])
+        over = any(h[3]["rise_c"] > h[3]["dt_allowed_c"] + 1e-6 for h in hits)
         ref = f["ref"]
         pos, side, *_ = at[ref]
         clamp = (f" (its {f['area_raw_mm2']:.0f} mm2 is past the "
@@ -957,8 +965,9 @@ def check_shared_copper(bg: geom.BoardGeom, judged):
                  "around won't change this)" if f["copper_clamped"] else "")
         others = ", ".join(sorted(refs - {ref}))
         violations.append(violation(
-            SCRIPT, "warning", pos, side, f["net"], sorted(refs),
-            f"{ref} passes alone (~{f['rise_c']:.0f} C rise), but {others} "
+            SCRIPT, "error" if over else "warning", pos, side, f["net"],
+            sorted(refs),
+            f"{ref} passes alone (~{own:.0f} C rise), but {others} "
             f"heat the same {f['net']} copper within {REACH_MM:.0f} mm: "
             f"{total:.2f} W together gives ~{rise:.0f} C, over the "
             f"{f['dt_allowed_c']:g} C allowed{clamp}. Spread the parts apart, "
@@ -1591,7 +1600,7 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None,
                 f"~{theta_big * af:.0f} C/W there, ~{power * theta_big * af:.0f}"
                 f" C; the screen credits copper only to {A_SAT_MM2:.0f} mm2)")
 
-    if rise > dt + 1e-6:
+    if power * theta > dt + 1e-6:     # else check_shared_copper's
         saturated = a_eff >= A_SAT_MM2 - 1e-6
         remedy = ("add thermal vias to an inner/back plane" + grow_hint(
             spread["theta"](spread["sat_mm2"]), f"the {net} pour")
@@ -1662,7 +1671,7 @@ def check_part(bg: geom.BoardGeom, entry: dict, air_c: float | None = None,
             theta_ja=checklib.rnd(theta), rise_c=checklib.rnd(rise),
             dt_allowed_c=dt,
             **({} if credited else {"rise_side_c": checklib.rnd(rise_side)})))
-    elif not credited and rise_side > dt + 1e-6:
+    elif not credited and rise <= dt + 1e-6 < rise_side:
         not_judged.append(
             f"{ref}: ~{rise:.0f} C rise with the {net} inner planes "
             f"credited, ~{rise_side:.0f} C on its own {side} copper "

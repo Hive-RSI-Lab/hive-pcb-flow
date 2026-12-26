@@ -122,6 +122,22 @@ def test_a_far_neighbour_is_not_counted_twice(tmp_path, wide_reach):
     assert f["rise_shared_c"] == pytest.approx(f["rise_c"])
 
 
+def test_a_far_neighbour_that_takes_it_over_is_named_not_the_strip(
+        tmp_path, wide_reach):
+    """Alone the part passes, so a wider strip isn't the fix (#2095)."""
+    bg = _board(tmp_path, _fill(NECKED) + _pad("U1", 17, 30)
+                + _pad("D1", 40, 30))
+    _, alone = _judge(bg, dt=100)
+    dt = alone["rise_c"] + 2
+    vs, f = _judge(bg, dt=dt, others=[D1])
+    assert f["rise_c"] > dt and "thermal_area" not in [v["kind"] for v in vs]
+    _, g = check_thermal.check_part(bg, D1, others=[D1])
+    (v,) = check_thermal.check_shared_copper(bg, [({}, f), (D1, g)])
+    assert v["kind"] == "thermal_shared_copper" and v["severity"] == "error"
+    assert v["refs"] == ["D1", "U1"] and "widen" not in v["msg"]
+    assert f"~{alone['rise_c']:.0f} C rise" in v["msg"]
+
+
 def test_cutting_the_strip_never_lowers_the_reading(tmp_path, wide_reach):
     cut = [NECKED[0], NECKED[2]]
     _, neck = _judge(_board(tmp_path, _fill(NECKED) + _pad("U1", 17, 30)))
