@@ -124,6 +124,8 @@ FIXER_HINTS = {
     "power_corridor_narrow": "placement", "power_corridor_shared": "placement",
     "pair_parts_apart": "placement",
     "pinned_side_wrong": "placement",
+    # the lane map is the schematic's (#2104)
+    "lane_order_crosses": "schematic",
     "path_open": "router", "path_capacity": "router",
     "path_shared": "router", "source_unknown": "review",
     "input_unfused": "review",
