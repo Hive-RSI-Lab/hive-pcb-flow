@@ -62,6 +62,14 @@ contain" (codex H1). These files come out of one run:
                 board stem). Quantities are per board x --boards (default 1,
                 separate from --build-qty). Missing keys only warn on stderr.
 
+  <name>_assembly.pdf  the ASSEMBLY DRAWING for whoever fits the parts: each
+                side with refdes, pin 1 and polarity, the hand-fitted parts
+                shaded and the DNP lands crossed out, then a table of the
+                hand, through-hole and DNP parts with their instructions
+                (assembly_drawing.py). `assembly_drawing` in the report has
+                its path, or why it wasn't drawn: a drawing that fails is a
+                warning, never a violation. --no-drawing skips it.
+
 Assembly classes (`assembly_class`, canonical parts.json - NOT a board-local
 filter script, which is how rf-de-20m's nine DNP sites used to be handled):
 
@@ -100,7 +108,8 @@ verdicts go into its ledger.json (lib/ledgerlib.py); --offline (or
 HWDE_STOCK_OFFLINE=1) skips it and says so.
 
 Warnings (`warnings` in the report, on stderr; they don't change the exit,
-#1582): `reverse_tht_unnoted`, a fitted through-hole part on B.Cu whose pads
+#1582): `assembly_drawing_failed`, the drawing couldn't be made;
+`reverse_tht_unnoted`, a fitted through-hole part on B.Cu whose pads
 lie within 5 mm of a top-side SMD pad while parts.json gives it no
 refdes_notes or assembly_notes (its fitting order must be written down), and
 `bom_stock_unchecked`, a bought BOM-full row (hand_install and distributor
@@ -116,7 +125,8 @@ CLI:
   bom_cpl.py --pcb board.kicad_pcb --out-dir fab/ [--pos pos.csv]
              [--parts parts.json] [--rotations jlc_rotations.csv]
              [--name NAME] [--build-qty N] [--ws-name WS] [--boards N]
-             [--no-price-lookup] [--easyeda-cache DIR] [--offline]
+             [--no-price-lookup] [--no-drawing] [--easyeda-cache DIR]
+             [--offline]
              [--out report.json]
 The model cache is $HWDE_EASYEDA_CACHE, else <parts.json dir>/easyeda (made
 on the first fetch), else ~/.cache/hwde/easyeda; --offline (or
@@ -945,7 +955,7 @@ def run(pcb: Path, out_dir: Path, pos: Path | None = None,
         boards: int = 1, lookup_prices: bool = False,
         transport=None, easyeda_cache: Path | None = None,
         fetch_models: bool | None = None, stock: bool | None = None,
-        stock_fetch=None) -> dict:
+        stock_fetch=None, drawing: bool = False) -> dict:
     if build_qty < 1:
         raise ValueError(f"build_qty must be >= 1, got {build_qty}")
     name = name or pcb.stem
@@ -1118,6 +1128,13 @@ def run(pcb: Path, out_dir: Path, pos: Path | None = None,
                        f"--workspace (LCSC rows in BOM.csv) or --mpn --bom "
                        f"fab/BOM-full.csv --workspace (the rest)"})
 
+    drawn = _draw(pcb, bom_full_path, out_dir / f"{name}_assembly.pdf",
+                  cache) if drawing else {"status": "skipped"}
+    if drawn["status"] == "error":
+        warnings.append({
+            "kind": "assembly_drawing_failed", "refs": [],
+            "message": f"no assembly drawing: {drawn['error']}"})
+
     attr_mismatch = [{"ref": r, "class": classes.get(r),
                       **board_fields[r]["attr_mismatch"]}
                      for r in sorted(board_fields, key=_natural_key)
@@ -1142,6 +1159,7 @@ def run(pcb: Path, out_dir: Path, pos: Path | None = None,
         "prebuy": str(prebuy_path),
         "build_qty": build_qty,
         "distributor_boms": dist,
+        "assembly_drawing": drawn,
         "stock": stock_rep,
         "bom_rows": bom_rows,
         "prebuy_rows": prebuy_rows,
@@ -1179,6 +1197,20 @@ def run(pcb: Path, out_dir: Path, pos: Path | None = None,
     }
 
 
+def _draw(pcb: Path, bom_full: Path, pdf: Path, cache: Path) -> dict:
+    """The assembly drawing from the BOM-full.csv just written. The parts
+    lists stand without it, so a fault is reported, not raised, and an older
+    drawing under that name goes: it would show another build."""
+    import assembly_drawing
+    try:
+        return {"status": "pass", **assembly_drawing.write(
+            pcb, assembly_drawing.read_bom_full(bom_full), pdf, cache)}
+    except Exception as exc:  # noqa: BLE001
+        if pdf.is_file() and assembly_drawing.pdf_digest(pdf):
+            pdf.unlink()
+        return {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -1198,6 +1230,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="boards to buy for in the distributor BOMs (default 1)")
     ap.add_argument("--no-price-lookup", action="store_true",
                     help="skip the DigiKey/Mouser APIs even with keys set")
+    ap.add_argument("--no-drawing", action="store_true",
+                    help="don't draw <name>_assembly.pdf")
     ap.add_argument("--easyeda-cache", help="LCSC footprint model cache "
                     "(default: env.easyeda_cache)")
     ap.add_argument("--offline", action="store_true",
@@ -1216,6 +1250,7 @@ def main(argv: list[str] | None = None) -> int:
                   name=args.name, build_qty=args.build_qty,
                   ws_name=args.ws_name, boards=args.boards,
                   lookup_prices=not args.no_price_lookup,
+                  drawing=not args.no_drawing,
                   easyeda_cache=Path(args.easyeda_cache)
                   if args.easyeda_cache else None,
                   fetch_models=False if args.offline else None,
