@@ -461,9 +461,10 @@ schematic-level structural problems BEFORE board work starts:
    the rest: on SCL and not on SDA, on both SPI data lines and not on the
    clock, or a flash with a data pin that goes nowhere. Fact
    serial_bus_lines_checked (lib/bus_lines.py).
- - pull_missing (warning): an ESP32's EN, a power-good output or a 74-series
-   buffer's output enable has no pull resistor and nothing that holds it. Not
-   raised where pin_state, pin_open or pin_undriven already names the pin. Fact
+ - pull_missing (warning): an ESP32's EN, a power-good output, a 74-series
+   buffer's output enable, a flash or PSRAM select set only by an FPGA or a
+   transistor's gate set only by port pins has no pull resistor and nothing
+   that holds it. Not raised where pin_state, pin_open or pin_undriven already names the pin. Fact
    pull_lines_checked (lib/missing_pull.py).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
@@ -3107,8 +3108,11 @@ def _uart_crossed(nets: dict, comps: dict,
             way = pin[3][-2:]
             if not m or m[2] == way:
                 continue
+            # a pull resistor leads to a supply, which isn't the line
             on = {x["ref"] for n in _debug_reach(pin[2], nets, comps,
                                                  comp_pins)
+                  if n == pin[2] or not (_is_ground_name(n) or _supply_net(
+                      n, nets.get(n, []), set()))
                   for x in nets.get(n, [])} - {ref}
             if any(_OB_CONN_RE.match(r) for r in on) \
                     and not any(r.startswith("U") for r in on):
@@ -7403,7 +7407,7 @@ def audit(parsed: dict, constraints: dict,
         v("warning", "pull_missing", hit["net"], [ref],
           f"{ref} ({comps[ref].get('value')}) pin {hit['pin']} "
           f"({hit['name']}) on '{hit['net']}' {hit['why']}",
-          at=[f"{ref}.{hit['pin']}"], case=hit["case"])
+          at=hit.get("at") or [f"{ref}.{hit['pin']}"], case=hit["case"])
 
     facts = {
         "nets": len(nets),

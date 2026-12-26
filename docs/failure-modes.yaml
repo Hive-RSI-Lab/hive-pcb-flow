@@ -2227,8 +2227,8 @@ modes:
 - id: ANA-17
   category: ANA
   mode: A line that needs a pull resistor has none
-  shows: an ESP32 doesn't start, a power-good line never goes high, or a buffer drives its outputs before firmware runs
-  catch: check an ESP32's EN, each power-good output and each 74-series output enable for a pull resistor
+  shows: an ESP32 doesn't start, a power-good line never goes high, a buffer drives its outputs or a transistor turns on before firmware runs, or a flash is selected while power comes up
+  catch: check an ESP32's EN, each power-good output, each 74-series output enable, each serial memory select driven by an FPGA and each transistor gate driven by a port pin for a pull resistor
   coverage:
     script: netlist_audit
     rule: pull_missing

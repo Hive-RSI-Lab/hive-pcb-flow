@@ -50,12 +50,19 @@ GOOD = ({"U1": "STM32L151", "U2": "LMR38010", "R1": "22k"},
 OE = ({"U1": "LFE5U-25F", "U2": "74LVC245AD", "R1": "1.1k"},
       {"DATA_OE": "U1.PB6A:b U2.CE:i R1.1", "+3V3": "R1.2 U1.VCC U2.VCC",
        "GND": "U1.GND U2.GND"})
+SEL = ({"U1": "LFE5U-25F", "U2": "W25Q128JVS", "R1": "10k"},
+       {"CONF_CS": "U1.PB15A:b U2.~{CS}:i R1.1", "+3V3": "R1.2 U1.VCC U2.VCC",
+        "GND": "U1.GND U2.GND"})
+GATE = ({"U1": "STM32H743", "Q5": "AO3401A", "R1": "100k"},
+        {"PWR_EN": "U1.PD4:b Q5.G:i R1.1", "+3V3": "R1.2 U1.VDD Q5.S",
+         "+3V3_SW": "Q5.D U1.VDDA", "GND": "U1.VSS"})
 
 
 @pytest.mark.parametrize("circuit,pin,case", [
     (EN, "U1.EN", "module_enable"),
     (GOOD, "U2.PG", "power_good"),
     (OE, "U2.CE", "buffer_enable"),
+    (SEL, "U2.~{CS}", "memory_select"),
 ])
 def test_the_pull_is_missed_and_its_twin_is_quiet(circuit, pin, case):
     comps, nets = circuit
@@ -131,3 +138,36 @@ def test_port_g_of_an_mcu_is_not_power_good():
     # a regulator's PG1 with no pull-up is still found
     nets = {"LED_EN": "U1.PG1 U2.A:i"}
     assert len(_run({**comps, "U1": "TPS65263"}, nets)[0]) == 1
+
+
+def test_a_bare_gate_names_both_ends():
+    comps, nets = GATE
+    assert _run(comps, nets)[0] == []
+    hits, facts = _run(comps, _without(nets, "R1"))
+    assert [(h["refs"], h["at"], h["case"]) for h in hits] \
+        == [(["Q5"], ["Q5.G", "U1.PD4"], "gate")]
+    assert facts["pull_lines_checked"] == 1
+
+
+@pytest.mark.parametrize("comp,line", [
+    ({"U1": "LM5108"}, "U1.HO:o Q5.G:i"),          # a gate driver
+    ({"U1": "BQ76952"}, "U1.FUSE:b Q5.G:i"),       # a pin with one job
+    ({"U1": "XC6206P332"}, "U1.VOUT Q5.G:i"),      # a regulator, no FPGA
+    ({"J1": "Conn"}, "U1.PD4:b Q5.G:i J1.1"),      # the far side may hold it
+    ({"R2": "100"}, "U1.PD4:b Q5.G:i R2.1"),       # any resistor
+    ({"Q6": "2N7002"}, "U1.PD4:b Q5.G:i Q6.D"),    # another transistor
+])
+def test_a_gate_that_something_holds_is_quiet(comp, line):
+    comps, nets = GATE
+    nets = {**_without(nets, "R1"), "PWR_EN": line}
+    assert _run({**comps, **comp}, nets)[0] == []
+
+
+@pytest.mark.parametrize("change", [
+    {"U1": "RP2040"},       # its own pin has a pull
+    {"U2": "W9825G6KH"},    # SDRAM waits for a clock
+    {"U2": "XccelaOPI PSRAM"},
+])
+def test_a_select_that_is_not_an_fpgas_or_a_serial_memorys_is_quiet(change):
+    comps, nets = SEL
+    assert _run({**comps, **change}, _without(nets, "R1"))[0] == []

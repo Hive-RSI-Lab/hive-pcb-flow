@@ -166,6 +166,22 @@ def test_crossed_uart_pair_fires_and_the_straight_one_is_quiet(
                   "uart_direction") == []
 
 
+def test_crossed_uart_pair_with_pull_ups_fires(tmp_path):
+    # the pull-ups lead to the rail, and the rail to every chip
+    nets, comps = _pair("/CONSOLE_RX", "/CONSOLE_TX", "RP2040",
+                        "GPIO0", "GPIO1")
+    nets["+3V3"] = [("U1", "4", "power_in", "VDD"),
+                    ("U2", "1", "power_in", "VCC")]
+    comps.append(("U2", "W25Q128", "SOIC-8"))
+    for ref, net in (("R1", "/CONSOLE_RX"), ("R2", "/CONSOLE_TX")):
+        nets[net].append((ref, "1", "passive"))
+        nets["+3V3"].append((ref, "2", "passive"))
+        comps.append((ref, "100k", "R_0402"))
+    hits = [v for v in _audit(tmp_path, nets, comps)["violations"]
+            if v["kind"] == "uart_direction"]
+    assert [v["at"] for v in hits] == [["U1.2", "U1.3"]]
+
+
 @pytest.mark.parametrize("tag,args", [
     # named from the far end
     ("far", ("/GPS_RX", "/GPS_TX", "RP2040", "GPIO0", "GPIO1")),
