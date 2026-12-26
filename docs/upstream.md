@@ -469,7 +469,7 @@ Everything else that's specific to the Hive is in `bin/` and `docs/`:
   as one-file-per-symbol `.kicad_symdir` folders, and kicad-sch-api 0.5.6
   can't read those. It writes flat `power` and `Device` libraries into HOME,
   and `bin/pcb-flow` points `KICAD_SYMBOL_DIR` at them.
-- `bin/house-style-fallback/housestyle.sty` defines the few house-style
-  commands report_gen writes, on stock LaTeX, for machines without the
-  pdf-material-builder skill.
+- `bin/house-style-fallback/housestyle.sty` defines every house-style command
+  on stock LaTeX, for machines without the pdf-material-builder skill. When the
+  real style gains a command, `tests/test_house_style_fallback.py` names it.
 

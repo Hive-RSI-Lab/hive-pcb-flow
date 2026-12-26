@@ -248,7 +248,9 @@ it), then `$HIVE_PROJECTS/pdf-material-builder`, and `pcb-flow env` prints it as
 `HWDE_PDF_MATERIAL_BUILDER`. Where none is installed, `HWDE_HOUSE_STYLE` points
 at the module's plainer stand-in (`bin/house-style-fallback/`), so report_gen
 still builds the PDF rather than stopping at `--tex-only`, and the guide is
-built with lualatex directly and skips the skill's style check.
+built with lualatex directly and skips the skill's style check. The stand-in
+has every command of the house style, so a guide written with the skill also
+rebuilds on a machine without it.
 
 report_gen reads each stage's report from the name the recipes give it
 (`reports/verify_all.json`, `reports/fab_export.json`, `reports/bom_cpl.json`,
