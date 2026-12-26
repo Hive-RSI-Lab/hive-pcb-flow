@@ -413,6 +413,9 @@ TOP_OBJECTS: dict[str, dict] = {
         "nets": "str_list", "exclude_nets": "str_list",
         "length_ratio": "num", "max_length_mm": "num", "width_ratio": "num",
         "max_width_mm": "num", "filter_ratio": "num", "curved": "bool"}},
+    # rules_gen LAYOUT_LIMIT_KEYS: the brief's own smallest gap and track
+    "layout_limits": {"required": {}, "optional": {
+        "clearance_mm": "num", "track_width_mm": "num", "why": "str"}},
     "release": {"required": {},
                 "optional": {"not_applicable": "not_applicable"}},
     "verification": {"required": {},

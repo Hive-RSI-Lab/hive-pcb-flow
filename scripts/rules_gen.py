@@ -30,6 +30,12 @@ expressible as a rule becomes a named DRC violation, so the standard DRC gate
          `A.hasNetclass` clearance rule each, right after the baseline: the
          unconditioned floor would otherwise win over every class clearance
          in KiCad (#1563)
+       - pours set wider than the fab floor -> one rule per net, name and
+         layer, in ascending order with the class rules, so the wider of pour
+         and class wins (#2358). KiCad's own 0.5 mm default counts only when
+         constraints planes asks for it
+       - layout_limits -> the brief's own smallest gap and track replace the
+         fab's in the floor rules, the .kicad_pro and --check-dru (#2358)
      Baseline rules are emitted FIRST and per-net rules LAST: when two rules of the
      same constraint type match one item, the LATER rule wins (LEARNINGS [drc]), so
      the specific per-net rule overrides the generic floor.
@@ -39,6 +45,8 @@ expressible as a rule becomes a named DRC violation, so the standard DRC gate
      rule is lost.
      `--check-dru PATH` instead ASSERTS an existing DRU still carries the aiee_*
      fab-floor baseline (T6 P5-5, ladder row 160 - DRUs do get hand-edited).
+     With --pro, a Default class raised by hand above what the last run wrote
+     (noted at the top of the .kicad_dru) keeps its clearance (#2358).
   2. (optional, --pro) net classes written into `<board>.kicad_pro` net_settings:
      ONE POWER CLASS PER REQUIRED WIDTH (never one class at the widest - that put
      pd-trigger's 20 mA /VDD in the same 1.75 mm class as its 5 A VBUS and would
@@ -1505,12 +1513,13 @@ def default_class(cap: dict) -> dict:
     }
 
 
-def pro_classes(pro: dict, classes: list[dict], cap: dict) -> list[dict]:
+def pro_classes(pro: dict, classes: list[dict], cap: dict,
+                default_mm: float | None = None) -> list[dict]:
     """The net classes update_pro writes into `pro`: Default and `classes`,
     each clearance raised to hole_clearance_floor (the floors being
     written win: the class floor must see this run's min_hole_clearance,
     not the one left in the file by the previous run); a Diff class no
-    higher than its pair gap."""
+    higher than its pair gap. default_mm: a Default raised by hand."""
     ds = (pro.get("board") or {}).get("design_settings") or {}
     hole_clr = float({**(ds.get("rules") or {}), **fabfloors.pro_rules(cap)}
                      .get("min_hole_clearance", KICAD_HOLE_CLEARANCE_MM))
@@ -1521,6 +1530,8 @@ def pro_classes(pro: dict, classes: list[dict], cap: dict) -> list[dict]:
             # the pair's own gap is a clearance between its two nets
             floor = min(floor, c["diff_pair_gap"])
         out.append({**c, "clearance": max(c["clearance"], floor)})
+    if default_mm is not None:
+        out[0]["clearance"] = max(out[0]["clearance"], default_mm)
     return out
 
 
@@ -1549,9 +1560,8 @@ def class_clearance_rules(classes: list[dict], cap: dict
     rules_gen's own HV classes (HV_<c>mm, <class>_HV_<c>mm) are carried
     by their aiee_hv_* rules, which know the pair and land splits. A
     class only above the inner floor (the outer floor already covers it)
-    gets a `(layer inner)` rule. A zone's own connect_pads clearance is
-    still overridden by the floor and the class rules (a zone is not a net
-    class): main lists those zones under zone_clearance_overridden."""
+    gets a `(layer inner)` rule. A zone's own connect_pads clearance gets
+    its rule from zone_clearance_rules."""
     if not classes:
         return [], []
     inner = float(cap[fabfloors.DRU_FLOOR_KEYS["aiee_clearance_floor"]])
@@ -1592,6 +1602,113 @@ def class_clearance_rules(classes: list[dict], cap: dict
     return rules, facts
 
 
+# What KiCad gives a zone nobody set a clearance on (ZONE_SETTINGS): planes_gen
+# leaves it there when the plan has no clearance, so 0.5 is no request.
+KICAD_ZONE_CLEARANCE_MM = 0.5
+
+
+def zone_clearance_rules(zones: list, planes: list[dict], floor: float
+                         ) -> tuple[list[Rule], list[dict], list[dict]]:
+    """One clearance rule per pour that asks for more than the fab floor
+    (#2358) -> (rules, facts, zones still overridden). A zone's own
+    connect_pads clearance counts in KiCad only when no custom rule matches,
+    and aiee_clearance_floor always does, so a pour set to 0.3 mm filled at
+    0.127. Keyed by net, name and layer; zones that share all three get the
+    widest of their gaps. main sorts these in with the net class rules, so
+    the wider of pour and class wins, and the design rules after them (HV, a
+    footprint waiver, a package rating) still win over both.
+
+    A zone at KiCad's own 0.5 mm default is left out and reported, unless a
+    constraints `planes` entry for its net and layer says 0.5: a routed
+    board's pours nearly all carry that number and nobody chose it."""
+    said = {(p.get("net"), p.get("layer")) for p in planes
+            if isinstance(p, dict) and p.get("clearance") is not None
+            and abs(float(p["clearance"]) - KICAD_ZONE_CLEARANCE_MM) < 1e-9}
+    want: dict[tuple[str, str, str], float] = {}
+    over: list[dict] = []
+    for z in zones:
+        if z.clearance is None or z.teardrop or z.clearance <= floor + 1e-9:
+            continue
+        clr = round(z.clearance, 4)
+        default = abs(clr - KICAD_ZONE_CLEARANCE_MM) < 1e-9
+        plain = z.net and not re.search(r"""['"\\*?]""", z.net + z.name)
+        left = [ln for ln in z.layers
+                if not plain or (default and (z.net, ln) not in said)]
+        for ln in z.layers:
+            if ln not in left:
+                key = (z.net, z.name, ln)
+                want[key] = max(want.get(key, 0.0), clr)
+        if left:
+            over.append({"net": z.net, "name": z.name, "layers": left,
+                         "clearance_mm": clr})
+    rules, facts = [], []
+    for (net, name, ln), clr in sorted(want.items(),
+                                       key=lambda kv: (kv[1], kv[0])):
+        rules.append(Rule(
+            f"aiee_zone_clr_{_safe(name or net)}_{_safe(ln)}", "clearance",
+            clr, layer=f'"{ln}"',
+            condition=f"A.Type == 'Zone' && A.NetName == '{net}' "
+                      f"&& A.Name == '{name}'"))
+        facts.append({"net": net, "name": name, "layer": ln,
+                      "clearance_mm": clr})
+    return rules, facts, over
+
+
+# The brief's own limits: constraints layout_limits key -> capability keys
+LAYOUT_LIMIT_KEYS = {
+    "clearance_mm": ("min_clearance_mm", fabfloors.OUTER_CLEARANCE_KEY),
+    "track_width_mm": ("min_trace_width_mm",),
+}
+
+
+def brief_limits(cap: dict, limits: dict | None) -> tuple[dict, list[str]]:
+    """The capability row with the brief's own smallest gap and track
+    (constraints `layout_limits`) as its floors, and a warning for each one
+    under the fab's, which stays (#2358)."""
+    out, warn = dict(cap), []
+    for key, cap_keys in LAYOUT_LIMIT_KEYS.items():
+        v = (limits or {}).get(key)
+        if v is None:
+            continue
+        for ck in cap_keys:
+            if ck not in cap:
+                continue
+            if float(v) < float(cap[ck]) - 1e-9:
+                warn.append(f"layout_limits {key} {float(v):g} mm is under the "
+                            f"fab's {float(cap[ck]):g} mm ({ck}): the fab's "
+                            "stays")
+            out[ck] = max(float(cap[ck]), float(v))
+    return out, warn
+
+
+# A Default class raised by hand, told apart by what the last run wrote
+_DEFAULT_NOTE = "# Default class clearance rules_gen wrote: "
+
+
+def default_written(dru_text: str) -> float | None:
+    """The Default clearance the last --pro run noted in the .kicad_dru."""
+    m = re.search(rf"^{re.escape(_DEFAULT_NOTE)}([0-9.]+) mm$", dru_text, re.M)
+    return float(m.group(1)) if m else None
+
+
+def raised_default(pro: dict, wrote: float | None, now: float
+                   ) -> tuple[float | None, str | None]:
+    """-> (the Default clearance to keep, a warning). A Default over what the
+    last run wrote was raised by hand and stays (#2358). With no note of that
+    (the first run, an older file) the number may be KiCad's own 0.2 mm or
+    another stackup's floor, so it is reset, and said."""
+    cl = next((c for c in (pro.get("net_settings") or {}).get("classes") or []
+               if isinstance(c, dict) and c.get("name") == "Default"), {})
+    have = round(float(cl.get("clearance") or 0.0), 4)
+    if have <= now + 1e-9:
+        return None, None
+    if wrote is None:
+        return None, (f"the Default net class was at {have:g} mm and is now "
+                      f"{now:g} mm. If {have:g} was meant, set it again: later "
+                      "runs keep it")
+    return (have, None) if have > wrote + 1e-9 else (None, None)
+
+
 def pro_file_classes(pro_path: Path | None) -> list[dict]:
     """net_settings.classes of an existing .kicad_pro ([] when none)."""
     if pro_path is None or not Path(pro_path).is_file():
@@ -1606,7 +1723,7 @@ def pro_file_classes(pro_path: Path | None) -> list[dict]:
 
 
 def update_pro(pro_path: Path, classes: list[dict], patterns: list[dict],
-               cap: dict) -> None:
+               cap: dict, default_mm: float | None = None) -> None:
     """Read-modify-write the .kicad_pro: net_settings + design-rule minimums.
 
     Every class clearance is raised to hole_clearance_floor (the pro's own
@@ -1621,7 +1738,7 @@ def update_pro(pro_path: Path, classes: list[dict], patterns: list[dict],
     ds = board.setdefault("design_settings", {})
     # The floors being written win: the class floor below must see this run's
     # min_hole_clearance, not the one left in the file by the previous run.
-    all_classes = pro_classes(pro, classes, cap)
+    all_classes = pro_classes(pro, classes, cap, default_mm)
     pro["net_settings"] = {
         "classes": all_classes,
         "meta": {"version": 3},
@@ -1682,7 +1799,9 @@ def custom_rules(text: str) -> list[tuple[str, str, bool]]:
     for line in text.splitlines(keepends=True):
         bare = line.strip()
         if depth == 0 and (not bare or bare.startswith("#")):
-            if bare and line not in DRU_HEADER.splitlines(keepends=True):
+            if bare.startswith(_DEFAULT_NOTE.strip()):
+                pass
+            elif bare and line not in DRU_HEADER.splitlines(keepends=True):
                 above.append(line)
             elif not bare:
                 above = []
@@ -1943,6 +2062,12 @@ def main(argv: list[str] | None = None) -> int:
         except fabfloors.FabFloorError as exc:
             raise SystemExit(str(exc)) from exc
 
+        constraints = {}
+        if args.constraints:
+            constraints = json.loads(Path(args.constraints).read_text(encoding="utf-8"))
+
+        cap, limit_warnings = brief_limits(cap, constraints.get("layout_limits"))
+
         if args.check_dru:
             # T6 P5-5 (ladder row 160): assert a (possibly hand-edited) DRU
             # still carries the aiee_* fab floors. Read-only; exit 1 = the
@@ -1954,6 +2079,7 @@ def main(argv: list[str] | None = None) -> int:
                 "status": "pass" if not failures else "fail",
                 "dru": args.check_dru, "capability_class": cls,
                 "copper_oz": outer_oz, "failures": failures,
+                "warnings": limit_warnings,
             }
             out = json.dumps(result, indent=2)
             if args.out:
@@ -1972,10 +2098,6 @@ def main(argv: list[str] | None = None) -> int:
                 next(s for s in stacks["stackups"].values()
                      if s.get("available") is not False))
 
-        constraints = {}
-        if args.constraints:
-            constraints = json.loads(Path(args.constraints).read_text(encoding="utf-8"))
-
         pcb = Path(args.pcb) if args.pcb else (
             Path(args.pro).with_suffix(".kicad_pcb") if args.pro else None)
         if args.pcb and not pcb.is_file():
@@ -1988,42 +2110,51 @@ def main(argv: list[str] | None = None) -> int:
         # .kicad_pro beside the board
         nc_facts: list[dict] = []
         zones_over: list[dict] = []
+        zone_facts: list[dict] = []
+        old_dru = (Path(args.out_dru).read_text(encoding="utf-8")
+                   if args.out_dru and Path(args.out_dru).is_file() else "")
+        wrote, kept_default, default_warning = default_written(old_dru), None, None
         if not args.baseline_only:
             if args.pro:
                 pro_path = Path(args.pro)
                 pro_now = (json.loads(pro_path.read_text(encoding="utf-8"))
                            if pro_path.is_file() else {})
-                pro_cls = pro_classes(pro_now, report["classes"], cap)
+                own = pro_classes(pro_now, [], cap)[0]["clearance"]
+                kept_default, default_warning = raised_default(
+                    pro_now, wrote, own)
+                wrote = own
+                pro_cls = pro_classes(pro_now, report["classes"], cap,
+                                      kept_default)
             else:
                 pro_cls = pro_file_classes(
                     pcb.with_suffix(".kicad_pro") if pcb is not None else None)
             ncr, nc_facts = class_clearance_rules(pro_cls, cap)
-            n = len(baseline_rules(cap))
-            rules[n:n] = ncr
             floor_clr = max(
                 float(cap[fabfloors.DRU_FLOOR_KEYS["aiee_clearance_floor"]]),
                 fabfloors.outer_clearance(cap)
                 if fabfloors.OUTER_CLEARANCE_KEY in cap else 0.0)
-            # a zone's own clearance is the largest of it and its net
-            # class's only when no custom rule matches; DRC grades the floor
-            zones_over = [{"net": z.net, "name": z.name,
-                           "layers": list(z.layers),
-                           "clearance_mm": round(z.clearance, 4)}
-                          for z in (bg.zones_of() if bg is not None else [])
-                          if z.clearance is not None
-                          and z.clearance > floor_clr + 1e-9]
+            zcr, zone_facts, zones_over = zone_clearance_rules(
+                bg.zones_of() if bg is not None else [],
+                constraints.get("planes") or [], floor_clr)
+            n = len(baseline_rules(cap))
+            # the last matching rule wins: ascending, so the widest does
+            rules[n:n] = sorted(ncr + zcr, key=lambda r: r.minv)
+            unique_rule_names(rules)
         dru_text = render_dru(rules)
+        if wrote is not None:
+            dru_text = dru_text.replace(
+                DRU_HEADER, f"{DRU_HEADER}{_DEFAULT_NOTE}{wrote:g} mm\n", 1)
         custom = []
-        if args.out_dru and Path(args.out_dru).is_file():
-            custom = custom_rules(
-                Path(args.out_dru).read_text(encoding="utf-8"))
+        if old_dru:
+            custom = custom_rules(old_dru)
             dru_text = keep_custom(dru_text, custom)
         unmeetable = hv_unmeetable_at_pads(bg, dru_text)
 
         if args.out_dru:
             Path(args.out_dru).write_text(dru_text, encoding="utf-8")
         if args.pro and not args.baseline_only:
-            update_pro(Path(args.pro), report["classes"], report["patterns"], cap)
+            update_pro(Path(args.pro), report["classes"], report["patterns"], cap,
+                       kept_default)
 
         result = {
             "script": "rules_gen", "status": "pass",
@@ -2045,8 +2176,12 @@ def main(argv: list[str] | None = None) -> int:
             "sense_widths": report.get("sense_widths", []),
             "switch_nodes": report.get("switch_nodes", []),
             "class_clearance_rules": nc_facts,
+            "zone_clearance_rules": zone_facts,
             "zone_clearance_overridden": zones_over,
-            "warnings": [
+            "default_clearance_kept": kept_default,
+            "warnings": limit_warnings
+            + ([default_warning] if default_warning else [])
+            + [
                 f"{f['net']} is plane_fed but constraints planes has no pour "
                 "for it: its taps are sized for the plane that isn't there"
                 for f in report["power"]
