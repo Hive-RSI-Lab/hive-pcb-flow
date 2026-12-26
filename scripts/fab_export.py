@@ -448,15 +448,17 @@ def stale_gates(pcb: Path) -> dict:
     ws = statelib.find_workspace(pcb)
     out = {"board_digest": statelib.hash_artifact(pcb, statelib.norm_for_path(pcb)),
            "workspace": str(ws) if ws else None, "checked": [], "stale": {},
-           "failing": {}}
+           "failing": {}, "waived": {}}
     if ws is None:
         return out
     try:
         data = json.loads((ws / "state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return out
-    for g in RELEASE_GATES + DESIGN_GATES:
-        entry = (data.get("gates") or {}).get(g) or {}
+    owed = {g: (data.get("gates") or {}).get(g) or {}
+            for g in RELEASE_GATES + DESIGN_GATES}
+    out["waived"] = statelib.passed_on_waivers(owed)
+    for g, entry in owed.items():
         last = entry.get("last") or {}
         rec = (last.get("inputs") or {}).get("pcb")
         if entry.get("status") not in (None, "pass"):
@@ -637,6 +639,7 @@ def run(pcb: Path, out_dir: Path, name: str | None = None,
         "gerber_zip_sha256": zip_sha,
         "board_digest": fresh["board_digest"],
         "gates_checked": fresh["checked"],
+        **({"gates_passed_on_waivers": fresh["waived"]} if fresh["waived"] else {}),
         **({"stale_gates": sorted(fresh["stale"])} if fresh["stale"] else {}),
         **({"failing_gates": dict(sorted(fresh["failing"].items()))}
            if fresh["failing"] else {}),
@@ -689,6 +692,11 @@ def main(argv: list[str] | None = None) -> int:
             print(text)
         return 2
 
+    if rep.get("gates_passed_on_waivers"):
+        import statelib
+        print("fab_export: these gates passed with findings waived: "
+              + statelib.waived_words(rep["gates_passed_on_waivers"]),
+              file=sys.stderr)
     text = json.dumps(rep, indent=1)
     if args.out:
         Path(args.out).write_text(text, encoding="utf-8")

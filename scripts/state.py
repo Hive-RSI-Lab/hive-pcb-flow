@@ -499,6 +499,10 @@ class State:
                  "failing_count": result.get("failing_count", 0),
                  "total": (result.get("counts") or {}).get("total", 0),
                  "inputs": inputs}
+        # a pass on waived errors must not read like a clean one (#1771)
+        for k in ("waived_count", "waived_one_reader"):
+            if result.get(k):
+                entry[k] = result[k]
         # a verify that skipped a check still passes; the record must say so
         # (routed.py reads it). Absent = the run reported no coverage at all.
         cov = result.get("coverage")
@@ -986,6 +990,7 @@ class State:
                                       self.data.get("artifacts"))
         passed = [g for _, g in order
                   if gates.get(g, {}).get("status") == "pass"]
+        waived = statelib.passed_on_waivers(gates)
         next_gate = None
         for ph, g in order:
             if gates.get(g, {}).get("status") != "pass":
@@ -1029,6 +1034,7 @@ class State:
                if disposition_error else {}),
             "workspace": self.data["workspace"], "phase": self.data["phase"],
             "gates_passed": passed, "next_gate": next_gate,
+            **({"gates_passed_on_waivers": waived} if waived else {}),
             "gates_passed_fresh": [g for g in passed
                                    if fresh["gates"][g]["fresh"]],
             "gates_stale": fresh["summary"]["stale"],

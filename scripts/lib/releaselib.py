@@ -251,6 +251,40 @@ def waiver_shape_problem(w) -> str | None:
     return _pos_problem(w.get("pos"))
 
 
+def _signer(value) -> str:
+    """Who a sign-off names: its first word, lower case ("a5b86, 2026-12-01"
+    and "A5B86 again" are one reader)."""
+    m = re.search(r"\w+", str(value or ""))
+    return m.group(0).lower() if m else ""
+
+
+def waiver_second_reader(w: dict) -> bool:
+    """The entry's `reviewer` is a real sign-off by someone other than its
+    `approved` (#1771: a builder waived its own 22 errors and reported a
+    pass). A fact for the reader, never a condition of the waiver."""
+    who = w.get("reviewer")
+    return not checklib.approval_problem(who) \
+        and _signer(who) != _signer(w.get("approved"))
+
+
+_REFDES = re.compile(r"\b([A-Z]{1,3})(\d{1,4})\b")
+
+
+def waiver_names_other_part(w: dict, violation: dict) -> list[str]:
+    """The parts a waiver's reason talks about when none is a part of the
+    finding it waives, or []. #1771: a waiver for one connector's shell holes
+    named the other connector. Only names with the letters of one of the
+    finding's own parts count, so a clamp (D2) named for a connector (J1) and
+    a net or a part number (CC1, TPS54331) stay quiet."""
+    own = {str(r) for r in violation.get("refs") or []}
+    letters = {m.group(1) for m in map(_REFDES.fullmatch, own) if m}
+    said = {m.group(0): m.group(1)
+            for m in _REFDES.finditer(str(w.get("reason") or ""))}
+    if not own or own & set(said):
+        return []
+    return sorted(r for r, pre in said.items() if pre in letters)
+
+
 def waiver_validity(w: dict, report: dict, i: int | None = None) -> list[str]:
     """Problems for one waiver entry against the report that carries the
     findings: its shape, then its durability. Only fields the entry CARRIES

@@ -181,7 +181,7 @@ def test_waived_findings_are_counted_not_listed():
     found = _finding_lines(lines)
     assert len(found) == 1 and found[0].startswith("  track_width")
     assert lines[0] == "drc_routed: FAIL, 1 failing (track_width 1)"
-    assert lines[-1] == "  (1 waived)"
+    assert lines[-1] == "  (1 waived, none with a second reader)"
 
 
 def test_twin_pass_is_two_lines():

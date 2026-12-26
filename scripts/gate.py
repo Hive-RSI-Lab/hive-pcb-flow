@@ -42,6 +42,11 @@ T6 additions:
    (check|kind) + net
    (+ refs subset). Waived violations do not count toward failure but are
    echoed in the result as `waived`.
+   #1771: the status lines say how many findings were waived and how many of
+   those have no second reader (an entry's optional `reviewer`, who and when,
+   naming someone other than its `approved`). A reason that talks about
+   another part of the same kind than the finding's is named in
+   `waivers_other_part`. Neither changes the grade.
 
 U2 additions (codex C4):
  - --report is VALIDATED, never trusted: schema version, producing-script
@@ -581,6 +586,8 @@ def evaluate(gate_name: str, gate: dict, report: dict,
     waived = []
     invalid_waivers = []
     unmatched_waivers = []
+    one_reader = 0                       # waived, with no second reader (#1771)
+    other_part: dict[int, str] = {}      # waivers that talk about another part
     strict = gate.get("strict")
     if waivers:
         usable = []
@@ -600,16 +607,25 @@ def evaluate(gate_name: str, gate: dict, report: dict,
                                 for k in ("check", "kind", "net", "refs")},
                      "problems": probs})
             else:
-                usable.append(w)
+                usable.append((i, w))
                 dead = unmatched_waiver(i, w, violations)
                 if dead:
                     unmatched_waivers.append(dead)
         still = []
         for v in failing:
-            if any(waiver_matches(w, v) for w in usable):
-                waived.append(v)
-            else:
+            by = [(i, w) for i, w in usable if waiver_matches(w, v)]
+            if not by:
                 still.append(v)
+                continue
+            waived.append(v)
+            if not any(releaselib.waiver_second_reader(w) for _, w in by):
+                one_reader += 1
+            for i, w in by:
+                named = releaselib.waiver_names_other_part(w, v)
+                if named:
+                    other_part[i] = (
+                        f"its reason is about {', '.join(named)}, and the "
+                        f"finding is on {', '.join(map(str, v['refs']))}")
         failing = still
     passed = len(failing) <= max_count \
         and not ((unmatched_waivers or invalid_waivers) and strict)
@@ -648,6 +664,11 @@ def evaluate(gate_name: str, gate: dict, report: dict,
     if waivers is not None:
         result["waived_count"] = len(waived)
         result["waived"] = waived
+        if one_reader:
+            result["waived_one_reader"] = one_reader
+        if other_part:
+            result["waivers_other_part"] = [
+                {"index": i, "problem": p} for i, p in sorted(other_part.items())]
         if invalid_waivers:
             result["waivers_invalid"] = invalid_waivers
         if unmatched_waivers:
@@ -1040,6 +1061,19 @@ def _is_silk(check) -> bool:
     return str(check or "").startswith("silk")
 
 
+def waived_note(result: dict) -> str:
+    """"22 waived, 20 with no second reader", or "" when nothing was waived.
+    #1771: a builder waived its own 22 verify errors, and every line it could
+    quote said PASS."""
+    n = result.get("waived_count") or 0
+    alone = result.get("waived_one_reader") or 0
+    if not n:
+        return ""
+    return f"{n} waived" + (
+        f", {'none' if alone == n else alone} with "
+        f"{'a' if alone == n else 'no'} second reader" if alone else "")
+
+
 def summary_lines(result: dict, origin: list[float] | None,
                   origin_note: str) -> list[str]:
     """The --summary text (#857): what pinned lite-main's drc.sh printed.
@@ -1084,9 +1118,8 @@ def summary_lines(result: dict, origin: list[float] | None,
     tail = []
     if silk:
         tail.append(f"{silk} silk finding{'s' * (silk != 1)} not listed")
-    nw = result.get("waived_count") or 0
-    if nw:
-        tail.append(f"{nw} waived")
+    if result.get("waived_count"):
+        tail.append(waived_note(result))
     for src, k in sorted((result.get("ignored") or {}).items()):
         tail.append(f"{k} {src} not graded by this gate")
     if tail:
@@ -1228,6 +1261,7 @@ def main(argv: list[str] | None = None) -> int:
           f"({n} failing, {result.get('warnings_count', 0)} below the bar"
           + (f", {result['ignored_count']} not graded"
              if result.get("ignored_count") else "")
+          + (f"; {waived_note(result)}" if result.get("waived_count") else "")
           + f" / {result['counts'].get('total', 0)} total)",
           file=sys.stderr)
     for w in result.get("warnings", []):
@@ -1247,6 +1281,9 @@ def main(argv: list[str] | None = None) -> int:
               "waiver(s) would be refused at release (artifact, "
               "checker_version or expires missing or out of date); "
               "scripts/waiver_bind.py fills them in", file=sys.stderr)
+    for o in result.get("waivers_other_part", []):
+        print(f"gate {args.gate}: warning: waiver {o['index']}: "
+              f"{o['problem']}. Read it again", file=sys.stderr)
     rr = result.get("record_result")
     if rr is not None and not rr.get("ok"):
         # U16: evidence that did not reach state.json is evidence that does
