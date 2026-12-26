@@ -1170,6 +1170,31 @@ def test_power_path_track_through_a_pad_joins_it(tmp_path):
     assert r["amps"] == 0.0
 
 
+def test_power_path_track_through_a_pour_joins_it(tmp_path):
+    """PCB-0007-A: /SW L202 -> Q201 read as open, the drain tracks running
+    through the /SW pour with both ends outside it."""
+    # J1 -> a pour (x 4..6, y 4..9) crossed by a track that ends at C1
+    body = '''  (segment (start 2 5) (end 5 5) (width 1) (layer "F.Cu") (net "VBUS"))
+  (segment (start {x} 8) (end 15 8) (width 0.5) (layer "F.Cu") (net "VBUS"))
+  (zone (net "VBUS") (layer "{layer}")
+    (polygon (pts (xy 4 4) (xy 6 4) (xy 6 9) (xy 4 9)))
+    (filled_polygon (layer "{layer}") (pts (xy 4 4) (xy 6 4) (xy 6 9) (xy 4 9))))
+'''
+
+    def amps(x, layer="F.Cu"):
+        bg = geom.BoardGeom.from_file(
+            _board(tmp_path, body.format(x=x, layer=layer)))
+        return check_power_path.path_flow(
+            bg, "VBUS", "J1", "C1", 10, None, 0.02)["amps"]
+
+    full = pytest.approx(
+        check_power_path.amps_for_width(0.5, 0.035, 10), rel=1e-6)
+    assert amps(5) == full      # an end in the pour
+    assert amps(2) == full      # it runs through, neither end in the pour
+    assert amps(6.5) == 0.0     # quiet twin: it stops short of the pour
+    assert amps(2, "B.Cu") == 0.0   # and a pour on another layer
+
+
 def test_power_path_vias_and_overlapping_pours(tmp_path):
     # J1 -> F.Cu pour -> 1 via -> two overlapping B.Cu pours -> via -> Q1
     body = """  (zone (net "VBUS") (layer "F.Cu")

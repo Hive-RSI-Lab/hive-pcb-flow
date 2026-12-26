@@ -516,6 +516,18 @@ def build_graph(bg: geom.BoardGeom, net: str, dt_c: float,
                     if TOL < d < t.length - TOL:
                         cuts.add(d)
                     through.append((pd, d))
+        # a pour the centreline crosses, neither end in it: joined in the
+        # middle of the crossing (an end in the pour is joined below)
+        for layer, poly in fills:
+            if layer != t.layer or not t.shape.intersects(poly):
+                continue
+            cross = t.shape.intersection(poly)
+            for piece in getattr(cross, "geoms", [cross]):
+                if piece.length > TOL:
+                    d = t.shape.project(
+                        piece.interpolate(0.5, normalized=True))
+                    if TOL < d < t.length - TOL:
+                        cuts.add(d)
         amps = functools.partial(
             amps_for_width, dt_c=dt_c,
             cu_mm=cu.get(t.layer, check_current.OZ1_MM))
