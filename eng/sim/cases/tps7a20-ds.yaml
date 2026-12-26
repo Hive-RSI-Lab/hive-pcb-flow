@@ -1,0 +1,184 @@
+id: tps7a20-ds
+block: regulator
+title: "TPS7A20 LDO, 2.8 V, up to 300 mA"
+doc: "TI SBVS338H, TPS7A20"
+url: https://www.ti.com/lit/ds/symlink/tps7a20.pdf
+schematic: "conditions above the plots, p16 and p17"
+plot: "p16 Fig 5-53 and 5-54, p17 Fig 5-55 to 5-58"
+qualifies: >-
+  Oscilloscope plots of the load step in the maker's data sheet, with the
+  input and output volts, the capacitors and the two loads stated.
+group: hold
+# Here to test one thing: does one load-step plot in a linear regulator's own
+# sheet give a loop speed (ugf) that predicts its other load-step plots?
+# Decided on 2026-12-26, before any load-step plot in these sheets was opened:
+#   1. One plot per chip (named below) is read first. ugf is the speed at which
+#      the block gives that plot's mean of dip and overshoot (the root of their
+#      product). That plot is never scored.
+#   2. With that ugf the block predicts the chip's other plots. The predictions
+#      go in `sheet`, and are committed before those plots are opened. `blind`
+#      is the block as a report runs it today, at 300 kHz.
+#   3. Over all the scored numbers of the five cases (tps7a20-ds, tps7a94-ds,
+#      lp2985-ds, lp5907-ds, tlv755p-ds), a sheet's speed may go in a report if
+#      two thirds of them come within 30 %, more of them do than at 300 kHz,
+#      and none is predicted at under 60 % of the real one.
+#   4. Otherwise a report goes on assuming 300 kHz, and says so.
+# Read first, not scored: p16 Fig 5-51 and 5-52, 1 to 300 mA and back in 1 us.
+# Added after the read-first plots were read and before any other was opened:
+#   On the TPS7A20 the dip is 6 times the overshoot, on the TLV757P it is half of
+#   it, and one ugf gives both the same. So a second way is tried beside the first,
+#   under the same three conditions: b uses the ugf that gives the read-first dip
+#   for the dips, and the one that gives its overshoot for the overshoots.
+#   a (one ugf from both) is the first rule and stays as it was.
+# Result: neither passes. Of 22 numbers (two overshoots leave nothing to divide
+#   by) a gets 7 and b 6 within 30 %, against 2 at 300 kHz and the 15 needed, and
+#   each predicts 4 at under 60 % of the real one. A report keeps 300 kHz. The table
+#   is in MEASURED.md, "LDO load step on five small parts".
+sheet:
+  read_first: {dip: 0.039, ovs: 0.0065, i_lo: 0.001, slew: 2.99e+5}
+  # the block at 300 kHz on that plot
+  at_300k: {dip: 0.1517, ovs: 0.1528}
+  ugf_a: 1.91e+6
+  ugf_b: {dip: 9.9e+5, ovs: 3.35e+6}
+  a:
+    dip_200n: 0.02308
+    ovs_200n: 0.02332
+    dip_0a: 0.01739
+    ovs_0a: 0.006209
+    dip_0a_200n: 0.02562
+    ovs_0a_200n: 0.01358
+  b:
+    dip_200n: 0.04634
+    ovs_200n: 0.01237
+    dip_0a: 0.04242
+    ovs_0a: -0.000933
+    dip_0a_200n: 0.05005
+    ovs_0a_200n: 0.004961
+spec:
+  topology: ldo
+  vin: 3.1
+  vout: 2.8
+  iout: 0.3
+  i_lo: 0.001
+  slew: 1.495e+6
+  cout: 0.965e-6
+  cin: 1.0e-6
+  vdo: 0.14
+  ilim: 0.52
+notes:
+  - >-
+    cout: the sheet says 1 uF and no size or rating. Taken as a 16 V X7R 0603:
+    0.965 left at 2.8 V by the repo's own curve (scripts/lib/mlcc.py
+    bias_fraction, typical). A speed read off a plot takes up an error in it,
+    because the dip goes as 1 / (ugf x cout).
+  - >-
+    vdo is the sheet's largest at 300 mA (it gives no typical), ilim its
+    typical.
+  - >-
+    esr, vref and every other key not given here are the block's own defaults:
+    what a designer gets.
+  - >-
+    Read off the pixels of the rendered page against its grid lines. The
+    agent that made the predictions also read the plots, after they were
+    pushed (097022ed).
+rows:
+  - key: dip_200n
+    kind: step_dv
+    with: {i_lo: 0.001, slew: 1.495e+6}
+    metric: step_dip
+    err: 0.97434
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster on a 1 uF output: the plot read first has a 39
+      mV dip and the block gives 152. No single speed describes it
+      either. Its dip grows from 39 mV (from 1 mA, 1 us edge) to 79
+      (from 1 mA, 200 ns edge) and 169 (from no load), and its overshoot
+      stays at 20 mV or less. The block's loop is linear and gives about
+      the same for all of them.
+    meas: 0.079
+    read: 0.002
+    blind: 0.15597
+    scale: 2.8
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (p16
+      Fig 5-53 and 5-54, 1 to 300 mA in 200 ns)
+  - key: ovs_200n
+    kind: step_dv
+    with: {i_lo: 0.001, slew: 1.495e+6}
+    metric: step_ovs
+    err: 6.8746
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster on a 1 uF output: the plot read first has a 39
+      mV dip and the block gives 152. No single speed describes it
+      either. Its dip grows from 39 mV (from 1 mA, 1 us edge) to 79
+      (from 1 mA, 200 ns edge) and 169 (from no load), and its overshoot
+      stays at 20 mV or less. The block's loop is linear and gives about
+      the same for all of them.
+    meas: 0.02
+    read: 0.001
+    blind: 0.15749
+    scale: 2.8
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (p16
+      Fig 5-53 and 5-54, 1 to 300 mA in 200 ns)
+  - key: dip_0a
+    kind: step_dv
+    with: {i_lo: 0.0, slew: 0.3e+6}
+    metric: step_dip
+    err: -0.035012
+    meas: 0.169
+    read: 0.003
+    blind: 0.16308
+    scale: 2.8
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (p17
+      Fig 5-55 and 5-56, 0 to 300 mA in 1 us)
+  - key: ovs_0a
+    kind: step_dv
+    with: {i_lo: 0.0, slew: 0.3e+6}
+    metric: step_ovs
+    cause: >-
+      Not scored: the output jumps up to 1 mV under the level it settles
+      to later, so nothing rises above that level and there is no number
+      to divide by. The block gives 145 mV at 300 kHz, 6 mV with way a
+      and -1 mV with way b.
+    meas: null
+    read: 0.001
+    blind: 0.14526
+    scale: 2.8
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (p17
+      Fig 5-55 and 5-56, 0 to 300 mA in 1 us)
+  - key: dip_0a_200n
+    kind: step_dv
+    with: {i_lo: 0.0, slew: 1.5e+6}
+    metric: step_dip
+    err: -0.0048631
+    meas: 0.168
+    read: 0.003
+    blind: 0.16718
+    scale: 2.8
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (p17
+      Fig 5-57 and 5-58, 0 to 300 mA in 200 ns)
+  - key: ovs_0a_200n
+    kind: step_dv
+    with: {i_lo: 0.0, slew: 1.5e+6}
+    metric: step_ovs
+    err: 14.304
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster on a 1 uF output: the plot read first has a 39
+      mV dip and the block gives 152. No single speed describes it
+      either. Its dip grows from 39 mV (from 1 mA, 1 us edge) to 79
+      (from 1 mA, 200 ns edge) and 169 (from no load), and its overshoot
+      stays at 20 mV or less. The block's loop is linear and gives about
+      the same for all of them.
+    meas: 0.0098
+    read: 0.001
+    blind: 0.14998
+    scale: 2.8
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (p17
+      Fig 5-57 and 5-58, 0 to 300 mA in 200 ns)

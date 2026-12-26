@@ -506,6 +506,28 @@ def _ac_words(bank: dict) -> str:
 SW_NODE_C_MAX = 47e-9
 
 
+def _sheet_step(row: dict, key: str) -> str | None:
+    """The worst `key` (dip_v, ovs_v) among a load-step row's plots, in words
+    with its own conditions: a sheet's mildest plot can be a quarter of it."""
+    got = [x for x in row["plots"] if x.get(key) is not None]
+    if not got:
+        return None
+    w = max(got, key=lambda x: x[key])
+    lo, hi = min(x[key] for x in got) * 1e3, w[key] * 1e3
+    at = f" ({w[key] / w['vout']:.2g} of {w['vout']:g} V)" if w["vout"] else ""
+    start = ("a light load" if w["from_a"] is None else
+             f"{w['from_a'] * 1e3:g}")
+    edge = (f"in {w['edge_us']:g} us" if w.get("edge_us") else
+            f"at {w['slew_a_us']:g} A/us" if w.get("slew_a_us") else
+            "(edge not stated)")
+    more = (f", the worst of {len(got)}: {lo:.3g} to {hi:.3g} mV"
+            if len(got) > 1 else "")
+    return (f"its data sheet measured {hi:.3g} mV{at} for {start} to "
+            f"{w['to_a'] * 1e3:g} mA {edge} with {w['cout_uf']:g} uF "
+            f"({row['doc']} {w['where']}{more})"
+            + (f"; {row['note']}" if row.get("note") else ""))
+
+
 def find_regulators(bd: Board, skipped: list) -> list[dict]:
     regs = []
     vrefs = sb.load_vrefs()
@@ -513,6 +535,7 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
     ctl_rows = _rows("converter_control.yaml", "regulators")
     lim_rows = _rows("converter_limits.yaml", "regulators")
     ind_rows = _rows("inductor_ratings.yaml", "inductors")
+    step_rows = _rows("ldo_load_step.yaml", "regulators")
     for ref in sorted(bd.comps, key=sb._natural):
         c = bd.comps[ref]
         if c["kind"] not in ("U", "IC"):
@@ -649,7 +672,18 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
             r["cap_kind_gap"] = (
                 f"{ref} output capacitors {', '.join(bank['unread'])} taken "
                 "as ceramic: nothing says their kind (constraints ldo_caps)")
-        if r["topology"] != "ldo":
+        if r["topology"] == "ldo":
+            srow = _row(step_rows, *texts)
+            said = {m: w for m, k in (("step_dip", "dip_v"),
+                                      ("step_ovs", "ovs_v"))
+                    if srow and (w := _sheet_step(srow, k))}
+            if said:
+                p["step_sheet"] = said
+            r["step_gap"] = f"{ref} load step: 300 kHz assumed for the loop; " + (
+                "; ".join(f"{m[5:]}: {w}" for m, w in said.items()) if said
+                else f"no ldo_load_step.yaml row for {r['mpn']}, so look up "
+                     "the load-step plot in its data sheet")
+        else:
             ind = r["ind"]
             p["l"] = ind["value"]
             irow = _row(ind_rows, *bd.texts(ind["ref"]))
@@ -718,7 +752,7 @@ def regulator_spec(r: dict) -> dict:
               "loop_src", "cff_src", "cout_src", "esr_src"):
         if r.get(k):
             spec["assumed"].append(f"{r['ref']} {k[:-4]} from {r[k]}")
-    for k in ("gap", "control_gap", "loop_gap", "cap_kind_gap"):
+    for k in ("gap", "control_gap", "loop_gap", "cap_kind_gap", "step_gap"):
         if r.get(k):
             spec["assumed"].append(r[k])
     return spec

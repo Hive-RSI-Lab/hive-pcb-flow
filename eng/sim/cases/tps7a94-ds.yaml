@@ -1,0 +1,261 @@
+id: tps7a94-ds
+block: regulator
+title: "TPS7A94 LDO, 1.2 to 5.2 V, up to 1 A"
+doc: "TI SBVS336C, TPS7A94"
+url: https://www.ti.com/lit/ds/symlink/tps7a94.pdf
+schematic: "conditions above and under the plots, p11 and p12"
+plot: "p11 Fig 6-24, p12 Fig 6-25 to 6-28"
+qualifies: >-
+  Oscilloscope plots of the load step in the maker's data sheet, with the
+  input and output volts, the capacitors and the two loads stated.
+group: hold
+# One of five cases that test one rule, written in tps7a20-ds.yaml before any of
+# these plots was opened: a loop speed read off one load-step plot, tried on the
+# chip's other plots.
+# Read first, not scored: p11 Fig 6-23, 1.2 V, 100 to 500 mA and back at 1
+# A/us.
+sheet:
+  read_first: {dip: 0.0088, ovs: 0.0078, iout: 0.5, i_lo: 0.1, vdo: 0.075}
+  # the block at 300 kHz on that plot
+  at_300k: {dip: 0.02001, ovs: 0.02001}
+  ugf_a: 6.91e+5
+  ugf_b: {dip: 6.53e+5, ovs: 7.31e+5}
+  a:
+    dip_1v2_1a: 0.01771
+    ovs_1v2_1a: 0.01771
+    dip_3v3_500m: 0.009802
+    ovs_3v3_500m: 0.009802
+    dip_3v3_1a: 0.0209
+    ovs_3v3_1a: 0.0209
+    dip_5v2_500m: 0.01241
+    ovs_5v2_500m: 0.01241
+    dip_5v2_1a: 0.02638
+    ovs_5v2_1a: 0.02638
+  b:
+    dip_1v2_1a: 0.01888
+    ovs_1v2_1a: 0.0166
+    dip_3v3_500m: 0.01041
+    ovs_3v3_500m: 0.009225
+    dip_3v3_1a: 0.02228
+    ovs_3v3_1a: 0.01958
+    dip_5v2_500m: 0.01318
+    ovs_5v2_500m: 0.01168
+    dip_5v2_1a: 0.02813
+    ovs_5v2_1a: 0.02472
+spec:
+  topology: ldo
+  vin: 1.7
+  vout: 1.2
+  iout: 1.0
+  i_lo: 0.1
+  slew: 1.0e+6
+  cout: 9.73e-6
+  cin: 10.0e-6
+  vdo: 0.15
+  ilim: 1.3
+notes:
+  - >-
+    cout: the sheet says 10 uF and no size or rating. Taken as a 10 V X7R
+    0805: by the repo's own curve 0.973 is left at 1.2 V, 0.829 at 3.3 V and
+    0.661 at 5.2 V.
+  - >-
+    vdo and ilim are the sheet's typical values, ilim with the PG divider at
+    12.5 kohm or less. The plots don't say which divider they used.
+  - >-
+    esr, vref and every other key not given here are the block's own defaults:
+    what a designer gets.
+  - >-
+    Read off the pixels of the rendered page against its grid lines. The
+    agent that made the predictions also read the plots, after they were
+    pushed (097022ed).
+rows:
+  - key: dip_1v2_1a
+    kind: step_dv
+    with: {iout: 1.0, i_lo: 0.1}
+    metric: step_dip
+    err: 2.1465
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster: the block's dips are 2.7 to 4.1 times the
+      real ones and its overshoots 3.2 to 5. The real step is also about
+      the same at 1.2, 3.3 and 5.2 V out (14, 16 and 16 mV for 0.1 to 1
+      A), while the block's grows from 44 to 66 mV as it takes the
+      output capacitor to lose more of its value at a higher voltage.
+    meas: 0.0141
+    read: 0.0005
+    blind: 0.044366
+    scale: 1.2
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (p11
+      Fig 6-24, 1.2 V, 100 mA to 1 A)
+  - key: ovs_1v2_1a
+    kind: step_dv
+    with: {iout: 1.0, i_lo: 0.1}
+    metric: step_ovs
+    err: 2.3867
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster: the block's dips are 2.7 to 4.1 times the
+      real ones and its overshoots 3.2 to 5. The real step is also about
+      the same at 1.2, 3.3 and 5.2 V out (14, 16 and 16 mV for 0.1 to 1
+      A), while the block's grows from 44 to 66 mV as it takes the
+      output capacitor to lose more of its value at a higher voltage.
+    meas: 0.0131
+    read: 0.0005
+    blind: 0.044366
+    scale: 1.2
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (p11
+      Fig 6-24, 1.2 V, 100 mA to 1 A)
+  - key: dip_3v3_500m
+    kind: step_dv
+    with: {vin: 3.8, vout: 3.3, iout: 0.5, i_lo: 0.1, vdo: 0.075, cout: 8.29e-6}
+    metric: step_dip
+    err: 1.68
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster: the block's dips are 2.7 to 4.1 times the
+      real ones and its overshoots 3.2 to 5. The real step is also about
+      the same at 1.2, 3.3 and 5.2 V out (14, 16 and 16 mV for 0.1 to 1
+      A), while the block's grows from 44 to 66 mV as it takes the
+      output capacitor to lose more of its value at a higher voltage.
+    meas: 0.0088
+    read: 0.0004
+    blind: 0.023584
+    scale: 3.3
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (p12
+      Fig 6-25, 3.3 V, 100 to 500 mA)
+  - key: ovs_3v3_500m
+    kind: step_dv
+    with: {vin: 3.8, vout: 3.3, iout: 0.5, i_lo: 0.1, vdo: 0.075, cout: 8.29e-6}
+    metric: step_ovs
+    err: 2.187
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster: the block's dips are 2.7 to 4.1 times the
+      real ones and its overshoots 3.2 to 5. The real step is also about
+      the same at 1.2, 3.3 and 5.2 V out (14, 16 and 16 mV for 0.1 to 1
+      A), while the block's grows from 44 to 66 mV as it takes the
+      output capacitor to lose more of its value at a higher voltage.
+    meas: 0.0074
+    read: 0.0004
+    blind: 0.023584
+    scale: 3.3
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (p12
+      Fig 6-25, 3.3 V, 100 to 500 mA)
+  - key: dip_3v3_1a
+    kind: step_dv
+    with: {vin: 3.8, vout: 3.3, iout: 1.0, i_lo: 0.1, cout: 8.29e-6}
+    metric: step_dip
+    err: 2.2273
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster: the block's dips are 2.7 to 4.1 times the
+      real ones and its overshoots 3.2 to 5. The real step is also about
+      the same at 1.2, 3.3 and 5.2 V out (14, 16 and 16 mV for 0.1 to 1
+      A), while the block's grows from 44 to 66 mV as it takes the
+      output capacitor to lose more of its value at a higher voltage.
+    meas: 0.0162
+    read: 0.0005
+    blind: 0.052283
+    scale: 3.3
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (p12
+      Fig 6-26, 3.3 V, 100 mA to 1 A)
+  - key: ovs_3v3_1a
+    kind: step_dv
+    with: {vin: 3.8, vout: 3.3, iout: 1.0, i_lo: 0.1, cout: 8.29e-6}
+    metric: step_ovs
+    err: 2.9311
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster: the block's dips are 2.7 to 4.1 times the
+      real ones and its overshoots 3.2 to 5. The real step is also about
+      the same at 1.2, 3.3 and 5.2 V out (14, 16 and 16 mV for 0.1 to 1
+      A), while the block's grows from 44 to 66 mV as it takes the
+      output capacitor to lose more of its value at a higher voltage.
+    meas: 0.0133
+    read: 0.0005
+    blind: 0.052283
+    scale: 3.3
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (p12
+      Fig 6-26, 3.3 V, 100 mA to 1 A)
+  - key: dip_5v2_500m
+    kind: step_dv
+    with: {vin: 5.7, vout: 5.2, iout: 0.5, i_lo: 0.1, vdo: 0.075, cout: 6.61e-6}
+    metric: step_dip
+    err: 2.3036
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster: the block's dips are 2.7 to 4.1 times the
+      real ones and its overshoots 3.2 to 5. The real step is also about
+      the same at 1.2, 3.3 and 5.2 V out (14, 16 and 16 mV for 0.1 to 1
+      A), while the block's grows from 44 to 66 mV as it takes the
+      output capacitor to lose more of its value at a higher voltage.
+    meas: 0.009
+    read: 0.0004
+    blind: 0.029732
+    scale: 5.2
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (p12
+      Fig 6-27, 5.2 V, 100 to 500 mA)
+  - key: ovs_5v2_500m
+    kind: step_dv
+    with: {vin: 5.7, vout: 5.2, iout: 0.5, i_lo: 0.1, vdo: 0.075, cout: 6.61e-6}
+    metric: step_ovs
+    err: 3.3724
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster: the block's dips are 2.7 to 4.1 times the
+      real ones and its overshoots 3.2 to 5. The real step is also about
+      the same at 1.2, 3.3 and 5.2 V out (14, 16 and 16 mV for 0.1 to 1
+      A), while the block's grows from 44 to 66 mV as it takes the
+      output capacitor to lose more of its value at a higher voltage.
+    meas: 0.0068
+    read: 0.0004
+    blind: 0.029732
+    scale: 5.2
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (p12
+      Fig 6-27, 5.2 V, 100 to 500 mA)
+  - key: dip_5v2_1a
+    kind: step_dv
+    with: {vin: 5.7, vout: 5.2, iout: 1.0, i_lo: 0.1, cout: 6.61e-6}
+    metric: step_dip
+    err: 3.1439
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster: the block's dips are 2.7 to 4.1 times the
+      real ones and its overshoots 3.2 to 5. The real step is also about
+      the same at 1.2, 3.3 and 5.2 V out (14, 16 and 16 mV for 0.1 to 1
+      A), while the block's grows from 44 to 66 mV as it takes the
+      output capacitor to lose more of its value at a higher voltage.
+    meas: 0.0159
+    read: 0.0005
+    blind: 0.065888
+    scale: 5.2
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (p12
+      Fig 6-28, 5.2 V, 100 mA to 1 A)
+  - key: ovs_5v2_1a
+    kind: step_dv
+    with: {vin: 5.7, vout: 5.2, iout: 1.0, i_lo: 0.1, cout: 6.61e-6}
+    metric: step_ovs
+    err: 4.0296
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster: the block's dips are 2.7 to 4.1 times the
+      real ones and its overshoots 3.2 to 5. The real step is also about
+      the same at 1.2, 3.3 and 5.2 V out (14, 16 and 16 mV for 0.1 to 1
+      A), while the block's grows from 44 to 66 mV as it takes the
+      output capacitor to lose more of its value at a higher voltage.
+    meas: 0.0131
+    read: 0.0005
+    blind: 0.065888
+    scale: 5.2
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (p12
+      Fig 6-28, 5.2 V, 100 mA to 1 A)

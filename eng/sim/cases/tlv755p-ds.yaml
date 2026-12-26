@@ -1,0 +1,88 @@
+id: tlv755p-ds
+block: regulator
+title: "TLV755P LDO, 3.3 V, 500 mA"
+doc: "TI SBVS320D, TLV755P"
+url: https://www.ti.com/lit/ds/symlink/tlv755p.pdf
+schematic: "conditions under the plot, p8"
+plot: "p8 Fig 5-8"
+qualifies: >-
+  Oscilloscope plots of the load step in the maker's data sheet, with the
+  input and output volts, the capacitors and the two loads stated.
+group: hold
+# One of five cases that test one rule, written in tps7a20-ds.yaml before any of
+# these plots was opened: a loop speed read off one load-step plot, tried on the
+# chip's other plots.
+# Read first, not scored: Fig 5-9 on p8 of the TLV757P's sheet (SBVS322), 1 mA
+# to 1 A at 1 A/us. That is the 1 A chip of the same family, so this case
+# tests a speed borrowed from a sister part.
+sheet:
+  read_first: {dip: 0.043, ovs: 0.081, iout: 1, i_lo: 0.001, vdo: 0.3, ilim: 1.55}
+  # the block at 300 kHz on that plot
+  at_300k: {dip: 0.5132, ovs: 0.5173}
+  ugf_a: 1.8e+6
+  ugf_b: {dip: 2.22e+6, ovs: 1.44e+6}
+  a:
+    dip: 0.03704
+    ovs: 0.03723
+  b:
+    dip: 0.02845
+    ovs: 0.04855
+spec:
+  topology: ldo
+  vin: 5
+  vout: 3.3
+  iout: 0.5
+  i_lo: 0.001
+  slew: 1.0e+6
+  cout: 0.953e-6
+  cin: 1.0e-6
+  vdo: 0.15
+  ilim: 0.72
+notes:
+  - >-
+    cout: the sheet says 1 uF and no size or rating. Taken as a 16 V X7R 0603:
+    0.953 left at 3.3 V by the repo's own curve.
+  - >-
+    vdo and ilim are the sheet's typical values.
+  - >-
+    esr, vref and every other key not given here are the block's own defaults:
+    what a designer gets.
+  - >-
+    Read by eye off an enlargement of the page, against its grid lines.
+    The agent that made the predictions also read the plots, after they
+    were pushed (097022ed).
+rows:
+  - key: dip
+    kind: step_dv
+    with: {i_lo: 0.001}
+    metric: step_dip
+    err: 7.4591
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster on a 1 uF output: the block's dip is 8.5 times
+      the real one and its overshoot 3.7 times. The real overshoot is
+      also 2.3 times the real dip, and the block gives both the same.
+    meas: 0.031
+    read: 0.005
+    blind: 0.26223
+    scale: 3.3
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (p8
+      Fig 5-8, 1 to 500 mA)
+  - key: ovs
+    kind: step_dv
+    with: {i_lo: 0.001}
+    metric: step_ovs
+    err: 2.6708
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster on a 1 uF output: the block's dip is 8.5 times
+      the real one and its overshoot 3.7 times. The real overshoot is
+      also 2.3 times the real dip, and the block gives both the same.
+    meas: 0.072
+    read: 0.004
+    blind: 0.2643
+    scale: 3.3
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (p8
+      Fig 5-8, 1 to 500 mA)

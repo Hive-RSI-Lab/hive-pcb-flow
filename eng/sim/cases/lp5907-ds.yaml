@@ -1,0 +1,91 @@
+id: lp5907-ds
+block: regulator
+title: "LP5907 LDO, 2.8 V, 250 mA"
+doc: "TI SNVS798Q, LP5907"
+url: https://www.ti.com/lit/ds/symlink/lp5907.pdf
+schematic: "conditions above the plots, p9"
+plot: "p9 Fig 5-14"
+qualifies: >-
+  Oscilloscope plots of the load step in the maker's data sheet, with the
+  input and output volts, the capacitors and the two loads stated.
+group: hold
+# One of five cases that test one rule, written in tps7a20-ds.yaml before any of
+# these plots was opened: a loop speed read off one load-step plot, tried on the
+# chip's other plots.
+# Read first, not scored: the load transient row of the electrical table, 40
+# mV each way for 1 to 250 mA and back in 10 us. It is a number in the table
+# and not a plot.
+sheet:
+  read_first: {dip: 0.04, ovs: 0.04, i_lo: 0.001, slew: 2.49e+4}
+  # the block at 300 kHz on that plot
+  at_300k: {dip: 0.06523, ovs: 0.06523}
+  ugf_a: 3.97e+5
+  ugf_b: {dip: 3.97e+5, ovs: 3.97e+5}
+  a:
+    dip: 0.1059
+    ovs: 0.09536
+  b:
+    dip: 0.1059
+    ovs: 0.09536
+spec:
+  topology: ldo
+  vin: 3.7
+  vout: 2.8
+  iout: 0.25
+  i_lo: 0.0
+  cout: 0.965e-6
+  cin: 1.0e-6
+  vdo: 0.12
+  ilim: 0.5
+notes:
+  - >-
+    cout: the sheet says 1 uF and no size or rating. Taken as in tps7a20-ds,
+    0.965 left at 2.8 V.
+  - >-
+    The plot doesn't state the edge of the load step, so slew is the block's
+    default, 1 A/us. The table's step takes 10 us.
+  - >-
+    Fig 5-12 and 5-13 are the same step at -40 and 90 C. The block has no
+    temperature, so they aren't scored.
+  - >-
+    vdo and ilim are the sheet's typical values.
+  - >-
+    esr, vref and every other key not given here are the block's own defaults:
+    what a designer gets.
+  - >-
+    Read by eye off an enlargement of the page, against its grid lines.
+    The agent that made the predictions also read the plots, after they
+    were pushed (097022ed).
+rows:
+  - key: dip
+    kind: step_dv
+    with: {i_lo: 0.0}
+    metric: step_dip
+    err: 1.9177
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO, and
+      this chip is faster on a 1 uF output. The table's row, 40 mV for a
+      10 us edge, fits 397 kHz, and that still gives a dip 2.2 times the
+      real one here. The plot doesn't state its edge; 1 A/us is assumed.
+    meas: 0.048
+    read: 0.005
+    blind: 0.14005
+    scale: 2.8
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (p9
+      Fig 5-14, 0 to 250 mA, 25 C)
+  - key: ovs
+    kind: step_dv
+    with: {i_lo: 0.0}
+    metric: step_ovs
+    cause: >-
+      Not scored: nothing rises out of the trace's own width, so the
+      overshoot is under 6 mV and can't be told from zero. The block
+      gives 126 mV at 300 kHz and 95 mV with either sheet speed.
+    meas: null
+    read: 0.003
+    blind: 0.12592
+    scale: 2.8
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (p9
+      Fig 5-14, 0 to 250 mA, 25 C)

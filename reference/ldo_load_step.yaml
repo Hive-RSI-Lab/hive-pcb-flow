@@ -1,0 +1,159 @@
+# What a linear regulator's own data sheet measured on a load step. sim_blocks
+# prints it beside the dip and overshoot its bench works out, because the bench
+# assumes 300 kHz for every LDO's loop and is no better than a guess there
+# (eng/sim/MEASURED.md, "LDO load step on five small parts").
+#
+# match: a regex tried against the part's Value and MPN fields
+# (case-insensitive).
+# doc: the sheet's short name, printed with the number.
+# note: which version of the part was read, when the sheet has more than one.
+# plots: every load step the sheet shows or tabulates, because the report prints
+#   the worst (the TLV767's first plot dips 150 mV, its second 375):
+#   from_a, to_a: the step's two loads, A. from_a null: the sheet does not say.
+#   edge_us, or slew_a_us: the load's edge as the sheet gives it, us or A/us.
+#     Leave both out when it is not stated.
+#   vout: V, null when the plot does not say. cout_uf: the nameplate, uF.
+#   dip_v: how far the output falls below the full-load level it settles to.
+#   ovs_v: how far it rises above the light-load level, on the release.
+#     null when the plot shows none, or its top cannot be read.
+#   where: page and figure.
+# source: where each was read. The numbers are read off the plots by eye, to a
+# few mV (10 mV on the TLV767).
+# verified: true means the datasheet was read for this row. Add a row only from
+# a datasheet in hand, never from memory.
+regulators:
+  - match: '^TPS7A20'
+    mpn: TPS7A20
+    doc: TI SBVS338H
+    plots:
+      - {from_a: 0.001, to_a: 0.3, edge_us: 1, vout: 2.8, cout_uf: 1,
+         dip_v: 0.039, ovs_v: 0.0065, where: 'p. 16 Fig 5-51, 5-52'}
+      - {from_a: 0.001, to_a: 0.3, edge_us: 0.2, vout: 2.8, cout_uf: 1,
+         dip_v: 0.079, ovs_v: 0.020, where: 'p. 16 Fig 5-53, 5-54'}
+      - {from_a: 0, to_a: 0.3, edge_us: 1, vout: 2.8, cout_uf: 1,
+         dip_v: 0.169, ovs_v: null, where: 'p. 17 Fig 5-55, 5-56'}
+      - {from_a: 0, to_a: 0.3, edge_us: 0.2, vout: 2.8, cout_uf: 1,
+         dip_v: 0.168, ovs_v: 0.0098, where: 'p. 17 Fig 5-57, 5-58'}
+    source: >-
+      TI SBVS338H (revised July 2024) p. 16 and 17, "Load Transient", VOUT =
+      2.8 V, COUT = 1 uF.
+      URL https://www.ti.com/lit/ds/symlink/tps7a20.pdf sha256
+      34fddfc2ba016c971192d205d6742ede454999e14b9ef9b3840f42d2dd354cb4
+    verified: true
+  - match: '^TPS7A94'
+    mpn: TPS7A94
+    doc: TI SBVS336C
+    plots:
+      - {from_a: 0.1, to_a: 0.5, slew_a_us: 1, vout: 1.2, cout_uf: 10,
+         dip_v: 0.0088, ovs_v: 0.0078, where: 'p. 11 Fig 6-23'}
+      - {from_a: 0.1, to_a: 1.0, slew_a_us: 1, vout: 1.2, cout_uf: 10,
+         dip_v: 0.0141, ovs_v: 0.0131, where: 'p. 11 Fig 6-24'}
+      - {from_a: 0.1, to_a: 0.5, slew_a_us: 1, vout: 3.3, cout_uf: 10,
+         dip_v: 0.0088, ovs_v: 0.0074, where: 'p. 12 Fig 6-25'}
+      - {from_a: 0.1, to_a: 1.0, slew_a_us: 1, vout: 3.3, cout_uf: 10,
+         dip_v: 0.0162, ovs_v: 0.0133, where: 'p. 12 Fig 6-26'}
+      - {from_a: 0.1, to_a: 0.5, slew_a_us: 1, vout: 5.2, cout_uf: 10,
+         dip_v: 0.0090, ovs_v: 0.0068, where: 'p. 12 Fig 6-27'}
+      - {from_a: 0.1, to_a: 1.0, slew_a_us: 1, vout: 5.2, cout_uf: 10,
+         dip_v: 0.0159, ovs_v: 0.0131, where: 'p. 12 Fig 6-28'}
+    source: >-
+      TI SBVS336C (revised June 2023) p. 11 and 12, "Load Transient Response",
+      "CIN = COUT = 10 uF, CNR/SS = 4.7 uF", "SR = 1 A/us".
+      URL https://www.ti.com/lit/ds/symlink/tps7a94.pdf sha256
+      c161b730302df29e8a94f7d730f9ff925b3d3085c65e428663ff233c1eeb51e7
+    verified: true
+  - match: '^LP2985'
+    mpn: LP2985
+    doc: TI SLVS522S
+    note: the sheet's new chip; its legacy chip was not read
+    plots:
+      - {from_a: null, to_a: 0.1, slew_a_us: 1, vout: 3.3, cout_uf: 4.7,
+         dip_v: 0.078, ovs_v: 0.052, where: 'p. 25 Fig 7-4'}
+      - {from_a: null, to_a: 0.15, slew_a_us: 1, vout: 3.3, cout_uf: 4.7,
+         dip_v: 0.128, ovs_v: 0.057, where: 'p. 25 Fig 7-6'}
+      - {from_a: null, to_a: 0.15, slew_a_us: 1, vout: 3.3, cout_uf: 4.7,
+         dip_v: 0.128, ovs_v: 0.055, where: 'p. 25 Fig 7-8'}
+    source: >-
+      TI SLVS522S (revised May 2025) p. 25, the new chip's load steps with a
+      10 nF bypass (7-4, 7-6) and without (7-8). The 1 A/us edge is printed
+      once, for all of them.
+      URL https://www.ti.com/lit/ds/symlink/lp2985.pdf sha256
+      29a9758cb28a12c1990cb8dba96cb792554906f00fe625aa310bc6cd6ea3f26f
+    verified: true
+  - match: '^LP5907'
+    mpn: LP5907
+    doc: TI SNVS798Q
+    plots:
+      - {from_a: 0.001, to_a: 0.25, edge_us: 10, vout: null, cout_uf: 1,
+         dip_v: 0.040, ovs_v: 0.040, where: 'p. 6 table'}
+      - {from_a: 0, to_a: 0.25, vout: 2.8, cout_uf: 1,
+         dip_v: 0.026, ovs_v: null, where: 'p. 8 Fig 5-12, -40 C'}
+      - {from_a: 0, to_a: 0.25, vout: 2.8, cout_uf: 1,
+         dip_v: 0.053, ovs_v: null, where: 'p. 9 Fig 5-13, 90 C'}
+      - {from_a: 0, to_a: 0.25, vout: 2.8, cout_uf: 1,
+         dip_v: 0.048, ovs_v: null, where: 'p. 9 Fig 5-14, 25 C'}
+    source: >-
+      TI SNVS798Q (revised July 2025) p. 6, Transient Characteristics, "Load
+      transient IOUT = 1mA to 250mA in 10us", typical -40 mV and 40 mV; p. 8
+      and 9, the same step from no load at three temperatures, edge not
+      stated, overshoot under 6 mV. Fig 7-3 on p. 16 is Fig 5-14 again.
+      URL https://www.ti.com/lit/ds/symlink/lp5907.pdf sha256
+      f5deda2f0cd6f251622fa0fbb57fd0ddff831b797f96b9a0a53ed35059e1c4ba
+    verified: true
+  - match: '^TLV755'
+    mpn: TLV755P
+    doc: TI SBVS320D
+    plots:
+      - {from_a: 0.001, to_a: 0.5, slew_a_us: 1, vout: 3.3, cout_uf: 1,
+         dip_v: 0.031, ovs_v: 0.072, where: 'p. 8 Fig 5-8'}
+    source: >-
+      TI SBVS320D (revised September 2024) p. 8 Fig 5-8, 3.3 V from 5 V, 1 mA
+      to 500 mA, slew rate 1 A/us.
+      URL https://www.ti.com/lit/ds/symlink/tlv755p.pdf sha256
+      baafce46c14ed4c3912e4b0d1e09097b67ac1f1c88bf2c9aa8e945a5027f3d48
+    verified: true
+  - match: '^TLV757'
+    mpn: TLV757P
+    doc: TI SBVS322C
+    plots:
+      - {from_a: 0.001, to_a: 1.0, slew_a_us: 1, vout: 3.3, cout_uf: 1,
+         dip_v: 0.043, ovs_v: 0.081, where: 'p. 8 Fig 5-9'}
+    source: >-
+      TI SBVS322C (revised March 2024) p. 8 Fig 5-9, "VIN = 5V, VOUT = 3.3V,
+      COUT = 1uF, IOUT slew rate = 1A/us", "3.3V, 1mA to 1A Load Transient".
+      URL https://www.ti.com/lit/ds/symlink/tlv757p.pdf sha256
+      becdccf0141333ce7df550e78661d4f88288e23dcb1924794ac9f1ce8dc48757
+    verified: true
+  - match: '^TLV767'
+    mpn: TLV767
+    doc: TI SLVSE84D
+    note: the adjustable version, with 10 pF across its top resistor
+    plots:
+      - {from_a: 0, to_a: 0.1, slew_a_us: 0.4, vout: 3.3, cout_uf: 1,
+         dip_v: 0.150, ovs_v: 0.105, where: 'p. 9 Fig 7-10'}
+      - {from_a: 0.001, to_a: 1.0, slew_a_us: 0.5, vout: 3.3, cout_uf: 1,
+         dip_v: 0.375, ovs_v: 0.260, where: 'p. 9 Fig 7-11'}
+      - {from_a: 0.25, to_a: 0.85, slew_a_us: 0.8, vout: 3.3, cout_uf: 1,
+         dip_v: 0.113, ovs_v: 0.115, where: 'p. 9 Fig 7-12'}
+    source: >-
+      TI SLVSE84D (revised July 2021) p. 9, "IOUT Transient", VIN = 5 V, VOUT
+      = 3.3 V, COUT = 1.0 uF, the edge printed under each; CFF = 10 pF on 7-10
+      and 7-11, none named on 7-12. Fig 9-3 on p. 23 is Fig 7-10 again. p. 22:
+      above 0.5 A/us "use a 2.2-uF or larger output capacitor".
+      URL https://www.ti.com/lit/ds/symlink/tlv767.pdf sha256
+      ccee8312745bafebca8ea9180ee9642ce4d8e5bf524b54a75c4b600bc309b872
+    verified: true
+  - match: '^AP2112'
+    mpn: AP2112
+    doc: Diodes DS39724
+    plots:
+      - {from_a: 0, to_a: 0.6, edge_us: 40, vout: null, cout_uf: 1,
+         dip_v: 0.005, ovs_v: null, where: 'p. 11 Load Transient'}
+    source: >-
+      Diodes DS39724 Rev. 2-2 p. 11, "Load Transient", "VIN=2.5V, CIN=1uF,
+      COUT=1uF", 0 to 600 mA. The load takes about 40 us to rise on the plot,
+      so a faster step dips more. The overshoot's top is behind the caption,
+      over 7 mV.
+      URL https://www.diodes.com/assets/Datasheets/AP2112.pdf sha256
+      ef8d376f2ec356e29172eb9e053819a0ebdcc576dba7fc9ab0505c568427920f
+    verified: true
