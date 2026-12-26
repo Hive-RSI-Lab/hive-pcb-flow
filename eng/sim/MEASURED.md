@@ -493,6 +493,35 @@ A chip in `RAMP_A` gets its ramp from the spec's `mpn`. For another, with a ramp
 per cycle, enter `q_sample` = 1 / (pi * (0.5 - vout/vin + A * fsw * l / vin)). In a TI average model A is
 the number before `{Fs}*{Ri}` on the `ESe` line.
 
+### Two inputs the documents give
+
+The missing lag showed two inputs that the cases left at a default, though a document gives them.
+This rule was committed before the score was counted with them. It isn't blind: every plot has
+been read, and the first input's effect on the bucks' margins is in the table above.
+
+- **`esr`.** Where the output capacitors are all ceramic and nothing states their ESR, it is
+  4 mOhm / their number, as we already tell designers and as the ripple rows have it. Before, the
+  block took 5 mOhm however many there were. Only capacitors of at least a tenth of the largest
+  one's value count. For ceramics beside a bulk capacitor the same goes into `esr_fast`. It goes
+  into every case, linear regulators and boosts too, and into every row of it. A stated ESR stays.
+- **`c_ea`**, the error amplifier's own capacitance, beside `chf`: gm / (2 * pi * bandwidth), less
+  what the sheet says it was measured with. It goes in for each measured chip whose data sheet
+  prints a bandwidth, and for no other:
+
+| Chip | gm, uS | Bandwidth | `c_ea` |
+|---|---|---|---|
+| TPS54340-Q1, TPS54360, TPS54361, TPS54561 | 350 | 2.5 MHz | 22.3 pF |
+| TPS54331 | 92 | 2.7 MHz with 5 pF from COMP to ground | 0.4 pF |
+| TPS43061 | 1100 | 2 MHz | 87.5 pF |
+| TPS55340 | 360 | 500 kHz | 115 pF |
+| LM5155 | 2000 | 7 MHz | 45.5 pF |
+
+- The TPS54620, TPS54622 and TPS54623 cases have theirs in `chf` already.
+- Both inputs stay whether the score goes up or down, and no other number is touched with them. A
+  row that gets worse says so and why.
+- `scripts/sim_blocks.py` gives our own boards the same `esr`, and the block looks `c_ea` up by
+  the chip's name, as it does the slope ramp.
+
 ## Output ripple: what is left out
 
 Six boards, seven plots, read without the switching spikes. (The four chips of our own came later
