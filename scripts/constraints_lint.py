@@ -303,6 +303,10 @@ PLACEMENT: dict[str, dict[str, dict[str, str]]] = {
     # a connector inside its cage: the place gate judges the pair by copper
     "nested": {"required": {"outer": "str", "inner": "str"},
                "optional": {"reason": "str"}},
+    # a lane map a protocol or a chip sets: the place gate then only notes
+    # the crossings (lanelib). One ref for loops on a part, two for a link
+    "lane_order_fixed": {"required": {"refs": "str_list"},
+                         "optional": {"reason": "str"}},
     # a connector whose mate lies on the board (a display's flex tail):
     # check_mating holds it to this corridor instead of the edge rule
     "mates": {"required": {"ref": "str", "mate": "str",

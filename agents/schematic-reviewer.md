@@ -84,6 +84,13 @@ interface. Run scripts with the repo venv python. Keep output ASCII.
   sequencing needs, abs-max vs applied rails ON EVERY IC.
 - Interfaces: terminations, ESD, CC/pull resistors, shield strategy,
   connector pin order vs mating part.
+- Lane maps: where several pairs run between the same two parts, or loop back
+  on one connector (a loopback tester, a retimer, a cable adapter), ask who set
+  the order. Pairing lane 1 with lane 1 is a choice, and on a connector with
+  receive and transmit in opposite rows it makes the pairs cross. If nothing
+  fixes the order, tie the pads that lie next to each other. If something
+  does, constraints `placement.lane_order_fixed` names it. The place gate
+  counts the crossings later (`lane_order_crosses`), when a change costs more.
 - Polarity: every diode/LED/electrolytic direction against function.
 - Values: RC values sanity (pull-ups, dividers, load caps vs crystal spec).
 

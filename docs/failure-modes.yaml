@@ -1987,6 +1987,21 @@ modes:
   hit_on: []
   sources:
   - tests/golden/manifest.d/check_ratings_lane_rate.yaml
+- id: SI-16
+  category: SI
+  mode: Lane order makes pairs between the same two parts cross
+  shows: a layer change per crossing, or a board that cannot be routed
+  catch: count the crossings from pad order once the parts are placed
+  coverage:
+    script: place_metrics
+    rule: lane_order_crosses
+    level: L2
+  target_level: L2
+  gap: only pairs the constraints declare; ball grids are not judged; the place
+    gate passes with the warning
+  hit_on: []
+  sources:
+  - tests/test_lane_order_2104.py
 - id: ANA-01
   category: ANA
   mode: ADC reference or analog supply noisy

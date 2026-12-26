@@ -73,6 +73,11 @@ placement on the board, so another seed is a fair second try only from here.
   (Microchip's number). The place gate passes with it, but `place_judge.py`
   does not. Some chips also want a gap: Espressif asks for at least 2.0 mm
   between an ESP32-S3 and its crystal. The chip's own layout guide wins.
+- `lane_order_crosses`: pairs between the same two parts, or looped back on
+  one connector, come in an order that makes them cross. Moving or turning the
+  parts does not mend it. Before you place, hand the order in the finding's
+  `best` to the schematic, or have `placement.lane_order_fixed` say who sets
+  the lane map.
 - BOTH SIDES (U19): the annealer may move a free cluster to the BACK when
   that measurably wins, pricing the second reflow side (40 mm of weighted
   HPWL to open it + 4 mm per part), so it will not do it gratuitously. Read

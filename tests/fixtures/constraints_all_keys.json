@@ -212,6 +212,7 @@
                    "reason": "keep clear"}],
     "sides": [{"ref": "U4", "side": "back", "reason": "height"}],
     "nested": [{"outer": "J3", "inner": "J2", "reason": "SFP connector in its cage"}],
+    "lane_order_fixed": [{"refs": ["J3"], "reason": "the module maps its lanes"}],
     "mates": [{"ref": "J3", "mate": "U7", "corridor": [[20, 0, 30, 10]],
                "mate_refs": ["U7"], "reason": "flex tail"}]
   },

@@ -982,6 +982,12 @@ Consumers per key (script -> phase):
     //        connector in its cage). The place gate then judges the pair by
     //        pad copper on pad copper, not by courtyards; DRC still holds the
     //        pad and hole spacing.
+    "lane_order_fixed": [{"refs": ["J401"], "reason": "the module maps its lanes"}]
+    //        a lane map you may not change, because a protocol, a chip or the
+    //        far side sets it. One ref for pairs looped back on that part, two
+    //        for pairs between two parts. The place gate then reports crossing
+    //        pairs (lane_order_crosses) as info, not as a warning. Say in
+    //        reason who sets it.
     "mates": [{"ref": "J2", "mate": "onboard_flex",
                "corridor": [[x1, y1, x2, y2], [x1, y1, x2, y2]],
                "mate_refs": ["DS1"], "reason": "LCD tail lies into J2"}]
