@@ -1,0 +1,61 @@
+id: hv-detector-front-end-capacitor-dielectric
+classes: [selection]
+applies:
+  topologies: [hv-detector-front-end, detector-front-end, charge-amplifier, charge-sensitive-preamplifier]
+  packages: []
+  interfaces: []
+  parts: []
+rule:
+  enforced_by: netlist_audit.py
+  input_coupling_capacitor: C0G or film
+  feedback_capacitor: C0G or film
+  not_allowed: class 2 and 3 ceramics (X7R, X5R, Y5P, Y5V, Z5U)
+  value_field: write the dielectric in the value or part number, or the check can't see it
+prose: >
+  A charge amplifier's output is the charge on its input divided by the feedback
+  capacitor, so any charge a capacitor makes on that net is read as signal.
+  Class 2 and 3 ceramics (X7R, X5R, Y5P, Y5V, Z5U) are made from barium
+  titanate, which is ferroelectric and piezoelectric: sound, a fan or a tap on
+  the board makes them put out charge. C0G is a class 1 ceramic with minimal
+  piezoelectric effect, and film capacitors are the other choice. This applies
+  to the coupling capacitor between a biased detector and the amplifier, and to
+  the feedback capacitor, which also sets the gain and so must not drift with
+  voltage and temperature. Check high-voltage ceramic discs above all: Y5P is
+  common there, and a listing leads with the voltage. Read the dielectric in
+  the datasheet. At high
+  bias a C0G part is larger and dearer; put two in series or use film before
+  going to class 2. Class 2 is fine for supply decoupling, and for the bias
+  filter as long as its ripple and noise are worked out.
+sources:
+  - file: reference/knowledge/sources/slyw038d.pdf
+    page: 18
+    section: "table 11, capacitor types"
+    note: >
+      C0G is for the signal path, with minimal piezoelectric effect; X7R and Y5V are for
+      decoupling and other applications where accuracy and low distortion are not
+      required.
+  - file: reference/knowledge/sources/slyt796.pdf
+    page: 1
+    section: "class I and class II ceramics"
+    note: >
+      Class II ceramics are based on barium titanate, which is ferroelectric; C0G is
+      class I. Film is compared as the other option (pages 1 and 2).
+  - file: reference/knowledge/sources/sloa033a.pdf
+    page: 4
+    section: "fig 3, charge mode amplifier"
+    note: >
+      The sensor's charge goes onto the feedback capacitor, the feedback resistor
+      bleeds it off, and an input resistor gives ESD protection. This is why charge
+      made on the input net reads as signal.
+status: draft
+origin: issue:2099
+level: topology
+envelope:
+  rf_ohm: {min: 1000000}
+envelope_note: >
+  The floor is the check's own: 1 Mohm or more of feedback resistance is what
+  tells a charge amplifier from an ordinary AC-coupled stage, whose gain is set
+  by resistors. The dielectric matters more as the feedback capacitor gets
+  smaller, because the same stray charge then makes a larger output step.
+maturity: draft
+generalizes: []

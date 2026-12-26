@@ -1,0 +1,55 @@
+id: hv-detector-front-end-guarded-input-net
+classes: [creepage]
+applies:
+  topologies: [hv-detector-front-end, detector-front-end, charge-amplifier, charge-sensitive-preamplifier]
+  packages: []
+  interfaces: []
+  parts: []
+rule:
+  enforced_by: null
+  input_trace: as short as possible, detector capacitor to amplifier pin
+  guard_potential: the amplifier's other input, or ground when that input is grounded
+  guard_extent: from the source to the input pin and to the middle of the feedback parts, on both sides of the trace, on the next layer, joined by vias
+  solder_mask: none over the guard and the input trace
+  constraints_keys: 'si.victims, with the input net set to "analog", so check_si judges crosstalk onto it'
+prose: >
+  The input of a charge amplifier or a transimpedance amplifier with megohms of
+  feedback is the most sensitive net on the board. Leakage from the bias net
+  adds current, and a switching net next to it couples charge through stray
+  capacitance: 1 fF from a 5 V edge is 5 fC, about 31,000 electrons. Keep the
+  trace as short as possible and put it on one layer. Ring it with a guard at
+  its own potential, driven from low impedance, from the source all the way to
+  the pin. In an inverting stage the guard also runs to the middle of the
+  feedback parts, because their input end is the same net. Leave solder mask off
+  the guard, repeat the guard on the next layer, and fence it with vias. Keep
+  every other potential as far away as possible, above all the detector bias,
+  which also needs its own creepage distance. Keep switching converters, clocks
+  and digital lines away. Name the input net as an analog victim in
+  constraints.json so that check_si judges the coupling onto it. The feedback
+  resistor's own body is part of the guarded area.
+sources:
+  - file: reference/knowledge/sources/opa928.pdf
+    page: 42
+    section: "Layout Guidelines"
+    note: >
+      Shortest input traces; guard from the source to the input pin and, for an
+      inverting stage, to the middle of the feedback components; no solder mask over it;
+      guard on the next layer with a via fence; other potentials as far away as
+      possible.
+  - file: reference/knowledge/sources/opa928.pdf
+    page: 43
+    section: "fig 7-22, layout example"
+    note: >
+      The guard drawn round the input net and its feedback parts.
+status: draft
+origin: issue:2099
+level: topology
+envelope:
+  rf_ohm: {min: 1000000}
+envelope_note: >
+  The floor follows the feedback resistance: at 1 Mohm, 1 nA of leakage is 1 mV
+  of offset, and below that leakage is seldom the largest error. It is a
+  judgement, not a number from the source, which is written for a femtoampere
+  amplifier. The rule gets stronger as the feedback resistance rises.
+maturity: draft
+generalizes: []

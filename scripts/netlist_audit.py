@@ -466,6 +466,10 @@ schematic-level structural problems BEFORE board work starts:
    transistor's gate set only by port pins has no pull resistor and nothing
    that holds it. Not raised where pin_state, pin_open or pin_undriven already names the pin. Fact
    pull_lines_checked (lib/missing_pull.py).
+ - charge_amp_dielectric (warning): a class 2 or 3 ceramic capacitor (X7R,
+   Y5P, ...) is on a charge amplifier's input. It is piezoelectric, so
+   vibration reads as signal. Fact charge_amps_checked
+   (lib/charge_amp.py, #2099).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
    rail+gnd); value drift cap-vs-netlist is a warning.
@@ -7409,6 +7413,25 @@ def audit(parsed: dict, constraints: dict,
           f"({hit['name']}) on '{hit['net']}' {hit['why']}",
           at=hit.get("at") or [f"{ref}.{hit['pin']}"], case=hit["case"])
 
+    # 53. a piezoelectric capacitor on a charge amplifier's input
+    # (lib/charge_amp.py)
+    import charge_amp  # noqa: PLC0415
+    ca_checked = 0
+    for hit in charge_amp.findings(nets, comps, comp_pins, fb_h,
+                                   lambda c: _is_amp(c, amp_table),
+                                   _amp_loops):
+        if "checked" in hit:
+            ca_checked = hit["checked"]
+            continue
+        ref = hit["ref"]
+        v("warning", "charge_amp_dielectric", hit["net"], [ref, hit["amp"]],
+          f"{ref} ({comps[ref].get('value')}) is {hit['dielectric']}, a "
+          f"high-permittivity ceramic, on the input of {hit['amp']}'s charge "
+          f"amplifier ('{hit['net']}'). These ceramics are piezoelectric, so "
+          f"vibration or a flexed board makes charge the amplifier reads as "
+          f"signal. Use C0G or a film capacitor",
+          at=[f"{hit['amp']}.{hit['pin']}"], dielectric=hit["dielectric"])
+
     facts = {
         "nets": len(nets),
         "components": len(comps),
@@ -7478,6 +7501,7 @@ def audit(parsed: dict, constraints: dict,
         "polarized_parts_checked": rp_checked,
         "serial_bus_lines_checked": bl_checked,
         "pull_lines_checked": mp_checked,
+        "charge_amps_checked": ca_checked,
         "usb_device_ports_checked": vb_ports,
     }
     if swaps_as_stated:

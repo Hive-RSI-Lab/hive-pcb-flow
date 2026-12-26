@@ -1,0 +1,60 @@
+# Coverage checklist for the front end of a HIGH-VOLTAGE DETECTOR: a biased
+# sensor (a proportional tube, a photomultiplier, a silicon or diamond
+# detector) coupled through a capacitor into a charge or transimpedance
+# amplifier. Written for issue #2099 from nine documents read page by page.
+# Maturity draft: a second reader checks it and the owner approves it.
+id: hv-detector-front-end
+kind: coverage-checklist
+applies:
+  topologies: [hv-detector-front-end, detector-front-end, charge-amplifier, charge-sensitive-preamplifier]
+requires:
+  - class: esd
+    min_level: topology
+    note: >
+      an arc or a live unplug puts the coupling capacitor's charge into the
+      input. Work out 0.5 C V^2 at full bias against the series resistor's
+      single-pulse power (reference/resistor_pulse.yaml) and its pulse voltage
+      limit, and the peak current against the clamp's surge rating.
+  - class: selection
+    min_level: topology
+    note: >
+      the coupling and feedback capacitors on the amplifier's input are C0G or
+      film, never X7R, Y5P or another piezoelectric ceramic. netlist_audit's
+      charge_amp_dielectric warns when the value names the dielectric.
+  - class: creepage
+    min_level: topology
+    note: >
+      the input net is short, guarded on both sides and on the next layer, away
+      from the bias net and from switching nets, and named as an analog victim
+      in constraints.json (si.victims) so that check_si judges it.
+maturity: draft
+prose: >
+  What a designer must hold before drawing a high-voltage detector's front
+  end: (1) the energy in the coupling capacitor at full bias, and which part
+  takes it when the detector arcs; (2) that X7R, Y5P and similar ceramics are
+  piezoelectric, so on a charge amplifier's input they turn vibration into
+  signal; (3) that the input net needs a guard, a short trace and distance
+  from both the bias and any switching net. All three have draft records.
+sources:
+  - file: reference/knowledge/sources/pulsecapabilities.pdf
+    page: 1
+    section: "energy of a capacitor discharge"
+    note: >
+      E = 0.5 C V^2 and t = R C for a capacitor discharged into a resistor.
+  - file: reference/knowledge/sources/slyw038d.pdf
+    page: 18
+    section: "table 11, capacitor types"
+    note: >
+      C0G for the signal path, with minimal piezoelectric effect.
+  - file: reference/knowledge/sources/sloa033a.pdf
+    page: 4
+    section: "fig 3, charge mode amplifier"
+    note: >
+      the charge amplifier's parts: feedback capacitor, bleed resistor, input
+      protection resistor.
+  - file: reference/knowledge/sources/opa928.pdf
+    page: 42
+    section: "Layout Guidelines"
+    note: >
+      guard from the source to the input pin and the feedback parts.
+origin: issue:2099

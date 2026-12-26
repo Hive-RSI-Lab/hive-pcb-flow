@@ -183,6 +183,10 @@ page covers how an agent runs it inside the Hive.
   a 74-series buffer's output enable set only by an MCU or FPGA. It says
   nothing about sleep, reset and chip-select lines set only by an MCU, so
   check those against the datasheet.
+- `netlist_audit` also warns when a charge amplifier has an X7R, Y5P or other
+  high-permittivity ceramic on its input (`charge_amp_dielectric`). These are
+  piezoelectric, so vibration reads as signal. Write the dielectric in the
+  capacitor's value or part number, or the check can't see it.
 - `netlist_audit` also warns when an enable pin's only pull holds the part off
   and nothing else drives the line (`enable_held_off`), such as an ESP32's EN
   pulled to ground. The same fault on a reset pin is the error
