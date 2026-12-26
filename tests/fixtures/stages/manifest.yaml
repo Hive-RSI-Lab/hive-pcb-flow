@@ -594,7 +594,7 @@ fixtures:
         sha256: bbdb5b462e7653f9bf42e62c50396c209987310c3532d7bc0116125cad2619c3
       bounds:
         path: tests/fixtures/stages/e2e/buck_5v/bounds.yaml
-        sha256: 90feafa1fe2a8896ce78edb928c479f89dda0ac7146d36debc9ece9036d90361
+        sha256: 93d2adeb0ac929a5e9c550a1356e0098a08723742ad3ec496e200987bd1872b3
     args:
       calibration_board: PCB-0010-A_bb-buck
   e2e_adc_12b:
@@ -645,7 +645,7 @@ fixtures:
         sha256: 603186df3bcb08c06242359357a11ec058973ee2bf0667b2613cdd55ac220123
       bounds:
         path: tests/fixtures/stages/e2e/batt_monitor/bounds.yaml
-        sha256: f725cbf0070cc7732e97563b821dfb211ed4838926cb0c5b1e8e51e9132c6a4c
+        sha256: 6206882472a00374c50c8a226f5b71205603b5d89715a7647d0eeaf1591b2034
   e2e_buck_3v3:
     stage: E2E
     board: held-out-buck-3v3
@@ -660,7 +660,7 @@ fixtures:
         sha256: 001d783d2fd94a245fc993312fd84c93d60f12c5d69557eab1241cfc3611144a
       bounds:
         path: tests/fixtures/stages/e2e/buck_3v3/bounds.yaml
-        sha256: 97ef94ada2aede0272783c46c84f35218aca694341f9222212172842c843e466
+        sha256: a3372e145c16832a86964a3dc5a8f303562b3cef3e4214e4cd9c41510bb1139f
   e2e_usbc_ldo:
     stage: E2E
     board: held-out-usbc-ldo
@@ -690,7 +690,7 @@ fixtures:
         sha256: d725c504b1b545847a457abd5d8605d9c55a1a6560fbbba5aa78a9e2b855e39d
       bounds:
         path: tests/fixtures/stages/e2e/ntc_front/bounds.yaml
-        sha256: ed820d02a1f1c6b88b6e14bcc50961391c357be3df54e03a2736f19420bbac2f
+        sha256: 5767b4c0fa62047cc6b122c67d5868c188316926fcf4ceab50e448cda1435954
   e2e_relay_driver:
     stage: E2E
     board: held-out-relay-driver
@@ -720,7 +720,7 @@ fixtures:
         sha256: e501039f6162ef02a2e3511001fd06dcf90f428b8df5d65de6023f82ff54d4b5
       bounds:
         path: tests/fixtures/stages/e2e/stereo_amp/bounds.yaml
-        sha256: f935d1d195ebd03d09c30c03cf39342ed6a306acaf9cd318df9417976a267f46
+        sha256: b25c7a544f7b22dfffe7e2c1fc5732e6d10bbba59ba844477b019409b9858b5a
   e2e_gan_rf_inverter:
     stage: E2E
     board: held-out-gan-rf-inverter

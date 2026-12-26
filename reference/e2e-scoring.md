@@ -41,7 +41,7 @@ them a category would score its weight for free):
 | key | what it bounds |
 |---|---|
 | `nets: [{id, pattern}]` | a net whose name the regex finds must exist; the id names it for SPICE |
-| `parts: [{id, value_pattern, min_count}]` | parts whose value matches, at least `min_count` |
+| `parts: [{id, value_pattern, ref_pattern, min_count}]` | parts whose value matches, at least `min_count`. The optional `ref_pattern` also has to find the refdes: `^L[0-9]` lets an inductor be valued `4.7u` without counting a `22u` capacitor |
 | `spice: [...]` | the checks below |
 | `layout: {area_mm2_max, crossings_signal_max, decap_worst_mm_max}` | board outline area, signal ratsnest crossings, worst decap distance |
 | `cost: {qty, target_usd}` | BOM USD per board at an order of `qty` boards |

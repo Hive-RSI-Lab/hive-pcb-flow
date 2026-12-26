@@ -67,6 +67,9 @@ cost: {target_usd: 1.0}
     (GOOD + "spice: [{kind: bandpass, min: 1}]\n", "kind"),
     (GOOD + "spice: [{kind: divider, top: v}]\n", "min/max"),
     (GOOD + "extra: 1\n", "unknown keys"),
+    (GOOD + "parts: [{id: l, ref_patern: L, value_pattern: u}]\n",
+     "ref_pattern"),
+    (GOOD + "parts: [{id: l}]\n", "value_pattern"),
 ])
 def test_bounds_refuse_a_hole_that_would_score_free(tmp_path, body, why):
     with pytest.raises(e2elib.E2EError, match=why):
@@ -85,6 +88,33 @@ def test_net_patterns_never_match_kicad_auto_names(brief):
     for net in bounds["nets"]:
         hit, _ = e2elib.match_net(AUTO_NAMED, net["pattern"])
         assert hit is None, f"{brief} net {net['id']} matches {hit}"
+
+
+@pytest.mark.parametrize("brief,net", [("ntc_front", "sense"),
+                                       ("batt_monitor", "vsense")])
+def test_a_sense_net_may_be_called_sns(brief, net):
+    """An NTC front end that named its node /SNS scored as having none."""
+    bounds = e2elib.load_bounds(E2E_DIR / brief / "bounds.yaml")
+    pat = next(n for n in bounds["nets"] if n["id"] == net)["pattern"]
+    assert e2elib.match_net(["+3V3", "/SNS", "GND"], pat)[0] == "/SNS"
+
+
+@pytest.mark.parametrize("brief,pid,value", [
+    ("buck_3v3", "inductor", "4.7{}"), ("buck_5v", "inductor", "10{}"),
+    ("stereo_amp", "out_inductors", "10{}")])
+def test_an_inductor_counts_with_or_without_the_h(brief, pid, value):
+    """L1 valued "4.7u" scored as missing; a capacitor never counts."""
+    bounds = e2elib.load_bounds(E2E_DIR / brief / "bounds.yaml")
+
+    def score(ref, text):
+        comps = {f"{ref}{i}": {"value": text} for i in range(1, 5)}
+        checks = e2elib.check_parts(bounds, {"components": comps})
+        return next(c for c in checks if c["id"] == f"part:{pid}")["score"]
+
+    for unit in ("u", "uH", " uH", "\u00b5H", "uH 5A"):
+        assert score("L", value.format(unit)) == 1.0, unit
+    assert score("C", value.format("u")) == 0.0
+    assert score("L", "TBD") == 0.0
 
 
 def test_relay_ctrl_is_not_the_supply():
@@ -216,6 +246,7 @@ def test_cost_counts_an_unmatched_line_by_qty_per_board_and_flags_it(
 @pytest.mark.parametrize("value,volts", [
     ("TPS54302DDCR", 0.596), ("TPS5430DDAR", 1.221), ("TPS5450DDAR", 1.221),
     ("TPS54360DDAR", 0.8), ("TPS54540DDAR", 0.8), ("TPS54331DR", 0.8),
+    ("AP63356QZV-7", 0.8), ("AP63357QZV-7", 0.8), ("AP633560", None),
     ("LMR33630ADDAR", 1.0), ("TPS54202DDCR", None), ("TPS543620", None)])
 def test_vref_table_matches_whole_part_numbers(value, volts):
     """An unanchored TPS543 prefix gave a TPS54302 (0.596 V) 1.221 V."""

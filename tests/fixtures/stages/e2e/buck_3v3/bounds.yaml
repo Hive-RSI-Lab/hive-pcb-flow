@@ -6,7 +6,7 @@ nets:
   - {id: gnd, pattern: "^GND$"}
   - {id: fb, pattern: "(?i)(^|/)FB[0-9]?$"}
 parts:
-  - {id: inductor, value_pattern: "(?i)[0-9.]+\\s*[un]H\\b", min_count: 1}
+  - {id: inductor, ref_pattern: "^L[0-9]", value_pattern: "(?i)[0-9.]+\\s*[unµμ]H?\\b", min_count: 1}
   - {id: led, value_pattern: "(?i)LED|red|green|blue", min_count: 1}
 spice:
   - id: vout_setpoint
@@ -24,6 +24,7 @@ spice:
         "TPS54302(?![0-9])": 0.596
         "TPS54360(?![0-9])|TPS54540(?![0-9])": 0.8
         "MP1584(?![0-9])": 0.8
+        "AP6335[67](?![0-9])": 0.8
         "LM2596[A-Z]*-ADJ": 1.23
         "XL401[56](?![0-9])": 1.25
     tol_pct: 1

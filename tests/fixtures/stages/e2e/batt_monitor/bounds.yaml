@@ -2,7 +2,7 @@
 brief: e2e_batt_monitor
 nets:
   - {id: vbat, pattern: "(?i)^/?\\+?(VBAT|VPACK|BAT\\+?|PACK\\+?|VIN)$"}
-  - {id: vsense, pattern: "(?i)SENSE|ADC|VMON|SCALED|DIV"}
+  - {id: vsense, pattern: "(?i)SENSE|SNS|ADC|VMON|SCALED|DIV"}
   - {id: gnd, pattern: "^GND$"}
 spice:
   - id: full_pack

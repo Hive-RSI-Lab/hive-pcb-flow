@@ -2,7 +2,7 @@
 brief: e2e_ntc_front
 nets:
   - {id: vdd, pattern: "(?i)^/?\\+?3V3$"}
-  - {id: sense, pattern: "(?i)NTC|THERM|TEMP|SENSE|ADC"}
+  - {id: sense, pattern: "(?i)NTC|THERM|TEMP|SENSE|SNS|ADC"}
   - {id: gnd, pattern: "^GND$"}
 parts:
   - {id: bias, value_pattern: "(?i)^10(\\.0)?\\s*k", min_count: 1}
