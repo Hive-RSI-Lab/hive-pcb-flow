@@ -430,3 +430,54 @@ def draw(p):
     sw = plan.sections["x"].parts[0]
     assert {sw.start.net.name(), sw.end.net.name()} == {"EN", "GND"}
     assert plan.lint() == []
+
+
+def _crystal(tmp_path: Path, body: str, nets: dict[str, str]) -> sd.Plan:
+    s = schlib.Sheet("xt")
+    s.add_component("Connector_Generic:Conn_01x04", "Y1", "25MHz", (76.2, 76.2))
+    s.wire_pins("Y1", nets)
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    s.power_flag("+3V3", (50.8, 127.0), sym="power:+3V3")
+    return sd.load(s.save(tmp_path, readable=False), _plan(tmp_path, f"\ndef draw(p):\n    s = p.section('x', '1  Clock')\n    {body}\n"))
+
+
+@pytest.mark.parametrize("args, side", [("'down'", "left"), ("'down', flip=True", "right"), ("'right'", "down"),
+                                        ("'left'", "down"), ("'up'", "left"), ("'right', flip=True", "up")])
+def test_a_crystal_in_a_grounded_case_is_drawn_as_a_crystal(tmp_path, args, side):
+    plan = _crystal(tmp_path, f's.put("Y1", (0, 0), {args})', {"1": "XI", "2": "GND", "3": "XO", "4": "GND"})
+    y = plan.sections["x"].parts[0]
+    assert (y.kind, {y.start.net.name(), y.end.net.name()}) == ("xtal", {"XI", "XO"})
+    assert {y["2"].dir, y["4"].dir} == {side} and sd.cell(y["2"]) == sd.cell(y["4"]) and plan.lint() == []
+
+
+def test_a_crystal_drawn_as_a_box_is_named_and_an_oscillator_is_not(tmp_path):
+    box = 's.ic("Y1", (0, 0), left="1 2", right="3 4")'
+    assert "Y1 is a plain box: draw it with put()" in " ".join(
+        _crystal(tmp_path, box, {"1": "XI", "2": "GND", "3": "XO", "4": "GND"}).lint())
+    assert not _crystal(tmp_path, box, {"1": "EN", "2": "GND", "3": "CLK", "4": "+3V3"}).lint()
+
+
+def test_a_row_places_the_power_flags(tmp_path):
+    foot = _load(tmp_path)
+    plan = _load(tmp_path, PLAN.replace('["reg", "div"]', '["reg", ("div", "flags")]'))
+    assert foot.aux.page[1] > foot.sections["div"].page[1] + foot.sections["div"].page[3]
+    assert plan.aux.page[0] == plan.sections["div"].page[0] and plan.lint() == []
+
+
+def test_a_row_that_names_flags_a_sheet_does_not_need_is_fine(tmp_path):
+    s = schlib.Sheet("none")
+    s.add_component("Device:R", "R1", "1k", (76.2, 76.2))
+    s.wire_pins("R1", {"1": "A", "2": "B"})
+    plan = sd.load(s.save(tmp_path, readable=False), _plan(tmp_path, """
+def draw(p):
+    s = p.section("x", "1  One")
+    s.put("R1", (0, 0))
+    p.rows([("x", "flags")], ["flags"])
+"""))
+    assert plan.aux is None and plan.order == [[("x",)]]
+
+
+def test_the_power_flags_go_beside_a_row_when_that_saves_a_paper_size(tmp_path):
+    for lines, moved in ((36, False), (44, True)):       # with the flags at the foot, 44 lines need an A3 page
+        plan = _load(tmp_path, PLAN.replace("The part drops 1.7 V.", "x\\n" * lines))
+        assert (plan.paper, plan.order == [["reg", ("div", "flags")]], plan.lint()) == ("A4", moved, [])

@@ -220,6 +220,8 @@ TWO_PIN = {
                 _arc((0.6, 1.27), (1.27, 0), (0.6, -1.27), w=T)], 1.778),
 }
 
+_CASE = _poly((-1.905, 1.778), (1.905, 1.778), (1.905, -1.778), (-1.905, -1.778), (-1.905, 1.778))      # a crystal's can
+
 _MOS_BODY = [
     _poly((-1.27, 1.905), (-1.27, -1.905), w=0.3),                     # gate plate
     _poly((-0.508, 2.286), (-0.508, 1.27), w=0.3), _poly((-0.508, 0.508), (-0.508, -0.508), w=0.3),
@@ -534,10 +536,14 @@ class Section:
         text= is where the name goes: right, left, above, below.
         anode="2" says which pin is a diode's anode (or an electrolytic's +)
         when its symbol only numbers them: take it from the datasheet.
+        A 4-pin crystal is drawn as a crystal in its case, the two case pins on
+        the left or below; flip=True puts them on the other side.
         half="2 6 1" draws one transistor of a pair: its gate or base, its
         drain or collector, its source or emitter. Call again for the other."""
         sym = self._sym(ref)
         at = pt(at)
+        if kind is None and self.plan.crystal_ends(sym):
+            kind = "xtal"
         kind = kind or guess_kind(sym, len(sym.pins) - self.plan.spare(sym))
         if kind == "tvs" and ONE_WAY.search(f"{sym.value} {sym.lib_id}".upper()):
             kind = "zener"
@@ -546,7 +552,7 @@ class Section:
                 raise PlanError(f"{ref}: half= is for a pair of transistors; say kind= " + "/".join(THREE_PIN))
             return self._put_three(sym, at, dir, pin, kind, text, flip, half.split())
         if kind in TWO_PIN:
-            return self._put_two(sym, at, dir, pin, kind, text, anode or self.plan.anode_pins.get(sym.ref))
+            return self._put_two(sym, at, dir, pin, kind, text, anode or self.plan.anode_pins.get(sym.ref), flip)
         if kind in THREE_PIN:
             return self._put_three(sym, at, dir, pin, kind, text, flip)
         if kind == "tp":
@@ -559,11 +565,14 @@ class Section:
         raise PlanError(f"{ref} is a {len(sym.pins)}-pin part with no usual symbol: draw it with ic(), "
                         "or say kind= " + "/".join([*TWO_PIN, *THREE_PIN, "tp"]))
 
-    def _put_two(self, sym, at, dir, pin, kind, text, anode=None):
+    def _put_two(self, sym, at, dir, pin, kind, text, anode=None, flip=False):
         if len(sym.pins) < 2:
             raise PlanError(f"{sym.ref} has {len(sym.pins)} pins; kind {kind!r} needs two")
         first, second = two_ends(sym, kind, anode)
-        if len(sym.pins) > 2 and not self.plan.spare(sym):   # a 4-pin button: pins 1 and 2 may be the same end
+        case = self.plan.crystal_ends(sym) if kind == "xtal" else None
+        if case:                          # a 4-pin crystal: its other two pins are the metal case
+            first, second = case
+        elif len(sym.pins) > 2 and not self.plan.spare(sym):   # a 4-pin button: pins 1 and 2 may be the same end
             n = self.plan.net_of(sym, first)
             second = next((p for p in sym.pins if self.plan.net_of(sym, p) not in (n, None)), second)
         graphics, body = TWO_PIN[kind]
@@ -573,6 +582,9 @@ class Section:
         bare = [p for p in extra if self.plan.net_of(sym, p) is None]
         for p in extra:       # a pin that repeats an end (a 4-pin button) sits on that end
             n = self.plan.net_of(sym, p)
+            if case and n is not None:
+                pins.append((p, -3.81, 0, 0, 1.905))
+                continue
             if n is None and len(bare) <= 2:      # joined to nothing: a stub at the side, with its cross
                 y = 0 if len(bare) == 1 else 1.27 if p is bare[0] else -1.27
                 pins.append((p, -3.81, y, 0, 2.54))
@@ -607,10 +619,17 @@ class Section:
         dx, dy = DIRS[dir]
         mid = ((at.x + 1.5 * dx) * U, (at.y + 1.5 * dy) * U)
         rot = (ROT[dir] + (180 if start else 0)) % 360
+        if case:
+            graphics = graphics + [_CASE]
+            want = {True: ("right", "up"), False: ("left", "down")}[bool(flip)]
+            probe = Placed(self, sym, sym.unit, Shape(graphics, pins), (0.0, 0.0), rot, None, kind)
+            if len(pins) > 2 and probe.pins[2][1].dir not in want:      # the case leads to the left, or down
+                pins = pins[:2] + [(p, -x, y, 180 - a, n) for p, x, y, a, n in pins[2:]]
         sh = Shape(graphics, pins, numbers=False, names=False)
         pl = self._place(sym, sym.unit, sh, mid, rot, None, kind)
         pl.start, pl.end = pl.pins[start][1], pl.pins[1 - start][1]
-        self._fields(pl, text or ("right" if dir in ("up", "down") else "above"))
+        names = ("left", "below") if case and flip else ("right", "above")      # clear of the case pins
+        self._fields(pl, text or names[dir not in ("up", "down")])
         return pl
 
     def _put_three(self, sym, at, dir, pin, kind, text, flip, half=None):
@@ -1487,7 +1506,9 @@ class Plan:
 
     def rows(self, *rows):
         """How the boxes sit: each row is a list of section names, left to
-        right; a tuple inside a row is a stack, top to bottom."""
+        right; a tuple inside a row is a stack, top to bottom. "flags" is the
+        Power flags box, which sits at the foot of the page when no row names
+        it (or beside a row, when that saves a paper size)."""
         self.order = [list(r) for r in rows]
 
     def anodes(self, **pins):
@@ -1506,6 +1527,8 @@ class Plan:
 
     def symbol_for(self, sym) -> str:
         """How to draw a diode, switch or transistor that ic() made a plain box."""
+        if self.crystal_ends(sym):
+            return "draw it with put()"
         if not re.match(r"(Q|D|SW|S|LED)\d", sym.ref.upper()):
             return ""
         names = [plain(p.name).upper().rstrip("0123456789") for p in sym.pins]
@@ -1523,6 +1546,20 @@ class Plan:
                     return ""                    # its pins don't say which end is which
             return "draw it with put()"
         return ""
+
+    def crystal_ends(self, sym):
+        """The two crystal pins of a 4-pin crystal whose other two are its case
+        (on a ground, or joined to nothing); None for any other part."""
+        ref, words = sym.ref.upper(), f"{sym.value} {sym.lib_id}"
+        if len(sym.pins) != 4 or not (re.match(r"Y\d", ref) or
+                                      re.match(r"X\d", ref) and re.search(r"xtal|crystal|[MK]Hz", words, re.I)):
+            return None
+        nets = [(p, self.net_of(sym, p)) for p in sym.pins]
+        ends = [(p, n) for p, n in nets if n is not None and not n.low and not n.rail]
+        case = [n for _p, n in nets if n is None or n.low]
+        if len(ends) != 2 or len(case) != 2 or ends[0][1] is ends[1][1]:
+            return None
+        return ends[0][0], ends[1][0]
 
     def spare(self, sym) -> int:
         """1 for a three-pin part with one pin that joins nothing, else 0."""
@@ -1552,6 +1589,10 @@ class Plan:
 
     # ---- checks and completion
 
+    def box(self, name) -> Section:
+        """The box a row names: a section, or the Power flags."""
+        return self.sections[name] if name in self.sections or not self.aux else self.aux
+
     def complete(self):
         bad = []
         missing = sorted({s.ref for k, s in self.syms.items()
@@ -1566,7 +1607,7 @@ class Plan:
             if left:
                 names = {p.num: plain(p.name) for k, s in self.syms.items() if k[0] == ref for p in s.pins}
                 bad.append(f"{ref}: pins not placed: " + ", ".join(f"{n}:{names[n]}" for n in left))
-        flat = [n for r in self.order for n in _names(r)]
+        flat = [n for r in self.order for n in _names(r) if n != "flags" or n in self.sections]
         if not self.order:
             self.order = [[n] for n in self.sections]
         elif len(flat) != len(set(flat)) or set(flat) - set(self.sections):
@@ -1583,6 +1624,8 @@ class Plan:
         for s in self.sections.values():
             s.finish()
         self._extras()
+        if not self.aux and "flags" not in self.sections:      # a row named it, and this sheet needs none
+            self.order = [r for r in (_without(r, "flags") for r in self.order) if r]
         self._name_wires()
         for s in self.all_sections():
             s.close()
@@ -1703,7 +1746,7 @@ class Plan:
                 todo.append((n, kinds if len(kinds) > 1 else kinds[:1]))
         if not todo:
             return
-        s = self.aux = Section(self, "flags", "Power flags", "Tell the rule check where power enters")
+        s = self.aux = Section(self, "power flags" if "flags" in self.sections else "flags", "Power flags", "Tell the rule check where power enters")
         x, y = 0.0, 0.0
         for n, kinds in todo:
             if x > FLAG_ROW:
@@ -1749,7 +1792,7 @@ class Plan:
         """Give every section its place and size, mm on the page."""
         def size(item):
             if isinstance(item, str):
-                s = self.sections[item]
+                s = self.box(item)
                 return s.natural
             if isinstance(item, tuple):
                 ws, hs = zip(*(size(i) for i in item))
@@ -1759,7 +1802,7 @@ class Plan:
 
         def put(item, x, y, w, h):
             if isinstance(item, str):
-                s = self.sections[item]
+                s = self.box(item)
                 nw, nh = s.natural               # a box mostly of air reads worse than paper beside it
                 s.page = (x, y, w if nw >= WIDEN * w else nw, h if nh >= DEEPEN * h else nh)
                 return
@@ -1777,21 +1820,38 @@ class Plan:
                 for i, z in zip(item, sizes):
                     put(i, x, y, z[0] + extra, h)
                     x += z[0] + extra + GAP
-        sizes = [size(r) for r in self.order]
         head = 12.0 if self.heading else 0.0
-        foot_items = [s for s in (self.about_sec, self.aux) if s]
-        foot_h = max([TITLE_BLOCK[1]] + [s.h for s in foot_items])
-        foot_w = sum(s.w + GAP for s in foot_items) + TITLE_BLOCK[0]
-
-        def needs(low):
-            """Width and height wanted; low puts the last row beside the title block."""
-            up = sizes[:-1] if low else sizes
-            fh, fw = (max(foot_h, sizes[-1][1] + 3.0), sizes[-1][0] + GAP + foot_w) if low else (foot_h, foot_w)
-            return max([z[0] for z in up] + [fw]), head + sum(z[1] + GAP for z in up) + fh, fh
-
         names = [self.paper] if self.paper else list(PAPERS)
-        tries = [(n, low, *needs(low)) for n in names for low in ((False, True) if self.order else (False,))]
-        pick = next((t for t in tries if PAPERS[t[0]][0] - 2 * MARGIN >= t[2] and PAPERS[t[0]][1] - 2 * MARGIN >= t[3]), None)
+
+        def fit(order):
+            """Sizes, foot boxes, needs() and the smallest page for one way to order the rows."""
+            sizes = [size(r) for r in order]
+            foot_items = [s for s in (self.about_sec, self.aux) if s and s.key not in [n for r in order for n in _names(r)]]
+            foot_h = max([TITLE_BLOCK[1]] + [s.h for s in foot_items])
+            foot_w = sum(s.w + GAP for s in foot_items) + TITLE_BLOCK[0]
+
+            def needs(low):
+                """Width and height wanted; low puts the last row beside the title block."""
+                up = sizes[:-1] if low else sizes
+                fh, fw = (max(foot_h, sizes[-1][1] + 3.0), sizes[-1][0] + GAP + foot_w) if low else (foot_h, foot_w)
+                return max([z[0] for z in up] + [fw]), head + sum(z[1] + GAP for z in up) + fh, fh
+            tries = [(n, low, *needs(low)) for n in names for low in ((False, True) if order else (False,))]
+            pick = next((t for t in tries if PAPERS[t[0]][0] - 2 * MARGIN >= t[2] and PAPERS[t[0]][1] - 2 * MARGIN >= t[3]), None)
+            return sizes, foot_items, foot_w, needs, pick
+
+        sizes, foot_items, foot_w, needs, pick = fit(self.order)
+        if self.aux in foot_items and (pick is None or names.index(pick[0]) > 0):
+            key, best = self.aux.key, pick       # the flags at the end of a row, when the paper is smaller for it
+            for i, row in enumerate(list(self.order)):
+                last = row[-1] if isinstance(row[-1], tuple) else (row[-1],)
+                for new in ([*row, key], [*row[:-1], (*last, key)]):
+                    order = [*self.order[:i], new, *self.order[i + 1:]]
+                    got = fit(order)
+                    if got[-1] and (best is None or names.index(got[-1][0]) < names.index(best[0])):
+                        better, best = order, got[-1]
+            if best is not pick:
+                self.order = better
+                sizes, foot_items, foot_w, needs, pick = fit(better)
         if pick is None:
             w, h, _fh = needs(False)
             raise PlanError(f"needs {w:.0f} x {h:.0f} mm: too big for {names[-1]}; split rows or sections")
@@ -1846,7 +1906,7 @@ class Plan:
                 if k < k2 and x < x2 + w2 and x2 < x + w and y < y2 + h2 and y2 < y + h:
                     out.append(f"{k}: its box is over the box {k2}")
 
-        nums = [(int(m[1]), n) for r in self.order for n in _names(r) if (m := re.match(r"\s*(\d+)\b", self.sections[n].title))]
+        nums = [(int(m[1]), n) for r in self.order for n in _names(r) if (m := re.match(r"\s*(\d+)\b", self.box(n).title))]
         for (a, _k), (b, k) in zip(nums, nums[1:]):
             if b <= a:
                 out.append(f"{k}: box {b} comes after box {a} on the page: number them in reading order")
@@ -1903,6 +1963,13 @@ def _names(item):
     if isinstance(item, str):
         return [item]
     return [n for i in item for n in _names(i)]
+
+
+def _without(item, name):
+    """A row or stack less one name; empty when nothing is left of it."""
+    if isinstance(item, str):
+        return item
+    return type(item)(k for i in item if i != name and (k := _without(i, name)))
 
 
 # ------------------------------------------------------------------------ emit
