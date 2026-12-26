@@ -110,6 +110,7 @@ def test_solid_pour_on_one_end_is_a_warning(tmp_path):
     assert v["parts"][0]["pad"] == "1" and v["parts"][0]["heavy_mm"] > 2
     assert v["parts"][0]["light_mm"] == 0.2
     assert "thermal relief" in v["msg"]
+    assert "--refill" in v["msg"] and "check_current" in v["msg"]
     assert facts["tombstone"] == {"small_chips": 1, "unequal": 1}
 
 

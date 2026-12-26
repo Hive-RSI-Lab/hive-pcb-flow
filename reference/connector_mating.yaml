@@ -114,9 +114,10 @@ families:
      match: '(CON|BW)?SMA.*(EDGE|KWE|[-_]KE([-_]P|$))'}
   # JST/Molex wire-to-board, side entry: JST S<n>B-/SM<n>B- (SH-SM08B-GHS-TB
   # too), and KiCad's *_Horizontal library names
+  # 53261/53048: Molex PicoBlade right-angle headers, SMD and through-hole
   - {family: wire_to_board_side, entry: horizontal, plug_mm: 12.0,
      mouth_tol_mm: 1.5,
-     match: '(^|[^A-Z])SM?\d+B-|JST_.*HORIZONTAL|MOLEX_.*HORIZONTAL|JST\d+[-_].*_RA$|(^|[^0-9])39-?30-?1\d\d0'}
+     match: '(^|[^A-Z])SM?\d+B-|JST_.*HORIZONTAL|MOLEX_.*HORIZONTAL|JST\d+[-_].*_RA$|(^|[^0-9])(39-?30-?1\d\d0|53261-?\d|53048-?\d)'}
   - {family: header_right_angle, entry: horizontal, plug_mm: 12.0,
      match: 'HDR-.*-R-|PIN(HEADER|SOCKET)_.*HORIZONTAL'}
   # Amass XT/MR right-angle power (PW suffix): pins at the rear, retention legs
@@ -172,9 +173,11 @@ families:
   # 47053-: Molex KK 254 vertical header with friction lock (470531000, the
   # 4-pin PC fan header; Molex data sheet: orientation vertical). A2501WV:
   # the top-entry 2.5 mm wafer whose name EasyEDA gives JST's B3B-XH-A
-  # (C144394; JST XH catalog: top entry).
+  # (C144394; JST XH catalog: top entry). 53398/53047: Molex PicoBlade
+  # vertical headers, SMD and through-hole (KiCad's library names say so);
+  # EasyEDA's names carry the number and no "vertical" (#2000).
   - {family: wire_to_board_top, entry: vertical,
-     match: '(^|[^A-Z])BM?\d+B-|JST_.*VERTICAL|MOLEX_.*VERTICAL|(^|[^0-9])47053-|A2501WV\d'}
+     match: '(^|[^A-Z])BM?\d+B-|JST_.*VERTICAL|MOLEX_.*VERTICAL|(^|[^0-9])(47053-|53398-?\d|53047-?\d)|A2501WV\d'}
   - {family: box_header, entry: vertical,
      match: 'IDC|BOX|PZ127VS'}
   - {family: pin_header, entry: vertical,

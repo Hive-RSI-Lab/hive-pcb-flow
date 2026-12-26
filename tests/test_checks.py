@@ -637,6 +637,10 @@ def test_decoupling_stale_metadata_is_violation(tmp_path_factory):
     assert vs[0]["severity"] == "error"
     vs2, _ = check_decoupling.check_association(bg, {**META, "pin": "3"})
     assert vs2[0]["kind"] == "metadata_mismatch"
+    # a sheet-local label is "/VDD" on the board: name the net it has (#2000)
+    vs3, _ = check_decoupling.check_association(bg, {**META, "rail": "/VDD"})
+    assert vs3[0]["kind"] == "metadata_mismatch"
+    assert "calls that net VDD" in vs3[0]["msg"]
 
 
 # ---- role=reg_input: switching-regulator input group (U1, retro R1) --------

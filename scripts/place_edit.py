@@ -39,6 +39,10 @@ pad "" names a part's unnumbered pads (NPTH snap-in legs). set_dnp sets
 its do-not-populate flag. --op JSON (repeatable) takes ops inline instead of
 --ops FILE. --refill refills zones on the staged copy before the swap (with
 the board's .kicad_pro/.kicad_dru beside it), as route_edit --refill does.
+Without it a copper edit on a board with pours warns that the pours are old
+(pours_stale): DRC reads the saved fill. With it, a set_pad zone_connection
+is refused when the new fill starves a pad of spokes or leaves two pieces of
+a net unconnected that were joined before (#2000).
 
 set_text (hide / resize / re-layer a Reference or Value field) is the fix
 for a refdes with no legal spot near its own pads (dense 0603 rows): on a
@@ -1307,7 +1311,7 @@ def _nets_equal(a: str | None, b: str | None) -> bool:
 
 
 def apply_ops(pcb: Path, ops: list[dict], *, refill: bool = False,
-              touch_check: bool = True) -> dict:
+              touch_check: bool = True) -> list[dict]:
     """Validate refs, stage, run the SWIG worker, verify, atomically swap in.
 
     Returns the worker's per-op results. Raises CheckError (original board
@@ -1378,7 +1382,22 @@ def apply_ops(pcb: Path, ops: list[dict], *, refill: bool = False,
             if str(SCRIPTS) not in sys.path:
                 sys.path.insert(0, str(SCRIPTS))
             import route_edit
-            route_edit._refill(cli, pcb, staged)
+            relief = any("zone_connection" in op for op in ops)
+            before = {}
+            if relief:  # held against a fresh fill, not a stale one
+                old = stage / "before"
+                old.mkdir()
+                shutil.copy2(pcb, old / pcb.name)
+                before = _fill_faults(
+                    route_edit._refill(cli, pcb, old / pcb.name))
+            after = _fill_faults(route_edit._refill(cli, pcb, staged))
+            worse = [f"{k} {before[k]} -> {after[k]}" for k in before
+                     if after[k] > before[k]]
+            if worse:
+                raise CheckError(
+                    "set_pad zone_connection: the refilled pours are worse "
+                    f"(rolled back): {', '.join(worse)}. Keep that pad solid, "
+                    "or give the pour room for the spokes first")
         os.replace(staged, pcb)
         results = result["results"]
         for i, extra in notes.items():
@@ -1387,6 +1406,23 @@ def apply_ops(pcb: Path, ops: list[dict], *, refill: bool = False,
         return results
     finally:
         shutil.rmtree(stage, ignore_errors=True)
+
+
+def _fill_faults(rep: dict) -> dict[str, int]:
+    """What a pad's zone connection can break in the fill."""
+    vs = rep.get("violations", [])
+    return {"starved_thermal": sum((v.get("check") or "") == "starved_thermal"
+                                   for v in vs),
+            "unconnected": sum((v.get("source") or "") == "unconnected"
+                               for v in vs)}
+
+
+def _pours_stale(pcb: Path, ops: list[dict]) -> bool:
+    """True when OPS moved or changed copper on a board with filled pours."""
+    if not any(op["op"] in FOOTPRINT_OPS - {"delete"} or op["op"] == "set_pad"
+               for op in ops):
+        return False                    # delete refills by itself
+    return "(filled_polygon" in pcb.read_text(encoding="utf-8")
 
 
 # ------------------------------------------------------------------ delete
@@ -1593,6 +1629,12 @@ def run(argv: list[str] | None = None):
         payload["routed_board"] = True
         payload["warnings"] = ["footprint ops applied on a routed board "
                                "(--allow-routed): re-run the drc_routed gate"]
+    if not args.refill and _pours_stale(pcb, ops):
+        payload["pours_stale"] = True
+        payload.setdefault("warnings", []).append(
+            "the pours are still filled for the copper as it was: a DRC that "
+            "doesn't refill can pass on them. Run kc.py drc --refill "
+            "--save-board, or give place_edit --refill")
     return payload, args.out_report
 
 

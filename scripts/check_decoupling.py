@@ -258,6 +258,11 @@ def check_association(bg: geom.BoardGeom, a: dict, reg_groups: dict | None = Non
 
     rail_pads = bg.pads_of(net=rail, ref=cap)
     if not rail_pads:
+        other = rail[1:] if rail.startswith("/") else f"/{rail}"
+        if bg.pads_of(net=other, ref=cap):  # a sheet-local label (#2000)
+            return mismatch(f"{cap} has no pad on rail {rail}: the board "
+                            f"calls that net {other}, so write it that way "
+                            "in the decoupling metadata")
         return mismatch(f"{cap} has no pad on rail {rail} (moved/rewired? "
                         f"decoupling metadata is stale)")
     pin_pads = [p for p in bg.pads_of(ref=ic) if p.number == pin]

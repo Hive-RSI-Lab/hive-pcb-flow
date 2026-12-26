@@ -618,6 +618,19 @@ _PUSHED = re.compile(r"push|tact|button|momentary|micro|lever|limit|"
                      r"\bTS-?\d|PTS\d|KMR|EVQ|B3[A-Z]|SKQ|TL\d{4}", re.I)
 
 
+# one pole, two throws: "12" in the usual slide-switch part numbers, or SPDT
+_ONE_POLE = re.compile(r"SPDT|(?:SS|SK)-?12[A-Z]", re.I)
+
+
+def _switch_text(comp: dict) -> str:
+    """The symbol, footprint and value names of a switch."""
+    # library names are dropped: stock footprints live in Button_Switch_*
+    src = comp.get("libsource") or ()
+    return " ".join([str(src[-1]) if src else "",
+                     str(comp.get("footprint") or "").split(":")[-1],
+                     str(comp.get("value") or "")])
+
+
 def _latching(ref: str, comp: dict) -> bool:
     """A switch that holds its position (slide, toggle, rocker, DIP), judged
     from its symbol, footprint or value; push buttons and parts named for
@@ -625,17 +638,14 @@ def _latching(ref: str, comp: dict) -> bool:
     leave unclear."""
     if _kind(ref) not in ("SW", "S"):
         return False
-    # library names are dropped: stock footprints live in Button_Switch_*
-    src = comp.get("libsource") or ()
-    text = " ".join([str(src[-1]) if src else "",
-                     str(comp.get("footprint") or "").split(":")[-1],
-                     str(comp.get("value") or "")])
+    text = _switch_text(comp)
     return bool(_LATCHING.search(text)) and not _PUSHED.search(text)
 
 
 def _switch_sets(g: ec.Graph, node: str, on_node: list, want: str | None,
                  owner: str, latching: set[str],
-                 contacts: dict[str, dict]) -> str | None:
+                 contacts: dict[str, dict],
+                 one_pole: set[str] = frozenset()) -> str | None:
     """The latching switch on `node` whose other side is a rail at `want`
     (a supply for `high`, ground for `low`): closed, it gives the pin the
     level its contract wants, so a pull the other way is the off state of a
@@ -643,7 +653,8 @@ def _switch_sets(g: ec.Graph, node: str, on_node: list, want: str | None,
     with a pull-down and its throw to the rail is the usual power switch.
     Not taken: push buttons, switches the names leave unclear, a path
     through a mounting pad, a switch with a numbered pad past 3 (more poles
-    or numbered shell pads: which pads meet can't be told here), on a
+    or numbered shell pads: which pads meet can't be told here) unless its
+    name says one pole (SPDT, MSK12C02, SS12D00: #2000), on a
     three-pad switch a path that misses the common (pad 2), a far side that
     is only pulled there, and a far side the part itself drives (its own
     output). A far side fed from the part's output through a ferrite is not
@@ -654,6 +665,8 @@ def _switch_sets(g: ec.Graph, node: str, on_node: list, want: str | None,
         if not e.momentary or e.name not in latching:
             continue
         pads = contacts.get(e.name, {})
+        if e.name in one_pole:  # its contacts are 1-3: the rest is the shell
+            pads = {pn: n for pn, n in pads.items() if int(pn) <= 3}
         if any(int(pn) > 3 for pn in pads):
             continue            # more poles, or numbered shell pads
         other = e.b if e.a == node else e.a
@@ -850,6 +863,8 @@ def findings(parsed: dict, rails: dict[str, float],
     raw = ec.check(g, [c for c in cs])
     want = {c.name: r.want for c in cs for r in c.rules if r.rule == "level"}
     latching = {r for r, c in comps.items() if _latching(r, c or {})}
+    one_pole = {r for r in latching
+                if _ONE_POLE.search(_switch_text(comps[r] or {}))}
     checked = sum(1 for t in g.terminals if _parts(t.name)[1])
     out = []
     for f in raw:
@@ -872,7 +887,7 @@ def findings(parsed: dict, rails: dict[str, float],
         if f["rule"] == "level" and f["node"]:
             lv = want.get(f["contract"])
             sw = _switch_sets(g, f["node"], on_node, lv, ref, latching,
-                              contacts)
+                              contacts, one_pole)
             if sw:
                 out.append({
                     "kind": KIND["level"],

@@ -212,3 +212,65 @@ def test_smd_pad_drill_refused(kicad, pd):
         _apply(pd, {"op": "set_pad", "ref": smd.ref, "pad": smd.number,
                     "drill": 0.3})
     assert pd.read_bytes() == raw
+
+
+# ------------------------------------------------ pours after an edit (#2000)
+
+def test_a_copper_edit_without_refill_says_the_pours_are_old(kicad, pd):
+    grow = {"op": "set_pad", "ref": "J2", "pad": "2", "size": 2.5}
+    payload = _apply(pd, grow)
+    assert payload["pours_stale"]
+    assert any("--refill" in w for w in payload["warnings"])
+
+
+def test_an_edit_that_leaves_the_copper_alone_is_quiet(kicad, pd):
+    payload = _apply(pd, {"op": "set_dnp", "ref": "D2", "dnp": True})
+    assert "pours_stale" not in payload
+
+
+def test_a_refill_leaves_no_old_pours(kicad, pd):
+    payload, _ = place_edit.run(
+        ["--pcb", str(pd), "--allow-routed", "--refill", "--op", json.dumps(
+            {"op": "set_pad", "ref": "J2", "pad": "2", "size": 2.5})])
+    assert "pours_stale" not in payload
+
+
+def _faults(monkeypatch, *reports):
+    import route_edit
+    seq = iter(reports)
+    monkeypatch.setattr(route_edit, "_refill",
+                        lambda cli, pcb, staged: {"violations": next(seq)})
+
+
+STARVED = {"check": "starved_thermal", "source": "drc"}
+OPEN = {"check": "unconnected_items", "source": "unconnected"}
+RELIEF = {"op": "set_pad", "ref": "J2", "pad": "2",
+          "zone_connection": "thermal"}
+
+
+@pytest.mark.parametrize("before, after, msg", [
+    ([], [STARVED], "starved_thermal 0 -> 1"),
+    ([OPEN], [OPEN, OPEN], "unconnected 1 -> 2"),
+])
+def test_a_relief_that_breaks_the_fill_is_rolled_back(
+        kicad, pd, monkeypatch, before, after, msg):
+    raw = pd.read_bytes()
+    _faults(monkeypatch, before, after)
+    with pytest.raises(CheckError, match=msg):
+        place_edit.apply_ops(pd, _ops(RELIEF), refill=True)
+    assert pd.read_bytes() == raw
+
+
+def test_a_relief_beside_faults_the_board_already_had_lands(
+        kicad, pd, monkeypatch):
+    _faults(monkeypatch, [STARVED, OPEN], [STARVED, OPEN])
+    place_edit.apply_ops(pd, _ops(RELIEF), refill=True)
+
+
+def test_a_relief_is_checked_on_the_real_fill(kicad, pd):
+    # no spokes at all cuts J2's ground pad off its pour
+    raw = pd.read_bytes()
+    with pytest.raises(CheckError, match="unconnected"):
+        place_edit.apply_ops(
+            pd, _ops({**RELIEF, "zone_connection": "none"}), refill=True)
+    assert pd.read_bytes() == raw
