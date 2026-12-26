@@ -14,4 +14,4 @@ Proposed in the module: emit `aiee_diff_w_<pair>_outer` (layer "outer",
 `_neckdown(cond, bga_refs)`, `_width_window(w, floor)`) next to the
 stripline rules. The width is already computed.
 
-Triage: now L0 | target L2 | owner scripts/rules_gen.py | status open | note outer track_width rule per diff pair from the solved microstrip width; issue #2107
+Triage: now L2 | target L2 | owner scripts/rules_gen.py | status done | note `aiee_diff_w_<pair>_outer`, tests/test_pair_outer_width.py::test_live_only_the_narrow_main_run_is_reported
