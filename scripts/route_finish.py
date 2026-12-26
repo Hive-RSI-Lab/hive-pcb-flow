@@ -1337,9 +1337,21 @@ class Grid:
         return (round(self.x0 + i * self.g, 4), round(self.y0 + j * self.g, 4))
 
 
+# _mask's results by (shape, r, g), for the whole process: a pass builds a
+# grid per connection, and each reads the same copper at the same radii (238
+# thousand reads in one run of ulx3s, two thirds of its time).
+_MASKS: dict = {}
+_MASKS_BYTES = 64 << 20     # held at most, then dropped and begun again
+_MASK_CELLS = 40000         # a shape over more cells is cut to its grid instead
+_masks_held = 0
+
+
 def _mask(shape, r, X, Y, x0, y0, g, nx, ny):
     """Bool mask of grid points within r of shape (sub-window only). Its points
-    are made here: all of a whole-board grid's as shapely objects is ~6 GB."""
+    are made here: all of a whole-board grid's as shapely objects is ~6 GB.
+    Every grid of a step g starts on a whole multiple of g, so a shape's mask
+    is one mask on that lattice, kept in _MASKS and cut to each grid."""
+    global _masks_held
     b = shape.bounds
     i0 = max(0, int(math.floor((b[0] - r - x0) / g)))
     i1 = min(nx - 1, int(math.ceil((b[2] + r - x0) / g)))
@@ -1348,7 +1360,27 @@ def _mask(shape, r, X, Y, x0, y0, g, nx, ny):
     if i0 > i1 or j0 > j1:
         return None
     at = (slice(j0, j1 + 1), slice(i0, i1 + 1))
-    return at, shapely.dwithin(shape, shapely.points(X[at], Y[at]), r)
+    cells = ((b[2] - b[0] + 2 * r) / g + 5) * ((b[3] - b[1] + 2 * r) / g + 5)
+    if cells > _MASK_CELLS:
+        return at, shapely.dwithin(shape, shapely.points(X[at], Y[at]), r)
+    kx, ky = round(x0 / g), round(y0 / g)       # the grid's corner, in steps
+    key = (shape, r, g)
+    got = _MASKS.get(key)
+    if got is None:
+        # a step of room each way: x0's rounding may move a bound by one
+        li, hi = math.floor((b[0] - r) / g) - 1, math.ceil((b[2] + r) / g) + 1
+        lj, hj = math.floor((b[1] - r) / g) - 1, math.ceil((b[3] + r) / g) + 1
+        PX, PY = np.meshgrid(np.arange(li, hi + 1) * g,
+                             np.arange(lj, hj + 1) * g)
+        m = shapely.dwithin(shape, shapely.points(PX, PY), r)
+        m.flags.writeable = False               # callers share it
+        if _masks_held > _MASKS_BYTES:
+            _MASKS.clear()
+            _masks_held = 0
+        got = _MASKS[key] = (li, lj, m)
+        _masks_held += m.size + 1000            # the entry's own objects too
+    li, lj, m = got
+    return at, m[j0 + ky - lj:j1 + 1 + ky - lj, i0 + kx - li:i1 + 1 + kx - li]
 
 
 def _on_board(window, outline, slack: float = 1.0):
