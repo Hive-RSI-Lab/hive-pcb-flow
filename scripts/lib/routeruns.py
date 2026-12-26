@@ -81,8 +81,29 @@ def past_runs(pcb: Path, board: dict) -> list[dict]:
     return sorted(seen.values(), key=lambda run: run["at"])
 
 
-def note_run(pcb: Path, board: dict, left: int, script: str) -> dict:
-    """Add a run that ended with `left` open. Returns the facts to report:
+def what_holds(left: int, shut_in: int) -> str:
+    """Which review the open ones ask for (#1960): one shut in at its own pad
+    by copper no run may move needs the parts or rules there changed; for the
+    others it is what crosses their way, or a layer more."""
+    shut_in = min(shut_in, left)
+    far = left - shut_in
+    out = ""
+    if shut_in:
+        out += (f" {shut_in} of the {left} can't leave their own pads: fixed"
+                " copper right beside them shuts them in on every layer they"
+                " have. Review the placement and the clearance rules there.")
+    if far:
+        out += ((f" The other {far} aren't" if shut_in else " None is")
+                + " shut in at a pad by fixed copper: review what crosses"
+                  " their way further out, and whether the board needs another"
+                  " routing layer.")
+    return out
+
+
+def note_run(pcb: Path, board: dict, left: int, script: str,
+             shut_in: int | None = None) -> dict:
+    """Add a run that ended with `left` open, `shut_in` of them at their own
+    pads (None when the run can't tell). Returns the facts to report:
     run_counts, what every run of this board ended with, and stalled, what to
     say when the runs have stalled (else None)."""
     run = {"at": round(time.time(), 3), "script": script, **board,
@@ -106,5 +127,6 @@ def note_run(pcb: Path, board: dict, left: int, script: str) -> dict:
                " change to the placement," if moved else
                ". The next step is a change to the placement,")
             + " or to the nets and loops that cross where the open ones are."
-              " Look at that part of the board first.")
+              " Look at that part of the board first."
+            + ("" if shut_in is None else what_holds(left, shut_in)))
     return facts

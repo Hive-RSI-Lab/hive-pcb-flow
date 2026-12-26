@@ -37,10 +37,11 @@ def _ids(n, kind="n"):
     return [f"{kind}{i:03d}:x" for i in range(n)]
 
 
-def _close(tmp_path, run, left, *extra, start=None, parts=_parts()):
-    """route_close in run's own folder, on a board it leaves at `left`.
-    Returns its facts."""
-    world = {c: "fail" for c in _ids(left)}
+def _close(tmp_path, run, left, *extra, start=None, parts=_parts(), shut=0):
+    """route_close in run's own folder, on a board it leaves at `left`, `shut`
+    of them walled in at a pad. Returns its facts."""
+    world = {c: "walled" if i < shut else "fail"
+             for i, c in enumerate(_ids(left))}
     world.update({c: "ok" for c in _ids((start or left + 1) - left, "z")})
     pcb = trc._setup(tmp_path, world, tracks=parts)
     home = tmp_path / "runs" / run
@@ -98,6 +99,25 @@ def test_a_move_that_helps_and_another_board_are_not_stalled(tmp_path):
     assert f["run_counts"] == [30] and f["stalled"] is None
 
 
+def test_stalled_runs_tell_shut_in_pads_from_ones_blocked_further_out(tmp_path):
+    """#1960: which review to do depends on where the open ones stop."""
+    said = {}
+    for shut in (0, 4, 12):
+        (tmp_path / str(shut)).mkdir()
+        for i in range(3):
+            f = _close(tmp_path / str(shut), f"s{i}", 12, shut=shut)
+        assert len(f["walled"]) == shut
+        said[shut] = f["stalled"]
+    pads, layers = "Review the placement and the", "another routing layer"
+    assert pads not in said[0] and layers in said[0]
+    assert "None is shut in at a pad" in said[0]
+    assert "4 of the 12 can't leave their own pads" in said[4]
+    assert pads in said[4] and "The other 8 aren't" in said[4]
+    assert layers in said[4]
+    assert "12 of the 12 can't leave" in said[12]
+    assert layers not in said[12]
+
+
 def test_a_run_out_of_budget_in_its_first_round_is_not_counted(tmp_path):
     """It didn't get to every connection, so its count says nothing."""
     pcb = trc._setup(tmp_path, {c: "ok" for c in _ids(30)})
@@ -145,7 +165,8 @@ def finish(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(rf.env, "find_kicad_cli", lambda: "kicad-cli")
     monkeypatch.setattr(rf.kc, "run_drc", drc)
-    monkeypatch.setattr(rf, "finish_staged", lambda *a, **k: {"kept": False})
+    monkeypatch.setattr(rf, "finish_staged", lambda *a, **k: {
+        "kept": False, "passes": state.get("passes", [])})
 
     def go(run, left, *extra):
         state["left"] = left
@@ -156,6 +177,7 @@ def finish(tmp_path, monkeypatch, capsys):
         payload, _ = rf.run(["--pcb", str(pcb), *extra])
         return payload["facts"], capsys.readouterr().err
 
+    go.state = state
     return go
 
 
@@ -167,6 +189,23 @@ def test_route_finish_says_so_when_two_runs_in_a_row_move_nothing(finish):
         assert bool(f["stalled"]) == ("Another run won't help" in err)
         spoke += [i] if f["stalled"] else []
     assert spoke == SPEAKS
+
+
+def test_route_finish_counts_the_shut_in_pads_of_its_last_pass(finish):
+    """A last pass that tried nothing doesn't stand for the one before it, and
+    a run with no pass at all says nothing about pads."""
+    open_ = {"status": "failed"}
+    finish.state["passes"] = [
+        {"connections": [{**open_, "walled": True}] * 3},
+        {"connections": [{**open_, "walled": True}] * 2 + [open_] * 28},
+        {"error": "stopped"}]
+    for i in range(3):
+        f, err = finish(f"s{i}", 30)
+    assert "2 of the 30 can't leave their own pads" in f["stalled"]
+    assert "The other 28 aren't" in err
+    finish.state["passes"] = []
+    f, _ = finish("s3", 30)
+    assert f["stalled"] and "pads" not in f["stalled"]
 
 
 @pytest.mark.parametrize("flags", [

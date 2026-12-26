@@ -30,6 +30,13 @@ Contract:
                                      # `to` and the uuid stays - part_repair
                                      # cuts a dead tail back with it (#1140)
     set_width {uuid, width}          # the worker's, emitted by the driver only
+    set_zone_islands {mode: always|never|area, [min_area_mm2],
+                      uuid | net + layer}   # what a zone already on the
+                     # board does with fill that reaches no pad or via of its
+                     # net (#1960): dropped always, never, or below
+                     # min_area_mm2 (with area, and only then). net + layer
+                     # takes each of the net's pours there. The fill changes
+                     # at the next refill: add --refill
 
 Selector ops - the ECOs boards used to hand-script with pcbnew (U-ECO; the
 hi-fi boards carried ~45 rip/renet/add scripts because route_edit only took
@@ -146,7 +153,9 @@ worker ops above, so they share the atomic apply + verify:
   --op '{"op": "rip", "net": "VBUS"}' (repeatable) takes ops inline instead
   of --ops FILE; --refill refills zones on the staged copy (with the board's
   .kicad_pro/.kicad_dru beside it) before the swap, and the report's "drc"
-  holds that DRC's counts and track_width violations.
+  holds that DRC's counts and track_width violations. --refill alone, with no
+  --ops and no --op, only refills (#1960). An ops file whose list is empty is
+  still an error, with --refill or without: it is an edit that got lost.
 
   Width rules (#1153): a track the ops add, set_width or renet that sits
   under its net's .kicad_dru width floor (rules_gen's aiee_pwr_width_*),
@@ -199,7 +208,8 @@ added, is left alone.
 
 Zone fills are NOT refreshed here: adding/removing copper stales any pour it
 crosses. Callers that touch plane layers must refill afterwards
-(kicad-cli pcb drc --refill-zones --save-board; kc.run_drc(refill=True)).
+(route_edit --pcb B --refill; kicad-cli pcb drc --refill-zones --save-board;
+kc.run_drc(refill=True)).
 exit 0 applied+verified / 2 error (rolled back).
 """
 from __future__ import annotations
@@ -233,7 +243,9 @@ OP_FIELDS = {  # op -> (required, optional)
     "set_pad_net": ({"ref", "pad", "net"}, set()),
     "set_via_fill": ({"uuid", "filled"}, set()),
     "set_point": ({"uuid", "which", "to"}, set()),
+    "set_zone_islands": ({"mode"}, {"uuid", "net", "layer", "min_area_mm2"}),
 }
+ISLAND_MODES = {"always": 0, "never": 1, "area": 2}  # as the file has them
 SELECT_KEYS = {"net", "layer", "kind", "region", "at", "radius", "touch",
                "pads", "uuid_prefix", "max_width", "min_width"}
 WIDTH_KEYS = ("max_width", "min_width")   # tracks only, like layer (#853)
@@ -317,6 +329,8 @@ def validate_ops(doc: dict) -> list[dict]:
                 raise CheckError(f"ops[{i}]: {k} must be a non-empty string")
         if kind in SELECTOR_OPS:
             _validate_selector(i, op)
+        if kind == "set_zone_islands":
+            _validate_islands(i, op)
         if kind == "set_width" and op.get("kind", "track") != "track":
             raise CheckError(f"ops[{i}]: set_width selects tracks only")
         if kind == "fill_vias" and op.get("kind", "via") != "via":
@@ -345,6 +359,21 @@ def validate_ops(doc: dict) -> list[dict]:
         if kind == "rename_net" and op["from"] == op["to"]:
             raise CheckError(f"ops[{i}]: from and to are the same net")
     return ops
+
+
+def _validate_islands(i: int, op: dict) -> None:
+    if op["mode"] not in ISLAND_MODES:
+        raise CheckError(f"ops[{i}]: mode must be always|never|area")
+    if ("uuid" in op) == ("net" in op) or ("net" in op) != ("layer" in op):
+        raise CheckError(f"ops[{i}]: set_zone_islands takes uuid, or net and "
+                         "layer")
+    if ("min_area_mm2" in op) != (op["mode"] == "area"):
+        raise CheckError(f"ops[{i}]: min_area_mm2 goes with mode area, and "
+                         "area needs it")
+    if "min_area_mm2" in op and (
+            isinstance(op["min_area_mm2"], bool)
+            or not (_num(op["min_area_mm2"]) and op["min_area_mm2"] > 0)):
+        raise CheckError(f"ops[{i}]: min_area_mm2 must be a positive number")
 
 
 def _validate_teardrops(i: int, td) -> None:
@@ -607,6 +636,8 @@ def resolve_ops(bg, ops: list[dict], guards: dict | None = None
                      for it in select_items(bg, sel) if it.uuid not in gone]
             spans.append(new + list(range(start, len(flat))))
             continue
+        elif kind == "set_zone_islands":
+            flat += _resolve_zone_islands(bg, op)
         elif kind == "move_via":
             flat += _resolve_move_via(bg, op)
         elif kind == "set_end":
@@ -716,6 +747,19 @@ def _check_set_point(bg, op: dict) -> None:
     if trk is not None and not _straight(trk):
         raise CheckError(f"set_point: {u} is an arc - set_point moves "
                          "straight tracks only; rip the arc and add it again")
+
+
+def _resolve_zone_islands(bg, op: dict) -> list[dict]:
+    """One worker op per zone the op names; a teardrop is no pour."""
+    zones = [z for z in bg.zones_of() if z.uuid and not z.teardrop and (
+        z.uuid == op["uuid"] if "uuid" in op
+        else z.net == op["net"] and op["layer"] in z.layers)]
+    if not zones:
+        raise CheckError("set_zone_islands: no pour " + (
+            op["uuid"] if "uuid" in op
+            else f"of {op['net']} on {op['layer']}") + " on the board")
+    keep = {k: op[k] for k in ("op", "mode", "min_area_mm2") if k in op}
+    return [{**keep, "uuid": z.uuid} for z in zones]
 
 
 def _resolve_move_via(bg, op: dict) -> list[dict]:
@@ -979,6 +1023,8 @@ def _verify(staged: Path, ops: list[dict]) -> list[str]:
         op["op"] == "add_via" and "teardrops" in op for op in ops) else {}
     left = _drop_vertices(text) if any(
         op["op"] == "remove_teardrop" for op in ops) else set()
+    islands = _zone_islands(text) if any(
+        op["op"] == "set_zone_islands" for op in ops) else {}
     problems = []
     for i, op in enumerate(ops):
         kind = op["op"]
@@ -1074,6 +1120,14 @@ def _verify(staged: Path, ops: list[dict]) -> list[str]:
             elif got != (op["filled"], op["filled"]):
                 problems.append(f"ops[{i}]: via {op['uuid']} filling/"
                                 f"capping {got}, not {op['filled']}")
+        elif kind == "set_zone_islands":
+            got = islands.get(op["uuid"])
+            want = (ISLAND_MODES[op["mode"]], op.get("min_area_mm2"))
+            if got is None or got[0] != want[0] or (
+                    want[1] is not None
+                    and abs((got[1] or 0) - want[1]) > 1e-3):
+                problems.append(f"ops[{i}]: zone {op['uuid']} island removal "
+                                f"{got}, not {want}")
         elif kind == "rename_net":
             left = (len(bg.tracks_of(net=op["from"]))
                     + len(bg.vias_of(net=op["from"]))
@@ -1101,6 +1155,28 @@ def _via_teardrops(text: str) -> dict:
     """uuid -> teardroplib.params_of per via of the saved board."""
     import sexpdata
     return tdl.via_params(sexpdata.loads(text))
+
+
+def _zone_islands(text: str) -> dict:
+    """uuid -> (island removal mode, its area in mm2 or None) per zone. The
+    file leaves the mode out for always, KiCad's default."""
+    import sexpdata
+
+    def sub(node, name):
+        return next((x for x in node[1:] if isinstance(x, list) and x
+                     and str(x[0]) == name), None)
+
+    out = {}
+    for z in sexpdata.loads(text):
+        if not (isinstance(z, list) and z and str(z[0]) == "zone"):
+            continue
+        uid, fill = sub(z, "uuid"), sub(z, "fill")
+        mode = fill and sub(fill, "island_removal_mode")
+        area = fill and sub(fill, "island_area_min")
+        if uid:
+            out[str(uid[1])] = (int(mode[1]) if mode else 0,
+                                float(area[1]) if area else None)
+    return out
 
 
 def _via_fills(pcb: Path) -> dict:
@@ -1216,14 +1292,14 @@ def apply_ops(pcb: Path, ops: list[dict], *, refill: bool = False,
         if problems:
             raise CheckError("post-apply verify failed (rolled back): "
                              + "; ".join(problems[:10]))
-        if refill and flat:
+        if refill:       # with nothing to change too: it was asked for
             drc = _refill(cli, pcb, staged)
             if report is not None:
                 report["drc"] = {
                     "counts": drc.get("counts"),
                     "track_width": [v for v in drc.get("violations", [])
                                     if v.get("check") == "track_width"]}
-        if flat:
+        if flat or refill:
             os.replace(staged, pcb)
         out = [_fold(op, [worker[j] for j in span], [flat[j] for j in span])
                for op, span in zip(ops, spans)]
@@ -1243,6 +1319,11 @@ def apply_ops(pcb: Path, ops: list[dict], *, refill: bool = False,
 
 def _fold(op: dict, results: list[dict], flat: list[dict]) -> dict:
     """One input op's result from the worker results it expanded into."""
+    if op["op"] == "set_zone_islands":
+        return {"op": op["op"], "count": len(results),
+                "status": "changed" if any(
+                    r["status"] == "changed" for r in results) else "exists",
+                "uuids": [f["uuid"] for f in flat]}
     if op["op"] in OP_FIELDS or op["op"] == "rename_net":
         return results[0]
     out = {"op": op["op"], "count": len(results),
@@ -1333,8 +1414,10 @@ def _refill(cli, pcb: Path, staged: Path) -> dict:
         raise CheckError(f"zone refill failed (rolled back): {e}") from e
 
 
-def load_ops(ops_file: str | None, inline: list[str]) -> list[dict]:
-    """--ops FILE and/or --op JSON (repeatable) -> validated op list."""
+def load_ops(ops_file: str | None, inline: list[str],
+             refill: bool = False) -> list[dict]:
+    """--ops FILE and/or --op JSON (repeatable) -> validated op list; [] for
+    a refill with neither."""
     ops: list = []
     if ops_file:
         doc = checklib.load_json(ops_file, "ops file")
@@ -1350,7 +1433,10 @@ def load_ops(ops_file: str | None, inline: list[str]) -> list[dict]:
             raise CheckError(f"--op is not JSON: {e}") from e
         ops += op if isinstance(op, list) else [op]
     if not ops_file and not inline:
-        raise CheckError("give --ops FILE or one or more --op JSON")
+        if refill:
+            return []
+        raise CheckError("give --ops FILE or one or more --op JSON (or "
+                         "--refill alone, to refill the zones)")
     return validate_ops({"version": 1, "ops": ops})
 
 
@@ -1361,14 +1447,15 @@ def run(argv: list[str] | None = None):
     ap.add_argument("--op", action="append", default=[],
                     help="one op (or a list) as JSON; repeatable")
     ap.add_argument("--refill", action="store_true",
-                    help="refill zones on the staged copy before the swap")
+                    help="refill zones on the staged copy before the swap; "
+                         "with no --ops and no --op, only refill them")
     ap.add_argument("--allow-under-rule", action="store_true",
                     help="list a track under its net's .kicad_dru width "
                          "rule in the report instead of refusing the run")
     ap.add_argument("--out-report", default=None)
     args = ap.parse_args(argv)
 
-    ops = load_ops(args.ops, args.op)
+    ops = load_ops(args.ops, args.op, args.refill)
     extra: dict = {}
     results = apply_ops(Path(args.pcb), ops, refill=args.refill,
                         width_rules="warn" if args.allow_under_rule

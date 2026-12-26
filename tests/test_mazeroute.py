@@ -168,9 +168,102 @@ def test_reroute_keep_and_one_layer_refuse():
     with pytest.raises(CheckError):
         mazeroute.Router(_bg("reroute")).reroute(
             "A", [14, 14, 16, 16], "A1.1", "A2.1", keep={"B"})
-    with pytest.raises(CheckError):
-        mazeroute.Router(_bg("reroute"), layers=["F.Cu"]).reroute(
-            "A", [14, 14, 16, 16], "A1.1", "A2.1")
+    # on one layer B's only way back is round the end of A: through the gap
+    # between A2 and the wall behind it, which only the whole board shows
+    bg = _bg("reroute")
+    r = mazeroute.Router(bg, layers=["F.Cu"])
+    _, ops, _ = r.reroute("A", [14, 14, 16, 16], "A1.1", "A2.1")
+    assert _gap(ops, r.rules) >= -1e-6 and _off_others(bg, ops) >= 0.15
+    assert max(x for o in _tracks(ops, "B") for x, _ in (o["end"],)) > 27
+    r = mazeroute.Router(bg, layers=["F.Cu"])
+    r.wide_left = 0
+    with pytest.raises(CheckError, match="searches is used up"):
+        r.reroute("A", [14, 14, 16, 16], "A1.1", "A2.1")
+
+
+# ------------------------------------- far detours and why not (#1960)
+
+def _off_others(bg, ops):
+    """The least gap between the added copper and the board's of other
+    nets, tracks on their layer and vias on every layer. B's own track in
+    the reroute board is the one that was ripped."""
+    worst = float("inf")
+    for o in ops:
+        shape = Point(o["at"]).buffer(o["size"] / 2) if o["op"] == "add_via" \
+            else LineString([o["start"], o["end"]]).buffer(o["width"] / 2)
+        for ly in [o["layer"]] if "layer" in o else ["F.Cu", "B.Cu"]:
+            for c in [*bg.tracks_of(layer=ly), *bg.vias_of(layer=ly),
+                      *bg.pads_of(layer=ly)]:
+                if c.net != o["net"] and getattr(c, "uuid", "") != B_TRACK:
+                    worst = min(worst, shape.distance(c.poly))
+    return worst
+
+
+def _wall(k, x1, y1, x2, y2, w=0.5, layers=("F.Cu", "B.Cu")):
+    import make_fixture as mf
+    return "".join(mf.seg(x1, y1, x2, y2, w, ly, "GND",
+                          f"00000000-0000-0000-0000-000000{ly[0]}{k:05d}")
+                   for ly in layers)
+
+
+def _two_pads(tmp_path, walls, name="far"):
+    """40 x 40, A1 (12, 8) and A2 (18, 8), and walls."""
+    import make_fixture as mf
+    return mf.write(tmp_path / f"{name}.kicad_pcb", mf.pad("A1", 12, 8, "A")
+                    + mf.pad("A2", 18, 8, "A") + walls, 40, 40)
+
+
+# from the bottom edge to y=33 on both layers: the way round is 25 mm off,
+# past the second window (7.5 mm)
+FAR = (15, 0.1, 15, 33)
+
+
+def test_route_finds_a_way_round_outside_both_windows(tmp_path, mf_path):
+    bg = geom.BoardGeom.from_file(_two_pads(tmp_path, _wall(1, *FAR)))
+    r = mazeroute.Router(bg)
+    ops = r.route("A", "A1.1", "A2.1")
+    assert max(o["end"][1] for o in _tracks(ops)) > 33
+    assert _off_others(bg, ops) >= 0.15
+    assert len(r.islands("A")) == 1
+    # its share of whole-board searches used up, it says that instead
+    r = mazeroute.Router(bg)
+    r.wide_left = 0
+    with pytest.raises(CheckError, match="the whole board: not searched"):
+        r.route("A", "A1.1", "A2.1")
+    # and a router whose pitch makes too many cells takes a coarser one
+    r = mazeroute.Router(bg)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(mazeroute, "WIDE_CELLS", 400_000)
+        ops = r.route("A", "A1.1", "A2.1")
+        assert _off_others(bg, ops) >= 0.15
+        mp.setattr(mazeroute, "WIDE_CELLS", 100_000)
+        with pytest.raises(CheckError, match="too many cells"):
+            mazeroute.Router(bg).route("A", "A1.1", "A2.1")
+
+
+def _why(tmp_path, walls, **kw):
+    bg = geom.BoardGeom.from_file(_two_pads(tmp_path, walls))
+    with pytest.raises(CheckError) as e:
+        mazeroute.Router(bg, **kw).route("A", "A1.1", "A2.1")
+    return str(e.value)
+
+
+def test_no_path_tells_a_shut_in_pad_from_a_blocked_way(tmp_path, mf_path):
+    """The same two pads: A1 boxed in 0.3 mm off its edges on its own layer,
+    or free to leave with a wall across the board."""
+    boxed = "".join(_wall(k, *s, w=0.2, layers=("F.Cu",)) for k, s in enumerate(
+        [(11.1, 7.1, 12.9, 7.1), (12.9, 7.1, 12.9, 8.9),
+         (12.9, 8.9, 11.1, 8.9), (11.1, 8.9, 11.1, 7.1)]))
+    msg = _why(tmp_path, boxed)
+    assert "A1.1 can't get out on any layer" in msg and "GND on F.Cu" in msg
+    assert "no room for a via" in msg and "move the part" in msg
+    assert "A2.1 can't" not in msg and "whole board" not in msg
+
+    msg = _why(tmp_path, _wall(1, 15, 0.1, 15, 39.9))
+    assert "both ends get out" in msg and "can't get out" not in msg
+    assert "GND" in msg.split("blocked: by")[1].split(" on F.Cu")[0]
+    assert "on B.Cu" in msg and "move the part" not in msg
+    assert "the whole board at 0.05 mm: no path" in msg
 
 
 _B_SIZED = {
@@ -253,11 +346,14 @@ def test_a_teardrop_is_no_pour_so_reroute_still_rips_its_net(tmp_path,
             r.reroute("A", [14, 14, 16, 16], "A1.1", "A2.1")
 
 
-def test_reroute_that_fails_leaves_the_board_byte_identical(tmp_path):
-    """The router fails in resolve_ops, before KiCad is started."""
+def test_reroute_that_fails_leaves_the_board_byte_identical(
+        tmp_path, monkeypatch):
+    """The router fails in resolve_ops, before KiCad is started. With no
+    whole-board search B has no way back on one layer."""
+    monkeypatch.setattr(mazeroute, "WIDE_TOTAL", 0)
     pcb = _board(tmp_path, "reroute")
     raw = pcb.read_bytes()
-    with pytest.raises(CheckError):
+    with pytest.raises(CheckError, match="no path"):
         route_edit.apply_ops(pcb, route_edit.validate_ops({"version": 1, "ops": [
             {"op": "reroute", "net": "A", "region": [14, 14, 16, 16],
              "from": "A1.1", "to": "A2.1", "layers": ["F.Cu"]}]}))
@@ -1043,6 +1139,21 @@ def test_live_route_group_drc_clean(kicad, tmp_path):
         json.dumps({"op": "route_group", "jobs": ABC, "layers": ["F.Cu"]})])
     assert payload["results"][0]["status"] == "added"
     assert _signal_drc(kicad, pcb) == []
+
+
+def test_live_far_route_drc_clean(kicad, tmp_path, mf_path):
+    """The whole-board search's route, at its coarser pitch too, against
+    KiCad's own clearance check."""
+    for cells in (None, 400_000):
+        home = tmp_path / str(cells)
+        home.mkdir()
+        pcb = _two_pads(home, _wall(1, *FAR))
+        with pytest.MonkeyPatch.context() as mp:
+            if cells:
+                mp.setattr(mazeroute, "WIDE_CELLS", cells)
+            route_edit.run(["--pcb", str(pcb), "--op", json.dumps(
+                {"op": "route", "net": "A", "from": "A1.1", "to": "A2.1"})])
+        assert _signal_drc(kicad, pcb) == []
 
 
 def test_live_reroute_drc_clean(kicad, tmp_path):
