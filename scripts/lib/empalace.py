@@ -116,10 +116,16 @@ def mesh_spec(geo, ports, f_max, *, feed_len=None, refine=1.0, **deck_kw) -> tup
         dn = min([zsig - z for z in others if z < zsig], default=abs(zsig - zref))
         mx = min([abs(zsig - zref) / 2] + [g / 2 for g in gaps])
         v_pts, i_pts = [], []
-        step_v = abs(zsig - zref) / 2
+        # an inner strip is read to both planes, weighed as the FDTD deck weighs
+        # them: read to one, a wave between the planes counts as the line's
+        ends = [(zref, 1 - w.get("other_weight", 0))]
+        if "other_ref" in w:
+            ends.append((st.z[w["other_ref"]], w["other_weight"]))
         for q in qs:
             xy = at(q, p.across)
-            v_pts.append(_segments([*xy, zsig], [*xy, zref], step_v))
+            v_pts.append([(pt, wt * abs(zsig - z) / 2 * (share if z > zsig else -share))
+                          for z, share in ends
+                          for pt, wt in _segments([*xy, zsig], [*xy, z], abs(zsig - z) / 2)])
         for q in qi:
             corners = [[*at(q, p.lo - mx), zsig - dn / 2], [*at(q, p.hi + mx), zsig - dn / 2],
                        [*at(q, p.hi + mx), zsig + up / 2], [*at(q, p.lo - mx), zsig + up / 2]]
@@ -130,8 +136,7 @@ def mesh_spec(geo, ports, f_max, *, feed_len=None, refine=1.0, **deck_kw) -> tup
                 loop += [(pt, wt * math.dist(s, e) / max(1, math.ceil(math.dist(s, e) / step)), n)
                          for pt, wt in _segments(s, e, step)]
             i_pts.append(loop)
-        pdata.append({"v": v_pts, "i": i_pts, "zdir": 1.0 if zref > zsig else -1.0, "L": abs(zsig - zref),
-                      "step": step_v})
+        pdata.append({"v": v_pts, "i": i_pts})
     for z, g in sorted(per_z.items()):
         if floor == "pec" and abs(z - zbot) < 1e-9:
             continue
@@ -176,7 +181,7 @@ def probe_list(pinfo) -> tuple[list[dict], list]:
         plist.append({"Index": len(plist) + 1, "Center": [round(v, 7) for v in pt]})
         return len(plist)
     for pd in pinfo["ports"]:
-        us = [[(add(pt), w * pd["step"] * pd["zdir"], 2) for pt, w in col] for col in pd["v"]]
+        us = [[(add(pt), w, 2) for pt, w in col] for col in pd["v"]]
         ii = []
         for loop in pd["i"]:
             terms_i = []
@@ -341,8 +346,8 @@ def read_port_s(path: Path, excite: int, n: int) -> list[list[complex]]:
 
 def feed_reads(pdir: Path, terms, freqs) -> list[tuple[list, list]]:
     """Each port's (three voltages, two currents) per frequency, the same shape
-    as emboard.read_feed's: V from E up the column (strip to reference), I from
-    H around the strip."""
+    as emboard.read_feed's: V from E up the column (strip to its reference; an
+    inner strip to both planes, weighed), I from H around the strip."""
     import numpy as np
     fe, E = read_probes(pdir / "probe-E.csv")
     fb, B = read_probes(pdir / "probe-B.csv")
