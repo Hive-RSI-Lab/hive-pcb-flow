@@ -212,6 +212,13 @@ What moved where:
   from the staged `.kicad_pro` (`scripts/route_critical.py` `hole_floor`,
   `tests/test_krt_npth_floor.py`). KRT 0.24.x reads the rule from the
   board's `.kicad_pro` itself; offer 0.19's fix only if that line is kept.
+- KRT 0.24.x keeps a power track sqrt(2) times its extra half-width away from
+  other copper, for its 45-degree moves (KRT #505,
+  `routing_config._snap_to_lattice_reach`); 0.19.0 did not. On a straight run
+  that refuses legal room: a 2.7 mm track 0.35 mm from a GND via (0.152
+  asked) found no route, and KRT's rescue then drew it at the `.kicad_dru`
+  minimum, 1.8 mm, which `check_current`'s `etch_derated_track` warns about
+  (#2091). KRT prints "Power widths: ... under the requested" when it does.
 - `scripts/check_thermal.py` holds an entry's `min_vias` on every part,
   rated and datasheet-theta ones too, not only where the copper estimate
   already wanted vias, and on 4+ layers credits the inner planes only to a

@@ -2361,15 +2361,24 @@ def track_leaf_bound(bg: geom.BoardGeom, sides: list | None):
     return best
 
 
-def _item_graph(bg: geom.BoardGeom, net: str):
+def _item_graph(bg: geom.BoardGeom, net: str, trim: bool = False):
     """The net's copper as items (each track, pad, via and fill part), with
     an edge where two items share a layer and their copper touches (within
     TOUCH_MM: a cap that only meets a pad's edge still joins it); a via's
-    or plated pad's barrel is the item itself, on all its layers. Returns
-    (items, adj [set of neighbour indices], refs [pad ref or None])."""
-    items: list = []                  # (layers, poly, ref)
+    or plated pad's barrel is the item itself, on all its layers. `trim`
+    takes each track without the part inside the net's own pads, so two
+    tracks that meet only inside a pad join through the pad. Returns
+    (items [layers, poly, ref, object], adj [set of neighbour indices])."""
+    items: list = []                  # (layers, poly, ref, object)
     for t in bg.tracks_of(net):
-        items.append(((t.layer,), t.poly, None, t))
+        poly = t.poly
+        if trim:
+            poly = poly.difference(geom._union(
+                [p.poly for p in bg.pads_of(net, t.layer)
+                 if p.poly.intersects(poly)]))
+            if poly.is_empty:
+                continue
+        items.append(((t.layer,), poly, None, t))
     for p in bg.pads_of(net):
         items.append((tuple(p.layers), p.poly, p.ref, p))
     for v in bg.vias_of(net):
@@ -2577,7 +2586,7 @@ def grid_bound(bg: geom.BoardGeom, net: str, budget: float, tracks: list,
 
 
 def block_sides(bg: geom.BoardGeom, net: str, track, sources,
-                cache: dict | None = None):
+                cache: dict | None = None, trim: bool = False):
     """track_sides from the block-cut tree of the net's item overlap graph
     (#1168), for when the end-cap test can't split the copper: a track
     shorter than it is wide whose end cap reaches the far pad, or a far
@@ -2596,14 +2605,16 @@ def block_sides(bg: geom.BoardGeom, net: str, track, sources,
     With no feed at all, the worst case is the smallest port feeding the
     rest. Returns [refs of the ports past the feed], or None. A genuine loop
     back to the source copper keeps the track in the source's block, so it
-    is not bounded here."""
-    if cache is not None and "g" in cache:
-        items, adj, blocks, cuts = cache["g"]
+    is not bounded here. `trim`: tracks end at the pads they run into
+    (#2091: a sense line's last 0.14 mm on a pad also met the rail's wide
+    track there, so the rail and the capacitor read as two unknown ports)."""
+    if cache is not None and trim in cache:
+        items, adj, blocks, cuts = cache[trim]
     else:
-        items, adj = _item_graph(bg, net)
+        items, adj = _item_graph(bg, net, trim)
         blocks, cuts = _blocks(adj)
         if cache is not None:
-            cache["g"] = (items, adj, blocks, cuts)
+            cache[trim] = (items, adj, blocks, cuts)
     me = next((i for i, it in enumerate(items) if it[3] is track), None)
     if me is None or not adj[me]:
         return None
@@ -3213,7 +3224,8 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
                 leaf = behind_bridge(bg, net, g, bridges, edge_of[id(t)], t)
             if leaf is None and sides is None:
                 # #1168: the end-cap split can't cut it; the block-cut tree can
-                sides = block_sides(bg, net, t, sources, block_cache)
+                sides = block_sides(bg, net, t, sources, block_cache) or \
+                    block_sides(bg, net, t, sources, block_cache, trim=True)
                 leaf = track_leaf_bound(bg, sides)
             if leaf is None or leaf[0] >= v["current_a"]:
                 mid = t.shape.interpolate(0.5, normalized=True).coords[0]
