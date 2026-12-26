@@ -14,7 +14,8 @@ reads the board), run side by side through eng.sim.bench, and land in
 
     {"schema": "pcb-flow/sim-blocks/1", "status": "pass" | "finding",
      (a check that could not be judged, a varied point that did not run,
-     is a finding with "unjudged": true)
+     is a finding with "unjudged": true; so is a board with blocks and none
+     of them judged, say as nobody declared their input rail)
      "coverage": {"blocks", "simulated", "judged", "skipped", "ratio"},
      (a block that ran with nothing to judge, or with a bound that
      straddled its range and no finding, is "reported"; it counts as
@@ -1511,15 +1512,16 @@ def run(a) -> tuple[dict, str | None]:
     done = sum(1 for r in blocks if r.get("status") in
                ("pass", "finding", "unjudged", "reported"))
     judged = sum(1 for r in blocks if _judged(r))
-    if blocks and not judged and not findings:
-        # benches ran, none judged a bound: nothing passed either
-        findings.append({"block": None, "kind": None, "measure": None,
-                         "unjudged": True,
-                         "why": f"{len(blocks)} block(s) simulated and none "
-                                "judged: read reported and skipped before "
-                                "calling it a pass"})
     total = len(blocks) + sum(1 for s_ in skipped
                               if not s_.get("simulated"))
+    if total and not judged and not findings:
+        # none judged a bound, or none could run at all (an input rail
+        # nobody declared): nothing passed either
+        findings.append({"block": None, "kind": None, "measure": None,
+                         "unjudged": True,
+                         "why": f"{total} block(s) found, {len(blocks)} "
+                                "simulated and none judged: read reported "
+                                "and skipped before calling it a pass"})
     rep = {"script": SCRIPT, "schema": SCHEMA,
            "status": "finding" if findings else "pass",
            "input": {k: str(v) if v else None for k, v in inp.items()},

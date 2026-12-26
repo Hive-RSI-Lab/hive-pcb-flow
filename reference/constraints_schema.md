@@ -636,6 +636,8 @@ Consumers per key (script -> phase):
   // layer under the part, below the fab's outer floor (dfm_release flags it).
   // pads_only: just the part's own pads (fanout tracks keep the net-wide
   // rule too).
+  // rules_gen names each part whose own pads break an HV rule and that has no
+  // entry here, or one its pads can't meet (hv_unmeetable_at_pads).
   "package_ratings": [{"ref": "U2", "clearance_mm": 0.1, "layer": "F.Cu",
                        "why": "LM5069 VIN pin, 0.5 mm pitch"}],
 
