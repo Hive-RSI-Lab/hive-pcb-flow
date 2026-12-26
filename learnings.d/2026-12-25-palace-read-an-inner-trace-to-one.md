@@ -5,9 +5,15 @@ and no material on the board is above 4.31. A finer mesh around the trace
 hardly moved it. The FDTD deck reads an inner strip's voltage to both planes and
 weighs the two, because a wave that runs between the planes cancels in that sum.
 The Palace reader took the same probe planes but measured to one plane, so that
-wave was counted as part of the trace's own. On the trace alone, one solve read
-both ways, the part of the voltage no wave on the trace explains fell from 2.0 %
-to 0.15 % at 30 GHz, and the constant stopped drifting with frequency.
+wave was counted as part of the trace's own. One solve of the board read both
+ways: the part of the voltage no wave on the trace explains fell from 0.46 % to
+0.10 % rms over 5 to 30 GHz, and the mean constant from 4.48 to 4.23. The weight
+that fits that solve best is 0.385; the deck's formula gives 0.407. On the trace
+alone the same change took that part from 2.0 % to 0.15 % at 30 GHz.
+
+Not cured: with one end driven, the board's fitted constant still swings from
+3.9 to 4.4 over frequency, and its impedance reads 2.6 % low. On the trace alone
+smaller elements at its edges halved that second error.
 
 Lesson: when two solvers disagree, compare how each one reads its fields before
 you refine a mesh. A line constant outside what its materials allow points at
