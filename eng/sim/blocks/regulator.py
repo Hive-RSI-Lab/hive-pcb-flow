@@ -23,9 +23,10 @@ p keys (SI units; * = required):
     ugf         LDO: the loop's unity-gain frequency, Hz (300e3, generic:
                 the step's dip goes as about 1/ugf, down to about ESR times
                 the step when the edge is faster than the loop)
-    step_sheet  LDO: what the part's own data sheet measured on a load step,
+    step_sheet  what the part's own data sheet measured on a load step,
                 {"step_dip": words, "step_ovs": words}: said beside the
-                bench's number, never used in it
+                bench's number, or in "not_checked" where it gives none,
+                never used in it
     vref        feedback reference (0.8, assumed for a fixed-output part);
                 vref_tol; rtop / rbot the divider (from vout/vref when
                 absent: a fixed part's internal divider); r_tol (0.01)
@@ -549,11 +550,12 @@ def bench(p: dict) -> dict:
     ]
     if other:
         bounds = [b for b in bounds if b["measure"] not in _LOOP_SETS]
+    sheet = p.get("step_sheet") or {}
     for b in bounds:
         b["why"] += _MARGIN.get((top, b["measure"]), "")
+        if said := sheet.get(b["measure"]):
+            b["why"] += f"; {said}"
         if top == "ldo" and b["measure"] in ("step_dip", "step_ovs"):
-            if said := (p.get("step_sheet") or {}).get(b["measure"]):
-                b["why"] += f"; {said}"
             b["no_pass"] = ("the model's LDO load step is not proven (on nine "
                             "measured parts the real one was from a fifteenth "
                             "of it to 21 times it): use the load-step plot in "
@@ -608,6 +610,8 @@ def bench(p: dict) -> dict:
              "post": [{"loop": {"ret": "v(out)", "inj": "v(fbt)"},
                        "name": "loop"}]})
     why = f"not checked, the block has no such mode ({other})"
+    whys = {"load step": "; ".join(
+        [why, *(f"{m[5:]}: {w}" for m, w in sheet.items())])}
     return {
         "id": p.get("id", f"{p.get('ref', 'U?')}:regulator"),
         "kind": "regulator",
@@ -616,6 +620,6 @@ def bench(p: dict) -> dict:
         "tolerance": p.get("tolerance", {"analysis": "wca"}),
         "bounds": bounds, "models": models, "assumed": d.assumed,
         "missing": missing,
-        **({"not_checked": [{"what": w, "why": why} for w in (
+        **({"not_checked": [{"what": w, "why": whys.get(w, why)} for w in (
             "load step", "loop", "start-up overshoot")]} if other else {}),
     }
