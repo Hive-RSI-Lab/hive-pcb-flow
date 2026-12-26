@@ -104,8 +104,10 @@ RAMP_A = {
     "TPS57114": (8.56, "TPS54388-Q1"),
 }
 # What eng/sim/MEASURED.md asks for on top of a pass, said beside the check;
-# WANT_BUCK_PM is where a pass counts as thin.
+# WANT_BUCK_PM and a limit over BOOST_STEP are where a pass counts as thin.
 WANT_BUCK_PM = 90
+# A boost's load step, real over predicted, was up to 1.52 on five boards.
+BOOST_STEP = 1.6
 _OWN_LOOP = ("the bench designed this compensation (rc and cc not given), so "
              "the margin is its own design's, not the board's: give rc, cc, "
              "chf and gm from the sheet and the schematic, or measure the "
@@ -123,11 +125,16 @@ _ESR_SETS = ("step_dip", "step_ovs", "loop_pm_deg")
 # dips under 5 % more on a buck, a boost and an LDO; at 3 it is up to 18 %.
 FAST_EDGE = 1.2
 _LDO_STEP = "; the LDO's step missed its measurement: measure it"
+_BOOST_STEP = ("; the real step was 1.5 times the model's on one of five "
+               f"measured boosts: want the limit {BOOST_STEP:g} times over it")
 _MARGIN = {
     ("buck", "loop_pm_deg"): "; read up to 45 deg high on measured boards, "
                              "19 with the chip's own slope ramp: want 90",
     ("boost", "loop_pm_deg"): "; the boost loop missed its measurement by "
-                              "47 deg on one of three boards: measure it",
+                              "24 to 47 deg on two of four boards, both "
+                              "TPS55340: measure it",
+    ("boost", "step_dip"): _BOOST_STEP,
+    ("boost", "step_ovs"): _BOOST_STEP,
     ("ldo", "step_dip"): _LDO_STEP,
     ("ldo", "step_ovs"): _LDO_STEP,
 }
@@ -563,9 +570,12 @@ def bench(p: dict) -> dict:
         elif top == "buck" and b["measure"] == "loop_pm_deg":
             b["want"] = {"min": WANT_BUCK_PM}
         elif top == "boost" and b["measure"] == "loop_pm_deg":
-            b["no_pass"] = ("the model's boost loop is not proven (47 deg "
-                            "and 2.2 times in crossover off on one of three "
-                            "measured boards): measure the loop")
+            b["no_pass"] = ("the model's boost loop is not proven (24 to 47 "
+                            "deg too low and 1.4 to 2.2 times too fast on two "
+                            "of four measured boards, both TPS55340): measure "
+                            "the loop")
+        elif top == "boost" and b["measure"] in ("step_dip", "step_ovs"):
+            b["want"] = {"max": f"({dv})/{BOOST_STEP:g}"}
         if top != "ldo" and own_loop and b["measure"] == "loop_pm_deg":
             # neither a finding nor a pass
             b["report"] = b["no_pass"] = _OWN_LOOP

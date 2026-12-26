@@ -1,6 +1,6 @@
 # How far the simulator is from a real circuit
 
-Forty-six circuits that TI, Renesas, Diodes and Silergy measured and published, predicted by
+Forty-seven circuits that TI, Renesas, Diodes and Silergy measured and published, predicted by
 this engine from the schematic alone. (Two more cases have no plot that counts: the TPS54623's guide
 prints another chip's, and the AP63203's doesn't fit its own caption.) We have not measured any of them ourselves.
 The allowed errors (`cases/allowed.yaml`) were committed first, then the
@@ -24,10 +24,10 @@ whether a fast buck does ("Two fast bucks").
 | Buck load-step dip, with the board's own `rc`, `cc` and `gm` | within 23 % on three of four when the load edge is known, and the overshoot within 29 %; twice too deep on the fourth, whose real step was slower than its text says | 30 %, and enter the real edge (`slew`; the report warns when it is left out) |
 | Buck load-step dip with the loop drawn in the chip's data sheet, as a `sim_blocks.py` report has it for the AP6320x and AP6335x | two chips of one maker: the dip 9 and 36 % too deep, the overshoot 7 % too small and 9 % too deep (next section) | 40 %, and measure the step. It is still a guess for another maker's chip. Where the sheet prints no `gm` the report says 200 uA/V was taken, and the dip goes as about 1/`gm` |
 | Buck load-step dip without any of these, as in a `sim_blocks.py` report on every other buck | on four chips of ours: 24 % too deep on one, less than half the real dip on one, 3 to 9 times too deep on two (next section). On a sister of one of them the dip was right and the overshoot a third too small, and a second board with another had no dip at all where the block gives 256 mV ("Two fast bucks") | don't use it: measure the step. A report lists it as undecided, and gives no number at all for a chip it knows isn't peak current mode. For the SY8089A1 and the TPS563201 it says what their own sheets measured |
-| Boost loop | right on two boards of three: phase margin within 4 deg, gain margin within 3 dB, crossover 8 and 15 % low, and 44 % high once at a low input. On the third, crossover up to 2.2 times too high and phase margin 47 deg too low, for no known reason (see the boost section) | measure the loop. A report never passes a boost's phase margin; one under the floor is still a finding |
-| Boost load-step dip | within 15 % on three, about 4 times too deep on the fourth | too deep is the safe side, but don't size from it |
+| Boost loop | right on two boards of four: phase margin within 4 deg, gain margin within 3 dB, crossover 8 and 15 % low, and 44 % high once at a low input. The other two both carry the TPS55340: crossover 1.4 to 2.2 times too high and phase margin 24 to 47 deg too low (see the boost section) | measure the loop. A report never passes a boost's phase margin; one under the floor is still a finding, but on a TPS55340 the real margin is likely higher |
+| Boost load-step dip | within 15 % on three boards and about 4 times too deep on the fourth. On the fifth, a TPS55340, the real dip was 1.4 to 1.5 times the block's and the overshoot 1.3 to 1.4 times | keep the limit 1.6 times over the predicted step; a report lists a pass with less under `thin`. Don't size from it |
 | LDO load step | no better than a guess. On nine parts the real number was anywhere from a fifteenth of the block's to 21 times it. With 1 to 10 uF of ceramic on four small parts the block at its assumed 300 kHz is mostly too deep, 2 to 15 times. On the LP2985 it is 3 to 8 times too shallow, and on four bigger parts too shallow as well: 1.1 to 3.7 times on the three a fix was made from, and 5 and 21 times on the fourth (see the two LDO sections) | don't size from it, and don't act on a finding from it before looking at the sheet: use the load-step plot in the part's own data sheet with the nearest output capacitor, step, edge and starting load, then measure the step. A report never passes an LDO's step. A `ugf` read off a sheet's plot didn't make it good enough |
-| Output ripple, without the switching spikes | with the generic DC-bias curve the real one was higher on all seven plots: 1.1 to 1.4 times on three, 1.6 to 2.2 times on three, 5.9 times on the seventh. The makers' curves bring three of them, 1.7, 2.2 and 5.9, to 1.2, 1.5 and 4.8 (see the ripple section). On five chips of ours it was 0.9, 1.0, 1.4, 1.6 and 3.3 times (next section), and 1.5 and 2.4 times on the two last bucks | keep the limit 2.5 times over the predicted ripple, which covers twelve of the fourteen, and measure it. The spikes are not in the number: they made the plots 1.0 to 7 times taller |
+| Output ripple, without the switching spikes | with the generic DC-bias curve the real one was higher on all seven plots: 1.1 to 1.4 times on three, 1.6 to 2.2 times on three, 5.9 times on the seventh. The makers' curves bring three of them, 1.7, 2.2 and 5.9, to 1.2, 1.5 and 4.8 (see the ripple section). On five chips of ours it was 0.9, 1.0, 1.4, 1.6 and 3.3 times (next section), 1.5 and 2.4 times on the two last bucks, and 1.9 times on both plots of a second TPS55340 board | keep the limit 2.5 times over the predicted ripple, which covers fourteen of the sixteen, and measure it. The spikes are not in the number: they made the plots 1.0 to 7 times taller |
 | Soft-start time | within 16 % on seven converters of eight when the chip's own time is entered (`tss`), and 35 % long on the eighth, which starts faster than its sheet's typical time. On a ninth board the input came up slower than the chip starts, and the output followed the input. `sim_blocks.py` takes it from `reference/converter_control.yaml`, which has the bucks on our own boards; a chip that isn't there gets 1 ms, and the report says so. On five eFuse starts: within 11 % on three, 17 % short on one, 30 % long on one whose slew rate came from a table row at another input voltage | 30 %, and take the slew rate at your own input voltage |
 | Inrush into the output capacitors (eFuse, load switch) | five starts on four boards, 0.3 to 55 A, all predicted blind: within 10 % on four, 28 % too low on the fifth, for the same slew rate (see the inrush section) | 40 %. The block has no current limit and does not see the short spike when a live supply is plugged in |
 | Sequencer gap | within 14 %, but it leaves out a converter's own turn-on delay when the spec doesn't give it (60 % short on one gap) | 25 %, and enter each converter's delay (`en.delay`; the report warns when it is left out) |
@@ -479,8 +479,8 @@ block was near the plot, and none crossed its limit.
 
 The averaging is not the cause: both circuits miss together. On the TPS55340
 the loop plot fits half the model's gain, while the load steps on the same board
-fit the full gain, so its two measurements disagree and we can't tell which is
-right. The LM3478 misses the other way: its real loop is stiffer than the model.
+fit the full gain, so its two measurements disagree. A second board with this
+chip, further down, sides with the loop plot. The LM3478 misses the other way: its real loop is stiffer than the model.
 No one correction fits both, so none was made. A third boost, the LM5155 board,
 was then predicted blind: nine of its ten numbers are inside the allowed error,
 phase margins within 3 deg. The tenth is the crossover at 6 V in, 44 % high, and
@@ -500,12 +500,46 @@ numbers are inside.
 | step dip, overshoot | 0.29, 0.29 V | 0.27, 0.26 V |
 | ripple | 0.040 V | 0.065 V |
 
-Four boosts, then. The loop was measured on three of them and is right on two;
-the load step was measured on all four and is right on three. The two far misses
-are the first two boards, they go opposite ways, and neither has a known cause.
-Until one is found, one boost in three can be 47 deg off with nothing in the
-report to warn of it. So a boost's phase margin can still fail a board and never
-pass one.
+Then a second board with the TPS55340, to tell whether the first miss was the
+chip or that board: PMP10486, 1 A at 15 V out, on the same bare board with
+another output capacitor bank and compensation. How the answer would be read was
+written down with the prediction (3583f65f), before its plots were opened. Its
+author had already seen the phase margins, 61 to 62 deg, in a web search. Four
+of its seventeen numbers are inside:
+
+| PMP10486 | Predicted | Measured | With 27.5 mOhm, after the plots |
+|---|---|---|---|
+| crossover at 4.5, 5, 5.5 V in | 7.0, 7.7, 8.4 kHz | 4.2, 5.1, 5.8 kHz | 4.4, 4.9, 5.4 kHz |
+| phase margin | 34, 36, 37 deg | 62, 61, 61 deg | 63, 64, 64 deg |
+| gain margin | 7.5, 8.4, 9.3 dB | 13.0, 12.9, 12.8 dB | 12.7, 13.7, 14.5 dB |
+| dip, from 0.75, 0.5, 0.25 A to 1 A | 59, 116, 171 mV | 90, 172, 246 mV | 73, 145, 215 mV |
+| overshoot, back again | 58, 113, 164 mV | 80, 154, 219 mV | 73, 144, 213 mV |
+| ripple at 4.5, 5.5 V in | 75, 62 mV | 146, 120 mV | 75, 62 mV |
+
+**It is the chip, not that one board.** Both boards miss the same way, and here
+the load steps agree with the loop plot. The real loop is slower and steadier
+than the data sheet's numbers give, and dips deeper. What was looked at:
+
+- The block's loop gain is about 5 dB too high at 5 V in. The resistances it
+  leaves out (inductor, switch, diode) explain about 2 of them.
+- Fitted one at a time, a higher current sense gain follows all three gain curves
+  within 0.3 dB. A lower amp gm or a bigger slope ramp doesn't fit as well.
+- With 27.5 mOhm in place of the sheet's 15, all 15 loop and step numbers of this
+  board are inside. On the first board three of its six loop numbers are then
+  inside, where none was. But its load steps, right at 15, come out 30 to 68 %
+  too deep. Why they disagree with its loop plot is still not known.
+- The sheet warns that its own model stops holding when the slope ramp is far
+  larger than the sensed current's slope. Here it is 24 to 33 times larger.
+
+The block keeps the sheet's 15 mOhm. 27.5 was picked with both boards' plots
+open, and nothing in the sheet explains it. A third board, predicted with both
+values before its plots are opened, would test it.
+
+Five boosts, then. The loop was measured on four of them and is right on two; the
+two misses are the TPS55340. The load step was measured on all five and is right
+on three: on the LM3478 the real one is four times smaller, on PMP10486 up to 1.5
+times larger. So a boost's phase margin can still fail a board and never pass
+one, and its load step needs the limit 1.6 times over the prediction.
 
 ## LDO load step: the fix failed its blind test
 
@@ -634,7 +668,7 @@ After a change that brings numbers closer, run
 `python -m eng.sim.measured accept ID...` to record the new errors; it refuses
 a larger one unless you add `--worse`. A report says the buck,
 boost and LDO notes above beside the check, and `sim_blocks.json` lists under
-`thin` a buck phase margin that passes without it; the limits
+`thin` a buck phase margin or a boost load step that passes without it; the limits
 themselves (45 deg, 5 %) are not raised. A boost's phase margin over the floor
 and an LDO's load step under its limit go under `reported`, not judged. The default sampling Q of 0.45 is a fit to three of these
 bucks, so their phase margins are not a test of it; the tps54340q, tps54361 and
@@ -643,7 +677,7 @@ change `blind` or widen `allowed.yaml`. The plots were read by eye; each
 number's reading error is in its case file, with the link to the source.
 
 <!-- table -->
-96 of 174 numbers are inside their allowed error now; 80 were when predicted blind.
+100 of 191 numbers are inside their allowed error now; 84 were when predicted blind.
 
 | case | number | measured | blind | error | now | error | allowed | |
 |---|---|---|---|---|---|---|---|---|
@@ -794,6 +828,23 @@ number's reading error is in its case file, with the link to the source.
 | tps55340-evm | ovs_5v | 0.74 | 0.7176 | -3 % | 0.7422 | +0 % | ±30 % | ok |
 | tps55340-evm | ripple_12v | 0.192 | 0.1572 | -18 % | 0.1571 | -18 % | ±30 % | ok |
 | tps55340-evm | ripple_5v | 0.148 | 0.1058 | -28 % | 0.1059 | -28 % | ±30 % | ok |
+| tps55340-pmp10486 | fc_4v5 | 4194 | 6992 | +67 % | 6992 | +67 % | ±25 % | MISS |
+| tps55340-pmp10486 | pm_4v5 | 62.2 | 34.18 | -28.0 | 34.18 | -28.0 | ±10.0 | MISS |
+| tps55340-pmp10486 | gm_4v5 | 13 | 7.498 | -5.5 | 7.498 | -5.5 | ±4.0 | MISS |
+| tps55340-pmp10486 | fc_5v | 5086 | 7679 | +51 % | 7679 | +51 % | ±25 % | MISS |
+| tps55340-pmp10486 | pm_5v | 61.2 | 35.73 | -25.5 | 35.73 | -25.5 | ±10.0 | MISS |
+| tps55340-pmp10486 | gm_5v | 12.9 | 8.446 | -4.5 | 8.446 | -4.5 | ±4.0 | MISS |
+| tps55340-pmp10486 | fc_5v5 | 5796 | 8352 | +44 % | 8352 | +44 % | ±25 % | MISS |
+| tps55340-pmp10486 | pm_5v5 | 61.1 | 36.79 | -24.3 | 36.79 | -24.3 | ±10.0 | MISS |
+| tps55340-pmp10486 | gm_5v5 | 12.8 | 9.287 | -3.5 | 9.287 | -3.5 | ±4.0 | ok |
+| tps55340-pmp10486 | dip_0a75 | 0.09 | 0.05936 | -34 % | 0.05936 | -34 % | ±30 % | MISS |
+| tps55340-pmp10486 | ovs_0a75 | 0.08 | 0.05836 | -27 % | 0.05836 | -27 % | ±30 % | ok |
+| tps55340-pmp10486 | dip_0a5 | 0.172 | 0.1163 | -32 % | 0.1163 | -32 % | ±30 % | MISS |
+| tps55340-pmp10486 | ovs_0a5 | 0.154 | 0.1126 | -27 % | 0.1126 | -27 % | ±30 % | ok |
+| tps55340-pmp10486 | dip_0a25 | 0.246 | 0.1708 | -31 % | 0.1708 | -31 % | ±30 % | MISS |
+| tps55340-pmp10486 | ovs_0a25 | 0.219 | 0.1636 | -25 % | 0.1636 | -25 % | ±30 % | ok |
+| tps55340-pmp10486 | ripple_4v5 | 0.146 | 0.07472 | -49 % | 0.07472 | -49 % | ±30 % | MISS |
+| tps55340-pmp10486 | ripple_5v5 | 0.12 | 0.06233 | -48 % | 0.06233 | -48 % | ±30 % | MISS |
 | tps563201-ds | dip | 0.0112 | 0.1017 | +808 % | 0.1017 | +808 % | ±30 % | MISS |
 | tps563201-ds | ovs | 0.014 | 0.1012 | +622 % | 0.1012 | +623 % | ±30 % | MISS |
 | tps563201-ds | ripple | 0.0128 | 0.003877 | -70 % | 0.003876 | -70 % | ±30 % | MISS |
@@ -827,13 +878,13 @@ number's reading error is in its case file, with the link to the source.
 | corner | 4 | 6 % | -9 % | 6 % | -9 % |
 | gain | 5 | 0.1 dB | +0.1 dB | 0.1 dB | +0.1 dB |
 | i_inrush | 5 | 5 % | -28 % | 5 % | -28 % |
-| loop_fc | 19 | 35 % | +120 % | 15 % | +120 % |
-| loop_gm | 14 | 2.9 dB | +9.2 dB | 4.8 dB | +17.2 dB |
-| loop_pm | 19 | 13.0 deg | -47.4 deg | 4.0 deg | -47.4 deg |
+| loop_fc | 22 | 42 % | +120 % | 17 % | +120 % |
+| loop_gm | 17 | 3.4 dB | +9.2 dB | 4.5 dB | +17.2 dB |
+| loop_pm | 22 | 14.7 deg | -47.4 deg | 4.7 deg | -47.4 deg |
 | noise | 1 | 69 % | -69 % | 8 % | -8 % |
 | peaking | 1 | 0.1 dB | -0.1 dB | 0.1 dB | -0.1 dB |
-| ripple | 14 | 34 % | -83 % | 31 % | -79 % |
-| step_dv | 69 | 86 % | +1430 % | 66 % | +1430 % |
+| ripple | 16 | 38 % | -83 % | 33 % | -79 % |
+| step_dv | 75 | 72 % | +1430 % | 57 % | +1430 % |
 | t_gap | 3 | 14 % | -60 % | 14 % | -60 % |
 | t_start | 14 | 12 % | -77 % | 12 % | -77 % |
 | v_clamp | 2 | 16 % | +20 % | 10 % | +13 % |
@@ -898,7 +949,9 @@ number's reading error is in its case file, with the link to the source.
 - **tps54620-evm** ripple: Not known. The ripple fits 11 mOhm in series with 21 uF; two 100 uF ceramics are fitted, the maker's curves leave 100 uF of them, and the loop crossover on the same board asks for about 80. The plot is the clearest of the six, so it is not the reading. The guide's revision list says C8 and C9 were changed, so the board measured may not have carried the parts now listed.
 - **tps54622-evm** fc: the block takes the slope ramp of TI's average model of the TPS54623 now; with the assumed one it was 42.9 kHz, 5 % low (MEASURED.md, the slope ramp).
 - **tps54622-evm** gm: the slope ramp, as for fc: with the assumed one it was 19.2 dB (MEASURED.md, the gain margin).
-- **tps55340-evm** fc_12v, pm_12v, gm_12v, fc_5v, pm_5v, gm_5v: Not the averaging: the same circuit stepped cycle by cycle misses the same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.8 deg, 5.6 dB at 5 V). The plot fits a loop with about half the gain, but this board's own load steps fit the full gain: at half they come out about 40 to 60 % too deep. The two measurements disagree with each other about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. Which is right is not known, so no fix was made and a boost's phase margin never counts as a pass.
+- **tps55340-evm** fc_12v, pm_12v, gm_12v, fc_5v, pm_5v, gm_5v: Not the averaging: the same circuit stepped cycle by cycle misses the same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.8 deg, 5.6 dB at 5 V). The plot fits a loop with about half the gain, but this board's own load steps fit the full gain: at half they come out about 40 to 60 % too deep. The two measurements disagree with each other about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. A second board with this chip (tps55340-pmp10486) misses its loop plot the same way, and there the load steps agree with the plot. So the chip's real loop has less gain; why this board's steps say otherwise is not known.
+- **tps55340-pmp10486** fc_4v5, pm_4v5, gm_4v5, fc_5v, pm_5v, gm_5v, fc_5v5, pm_5v5, dip_0a75, dip_0a5, dip_0a25: The chip. The first TPS55340 board (tps55340-evm) misses its loop plot the same way, and here the load steps agree with the loop plot: the real loop has less gain than the data sheet's numbers give. The parts' resistances, which the block leaves out, explain about 2 of the 5 dB. A current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15 loop and step numbers here inside. It was picked after the plots were read and nobody knows why it would be so, so nothing was changed.
+- **tps55340-pmp10486** ripple_4v5, ripple_5v5: Input, most likely the Oscon capacitor's inductance, which the block does not have: the plot shows a hump in each cycle, as the ceramic and the Oscon would ring. Not checked.
 - **tps563201-ds** dip, ovs: D-CAP2. The chip fires pulses as soon as its output sags; the block's peak current loop, at fsw/10, waits for its error amplifier. The plot's load edge is slower than the block's, about 0.12 A/us, and with it the block still gives 0.080 V.
 - **tps563201-ds** ripple: Not known. The inductor's ripple makes 12.8 mV in about 13 uF, and 43 uF is what the generic curve leaves of the capacitors fitted.
 - **tps563201-pmp21065** ovs: The step starts from no load, where the chip skips pulses and holds its output about 87 mV higher. On the release the output climbs to that level and stays: it is a shift, not a peak. The block has no such state and lets the current run backwards, so its 258 mV is a real peak of a loop at fsw/10. With the plot's own edge, about 0.015 A/us, it gives 74 mV. That is near the 87 by luck, and the row keeps the 1 A/us it was predicted with.

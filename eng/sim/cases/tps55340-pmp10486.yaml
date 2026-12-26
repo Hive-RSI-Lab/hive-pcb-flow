@@ -1,0 +1,351 @@
+id: tps55340-pmp10486
+block: regulator
+title: "TPS55340 boost, 5 V to 15 V, 1 A"
+doc: "TI PMP10486 Rev A test results (TIDUBP0), schematic TIDRLA6, parts TIDRLA7"
+url: https://www.ti.com/lit/pdf/tidubp0
+schematic: "TIDRLA6 (one page), parts TIDRLA7"
+plot: "p3 (ripple), p4 and 5 (load steps), p7 (loop)"
+qualifies: >-
+  Vendor reference design whose test report shows this board on the bench
+  (oscilloscope and loop-analyzer plots); full schematic and parts list from
+  the same design. It is built on the bare board of the TPS55340EVM-017.
+group: hold
+spec:
+  topology: boost
+  vin: 5
+  vout: 15.12
+  iout: 1.0
+  vref: 1.229
+  rtop: 113.05e3
+  rbot: 10.0e3
+  l: 10e-6
+  dcr: 0.030
+  cout: 100e-6
+  esr: 0.024
+  cfast: 7.0e-6
+  fsw: 603e3
+  gm: 360e-6
+  ro_ea: 10e6
+  rc: 10.0e3
+  cc: 0.1e-6
+  chf: 220e-12
+  ri: 0.015
+  ilim: 6.6
+  q_sample: 0.0347
+  cin: 19.5e-6
+notes:
+  - >-
+    Why this board: the first TPS55340 board (tps55340-evm) misses its loop
+    plot by up to 2.2 times in crossover and 47 deg in phase margin, for no
+    known reason. This one has the same chip on the same bare board, with
+    another output capacitor bank and compensation. Every input is entered by
+    the first board's rules.
+  - >-
+    Written before the prediction, how it will be read. If the crossovers are
+    within 25 % and the phase margins within 10 deg, the block is right about
+    this chip and the first board's miss is that board's or its plot's. If the
+    crossovers come out more than 1.5 times too high and the phase margins
+    more than 20 deg too low, the chip does something the block does not.
+    Anything between is no answer.
+  - >-
+    Not fully blind: a web search had shown its author this report's phase
+    margins, 61 to 62 deg over the input range. The crossovers, the load steps
+    and the ripple had not been seen. No input was chosen because of it.
+  - >-
+    cout is the fitted 100 uF 25 V Oscon at its nominal value, with the 24 mohm
+    of the parts list. cfast is the 10 uF 25 V X7R 1210 beside it at 15 V, 0.70
+    left by the repo's generic curve (scripts/lib/mlcc.py bias_fraction,
+    typical, 25 C); cin is 22 uF 16 V at 5 V, 0.886 left.
+  - >-
+    q_sample from the data sheet's slope equations 4 to 6, as on the first
+    board: 0.0326 at 4.5 V in, 0.0347 at 5 V, 0.0366 at 5.5 V.
+  - >-
+    The report does not state the load edge, so slew is the block's default;
+    every other key not given here is a default too. ripple: esr_fast is
+    4 mOhm over the number of output ceramics, as eng/sim/MEASURED.md says to
+    enter it.
+  - >-
+    Not predicted: start-up, as on the other boosts.
+  - >-
+    What the plots said, against the rule above: the phase margins are 24 to 28
+    deg too low, past the 20. The crossovers are 1.67 and 1.51 times too high at
+    4.5 and 5 V in, past the 1.5, and 1.44 times at 5.5 V, just under it. Read
+    as: the chip does something the block does not.
+rows:
+  - key: fc_4v5
+    kind: loop_fc
+    with: {vin: 4.5, q_sample: 0.0326}
+    metric: loop_fc_hz
+    err: 0.66724
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
+    meas: 4194
+    read: 60
+    blind: 6992.4
+    defn: >-
+      0 dB crossover frequency of the measured loop gain, Hz
+  - key: pm_4v5
+    kind: loop_pm
+    with: {vin: 4.5, q_sample: 0.0326}
+    metric: loop_pm_deg
+    err: -28.019
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
+    meas: 62.2
+    read: 1
+    blind: 34.181
+    defn: >-
+      phase margin at that crossover, degrees
+  - key: gm_4v5
+    kind: loop_gm
+    with: {vin: 4.5, q_sample: 0.0326}
+    metric: loop_gm_db
+    err: -5.5024
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
+    meas: 13.0
+    read: 0.5
+    blind: 7.4976
+    defn: >-
+      gain margin where the phase margin reaches zero, dB
+  - key: fc_5v
+    kind: loop_fc
+    metric: loop_fc_hz
+    err: 0.50984
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
+    meas: 5086
+    read: 60
+    blind: 7679.1
+    defn: >-
+      0 dB crossover frequency of the measured loop gain, Hz
+  - key: pm_5v
+    kind: loop_pm
+    metric: loop_pm_deg
+    err: -25.472
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
+    meas: 61.2
+    read: 1
+    blind: 35.728
+    defn: >-
+      phase margin at that crossover, degrees
+  - key: gm_5v
+    kind: loop_gm
+    metric: loop_gm_db
+    err: -4.4542
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
+    meas: 12.9
+    read: 0.5
+    blind: 8.4458
+    defn: >-
+      gain margin where the phase margin reaches zero, dB
+  - key: fc_5v5
+    kind: loop_fc
+    with: {vin: 5.5, q_sample: 0.0366}
+    metric: loop_fc_hz
+    err: 0.44104
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
+    meas: 5796
+    read: 60
+    blind: 8352.3
+    defn: >-
+      0 dB crossover frequency of the measured loop gain, Hz
+  - key: pm_5v5
+    kind: loop_pm
+    with: {vin: 5.5, q_sample: 0.0366}
+    metric: loop_pm_deg
+    err: -24.307
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
+    meas: 61.1
+    read: 1
+    blind: 36.793
+    defn: >-
+      phase margin at that crossover, degrees
+  - key: gm_5v5
+    kind: loop_gm
+    with: {vin: 5.5, q_sample: 0.0366}
+    metric: loop_gm_db
+    err: -3.5132
+    meas: 12.8
+    read: 0.5
+    blind: 9.2868
+    defn: >-
+      gain margin where the phase margin reaches zero, dB
+  - key: dip_0a75
+    kind: step_dv
+    with: {i_lo: 0.75}
+    metric: step_dip
+    err: -0.34044
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
+    meas: 0.09
+    read: 0.007
+    blind: 0.05936
+    scale: 15.12
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V
+  - key: ovs_0a75
+    kind: step_dv
+    with: {i_lo: 0.75}
+    metric: step_ovs
+    err: -0.2705
+    meas: 0.08
+    read: 0.007
+    blind: 0.05836
+    scale: 15.12
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its full-load
+      level, V
+  - key: dip_0a5
+    kind: step_dv
+    with: {i_lo: 0.5}
+    metric: step_dip
+    err: -0.32407
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
+    meas: 0.172
+    read: 0.007
+    blind: 0.11626
+    scale: 15.12
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V
+  - key: ovs_0a5
+    kind: step_dv
+    with: {i_lo: 0.5}
+    metric: step_ovs
+    err: -0.26857
+    meas: 0.154
+    read: 0.007
+    blind: 0.11264
+    scale: 15.12
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its full-load
+      level, V
+  - key: dip_0a25
+    kind: step_dv
+    with: {i_lo: 0.25}
+    metric: step_dip
+    err: -0.30573
+    cause: >-
+      The chip. The first TPS55340 board (tps55340-evm) misses its loop plot
+      the same way, and here the load steps agree with the loop plot: the real
+      loop has less gain than the data sheet's numbers give. The parts'
+      resistances, which the block leaves out, explain about 2 of the 5 dB. A
+      current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15
+      loop and step numbers here inside. It was picked after the plots were
+      read and nobody knows why it would be so, so nothing was changed.
+    meas: 0.246
+    read: 0.007
+    blind: 0.17079
+    scale: 15.12
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V
+  - key: ovs_0a25
+    kind: step_dv
+    with: {i_lo: 0.25}
+    metric: step_ovs
+    err: -0.25288
+    meas: 0.219
+    read: 0.007
+    blind: 0.16362
+    scale: 15.12
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its full-load
+      level, V
+  - key: ripple_4v5
+    kind: ripple
+    with: {vin: 4.5, q_sample: 0.0326, esr_fast: 0.004}
+    metric: ripple
+    err: -0.48824
+    cause: >-
+      Input, most likely the Oscon capacitor's inductance, which the block does
+      not have: the plot shows a hump in each cycle, as the ceramic and the
+      Oscon would ring. Not checked.
+    meas: 0.146
+    read: 0.005
+    blind: 0.074717
+    scale: 15.12
+    defn: >-
+      steady output ripple, peak to peak, without the switching spikes, 1 A, V
+  - key: ripple_5v5
+    kind: ripple
+    with: {vin: 5.5, q_sample: 0.0366, esr_fast: 0.004}
+    metric: ripple
+    err: -0.48055
+    cause: >-
+      Input, most likely the Oscon capacitor's inductance, which the block does
+      not have: the plot shows a hump in each cycle, as the ceramic and the
+      Oscon would ring. Not checked.
+    meas: 0.12
+    read: 0.005
+    blind: 0.062334
+    scale: 15.12
+    defn: >-
+      steady output ripple, peak to peak, without the switching spikes, 1 A, V
