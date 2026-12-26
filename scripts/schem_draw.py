@@ -1452,6 +1452,8 @@ class Plan:
         x = 0.0
         for n, kinds in todo:
             wide = max([text_w(k[1]) for k in kinds] + [text_w("PWR_FLAG") if n.flags else 0]) / U + 1
+            half = text_w("PWR_FLAG") / 2 / U        # it is centred on the flag, so half of it reaches back to the name
+            wide = max(wide, max(text_w(k[1]) for k in kinds) / U + half + 1) if n.flags and kinds else wide
             at = Pt(x, 0, n)
             here = at
             for k, (kind, name, shape) in enumerate(kinds):
