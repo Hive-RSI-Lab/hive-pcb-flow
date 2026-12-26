@@ -1,0 +1,81 @@
+id: lp2985-ds
+block: regulator
+title: "LP2985 LDO (new chip), 3.3 V, 150 mA"
+doc: "TI SLVS522S, LP2985"
+url: https://www.ti.com/lit/ds/symlink/lp2985.pdf
+schematic: "conditions above the plots, p25"
+plot: "p25 Fig 7-6 and 7-8"
+qualifies: >-
+  Oscilloscope plots of the load step in the maker's data sheet, with the
+  input and output volts, the capacitors and the two loads stated.
+group: hold
+# One of five cases that test one rule, written in tps7a20-ds.yaml before any of
+# these plots was opened: a loop speed read off one load-step plot, tried on the
+# chip's other plots.
+# Read first, not scored: p25 Fig 7-4, a 100 mA step with a 10 nF bypass
+# capacitor.
+spec:
+  topology: ldo
+  vin: 4.3
+  vout: 3.3
+  iout: 0.15
+  i_lo: 0.001
+  slew: 1.0e+6
+  cout: 4.37e-6
+  cin: 1.0e-6
+  vdo: 0.18
+  ilim: 0.35
+notes:
+  - >-
+    cout: the sheet says 4.7 uF and no size or rating. Taken as a 16 V X7R
+    0805: 0.929 left at 3.3 V by the repo's own curve.
+  - >-
+    The sheet gives the size of the step and not its low end. Taken as 1 mA,
+    the load in the heading above the plots. The edge, 1 A/us, is printed once
+    under each row of plots.
+  - >-
+    The block has no bypass capacitor, so it gives the same number with and
+    without one.
+  - >-
+    vdo and ilim (the peak output current) are the sheet's typical values for
+    the new chip.
+  - >-
+    esr, vref and every other key not given here are the block's own defaults:
+    what a designer gets.
+rows:
+  - key: dip_150m
+    kind: step_dv
+    with: {iout: 0.15, i_lo: 0.001}
+    metric: step_dip
+    blind: 0.016912
+    scale: 3.3
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (p25
+      Fig 7-6, 150 mA, 10 nF bypass)
+  - key: ovs_150m
+    kind: step_dv
+    with: {iout: 0.15, i_lo: 0.001}
+    metric: step_ovs
+    blind: 0.017018
+    scale: 3.3
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (p25
+      Fig 7-6, 150 mA, 10 nF bypass)
+  - key: dip_150m_nobyp
+    kind: step_dv
+    with: {iout: 0.15, i_lo: 0.001}
+    metric: step_dip
+    blind: 0.016912
+    scale: 3.3
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (p25
+      Fig 7-8, 150 mA, no bypass)
+  - key: ovs_150m_nobyp
+    kind: step_dv
+    with: {iout: 0.15, i_lo: 0.001}
+    metric: step_ovs
+    blind: 0.017018
+    scale: 3.3
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (p25
+      Fig 7-8, 150 mA, no bypass)
