@@ -67,6 +67,7 @@ Result JSON to stdout: {status, out, ...verb fields..., notes}. Exit 0 ok,
 """
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import os
@@ -611,6 +612,9 @@ def build(job: dict) -> dict:
         fpid = hole_fpid
         corners = [(ex1 + inset, ey1 + inset), (ex2 - inset, ey1 + inset),
                    (ex2 - inset, ey2 - inset), (ex1 + inset, ey2 - inset)]
+        # H1-H4, or the next free numbers beside the schematic's own H parts
+        taken = {fp.GetReference() for fp, _, _ in boxes}
+        refs = (f"H{k}" for k in itertools.count(1) if f"H{k}" not in taken)
         for i, (hx, hy) in enumerate(corners[:mh_count]):
             # a plated ring must also keep cu_edge off a notch's edges
             keep = hole_cu + float(mh.get("cu_edge", 0.3)) if hole_cu else 0.0
@@ -630,7 +634,7 @@ def build(job: dict) -> dict:
                 hole.SetFPID(pcbnew.LIB_ID(lib, name))
             except Exception:
                 pass
-            hole.SetReference(f"H{i + 1}")
+            hole.SetReference(next(refs))
             # board_only: mechanical, not in the schematic -> parity must ignore
             # it (else every hole is an "extra_footprint" warning).
             attrs = hole.GetAttributes()

@@ -1237,10 +1237,12 @@ def main(argv: list[str] | None = None) -> int:
             result["commit_result"] = git_commit_on_pass(
                 args.commit, commit_repo(eff_input), input_file=eff_input)
     except WaiverFileRefused as exc:
+        checklib.retire_report("gate", args.out, str(exc))
         print(json.dumps({"script": "gate", "status": "error",
                           "error": str(exc)}))
         return 2
-    except Exception:
+    except Exception as exc:
+        checklib.retire_report("gate", args.out, f"{type(exc).__name__}: {exc}")
         print(json.dumps({"script": "gate", "status": "error",
                           "error": traceback.format_exc()}))
         return 2

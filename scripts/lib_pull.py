@@ -59,6 +59,9 @@ A symbol drawn as two or more units (a dual op-amp, a quad gate) is flagged,
 not changed: its result gets multi_unit (the unit count) and a warning, and
 the payload's multi_unit lists each with its pins by unit (#378). Place every
 unit; schlib's Sheet.add_component does.
+A pulled IC drawn like a regulator (VIN, VOUT, GND, no VCC) with no pin typed
+power_out gets a warning and a line in the payload's regulator_outputs: ERC
+can't see that its output drives a rail (#1934).
 Every footprint's (model ...) path is then rewritten from the absolute path
 easyeda2kicad writes to ${KIPRJMOD}/../lib/<lib>.3dshapes/<name> (relative to
 --project, else <out_dir>/../kicad - for an out dir named lib/ even before
@@ -828,6 +831,46 @@ def _multi_unit(sym_lib: Path, results: list[dict]) -> list[dict]:
     return out
 
 
+# exact names: an op-amp's IN+ or a driver's OUT1 is no regulator pin
+_REG_IN = {"VIN", "IN", "VI", "INPUT"}
+_REG_OUT = {"VOUT", "OUT", "VO", "OUTPUT"}
+_REG_GND = {"GND", "VSS", "AGND", "ADJ/GND", "GND/ADJ"}
+
+
+def _regulator_outputs(sym_lib: Path, results: list[dict]) -> list[dict]:
+    """Flag a pulled IC drawn like a regulator (an input, an output and a
+    ground, no VCC or VDD) with no pin typed power_out. ERC can't tell that
+    its output drives a rail: the TPS70950 came with IN and OUT passive
+    (#1934). Reported, not retyped: a sensor or a reference can have the same
+    three names. Runs after _pin_types, which an extract's types go in by."""
+    names = {r["symbol"] for r in results if r["status"] == "pulled"}
+    if not names or not sym_lib.exists():
+        return []
+    ics = {e["name"] for e in fplib.symbol_index(sym_lib)
+           if lib_pin_types.IC_REF.match(e.get("reference", "").strip())}
+    pins = lib_pin_types.symbol_pins(sym_lib.read_text(encoding="utf-8"),
+                                     names & ics)
+    out = []
+    for r in results:
+        rows = pins.get(r.get("symbol") or "")
+        if r["status"] != "pulled" or not rows:
+            continue
+        have = {name.upper(): num for num, name, _ in rows}
+        outs = sorted(have[n] for n in _REG_OUT & set(have))
+        if not (_REG_IN & set(have) and outs and _REG_GND & set(have)) \
+                or {"VCC", "VDD"} & set(have) \
+                or any(t == "power_out" for _, _, t in rows):
+            continue
+        r.setdefault("warnings", []).append(
+            f"{r['symbol']}: looks like a regulator and no pin is typed "
+            f"power_out, so ERC can't see what drives its output (pin "
+            f"{', '.join(outs)}). Type it from the datasheet (lib_pin_types "
+            f"--datasheet-json) or put a PWR_FLAG on that rail")
+        out.append({"symbol": r["symbol"], "lcsc": r["lcsc"],
+                    "output_pins": outs})
+    return out
+
+
 def _portable_models(pretty: Path, models: Path, project: Path | None,
                      explicit: bool = False) -> dict:
     """Point every footprint's (model ...) at ${KIPRJMOD}/.. instead of the
@@ -997,6 +1040,7 @@ def main(argv: list[str] | None = None) -> int:
         pin_types = (None if args.no_pin_types
                      else _pin_types(sym_lib, results, args.parts))
         multi_unit = _multi_unit(sym_lib, results)
+        reg_outputs = _regulator_outputs(sym_lib, results)
 
         pulled_fps = sorted({fp["name"] for r in results
                              for fp in r.get("footprints", [])})
@@ -1060,6 +1104,7 @@ def main(argv: list[str] | None = None) -> int:
             "refdes_norm": refdes,
             "pin_types": pin_types,
             "multi_unit": multi_unit,
+            "regulator_outputs": reg_outputs,
             "model_paths": models,
             "models_restored": restored,
             "load_check": load,

@@ -29,7 +29,8 @@ hole-to-hole floor (KiCad's M2 / M2.5 _Pad_Via via rings, 0.35 / 0.425 mm vs
 0.5) is swapped for its _Pad sibling or refused. A fixed --outline is not
 widened for them, so there "auto" gives none when the packed parts reach
 closer to an edge than a corner hole needs, and the report's
-mounting_holes_skipped says so. A brief that wants none, a bare NPTH hole or another size says so
+mounting_holes_skipped says so. It gives none, and says so there, when the
+schematic has mounting holes of its own. A brief that wants none, a bare NPTH hole or another size says so
 with --mounting-holes 0 / --mounting-hole-fp / --corner-radius 0, and wins.
 
 The outline's top-left corner stays where the board already has it: a re-run
@@ -660,7 +661,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="corner mounting holes: 0..4, or 'auto' (default) = "
                          "4 when the board's shorter side is at least %s mm, "
                          "else none. On a fixed --outline, 'auto' also gives "
-                         "none when the packed parts reach closer to an edge "
+                         "none when the schematic has MountingHole "
+                         "footprints, or when the packed parts reach closer "
+                         "to an edge "
                          "than a corner hole needs (the report's "
                          "mounting_holes_skipped says so); pass 4 to have "
                          "them anyway and let placement clear the corners. "
@@ -770,6 +773,16 @@ def main(argv: list[str] | None = None) -> int:
                 raise RuntimeError(f"bad --mounting-holes {args.mounting_holes!r}"
                                    f" (use auto or 0..4)")
             holes_arg = int(holes_arg)
+        # the schematic's own holes are the board's holes (#1934)
+        own_holes = sorted(c["ref"] for c in components if re.search(
+            r"mounting_?hole", c["fp"] or "", re.I))
+        holes_skipped = None
+        if own_holes and holes_arg == "auto":
+            holes_arg = 0
+            holes_skipped = (
+                f"mounting holes auto: 0 - the schematic has its own "
+                f"({', '.join(own_holes)}) - pass --mounting-holes 4 to add "
+                f"corner holes to them")
         radius_arg = str(args.corner_radius).strip().lower()
         radius_arg = None if radius_arg == "auto" else float(radius_arg)
         if radius_arg is not None and radius_arg < 0:
@@ -868,7 +881,7 @@ def main(argv: list[str] | None = None) -> int:
             "mounting_hole_inset": worker.get("mounting_hole_inset"),
             # "auto" dropping the holes on a fixed outline is easy to miss
             # in worker_notes; a board that wants them passes 4.
-            "mounting_holes_skipped": next(
+            "mounting_holes_skipped": holes_skipped or next(
                 (n + " - pass --mounting-holes 4 to place them anyway"
                  for n in worker_notes if "the fixed outline leaves" in n),
                 None),

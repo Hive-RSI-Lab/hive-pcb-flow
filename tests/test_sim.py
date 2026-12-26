@@ -311,6 +311,30 @@ def test_run_report_assembly(tmp_path, monkeypatch):
     assert checklib.emit(rep, str(tmp_path / "r.json")) == 1
 
 
+def test_benches_run_side_by_side(tmp_path, monkeypatch):
+    """#1934: each bench waited for the one before it. Two that wait for each
+    other finish only when both run; the report keeps the benches' order."""
+    import threading
+    _fake_dll(monkeypatch)
+    monkeypatch.setenv("HWDE_SIM_WORKERS", "2")
+    for name in ("a", "b"):
+        (tmp_path / f"{name}.cir").write_text("* x\n.end\n", encoding="utf-8")
+        (tmp_path / f"{name}.bounds.json").write_text(
+            '[{"measure": "m1", "min": 1.0}]', encoding="utf-8")
+    both = threading.Barrier(2, timeout=20)
+
+    def fake_worker(cir, dll, timeout):
+        both.wait()
+        return {"status": "ok", "failed_measures": [],
+                "measures": {"m1": 2.0 if cir.stem == "a" else 3.0}}
+
+    monkeypatch.setattr(sim_run, "_run_worker", fake_worker)
+    rep = sim_run.run(tmp_path)
+    assert rep["status"] == "pass", rep["violations"]
+    assert [(t["name"], t["measures"]["m1"]) for t in rep["testbenches"]] == [
+        ("a", 2.0), ("b", 3.0)]
+
+
 def test_run_without_dll_is_clean_error(monkeypatch):
     monkeypatch.setattr(sim_run.env, "find_ngspice_dll", lambda: None)
     with pytest.raises(checklib.CheckError, match="HWDE_NGSPICE_DLL"):
