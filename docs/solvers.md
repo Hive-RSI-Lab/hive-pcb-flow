@@ -76,6 +76,12 @@ machine.
   same files and printout. A version check and `mpi_command` go to the tree's
   tool. `sim_solve probe` names the fronts in use. The trust rule holds for a
   front too: run `sim_solve validate` and `pcb-flow test-em` through it first.
+- **Palace's error estimate is off.** It only steers Palace's own mesh
+  refinement, which no case here asks for, and it took 49 to 57% of three runs
+  of 21 to 29 minutes. `emsolve.PALACE_NO_ESTIMATE` cuts it to one step in
+  every config. One case went from 75 to 53 s, and S, V, I and the probes came
+  out the same to the last digit. Take it out of a config that sets
+  `Model.Refinement`; until then `error-indicators.csv` says nothing.
 - **MPI.** Xyce and Palace are Open MPI programs. `OPAL_PREFIX=$T/usr` and
   `OMPI_MCA_ess_singleton_isolated=1` let them start as a single rank
   without spawning `orted`. hwloc warns that `/sys` is missing (the

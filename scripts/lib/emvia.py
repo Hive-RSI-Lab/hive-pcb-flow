@@ -1242,7 +1242,8 @@ def palace_config(mesh: str, spec: ViaSpec, f_min_ghz: float, f_max_ghz: float, 
         "Solver": {"Order": order,
                    "Driven": {"MinFreq": f_min_ghz, "MaxFreq": f_max_ghz, "FreqStep": step_ghz,
                               "SaveStep": 0, "AdaptiveTol": 1e-3},
-                   "Linear": {"Type": "Default", "KSPType": "GMRES", "Tol": tol, "MaxIts": 200}},
+                   "Linear": {"Type": "Default", "KSPType": "GMRES", "Tol": tol, "MaxIts": 200,
+                              **em.PALACE_NO_ESTIMATE}},
     }
 
 
