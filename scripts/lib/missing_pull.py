@@ -29,6 +29,7 @@ _DEV_BOARD = re.compile(r"DEV|NODEMCU|XIAO|FEATHER|QT.?PY|STAMP|D1.?MINI|CAM",
 _ESP_EN = {"EN", "CHIP_PU", "CHIP_EN", "CH_PD", "CH_PU"}
 _GOOD = re.compile(r"N?(PG|PGOOD|PG_?\d|PGOOD_?\d|PWRGD|PWR_?OK|POK|"
                    r"POWER_?GOOD)$")
+_PORT_G = re.compile(r"PG_?\d$")
 _BUFFER = re.compile(r"74[A-Z]*\d*T?(125|126|24[0145]|54[01]|57[34]|595)"
                      r"(?!\d)", re.I)
 _OE = re.compile(r"\d?(OE|CE|G)\d?$")
@@ -56,6 +57,13 @@ def _plain(ref, comp):
         return False
     return bool(re.match(r"(C|TP|SW|S|BTN|KEY)\d", ref)
                 or re.search(r"(^|[ _])SW_|button|\btact", _text(comp), re.I))
+
+
+def _has_ports(ref, nets, comp_pins):
+    """True for an MCU whose pins are named by port, where PG1 is port G."""
+    return any(m["ref"] == ref and re.match(r"P[AB]_?\d", _name(m))
+               for n in set(comp_pins.get(ref, {}).values())
+               for m in nets.get(n, []))
 
 
 def _case(m, others, comp):
@@ -103,7 +111,8 @@ def findings(nets, comps, comp_pins, h):
         for m in ics:
             comp = comps.get(m["ref"]) or {}
             hit = _case(m, [x for x in ics if x["ref"] != m["ref"]], comp)
-            if not hit:
+            if not hit or (_PORT_G.match(_name(m))
+                           and _has_ports(m["ref"], nets, comp_pins)):
                 continue
             checked += 1
             if judged and not tied:

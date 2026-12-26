@@ -722,7 +722,13 @@ def _cut_off_chips(net: str, nets: dict[str, list[dict]],
         for line in sorted(set(comp_pins[ref].values()) - set(grounds)):
             if line.startswith("unconnected-"):
                 continue
-            for m in nets[line]:
+            # an optocoupler sits on one ground too, but its LED pins are
+            # passive: only lines between two active pins are believed
+            active = [m for m in nets[line] if _base_type(m["pintype"])
+                      not in ("passive", "unspecified", "free")]
+            if not any(m["ref"] == ref for m in active):
+                continue
+            for m in active:
                 if re.match(r"(U|IC)\d", m["ref"]) and \
                         only_ground(m["ref"]) == main:
                     return ref, line, m["ref"]

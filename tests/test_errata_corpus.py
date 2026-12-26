@@ -378,6 +378,11 @@ def test_ground_island_quiet_on_an_isolated_or_switched_ground(tmp_path):
                      (("J1", "1", "passive", ""), ("J2", "1", "passive", "")),
                      (("R1", "1", "passive", ""), ("R1", "2", "passive", ""))):
         assert not _islands(tmp_path, _split_ground(ISO=[iso], GND=[gnd]))
+    # an optocoupler whose LED is driven straight from a pin of U1
+    nets = _split_ground(ISO=[("U5", "3", "passive", "E")])
+    nets["/TX"] = [("U1", "2", "output", "TX"), ("U5", "2", "passive", "K")]
+    nets["/RX"] = [("U5", "4", "passive", "C"), ("U2", "2", "input", "RX")]
+    assert not _islands(tmp_path, nets)
     # nothing crosses: it may be a separate circuit
     nets = _split_ground()
     nets["/TX"] = nets["/TX"][:1] + [("R5", "1", "passive", "")]
