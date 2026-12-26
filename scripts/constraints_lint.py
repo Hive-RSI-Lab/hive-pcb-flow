@@ -12,7 +12,8 @@ prompt used to carry that trap as prose; lumina-carrier's P1 close validated
     value type, bad enum (coating, placement edge), and MISSPELLED keys (a
     close match >= 0.8 to a documented key, e.g. max_skew -> max_skew_mm,
     voltage -> voltages). Unreadable/invalid JSON is also an error - the
-    artifact itself is broken.
+    artifact itself is broken. So is a diff pair whose two names the router
+    can't pair (pair_name_unroutable, #1712).
   warnings (exit 0, advisory) - unknown keys with no close documented match:
     ad-hoc envelope prose at the top level and entry extras (the power.json
     thermal_constraints role class); scout candidates lists over the
@@ -50,6 +51,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import checklib  # noqa: E402
+import krt_pairs  # noqa: E402
 from checklib import CheckError  # noqa: E402
 
 SCRIPT = "constraints_lint"
@@ -422,6 +424,10 @@ ENCLOSURE = TOP_OBJECTS["enclosure"]["optional"]
 NULL_OK = set(TOP_OBJECTS) - {"enclosure"}
 TOP_NUMBERS = {"ambient_c", "ambient_min_c",
                "stencil_mm"}      # check_paste: the stencil's thickness
+# check_diffpair.SENSE_KINDS (it needs shapely, this lint does not);
+# tests/test_constraints_lint.py holds the two equal
+SENSE_KINDS = {"sense", "kelvin", "dc_sense", "low_frequency"}
+
 SCHEMA_TOP_KEYS = set(SECTIONS) | set(TOP_OBJECTS) | TOP_NUMBERS | {
     "placement", "coating", "antennas", "pcb_antennas", "si", "cable_pf",
     "pin_modes", "io_supply", "ddr", "testpoints", "rf_match", "surge",
@@ -701,6 +707,24 @@ class _FileLint:
                          f"voltage {e['voltage']:g}, so the rating rules "
                          f"ignore it; `max` is for a positive rail's worst "
                          f"case", f"{json_path}[{i}].max")
+            if name == "diff_pairs" and isinstance(e, dict):
+                self.pair_names(e, f"{json_path}[{i}]")
+
+    def pair_names(self, pair: dict, json_path: str) -> None:
+        """#1712: the router finds a pair by its two names, so one it can't
+        read is never laid as a pair, and route_critical says so only once
+        its turn in the queue comes."""
+        p, n = pair.get("p"), pair.get("n")
+        if not (isinstance(p, str) and isinstance(n, str) and p and n) \
+                or str(pair.get("kind", "")).lower() in SENSE_KINDS \
+                or krt_pairs.pairs(p, n):
+            return
+        self.add("error", "pair_name_unroutable",
+                 f"{json_path}: the router pairs nets by the end of their "
+                 f"names ({krt_pairs.FORMS}) and does not pair {p} with {n}: "
+                 f"{krt_pairs.advice(p, n)} in the schematic and here. A "
+                 f"pair that needs no coupled run (a slow or sense pair) "
+                 f"takes \"kind\": \"low_frequency\" instead", json_path)
 
     def placement(self, value, json_path: str) -> None:
         if not isinstance(value, dict):

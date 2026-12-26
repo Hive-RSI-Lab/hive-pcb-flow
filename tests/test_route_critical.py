@@ -192,6 +192,11 @@ def test_pair_outcome_and_net_failed():
     ok, reason = rc._pair_outcome(deferred, "/USB_DP", "/USB_DM")
     assert not ok and reason == "no-escape-path"
     assert rc._pair_outcome({}, "/A_P", "/A_N") == (False, "pair-not-detected")
+    # the constraints may name the two the other way round (#1712)
+    done = {"routed_diff_pairs": ["/A"], "pair_reports": [
+        {"p_net": "/A_P", "n_net": "/A_N", "pair": "/A",
+         "outcome": "coupled"}]}
+    assert rc._pair_outcome(done, "/A_N", "/A_P") == (True, "coupled")
 
     assert rc._net_failed({"failed_single": ["VBUS"]}, "VBUS")
     assert rc._net_failed(
@@ -1099,7 +1104,7 @@ def _unnameable_pair_fails_alone(tmp_path, krt):
     fact, v = rc.route_diff_item(ctx, {"p": "/CANH", "n": "/CANL",
                                        "impedance_ohm": 120})
     assert fact is None and v["kind"] == "critical_route_failed"
-    assert v["reason"] == "pair-not-detected" and "CAN_P/CAN_N" in v["msg"]
+    assert v["reason"] == "pair-not-detected" and "/CAN_P and /CAN_N" in v["msg"]
     assert pcb.read_text(encoding="utf-8") == before
 
 

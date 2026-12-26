@@ -77,7 +77,7 @@ def test_entry_keys_cover_schema_md_documented_entry_keys():
 
 def test_misspelled_entry_key_is_error(tmp_path):
     vs, _ = lint_doc(tmp_path, {
-        "diff_pairs": [{"p": "/A", "n": "/B", "max_skew": 5.0}]})
+        "diff_pairs": [{"p": "/A_P", "n": "/A_N", "max_skew": 5.0}]})
     errs = errors(vs)
     assert len(errs) == 1
     assert errs[0]["kind"] == "misspelled_key"
@@ -314,7 +314,7 @@ def test_cli_pass_warn_error_exit_codes(tmp_path):
         {"voltages": [{"net": "X", "voltage": 48}]}), encoding="utf-8")
     bad = tmp_path / "bad.json"
     bad.write_text(json.dumps(
-        {"diff_pairs": [{"p": "/A", "n": "/B", "max_skew": 5}]}),
+        {"diff_pairs": [{"p": "/A_P", "n": "/A_N", "max_skew": 5}]}),
         encoding="utf-8")
 
     r = run_cli("--file", str(clean))
@@ -478,3 +478,30 @@ def test_placement_judge_is_known_and_its_fields_are_typed(tmp_path):
                       ({**judge, "loss": {"max_db": 7}}, "missing_key")):
         vs, _ = lint_doc(tmp_path, {"placement": {"judge": bad}})
         assert kind in [v["kind"] for v in errors(vs)], (bad, vs)
+
+
+# ==================================== pair names the router can't pair (#1712)
+
+def _pair(p, n, **kw):
+    return {"diff_pairs": [{"p": p, "n": n, "impedance_ohm": 100, **kw}]}
+
+
+def test_a_pair_the_router_cannot_pair_by_name_fails_with_the_rename(tmp_path):
+    vs, _ = lint_doc(tmp_path, _pair("/CLK_ACP", "/CLK_ACM"))
+    [v] = errors(vs)
+    assert v["kind"] == "pair_name_unroutable"
+    assert "/CLK_AC_P and /CLK_AC_N" in v["msg"]
+
+
+@pytest.mark.parametrize("doc", [
+    _pair("/CLK_AC_P", "/CLK_AC_N"), _pair("/USB_DP", "/USB_DM"),
+    _pair("/RX_N", "/RX_P"),  # named the other way round: still a pair
+    _pair("/CANH", "/CANL", kind="low_frequency"),
+    _pair("/ISNS1", "/ISNS1_RTN", kind="sense")])
+def test_pairs_that_route_or_need_no_routing_pass(tmp_path, doc):
+    assert errors(lint_doc(tmp_path, doc)[0]) == []
+
+
+def test_the_sense_kinds_are_check_diffpairs():
+    import check_diffpair
+    assert constraints_lint.SENSE_KINDS == check_diffpair.SENSE_KINDS
