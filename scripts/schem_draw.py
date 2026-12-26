@@ -220,6 +220,8 @@ TWO_PIN = {
                 _arc((0.6, 1.27), (1.27, 0), (0.6, -1.27), w=T)], 1.778),
 }
 
+_CASE = _poly((-1.905, 1.778), (1.905, 1.778), (1.905, -1.778), (-1.905, -1.778), (-1.905, 1.778))      # a crystal's can
+
 _MOS_BODY = [
     _poly((-1.27, 1.905), (-1.27, -1.905), w=0.3),                     # gate plate
     _poly((-0.508, 2.286), (-0.508, 1.27), w=0.3), _poly((-0.508, 0.508), (-0.508, -0.508), w=0.3),
@@ -237,7 +239,18 @@ _BJT = [_poly((-1.27, 1.905), (-1.27, -1.905), w=0.4), _poly((-1.27, 0.635), (1.
         _poly((-1.27, -0.635), (1.27, -2.54))]
 # control pin left at (-5.08, 0), the pin current enters at the top, both at x 1.27
 _THREE = [(-5.08, 0, 0, 3.81), (1.27, 5.08, 270, 2.54), (1.27, -5.08, 90, 2.54)]
+_KELVIN = (-5.08, -2.54, 0, 2.54)      # a second source pin, the gate drive's return, under the gate
+_UPD = [_poly((0.254, 0.762), (2.286, 0.762), (1.27, 2.032), (0.254, 0.762), w=T), _poly((0.254, 2.032), (2.286, 2.032), w=T)]
+_DND = [_poly((0.254, -2.032), (2.286, -2.032), (1.27, -0.762), (0.254, -2.032), w=T), _poly((0.254, -0.762), (2.286, -0.762), w=T)]
+# two diodes in series, the signal straight through their middle: its pin is a point, so a wire can pass
+_THROUGH = [(1.27, 0, 0, 0), _THREE[1], _THREE[2]]
+_THROUGH_KINDS = ("clamp",)
+_ORDERED = {"clamp": _THROUGH, "shunt": _THREE}      # kinds that take pins= in this order
 THREE_PIN = {
+    "clamp": (_UPD + _DND + [_poly((1.27, 2.54), (1.27, -2.54), w=T), _circle(1.27, 0, 0.254, w=T, fill="outline")], ("COM", "K", "A")),
+    "shunt": ([_poly((0.254, -1.016), (2.286, -1.016), (1.27, 1.016), (0.254, -1.016), w=T),
+               _poly((-0.1, 0.6), (0.254, 1.016), (2.286, 1.016), (2.64, 1.43), w=T), _poly((-1.27, 0), (0.762, 0), w=T),
+               _poly((1.27, 2.54), (1.27, -2.54), w=T)], ("REF", "K", "A")),
     # kind: (graphics, pin names in the order of _THREE)
     "nmos": (_MOS_BODY + _NDIO + [_NARR], ("G", "D", "S")),
     "pmos": (_MOS_BODY + _PDIO + [_PARR], ("G", "D", "S")),
@@ -382,6 +395,24 @@ def split_uuid(stem: str, ref: str, unit: int, i: int) -> str:
 _NOT_FITTED = re.compile(r'\(property\s+"Variant"\s+"DNP"', re.I)
 
 
+def _unfitted(sym) -> bool:
+    return "(dnp yes)" in sym.text or bool(_NOT_FITTED.search(sym.text))
+
+
+def _cross_box(pl):
+    """Where the red cross of a part that isn't fitted lies, or None."""
+    if not _unfitted(pl.sym):
+        return None
+    x0, y0, x1, y1 = pl.box(pins=False)
+    if "(dnp yes)" in pl.sym.text:           # as KiCad sizes its own: the body, and part of the pins
+        a, b, c, d = pl.box()
+        mx, my = max(x0 - a, c - x1), max(y0 - b, d - y1)
+        mx, my = max(mx * 0.6, my * 0.3), max(my * 0.6, mx * 0.3)
+    else:                                    # a thin body still gets a cross
+        mx, my = max(0.0, 1.9 - (x1 - x0) / 2), max(0.0, 1.9 - (y1 - y0) / 2)
+    return x0 - mx, y0 - my, x1 + mx, y1 + my
+
+
 # --------------------------------------------------------------------- placing
 
 class Placed:
@@ -391,6 +422,7 @@ class Placed:
         self.sec, self.sym, self.unit, self.shape = sec, sym, unit, shape
         self.at, self.rot, self.mirror, self.kind = at, rot, mirror, kind   # at in mm, section coordinates
         self.fields: dict[str, tuple] = {}
+        self.cross = None                     # the red cross on a part that isn't fitted, mm
         self.lib_id = None
         self.pins: list[tuple[sl.Pin, Pt]] = []
         net_of = sec.plan.net_of
@@ -495,15 +527,15 @@ class Section:
         self.plan.claim(sym, unit, shape, self)
         pl = Placed(self, sym, unit, shape, at, rot, mirror, kind)
         self.parts.append(pl)
-        if _NOT_FITTED.search(sym.text) and "(dnp yes)" not in sym.text:   # KiCad crosses out its own
-            x0, y0, x1, y1 = pl.box(pins=False)
-            m = max(0.0, 1.9 - (x1 - x0) / 2), max(0.0, 1.9 - (y1 - y0) / 2)   # a thin body still gets a cross
-            x0, y0, x1, y1 = x0 - m[0], y0 - m[1], x1 + m[0], y1 + m[1]
+        pl.cross = _cross_box(pl)
+        if pl.cross and "(dnp yes)" not in sym.text:   # KiCad crosses out its own
+            x0, y0, x1, y1 = pl.cross
             for ends in ([(x0, y0), (x1, y1)], [(x0, y1), (x1, y0)]):
                 self.shapes.append(("line", ends, 0.35, OUT))
         return pl
 
-    def put(self, ref, at, dir="down", pin=None, kind=None, text=None, flip=False, half=None) -> Placed:
+    def put(self, ref, at, dir="down", pin=None, kind=None, text=None, flip=False, half=None,
+            anode=None, pins=None) -> Placed:
         """Place a two-pin part from a point, leading away in a direction; or a
         transistor (dir is then the way its current pins run, top to bottom).
 
@@ -512,17 +544,32 @@ class Section:
         resistor, anode of a diode). For the rest pin= says which pin lands on
         the point, and flip=True mirrors it so the control pin is on the right.
         text= is where the name goes: right, left, above, below.
+        anode="2" says which pin is a diode's anode (or an electrolytic's +)
+        when its symbol only numbers them: take it from the datasheet.
+        kind="clamp" is a dual diode between two rails, kind="shunt" an adjustable
+        shunt reference: pins="3 2 1" gives the middle (or REF), the top cathode,
+        the bottom anode. A wire can pass straight through a clamp's middle.
+        A 4-pin crystal is drawn as a crystal in its case, the two case pins on
+        the left or below; flip=True puts them on the other side.
         half="2 6 1" draws one transistor of a pair: its gate or base, its
         drain or collector, its source or emitter. Call again for the other."""
         sym = self._sym(ref)
         at = pt(at)
+        if kind is None and self.plan.crystal_ends(sym):
+            kind = "xtal"
         kind = kind or guess_kind(sym, len(sym.pins) - self.plan.spare(sym))
+        if kind == "tvs" and ONE_WAY.search(f"{sym.value} {sym.lib_id}".upper()):
+            kind = "zener"
         if half is not None:
             if kind not in THREE_PIN:
                 raise PlanError(f"{ref}: half= is for a pair of transistors; say kind= " + "/".join(THREE_PIN))
             return self._put_three(sym, at, dir, pin, kind, text, flip, half.split())
+        if kind in _ORDERED:
+            if not pins:
+                raise PlanError(f"{ref}: kind={kind!r} needs pins= : middle (or REF), top cathode, bottom anode")
+            return self._put_three(sym, at, dir, pin, kind, text, flip, order=pins.split())
         if kind in TWO_PIN:
-            return self._put_two(sym, at, dir, pin, kind, text)
+            return self._put_two(sym, at, dir, pin, kind, text, anode or self.plan.anode_pins.get(sym.ref), flip)
         if kind in THREE_PIN:
             return self._put_three(sym, at, dir, pin, kind, text, flip)
         if kind == "tp":
@@ -535,21 +582,29 @@ class Section:
         raise PlanError(f"{ref} is a {len(sym.pins)}-pin part with no usual symbol: draw it with ic(), "
                         "or say kind= " + "/".join([*TWO_PIN, *THREE_PIN, "tp"]))
 
-    def _put_two(self, sym, at, dir, pin, kind, text):
+    def _put_two(self, sym, at, dir, pin, kind, text, anode=None, flip=False):
         if len(sym.pins) < 2:
             raise PlanError(f"{sym.ref} has {len(sym.pins)} pins; kind {kind!r} needs two")
-        first, second = two_ends(sym, kind)
-        if len(sym.pins) > 2 and not self.plan.spare(sym):   # a 4-pin button: pins 1 and 2 may be the same end
+        first, second = two_ends(sym, kind, anode)
+        case = self.plan.crystal_ends(sym) if kind == "xtal" else None
+        if case:                          # a 4-pin crystal: its other two pins are the metal case
+            first, second = case
+        elif len(sym.pins) > 2 and not self.plan.spare(sym):   # a 4-pin button: pins 1 and 2 may be the same end
             n = self.plan.net_of(sym, first)
-            second = next((p for p in sym.pins if self.plan.net_of(sym, p) is not n), second)
+            second = next((p for p in sym.pins if self.plan.net_of(sym, p) not in (n, None)), second)
         graphics, body = TWO_PIN[kind]
         base = _two(body)
         pins = [(first, *base[0]), (second, *base[1])]
         extra = [p for p in sym.pins if p is not first and p is not second]
+        bare = [p for p in extra if self.plan.net_of(sym, p) is None]
         for p in extra:       # a pin that repeats an end (a 4-pin button) sits on that end
             n = self.plan.net_of(sym, p)
-            if n is None and len(extra) == 1:     # joined to nothing: a stub at the side, with its cross
-                pins.append((p, -3.81, 0, 0, 2.54))
+            if case and n is not None:
+                pins.append((p, -3.81, 0, 0, 1.905))
+                continue
+            if n is None and len(bare) <= 2:      # joined to nothing: a stub at the side, with its cross
+                y = 0 if len(bare) == 1 else 1.27 if p is bare[0] else -1.27
+                pins.append((p, -3.81, y, 0, 2.54))
                 continue
             end = 0 if n is self.plan.net_of(sym, first) else 1
             if n is None or (end == 1 and n is not self.plan.net_of(sym, second)):
@@ -581,13 +636,20 @@ class Section:
         dx, dy = DIRS[dir]
         mid = ((at.x + 1.5 * dx) * U, (at.y + 1.5 * dy) * U)
         rot = (ROT[dir] + (180 if start else 0)) % 360
+        if case:
+            graphics = graphics + [_CASE]
+            want = {True: ("right", "up"), False: ("left", "down")}[bool(flip)]
+            probe = Placed(self, sym, sym.unit, Shape(graphics, pins), (0.0, 0.0), rot, None, kind)
+            if len(pins) > 2 and probe.pins[2][1].dir not in want:      # the case leads to the left, or down
+                pins = pins[:2] + [(p, -x, y, 180 - a, n) for p, x, y, a, n in pins[2:]]
         sh = Shape(graphics, pins, numbers=False, names=False)
         pl = self._place(sym, sym.unit, sh, mid, rot, None, kind)
         pl.start, pl.end = pl.pins[start][1], pl.pins[1 - start][1]
-        self._fields(pl, text or ("right" if dir in ("up", "down") else "above"))
+        names = ("left", "below") if case and flip else ("right", "above")      # clear of the case pins
+        self._fields(pl, text or names[dir not in ("up", "down")])
         return pl
 
-    def _put_three(self, sym, at, dir, pin, kind, text, flip, half=None):
+    def _put_three(self, sym, at, dir, pin, kind, text, flip, half=None, order=None):
         graphics, names = THREE_PIN[kind]
         used, pins = set(), []
         unit = sym.unit
@@ -603,9 +665,17 @@ class Section:
             pins = [(p, *base) for p, base in zip(mine, _THREE)]
             used = {p.num for p in sym.pins} - set(half[3:])
             unit = self.plan.next_unit(sym.ref)
-        for want, base in zip(names, _THREE) if half is None else ():
-            hit = next((p for p in sym.pins if p.num not in used
-                        and plain(p.name).upper().rstrip("0123456789") in _PIN_ALIASES[want]), None)
+        if order is not None:
+            by_num = {p.num: p for p in sym.pins}
+            if len(order) != 3 or set(order) - set(by_num):
+                raise PlanError(f"{sym.ref}: pins={' '.join(order)!r} isn't three of its pins: {', '.join(by_num)}")
+            pins = [(by_num[n], *base) for n, base in zip(order, _ORDERED[kind])]
+            used = set(order)
+        for want, base in zip(names, _THREE) if half is None and order is None else ():
+            hits = [p for p in sym.pins if p.num not in used
+                    and plain(p.name).upper().rstrip("0123456789") in _PIN_ALIASES[want]]
+            on = [self.plan.net_of(sym, p) for p in hits]      # most pins win: the odd source pin is the gate drive's return
+            hit = max(hits, key=lambda p: on.count(self.plan.net_of(sym, p)), default=None)
             if hit is None:
                 raise PlanError(f"{sym.ref} has no pin named {want}: draw it with ic()")
             used.add(hit.num)
@@ -614,10 +684,14 @@ class Section:
             if p.num not in used:
                 n = self.plan.net_of(sym, p)
                 twin = next((b for b in pins if self.plan.net_of(sym, b[0]) is n and n is not None), None)
+                if twin is None and n is not None and names[2] == "S" and graphics is THREE_PIN[kind][0] \
+                        and plain(p.name).upper().rstrip("0123456789") in ("S", "SOURCE", "KS", "SS", "K"):
+                    graphics = graphics + [_poly((-2.54, -2.54), (1.27, -2.54))]
+                    twin = (p, *_KELVIN)
                 if twin is None:
                     raise PlanError(f"{sym.ref} pin {p.num} has no place on a {kind}: draw it with ic()")
                 pins.append((p, *twin[1:]))
-        upright = kind in ("nmos", "npn")
+        upright = kind in ("nmos", "npn", "clamp", "shunt")
         # dir down: current runs down, so the drain of an N part and the source of a P part are up
         turn = {"down": 0, "up": 180, "right": 90, "left": 270}[dir]
         if not upright:
@@ -768,13 +842,15 @@ class Section:
             raise PlanError(f"text={mode!r}: use above, below, right or inside")
 
     def _fields(self, pl, side):
-        x0, y0, x1, y1 = pl.box(pins=False)
+        x0, y0, x1, y1 = pl.cross or pl.box(pins=False)      # a name keeps clear of the cross
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
         two = {"right": ((x1 + 0.9, cy - 0.98, "left"), (x1 + 0.9, cy + 0.98, "left")),
                "left": ((x0 - 0.9, cy - 0.98, "right"), (x0 - 0.9, cy + 0.98, "right")),
                "above": ((cx, y0 - 2.95, None), (cx, y0 - 1.05, None)),
                "below": ((cx, y1 + 1.05, None), (cx, y1 + 2.95, None)),
                "split": ((cx, y0 - 1.05, None), (cx, y1 + 1.05, None))}
+        if pl.kind in _THROUGH_KINDS:       # the wire passes at its middle: both lines go above it
+            two |= {k: ((two[k][0][0], cy - 3.1, two[k][0][2]), (two[k][1][0], cy - 1.2, two[k][1][2])) for k in ("left", "right")}
         if side not in two:
             raise PlanError(f"text={side!r}: use " + ", ".join(two))
         val = pl.sym.value
@@ -786,9 +862,14 @@ class Section:
             pl.fields = {"Reference": a, "Value": b}
 
     def mark(self, ref, at, text="above") -> Placed:
-        """A part with no pins to wire (a mounting hole, a logo, a fiducial)."""
+        """A mounting hole, a logo or a fiducial. A hole that joins a net gets
+        a pin at the bottom to wire from."""
         sym = self._sym(ref)
-        pins = [(p, 0, 0, 270, 0.0) for p in sym.pins]
+        nets = {self.plan.net_of(sym, p) for p in sym.pins}
+        if len(nets) > 1:
+            raise PlanError(f"{ref}: its pins are on different nets: draw it with ic()")
+        wired = nets not in (set(), {None})
+        pins = [(p, 0, -2.54, 90, 1.27) if wired else (p, 0, 0, 270, 0.0) for p in sym.pins]
         sh = Shape([_circle(0, 0, 1.27, w=T), _circle(0, 0, 0.635)], pins, numbers=False, names=False)
         p = pt(at)
         pl = self._place(sym, sym.unit, sh, (p.x * U, p.y * U), 0, None, "mark")
@@ -861,7 +942,8 @@ class Section:
         at = pt(at)
         if pitch is None:
             wide = max(max(text_w(self._sym(r).value), text_w(r)) for r in refs)
-            pitch = math.ceil((wide + 2 * 2.032 + 0.9 + 1.0) / U * 2) / 2
+            cross = 2.0 if any(_unfitted(self._sym(r)) for r in refs) else 0.0     # it is wider than the part
+            pitch = math.ceil((wide + 2 * 2.032 + 0.9 + 1.0 + cross) / U * 2) / 2
         out = []
         first = None
         for i, r in enumerate(refs):
@@ -894,21 +976,30 @@ class Section:
         last = pts[-1]
         return Pt(last.x, last.y, net, last.dir)
 
-    def label(self, at, side="right", stub=None, net=None) -> Pt:
-        """This net's name, written over a stub that runs out from the point."""
+    @staticmethod
+    def _plain_too(net, name) -> bool:
+        """Does this sheet write the net's page name as a plain name as well?"""
+        return bool(net.hiers) and name in net.plain_too
+
+    def label(self, at, side="right", stub=None, net=None, flag=False, turn="right") -> Pt:
+        """This net's name, written over a stub that runs out from the point.
+        From "up" or "down" the stub turns level to the right, or turn="left"."""
         at = pt(at)
         n = net or at.net
         if n is None:
             raise PlanError(f"label at {at}: this point's net isn't known; start from a pin")
         kind, name, shape = self.plan.tag(n)
+        if kind == "hierarchical_label" and not flag and self._plain_too(n, name) and any(
+                lb["net"] is n and lb["kind"] == kind for s in self.plan.sections.values() for lb in s.labels):
+            kind = "label"                       # the first and every chip pin show the flag to the other pages
         dx, dy = DIRS[side]
         if kind in ("power",):
             return self.power(at if not stub else self.wire(at, at.out(stub)), side)
         w = text_w(name)
         if dy:                                   # turn level: a name reads best flat
-            turn = at.down(1) if dy > 0 else at.up(1)
-            self.wire(at, turn)
-            return self.label(Pt(turn.x, turn.y, n), "right", stub)
+            knee = at.down(1) if dy > 0 else at.up(1)
+            self.wire(at, knee)
+            return self.label(Pt(knee.x, knee.y, n), turn, stub, flag=flag)
         if kind == "label":
             length = stub if stub is not None else math.ceil((w + 0.6) / U * 2) / 2
             end = Pt(at.x + dx * length, at.y, n)
@@ -959,6 +1050,8 @@ class Section:
         if at.net is None:
             raise PlanError(f"name at {at}: this point's net isn't known")
         kind, name, shape = self.plan.tag(at.net)
+        if self._plain_too(at.net, name):
+            kind = "label"
         if kind != "label":
             raise PlanError(f"{name} is a {kind.replace('_', ' ')}: use label()")
         self.ends.add(cell(at))
@@ -1121,13 +1214,14 @@ class Section:
 
     def _flow(self, x, y, steps):
         steps = [(s, "") if isinstance(s, str) else s for s in steps]
-        cx, h = x, 6.3 + max(text_h(words or " ") for _h, words in steps)
+        up = max(text_h(head) for head, _w in steps) - text_h(" ")       # a title of two lines pushes the words down
+        cx, h = x, 6.3 + up + max(text_h(words or " ") for _h, words in steps)
         for i, (head, words) in enumerate(steps):
             w = max(text_w(head) * 1.08, text_w(words)) + 3.6
             self.shapes.append(("rect", (cx, y), (cx + w, y + h), 0.2, ACCENT, (240, 245, 251)))
-            self._text(cx + w / 2, y + (1.6 if words else 3.1), head, 1.27, True, ACCENT, "center")
+            self._text(cx + w / 2, y + (1.6 if words else (h - text_h(head)) / 2), head, 1.27, True, ACCENT, "center")
             if words:
-                self._text(cx + w / 2, y + 4.5, words, 1.27, False, INK, "center")
+                self._text(cx + w / 2, y + 4.5 + up, words, 1.27, False, INK, "center")
             cx += w
             if i < len(steps) - 1:
                 self.shapes.append(("line", [(cx, y + h / 2), (cx + 6, y + h / 2)], 0.25, ACCENT))
@@ -1202,7 +1296,7 @@ class Section:
             pick = (outs[-1] if low else outs[0]) if d in ("left", "right") else outs[len(outs) // 2]
             a = Pt(pick.x, pick.y, net, d)
         if kind != "power":
-            return self.label(a, d)
+            return self.label(a, d, flag=pl.kind == "ic")
         if d in ("up", "down"):
             want = "down" if net.low else "up"
             if want != d:                     # a ground on a top pin: hook round
@@ -1338,10 +1432,16 @@ def tick(v, ticks) -> str:
     return f"{v:.{d}f}"
 
 
-def two_ends(sym, kind):
+def two_ends(sym, kind, anode=None):
     """The pin drawn first (top) and the other: anode first for a diode, + for
     an electrolytic, the lower pin number for the rest."""
     ps = sym.pins
+    if anode is not None:
+        a = next((p for p in ps if p.num == str(anode)), None)
+        k = next((p for p in ps if p is not a), None)
+        if a is None or k is None:
+            raise PlanError(f"{sym.ref} has no pin {anode} for anode=: it has {', '.join(p.num for p in ps)}")
+        return a, k
     if kind in ("d", "led", "zener", "schottky", "tvs", "cp"):
         up = [plain(p.name).upper() for p in ps]
         a = next((p for p, n in zip(ps, up) if n in _ANODE), None)
@@ -1349,11 +1449,15 @@ def two_ends(sym, kind):
         if a is not None and k is not None and a is not k:
             return a, k
         if kind != "tvs" and kind != "cp":
-            raise PlanError(f"{sym.ref}: can't tell its anode from its cathode ({', '.join(up)}); draw it with ic()")
+            raise PlanError(f"{sym.ref}: can't tell its anode from its cathode ({', '.join(up)}): "
+                            f"read which it is in the datasheet and say p.anodes({sym.ref}='2')")
     order = sorted(ps, key=lambda p: (len(p.num), p.num))
     first = order[0]
     second = next((p for p in order[1:]), None)
     return first, second
+
+
+ONE_WAY = re.compile(r"\bSM[ABCDF]J?\d+(\.\d+)?A\b")      # SMBJ15A clamps one way, SMBJ15CA both
 
 
 def guess_kind(sym, n=None) -> str:
@@ -1380,7 +1484,7 @@ def guess_kind(sym, n=None) -> str:
                 return "schottky"
         return k
     if pre in ("Q", "M", "T") and {"G", "D", "S"} <= names:
-        return "pmos" if re.search(r"P-?CH|PMOS|AO3401|SI2301|DMP|FDN340P|BSS84|IRLML6402|P-MOS", words) else "nmos"
+        return "pmos" if re.search(r"P-?CH|PMOS|AO3401|SI2301|DMP|FDN\d+P|BSS84|IRLML6402|P-MOS", words) else "nmos"
     if pre in ("Q", "T") and {"B", "C", "E"} <= names:
         return "pnp" if re.search(r"PNP|3906|BC807|BC85[678]|SS8550|S8550", words) else "npn"
     return "ic"
@@ -1406,9 +1510,24 @@ class Plan:
         self.todo: list[str] = []                # what a draft still lacks
         self.over = ""                           # what would put it on the next smaller paper
         self.aux: Section | None = None
+        self.anode_pins: dict[str, str] = {}
+        self._join_hidden()
         dup = len([s for s in sheet.syms if not s.is_power]) - len(self.syms)
         if dup:
             raise PlanError(f"{dup} parts share a reference: annotate the sheet first")
+
+    def _join_hidden(self):
+        """A symbol may stack its spare supply pins, hidden, on one that shows.
+        KiCad joins them there, so they have that pin's net."""
+        for s in self.sheet.syms:
+            if s.is_power:
+                continue
+            shown = {sl.cell(s.pin_page(p)): self.sheet.pin_net.get((s.key(), p.num)) for p in s.visible_pins()}
+            for p in s.pins:
+                n = shown.get(sl.cell(s.pin_page(p))) if p.hidden else None
+                if n is not None and (s.key(), p.num) not in self.sheet.pin_net:
+                    self.sheet.pin_net[(s.key(), p.num)] = n
+                    n.pins.append((s, p))
 
     # ---- used by plans
 
@@ -1428,8 +1547,15 @@ class Plan:
 
     def rows(self, *rows):
         """How the boxes sit: each row is a list of section names, left to
-        right; a tuple inside a row is a stack, top to bottom."""
+        right; a tuple inside a row is a stack, top to bottom. "flags" is the
+        Power flags box, which sits at the foot of the page when no row names
+        it (or beside a row, when that saves a paper size)."""
         self.order = [list(r) for r in rows]
+
+    def anodes(self, **pins):
+        """p.anodes(D1="2"): which pin is the anode, for diodes whose symbols
+        only number them, wherever they are drawn (put, bank or chain)."""
+        self.anode_pins.update({k: str(v) for k, v in pins.items()})
 
     # ---- used by sections
 
@@ -1442,6 +1568,8 @@ class Plan:
 
     def symbol_for(self, sym) -> str:
         """How to draw a diode, switch or transistor that ic() made a plain box."""
+        if self.crystal_ends(sym):
+            return "draw it with put()"
         if not re.match(r"(Q|D|SW|S|LED)\d", sym.ref.upper()):
             return ""
         names = [plain(p.name).upper().rstrip("0123456789") for p in sym.pins]
@@ -1459,6 +1587,20 @@ class Plan:
                     return ""                    # its pins don't say which end is which
             return "draw it with put()"
         return ""
+
+    def crystal_ends(self, sym):
+        """The two crystal pins of a 4-pin crystal whose other two are its case
+        (on a ground, or joined to nothing); None for any other part."""
+        ref, words = sym.ref.upper(), f"{sym.value} {sym.lib_id}"
+        if len(sym.pins) != 4 or not (re.match(r"Y\d", ref) or
+                                      re.match(r"X\d", ref) and re.search(r"xtal|crystal|[MK]Hz", words, re.I)):
+            return None
+        nets = [(p, self.net_of(sym, p)) for p in sym.pins]
+        ends = [(p, n) for p, n in nets if n is not None and not n.low and not n.rail]
+        case = [n for _p, n in nets if n is None or n.low]
+        if len(ends) != 2 or len(case) != 2 or ends[0][1] is ends[1][1]:
+            return None
+        return ends[0][0], ends[1][0]
 
     def spare(self, sym) -> int:
         """1 for a three-pin part with one pin that joins nothing, else 0."""
@@ -1488,6 +1630,10 @@ class Plan:
 
     # ---- checks and completion
 
+    def box(self, name) -> Section:
+        """The box a row names: a section, or the Power flags."""
+        return self.sections[name] if name in self.sections or not self.aux else self.aux
+
     def complete(self):
         bad = []
         missing = sorted({s.ref for k, s in self.syms.items()
@@ -1502,7 +1648,7 @@ class Plan:
             if left:
                 names = {p.num: plain(p.name) for k, s in self.syms.items() if k[0] == ref for p in s.pins}
                 bad.append(f"{ref}: pins not placed: " + ", ".join(f"{n}:{names[n]}" for n in left))
-        flat = [n for r in self.order for n in _names(r)]
+        flat = [n for r in self.order for n in _names(r) if n != "flags" or n in self.sections]
         if not self.order:
             self.order = [[n] for n in self.sections]
         elif len(flat) != len(set(flat)) or set(flat) - set(self.sections):
@@ -1519,6 +1665,8 @@ class Plan:
         for s in self.sections.values():
             s.finish()
         self._extras()
+        if not self.aux and "flags" not in self.sections:      # a row named it, and this sheet needs none
+            self.order = [r for r in (_without(r, "flags") for r in self.order) if r]
         self._name_wires()
         for s in self.all_sections():
             s.close()
@@ -1609,6 +1757,8 @@ class Plan:
                     c = row[len(row) // 2] if net.low else (over or row)[0]
                     sec.powers.append(dict(net=net, proto=net.power[0], c=c, side="down" if net.low else "up"))
                     continue
+                if kind == "hierarchical_label" and any(k == kind for _s, h, _m in items for k, _nm, _t in h["tags"]):
+                    kind = "label"               # the sheet label is drawn elsewhere: a plain name joins it
                 if kind == "hierarchical_label":
                     where = ", ".join(f"{pl.sym.ref}.{plain(p.name) or p.num}" for pl, p, _x in g["pins"][:4])
                     raise PlanError(f"section {sec.key}: the wire at {where} is on {name} but nothing on it says so: "
@@ -1637,7 +1787,7 @@ class Plan:
                 todo.append((n, kinds if len(kinds) > 1 else kinds[:1]))
         if not todo:
             return
-        s = self.aux = Section(self, "flags", "Power flags", "Tell the rule check where power enters")
+        s = self.aux = Section(self, "power flags" if "flags" in self.sections else "flags", "Power flags", "Tell the rule check where power enters")
         x, y = 0.0, 0.0
         for n, kinds in todo:
             if x > FLAG_ROW:
@@ -1645,7 +1795,7 @@ class Plan:
             wide = max([text_w(k[1]) for k in kinds] + [text_w("PWR_FLAG") if n.flags else 0]) / U + 1
             half = text_w("PWR_FLAG") / 2 / U        # it is centred on the flag, so half of it reaches back to the name
             wide = max(wide, max(text_w(k[1]) for k in kinds) / U + half + 1) if n.flags and kinds else wide
-            bare = bool(n.power and n.flags and not n.pins)      # its wire carries the name too, clear of the symbol's own text
+            bare = bool(n.power and not n.pins)      # its wire carries the name too, clear of the symbol's own text
             lead = (1 if n.low else math.ceil(max(text_w(k[1]) for k in kinds) / 2 / U + 0.5)) if bare else 0
             wide += lead
             at = Pt(x, y, n)
@@ -1663,9 +1813,11 @@ class Plan:
                 nxt = here.right(math.ceil(wide))
                 if k < len(kinds) - 1 or n.flags:
                     s.wire(here, nxt)
-                if kind == "power" and n.flags and not n.pins:
+                if kind == "power" and not n.pins:
                     # no part on this sheet has the net: ERC calls the symbol unconnected until its wire has a name
                     c1 = cell(here.right(lead))
+                    if not (k < len(kinds) - 1 or n.flags):
+                        s.wire(here, here.right(lead))
                     s.labels.append(dict(net=n, kind="label", name=name, shape="", c=c1, just="left", ang=0, room=None))
                     s.ends.add(c1)
                 here = nxt
@@ -1683,7 +1835,7 @@ class Plan:
         """Give every section its place and size, mm on the page."""
         def size(item):
             if isinstance(item, str):
-                s = self.sections[item]
+                s = self.box(item)
                 return s.natural
             if isinstance(item, tuple):
                 ws, hs = zip(*(size(i) for i in item))
@@ -1693,7 +1845,7 @@ class Plan:
 
         def put(item, x, y, w, h):
             if isinstance(item, str):
-                s = self.sections[item]
+                s = self.box(item)
                 nw, nh = s.natural               # a box mostly of air reads worse than paper beside it
                 s.page = (x, y, w if nw >= WIDEN * w else nw, h if nh >= DEEPEN * h else nh)
                 return
@@ -1711,21 +1863,38 @@ class Plan:
                 for i, z in zip(item, sizes):
                     put(i, x, y, z[0] + extra, h)
                     x += z[0] + extra + GAP
-        sizes = [size(r) for r in self.order]
         head = 12.0 if self.heading else 0.0
-        foot_items = [s for s in (self.about_sec, self.aux) if s]
-        foot_h = max([TITLE_BLOCK[1]] + [s.h for s in foot_items])
-        foot_w = sum(s.w + GAP for s in foot_items) + TITLE_BLOCK[0]
-
-        def needs(low):
-            """Width and height wanted; low puts the last row beside the title block."""
-            up = sizes[:-1] if low else sizes
-            fh, fw = (max(foot_h, sizes[-1][1] + 3.0), sizes[-1][0] + GAP + foot_w) if low else (foot_h, foot_w)
-            return max([z[0] for z in up] + [fw]), head + sum(z[1] + GAP for z in up) + fh, fh
-
         names = [self.paper] if self.paper else list(PAPERS)
-        tries = [(n, low, *needs(low)) for n in names for low in ((False, True) if self.order else (False,))]
-        pick = next((t for t in tries if PAPERS[t[0]][0] - 2 * MARGIN >= t[2] and PAPERS[t[0]][1] - 2 * MARGIN >= t[3]), None)
+
+        def fit(order):
+            """Sizes, foot boxes, needs() and the smallest page for one way to order the rows."""
+            sizes = [size(r) for r in order]
+            foot_items = [s for s in (self.about_sec, self.aux) if s and s.key not in [n for r in order for n in _names(r)]]
+            foot_h = max([TITLE_BLOCK[1]] + [s.h for s in foot_items])
+            foot_w = sum(s.w + GAP for s in foot_items) + TITLE_BLOCK[0]
+
+            def needs(low):
+                """Width and height wanted; low puts the last row beside the title block."""
+                up = sizes[:-1] if low else sizes
+                fh, fw = (max(foot_h, sizes[-1][1] + 3.0), sizes[-1][0] + GAP + foot_w) if low else (foot_h, foot_w)
+                return max([z[0] for z in up] + [fw]), head + sum(z[1] + GAP for z in up) + fh, fh
+            tries = [(n, low, *needs(low)) for n in names for low in ((False, True) if order else (False,))]
+            pick = next((t for t in tries if PAPERS[t[0]][0] - 2 * MARGIN >= t[2] and PAPERS[t[0]][1] - 2 * MARGIN >= t[3]), None)
+            return sizes, foot_items, foot_w, needs, pick
+
+        sizes, foot_items, foot_w, needs, pick = fit(self.order)
+        if self.aux in foot_items and (pick is None or names.index(pick[0]) > 0):
+            key, best = self.aux.key, pick       # the flags at the end of a row, when the paper is smaller for it
+            for i, row in enumerate(list(self.order)):
+                last = row[-1] if isinstance(row[-1], tuple) else (row[-1],)
+                for new in ([*row, key], [*row[:-1], (*last, key)]):
+                    order = [*self.order[:i], new, *self.order[i + 1:]]
+                    got = fit(order)
+                    if got[-1] and (best is None or names.index(got[-1][0]) < names.index(best[0])):
+                        better, best = order, got[-1]
+            if best is not pick:
+                self.order = better
+                sizes, foot_items, foot_w, needs, pick = fit(better)
         if pick is None:
             w, h, _fh = needs(False)
             raise PlanError(f"needs {w:.0f} x {h:.0f} mm: too big for {names[-1]}; split rows or sections")
@@ -1780,7 +1949,7 @@ class Plan:
                 if k < k2 and x < x2 + w2 and x2 < x + w and y < y2 + h2 and y2 < y + h:
                     out.append(f"{k}: its box is over the box {k2}")
 
-        nums = [(int(m[1]), n) for r in self.order for n in _names(r) if (m := re.match(r"\s*(\d+)\b", self.sections[n].title))]
+        nums = [(int(m[1]), n) for r in self.order for n in _names(r) if (m := re.match(r"\s*(\d+)\b", self.box(n).title))]
         for (a, _k), (b, k) in zip(nums, nums[1:]):
             if b <= a:
                 out.append(f"{k}: box {b} comes after box {a} on the page: number them in reading order")
@@ -1798,10 +1967,13 @@ class Plan:
             wires = [b for k, _w, b in bs if k == "wire"]
             nums = [(w, b) for k, w, b in bs if k == "num"]
             leads = [(w, b) for k, w, b in bs if k == "lead"]
+            through = {pl.sym.ref for pl in s.parts if pl.kind in _THROUGH_KINDS}
             for i, (k, w, b) in enumerate(words):
                 for _k2, w2, b2 in words[i + 1:]:
                     if hit(b, b2, 0.25):
                         out.append(f"{s.key}: {w} is on {w2}")
+                    elif w.split()[:1] != w2.split()[:1] and hit((b[0] - 0.4, b[1], b[2] + 0.4, b[3]), b2, 0.02):
+                        out.append(f"{s.key}: {w} touches {w2}: leave a gap")
                 for k2, w2, b2 in solid:
                     if hit(b, b2, 0.25):
                         out.append(f"{s.key}: {w} is on {k2} {w2}")
@@ -1825,6 +1997,8 @@ class Plan:
                         out.append(f"{s.key}: {k} {w} is on {k2} {w2}")
                 if k == "part":
                     for wb in wires:
+                        if w in through and wb[1] == wb[3]:
+                            continue
                         if hit(b, (wb[0] - 0.05, wb[1] - 0.05, wb[2] + 0.05, wb[3] + 0.05), 0.09):
                             out.append(f"{s.key}: a wire runs through {w}")
                             break
@@ -1835,6 +2009,13 @@ def _names(item):
     if isinstance(item, str):
         return [item]
     return [n for i in item for n in _names(i)]
+
+
+def _without(item, name):
+    """A row or stack less one name; empty when nothing is left of it."""
+    if isinstance(item, str):
+        return item
+    return type(item)(k for i in item if i != name and (k := _without(i, name)))
 
 
 # ------------------------------------------------------------------------ emit

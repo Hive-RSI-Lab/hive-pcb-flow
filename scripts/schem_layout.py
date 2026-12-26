@@ -357,6 +357,7 @@ class Net:
         self.id = nid
         self.pins: list[tuple[Sym, Pin]] = []
         self.locals: list[str] = []
+        self.plain_too: list = []        # names it writes both as a port and as a plain label
         self.globals: list[tuple[str, str]] = []
         self.hiers: list[tuple[str, str]] = []
         self.power: list[Sym] = []
@@ -511,6 +512,7 @@ class Sheet:
         for n in self.nets:
             # a local label named like the net's port or symbol adds nothing
             stronger = {x[0] for x in n.hiers + n.globals} | {s.value for s in n.power}
+            n.plain_too = [x for x in n.locals if x in stronger]
             n.locals = [x for x in n.locals if x not in stronger]
         for n in self.nets:
             names = n.names()

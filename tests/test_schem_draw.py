@@ -306,3 +306,242 @@ def draw(p):
 '''
     plan = sd.load(path, _plan(tmp_path, boxed))
     assert any("Q1 is a plain box: draw each half" in x for x in plan.lint())
+
+
+def _spares(tmp_path, body, dnp=False, **parts):
+    s = schlib.Sheet("spare")
+    for i, (ref, (lib, val, nets)) in enumerate(parts.items()):
+        s.add_component(lib, ref, val, (76.2 + 25.4 * i, 76.2), fields={"Variant": "DNP"} if ref != "R9" else {})
+        s.wire_pins(ref, nets)
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    path = s.save(tmp_path, readable=False)
+    if dnp:
+        text = path.read_text(encoding="utf-8")
+        assert "(dnp no)" in text
+        path.write_text(text.replace("(dnp no)", "(dnp yes)"), encoding="utf-8")
+    return sd.load(path, _plan(tmp_path, "def draw(p):\n    s = p.section('x', '1  Spares')\n" + body))
+
+
+@pytest.mark.parametrize("dnp", (False, True))
+def test_a_cross_stays_off_every_value(tmp_path, dnp):
+    two = {"1": "SIG", "2": "GND"}
+    plan = _spares(tmp_path, """    s.bank((0, 0), ["C1", "C2", "R1"])
+    s.put("R2", (0, 12), "right")
+""", dnp, C1=("Device:C", "100nF 50V X7R", two), C2=("Device:C", "4.7uF 25V X5R", two),
+                   R1=("Device:R", "10k 1%", two), R2=("Device:R", "22R", two))
+    sec = plan.sections["x"]
+    words = [sd.sl.text_box(getattr(pl.sym, "ref" if nm == "Reference" else "value"), (x, y), j)
+             for pl in sec.parts for nm, (x, y, j) in pl.fields.items()]
+    for pl in sec.parts:
+        a, b, c, d = pl.cross
+        assert not [w for w in words if w[0] < c and w[2] > a and w[1] < d and w[3] > b], pl.sym.ref
+    assert plan.lint() == []
+
+
+def test_a_wired_hole_has_a_pin_to_wire_from(tmp_path):
+    plan = _spares(tmp_path, """    h = s.mark("H1", (0, 0))
+    s.power(h.start)
+    s.put("R9", (12, 0))
+""", H1=("Mechanical:MountingHole_Pad", "M3", {"1": "GND"}), R9=("Device:R", "1k", {"1": "SIG", "2": "GND"}))
+    assert plan.lint() == []
+
+
+def test_a_diode_with_numbered_pins_takes_its_anode_from_the_plan(tmp_path):
+    d = {"D1": ("Connector_Generic:Conn_01x02", "BZT52C12", {"1": "SIG", "2": "GND"})}
+    with pytest.raises(sd.PlanError, match="p.anodes"):
+        _spares(tmp_path, '    s.put("D1", (0, 0), kind="zener")\n', **d)
+    plan = _spares(tmp_path, '    s.put("D1", (0, 0), kind="zener", anode="2")\n', **d)
+    assert plan.sections["x"].parts[0].start.net.name() == "GND"
+
+
+@pytest.mark.parametrize("value, kind", [("SMBJ15A", "zener"), ("SMF5.0A", "zener"), ("SMBJ26CA", "tvs")])
+def test_a_surge_diode_that_clamps_one_way_is_drawn_that_way(tmp_path, value, kind):
+    d = dict(D1=("Connector_Generic:Conn_01x02", value, {"1": "SIG", "2": "GND"}))
+    plan = _spares(tmp_path, '    p.anodes(D1="2")\n    s.bank((0, 0), ["D1"])\n', **d)
+    assert (plan.sections["x"].parts[0].kind, plan.sections["x"].parts[0].start.net.name()) == (kind, "GND")
+
+
+def test_names_that_touch_are_named(tmp_path):
+    plan = _load(tmp_path, PLAN)
+    sec = plan.sections["div"]
+    r1 = next(pl for pl in sec.parts if pl.sym.ref == "R1")
+    x, y, just = r1.fields["Value"]
+    w = sd.text_w(r1.sym.value)
+    r2 = next(pl for pl in sec.parts if pl.sym.ref == "R2")
+    r2.fields["Reference"] = (x + w + 0.2, y, just)
+    assert [m for m in plan.lint() if "touches" in m]
+
+
+def test_a_plain_name_joins_a_sheet_label_drawn_elsewhere(tmp_path):
+    s = schlib.Sheet("two")
+    for i, ref in enumerate(("R1", "R2")):
+        s.add_component("Device:R", ref, "1k", (76.2 + 25.4 * i, 76.2))
+        s.wire_pins(ref, {"1": "SW", "2": "GND"})
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    path = s.save(tmp_path, readable=False)
+    text = path.read_text(encoding="utf-8")
+    k = text.index('(label "SW"')
+    path.write_text(text[:k] + text[k:].replace('(label "SW"', '(hierarchical_label "SW" (shape input)', 1), encoding="utf-8")
+    both = """
+def draw(p):
+    s = p.section("a", "1  One")
+    s.label(s.put("R1", (0, 0), pin="1").start, "left")
+    s = p.section("b", "2  Two")
+    s.put("R2", (0, 0), pin="1")
+"""
+    plan = sd.load(path, _plan(tmp_path, both))
+    kinds = {k: [lb["kind"] for lb in s.labels] for k, s in plan.sections.items()}
+    assert kinds["a"] == ["hierarchical_label"] and kinds["b"] == ["label"]
+    plan = sd.load(path, _plan(tmp_path, both.replace('s.put("R2", (0, 0), pin="1")', 's.ic("R2", (0, 0), left="1", right="2")')))
+    assert [lb["kind"] for lb in plan.sections["b"].labels] == ["hierarchical_label"]      # a chip's pin keeps the flag
+
+
+def test_a_mosfet_with_a_source_pin_for_the_gate_drive(tmp_path):
+    s = schlib.Sheet("fet")
+    s.add_component("Connector_Generic:Conn_01x05", "Q1", "EPC2307", (101.6, 76.2))
+    s.wire_pins("Q1", {"1": "GATE", "2": "RETURN", "3": "BUS", "4": "SW", "5": "SW"})
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    path = s.save(tmp_path, readable=False)
+    text = path.read_text(encoding="utf-8")
+    for n, name in zip("12345", "GSDSS"):
+        text = text.replace(f'(name "Pin_{n}"', f'(name "{name}"')
+    path.write_text(text, encoding="utf-8")
+    plan = sd.load(path, _plan(tmp_path, """
+def draw(p):
+    s = p.section("x", "1  Switch")
+    s.put("Q1", (0, 0), pin="1")
+"""))
+    q = plan.sections["x"].parts[0]
+    assert (q.kind, q.end.net.name()) == ("nmos", "SW")                     # two pins on SW: that is the source
+    assert (q["2"].x, q["2"].y) == (q["1"].x, q["1"].y + 1) and plan.lint() == []
+
+
+def test_a_button_with_two_pins_joined_to_nothing_is_still_a_button(tmp_path):
+    s = schlib.Sheet("btn")
+    s.add_component("Connector_Generic:Conn_01x04", "SW1", "BOOT", (76.2, 76.2))
+    s.wire_pins("SW1", {"1": "EN", "2": "NC", "3": "NC", "4": "GND"})
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    path = s.save(tmp_path, readable=False)
+    plan = sd.load(path, _plan(tmp_path, """
+def draw(p):
+    s = p.section("x", "1  Button")
+    s.put("SW1", (0, 0), kind="sw")
+"""))
+    sw = plan.sections["x"].parts[0]
+    assert {sw.start.net.name(), sw.end.net.name()} == {"EN", "GND"}
+    assert plan.lint() == []
+
+
+def _crystal(tmp_path: Path, body: str, nets: dict[str, str]) -> sd.Plan:
+    s = schlib.Sheet("xt")
+    s.add_component("Connector_Generic:Conn_01x04", "Y1", "25MHz", (76.2, 76.2))
+    s.wire_pins("Y1", nets)
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    s.power_flag("+3V3", (50.8, 127.0), sym="power:+3V3")
+    return sd.load(s.save(tmp_path, readable=False), _plan(tmp_path, f"\ndef draw(p):\n    s = p.section('x', '1  Clock')\n    {body}\n"))
+
+
+@pytest.mark.parametrize("args, side", [("'down'", "left"), ("'down', flip=True", "right"), ("'right'", "down"),
+                                        ("'left'", "down"), ("'up'", "left"), ("'right', flip=True", "up")])
+def test_a_crystal_in_a_grounded_case_is_drawn_as_a_crystal(tmp_path, args, side):
+    plan = _crystal(tmp_path, f's.put("Y1", (0, 0), {args})', {"1": "XI", "2": "GND", "3": "XO", "4": "GND"})
+    y = plan.sections["x"].parts[0]
+    assert (y.kind, {y.start.net.name(), y.end.net.name()}) == ("xtal", {"XI", "XO"})
+    assert {y["2"].dir, y["4"].dir} == {side} and sd.cell(y["2"]) == sd.cell(y["4"]) and plan.lint() == []
+
+
+def test_a_crystal_drawn_as_a_box_is_named_and_an_oscillator_is_not(tmp_path):
+    box = 's.ic("Y1", (0, 0), left="1 2", right="3 4")'
+    assert "Y1 is a plain box: draw it with put()" in " ".join(
+        _crystal(tmp_path, box, {"1": "XI", "2": "GND", "3": "XO", "4": "GND"}).lint())
+    assert not _crystal(tmp_path, box, {"1": "EN", "2": "GND", "3": "CLK", "4": "+3V3"}).lint()
+
+
+def test_a_row_places_the_power_flags(tmp_path):
+    foot = _load(tmp_path)
+    plan = _load(tmp_path, PLAN.replace('["reg", "div"]', '["reg", ("div", "flags")]'))
+    assert foot.aux.page[1] > foot.sections["div"].page[1] + foot.sections["div"].page[3]
+    assert plan.aux.page[0] == plan.sections["div"].page[0] and plan.lint() == []
+
+
+def test_a_row_that_names_flags_a_sheet_does_not_need_is_fine(tmp_path):
+    s = schlib.Sheet("none")
+    s.add_component("Device:R", "R1", "1k", (76.2, 76.2))
+    s.wire_pins("R1", {"1": "A", "2": "B"})
+    plan = sd.load(s.save(tmp_path, readable=False), _plan(tmp_path, """
+def draw(p):
+    s = p.section("x", "1  One")
+    s.put("R1", (0, 0))
+    p.rows([("x", "flags")], ["flags"])
+"""))
+    assert plan.aux is None and plan.order == [[("x",)]]
+
+
+def test_the_power_flags_go_beside_a_row_when_that_saves_a_paper_size(tmp_path):
+    for lines, moved in ((36, False), (44, True)):       # with the flags at the foot, 44 lines need an A3 page
+        plan = _load(tmp_path, PLAN.replace("The part drops 1.7 V.", "x\\n" * lines))
+        assert (plan.paper, plan.order == [["reg", ("div", "flags")]], plan.lint()) == ("A4", moved, [])
+
+
+def test_hidden_pins_stacked_on_one_that_shows_share_its_net(tmp_path):
+    s = schlib.Sheet("hid")
+    s.add_component("Connector_Generic:Conn_01x04", "J1", "chip", (76.2, 76.2))
+    s.wire_pins("J1", {"1": "SIG", "2": "GND", "3": "GND", "4": "OUT"})
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    sheet = sd.load(s.save(tmp_path, readable=False), _plan(tmp_path, "def draw(p):\n    p.section('x', '1  Chip').ic('J1', (0, 0), left='1 2 3', right='4')\n")).sheet
+    j = next(x for x in sheet.syms if x.ref == "J1")
+    show, hid = (next(p for p in j.pins if p.num == n) for n in "23")
+    hid.hidden, hid.lx, hid.ly = True, show.lx, show.ly
+    net = sheet.pin_net.pop((j.key(), "3"))
+    net.pins.remove((j, hid))
+    plan = sd.Plan(sheet)
+    assert plan.net_of(j, hid) is net and net.pins.count((j, hid)) == 1
+    sd.Plan(sheet)                               # a second plan adds nothing
+    assert net.pins.count((j, hid)) == 1
+
+
+def test_a_name_below_a_point_turns_the_way_the_plan_says(tmp_path):
+    body = """    r = s.put("R9", (0, 0), pin="GND")
+    s.label(r.end, "down", turn="{}")
+"""
+    ends = []
+    for way in ("left", "right"):
+        (tmp_path / way).mkdir()
+        plan = _spares(tmp_path / way, body.format(way), R9=("Device:R", "1k", {"1": "SIG", "2": "GND"}))
+        sec = plan.sections["x"]
+        ends.append(sec.labels[0]["c"][0] - sd.cell(sec.parts[0].end)[0])
+    assert ends[0] < 0 < ends[1]
+
+
+def test_step_boxes_hold_titles_and_words_of_two_lines(tmp_path):
+    plan = _spares(tmp_path, """    s.put("R9", (0, 0))
+    s.flow([("Battery\\nor USB", "3 V\\nto 5 V"), "Out"], at=(10, 0))
+""", R9=("Device:R", "1k", {"1": "SIG", "2": "GND"}))
+    sec = plan.sections["x"]
+    (_r, (_x0, y0), (_x1, y1), *_), *_more = [g for g in sec.shapes if g[0] == "rect"]
+    lines = [t for t in sec.texts if t["s"] in ("Battery\nor USB", "3 V\nto 5 V", "Out")]
+    assert len(lines) == 3 and all(y0 < t["y"] and t["y"] + sd.text_h(t["s"]) < y1 for t in lines)
+    head, words = lines[:2]
+    assert head["y"] + sd.text_h(head["s"]) < words["y"]
+
+
+def test_a_clamp_between_the_rails_lets_the_signal_wire_run_through(tmp_path):
+    plan = _spares(tmp_path, """    r = s.put("R9", (0, 0), "right", pin="IN")
+    d = s.put("D9", (6, 0), kind="clamp", pins="3 2 1")
+    s.wire(r.end, d["3"])
+    s.label(s.wire(d["3"], (10, 0)), "right")
+""", R9=("Device:R", "1k", {"1": "IN", "2": "SIG"}),
+         D9=("Connector_Generic:Conn_01x03", "BAV199", {"1": "GND", "2": "+3V3", "3": "SIG"}))
+    d = next(pl for pl in plan.sections["x"].parts if pl.sym.ref == "D9")
+    assert d["2"].y < d["3"].y < d["1"].y        # cathode to the supply on top, anode to ground below
+    assert not [m for m in plan.lint() if "D9" in m]
+    with pytest.raises(sd.PlanError, match="needs pins="):
+        _spares(tmp_path, '    s.put("D9", (0, 0), kind="clamp")\n',
+                D9=("Connector_Generic:Conn_01x03", "BAV199", {"1": "GND", "2": "+3V3", "3": "SIG"}))
+
+
+def test_a_shunt_reference_takes_its_pins_in_order(tmp_path):
+    plan = _spares(tmp_path, """    s.put("U9", (0, 0), kind="shunt", pins="1 2 3", pin="VREF")
+""", U9=("Connector_Generic:Conn_01x03", "TLV431", {"1": "FB", "2": "VREF", "3": "GND"}))
+    u = plan.sections["x"].parts[0]
+    assert u["2"].y < u["1"].y < u["3"].y and u["1"].x < u["2"].x
