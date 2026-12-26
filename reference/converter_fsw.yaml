@@ -25,6 +25,12 @@ regulators:
     fsw_hz: 500000
     source: Diodes DS41326 Rev. 3-2 p. 5, "fSW Oscillator Frequency AP63200/AP63201 500 kHz"
     verified: true
+  - match: '^AP6335[67](?!\d)'
+    fsw_hz: 450000
+    source: >-
+      Diodes DS41949 Rev. 3-2 p. 6 and, for the AP63356Q/AP63357Q, DS41948
+      Rev. 1-2 p. 5, "fSW Oscillator Frequency 400 450 500 kHz"
+    verified: true
   - match: '^LMR33630A(?!\d)'
     fsw_hz: 400000
     source: TI SNVSAN3F p. 8, "ƒSW Switching frequency "A" Version 340 400 460 kHz"

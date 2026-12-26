@@ -40,6 +40,26 @@ regulators:
       current of 2A", "ILPEAK = ILOAD + ∆IL/2" (Eq. 8), "Peak current
       determines the required saturation current rating".
     verified: true
+  - match: '^AP6335[67](?!\d)'
+    mpn: AP63356/AP63357
+    peak_limit_a: {min: 4.0, typ: 5.0, max: 6.0}
+    valley_limit_a: {min: 3.2, typ: 4.2, max: 5.2}
+    ton_min_s: {value: 100.0e-9, kind: typ}
+    iout_rated_a: 3.5
+    ripple_band: {lo: 0.30, hi: 0.50, of: rated}
+    source: >-
+      Diodes AP63356/AP63357 datasheet DS41949 Rev. 3-2 (sha256
+      82b3f784fa3d02018795d7f450e84fbfe69add4209c67bf4af1d018f775093fe,
+      https://www.diodes.com/assets/Datasheets/AP63356-AP63357.pdf).
+      p. 6: "IPEAK_LIMIT HS Peak Current Limit 4.0 5.0 6.0 A", "IVALLEY_LIMIT
+      LS Valley Current Limit 3.2 4.2 5.2 A", "tON_MIN Minimum On-Time 100 120
+      ns". p. 18: "choose ∆IL to be 30% to 50% of the maximum load current of
+      3.5A". The AP63356Q/AP63357Q sheet, DS41948 Rev. 1-2 (sha256
+      470e919276519cc4025f9639e6465df0d30e6d0f8d61ddf570e1f7984e7bf011,
+      https://www.diodes.com/assets/Datasheets/AP63356Q_AP63357Q.pdf),
+      p. 5: the same limits, and 100 ns with no maximum, so the typical is used
+      for both.
+    verified: true
   - match: '^LMR33630'
     mpn: LMR33630
     peak_limit_a: {min: 3.85, typ: 4.5, max: 5.05}

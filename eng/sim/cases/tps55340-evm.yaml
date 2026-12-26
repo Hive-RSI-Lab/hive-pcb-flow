@@ -165,7 +165,7 @@ rows:
     kind: step_dv
     with: {iout: 1.425, i_lo: 0.475, slew: 1e4}
     metric: step_dip
-    err: -0.086044
+    err: -0.083855
     meas: 0.594
     read: 0.02
     blind: 0.54289
@@ -177,7 +177,7 @@ rows:
     kind: step_dv
     with: {iout: 1.425, i_lo: 0.475, slew: 1e4}
     metric: step_ovs
-    err: -0.034488
+    err: -0.033922
     meas: 0.566
     read: 0.02
     blind: 0.54648
@@ -189,7 +189,7 @@ rows:
     kind: step_dv
     with: {vin: 5, iout: 0.6, i_lo: 0.2, slew: 1e4, q_sample: 0.0415}
     metric: step_dip
-    err: -0.074203
+    err: -0.017899
     meas: 0.79
     read: 0.02
     blind: 0.73138
@@ -201,7 +201,7 @@ rows:
     kind: step_dv
     with: {vin: 5, iout: 0.6, i_lo: 0.2, slew: 1e4, q_sample: 0.0415}
     metric: step_ovs
-    err: -0.030297
+    err: 0.0029324
     meas: 0.74
     read: 0.02
     blind: 0.71758

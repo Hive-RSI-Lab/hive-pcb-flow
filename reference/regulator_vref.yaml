@@ -30,6 +30,15 @@ regulators:
       ef99daa3789d835bc025dfcb4c605c5c2e6d3e7223e86d40b33e6b497ea5a722.
       Re-read 2026-11-15.
     verified: true
+  - match: '^AP6335[67](?!\d)'
+    vref: 0.8
+    tol: 0.01
+    source: >-
+      Diodes DS41949 Rev. 3-2, p. 6, 'VFB Feedback Voltage CCM 0.792 0.800
+      0.808 V'. URL https://www.diodes.com/assets/Datasheets/AP63356-AP63357.pdf
+      sha256 82b3f784fa3d02018795d7f450e84fbfe69add4209c67bf4af1d018f775093fe.
+      The same in the AP63356Q/AP63357Q's own sheet, DS41948 Rev. 1-2, p. 5.
+    verified: true
   - match: '^SY8089'
     vref: 0.6
     tol: 0.015

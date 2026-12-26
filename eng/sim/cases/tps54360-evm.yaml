@@ -59,6 +59,11 @@ notes:
     predicted. Before the prediction was frozen its author had seen the
     guide's rounded summary-table figure, not the plot; nothing was changed
     after that.
+  - >-
+    The load steps were recorded again on 2026-12-26, a little further off.
+    The bench now waits until a slow loop has settled before it reads the level a
+    step is measured from; it had read it while the rail was still moving
+    (eng/sim/MEASURED.md, "Boost loop"). Nothing about this board changed.
 rows:
   - key: fc
     kind: loop_fc
@@ -98,7 +103,7 @@ rows:
     kind: step_dv
     with: {iout: 2.625, i_lo: 0.875, slew: 1e5}
     metric: step_dip
-    err: 0.19253
+    err: 0.19435
     meas: 0.15
     read: 0.004
     blind: 0.16952
@@ -110,7 +115,7 @@ rows:
     kind: step_dv
     with: {iout: 2.625, i_lo: 0.875, slew: 1e5}
     metric: step_ovs
-    err: 0.078861
+    err: 0.079265
     meas: 0.166
     read: 0.004
     blind: 0.16969

@@ -14,6 +14,17 @@
 # own name for another mode ("D-CAP2", "constant on-time"): the bench has no
 # such mode, so it gives no load step and no loop numbers for that part. Leave
 # it out when the sheet does not say; the report then says that.
+# loop: the control loop inside the chip, for a sheet whose block diagram draws
+# one with its values. Without it the bench designs a network of its own. Take
+# only what the sheet prints, and leave the rest out: the report then says what
+# the bench assumed.
+#   rc, cc: the network on the error amplifier's output, ohm and F.
+#   gm: the error amplifier's, A/V. The AP6320x sheet draws it with no value.
+#   ri: the current sense gain, V per A of switch current.
+#   slope_v: the slope compensation, V per whole cycle, on the same scale as ri.
+#   gnd_pin: the pin that has to be at ground for this network to be in use, for
+#     a chip that can also take one from outside.
+#   source: where each was read, in the document of the row's own source.
 # source: where each was read. verified: true means the datasheet was read for
 # this row. Add a row only from a datasheet in hand, never from memory.
 regulators:
@@ -29,11 +40,44 @@ regulators:
   - match: '^AP6320[0135](?!\d)'
     tss_s: 0.004
     control: peak current
+    loop:
+      rc: 18000
+      cc: 7.6e-9
+      ri: 0.2
+      slope_v: 0.84
+      source: >-
+        p. 3 Fig. 3, the block diagram of all four parts: "18kOhm" and "7.6nF"
+        in series on COMP, "RT = 0.2V/A", "SE = 0.84V/T". gm is drawn there with
+        no value.
     source: >-
       Diodes DS41326 Rev. 3-2 p. 5, "tSS Soft-Start Period 4 ms"; p. 9,
       "fixed-frequency peak current mode control". URL
       https://www.diodes.com/assets/Datasheets/AP63200-AP63201-AP63203-AP63205.pdf
       sha256 ef99daa3789d835bc025dfcb4c605c5c2e6d3e7223e86d40b33e6b497ea5a722
+    verified: true
+  - match: '^AP6335[67](?!\d)'
+    tss_s: 0.004
+    control: peak current
+    loop:
+      rc: 18000
+      cc: 7.6e-9
+      gm: 300.0e-6
+      ri: 0.2
+      slope_v: 0.83
+      gnd_pin: COMP
+      source: >-
+        p. 4 Fig. 4: "18kOhm" and "7.6nF" in series on COMP, "RT = 0.2V/A",
+        "SE = 0.83V/T"; p. 22, "gm is 0.3mS", printed for a network on the COMP
+        pin; p. 3, "Connect the COMP pin to GND to use internal loop
+        compensation". The AP63356Q's own sheet has the same on p. 3 and p. 21.
+    source: >-
+      Diodes DS41949 Rev. 3-2 p. 6, "tSS Soft-Start Time 4 ms"; p. 14,
+      "fixed-frequency peak current mode control". URL
+      https://www.diodes.com/assets/Datasheets/AP63356-AP63357.pdf sha256
+      82b3f784fa3d02018795d7f450e84fbfe69add4209c67bf4af1d018f775093fe.
+      The same in the AP63356Q's sheet, DS41948 Rev. 1-2 p. 5 and p. 13. URL
+      https://www.diodes.com/assets/Datasheets/AP63356Q_AP63357Q.pdf sha256
+      470e919276519cc4025f9639e6465df0d30e6d0f8d61ddf570e1f7984e7bf011
     verified: true
   - match: '^SY8089(?!\d)'
     tss_s: 0.001

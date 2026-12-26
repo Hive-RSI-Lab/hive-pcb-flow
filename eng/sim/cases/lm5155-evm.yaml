@@ -54,6 +54,11 @@ notes:
   - >-
     esr, slew when the guide does not state it, and every other key not given
     here are the block's own defaults: what a designer gets.
+  - >-
+    The load steps were recorded again on 2026-12-26, a little further off, at 18 V for the load falling; the other three came closer.
+    The bench now waits until a slow loop has settled before it reads the level a
+    step is measured from; it had read it while the rail was still moving
+    (eng/sim/MEASURED.md, "Boost loop"). Nothing about this board changed.
 rows:
   - key: fc_6v
     kind: loop_fc
@@ -96,7 +101,7 @@ rows:
     kind: step_dv
     with: {i_lo: 1.0}
     metric: step_dip
-    err: -0.12952
+    err: -0.097719
     blind: 0.19847
     meas: 0.228
     read: 0.005
@@ -108,7 +113,7 @@ rows:
     kind: step_dv
     with: {i_lo: 1.0}
     metric: step_ovs
-    err: -0.07422
+    err: -0.064679
     blind: 0.20182
     meas: 0.218
     read: 0.005
@@ -150,7 +155,7 @@ rows:
     kind: step_dv
     with: {vin: 18, q_sample: 0.389, cin: 142e-6, i_lo: 1.0}
     metric: step_dip
-    err: -0.047733
+    err: -0.0048
     blind: 0.07142
     meas: 0.075
     read: 0.005
@@ -162,7 +167,7 @@ rows:
     kind: step_dv
     with: {vin: 18, q_sample: 0.389, cin: 142e-6, i_lo: 1.0}
     metric: step_ovs
-    err: 0.043286
+    err: 0.065857
     blind: 0.07303
     meas: 0.07
     read: 0.005

@@ -39,6 +39,9 @@ p keys (SI units; * = required):
                 when rc/cc are absent the bench designs them for crossover
                 at fsw/10 (boost: below the RHP zero), says so, and judges
                 no phase margin: it would be the bench's own
+    loop_src    where rc and cc were read when they are the chip's own, off the
+                block diagram in its data sheet. No measured loop has checked
+                that reading, so the phase margin is reported, not judged
     ri          comp volts per inductor amp (1/ilim); ilim (1.6 iout);
                 dmax (0.95 buck, 0.9 boost)
     q_sample    Ridley's sampling Q. Without it a buck whose mpn is in RAMP_A
@@ -103,6 +106,9 @@ _OWN_LOOP = ("the bench designed this compensation (rc and cc not given), so "
              "the margin is its own design's, not the board's: give rc, cc, "
              "chf and gm from the sheet and the schematic, or measure the "
              "loop")
+_SHEET_LOOP = ("the loop is the one the chip's data sheet draws, and no "
+               "measured loop has checked that it can be read this way: "
+               "measure the loop")
 # the control mode the switcher model has
 PEAK = "peak current"
 # what a switcher in another mode gets no number for
@@ -159,6 +165,15 @@ def _two_banks(cout, esr, cfast, esr_fast, f, fmax):
     fpole = fmax if f_cer < f else min(fmax, fz)
     lift = abs(1 + 1j * f / fz) if fpole == fz else 1.0
     return lift / (w * abs(z)), fpole
+
+
+def _settle_tau(rc, cc, gm, ri, beta, cout, share=1.0) -> float:
+    """The slowest time constant of the closed loop, s, from above. With the
+    output capacitor and the network's own integrator the loop closes on
+    s^2 tz/w + s tz + 1, tz = rc cc and w its crossover in rad/s: a slow tail
+    of up to tz when the zero lies well under the crossover, 2/w when it
+    doesn't. share: the part of the inductor current that reaches the output."""
+    return max(rc * cc, 2 * cout * ri / (gm * rc * beta * share))
 
 
 def _design_comp(top, d, vin, vout, vref, iout, l, cout, fsw, gm, ri, esr,
@@ -441,6 +456,13 @@ def bench(p: dict) -> dict:
                    "by this dip",
             "effects": dict.fromkeys(("step_dip", "step_ovs", "loop_pm_deg"),
                                      "either")})
+    if top != "ldo" and not own_loop and p.get("gm") is None:
+        missing.append({
+            "input": "gm", "taken": f"{gm * 1e6:.4g} uA/V", "inverse": gm,
+            "say": "the error amplifier's gm, A/V; the dip goes as about "
+                   "1/gm",
+            "effects": dict.fromkeys(("step_dip", "step_ovs", "loop_pm_deg"),
+                                     "either")})
     if p.get("esr_unknown") and not other:
         missing.append({
             "input": "esr", "taken": f"{esr:.3g} ohm",
@@ -458,6 +480,13 @@ def bench(p: dict) -> dict:
                    f"({esr * (iout - params['i_lo']):.2g} V) at any ugf",
             "effects": dict.fromkeys(("step_dip", "step_ovs"), "either")})
     thold = max(40 / fc_est, 20 * params["tr"])
+    params["tmax"] = thold / 400
+    if top != "ldo":
+        # a chip's own network can be far slower than one for fsw/10: read the
+        # rail once it has settled (the last quarter of the hold is averaged)
+        thold = max(thold, 12 * _settle_tau(
+            rc, cc, gm, ri, vref / vout, cout + cfast,
+            1.0 if top == "buck" else 1 - duty))
     params["thold"] = thold
     rise = params["tss"]
     if top == "ldo" and ilim > params["i_lo"]:
@@ -467,7 +496,6 @@ def bench(p: dict) -> dict:
     params["tstep"] = ten + 1.5 * rise + thold
     params["tstep2"] = params["tstep"] + thold
     params["tstop"] = params["tstep2"] + thold
-    params["tmax"] = thold / 400
     # Start under the error amp's own pole. Above it, that pole and the
     # load's already turn T by up to 180 deg, and post.py cannot tell that
     # from positive feedback: the margins came back empty.
@@ -533,6 +561,8 @@ def bench(p: dict) -> dict:
         if top != "ldo" and own_loop and b["measure"] == "loop_pm_deg":
             # neither a finding nor a pass
             b["report"] = b["no_pass"] = _OWN_LOOP
+        elif p.get("loop_src") and b["measure"] == "loop_pm_deg":
+            b["report"] = b["no_pass"] = _SHEET_LOOP
         elif p.get("esr_unknown") and b["measure"] in _ESR_SETS:
             # a pass or a failure would be the stand-in's own
             b["report"] = b["no_pass"] = (

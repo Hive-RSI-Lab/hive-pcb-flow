@@ -28,13 +28,14 @@ reads the board), run side by side through eng.sim.bench, and land in
      measurement, so it is never a pass; an LDO's load step under its
      limit the same. And any switcher's phase margin,
      over or under: the netlist does not say which parts are the loop's
-     network or the amp's gm, so the bench designed its own],
+     network or the amp's gm, so the bench designed its own or took the one
+     the chip's datasheet draws],
      "thin"?: [checks that pass, but by less than the model's own error on
      measured boards (eng/sim/MEASURED.md): not findings; "want" is the
      value that covers it],
      "undecided"?: [checks whose verdict turns on an input the board does
      not state (a load's edge, an LDO's loop bandwidth, a switcher's
-     compensation, a converter's enable delay): "input", the default "taken", "ok" with it and its
+     compensation or its amp's gm, a converter's enable delay): "input", the default "taken", "ok" with it and its
      "margin"; pin the input, then rerun],
      "not_checked"?: [{"block", "kind", "what", "why"}: what a block's model
      cannot say at all, such as the load step and loop of a buck that is not
@@ -54,8 +55,9 @@ What it finds:
     regulator  a U with an LX/SW pin and an inductor on it (buck, or boost
                when the inductor's far end is the input), or IN and OUT pins
                (LDO); vout from the FB divider and regulator_vref.yaml, else
-               the rail; fsw from converter_fsw.yaml; a switcher's soft start
-               and control mode from converter_control.yaml
+               the rail; fsw from converter_fsw.yaml; a switcher's soft
+               start, control mode and, where its datasheet draws one, control
+               loop from converter_control.yaml
     stage      each op-amp unit (+IN/-IN/OUT pins, a part in
                opamp_drive.yaml or a vendor model in spice_models.yaml):
                its R/C/L network out to the ICs or connectors that drive it
@@ -92,6 +94,7 @@ from lib import env, mlcc  # noqa: E402
 
 from eng.sim import bench as eng_bench  # noqa: E402
 from eng.sim import blocks as eng_blocks  # noqa: E402
+from eng.sim.blocks.regulator import q_of_ramp  # noqa: E402
 from eng.sim.models import ModelStore  # noqa: E402
 from eng.sim.ngspice import NgSpice  # noqa: E402
 
@@ -318,6 +321,44 @@ def _row_fsw(bd: Board, c: dict, row: dict):
     return fsw, (f"{e['ref']} {e['value']:g} ohm on its {pin} pin, fsw = "
                  f"{float(rt['k']):g} / (R + {off:g}) = {fsw / 1e3:.4g} kHz "
                  f"(converter_fsw.yaml {row['match']})")
+
+
+def _ff_cap(bd: Board, fb: str, out: str) -> dict | None:
+    """The feed-forward capacitor(s) from the output straight to the FB pin,
+    {value, refs}, or None."""
+    caps = [e for e in bd.on.get(fb, []) if e["kind"] == "C" and e["value"]
+            and bd.same(sb._other(e, fb), out)]
+    return {"value": sum(e["value"] for e in caps),
+            "refs": [e["ref"] for e in caps]} if caps else None
+
+
+def _row_loop(bd: Board, c: dict, row: dict, p: dict):
+    """(block keys, source) for the control loop a converter_control.yaml row
+    has from the chip's datasheet, or a string saying why this board can't use
+    it: the network inside the chip is only in use with gnd_pin at ground, and
+    the block has no answer for a slope ramp too small for the inductor."""
+    loop, ref = row["loop"], c["ref"]
+    pin = loop.get("gnd_pin")
+    if pin:
+        nets = {q["net"] for q in c["pins"].values()
+                if str(pin).upper() in q["fn"]}
+        if not nets or not nets <= bd.gnd:
+            return (f"{ref}'s own loop is in use only with its {pin} pin at "
+                    f"ground, and here it is on {', '.join(sorted(nets)) or 'no net'}"
+                    ": the loop is not read off the board")
+    amps = float(loop["slope_v"]) / float(loop["ri"])
+    try:
+        q = q_of_ramp(p, amps)
+    except ValueError as e:
+        return f"{ref}'s own loop from its datasheet can't be used: {e}"
+    keys = {k: float(loop[k]) for k in ("rc", "cc", "gm", "ri") if k in loop}
+    said = [f"rc {keys['rc'] / 1e3:g} kohm", f"cc {keys['cc'] * 1e9:g} nF",
+            f"{keys['ri']:g} V/A", f"slope ramp {amps:.3g} A per cycle"]
+    said.append(f"gm {keys['gm'] * 1e6:g} uA/V" if "gm" in keys else
+                "the datasheet prints no gm")
+    return {**keys, "q_sample": q}, (
+        f"the datasheet's block diagram (converter_control.yaml "
+        f"{row['match']}): " + ", ".join(said))
 
 
 def _row_tss(row: dict, fsw: float) -> float:
@@ -650,6 +691,19 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
                     r["control_gap"] = (
                         f"{ref}'s datasheet does not state its control mode: "
                         "peak current mode assumed")
+                if crow.get("loop") and r["topology"] == "buck":
+                    got = _row_loop(bd, c, crow, p)
+                    if isinstance(got, str):
+                        r["loop_gap"] = got
+                    else:
+                        p.update(got[0], loop_src=got[1])
+                        r["loop_src"] = got[1]
+                        ff = _ff_cap(bd, fb, r["out"]) if "rtop" in p else None
+                        if ff:
+                            p["cff"] = ff["value"]
+                            r["cff_src"] = (f"{'+'.join(ff['refs'])}, "
+                                            f"{ff['value'] * 1e12:.4g} pF from "
+                                            f"{r['out']} to {fb}")
             if lim and lim.get("peak_limit_a"):
                 pk = lim["peak_limit_a"]
                 p["ilim"] = float(pk.get("typ") or pk.get("min"))
@@ -664,10 +718,10 @@ def regulator_spec(r: dict) -> dict:
     spec = eng_blocks.bench("regulator", p)
     spec.setdefault("assumed", [])
     for k in ("vout_src", "iout_src", "fsw_src", "tss_src", "control_src",
-              "cout_src", "esr_src"):
+              "loop_src", "cff_src", "cout_src", "esr_src"):
         if r.get(k):
             spec["assumed"].append(f"{r['ref']} {k[:-4]} from {r[k]}")
-    for k in ("gap", "control_gap", "cap_kind_gap"):
+    for k in ("gap", "control_gap", "loop_gap", "cap_kind_gap"):
         if r.get(k):
             spec["assumed"].append(r[k])
     return spec

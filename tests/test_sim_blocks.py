@@ -411,7 +411,7 @@ def test_a_buck_in_another_control_mode_gets_no_load_step_or_loop(tmp_path):
     assert list((tmp_path / "reports" / "sim_blocks").glob("*.loop.cir")) == []
 
 
-# the twelve bucks on our own boards: whole soft start at its fsw, ms; mode
+# the thirteen bucks on our own boards: whole soft start at its fsw, ms; mode
 OUR_BUCKS = [
     ("TPS54302", 5, "peak current"), ("SY8089A1AAC", 1, None),
     ("TPS563201DDCR", 1, "D-CAP2"), ("SY8303AIC", 1, "peak current"),
@@ -419,7 +419,8 @@ OUR_BUCKS = [
     ("AP63205WU-7", 4, "peak current"), ("LMR54406DBVR", 1.8, "peak current"),
     ("TPS54560BQDDARQ1", 3.2, "peak current"),
     ("TPS62A02ADRLR", 1.072, "peak current"),
-    ("LM5164DDAR", 3, "constant on-time"), ("LMR51420", 4, "peak current")]
+    ("LM5164DDAR", 3, "constant on-time"), ("LMR51420", 4, "peak current"),
+    ("AP63356QZV-7", 4, "peak current")]
 
 
 @pytest.mark.parametrize("mpn, ms, mode", OUR_BUCKS)
@@ -443,6 +444,90 @@ def test_every_control_row_says_where_it_was_read():
         assert r["verified"] is True
         for part in (r"\bp\. \d", r"URL\s+https://", r"sha256\s+[0-9a-f]{64}\b"):
             assert re.search(part, r["source"]), (r["match"], part)
+
+
+def test_every_loop_row_is_whole_and_only_what_its_sheet_prints():
+    loops = {r["match"]: r["loop"] for r in sim_blocks._rows(
+        "converter_control.yaml", "regulators") if "loop" in r}
+    for match, n in loops.items():
+        assert set(n) <= {"rc", "cc", "gm", "ri", "slope_v", "gnd_pin",
+                          "source"}, match
+        assert {"rc", "cc", "ri", "slope_v"} <= set(n), match
+        for k, (lo, hi) in {"rc": (1e3, 1e6), "cc": (1e-12, 1e-6),
+                            "gm": (1e-5, 1e-2), "ri": (0.01, 2),
+                            "slope_v": (0.05, 5)}.items():
+            assert k not in n or lo <= n[k] <= hi, (match, k)
+        # each value is quoted with its page
+        assert re.search(r"\bp\. \d", n["source"]), match
+        assert ("gm" in n) == bool(re.search(r"gm is [\d.]+ ?mS",
+                                             n["source"])), match
+
+
+def _own_loop(tmp_path, mpn, comp=None, more=(), l_uh="10uH"):
+    """The buck of BOARD as `mpn`, its COMP pin on net `comp`; (regulator,
+    what its report says it assumed or read)."""
+    parts = [(r, l_uh if r == "L1" else v, fp,
+              {**pins, "7": (comp, "COMP")} if r == "U1" and comp else pins)
+             for r, v, fp, pins in _buck(mpn)] + list(more)
+    (r,), _ = _regs(tmp_path, parts)
+    return r, "; ".join(sim_blocks.regulator_spec(r)["assumed"])
+
+
+def test_a_loop_the_datasheet_draws_is_used(tmp_path):
+    """The bench's own network read the AP63200's measured load step at less
+    than half; the one its sheet draws is within 9 % of it."""
+    r, a = _own_loop(tmp_path, "AP63200WU-7")
+    p = r["p"]
+    assert (p["rc"], p["cc"], p["ri"]) == (18e3, 7.6e-9, 0.2)
+    assert p["q_sample"] == pytest.approx(
+        sim_blocks.q_of_ramp(p, 0.84 / 0.2)) and "cff" not in p
+    assert "compensation designed by the bench" not in a
+    assert "U1 loop from the datasheet's block diagram" in a
+    # its sheet has no gm: none is made up, and the default is said
+    assert "gm" not in p and "the datasheet prints no gm" in a
+    assert "gm = 0.0002" in a
+    # another chip still gets the bench's own network, as before
+    r, a = _own_loop(tmp_path, "TPS54302")
+    assert "rc" not in r["p"] and "compensation designed by the bench" in a
+
+
+@pytest.mark.parametrize("comp", ["GND", "/COMP", None])
+def test_an_internal_loop_counts_only_with_its_pin_at_ground(tmp_path, comp):
+    net = [("R9", "10k", "R_0402", {"1": ("/COMP", ""), "2": ("/CZ", "")}),
+           ("C9", "10nF", "C_0402", {"1": ("/CZ", ""), "2": ("GND", "")})]
+    r, a = _own_loop(tmp_path, "AP63356QZV-7", comp,
+                     net if comp == "/COMP" else (), "6.8uH")
+    if comp == "GND":
+        assert r["p"]["rc"] == 18e3 and r["p"]["gm"] == 300e-6
+        assert "gm 300 uA/V" in a and "gm = " not in a
+        return
+    assert not {"rc", "cc", "gm", "ri", "q_sample", "loop_src"} & set(r["p"])
+    assert "compensation designed by the bench" in a
+    assert (f"only with its COMP pin at ground, and here it is on "
+            f"{comp or 'no net'}") in a
+
+
+def test_the_boards_feed_forward_capacitor_joins_the_datasheets_loop(tmp_path):
+    ff = [("C8", "100pF", "C_0402", {"1": ("+5V", ""), "2": ("/FB", "")})]
+    r, a = _own_loop(tmp_path, "AP63200WU-7", more=ff)
+    assert r["p"]["cff"] == pytest.approx(100e-12)
+    assert "U1 cff from C8, 100 pF from +5V to /FB" in a
+    # a network the bench designs does not allow for one
+    r, a = _own_loop(tmp_path, "TPS54302", more=ff)
+    assert "cff" not in r["p"] and "cff" not in a
+
+
+def test_a_ramp_too_small_for_the_inductor_is_said(tmp_path):
+    """2.2 uH at 500 kHz with this ramp: under half the duty, still fine.
+    With a tenth of the inductor no answer exists above half duty."""
+    r, _ = _own_loop(tmp_path, "AP63200WU-7", l_uh="2.2uH")
+    p = {**r["p"], "vin": 6, "l": 2.2e-7}
+    row = next(x for x in sim_blocks._rows(
+        "converter_control.yaml", "regulators") if "loop" in x)
+    said = sim_blocks._row_loop(None, {"ref": "U1", "pins": {}}, {
+        **row, "loop": {k: v for k, v in row["loop"].items()
+                        if k != "gnd_pin"}}, p)
+    assert isinstance(said, str) and "can't be used" in said
 
 
 def test_the_report_says_which_start_up_facts_it_assumed(tmp_path):
