@@ -537,6 +537,54 @@ def _stairs(n):
     return path
 
 
+def _grid_args(minx, miny, maxx, maxy, g):
+    """_mask's grid arguments, made as build_grid makes them."""
+    x0, y0 = math.floor(minx / g) * g, math.floor(miny / g) * g
+    nx = int(math.ceil((maxx - x0) / g)) + 1
+    ny = int(math.ceil((maxy - y0) / g)) + 1
+    X, Y = np.meshgrid(x0 + np.arange(nx) * g, y0 + np.arange(ny) * g)
+    return X, Y, x0, y0, g, nx, ny
+
+
+def test_a_kept_mask_is_the_mask_made_for_the_grid(monkeypatch):
+    """A shape's mask is kept and cut to each later grid: on any window and
+    step it is what a fresh one is, also where the grid cuts the shape."""
+    import random
+    monkeypatch.setattr(rf, "_MASKS", {})
+    rnd = random.Random(2312)
+    shapes = [Point(10.013, 9.987).buffer(0.31),
+              LineString([(7.03, 8.11), (12.47, 10.29)]),
+              box(8.02, 8.51, 9.97, 11.03),
+              Point(-3.21, -1.07).buffer(0.4)]
+    cut = 0
+    for _ in range(300):
+        g = rnd.choice((0.05, 0.1, 0.127))
+        x, y = rnd.uniform(-6, 11), rnd.uniform(-4, 11)
+        args = _grid_args(x, y, x + rnd.uniform(1, 9), y + rnd.uniform(1, 9), g)
+        shape, r = rnd.choice(shapes), rnd.choice((0.1511, 0.2753, 0.6037))
+        fresh = shapely.dwithin(shape, shapely.points(args[0], args[1]), r)
+        got = np.zeros_like(fresh)
+        m = rf._mask(shape, r, *args)
+        if m:
+            got[m[0]] = m[1]
+        assert (got == fresh).all()
+        cut += bool(m) and fresh.any() and not fresh.all() and bool(
+            fresh[0].any() or fresh[-1].any()
+            or fresh[:, 0].any() or fresh[:, -1].any())
+    assert cut > 20                       # shapes the grid's edge runs through
+    assert len(rf._MASKS) <= len(shapes) * 3 * 3        # kept, not made again
+
+
+def test_kept_masks_are_dropped_at_their_limit(monkeypatch):
+    monkeypatch.setattr(rf, "_MASKS", {})
+    monkeypatch.setattr(rf, "_masks_held", 0)
+    monkeypatch.setattr(rf, "_MASKS_BYTES", 5000)
+    args = _grid_args(0, 0, 5, 5, 0.1)
+    for n in range(50):
+        assert rf._mask(Point(1 + n * 0.05, 2), 0.3, *args)[1].any()
+    assert 0 < len(rf._MASKS) < 10
+
+
 def test_unbend_turns_a_staircase_into_one_bend():
     stairs = _stairs(10)
     gr = _open_grid(21, 11)
