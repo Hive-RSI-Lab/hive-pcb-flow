@@ -3673,9 +3673,12 @@ def test_sense_line_ending_on_the_rail_pad(tmp_path_factory, name, body,
         assert ends == []
 
 
-def test_sense_line_bit_needs_the_pad_trim(tmp_path_factory):
+def test_sense_line_bit_needs_the_pad_trim(tmp_path_factory, monkeypatch):
     """Cause of #2091: with the copper as drawn, that bit joins two ports
     of unknown load; with tracks ending at the pads, R911 is all past it."""
+    # what check_net sets from the entry before it calls block_sides
+    monkeypatch.setattr(check_current, "_NET_UNDER_TEST", ["KP"])
+    monkeypatch.setattr(check_current, "_SENSE_PADS", {("R911", "1")})
     bg = _board(tmp_path_factory, "kpports", _KP_PARTS + _KP_WIDE + _KP_SENSE)
     [t] = [t for t in bg.tracks_of("KP")
            if tuple(t.shape.coords[0]) == (133.5, 135.05)]
