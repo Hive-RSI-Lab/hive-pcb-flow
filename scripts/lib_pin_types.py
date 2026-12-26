@@ -248,6 +248,21 @@ def _owner(names: list[str], rules: dict) -> str:
     return re.sub(r"_\d+_\d+$", "", names[-1]) if names else "?"
 
 
+def symbol_pins(text: str, only: set[str]) -> dict[str, list[tuple[str, str, str]]]:
+    """{symbol name: [(pin number, pin name, electrical type)]} of the symbols
+    of a .kicad_sym's text named in `only`."""
+    out: dict[str, list[tuple[str, str, str]]] = {}
+    known = dict.fromkeys(only)
+    syms = [(s.start(), s.group(1)) for s in SYM_RE.finditer(text)]
+    for m in PIN_RE.finditer(text):
+        symbol = _owner([n for at, n in syms if at < m.start()], known)
+        name, num = NAME_RE.search(text, m.end()), NUM_RE.search(text, m.end())
+        if symbol in only and name and num:
+            out.setdefault(symbol, []).append(
+                (num.group(1), name.group(1), m.group(1)))
+    return out
+
+
 def _node_end(text: str, start: int) -> int:
     """Where the balanced form opened at `start` closes (strings skipped)."""
     depth, i = 0, start

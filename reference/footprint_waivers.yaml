@@ -17,6 +17,13 @@
 # hole_clearance today), between (own_npth), min_mm, measured_mm (what KiCad
 # measures on the vendor geometry), fab (the fab's published figure, quoted,
 # with the page and date), reason, issue.
+#
+# A new entry also changes the two committed templates and one bench score,
+# and their tests fail until you write them again:
+#   for n in 2 4; do python3 scripts/rules_gen.py --layers $n --copper-oz 1.0 \
+#     --baseline-only --out-dru reference/design_rules/jlc_${n}layer_1oz.kicad_dru
+#   done
+#   rule_count in tests/fixtures/stages/baselines/pd_trigger_board_init.score.json
 
 waivers:
   - footprint: "*:USB-C-SMD_MC-311D"

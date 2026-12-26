@@ -1330,6 +1330,35 @@ def test_board_init_fixed_outline_too_tight_gets_no_default_holes(cli,
     assert r["mounting_holes_skipped"] is None, r
 
 
+def test_board_init_adds_no_holes_beside_the_schematics_own(cli, tmp_path):
+    """#1934: a schematic with its own four holes got four more. "auto" now
+    adds none; an explicit count adds them under free names."""
+    text = (REPO / "tests" / "s7_regen" / "blinky2" / "kicad"
+            / "blinky2.net").read_text("utf-8")
+    own = "".join(
+        f'(comp (ref "{ref}") (value "M3") (footprint '
+        f'"MountingHole:MountingHole_3.2mm_M3"))' for ref in ("H1", "H601"))
+    net = tmp_path / "b.net"
+    net.write_text(text.replace("(components", "(components " + own, 1),
+                   encoding="utf-8")
+    rep = tmp_path / "report.json"
+    refs = {}
+    for count in ("auto", "4"):
+        board_init.main([
+            "--netlist", str(net), "--name", "b", "--layers", "2",
+            "--out", str(tmp_path / count), "--outline", "90x80",
+            "--mounting-holes", count, "--out-report", str(rep)])
+        r = json.loads(rep.read_text("utf-8"))
+        assert r["mounting_holes"] == (0 if count == "auto" else 4), r
+        assert ("H1, H601" in (r["mounting_holes_skipped"] or "")) == (
+            count == "auto"), r
+        pcb = (tmp_path / count / "b.kicad_pcb").read_text("utf-8")
+        refs[count] = sorted(re.findall(
+            r'\(property "Reference" "(H\d+)"', pcb))
+    assert refs == {"auto": ["H1", "H601"],
+                    "4": ["H1", "H2", "H3", "H4", "H5", "H601"]}
+
+
 @pytest.mark.smoke
 def test_board_init_names_every_part_without_a_footprint(cli, tmp_path):
     """#2237: the run stopped at the first missing footprint, with a

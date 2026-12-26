@@ -309,14 +309,56 @@ def term_raises():
         signal.signal(signal.SIGTERM, signal.SIG_DFL if old is None else old)
 
 
+def _own_report_path(script: str) -> str | None:
+    """The report file this process was asked for on its command line: the
+    last --out-report, else the last --out. None when the process is another
+    script that called this one in-process (its --out isn't this report)."""
+    if Path(sys.argv[0]).stem != script:
+        return None
+    for flag in ("--out-report", "--out"):
+        for i in range(len(sys.argv) - 1, 0, -1):
+            if sys.argv[i].startswith(flag + "="):
+                return sys.argv[i][len(flag) + 1:]
+            if sys.argv[i - 1] == flag:
+                return sys.argv[i]
+    return None
+
+
+def retire_report(script: str, out: str | None, error: str) -> bool:
+    """A run that could not judge leaves no older verdict behind (#1934): the
+    report `script` wrote to `out` on an earlier run becomes this error, so a
+    gate reading the file can't pass on it. Any other file there (a board, a
+    folder, another script's report) is left alone. -> True when replaced."""
+    try:
+        old = json.loads(Path(out).read_text(encoding="utf-8")) if out else {}
+        if not isinstance(old, dict) or old.get("script") != script \
+                or "status" not in old:
+            return False
+        emit({"script": script, "status": "error", "error": error,
+              "replaced_status": old.get("replaced_status", old["status"])},
+             out)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def cli_wrap(script: str, fn) -> int:
     """Run fn() -> (payload, out_path); map any exception to the exit-2
-    error JSON contract (geom.py CLI pattern)."""
+    error JSON contract (geom.py CLI pattern). A run that ends that way, on a
+    bad argument or on SIGTERM also takes back its own older report
+    (retire_report)."""
     utf8_stdout()
     try:
         payload, out = fn()
     except Exception as exc:  # noqa: BLE001  (contract: any error -> exit 2)
+        error = f"{type(exc).__name__}: {exc}"
+        retire_report(script, _own_report_path(script), error)
         print(json.dumps({"script": script, "status": "error",
-                          "error": f"{type(exc).__name__}: {exc}"}))
+                          "error": error}))
         return 2
+    except SystemExit as exc:
+        if exc.code not in (0, None):
+            retire_report(script, _own_report_path(script),
+                          f"stopped before a verdict (exit {exc.code})")
+        raise
     return emit(payload, out)

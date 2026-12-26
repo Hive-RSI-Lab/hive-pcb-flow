@@ -127,6 +127,21 @@ def _run_worker(cir: Path, dll: Path, timeout: float) -> dict:
                          f"{tail or 'no output'}"}
 
 
+def _nominal_runs(benches: list[Path], dll: Path, timeout: float,
+                  workers: int) -> dict:
+    """{bench: (its worker's result, seconds)}, up to `workers` benches at a
+    time. A bench with no bounds sidecar is not run."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(cir):
+        t0 = time.monotonic()
+        return _run_worker(cir, dll, timeout), time.monotonic() - t0
+
+    todo = [c for c in benches if bounds_path(c).exists()]
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(todo)))) as ex:
+        return dict(zip(todo, ex.map(one, todo)))
+
+
 def run(input_path: Path, timeout: float = 60.0) -> dict:
     """Run testbenches and gate them against their bounds sidecars.
     Library entry for gate.py (tool: sim); input is a sims dir or one .cir."""
@@ -140,6 +155,7 @@ def run(input_path: Path, timeout: float = 60.0) -> dict:
     vios: list[dict] = []
     facts: list[dict] = []
     version = None
+    ran = _nominal_runs(benches, dll, timeout, workers)
     for cir in benches:
         entry: dict = {"name": cir.stem, "cir": str(cir)}
         facts.append(entry)
@@ -160,9 +176,8 @@ def run(input_path: Path, timeout: float = 60.0) -> dict:
             continue
         vios.extend(pvios)
         entry["bounds"] = len(bounds)
-        t0 = time.monotonic()
-        res = _run_worker(cir, dll, timeout)
-        entry["elapsed_s"] = checklib.rnd(time.monotonic() - t0, 3)
+        res, took = ran[cir]
+        entry["elapsed_s"] = checklib.rnd(took, 3)
         if res.get("status") != "ok":
             vios.append(simlib.engine_error(
                 cir.name, res.get("error", "unknown engine failure"),
@@ -191,7 +206,8 @@ WORKERS_MAX = 8  # parallel tolerance workers by default
 
 
 def sim_workers() -> int:
-    """Parallel worker processes for one bench's tolerance variants:
+    """Parallel worker processes for the benches of a folder, then for each
+    bench's tolerance variants:
     HWDE_SIM_WORKERS when set (1 = the old one-at-a-time run), else
     min(WORKERS_MAX, cpu count). A corners deck of 8 parts is 273 runs;
     one ngspice at a time took 127 s on a regulator load step, past an
