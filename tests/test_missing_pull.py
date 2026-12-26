@@ -122,3 +122,12 @@ def test_the_golden_mutant_and_its_twin(tmp_path, fault):
                                stock_symbols="")[0]
     hits = [v["refs"] for v in viol if v["kind"] == KIND]
     assert hits == ([["U92"]] if fault else [])
+
+
+def test_port_g_of_an_mcu_is_not_power_good():
+    comps = {"U1": "STM32F407ZGT6", "U2": "74HC04"}
+    nets = {"LED_EN": "U1.PG1 U2.A:i", "KEY": "U1.PA0 U2.Y:o"}
+    assert _run(comps, nets)[0] == []
+    # a regulator's PG1 with no pull-up is still found
+    nets = {"LED_EN": "U1.PG1 U2.A:i"}
+    assert len(_run({**comps, "U1": "TPS65263"}, nets)[0]) == 1

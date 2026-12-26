@@ -599,29 +599,6 @@ parts:
     page: 599
     quote: ADC_AVDDc ADC 1.62 3.3 3.63 V
     fields: [rec_max]
-- mpn: W9825G6KH
-  match: ^W9825G6KH
-  verified: true
-  pins: ^VDDQ?$
-  abs_max: 4.6
-  rec_max: 3.6
-  source: W9825G6KH datasheet, Absolute Maximum Ratings and Recommended Operating Conditions
-  cite:
-  - doc: w9825g6kh.pdf
-    sha256: 9530f7a59a18e062b6832dc96c7a60725b97d85c295631434a12538ee6e1aaf3
-    page: 13
-    quote: Voltage on VDD/VDDQ supply relative to VSS VDD, VDDQ -1 ~ 4.6 V 1
-    fields: [abs_max]
-  - doc: w9825g6kh.pdf
-    sha256: 9530f7a59a18e062b6832dc96c7a60725b97d85c295631434a12538ee6e1aaf3
-    page: 13
-    quote: Power Supply Voltage VDD 3.0 3.3 3.6 V
-    fields: [rec_max]
-  - doc: w9825g6kh.pdf
-    sha256: 9530f7a59a18e062b6832dc96c7a60725b97d85c295631434a12538ee6e1aaf3
-    page: 13
-    quote: I/O Buffer Supply Voltage VDDQ 3.0 3.3 3.6 V
-    fields: [rec_max]
 - mpn: USB332x core
   match: ^USB332\d
   verified: true

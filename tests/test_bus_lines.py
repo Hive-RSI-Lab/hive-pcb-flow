@@ -120,3 +120,37 @@ def test_the_mutant_and_its_quiet_twin(tmp_path):
                                    stock_symbols="")[0]
         hits[fault] = [v["refs"] for v in viol if v["kind"] == KIND]
     assert hits == {True: [["U93"]], False: []}
+
+
+ONE_LINE = {
+    "a translator per line": (
+        {"U3": "SN74LVC1T45", "U4": "SN74LVC1T45"},
+        {"SCL": "U1.PB6 U3.A R1.1", "SDA": "U1.PB7 U4.A R2.1",
+         "SCL_5V": "U3.B U2.SCL", "SDA_5V": "U4.B U2.SDA"}),
+    "an open-drain gate on SCL": (
+        {"U3": "74LVC1G07"},
+        {"SCL": "U1.PB6 U2.SCL U3.Y R1.1", "SDA": "U1.PB7 U2.SDA R2.1",
+         "HOLD": "U1.PA1 U3.A"}),
+    "a ferrite in SDA": (
+        {"FB1": "600R"},
+        {"SCL": "U1.PB6 U2.SCL R1.1", "SDA": "U1.PB7 FB1.1 R2.1",
+         "SDA_F": "FB1.2 U2.SDA"}),
+    "a buffer on the data lines": (
+        {"U3": "74LVC2G125"},
+        {"SPI_SCK": "U1.PA5 U2.CLK R1.1", "SPI_MOSI": "U1.PA7 U2.DI U3.A1",
+         "SPI_MISO": "U1.PA6 U2.DO U3.Y2 R2.1"}),
+}
+
+
+@pytest.mark.parametrize("name", ONE_LINE)
+def test_a_part_with_no_pin_for_the_other_line_is_quiet(name):
+    comps, nets = ONE_LINE[name]
+    base = {"U1": "STM32F103", "U2": "TMP117", "R1": "4.7k", "R2": "4.7k"}
+    assert _run({**base, **comps}, nets)[0] == []
+
+
+def test_a_two_line_buffer_with_an_open_channel_is_found():
+    comps = {"U1": "STM32F103", "U2": "TMP117", "U3": "74LVC2G07"}
+    nets = {"SCL": "U1.PB6 U2.SCL U3.1Y", "SDA": "U1.PB7 U2.SDA",
+            "unconnected-(U3-2Y)": "U3.2Y"}
+    assert [v["refs"] for v in _run(comps, nets)[0]] == [["U3"]]

@@ -705,7 +705,8 @@ def _driven_pull_down(nets, comps, comp_pins, rails, h):
             far = next((n for p, n in rp.items() if p != m["pin"]), None)
             if far and h["is_ground"](far):
                 down.append((m["ref"], far))
-            elif far in rails:
+            else:
+                # a rail, or a line whose own pull isn't seen from here
                 up = True
         if not down or up:
             continue

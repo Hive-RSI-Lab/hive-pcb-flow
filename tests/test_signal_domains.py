@@ -406,6 +406,12 @@ def test_a_driven_select_or_i2c_line_pulled_to_ground():
     for func, other in (("~{CS}", "PB3"), ("SCL", "PB6/SCL")):
         assert _kinds(_audit(*_driven(func, "GND", other))[0]) == low
         assert _audit(*_driven(func, "+3V3", other))[0] == []
+        # a second resistor to a supply no part marks as one is a pull too
+        comps, nets = _driven(func, "GND", other)
+        comps["R2"] = "4k7"
+        nets["LINE"].append(_m("R2", "1"))
+        nets["VDD_IO"] = [_m("R2", "2")]
+        assert _audit(comps, nets)[0] == []
     # firmware often holds a part in reset or off until it is ready
     assert _audit(*_driven("~{RESET}", "GND", "PB3"))[0] == []
     # a hub's SCL pin read as a strap: no second part on the bus

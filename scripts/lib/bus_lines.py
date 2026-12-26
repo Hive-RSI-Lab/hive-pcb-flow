@@ -16,7 +16,10 @@ the line keep it from reading as a dangling net. Five cases, each a hit's
   other part.
 
 i2c_half and spi_no_clock pair the nets by name (X_SCL with X_SDA), so they
-don't read a bus whose nets have other names. A small series resistor is followed.
+don't read a bus whose nets have other names. A small series resistor or a
+ferrite is followed. They leave out a part that has no pin for the other line: a
+one-line level translator, a gate, a comparator or a clamp diode, whose pins are
+called A, Y, OUT or nothing at all.
 """
 from __future__ import annotations
 
@@ -36,6 +39,9 @@ _PIN = {
     "out": re.compile(r"(^|/)(MISO|SDO|DO|SO|Q)($|/)"),
 }
 _SERIES_OHMS = 1000
+# a pin whose name says nothing about a bus: A, 1A, B2, Y, OUT, IO1, 3, none
+_PLAIN = re.compile(r"(\d?(A|B|Y|I|O|IN|OUT|IO|I/O|K|D|Q|COM|NO|NC)\d?[+-]?"
+                    r"|\d*|~)$")
 
 
 def _tail(net):
@@ -66,13 +72,23 @@ class _Bus:
         out = self.ics(net)
         for m in self.nets.get(net, []):
             ref = m["ref"]
-            if not re.match(r"R\d", ref):
+            if not re.match(r"(R|FB|L)\d", ref):
                 continue
-            ohms = self.h["ohms"](ref)
+            ohms = self.h["ohms"](ref) if ref[0] == "R" else 0
             far = set(self.pins.get(ref, {}).values()) - {net}
             if ohms is not None and ohms <= _SERIES_OHMS and len(far) == 1:
                 out |= self.ics(far.pop())
         return out
+
+    def one_line(self, ref, net):
+        """True when REF's pins on NET have plain names and it has no open pin
+        of that sort, so no pin of it was left off the other line."""
+        def plain(n):
+            return [_PLAIN.match((m.get("pinfunction") or "").upper())
+                    for m in self.nets.get(n, []) if m["ref"] == ref]
+        return all(plain(net)) and not any(
+            any(plain(n)) for n in set(self.pins.get(ref, {}).values())
+            if len(self.nets.get(n, [])) == 1)
 
     def sibling(self, net, m, word):
         """The net named like NET with WORD where M matched."""
@@ -95,6 +111,8 @@ def _i2c(b):
         there = b.reach(other)
         # the other line must be a bus itself, or the pair is only a name
         for ref in sorted(b.ics(net) - there) if there else ():
+            if b.one_line(ref, net):
+                continue
             yield {"ref": ref, "case": "i2c_half", "net": other, "on": net,
                    "why": f"it is on '{net}' and not on '{other}'"}
 
@@ -127,6 +145,8 @@ def _spi_clock(b):
                 continue
             both = b.ics(data[0]) & b.ics(data[1])
             for ref in sorted(both - b.reach(net)) if b.ics(net) else ():
+                if b.one_line(ref, data[0]) and b.one_line(ref, data[1]):
+                    continue
                 yield {"ref": ref, "case": "spi_no_clock", "net": net,
                        "on": data[0],
                        "why": f"it is on '{data[0]}' and '{data[1]}' and not "
