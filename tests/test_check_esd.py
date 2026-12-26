@@ -1383,6 +1383,28 @@ def test_module_pinout_is_internal_by_footprint(tmp_path, lib):
     assert kinds == {"esd_unclamped"}
 
 
+def test_a_library_named_after_a_module_hides_no_connector(tmp_path):
+    """The Pro Micro's own board: its library carries the module's name, and
+    its USB-C socket is still a socket."""
+    j = _fp_lib("J5", "USB-C 16P", "5 10", J_PADS,
+                "SparkFun_ProMicro-RP2040:USB-C-16P_4LAYER-PADS")
+    payload, kinds = _run(_pcb(tmp_path, j + U1 + _seg(5, 10, 30, 10)))
+    assert kinds == {"esd_unclamped"}
+    assert payload["checked"][0]["internal_module"] == []
+
+
+def test_a_castellated_row_is_the_modules_own_pins(tmp_path):
+    j = _fp_lib("J3", "1X02_CASTELLATED", "5 10", J_PADS, "lib:EDGE_1X02")
+    line = U1 + _seg(5, 10, 30, 10)
+    payload, kinds = _run(_pcb(tmp_path, j.replace(
+        '(size 1 1)', '(size 1 1) (property pad_prop_castellated)') + line))
+    assert payload["status"] == "pass", kinds
+    assert payload["checked"][0]["internal_module"] == ["J3"]
+    # planted: the same row with plain pads is a connector
+    payload, kinds = _run(_pcb(tmp_path, j + line))
+    assert kinds == {"esd_unclamped"}
+
+
 RJ_LIB = "Connector_RJ:RJ45_Amphenol_RJHSE538X-02"
 
 
