@@ -21,10 +21,13 @@ geometry, not circuits, so use a plan for every board somebody will read.
    (`power.py` for `power.kicad_sch`).
 4. **Draw it elsewhere and look**: `--plan kicad/gen/drawing.py --out-dir OUT --png`
    writes a picture of each page and each section. Open every one. The lint finds
-   words on words and wires through parts; only looking finds an odd shape, a
+   words on words, names on no wire, and wires through parts, pins and supply
+   symbols; only looking finds an odd shape, a
    lonely part or a box that is mostly empty. `--only SHEET` draws one sheet.
 5. **Draw it in place**: the same command without `--out-dir`. It writes only when
-   the netlist is identical and ERC is no worse. Then run the `erc` gate,
+   the netlist is identical and ERC is no worse. When it doesn't write, the report's
+   `refused` and the terminal say what changed. Add `--png` and the pictures go to a
+   folder under `$TMPDIR`, named in `pictures`. Then run the `erc` gate,
    `drc_routed` and `dfm` again if the board has them recorded, and replace
    `reports/schematic.pdf`.
 
@@ -108,7 +111,7 @@ pin's net.
 | `p.about(title)` | the box along the foot of the page |
 | `p.rows([a, b], [c, (d, e)])` | the boxes on the page: rows, `( )` stacks, `[ ]` inside a stack is a row. A stack ends level with its neighbour only if each box grows 12 mm or less, and a box reaches the end of its row only if it nearly does already: put small boxes in a stack beside a tall one. `"flags"` in a row places the power flags box, which else goes at the foot |
 | `s.ic(ref, at, left=, right=, top=, bottom=, w=, h=, says=)` | a chip or connector as a box. Pins by number or name, `-` is a gap. A name takes every pin called that. Call it again with the same ref, here or in another section, for the rest of a big chip. `says={"1": "5 V in"}` writes what a pin is for inside the box. Its pins get longer when a number is, like H10 or A4-B9 |
-| `s.put(ref, at, dir)` | a part with a usual symbol: R, C, L, diode, LED, transistor, crystal, switch, test point. The pin on `at`'s net lands there, `dir` is where it goes. `pin=` picks the pin, `kind=` the symbol, `text=` the side of the name, `flip=` puts a transistor's gate on the right, `half="2 6 1"` draws one of a pair (gate or base, drain or collector, source or emitter). A MOSFET with a source pin of its own for the gate drive gets that pin under the gate. A diode whose symbol only numbers its pins needs `anode="2"`, or once for the page `p.anodes(D1="2")`, which `bank` and `chain` follow too: read it from the datasheet. A surge diode like SMBJ15A is drawn one-way, SMBJ15CA two-way. A crystal with two case pins is drawn as a crystal in its case. `kind="clamp", pins="3 2 1"` is a dual diode between two rails: middle, top cathode, bottom anode. The signal's wire can run straight through it. `kind="shunt", pins="1 2 3"` is a TLV431: REF, cathode, anode. `kind="spdt", pins="2 1 3"` is a changeover or slide switch: slider, the contact it is drawn on, the other contact. The pins of its metal case come out at the bottom |
+| `s.put(ref, at, dir)` | a part with a usual symbol: R, C, L, diode, LED, transistor, crystal, switch, test point. The pin on `at`'s net lands there, `dir` is where it goes. `pin=` picks the pin, `kind=` the symbol, `text=` the side of the name, `flip=` puts a transistor's gate on the right, `half="2 6 1"` draws one of a pair (gate or base, drain or collector, source or emitter). A MOSFET with a source pin of its own for the gate drive gets that pin under the gate. A pin joined to nothing, like the spare gate pin of a GS66516T, gets a stub with its cross beside the gate. A diode whose symbol only numbers its pins needs `anode="2"`, or once for the page `p.anodes(D1="2")`, which `bank` and `chain` follow too: read it from the datasheet. A surge diode like SMBJ15A is drawn one-way, SMBJ15CA two-way. A crystal with two case pins is drawn as a crystal in its case. `kind="clamp", pins="3 2 1"` is a dual diode between two rails: middle, top cathode, bottom anode. The signal's wire can run straight through it. `kind="shunt", pins="1 2 3"` is a TLV431: REF, cathode, anode. `kind="spdt", pins="2 1 3"` is a changeover or slide switch: slider, the contact it is drawn on, the other contact. The pins of its metal case come out at the bottom |
 | `s.chain(at, refs, dir, gap=)` | parts in series. Give a gap of 2 where the point between them needs its name |
 | `s.bank(at, refs)` | parts side by side between the same two nets |
 | `s.mark(ref, at)` | a mounting hole or fiducial. A hole that joins a net gets a pin at the bottom: `s.power(s.mark("H1", (0, 0)).start)` |
@@ -121,7 +124,12 @@ pin's net.
 
 A part has `.start`, `.end` and `part["PIN"]`: points on the pins' nets. A point
 moves with `.left(n)`, `.right(n)`, `.up(n)`, `.down(n)`, `.out(n)`, `.to_x(p)`,
-`.to_y(p)`.
+`.to_y(p)`. On a transistor `.start` is the drain or collector and `.end` the
+source or emitter, whichever way round it is drawn. A P-channel part has its source
+at the top, so write `q["S"]` and `q["D"]` there.
+
+A sheet that already has a chip in several units keeps them: `ic` and `half=` look
+for the unit that has the pins you ask for. One box takes the pins of one unit.
 
 Three things that catch people out:
 

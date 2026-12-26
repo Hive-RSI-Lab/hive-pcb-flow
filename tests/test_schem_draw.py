@@ -569,3 +569,138 @@ def test_a_slanted_wire_is_an_error(tmp_path):
     sec = _load(tmp_path, slant).sections["reg"]
     with pytest.raises(sd.PlanError, match=r"reg: a wire runs slanted from \(0, 10\) to \(3, 11\.5\)"):
         sd._runs(sec)
+
+
+def _named(tmp_path, ref, value, names, nets):
+    """A sheet with one part whose pins 1, 2, 3... carry these names."""
+    s = schlib.Sheet("named")
+    s.add_component(f"Connector_Generic:Conn_01x{len(names):02d}", ref, value, (101.6, 76.2))
+    s.wire_pins(ref, nets)
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    path = s.save(tmp_path, readable=False)
+    text = path.read_text(encoding="utf-8")
+    for n, name in enumerate(names, 1):
+        assert f'(name "Pin_{n}"' in text
+        text = text.replace(f'(name "Pin_{n}"', f'(name "{name}"')
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("names, nets, spots", [
+    ("DSGG", {"1": "SW", "2": "GND", "3": "GATE", "4": "NC"}, {"4": -2}),                   # GS66516T: one gate pin is enough
+    ("DSGGN", {"1": "SW", "2": "GND", "3": "GATE"}, {"4": -2, "5": 2}),
+    ("DSGGSSS", {"1": "SW", "2": "GND", "3": "GATE", "5": "RET", "6": "GND", "7": "GND"}, {"4": -2, "5": 2}),
+])
+def test_a_transistor_pin_joined_to_nothing_gets_a_stub(tmp_path, names, nets, spots):
+    path = _named(tmp_path, "Q1", "GAN", names, nets)
+    s = sd.load(path, _plan(tmp_path, """
+def draw(p):
+    s = p.section("x", "1  Switch")
+    s.put("Q1", (0, 0), pin="3")
+""")).sections["x"]
+    q = s.parts[0]
+    assert {n: round((q[n].y - q["3"].y) * 2) for n in spots} == spots
+    assert all(q[n].x == q["3"].x for n in spots)
+    assert sorted(s.ncs) == sorted(sd.cell(q[n]) for n in spots if q[n].net is None)
+
+
+def test_a_third_open_pin_still_needs_a_box(tmp_path):
+    path = _named(tmp_path, "Q1", "GAN", "DSGNNN", {"1": "SW", "2": "GND", "3": "GATE"})
+    with pytest.raises(sd.PlanError, match="Q1 pin 6 has no place on a nmos"):
+        sd.load(path, _plan(tmp_path, 'def draw(p):\n    p.section("x", "1  X").put("Q1", (0, 0), pin="3")\n'))
+
+
+def _dual(tmp_path):
+    """A sheet that has a dual op-amp's units already, with stamps this tool didn't make."""
+    s = schlib.Sheet("dual")
+    s.add_component("Amplifier_Operational:LM358", "U1", "LM358", (101.6, 76.2))
+    s.wire_pins("U1", {"1": "OUT1", "2": "OUT1", "3": "IN1", "5": "IN2", "6": "OUT2", "7": "OUT2", "4": "GND", "8": "+5V"})
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    s.power_flag("+5V", (50.8, 127.0), sym="power:+5V")
+    return s.save(tmp_path, readable=False)
+
+
+HALVES = '''
+def draw(p):
+    s = p.section("x", "1  Two halves")
+    s.ic("U1", (0, 0), left="ONE")
+    s.ic("U1", (12, 0), left="TWO")
+    s.ic("U1", (24, 0), left="8 4")
+'''
+
+
+def _copied(tmp_path):
+    """A drawn sheet copied to a new name, so the stamps of its split units no longer match."""
+    path = _named(tmp_path, "U1", "DUAL", "ABCDEFGH", {str(n): f"N{n}" for n in range(1, 9)})
+    rep, _code = sd.run(path, _plan(tmp_path, HALVES.replace("ONE", "1 2 3").replace("TWO", "5 6 7")), None, False)
+    assert rep["written"], json.dumps(rep, indent=1)
+    copy = path.with_name("copied.kicad_sch")
+    copy.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    assert sorted(s.unit for s in sd.Page(copy).syms if s.ref == "U1") == [1, 2, 3]
+    return copy
+
+
+@pytest.mark.parametrize("one, two", [("1 2 3", "5 6 7"), ("5 6 7", "1 2 3")])
+def test_live_pins_are_found_in_the_unit_that_has_them(tmp_path, one, two):
+    path = _copied(tmp_path)
+    plan = sd.load(path, _plan(tmp_path, HALVES.replace("ONE", one).replace("TWO", two)))
+    assert {pl.unit: sorted(p.num for p, _a in pl.pins) for pl in plan.sections["x"].parts} == \
+        {1: ["1", "2", "3"], 2: ["5", "6", "7"], 3: ["4", "8"]}
+    with pytest.raises(sd.PlanError, match="no free pin '5' in unit 1: it is in unit 2"):
+        sd.load(path, _plan(tmp_path, HALVES.replace("ONE", "1 5").replace("TWO", "5 6 7")))
+
+
+def test_live_a_refused_drawing_says_why_and_keeps_its_pictures(tmp_path, monkeypatch, capsys):
+    top = _board(tmp_path)
+    before = top.read_text(encoding="utf-8")
+    monkeypatch.setattr(sd, "_same_parts", lambda a, b: ["TAP: R1.2 -> R1.1"])
+    out = tmp_path / "rep.json"
+    assert sd.main(["--sch", str(top), "--plan", str(_plan(tmp_path)), "--png", "--out", str(out)]) == 1
+    rep = json.loads(out.read_text(encoding="utf-8"))
+    assert rep["written"] is None and rep["refused"] == ["the drawing changes the netlist: TAP: R1.2 -> R1.1"]
+    assert "not written: the drawing changes the netlist: TAP" in capsys.readouterr().err
+    assert top.read_text(encoding="utf-8") == before
+    assert rep["pictures"] and all(Path(p).exists() for p in rep["pictures"])
+    assert not list(tmp_path.glob(".draw*"))
+    for d in {Path(p).parent for p in rep["pictures"]}:
+        sd.shutil.rmtree(d)
+
+
+@pytest.mark.parametrize("add, says", [
+    ("s.segs.append((sd.cell(u['1'].left(1)), sd.cell(u['1'].right(0.5))))", "a wire runs over U1's pin 1"),
+    ("s.segs.append((sd.cell(u['1'].right(0.5).up(1)), sd.cell(u['1'].right(0.5).down(1))))", "a wire runs over U1's pin 1"),
+    ("s.labels.append(dict(s.labels[0], c=(-60, -60), name='LOST'))", "the name LOST is on no wire and no pin"),
+    ("s._text(x0, y1 + 0.1, 'hello')", "touches"),
+    ("s.segs.append((far, (far[0], far[1] + 6)))", "a wire runs through the GND symbol"),
+])
+def test_lint_names_a_wire_or_a_name_out_of_place(tmp_path, add, says):
+    plan = _load(tmp_path, PLAN.replace('s.ic("J1", (0, 0), right="1 2 3")', 's.ic("J1", (0, 0), left="1", right="2 3")')
+                 .replace('left="VI", right="VO"', 'left="VI -", right="VO -"'))
+    assert plan.lint() == []
+    sec = plan.sections["reg"]
+    if "touches" in says or "LOST" in add:
+        sec = plan.sections["div"]
+    u = next(pl for pl in plan.sections["div"].parts if pl.sym.ref == "J1")
+    if "over" in says:
+        sec, u = plan.sections["reg"], next(pl for pl in plan.sections["reg"].parts if pl.sym.ref == "U1")
+        says = says.replace("pin 1", f"pin {u.pins[0][0].num}")
+    env = {"s": sec, "sd": sd, "u": u if u.sym.ref == "J1" else {"1": u.pins[0][1]}}
+    if "x0" in add:
+        env["x0"], _y0, _x1, env["y1"] = next(b for k, _w, b in sec.boxes() if k == "name")
+    if "far" in add:
+        env["far"] = next(pw["c"] for pw in sec.powers if pw["net"].low)
+    eval(add, env)  # noqa: S307
+    assert [m for m in plan.lint() if says in m], plan.lint()
+
+
+def test_a_tall_supply_symbol_keeps_its_name_clear(tmp_path):
+    plan = _load(tmp_path)
+    pw = next(pw for pw in plan.sections["reg"].powers if pw["net"].name() == "+3V3")
+    assert sd._power_reach(pw["proto"]) == (3.75, 3.1)
+    pin = pw["proto"].pins[0]
+    x0, _y0, x1, _y1 = pw["proto"].geo["graphics"][0].bounds
+    tall = type("G", (), {"bounds": (x0, pin.ly, x1, pin.ly + 4.0)})()
+    box = sd.power_box(pw)
+    pw["proto"].geo["graphics"].append(tall)
+    assert sd._power_reach(pw["proto"]) == pytest.approx((5.21, 4.56))
+    assert sd.power_box(pw)[1] == pytest.approx(box[1] - 1.46)
