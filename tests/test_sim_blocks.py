@@ -396,10 +396,16 @@ def test_a_buck_in_another_control_mode_gets_no_load_step_or_loop(tmp_path):
     assert {"vout_ss", "vout_hi", "t_start"} <= judged
     assert 0.8e-3 < b["nominal"]["t_start"] < 1.3e-3
     assert b["nominal"]["ripple"] > 0 and b["nominal"]["il_pk"] > 0
-    # the report says what it left out, in the block and beside the findings
-    assert {n["what"]: n["why"] for n in b["not_checked"]} == dict.fromkeys(
-        ("load step", "loop", "start-up overshoot"),
-        "not checked, the block has no such mode (D-CAP2)")
+    # the report says what it left out, in the block and beside the findings,
+    # and what TI's plots show in place of the load step
+    left_out = {n["what"]: n["why"] for n in b["not_checked"]}
+    why = "not checked, the block has no such mode (D-CAP2)"
+    step = left_out.pop("load step")
+    assert left_out == dict.fromkeys(("loop", "start-up overshoot"), why)
+    assert step.startswith(why + "; dip: its data sheet measured 11 mV (0.01 "
+                           "of 1.05 V) for 750 to 2250 mA at 0.13 A/us with "
+                           "44 uF and 2.2 uH (TI SLVSD90B p. 18 Fig 7-12")
+    assert "; ovs: its data sheet measured 10 mV" in step
     assert [(n["block"], n["what"]) for n in rep["not_checked"]] == [
         (b["id"], n["what"]) for n in b["not_checked"]]
     assert b["status"] != "pass" and "D-CAP2" in b["models"][0]["model"]
@@ -1166,9 +1172,10 @@ CER = ("C2", "1uF", "C_0402")
 ESR_KEY = "Equivalent Series Resistance(ESR)"
 
 
-def test_every_load_step_row_says_where_it_was_read():
-    rows = sim_blocks._rows("ldo_load_step.yaml", "regulators")
-    assert len(rows) >= 8
+@pytest.mark.parametrize("kind, least", [("ldo", 8), ("buck", 2)])
+def test_every_load_step_row_says_where_it_was_read(kind, least):
+    rows = sim_blocks._rows(f"{kind}_load_step.yaml", "regulators")
+    assert len(rows) >= least
     for r in rows:
         assert sim_blocks._row([r], r["mpn"]) is r
         assert r["verified"] is True and r["doc"] in " ".join(
@@ -1178,7 +1185,9 @@ def test_every_load_step_row_says_where_it_was_read():
         for x in r["plots"]:
             at = (r["match"], x["where"])
             assert set(x) <= {"from_a", "to_a", "edge_us", "slew_a_us", "vout",
-                              "cout_uf", "dip_v", "ovs_v", "where"}, at
+                              "cout_uf", "dip_v", "ovs_v", "where",
+                              *(["l_uh"] if kind == "buck" else [])}, at
+            assert kind == "ldo" or 0.1 <= x["l_uh"] <= 100, at
             assert re.match(r"p\. \d", x["where"]), at
             assert not ("edge_us" in x and "slew_a_us" in x), at
             assert (x["from_a"] or 0) < x["to_a"] <= 3, at
@@ -1237,9 +1246,39 @@ def test_a_sheet_without_an_overshoot_gives_only_the_dip(tmp_path):
     assert "its data sheet measured" not in why_ovs
 
 
-def test_the_sheets_step_is_words_and_never_an_input(tmp_path):
+def _buck_reg(tmp_path, mpn):
+    regs, skipped = _regs(tmp_path, _buck(mpn))
+    assert len(regs) == 1, skipped
+    return regs[0]
+
+
+def test_a_buck_the_model_gets_wrong_shows_the_step_its_sheet_measured(
+        tmp_path):
+    """The SY8089A1: the bench has it three times too deep, so the sheet's
+    worst plot stands beside the number."""
+    spec = sim_blocks.regulator_spec(_buck_reg(tmp_path, "SY8089A1AAC"))
+    why = {b["measure"]: b["why"] for b in spec["bounds"]}
+    assert ("its data sheet measured 64 mV (0.036 of 1.8 V) for 200 to 2000 mA "
+            "(edge not stated) with 10 uF and 1 uH (Silergy AN_SY8089A1 p. 6 "
+            "Load Transient, the worst of 2: 24 to 64 mV)") in why["step_dip"]
+    assert "its data sheet measured 78 mV" in why["step_ovs"]
+    assert not [m for m, w in why.items() if "data sheet measured" in w
+                and m not in ("step_dip", "step_ovs")]
+
+
+def test_a_buck_without_a_row_says_nothing_of_a_sheets_step(tmp_path):
+    r = _buck_reg(tmp_path, "TPS54302DDCR")
+    assert "step_sheet" not in r["p"]
+    assert "data sheet measured" not in str(
+        [b["why"] for b in sim_blocks.regulator_spec(r)["bounds"]])
+
+
+@pytest.mark.parametrize("make, mpn", [
+    (lambda t, m: _ldo_with(t, [CER], mpn=m), "TPS7A2033PDBVR"),
+    (_buck_reg, "SY8089A1AAC"), (_buck_reg, "TPS563201DDCR")])
+def test_the_sheets_step_is_words_and_never_an_input(tmp_path, make, mpn):
     """The deck and the limits are the same with and without it."""
-    r = _ldo_with(tmp_path, [CER], mpn="TPS7A2033PDBVR")
+    r = make(tmp_path, mpn)
     assert "step_sheet" in r["p"]
     bare = {**r, "p": {k: v for k, v in r["p"].items() if k != "step_sheet"}}
     a, b = (sim_blocks.regulator_spec(x) for x in (r, bare))
