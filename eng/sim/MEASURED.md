@@ -414,6 +414,30 @@ with the assumed ramp, so with TI's ramps they need less:
 | A slow error amp | a pole at 90 to 490 kHz | none of the six sheets gives a bandwidth; five of the other chips' sheets give 2.5 MHz or more at unity gain, and the one TI model with such a pole, the TPS54623's, has it at 2 MHz |
 | The averaging | | the stepped circuit misses by the same 16 to 45 deg |
 
+### The missing lag
+
+Is what the board lags by, beyond the simulated loop, a delay (a straight line through zero:
+360 * f * Td) or something that bends? This rule was committed before any plot was
+read for it. The fourteen plots are not new to us: their crossover and margins have been
+read before.
+
+- **Where.** Five frequencies on each of the fourteen bucks, evenly spaced in log f, from the measured
+  crossover to 0.4 fsw, or to where the plotted phase curve ends or can't be followed.
+- **What.** Simulated phase less measured phase at the same frequency. Simulated is the
+  averaged block at the plot's own vin and load, with the ramp the block takes by itself and
+  `esr` at 4 mOhm / the number of output ceramics. The part that comes from the
+  default 5 mOhm is printed beside it. The stepped circuit is run at the same frequencies as a check.
+- **A reading counts** if the same pixels give back the case's own crossover within 5 % and phase
+  margin within 2 deg.
+- **Three shapes**, one number each, fitted by least squares: a delay, 360 * f * Td; a pole,
+  atan(f / fp); and a wrong slope ramp, the sampling term at another Q less the block's, which
+  grows, then goes back to nothing at half the switching frequency.
+- **A shape fits** a board if no point is more than 3 deg off it. A board with less than 5 deg
+  missing at every point has nothing to explain. If two shapes fit, the board can't tell.
+- **The answer** is the shape that fits the most boards that have something to explain, with the
+  count, and "none" if that is under half of them.
+- No number from this goes into the block. Only one from a data sheet or a maker's model may.
+
 A chip in `RAMP_A` gets its ramp from the spec's `mpn`. For another, with a ramp of A amps
 per cycle, enter `q_sample` = 1 / (pi * (0.5 - vout/vin + A * fsw * l / vin)). In a TI average model A is
 the number before `{Fs}*{Ri}` on the `ESe` line.
