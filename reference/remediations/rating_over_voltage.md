@@ -14,6 +14,13 @@ it is a respin.
 - Emitted by: scripts/check_ratings.py (kind="rating_over_voltage")   Gate: verify (P8, via
   verify_all.py); runs from P4 on, since it needs only the netlist and the parts dir.
 - Fixer domain: schematic (cluster_violations.py).
+- Also a regulator's worst case (#1595): an adjustable regulator's feedback resistors and
+  reference voltage give a lowest and a highest output, and every extracted part on that rail
+  is held to the highest. `scenario` names the regulator, `bound_v` has both ends. An error, or a
+  warning when a trim pot sets the output or the Vref row is unverified. The same check raises
+  `rating_outside_recommended` (warning) for the recommended range.
+- Also a resistor from a known rail to a line nothing states (#1595): a warning over 80 % of its
+  rating with the whole rail across it (`assumed_v`). Resistors under 1 kohm are left out.
 - Fields: net, refs [the part], pin ("U1.10"), net_v (the rail's volts), limit_v, rating (the
   extraction row it was checked against), and in msg where the rail's volts came from
   (constraints / power_tree / regulator / net name / pull-up). Error, except a volt inferred
@@ -32,6 +39,12 @@ it is a respin.
   datasheet that allows it with an R limit). Confirm the datasheet says so, then waive it
   with the page cited.
 
+- A regulator's worst case: the message quotes the resistors and Vref it used. Check that the
+  resistors' tolerance is in their value or parts row (1 % is assumed for a chip resistor
+  without one) and that the Vref row in reference/regulator_vref.yaml is the fitted variant.
+- A resistor to an unstated line: ask what holds the line. A pin, FET or LED that pulls it low
+  puts the whole rail across the resistor. If the line is held closer to the rail (a zener, a
+  divider the netlist can't show), state it in constraints.json `voltages`.
 - A regulator judged from its row: the rating is the top of the row's input range
   (`Input Voltage(Max)`, `Voltage - Supply`, `Operating Voltage`, `Voltage Rated`), quoted in
   the msg. With no pad names in the netlist the highest-voltage net is taken as its input, and
@@ -51,6 +64,8 @@ it is a respin.
    bidirectional lines (I2C: pull up to the lower rail instead).
 3. A resistor over its Umax: a bigger chip (0805 150 V, 1206 200 V, 2512 500 V) or a
    string of resistors in series sharing the volts.
+   A regulator's worst case over a limit: tighter feedback resistors (0.1 % costs cents), or a
+   nominal output lower by the overshoot.
 4. A capacitor or other passive under-rated: pick the next voltage rating up (derate
    ceramics by at least 2x at DC bias) through the part-sourcer.
 5. The part cannot take the rail at all: re-source a part rated for it.
