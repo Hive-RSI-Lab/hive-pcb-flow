@@ -68,8 +68,9 @@ rows:
       Not the averaging: the same circuit stepped cycle by cycle gives nearly
       the same step (0.332 V dip, 0.346 V overshoot; the block 0.346, 0.352). The error amp's gm spread
       (365 to 1265 uS) is too small to explain it. A current sense gain
-      four times higher from COMP would (0.10 V), but the sheet does not
-      state that gain, so this is a guess. The guide states no load edge
+      four times higher from COMP would take out most of it (0.15 V, or
+      0.11 with the slope ramp left out of the change), but the sheet does
+      not state that gain, so this is a guess. The guide states no load edge
       either, and the plotted spike is 1 to 3 pixels wide.
     meas: 0.085
     read: 0.01
@@ -86,8 +87,9 @@ rows:
       Not the averaging: the same circuit stepped cycle by cycle gives nearly
       the same step (0.332 V dip, 0.346 V overshoot; the block 0.346, 0.352). The error amp's gm spread
       (365 to 1265 uS) is too small to explain it. A current sense gain
-      four times higher from COMP would (0.10 V), but the sheet does not
-      state that gain, so this is a guess. The guide states no load edge
+      four times higher from COMP would take out most of it (0.15 V, or
+      0.11 with the slope ramp left out of the change), but the sheet does
+      not state that gain, so this is a guess. The guide states no load edge
       either, and the plotted spike is 1 to 3 pixels wide.
     meas: 0.078
     read: 0.008
