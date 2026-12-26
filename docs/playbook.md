@@ -156,6 +156,12 @@ Machine gates (defined in `reference/gates.yaml`, run via
 | dfm | P9 | .kicad_pcb | exported-gerber DFM, error-severity = 0 |
 | verify_release / dfm_release | P10 | .kicad_pcb | strict: every applicable check must RUN; durable waivers only, each matching a finding. Before running it, `scripts/waiver_bind.py --report reports/verify_release.json --expires <date>` writes the `artifact`, `checker_version` and `expires` it wants on the signed entries, and names those that need a new approval |
 
+A pass that needed waivers says so: the gate line, `state.json`, `state.py
+resume`, the report and the fab manifest give how many findings were waived.
+Have someone who did not build the board read each waived error against the
+board, and put them on the entry as `reviewer` (who and when); the gate counts
+the ones with no second reader (#1771).
+
 Tools that are not gates, run from P4 on (every exported netlist) and
 weighed like any other report:
 - `scripts/sim_solve.py`: the open field and circuit solvers beyond

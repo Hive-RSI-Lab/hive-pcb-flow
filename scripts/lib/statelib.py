@@ -48,6 +48,23 @@ _UUID_TOKEN = re.compile(
 # ---------------------------------------------------------------------------
 # invalidation map
 # ---------------------------------------------------------------------------
+def passed_on_waivers(gates: dict) -> dict:
+    """{gate: how many findings its waivers took away} for each recorded pass
+    that needed one (#1771). A record from before the count was kept says
+    nothing here."""
+    out = {}
+    for name, g in (gates or {}).items():
+        n = ((g or {}).get("last") or {}).get("waived_count")
+        if n and g.get("status") == "pass":
+            out[name] = n
+    return out
+
+
+def waived_words(waived: dict) -> str:
+    """`passed_on_waivers` as words: "verify 22, dfm 3"."""
+    return ", ".join(f"{g} {n}" for g, n in waived.items())
+
+
 def load_map(path: Path | str | None = None) -> dict:
     """Parsed invalidation.yaml with the three sections guaranteed present.
     Cached on (path, mtime) - record-gate and freshness call this per run."""

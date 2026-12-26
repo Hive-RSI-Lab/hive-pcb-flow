@@ -735,6 +735,9 @@ class DocBuilder:
             overall = "no gates recorded yet"
         elif n_pass == len(gates):
             overall = f"all {len(gates)} recorded gates pass"
+            waived = statelib.passed_on_waivers(gates)
+            if waived:
+                overall += f" (findings waived: {statelib.waived_words(waived)})"
         else:
             bad = sorted(k for k, g in gates.items() if g.get("status") != "pass")
             overall = f"{n_pass}/{len(gates)} gates pass (not passing: {', '.join(bad)})"
@@ -1259,7 +1262,9 @@ class DocBuilder:
             rows.append(["parts", f"{bom['n_parts']} placed parts, "
                          f"{len(bom.get('bom_rows') or [])} BOM lines"])
         if gates:
-            rows.append(["gates", f"{n_pass} of {len(gates)} recorded gates pass"])
+            waived = statelib.waived_words(statelib.passed_on_waivers(gates))
+            rows.append(["gates", f"{n_pass} of {len(gates)} recorded gates pass"
+                         + (f"; findings waived: {waived}" if waived else "")])
         rows.append(["design spend", design_spend(self.ws)])
         self.body.append(longtable("lp{11cm}", [r"\textbf{Field}", r"\textbf{Value}"],
                                    [[latex_escape(a), latex_escape(b)] for a, b in rows]))
