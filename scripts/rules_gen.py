@@ -56,7 +56,9 @@ expressible as a rule becomes a named DRC violation, so the standard DRC gate
 
 With the board (--pcb, default the .kicad_pcb beside --pro), its pads add
 neck-down rules where a power net meets pads narrower than its width
-(neck_rules).
+(neck_rules), and an HV clearance rule that a part's own pads break is a
+warning and a row in hv_unmeetable_at_pads (#1641): DRC would fail on it
+after routing, and no routing can fix it.
 
 Conditions use `A.NetName == 'NET'` (NOT `A.Net`, which silently matches nothing -
 LEARNINGS [drc]). kicad-cli auto-loads the .kicad_dru sitting next to the board.
@@ -1084,6 +1086,100 @@ def package_rules(constraints: dict) -> tuple[list[Rule], list[dict]]:
     return rules, facts
 
 
+# the clearance rules this script writes from a voltage or a part's rating
+PAD_GAP_RULES = ("aiee_hv_", "aiee_pkg_rating_")
+DRC_EPSILON_MM = 0.0005         # KiCad's DRC lets a clearance miss by this
+
+
+def _winning_clearance(rules: list[dict], a, b, gap: float) -> dict | None:
+    """The clearance rule KiCad holds pads a and b of one footprint to: the
+    last one in the file that matches. None when no rule does, or when a later
+    rule this reader can't judge would let `gap` through."""
+    import route_critical as rc
+
+    def scope(fn, selector, pad):
+        side = {"front": "F.Cu", "back": "B.Cu"}.get(fn)
+        if side and not pad.on(side):
+            return False
+        return rc.dru_selector_matches(selector, pad.ref)
+
+    for r in reversed(rules):
+        layer = (r["layer"] or "").strip('"')
+        if layer == "inner" or (layer.endswith(".Cu")
+                                and not (a.on(layer) and b.on(layer))):
+            continue
+        holds = rc.dru_rule_holds(r["tree"], a, b, scope)
+        if holds:
+            return r
+        if holds is None and r["min_mm"] <= gap + DRC_EPSILON_MM:
+            return None
+    return None
+
+
+def hv_unmeetable_at_pads(bg, dru_text: str) -> list[dict]:
+    """HV clearance rules that a part's own pads break (#1641): the rule asks
+    for more than the gap between two pads of one footprint, so DRC fails
+    however the board is placed and routed. One row per (part, rule), at its
+    tightest pair. A package_ratings entry, a hand-added rule or a pad's own
+    clearance that lets the gap through leaves nothing to say; a rating
+    larger than the pads' gap is a row of its own."""
+    import route_critical as rc
+    rules = [{**r, "tree": rc.parse_dru_condition(r["condition"])}
+             for r in rc.parse_dru_rules(dru_text)
+             if r["constraint"] == "clearance"]
+    limits = [r["min_mm"] for r in rules if r["name"].startswith(PAD_GAP_RULES)]
+    if bg is None or not limits:
+        return []
+    # KiCad holds no clearance between the pads a net tie joins on purpose
+    tied = [(t["ref"], set(g)) for t in bg.net_ties for g in t["groups"]]
+    by_ref: dict[str, list] = {}
+    for p in bg.pads_of():
+        if p.ref and p.kind != "np_thru_hole" and p.clearance is None:
+            by_ref.setdefault(p.ref, []).append(p)
+    worst: dict[tuple[str, str], dict] = {}
+    for ref, pads in by_ref.items():
+        for i, a in enumerate(pads):
+            for b in pads[i + 1:]:
+                if (a.net or "") == (b.net or "") or \
+                        not any(a.on(ly) and b.on(ly) for ly in ("F.Cu", "B.Cu")):
+                    continue
+                if any(ref == t and {a.number, b.number} <= g for t, g in tied):
+                    continue
+                gap = a.poly.distance(b.poly)
+                if gap + DRC_EPSILON_MM >= max(limits):
+                    continue
+                r = _winning_clearance(rules, a, b, gap)
+                if r is None or not r["name"].startswith(PAD_GAP_RULES) \
+                        or gap + DRC_EPSILON_MM >= r["min_mm"]:
+                    continue
+                row = worst.setdefault((ref, r["name"]), {
+                    "ref": ref, "rule": r["name"], "clearance_mm": r["min_mm"],
+                    "gap_mm": math.inf, "pair_count": 0})
+                row["pair_count"] += 1
+                if gap < row["gap_mm"]:
+                    row.update(gap_mm=gap, pads=[a.number, b.number],
+                               nets=[a.net or "", b.net or ""])
+    return [{**w, "gap_mm": round(w["gap_mm"], 4)}
+            for _, w in sorted(worst.items())]
+
+
+def unmeetable_words(rows: list[dict]) -> list[str]:
+    """hv_unmeetable_at_pads as one warning a row."""
+    out = []
+    for w in rows:
+        (pa, pb), (na, nb) = w["pads"], w["nets"]
+        more = f" ({w['pair_count']} pad pairs in all)" if w["pair_count"] > 1 else ""
+        fix = ("its package_ratings clearance_mm is larger than its pads allow"
+               if w["rule"].startswith("aiee_pkg_rating_") else
+               "rate the part in package_ratings if its datasheet allows this "
+               "voltage at its pins, or pick a package with wider pads")
+        out.append(f"{w['ref']}: rule {w['rule']} asks for {w['clearance_mm']:g} "
+                   f"mm, and pads {pa} ({na or 'no net'}) and {pb} "
+                   f"({nb or 'no net'}) are {w['gap_mm']:g} mm apart{more}, so "
+                   f"DRC fails wherever it is placed: {fix}")
+    return out
+
+
 def _domain_expr(side: str, pats: list[str]) -> str:
     """(A.NetName == 'x' || A.NetName == '/usb/*'). KiCad's == takes * and ?
     (checked live), case-insensitively, so a glob can only catch more than
@@ -1886,6 +1982,7 @@ def main(argv: list[str] | None = None) -> int:
             custom = custom_rules(
                 Path(args.out_dru).read_text(encoding="utf-8"))
             dru_text = keep_custom(dru_text, custom)
+        unmeetable = hv_unmeetable_at_pads(bg, dru_text)
 
         if args.out_dru:
             Path(args.out_dru).write_text(dru_text, encoding="utf-8")
@@ -1907,6 +2004,7 @@ def main(argv: list[str] | None = None) -> int:
             "footprint_waivers": report["footprint_waivers"],
             "isolation_rules": report.get("isolation_rules", []),
             "package_rules": report.get("package_rules", []),
+            "hv_unmeetable_at_pads": unmeetable,
             "necks": report["necks"],
             "sense_widths": report.get("sense_widths", []),
             "switch_nodes": report.get("switch_nodes", []),
@@ -1918,7 +2016,8 @@ def main(argv: list[str] | None = None) -> int:
                 for f in report["power"]
                 if f.get("plane_fed") and not f.get("plane_declared")]
             + report.get("switch_warnings", [])
-            + report.get("pitch_warnings", []),
+            + report.get("pitch_warnings", [])
+            + unmeetable_words(unmeetable),
             "pcb": str(pcb) if bg is not None else None,
             "classes": [c["name"] for c in report["classes"]],
             "class_clearances": {c["name"]: c["clearance"]
