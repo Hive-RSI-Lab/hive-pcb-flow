@@ -545,3 +545,10 @@ def test_a_shunt_reference_takes_its_pins_in_order(tmp_path):
 """, U9=("Connector_Generic:Conn_01x03", "TLV431", {"1": "FB", "2": "VREF", "3": "GND"}))
     u = plan.sections["x"].parts[0]
     assert u["2"].y < u["1"].y < u["3"].y and u["1"].x < u["2"].x
+
+
+def test_a_slanted_wire_is_an_error(tmp_path):
+    slant = PLAN.replace('    s.power(a.start)\n', '    s.power(a.start)\n    s.segs.append(((0, 20), (6, 23)))\n')
+    sec = _load(tmp_path, slant).sections["reg"]
+    with pytest.raises(sd.PlanError, match=r"reg: a wire runs slanted from \(0, 10\) to \(3, 11\.5\)"):
+        sd._runs(sec)

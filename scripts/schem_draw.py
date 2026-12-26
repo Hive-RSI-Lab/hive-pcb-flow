@@ -2038,6 +2038,9 @@ def _runs(sec) -> tuple[list, list]:
         nodes |= {a, b}
     steps = set()
     for a, b in sec.segs:
+        if a[0] != b[0] and a[1] != b[1]:       # stepping along it would never reach the end
+            raise PlanError(f"{sec.key}: a wire runs slanted from ({a[0] / 2:g}, {a[1] / 2:g}) to "
+                            f"({b[0] / 2:g}, {b[1] / 2:g}); draw it with s.wire(), which turns a corner")
         d = (sl_sign(b[0] - a[0]), sl_sign(b[1] - a[1]))
         c = a
         while c != b:
