@@ -63,6 +63,11 @@ its pin, hides the pin names of two-pin parts, and sizes the paper to the
 drawing (A5 here) with the drawing centred on it. The netlist and the
 symbols' UUIDs didn't change.
 
+On 2026-12-26 the sheet was redrawn with `schem_draw` from
+`kicad/gen/drawing.py`. It now has a box for the power input and LED, and a
+box with the LED current sums and plot. The netlist is the same, and `erc`,
+`drc_routed` and `verify` pass again.
+
 # Layout
 
 The board is 13.4 x 10.5 mm, with 2.0 mm corner radii. All four parts sit on
