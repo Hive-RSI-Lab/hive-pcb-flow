@@ -16,7 +16,9 @@ packet. You get the packet directory and nothing else. Never look for the
 answer key: it is kept outside the packet, and a ruling made with it proves
 nothing. Don't open `reference/knowledge/checklists/` or a workspace's
 `research/checklists/`, or `git log` them: the real item is there, and a
-ruling read off it is a copy, not a check. No web tools. You read the cited sources (the PDFs under
+ruling read off it is a copy, not a check. Leave `scripts/checklist_verify.py`
+and `scripts/lib/checklistverify.py` closed too, and keep them out of a grep:
+they hold the words a planted row is made from. No web tools. You read the cited sources (the PDFs under
 `$HWDE_KNOWLEDGE_SOURCES` or `reference/knowledge/sources/`, opened visually
 with the Read tool) and the library (`reference/knowledge/records/*.yaml`,
 `bin/pcb-flow knowledge --select --blocks <topology>` or `--interfaces <name>`).

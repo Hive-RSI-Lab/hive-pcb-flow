@@ -70,7 +70,7 @@ sources:
     note: >
       BAV199 or BAT54 clamps with a series resistor that limits the fault current; the
       supply may need a TVS or Zener to sink it.
-status: draft
+status: active
 origin: issue:2099
 level: topology
 envelope:
@@ -80,5 +80,6 @@ envelope_note: >
   holds less than 5 uJ, and ordinary ESD protection of the input covers it. A
   larger capacitor at a lower bias needs the same sums. There is no ceiling,
   because the energy grows with the square of the bias.
-maturity: draft
+maturity: verified
 generalizes: []
+verification: {by: "second-reader", date: "2026-12-26", note: "Read pulsecapabilities p1, dcrcw p5, pulseloadsmdlimit p3, slvaex7 p4, sbaa506 p3 and reference/resistor_pulse.yaml. 0.5CV^2 and t = RC, 3.25 J and 400 us are on p1. Measured off dcrcw p5 at 600 dpi: 1206 about 118 W at 1 us; pulse voltage 1746, 1396, 697, 522, 260 and 173 V for 2512 down to 0402, so none reaches 2 kV. The 8000 h condition is in the captions. Fig 4 gives 16 uF, 1 kohm, 16 ms and the order MELF, thin film, thick film. 10 mA and 1 mA are on slvaex7 p4, the clamp parts and supply TVS on sbaa506 p3. Sums redone: 2 mJ, 20 A, 40 kW, 100 ns, 50 ns, 0.12 mJ, 5 uJ at 100 V."}

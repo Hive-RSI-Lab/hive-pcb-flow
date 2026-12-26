@@ -28,7 +28,9 @@ prose: >
   input net as an analog victim in constraints.json, so that check_si judges
   crosstalk from clock and data tracks beside it on the same layer, against 1%
   of their swing. It doesn't know a converter's switch node unless si.nets
-  declares it, and it doesn't work out femtocoulombs, so check those by hand.
+  declares it, and even then it reads only that net's tracks, never its pour.
+  It doesn't work out femtocoulombs either. Check the switch node and the
+  femtocoulombs by hand.
 sources:
   - file: reference/knowledge/sources/opa928.pdf
     page: 42
@@ -51,7 +53,7 @@ sources:
       Inverting: tie the guard to ground or to the low-impedance reference on the
       noninverting input. Noninverting: drive it with a voltage follower that tracks
       the input.
-status: draft
+status: active
 origin: issue:2099
 level: topology
 envelope:
@@ -61,5 +63,6 @@ envelope_note: >
   of offset, and below that leakage is seldom the largest error. It is a
   judgement, not a number from the source, which is written for a femtoampere
   amplifier. The rule gets stronger as the feedback resistance rises.
-maturity: draft
+maturity: verified
 generalizes: []
+verification: {by: "second-reader", date: "2026-12-26", note: "Read opa928 p28, p42 and p43 fig 7-22: guard potential for both stages, source to pin, middle of the feedback parts, no solder mask, next layer and via fence are all there, and the drawn guard ends at mid-body of CF and RF. Read scripts/check_si.py: crosstalk() walks bg.tracks_of(aggressor) on the same layer, with a 1% analog budget. Run on a test board: a declared /SW track 0.2 mm away over 40 mm warns at 1.1%, an undeclared one gives nothing, and a declared /SW pour gives no finding, as the record now says. No femtocoulomb figure in it. Sums redone: 1 fF x 5 V is 5 fC, 31,208 electrons; 1 nA in 1 Mohm is 1 mV."}

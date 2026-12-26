@@ -24,10 +24,14 @@ prose: >
   rest is the author's own advice, not from the cited pages. Treat every class
   2 or 3 part as piezoelectric. Check high-voltage ceramic discs above all:
   many are Y5P, and a listing leads with the voltage, so read the dielectric
-  in the datasheet. At high bias a C0G part is larger and dearer; put two in
-  series, with resistors that share the voltage, or use film before going to
-  class 2. Class 2 is fine for supply decoupling, and for the bias filter as
-  long as its ripple and noise are worked out.
+  in the datasheet. At high bias a C0G part is larger and dearer; use film, or
+  two C0G parts in series, before going to class 2. Never put a
+  voltage-sharing resistor across the capacitor next to the input: it feeds
+  bias current into the amplifier (1 kV across 1 Gohm is 1 uA, or 10 V across
+  a 10 Mohm feedback resistor). Set the voltage between the two with a
+  high-value divider from the bias to ground, and count its noise. Class 2 is
+  fine for supply decoupling, and for the bias filter as long as its ripple
+  and noise are worked out.
 sources:
   - file: reference/knowledge/sources/slyw038d.pdf
     page: 18
@@ -57,7 +61,7 @@ sources:
       The sensor's charge goes onto the feedback capacitor, the feedback resistor
       bleeds it off, and an input resistor gives ESD protection. This is why charge
       made on the input net reads as signal.
-status: draft
+status: active
 origin: issue:2099
 level: topology
 envelope:
@@ -68,5 +72,6 @@ envelope_note: >
   series input resistor, Rf x Cf must also be longer than Rin x Cin, which is
   what rules out an AC-coupled stage. The dielectric matters more as the feedback capacitor gets
   smaller, because the same stray charge then makes a larger output step.
-maturity: draft
+maturity: verified
 generalizes: []
+verification: {by: "second-reader", date: "2026-12-26", note: "Read slyw038d p18 table 11, slyt796 p1 to p5, tl1963a p29 and sloa033a p4 fig 3: each says what its note says. Read scripts/lib/charge_amp.py: it looks for the dielectric in the value, part number, library part name and description; run on test netlists, a 900k feedback resistor or 10k to ground is not a charge amp, 1M and 10M are, and Rin x Cin longer than Rf x Cf is not, as the envelope note says. The series-capacitor advice is now sound: 1 kV across 1 Gohm is 1 uA, 10 V across 10 Mohm, and a divider from the bias to ground on the middle node leaves the input capacitor blocking DC. The check still flags a Y5P part at the input with that divider fitted."}
