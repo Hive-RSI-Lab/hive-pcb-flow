@@ -1,0 +1,18 @@
+{
+  "parts": [
+    {
+      "ref_prefix_hint": "C",
+      "mpn": "TEST-10U-16V",
+      "lcsc": "C134722",
+      "value": "10uF 16V",
+      "category": "Aluminum Electrolytic Capacitors - SMD",
+      "attributes": [
+        {
+          "name": "Rated Voltage",
+          "value": "16V"
+        }
+      ],
+      "role": "C6 input bulk"
+    }
+  ]
+}
