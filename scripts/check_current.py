@@ -1515,17 +1515,29 @@ def _fsw_row(bg: geom.BoardGeom, ref: str, rows: list[dict]) -> dict | None:
 RT_SLACK = 0.01
 
 
-def row_fsw(bg: geom.BoardGeom, ref: str, row: dict):
-    """(fsw, source) a converter_fsw.yaml row gives `ref`, or a string saying
-    why it can't. A fixed row gives fsw_hz. An `rt` row's frequency is set by
-    one fitted resistor from the IC's rt.pin to ground: fsw = k / (R +
-    offset_ohm), the datasheet's equation, and only inside its range_hz."""
+def rt_fsw(rt: dict, ohms: float, vout: float):
+    """(fsw, equation) of a converter_fsw.yaml `rt` row with `ohms` on its
+    pin: k / (R + offset_ohm), to the power `exp` where the sheet prints one,
+    times the output voltage for a constant on-time part (`times_vout`)."""
+    k, off = float(rt["k"]), float(rt.get("offset_ohm", 0))
+    exp, on_time = float(rt.get("exp", 1)), rt.get("times_vout")
+    fsw = k * (vout if on_time else 1) / (ohms + off) ** exp
+    return fsw, (f"{k:g}{' * Vout' if on_time else ''} / (R + {off:g})"
+                 f"{f'^{exp:g}' if exp != 1 else ''}")
+
+
+def row_fsw(bg: geom.BoardGeom, ref: str, row: dict, vout: float):
+    """(fsw, source) a converter_fsw.yaml row gives `ref` at `vout` volts out,
+    or a string saying why it can't. A fixed row gives fsw_hz. An `rt` row's
+    frequency is set by one fitted resistor from the IC's rt.pin to ground, by
+    the datasheet's equation (rt_fsw), and only inside its range_hz."""
     rt = row.get("rt")
     if not rt:
         return float(row["fsw_hz"]), row["source"]
     import check_ratings                 # it imports nothing of ours
     pin = str(rt["pin"]).upper()
-    nets = {p.net for p in bg.pads_of(ref=ref) if p.net and pin_name(p) == pin}
+    nets = {p.net for p in bg.pads_of(ref=ref)
+            if p.net and pin in pin_name(p).split("/")}
     if len(nets) != 1:
         return (f"{ref}'s switching frequency is set by the resistor on its "
                 f"{pin} pin, and {len(nets)} nets carry that pin")
@@ -1544,14 +1556,13 @@ def row_fsw(bg: geom.BoardGeom, ref: str, row: dict):
                 f"{pin} pin ({net}), and it isn't one fitted resistor to "
                 f"ground (parts on it: {', '.join(res) or 'none'})")
     (r, ohms), = to_gnd
-    fsw = float(rt["k"]) / (ohms + float(rt.get("offset_ohm", 0)))
+    fsw, eqn = rt_fsw(rt, ohms, vout)
     lo, hi = rt["range_hz"]
     if not lo * (1 - RT_SLACK) <= fsw <= hi * (1 + RT_SLACK):
         return (f"{ref}'s {pin} resistor {r} {ohms:g} ohm gives "
                 f"{fsw / 1e3:.4g} kHz, outside the datasheet's "
                 f"{lo / 1e3:g}-{hi / 1e3:g} kHz, so its frequency isn't known")
-    return fsw, (f"{r} {ohms:g} ohm on {ref}'s {pin} pin: fsw = "
-                 f"{float(rt['k']):g} / (R + {float(rt.get('offset_ohm', 0)):g})"
+    return fsw, (f"{r} {ohms:g} ohm on {ref}'s {pin} pin: fsw = {eqn}"
                  f" ({row['source']})")
 
 
@@ -1595,7 +1606,7 @@ def _buck_output(bg, net: str, ind: str, node: str, volts: dict, blocks: list):
     if not henries:
         return f"{ind} has no readable inductance"
     row = _fsw_row(bg, ic, fsw_rows())
-    got = row_fsw(bg, ic, row) if row else None
+    got = row_fsw(bg, ic, row, vout) if row else None
     if isinstance(got, str):
         return got
     if got:
@@ -1649,7 +1660,7 @@ def _boost_inputs(bg, ind: str, node: str, vin: float, vout: float,
         return f"{ind} has no readable inductance"
     row = _fsw_row(bg, ic, fsw_rows())
     if row:
-        got = row_fsw(bg, ic, row)
+        got = row_fsw(bg, ic, row, vout)
         return got if isinstance(got, str) else (ic, henries, *got)
     found = [b["operating_point"]["fsw_khz"] for b in blocks
              if "boost" in str(b.get("topology", ""))

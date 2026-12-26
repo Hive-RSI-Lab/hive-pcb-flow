@@ -1976,11 +1976,14 @@ def test_adjustable_divider_with_no_vref_says_so(tmp_path):
     assert "regulator_vref.yaml" in u[0]["msg"]
 
 
-@pytest.mark.parametrize("mpn, top, bot, rail, other", [
-    ("TPS56637RPAR", "73.2k", "10k", "+5V", "+3V3"),    # 0.6 x 8.32 = 4.99 V
-    ("TLV62595DMQR", "453k", "100k", "+3V3", "+5V")])   # 0.6 x 5.53 = 3.32 V
+@pytest.mark.parametrize("mpn, top, bot, rail, other, vref", [
+    ("TPS56637RPAR", "73.2k", "10k", "+5V", "+3V3", 0.6),   # 4.99 V
+    ("TLV62595DMQR", "453k", "100k", "+3V3", "+5V", 0.6),   # 3.32 V
+    ("LM5164DDAR", "158k", "49.9k", "+5V", "+3V3", 1.2),    # 5.00 V
+    ("TPS54560BDDAR", "52.3k", "10k", "+5V", "+3V3", 0.8),  # 4.98 V
+    ("LMR51420YFDDCR", "45.3k", "10k", "+3V3", "+5V", 0.6)])    # 3.32 V
 def test_verified_ti_vref_rows_judge_known_dividers(tmp_path, mpn, top, bot,
-                                                    rail, other):
+                                                    rail, other, vref):
     """Known answer: a voice board's U102 TPS56637 and U201 TLV62595 dividers
     make their rails from the datasheets' 0.6 V VFB, judged on verified rows
     (before the rows, both outputs were left unjudged), and the same divider
@@ -1989,8 +1992,17 @@ def test_verified_ti_vref_rows_judge_known_dividers(tmp_path, mpn, top, bot,
     assert _out_errs(p) == [] and _unjudged(p) == []
     errs = _out_errs(_run(_adj_ws(tmp_path / "bad", other, top, bot, mpn)))
     assert len(errs) == 1 and errs[0]["net"] == other
-    assert "Vref 0.6 V" in errs[0]["msg"]
+    assert f"Vref {vref} V" in errs[0]["msg"]
     assert "unverified" not in errs[0]["msg"]
+
+
+@pytest.mark.parametrize("top, errs", [("33.2k", 1), ("31.6k", 0)])
+def test_a_motor_drive_boards_lm5164_made_518_volts(tmp_path, top, errs):
+    """PCB-0018-A's R202 was 33.2k over 10k: 1.2 x 4.32 = 5.18 V on +5V. With
+    no LM5164 row the output was left unjudged. 31.6k makes 4.99 V."""
+    found = _out_errs(_run(_adj_ws(tmp_path, "+5V", top, "10k", "LM5164DDAR")))
+    assert len(found) == errs
+    assert not errs or "5.18 V" in found[0]["msg"]
 
 
 @pytest.mark.parametrize("mpn, top, bot, rail, worst, errs", [
@@ -2412,7 +2424,7 @@ BUCK_NAMES = {"1": "VIN", "3": "FB"}
     # adjustable, FB straight on +3V3: it makes its 0.6 V Vref (#832)
     ("TLV62569PDDCR", "2.5V~5.5V", "+3V3", ["rating_over_voltage",
                                             "rating_regulator_output"]),
-    ("TPS54560BDDAR", "4.5V~60V", "+5V", []),
+    ("TPS54560BDDAR", "4.5V~60V", "+5V", ["rating_regulator_output"]),
 ])
 def test_filled_buck_is_compared(tmp_path, mpn, vin, rail, kinds):
     """A fixed part's FB is its output (the AP63205 datasheet's VFB is 4.95-5.05

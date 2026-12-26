@@ -735,6 +735,58 @@ def test_an_unreadable_frequency_resistor_falls_back_with_a_gap(
     assert why in r["gap"] and "500 kHz assumed" in r["gap"]
 
 
+def _fsw_buck(mpn, vin="+12V", rail="+5V", pin=None, ohms=None, top="45.3k"):
+    """The SY8303 buck above as another chip from `vin` to `rail`, with `ohms`
+    from its frequency pin `pin` to ground and `top` over 10k on FB."""
+    parts = []
+    for ref, value, fp, pins in _sy8303([]):
+        pins = {n: ({"+3V3": rail, "+12V": vin}.get(net, net), fn)
+                for n, (net, fn) in pins.items()}
+        if ref == "U1":
+            value = mpn
+            pins.pop("2")
+            if pin:
+                pins["2"] = ("/RT", pin)
+        if ref == "R1":
+            value = top
+        parts.append((ref, value, fp, pins))
+    if ohms:
+        parts.append(("R3", ohms, "R_0402_1005Metric",
+                      {"1": ("/RT", ""), "2": ("GND", "")}))
+    return parts
+
+
+@pytest.mark.parametrize("mpn,kw,fsw", [
+    ("TPS62A02ADRLR", {}, 2.4e6), ("TPS62A02DRLR", {}, 2.4e6),
+    ("LMR51420XDDCR", {}, 500e3), ("LMR51420YFDDCR", {}, 1.1e6),
+    ("TPS54560BQDDARQ1", {"pin": "RT/CLK", "ohms": "242k"}, 400e3),
+    ("LM5164DDAR", {"vin": "+24V", "rail": "+12V", "pin": "RON",
+                    "ohms": "100k", "top": "90k"}, 300e3),
+    ("LM5164DDAR", {"pin": "RON", "ohms": "100k", "top": "31.6k"}, 125e3)])
+def test_our_last_four_bucks_run_at_their_own_frequency(tmp_path, mpn, kw, fsw):
+    """Their frequency was 500 kHz, assumed. The TPS54560B's and the LM5164's
+    are their sheets' worked examples: 242 kohm for 400 kHz, and 100 kohm for
+    300 kHz at 12 V out; an LM5164 at 5 V out runs at 5/12 of that."""
+    (r,), skipped = _regs(tmp_path, _fsw_buck(mpn, **kw))
+    assert r["p"]["fsw"] == pytest.approx(fsw, rel=0.004), skipped
+    assert not r.get("gap") and "converter_fsw.yaml" in r["fsw_src"]
+    assert not any("kHz assumed" in a
+                   for a in sim_blocks.regulator_spec(r)["assumed"])
+
+
+@pytest.mark.parametrize("mpn,kw,why", [
+    ("LMR51420", {}, "no converter_fsw.yaml row for LMR51420"),
+    ("TPS54560BDDAR", {"pin": "RT/CLK"}, "isn't one resistor to ground"),
+    ("LM5164DDAR", {"pin": "RON", "ohms": "10k"},
+     "outside the datasheet's 0-1000 kHz")])
+def test_a_frequency_the_schematic_does_not_settle_is_a_gap(
+        tmp_path, mpn, kw, why):
+    """A bare LMR51420 could be the 500 kHz or the 1.1 MHz one."""
+    (r,), skipped = _regs(tmp_path, _fsw_buck(mpn, **kw))
+    assert r["p"]["fsw"] == sim_blocks.DEFAULT_FSW, skipped
+    assert why in r["gap"] and "500 kHz assumed" in r["gap"]
+
+
 def test_a_regulator_named_like_an_op_amp_is_a_regulator(tmp_path):
     """TLV75533 and LT1117 share prefixes with op-amp families (TLV, LT1):
     the pins decide, so both are LDOs and the op-amp next to them is not."""
