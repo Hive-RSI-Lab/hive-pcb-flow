@@ -1,0 +1,58 @@
+{
+  "mpn": "SEEDED-MCU-3V6",
+  "lcsc": "C991595",
+  "pinout": [
+    {
+      "pin": "1",
+      "name": "VDD",
+      "type": "power_in"
+    },
+    {
+      "pin": "9",
+      "name": "VDD",
+      "type": "power_in"
+    },
+    {
+      "pin": "24",
+      "name": "VDD",
+      "type": "power_in"
+    },
+    {
+      "pin": "36",
+      "name": "VDD",
+      "type": "power_in"
+    },
+    {
+      "pin": "48",
+      "name": "VDD",
+      "type": "power_in"
+    },
+    {
+      "pin": "8",
+      "name": "VSS",
+      "type": "ground"
+    },
+    {
+      "pin": "23",
+      "name": "VSS",
+      "type": "ground"
+    },
+    {
+      "pin": "35",
+      "name": "VSS",
+      "type": "ground"
+    },
+    {
+      "pin": "47",
+      "name": "VSS",
+      "type": "ground"
+    }
+  ],
+  "abs_max": [
+    {
+      "param": "Supply voltage VDD",
+      "value": 3.6,
+      "unit": "V"
+    }
+  ]
+}

@@ -99,6 +99,19 @@ Findings (kind = violation `kind`, remediations under reference/remediations/):
    diode draws no current), and every diode it then reverse-biases past its
    reverse rating is named. "The LED blocks reverse current" is checked
    against the LED's VR, not taken on trust.
+ - rating_over_voltage, rating_outside_recommended, also: a regulator's
+   worst case against the parts it feeds (#1595). An adjustable regulator's
+   FB divider and Vref give a window (engcalc.fb_vout's corners); each
+   extracted part on that rail, or past a bead, is judged at the window's
+   ends where the rail's stated volts pass: its top over an absolute maximum
+   is an error (a warning with a trim pot in the divider or a Vref row nobody
+   verified), its top over a recommended maximum or its bottom under a supply
+   pin's recommended minimum a warning. `scenario` names the regulator; facts
+   `regulator_windows` lists each window and the parts judged at it.
+ - rating_over_voltage, also (warning, field `assumed_v`): a resistor from a
+   known rail to a line nothing states (#1595), over 80 % of its rating with
+   the whole rail across it. A line that is only a resistor string to known
+   lines is solved instead, and a line with a bound is judged at the bound.
  - reversed_input_damage (warning, one per connector): the same reversed
    plug, for the parts that are not diodes (#1595): every IC pin it takes
    below its datasheet's absolute minimum and every polarised capacitor it
@@ -1676,6 +1689,9 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
         ext = exts.get(b["lcsc"])
         if ext is None and is_fuse(b, bom_by_lcsc.get(b["lcsc"])):
             continue  # rated rail-to-ground, not across: fuse_findings
+        if ext is None:
+            resistor_far_side(b, bom_by_lcsc.get(b["lcsc"]), board, volts,
+                              vsrc, firm, emit)
         dio = diodes.get(ref)
         if ext is None and dio:
             vk, va = volts.get(pads[dio["k"]]), volts.get(pads[dio["a"]])
@@ -2051,6 +2067,8 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                  f"could not be checked - {'; '.join(unrated[:6])}"
                  + (" ..." if len(unrated) > 6 else ""),
                  pins=unrated)
+    window_facts = window_consumers(board, exts, volts, vsrc,
+                                    fb_ctx.get("windows") or [], emit)
     # a 2-net power input plugged in the wrong way round: what each diode
     # it reaches is asked to block (a design that says "the LED blocks
     # reverse current" is claiming exactly this). A fault case, so a warning.
@@ -2194,6 +2212,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
              "pins_by_position": by_position,
              "pins_by_number_why": position_not_used,
              "reversed_inputs": reversed_inputs,
+             "regulator_windows": window_facts,
              "clamped_rails": clamped,
              "pins_on_unknown_nets": unknown_net_pins,
              "not_judged": [
@@ -3301,6 +3320,10 @@ def divider_findings(b: dict, part: str, texts: list[str],
            "min": vref * (1 - vtol) * div["ratio_lo"],
            "max": vref * (1 + vtol) * div["ratio_hi"]}
     lo, hi = fbv["min"], fbv["max"]
+    ctx.setdefault("windows", []).append(
+        {"ref": ref, "part": part, "net": div["out"], "rail": rail, **fbv,
+         "how": how, "trimmed": bool(div.get("pots")), "vref_src": src,
+         "vref_verified": verified})
     rating = f"Vref {_fmt(vref)} V ±{_fmt(vtol * 100)}% ({src}" + \
         ("" if verified else "; unverified") + ")"
     stated = []
@@ -3333,6 +3356,172 @@ def divider_findings(b: dict, part: str, texts: list[str],
              limit_v=fbv["nom"], rating=rating)
         emitted = True
     return True, emitted
+
+
+def window_consumers(board: list[dict], exts: dict, volts: dict, vsrc: dict,
+                     windows: list[dict], emit) -> list[dict]:
+    """Each adjustable regulator's worst-case output (divider_findings'
+    windows) against the parts on its rail (#1595). run_check judges a rail
+    at its one stated figure; here each extracted part's voltage rows are
+    held to the window's two ends, and only what the stated figure passes is
+    raised, so a fault is told once. Judged: rows measured from ground, on
+    pins whose ground is at 0 V. A bound relative to another pin moves with
+    the rail and is left out, as is the regulator itself. Returns facts: the
+    windows, each with the pins judged at it."""
+    facts = []
+    for w in windows:
+        nets = {n for n in (w["net"], w["rail"]) if n}
+        nets |= {m for n in nets for m in _past_beads(n, board)}
+        judged: list[str] = []
+        for b in sorted(board, key=lambda x: _ref_key(x["ref"])):
+            ext = exts.get(b["lcsc"])
+            if b["ref"] == w["ref"] or ext is None or \
+                    not nets & set(b["pads"].values()):
+                continue
+            pinout = ext.get("pinout") or []
+            if any(volts.get(b["pads"][p["pin"]], 0.0) != 0.0 for p in pinout
+                   if p["type"] == "ground" and p["pin"] in b["pads"]):
+                continue    # its volts are not measured from 0 V
+            ratings = part_ratings(ext)
+            for p in pinout:
+                net = b["pads"].get(p["pin"])
+                if net not in nets or p["type"] in ("ground", "nc"):
+                    continue
+                rows = [(lv, r) for lv in ("abs", "rec")
+                        for r in ratings.get(p["pin"], {}).get(
+                            ("voltage", lv), []) if not r["ref"]]
+                if not rows:
+                    continue
+                judged.append(f"{b['ref']}.{p['pin']}")
+                _window_pin(b["ref"], p, net, rows, w,
+                            volts.get(net) if vsrc.get(net) != "pull-up"
+                            else None, emit)
+        facts.append({k: w[k] for k in ("ref", "net", "rail", "nom", "min",
+                                        "max", "trimmed", "vref_verified")}
+                     | {"judged": judged})
+    return facts
+
+
+def _window_pin(ref: str, p: dict, net: str, rows: list[tuple[str, dict]],
+                w: dict, stated: float | None, emit) -> None:
+    """One pin at a regulator's window: the first of over its absolute
+    maximum, over its recommended maximum, and under its recommended minimum
+    (a supply pin) that the rail's stated volts don't already break."""
+    def tops(level):
+        return [(r["hi"], r["src"]) for lv, r in rows
+                if lv == level and isinstance(r["hi"], float)]
+    label = f"{ref}.{p['pin']} ({p['name']})"
+    span = (f"{w['ref']} can put {_fmt(w['min'])}-{_fmt(w['max'])} V on {net} "
+            f"({'trim range and ' if w['trimmed'] else ''}worst case of "
+            f"{w['how']})")
+    base = dict(pin=f"{ref}.{p['pin']}", scenario=f"{w['ref']} worst case",
+                bound_v=[w["min"], w["max"]])
+    for level, kind, what in (
+            ("abs", "rating_over_voltage", "absolute max"),
+            ("rec", "rating_outside_recommended", "recommended max")):
+        if not tops(level):
+            continue
+        hi, src = min(tops(level))
+        if stated is not None and stated > hi + EPS:
+            return      # the stated volts break it: run_check said so
+        if w["max"] > hi + EPS:
+            sure = level == "abs" and w["vref_verified"] and not w["trimmed"]
+            emit(kind, "error" if sure else "warning", ref, net,
+                 f"{label}: {span}; its {what} is {_fmt(hi)} V [{src}]",
+                 limit_v=hi, net_v=w["max"], rating=src, **base)
+            return
+    lows = [(r["lo"], r["src"]) for lv, r in rows
+            if lv == "rec" and isinstance(r["lo"], float)]
+    if p["type"] == "power_in" and lows:
+        lo, src = max(lows)
+        if w["min"] < lo - EPS and (stated is None or stated >= lo - EPS):
+            emit("rating_outside_recommended", "warning", ref, net,
+                 f"{label}: {span}; its recommended minimum is {_fmt(lo)} V "
+                 f"[{src}]", limit_v=lo, net_v=w["min"], rating=src, **base)
+
+
+# the share of a resistor's voltage rating an assumed voltage may reach (#1595)
+FAR_SIDE_SHARE = 0.8
+# below this a resistor off a rail is in series with what it feeds (a filter,
+# a shunt, a gate): with a rail over 12 V across it no chip size would last,
+# so the whole rail is not a fair guess
+FAR_SIDE_MIN_OHM = 1000.0
+
+
+def resistor_far_side(b: dict, bom: dict | None, board: list[dict],
+                      volts: dict, vsrc: dict, firm: dict, emit) -> None:
+    """A two-net resistor with a known rail on one side and a line nothing
+    states on the other (#1595): _check_unextracted can't compare it. The
+    most it can see is the whole rail (a FET or an IC pulls the line to 0 V),
+    so over FAR_SIDE_SHARE of its rating at that is a warning, never an
+    error: the voltage is assumed. Two lines are known better: one that is
+    only a string of resistors to known lines, which is solved (_solve_fb), so
+    the shared volts of a high-voltage string aren't called a fault, and one
+    with a bound at both ends (firm, unstated_net_bounds). Under
+    FAR_SIDE_MIN_OHM it is a series part and is left out."""
+    # a line fed by this resistor alone was inferred to sit at the rail (the
+    # pull-up rule), which holds only while nothing pulls it down
+    volts = {n: v for n, v in volts.items() if vsrc.get(n) != "pull-up"}
+    nets = sorted(set(b["pads"].values()))
+    if not re.match(r"^R\d", b["ref"]) or len(nets) != 2 or \
+            (nets[0] in volts) == (nets[1] in volts):
+        return
+    rail, far = nets if nets[0] in volts else nets[::-1]
+    rated, src = bom_volts(bom), "parts.json"
+    if rated is None:
+        rated = engcalc.resistor_umax_v(b.get("footprint"))
+        src = _package_src(b.get("footprint"))
+    ohm = _ohms(b.get("value"))
+    if rated is None or (ohm is not None and ohm < FAR_SIDE_MIN_OHM):
+        return
+    v = volts[rail]
+    lo, hi, why = firm[far][:3] if far in firm else (0.0, math.inf, "")
+    if (at := _string_volts(far, board, volts)) is not None:
+        most, how = abs(v - at), (f"{far} works out at {_fmt(at)} V from the "
+                                  "resistors on it")
+    elif math.isfinite(lo) and math.isfinite(hi):
+        most, how = max(v - lo, hi - v), f"{far} lies in {_fmt(lo)}.." \
+            f"{_fmt(hi)} V ({why})"
+    else:
+        most, how = abs(v), (f"nothing states {far}'s voltage, so the whole "
+                             "rail is assumed across it")
+    if most <= FAR_SIDE_SHARE * rated + EPS:
+        return
+    emit("rating_over_voltage", "warning", b["ref"], rail,
+         f"{b['ref']} can see {_fmt(most)} V, "
+         f"{'over' if most > rated + EPS else f'{100 * most / rated:.0f} % of'}"
+         f" its {_fmt(rated)} V rating [{src}]: {rail} = {_fmt(v)} V and "
+         f"{how}. State {far} in constraints `voltages` if it is held "
+         "closer, or use a larger size or two in series",
+         limit_v=rated, net_v=most, assumed_v=most, rating=src)
+
+
+def _string_volts(net: str, board: list[dict], volts: dict) -> float | None:
+    """The DC volts of a line that only resistors hold: every part on it, and
+    on each unstated line those resistors reach, is a resistor, a capacitor
+    or a test point, and the string ends on known lines. None when anything
+    else touches it (it may pull the line anywhere), when a resistor's value
+    can't be read, or when nothing holds it."""
+    edges: dict[str, tuple[str, str, float]] = {}
+    todo, seen = [net], {net}
+    while todo:
+        n = todo.pop()
+        for b in board:
+            nets = set(b["pads"].values())
+            if n not in nets or _is_dnp(b) or \
+                    re.match(r"^(C|TP)\d", b["ref"]):
+                continue
+            ohm = _ohms(b.get("value")) if re.match(r"^R\d", b["ref"]) and \
+                len(nets) == 2 else None
+            if ohm is None:
+                return None
+            edges[b["ref"]] = (*sorted(nets), ohm)
+            for m in nets - seen - set(volts):
+                seen.add(m)
+                todo.append(m)
+    ends = {m for a, c, _ in edges.values() for m in (a, c)}
+    return _solve_fb(list(edges.values()),
+                     {m: volts[m] for m in ends if m in volts}, net)
 
 
 def fb_pins_unextracted(b: dict, names: dict, mpn: str) -> list[str]:

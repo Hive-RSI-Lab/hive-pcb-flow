@@ -1,0 +1,25 @@
+# check_ratings: a regulator's worst case, and a resistor to an unstated line (#1595)
+mutants:
+  regulator-worst-case-over-abs:
+    board: blinky2
+    script: mutations/regulator_worst_case_over_abs.py
+    check: check_ratings
+    defect: >-
+      SIDECAR + board fault: U2 is an adjustable buck whose 5 % feedback
+      resistors make 3.33 V nominal and up to 3.63 V, and U1 takes 3.6 V at
+      most; every stated voltage passes
+    expect:
+      kind: rating_over_voltage
+      ref: U1
+      net: "+3V3"
+  resistor-rail-to-unstated-line:
+    board: blinky2
+    script: mutations/resistor_rail_to_unstated_line.py
+    check: check_ratings
+    defect: >-
+      SIDECAR + board fault: a 72 V rail feeds an LED line nothing states
+      through one 0603 resistor, whose limit is 75 V
+    expect:
+      kind: rating_over_voltage
+      ref: R2
+      net: "+5V"
