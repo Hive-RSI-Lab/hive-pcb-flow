@@ -140,6 +140,11 @@ rules as routing constraints; cite the record id when you apply one.
    still unconnected. Read facts: completion, rungs, krt_finish,
    maze_finish, dsn_hole_rules, ses_import_check (nets the SES import
    dropped although Freerouting reported them routed).
+   A warning that KRT ran out of time names how many nets it never tried:
+   on a board with over 100 nets left, give it more with `--krt-finish-s`.
+   `maze_finish.dropped_nets` are nets whose joins ended with a new DRC
+   error or split another net; the rest of their pass was kept, so route
+   those few on their own.
    On a dense board pass `--tries 3`: it keeps the best of three
    differently ordered routes by DRC (facts graded, variance).
    Anything left unconnected after that: `scripts/route_finish.py --pcb
