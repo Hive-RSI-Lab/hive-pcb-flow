@@ -91,7 +91,7 @@ and add wires where they help.
 | `p.section(key, title, purpose)` | a box; returns `s` |
 | `p.about(title)` | the box along the foot of the page |
 | `p.rows([a, b], [c, (d, e)])` | the boxes on the page: rows, `( )` stacks, `[ ]` inside a stack is a row. A stack ends level with its neighbour only if each box grows 12 mm or less |
-| `s.ic(ref, at, left=, right=, top=, bottom=, w=, h=)` | a chip or connector as a box. Pins by number or name, `-` is a gap. A name takes every pin called that. Call it again with the same ref, here or in another section, for the rest of a big chip |
+| `s.ic(ref, at, left=, right=, top=, bottom=, w=, h=)` | a chip or connector as a box. Pins by number or name, `-` is a gap. A name takes every pin called that. Call it again with the same ref, here or in another section, for the rest of a big chip. Its pins get longer when a number is, like H10 or A4-B9 |
 | `s.put(ref, at, dir)` | a part with a usual symbol: R, C, L, diode, LED, transistor, crystal, switch, test point. The pin on `at`'s net lands there, `dir` is where it goes. `pin=` picks the pin, `kind=` the symbol, `text=` the side of the name, `flip=` puts a transistor's gate on the right |
 | `s.chain(at, refs, dir, gap=)` | parts in series. Give a gap of 2 where the point between them needs its name |
 | `s.bank(at, refs)` | parts side by side between the same two nets |
@@ -105,6 +105,16 @@ and add wires where they help.
 A part has `.start`, `.end` and `part["PIN"]`: points on the pins' nets. A point
 moves with `.left(n)`, `.right(n)`, `.up(n)`, `.down(n)`, `.out(n)`, `.to_x(p)`,
 `.to_y(p)`.
+
+Three things that catch people out:
+
+- **A chip in two boxes** becomes U1A and U1B in KiCad. If the board file names the
+  chip's unused pins, the routed board check then fails on each. Look first, and
+  draw such a chip as one box.
+- **A part marked "do not fit"** gets KiCad's red cross. Say on the page what it is:
+  "A red cross is a bare pad."
+- **A supply symbol at the end of a sideways part**, or a name on a chip's top pin,
+  lands on the part's own name. Add 2 or 3 units of wire.
 
 A plan is Python, so a sum in a note can be worked out in the plan and a graph
 can be computed. Keep it short: a plan of 60 lines for 40 parts is usual.

@@ -83,6 +83,57 @@ def test_a_short_stack_beside_a_tall_box_keeps_its_own_height(tmp_path):
         assert plan.lint() == []
 
 
+def test_the_frame_goes_round_a_bare_chips_pins_and_crosses(tmp_path):
+    s = _load(tmp_path).sections["reg"]
+    u = next(pl for pl in s.parts if pl.sym.ref == "U1")
+    x0, y0, x1, y1 = u.box()
+    assert x1 - x0 > u.box(pins=False)[2] - u.box(pins=False)[0]
+    e = s.extent()
+    assert e[0] <= x0 and e[1] <= y0 and e[2] >= x1 and e[3] >= y1
+    s.nc((90, 0))
+    assert s.extent()[2] > 90 * sd.U
+
+
+@pytest.mark.parametrize("num, units", [("5", 1), ("12", 2), ("H10", 2), ("A4-B9", 3)])
+def test_a_long_pin_number_gets_a_pin_it_fits_on(tmp_path, num, units):
+    plan = sd.Plan(sd.Page(_board(tmp_path)))
+    next(p for p in plan.syms[("U1", 1)].pins if p.num == "3").num = num
+    u = plan.section("reg", "1  Regulator").ic("U1", (0, 0), left=[num], right="VO", bottom="GND")
+    assert {n / sd.U for *_p, n in u.shape.pins} == {units}
+    assert sd.text_w(num) < units * sd.U + 0.1
+
+
+def test_a_two_digit_number_stays_short_when_no_pin_is_left_open(tmp_path):
+    plan = sd.Plan(sd.Page(_board(tmp_path)))
+    pin = next(p for p in plan.syms[("U1", 1)].pins if p.num == "3")
+    plan.sheet.pin_net[(("U1", 1), "12")] = plan.net_of(plan.syms[("U1", 1)], pin)
+    pin.num = "12"
+    u = plan.section("reg", "1  Regulator").ic("U1", (0, 0), left=["12"], right="VO", bottom="GND")
+    assert {n / sd.U for *_p, n in u.shape.pins} == {1}
+
+
+def test_lint_names_a_word_on_a_pin_number(tmp_path):
+    plan = _load(tmp_path)
+    s = plan.sections["reg"]
+    assert not [x for x in plan.lint() if "pin number" in x]
+    u = next(pl for pl in s.parts if pl.sym.ref == "U1")
+    _num, (x0, y0, _x1, _y1) = u.number_boxes()[0]
+    s._text(x0, y0, "oops")
+    assert [x for x in plan.lint() if x.startswith("reg: oops is on U1's pin number")]
+
+
+def test_a_name_on_an_upright_wire_starts_beside_it(tmp_path):
+    plan = sd.Plan(sd.Page(_board(tmp_path)))
+    s = plan.section("x", "X")
+    s.segs.append(((0, 0), (0, 8)))
+    s._name_beside((0, 4), net=None, kind="label", name="LED_A", shape="", room=None)
+    assert s.labels[0]["c"] == (1, 4) and s.labels[0]["just"] == "left"
+    assert ((0, 4), (1, 4)) in s.segs
+    s.segs.append(((0, 12), (8, 12)))            # a level wire carries its name as before
+    s._name_beside((2, 12), net=None, kind="label", name="LED_K", shape="", room=None)
+    assert s.labels[1]["c"] == (2, 12)
+
+
 def test_listing_gives_each_pin_its_net(tmp_path):
     rows = {r["ref"]: r for r in sd.listing(_board(tmp_path))["parts"]["demo"]}
     assert rows["R1"]["kind"] == "r"

@@ -408,6 +408,18 @@ class Placed:
             pts += [(p.x * U, p.y * U) for _q, p in self.pins]
         return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
 
+    def number_boxes(self) -> list[tuple]:
+        """Where KiCad prints the pin numbers: over a level pin, left of an upright one."""
+        out = []
+        for (p, at), (*_p, n) in zip(self.pins, self.shape.pins if self.shape.numbers else ()):
+            if at.dir is None or n <= 0:
+                continue
+            dx, dy = DIRS[at.dir]
+            x, y = at.x * U - dx * n / 2, at.y * U - dy * n / 2
+            out.append((p.num, sl.text_box(p.num, (x, y - sl.PIN_NUM_LIFT), None) if dx else
+                        sl.text_box(p.num, (x - sl.PIN_NUM_LIFT, y), None, True)))
+        return out
+
     def __getitem__(self, name) -> Pt:
         name = str(name)
         for p, at in self.pins:
@@ -632,7 +644,11 @@ class Section:
         rows = max(nl, nr) * pitch
         height = max(rows + head + foot, h or 0, 2 if (nl or nr) else 3)
         W, H = width * U, height * U
-        ln = U
+        # A number like H10 or A4-B9 is wider than a one-unit pin and would run over the box's edge.
+        long = max((len(p.num) for row in placed.values() for p in row if p), default=0)
+        # A no-connect cross sits on the pin's tip, so a two-digit number needs room beside it too.
+        bare = any(p and plan.net_of(sym, p) is None for row in placed.values() for p in row)
+        ln = max(1, math.ceil(long / 2), 2 if bare and long > 1 else 1) * U
         pins = []
         for side, row in placed.items():
             n = len(row)
@@ -852,6 +868,29 @@ class Section:
                                     just="left" if dx > 0 else "right", ang=0 if dx > 0 else 180, room=None))
         return end
 
+    def _step_off(self, c) -> tuple[tuple, str]:
+        """(cell, justify) for a name on the upright wire through c: one cell off
+        to the side with room, so its first letter doesn't sit on the wire."""
+        flat = any(a[1] == b[1] == c[1] and min(a[0], b[0]) <= c[0] <= max(a[0], b[0]) and a != b for a, b in self.segs)
+        up = any(a[0] == b[0] == c[0] and min(a[1], b[1]) <= c[1] <= max(a[1], b[1]) and a != b for a, b in self.segs)
+        return (c, "left") if flat or not up else ((c[0] + 1, c[1]), "left")
+
+    def _name_beside(self, c, **lb):
+        """Write a name at c, or a cell to the side when c is on an upright wire."""
+        spots = [self._step_off(c)]
+        if spots[0][0] != c:
+            spots.append(((c[0] - 1, c[1]), "right"))
+        taken = [b for k, _w, b in self.boxes() if k != "art" and not (k == "wire" and b[0] == b[2] == c[0] * C)]
+
+        def free(spot):
+            x0, y0, x1, y1 = sl.label_text_box(lb["name"], (spot[0][0] * C, spot[0][1] * C), spot[1], False)
+            return not any(min(x1, b[2]) - max(x0, b[0]) > 0.1 and min(y1, b[3]) - max(y0, b[1]) > 0.1 for b in taken)
+        to, just = next((t for t in spots if free(t)), spots[0])
+        if to != c:
+            self.segs.append((c, to))
+            self.ends |= {c, to}
+        self.labels.append(dict(c=to, just=just, ang=0 if just == "left" else 180, **lb))
+
     def name(self, at) -> None:
         """This net's name on a wire that is already there, reading right from the point."""
         at = pt(at)
@@ -861,8 +900,7 @@ class Section:
         if kind != "label":
             raise PlanError(f"{name} is a {kind.replace('_', ' ')}: use label()")
         self.ends.add(cell(at))
-        self.labels.append(dict(net=at.net, kind=kind, name=name, shape=shape, c=cell(at), just="left", ang=0,
-                                room=None))
+        self._name_beside(cell(at), net=at.net, kind=kind, name=name, shape=shape, room=None)
 
     def power(self, at, side=None) -> Pt:
         """The power symbol of this point's net: supplies up, grounds down, or
@@ -977,17 +1015,36 @@ class Section:
         self.shapes.append(("line", [(x0, y), (x0, y1), (x0 + pw, y1)], 0.15, MUTED))
         if xl:
             self._text(x0 + pw / 2, y1 + 3.0, xl, 1.27, False, MUTED, "center")
+        names: list = []
         for i, (cx, cy, name) in enumerate(curves):
             col = SERIES[i % len(SERIES)]
             self.shapes.append(("line", [(X(a), Y(b)) for a, b in zip(cx, cy)], 0.3, col))
             if name:
-                k = len(cx) - 1
-                self._text(min(X(cx[k]), x0 + pw) - 0.6, Y(cy[k]) - 2.4, name, 1.27, False, col, "right")
+                names.append((name, col, [(X(a), Y(b)) for a, b in zip(cx, cy)]))
+        busy: list[tuple] = []
         for px, py, words in points:
             self.shapes.append(("dot", (X(px), Y(py)), 0.55, SERIES[1]))
             right = X(px) + 1.2 + text_w(words) > x0 + pw
             self._text(X(px) + (-1.2 if right else 1.2), Y(py) - 2.2, words, 1.27, True, SERIES[1],
                        "right" if right else "left")
+            w = text_w(words) * 1.08
+            left = X(px) - 1.2 - w if right else X(px) + 1.2
+            busy.append((left, Y(py) - 2.2, left + w, Y(py) - 0.6))
+        lines = [t for *_n, run in names for t in _dense(run)]
+        for name, col, run in names:             # by its curve's right end, on no curve and no other word
+            w, spots = text_w(name), []
+            for a, b in reversed(run):
+                right = min(a, x0 + pw) - 0.6
+                spots += [(right, b - 2.4), (right, b + 0.8)]
+            spots = [t for t in spots if t[0] - w >= x0 + 0.3 and t[1] >= y - 1.0 and t[1] + 1.4 <= y1] or spots[:1]
+
+            def cost(t, w=w):
+                box = (t[0] - w - 0.2, t[1] - 0.1, t[0] + 0.2, t[1] + 1.5)
+                return sum(box[0] <= a <= box[2] and box[1] <= b <= box[3] for a, b in lines) + 50 * sum(
+                    min(box[2], o[2]) > max(box[0], o[0]) and min(box[3], o[3]) > max(box[1], o[1]) for o in busy)
+            tx, ty = min(spots, key=cost)        # the first of the best
+            self._text(tx, ty, name, 1.27, False, col, "right")
+            busy.append((tx - w, ty, tx, ty + 1.4))
         return w + 2, y1 - top + (4.8 if xl else 2.6)
 
     def flow(self, steps, at=None, side="below"):
@@ -999,7 +1056,7 @@ class Section:
 
     def _flow(self, x, y, steps):
         steps = [(s, "") if isinstance(s, str) else s for s in steps]
-        h, cx = 7.6, x
+        cx, h = x, 6.3 + max(text_h(words or " ") for _h, words in steps)
         for i, (head, words) in enumerate(steps):
             w = max(text_w(head) * 1.08, text_w(words)) + 3.6
             self.shapes.append(("rect", (cx, y), (cx + w, y + h), 0.2, ACCENT, (240, 245, 251)))
@@ -1105,12 +1162,17 @@ class Section:
         out = []
         for pl in self.parts:
             out.append(("part", pl.sym.ref, pl.box(pins=False)))
+            out.append(("art", None, pl.box()))              # its pins count for the frame, not for overlaps
             for nm, (x, y, just) in pl.fields.items():
                 s = pl.sym.ref if nm == "Reference" else pl.sym.value
                 out.append(("text", f"{pl.sym.ref} {nm.lower()} {s!r}", sl.text_box(s, (x, y), just)))
+            for num, b in pl.number_boxes():
+                out.append(("num", f"{pl.sym.ref}'s pin number {num}", b))
         for a, b in self.segs:
             out.append(("wire", None, (min(a[0], b[0]) * C, min(a[1], b[1]) * C,
                                        max(a[0], b[0]) * C, max(a[1], b[1]) * C)))
+        for c in self.ncs:
+            out.append(("art", None, (c[0] * C - 0.7, c[1] * C - 0.7, c[0] * C + 0.7, c[1] * C + 0.7)))
         for lb in self.labels:
             x, y = lb["c"][0] * C, lb["c"][1] * C
             if lb["kind"] == "label":
@@ -1177,6 +1239,15 @@ def power_box(pw) -> tuple:
     else:
         a = (min(x, x + dx * (3.2 + w)), y - r, max(x, x + dx * (3.2 + w)), y + r)
     return a
+
+
+def _dense(run) -> list[tuple]:
+    """Points no more than 0.3 mm apart along a drawn curve."""
+    out = list(run[:1])
+    for (a, b), (c, d) in zip(run, run[1:]):
+        n = max(1, math.ceil(max(abs(c - a), abs(d - b)) / 0.3))
+        out += [(a + (c - a) * i / n, b + (d - b) * i / n) for i in range(1, n + 1)]
+    return out
 
 
 def nice_ticks(lo, hi, n=5):
@@ -1434,8 +1505,7 @@ class Plan:
                 else:                            # two pins that meet
                     n, (x, y) = 0, min(g["cells"])
                 sec.ends.add((x, y))
-                sec.labels.append(dict(net=net, kind=kind, name=name, shape=_s, c=(x, y), ang=0,
-                                       just="left", room=n * C, auto=True))
+                sec._name_beside((x, y), net=net, kind=kind, name=name, shape=_s, room=n * C, auto=True)
 
     def _extras(self):
         """PWR_FLAGs, and names a net has beyond the one drawn, in a small box."""
@@ -1576,6 +1646,7 @@ class Plan:
             words = [(k, w, b) for k, w, b in bs if k in ("text", "name")]
             solid = [(k, w, b) for k, w, b in bs if k in ("part", "power")]
             wires = [b for k, _w, b in bs if k == "wire"]
+            nums = [(w, b) for k, w, b in bs if k == "num"]
             for i, (k, w, b) in enumerate(words):
                 for _k2, w2, b2 in words[i + 1:]:
                     if hit(b, b2, 0.25):
@@ -1589,6 +1660,8 @@ class Plan:
                     if hit(b, (wb[0] - 0.05, wb[1] - 0.05, wb[2] + 0.05, wb[3] + 0.05), 0.09):
                         out.append(f"{s.key}: a wire runs through {w}")
                         break
+            for k, w, b in words + [t for t in solid if t[0] == "power"]:
+                out += [f"{s.key}: {w} is on {w2}" for w2, b2 in nums if hit(b, b2, 0.25)]
             for i, (k, w, b) in enumerate(solid):
                 for k2, w2, b2 in solid[i + 1:]:
                     if hit(b, b2, 0.25):
