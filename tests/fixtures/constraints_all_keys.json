@@ -372,6 +372,8 @@
        "nets": ["/DQS0_P", "/DQS0_N"]}
     ]
   },
+  "layout_limits": {"clearance_mm": 0.153, "track_width_mm": 0.153,
+                    "why": "the brief's smallest gap and track"},
   "design_intent": {
     "modules": [
       {

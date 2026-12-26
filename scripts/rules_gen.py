@@ -1654,20 +1654,16 @@ def zone_clearance_rules(zones: list, planes: list[dict], floor: float
     return rules, facts, over
 
 
-# The brief's own limits: constraints layout_limits key -> capability keys
-LAYOUT_LIMIT_KEYS = {
-    "clearance_mm": ("min_clearance_mm", fabfloors.OUTER_CLEARANCE_KEY),
-    "track_width_mm": ("min_trace_width_mm",),
-}
-
-
 def brief_limits(cap: dict, limits: dict | None) -> tuple[dict, list[str]]:
     """The capability row with the brief's own smallest gap and track
     (constraints `layout_limits`) as its floors, and a warning for each one
     under the fab's, which stays (#2358)."""
-    out, warn = dict(cap), []
-    for key, cap_keys in LAYOUT_LIMIT_KEYS.items():
-        v = (limits or {}).get(key)
+    out, warn, limits = dict(cap), [], limits or {}
+    for key, v, cap_keys in (
+            ("clearance_mm", limits.get("clearance_mm"),
+             ("min_clearance_mm", fabfloors.OUTER_CLEARANCE_KEY)),
+            ("track_width_mm", limits.get("track_width_mm"),
+             ("min_trace_width_mm",))):
         if v is None:
             continue
         for ck in cap_keys:
