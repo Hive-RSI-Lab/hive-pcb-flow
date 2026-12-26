@@ -322,7 +322,9 @@ PLACEMENT_SCALARS = {"fixed": "str_list", "backside_decoupling": "bool",
                      # keepout_gen: copper keep-out band along the edge
                      "edge_band_mm": "num", "edge_band_layers": "str_list",
                      # keepout_gen: false = no strip under gold fingers
-                     "finger_strip": "bool"}
+                     "finger_strip": "bool",
+                     # keepout_gen: false = no areas under pluggable cages
+                     "connector_keepouts": "bool"}
 # place_judge.py: what the arrangement is scored against
 PLACEMENT_JUDGE = {"required": {}, "optional": {
     "signal_layers": "str_list", "via_mm": "num", "loss": "judge_loss",

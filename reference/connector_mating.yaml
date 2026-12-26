@@ -254,3 +254,74 @@ mouth:
   # the courtyard reaches 5.5 mm (4.5 on the screw side) - checked on a
   # render of digits-v1 J7.
   'TERMINALBLOCK_PHOENIX_PT-.*-H_': '+y'
+
+# Copper keep-outs the connector's own standard draws on the host board, read
+# by lib/connkeep.py: keepout_gen draws them, rules_gen writes the rule for
+# the ones ground may enter, check_keepout proves both (#2154). lib/connkeep.py
+# says what the fields are. The frame: mm, KiCad's y down, origin midway
+# between the two alignment pegs, +y to the module's mouth, seen from the
+# connector's side. A row holds only numbers read from the source it names;
+# leave a family out until its drawing has been read, so that it is reported.
+trace_keepouts:
+  # Hatched in fig 4A/4B: under the cage ahead of the connector, a strip down
+  # each side of it, and the strip behind it less two gaps. Same land pattern
+  # for SFP, SFP+ and SFP28. Ground is let in by the note on the figure.
+  - family: sfp
+    match: '(^|[^A-Z])SFP'
+    pegs_mm: 9.6
+    pad1: [-3.4, 4.1]
+    source: INF-8074i Rev 1.0 fig 4A and 4B, p. 11-12
+    areas:
+      - {name: under, rect: [-8.125, 8.6, 8.125, 35.4], ground: true}
+      - {name: side_1, rect: [-8.125, -6.9, -6.125, 8.6], ground: true}
+      - {name: side_2, rect: [6.125, -6.9, 8.125, 8.6], ground: true}
+      - {name: rear_1, rect: [-8.125, -6.9, -3.445, -5.9], ground: true}
+      - {name: rear_2, rect: [-1.745, -6.9, 1.355, -5.9], ground: true}
+      - {name: rear_3, rect: [3.055, -6.9, 8.125, -5.9], ground: true}
+  # The figure bars exposed conductors only: a trace under the mask is allowed,
+  # so there is nothing to draw.
+  - family: qsfp28
+    match: 'QSFP(?!-?_?(DD|112))'
+    pegs_mm: 16.8
+    pad1: [-7.0, -7.37]
+    source: SFF-8663 Rev 1.7 fig 5-3, p. 14
+    areas: []
+  # The hatch says "trace free" and has no dimensions: these were scaled from
+  # the vector drawing against its dimensioned pegs, the larger of fig 61 and
+  # fig 68. The cage is chassis ground, so ground copper is let in.
+  - family: qsfp_dd
+    match: 'QSFP-?_?DD'
+    pegs_mm: 16.8
+    pad1: [-7.0, -11.5]
+    source: QSFP-DD hardware specification Rev 7.1 fig 61, p. 87, and fig 68, p. 97 (scaled)
+    areas:
+      - {name: under, rect: [-8.7, 2.7, 8.7, 34.6], ground: true}
+      - {name: leg_a1, rect: [-9.65, -4.55, -9.35, -1.65], ground: true}
+      - {name: leg_a2, rect: [-9.65, 6.15, -9.35, 9.05], ground: true}
+      - {name: leg_a3, rect: [-9.65, 15.15, -9.35, 18.05], ground: true}
+      - {name: leg_a4, rect: [-9.65, 24.15, -9.35, 27.05], ground: true}
+      - {name: leg_a5, rect: [-9.65, 33.15, -9.35, 36.05], ground: true}
+      - {name: leg_b1, rect: [9.35, -9.05, 9.65, -6.15], ground: true}
+      - {name: leg_b2, rect: [9.35, 1.65, 9.65, 4.55], ground: true}
+      - {name: leg_b3, rect: [9.35, 10.65, 9.65, 13.55], ground: true}
+      - {name: leg_b4, rect: [9.35, 19.65, 9.65, 22.55], ground: true}
+      - {name: leg_b5, rect: [9.35, 28.65, 9.65, 31.55], ground: true}
+  # Two kinds: under the cage ground may stay; around the pegs and at four
+  # spots beside the connector no copper of any net may.
+  - family: osfp
+    match: 'OSFP(?!-?_?XD)'
+    pegs_mm: 18.0
+    pad1: [-8.7, -3.45]
+    source: OSFP MSA Rev 5.22 fig 5-15 to 5-17, p. 48-50
+    areas:
+      - {name: under, rect: [-12.16, 6.55, 12.16, 71.7], ground: true}
+      - {name: peg_1, rect: [-10.425, -1.33, -7.575, 1.52], ground: false}
+      - {name: peg_2, rect: [7.575, -1.33, 10.425, 1.52], ground: false}
+      - {name: front_1, rect: [-11.025, 0.49, -10.125, 1.59], ground: false}
+      - {name: front_2, rect: [10.125, 0.49, 11.025, 1.59], ground: false}
+      - {name: rear_1, rect: [-11.03, -8.66, -9.52, -7.46], ground: false}
+      - {name: rear_2, rect: [9.52, -8.66, 11.03, -7.46], ground: false}
+
+# Pluggable modules with no row above: check_keepout names each one it finds.
+# So is any J, P, CN or CON part with "cage" in its name that no row knows.
+trace_keepouts_unread: '(^|[^A-Z])(X|C|DS|CD|CS)FP\d*([^A-Z]|$)|(^|[^A-Z])CXP|SFP-?_?DD(?<!QSFP-DD)(?<!QSFP_DD)(?<!QSFPDD)|QSFP-?_?112|OSFP-?_?XD'

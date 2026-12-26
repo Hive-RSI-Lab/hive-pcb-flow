@@ -966,6 +966,10 @@ Consumers per key (script -> phase):
     //        and via-free strip under them from keepout_gen, unasked:
     //        inner layers from the fingers' board end to the card edge,
     //        and no via anywhere in it. false leaves the strip out
+    "connector_keepouts": true,
+    //        an SFP, QSFP-DD or OSFP connector gets the areas its standard
+    //        keeps traces out of from keepout_gen, unasked; false leaves
+    //        them out, and check_keepout then judges none
     "fixed": ["H1", "H2"],
     "separation": [{"a": ["U3"], "b": ["U5"], "min_mm": 10}],
     "corridors": [{"a": "J1", "b": "U1", "width_mm": 5.5, "net": "VBUS"}],

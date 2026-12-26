@@ -31,6 +31,15 @@ a track, via or pour and no via goes through; an outer pour may cover the
 first 0.5 mm, to reach a ground finger. Outer tracks stay allowed.
 placement.finger_strip: false leaves it out.
 
+A pluggable connector (SFP, QSFP-DD, OSFP) gets the areas its standard keeps
+copper out of on the host board, unasked: lib/connkeep.py places the
+trace_keepouts of reference/connector_mating.yaml from the connector's pegs and
+pad 1. aiee_keepout__conn_* bars all copper. aiee_keepout__conngnd_* may hold
+ground, which a KiCad rule area can't say, so it bars nothing itself: the
+aiee_connector_keepout rule that rules_gen writes does (run rules_gen again
+after the first run with a connector). placement.connector_keepouts: false
+leaves them out.
+
 Run it after placement and before planes_gen/route_auto (the ESP32 antenna on
 lite-main, hifi-receiver-2, was drawn by a board-local script). Idempotent:
 every area it drew before (named aiee_keepout_*) is replaced.
@@ -40,7 +49,9 @@ Contract (SPEC section 6):
       [--edge-band W] [--edge-layers F.Cu,B.Cu] [--out-report r.json]
   Payload: {areas: [{name, layers, reason, rect|poly}], removed,
   edge_band: {width_mm, layers, pieces, area_mm2, inside: {tracks, vias}}
-  | null, edge_fingers: [{ref, pads, strip, inside: {tracks, vias}}]}.
+  | null, edge_fingers: [{ref, pads, strip, inside: {tracks, vias}}],
+  connectors: [{ref, family, side, source} | {ref, covered_by}],
+  connector_areas: [names], connectors_unread: [{ref, footprint, why}]}.
   exit 0;
   2 = error (board untouched).
 """
@@ -64,6 +75,7 @@ from shapely.ops import unary_union  # noqa: E402
 
 import check_mounting  # noqa: E402
 import checklib  # noqa: E402
+import connkeep  # noqa: E402
 import env  # noqa: E402
 import geom  # noqa: E402
 import routelib  # noqa: E402
@@ -353,13 +365,20 @@ def run(argv: list[str] | None = None):
                           if t.layer in bg.copper_layers[1:-1]
                           and _over(t.shape, strip)),
             "vias": sum(1 for v in bg.vias_of() if _over(v.poly, strip))}
+    conn = {"areas": [], "connectors": [], "unread": []}
+    if (constraints.get("placement") or {}).get("connector_keepouts", True):
+        conn = connkeep.plan(bg)
+    conn_areas = connkeep.rule_areas(conn)
     old = [ra.get("name") for ra in bg.rule_areas
            if str(ra.get("name") or "").startswith(PREFIX)]
     facts = {"areas": areas, "removed": len(old), "constraints": str(cons),
              "dry_run": args.dry_run, "edge_band": band_facts,
-             "edge_fingers": finger_rows}
-    areas = areas + band_areas + finger_areas
-    if not args.dry_run and (areas or old):  # keepouts, band, fingers
+             "edge_fingers": finger_rows, "connectors": conn["connectors"],
+             "connector_areas": [a["name"] for a in conn_areas],
+             "connectors_unread": [{k: u[k] for k in ("ref", "footprint", "why")}
+                                   for u in conn["unread"]]}
+    areas = areas + band_areas + finger_areas + conn_areas
+    if not args.dry_run and (areas or old):  # keepouts, band, fingers, connectors
         cli = env.find_kicad_cli()
         bp = env.find_kicad_python(cli) if cli else None
         if bp is None:

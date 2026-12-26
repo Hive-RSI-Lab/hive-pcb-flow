@@ -108,6 +108,7 @@ from scipy import ndimage  # noqa: E402
 
 import check_wicking  # noqa: E402
 import checklib  # noqa: E402
+import connkeep  # noqa: E402
 import env  # noqa: E402
 import geom  # noqa: E402
 import hdilib  # noqa: E402
@@ -1610,11 +1611,15 @@ def build_grid(obs: Obstacles, rules: Rules, net: str, side_a: dict,
         if m:
             vblk[m[0]] |= m[1]
 
+    # under a pluggable cage only ground may go (#2154)
+    barred = {id(ra) for ra in connkeep.barred(bg, net)}
     for ra in bg.rule_areas + bg.footprint_rule_areas:
         fl = ra.get("flags", {})
         poly = ra["outline"]
         if poly.is_empty or not poly.intersects(win):
             continue
+        if id(ra) in barred:
+            fl = {"tracks": "not_allowed", "vias": "not_allowed"}
         if fl.get("tracks") == "not_allowed":
             for k, layer in enumerate(layers):
                 if layer in ra["layers"]:
@@ -1755,8 +1760,11 @@ def _span_moves(obs, rules: Rules, net: str, layers: list, win, args, K: int,
                                        rules.clr(net, znet)) + vr, *args)
                 if hit:
                     m[hit[0]] |= hit[1]
+        barred = {id(ra) for ra in connkeep.barred(obs.bg, net)
+                  if on & set(ra["layers"])}
         for ra in obs.bg.rule_areas + obs.bg.footprint_rule_areas:
-            if ra.get("flags", {}).get("vias") == "not_allowed" \
+            if (id(ra) in barred
+                    or ra.get("flags", {}).get("vias") == "not_allowed") \
                     and not ra["outline"].is_empty and ra["outline"].intersects(win):
                 hit = _mask(ra["outline"], vr + rules.margin, *args)
                 if hit:

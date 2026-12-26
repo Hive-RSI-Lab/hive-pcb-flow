@@ -108,6 +108,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
 import checklib  # noqa: E402
+import connkeep  # noqa: E402
 import env  # noqa: E402
 import geom  # noqa: E402
 import hdilib  # noqa: E402
@@ -436,6 +437,37 @@ def _dsn_fp_copper(dsn: Path, bg: geom.BoardGeom) -> dict:
     if added:
         dsn.write_text(text, encoding="utf-8")
     return {"refs": sorted(refs), "keepouts": added} if added else {}
+
+
+def _dsn_connector_areas(dsn: Path, bg: geom.BoardGeom) -> dict:
+    """Hold Freerouting out of the areas under a pluggable cage where only
+    ground may go (#2154, lib/connkeep.py). The board file can't bar them, so
+    KiCad's DSN export leaves them out. Every net is held out, ground too: a
+    DSN keepout has no nets, and ground reaches there by its pour. Pads are cut
+    out of it. Returns the facts."""
+    from shapely.ops import unary_union
+    areas = connkeep.drawn(bg)
+    if not areas:
+        return {}
+    pads = bg.pads_of()
+    polys = []
+    for ra in areas:
+        for layer in ra["layers"]:
+            own = [p.poly for p in pads if p.on(layer)
+                   and p.poly.intersects(ra["outline"])]
+            g = ra["outline"].difference(unary_union(own)) if own \
+                else ra["outline"]
+            for part in getattr(g, "geoms", [g]):
+                if part.geom_type == "Polygon" and part.area >= 1e-4:
+                    polys += [(layer, list(piece.exterior.coords))
+                              for piece in _hole_free(part.simplify(0.005))
+                              if piece.area >= 1e-4]
+    text, added = routelib.dsn_poly_keepouts(
+        dsn.read_text(encoding="utf-8"), polys, "aiee_connector")
+    if added:
+        dsn.write_text(text, encoding="utf-8")
+    return {"areas": sorted(ra["name"] for ra in areas), "keepouts": added} \
+        if added else {}
 
 
 def _dsn_hdi_sites(dsn: Path, bg: geom.BoardGeom) -> dict:
@@ -1047,6 +1079,7 @@ def route_probe(pcb: Path, *, passes: int = 4, timeout_s: int = 180,
     _dsn_hole_rules(staged, dsn, bg)
     _dsn_hdi_sites(dsn, bg)
     _dsn_fp_copper(dsn, bg)
+    _dsn_connector_areas(dsn, bg)
     merged = _dsn_merge_wires(dsn)
     _dsn_barriers(staged, dsn)
     facts = routelib.run_freerouting(
@@ -1816,6 +1849,7 @@ def run(argv: list[str] | None = None):
     grown = hole_rules.pop("grown")
     dsn_hdi_sites = _dsn_hdi_sites(dsn, bg)
     dsn_fp_copper = _dsn_fp_copper(dsn, bg)
+    dsn_connectors = _dsn_connector_areas(dsn, bg)
     dsn_wires_merged = _dsn_merge_wires(dsn)
     fixed = routelib.dsn_fixed_copper(dsn.read_text(encoding="utf-8"))
     dsn_barriers = _dsn_barriers(staged, dsn)
@@ -2218,6 +2252,8 @@ def run(argv: list[str] | None = None):
             "dsn_barriers": dsn_barriers,
             **({"dsn_hdi_sites": dsn_hdi_sites} if dsn_hdi_sites else {}),
             **({"dsn_fp_copper": dsn_fp_copper} if dsn_fp_copper else {}),
+            **({"dsn_connector_areas": dsn_connectors} if dsn_connectors
+               else {}),
             "dsn_hole_rules": hole_rules,
             "dsn_wires_merged": dsn_wires_merged,
             "krt_finish": finish_facts,

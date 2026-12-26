@@ -1152,6 +1152,29 @@ inside. `"copper": false` says an area is about parts only. Pads are not
 counted. `check_antenna` judges the module's own datasheet area; this one
 judges what the board declared. Planted fault `keepout-words-only`.
 
+### Under an SFP, QSFP-DD or OSFP cage
+
+The module standards hatch areas under the cage where the host board may run
+no trace, or only ground. The areas are in the standard's drawing and not in
+the footprint, so twelve slow nets ran through them on an optics test board
+and no check spoke (#2154). `trace_keepouts` in
+`reference/connector_mating.yaml` holds them, a row per family, with the
+figure and page they were read from. `lib/connkeep.py` finds the connector's
+own frame from its two pegs and pad 1, so any footprint of the family fits, at
+any origin, angle or side.
+
+- `keepout_gen` draws the areas without being asked. Areas named
+  `aiee_keepout__conn_*` bar all copper. Areas named `aiee_keepout__conngnd_*`
+  bar nothing by themselves, because a KiCad rule area can't let one net in.
+- `rules_gen --pcb` writes the rule `aiee_connector_keepout`, which holds every
+  net but ground and the cage legs' own out of the second kind.
+- `route_finish`, the maze router and `route_auto` keep to them too.
+- `check_keepout` warns `keepout_uncovered` once per connector when an area
+  isn't drawn, holds foreign copper or lacks the rule, and `keepout_unread`
+  when a cage or pluggable connector has no row or its pegs don't fit it. A new
+  row needs the drawing; planted fault `keepout-connector-unread`.
+- `placement.connector_keepouts: false` turns all of it off for a board.
+
 ## Holes and planes under the gold fingers
 
 The factory grinds the finger edge of a plug-in card to a slope, so a via or
