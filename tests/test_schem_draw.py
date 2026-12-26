@@ -547,6 +547,23 @@ def test_a_shunt_reference_takes_its_pins_in_order(tmp_path):
     assert u["2"].y < u["1"].y < u["3"].y and u["1"].x < u["2"].x
 
 
+def test_a_changeover_switch_takes_its_slider_and_contacts(tmp_path):
+    slide = {"SW9": ("Connector_Generic:Conn_01x04", "MSK12C02", {"1": "VBAT", "2": "RUN", "4": "GND"})}
+    plan = _spares(tmp_path, """    w = s.put("SW9", (0, 0), kind="spdt", pins="2 1 3")
+    s.label(w["2"], "left")
+    s.label(w["1"], "right")
+    s.power(w["4"])
+""", **slide)
+    w = plan.sections["x"].parts[0]
+    assert w["2"].x < w["1"].x == w["3"].x
+    assert w["1"].y < w["2"].y < w["3"].y < w["4"].y       # the case comes out at the bottom
+    assert not [m for m in plan.lint() if "SW9" in m]
+    for body, says in (('s.put("SW9", (0, 0), kind="spdt")', "needs pins= : the slider"),
+                       ('s.put("SW9", (0, 0))', "neither end's net: say kind='spdt'")):
+        with pytest.raises(sd.PlanError, match=says):
+            _spares(tmp_path, f"    {body}\n", **slide)
+
+
 def test_a_slanted_wire_is_an_error(tmp_path):
     slant = PLAN.replace('    s.power(a.start)\n', '    s.power(a.start)\n    s.segs.append(((0, 20), (6, 23)))\n')
     sec = _load(tmp_path, slant).sections["reg"]
