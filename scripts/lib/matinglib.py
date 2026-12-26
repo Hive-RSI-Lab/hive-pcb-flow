@@ -103,6 +103,7 @@ from pathlib import Path
 import yaml
 from shapely.geometry import LineString, box
 
+import castellation
 import checklib
 from geom import _is_node, _kid, _kids, _nums, _strs, _tok, fp_field
 
@@ -782,12 +783,25 @@ def _reversed(ref, fam, c, u, span, contacts=None) -> dict:
         model_span_mm=[checklib.rnd(v, 2) for v in span])
 
 
+def soldered_edges(model, whole: bool = False) -> set[str]:
+    """The parts with castellated pads: a module's half-holes are soldered
+    flat onto the board under it, so nothing plugs in and there is no mouth
+    to turn. dfm_check's castellation family judges them. `whole` leaves out
+    a part that has other pads too (a Pro Micro's row of header holes beside
+    its half-holes): pins do go into those."""
+    out = {p.ref for p in castellation.pads(model.bg)}
+    if whole:
+        out -= {p.ref for p in model.bg.pads_of() if not p.castellated}
+    return out
+
+
 def edge_unjudged(model, facts: list[dict]) -> list[dict]:
     """The J/P/CN parts within EDGE_NEAR_MM of the outline that no family
     judged (in `facts`, from violations()): nothing shows which way they mate.
     check_mating lists them (an error at release, #911) and the place gate
-    warns on them while turning one is still cheap (#954)."""
-    judged = {f["ref"] for f in facts}
+    warns on them while turning one is still cheap (#954). A castellated row
+    is always at the edge and has no mouth, so it isn't one of them."""
+    judged = {f["ref"] for f in facts} | soldered_edges(model)
     out = []
     for r in sorted(model.footprints):
         if not CONNECTOR_REF.match(r) or r in judged:
