@@ -29,6 +29,7 @@ spec:
   l: 8.2e-6
   dcr: 0.0253
   cout: 73.68e-6
+  esr: 0.002
   fsw: 597e3
   gm: 350e-6
   ro_ea: 28.6e6
@@ -54,16 +55,20 @@ notes:
     Same coil, compensation and frequency as tps54360-evm; its output ceramics
     are 16 V parts, that board's 10 V.
   - >-
-    esr and every other key not given here are the block's own defaults: what
-    a designer gets.
+    keys not given here are the block's own defaults: what a designer gets.
   - >-
     Written and predicted before anybody here had read the plot. The author
     had read the test's conditions with the results blanked out.
+  - >-
+    esr: no document states it. Two ceramics at 4 mOhm each, in parallel, the
+    repo's value for a ceramic over 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC,
+    makers' curves), as eng/sim/MEASURED.md says to enter it. Until 2026-12-26
+    this case took the block's 5 mOhm.
 rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
-    err: 0.084146
+    err: 0.077733
     blind: 24098
     meas: 17200
     read: 200
@@ -76,7 +81,7 @@ rows:
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
-    err: -0.071551
+    err: -3.4157
     blind: 73.058
     meas: 76.3
     read: 0.5

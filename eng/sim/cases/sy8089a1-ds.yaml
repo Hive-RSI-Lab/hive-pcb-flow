@@ -20,6 +20,7 @@ spec:
   rbot: 49.9e3
   l: 1.0e-6
   cout: 9.422e-6
+  esr: 0.006
   fsw: 1500e3
   ilim: 3.5
   tss: 1.0e-3
@@ -49,12 +50,17 @@ notes:
   - >-
     Written and predicted before anybody here had seen the plots or any figure
     for their results.
+  - >-
+    esr: no document states it. One ceramic at 6 mOhm, the repo's value for a
+    ceramic of 1 to 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC, makers' curves),
+    as eng/sim/MEASURED.md says to enter it. Until 2026-12-26 this case took
+    the block's 5 mOhm.
 rows:
   - key: dip
     kind: step_dv
     with: {iout: 2, i_lo: 0.2}
     metric: step_dip
-    err: 2.1873
+    err: 2.167
     cause: >-
       The chip answers faster than the network the bench designs for it. Its
       note does not say how the loop works, and its figure shows no load edge.
@@ -72,7 +78,7 @@ rows:
     kind: step_dv
     with: {iout: 2, i_lo: 0.2}
     metric: step_ovs
-    err: 1.8024
+    err: 1.7739
     cause: >-
       The chip answers faster than the network the bench designs for it. Its
       note does not say how the loop works, and its figure shows no load edge.
@@ -90,7 +96,7 @@ rows:
     kind: step_dv
     with: {iout: 1, i_lo: 0.001}
     metric: step_dip
-    err: 3.9303
+    err: 3.8313
     cause: >-
       The chip answers faster than the network the bench designs for it. Its
       note does not say how the loop works, and its figure shows no load edge.
@@ -108,7 +114,7 @@ rows:
     kind: step_dv
     with: {iout: 1, i_lo: 0.001}
     metric: step_ovs
-    err: 3.6178
+    err: 3.6053
     cause: >-
       The chip answers faster than the network the bench designs for it. Its
       note does not say how the loop works, and its figure shows no load edge.
@@ -124,9 +130,9 @@ rows:
       level, V (p6, 0 to 1 A)
   - key: ripple
     kind: ripple
-    with: {iout: 2, esr: 0.004}
+    with: {iout: 2}
     metric: ripple
-    err: 0.070565
+    err: 0.14088
     meas: 0.0067
     read: 0.0015
     blind: 0.0071728

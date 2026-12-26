@@ -1407,6 +1407,7 @@ def test_ceramics_beside_a_tantalum_are_their_own_branch(tmp_path):
     assert r["p"]["cout"] == pytest.approx(22e-6)
     assert r["p"]["esr"] == pytest.approx(2.3)
     assert 0 < r["p"]["cfast"] <= 1e-6
+    assert r["p"]["esr_fast"] == pytest.approx(0.015)
 
 
 def test_two_bulk_caps_share_their_esr(tmp_path):
@@ -1429,10 +1430,26 @@ def test_a_bulk_cap_with_no_stated_esr_is_unknown(tmp_path, cap):
     assert "C2" not in r["p"]["esr_unknown"]
 
 
-def test_ceramics_alone_are_as_before(tmp_path):
+def test_ceramics_alone_get_the_esr_of_their_size(tmp_path):
+    """The block took 5 mOhm however many there were, and read the phase
+    margin of two boards with five of them 13 deg too high."""
     r = _ldo_with(tmp_path, [CER, ("C3", "10uF", "C_0805")])
-    assert not {"esr", "cfast", "esr_unknown"} & set(r["p"])
-    assert "esr_src" not in r
+    each = [sim_blocks.pdnlib.esr_default(c) for c in (1e-6, 10e-6)]
+    assert r["p"]["esr"] == pytest.approx(1 / sum(1 / e for e in each))
+    assert not {"cfast", "esr_fast", "esr_unknown"} & set(r["p"])
+    assert "C2 C3 by size" in r["esr_src"]
+
+
+def test_five_large_ceramics_are_under_a_milliohm(tmp_path):
+    r = _ldo_with(tmp_path, [(f"C{i}", "22uF", "C_0805")
+                             for i in range(1, 6)])
+    assert r["p"]["esr"] == pytest.approx(0.8e-3)
+
+
+def test_a_ceramics_stated_esr_is_used(tmp_path):
+    r = _ldo_with(tmp_path, [CER], {"C2": {ESR_KEY: "9m\u03a9"}})
+    assert r["p"]["esr"] == pytest.approx(0.009)
+    assert "C2 as stated" in r["esr_src"]
 
 
 def test_the_sequence_counts_every_output_capacitor(tmp_path):

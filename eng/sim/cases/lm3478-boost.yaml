@@ -22,6 +22,7 @@ spec:
   rbot: 10.2e3
   l: 1.8e-6
   cout: 34.5e-6
+  esr: 0.00133
   fsw: 1e6
   gm: 800e-6
   ro_ea: 47.5e3
@@ -46,18 +47,23 @@ notes:
   - >-
     ilim = (156 mV - D x 76 mV) / 15 mohm. Slew not stated.
   - >-
-    esr, slew when the guide does not state it, and every other key not given
-    here are the block's own defaults: what a designer gets.
+    slew when the guide does not state it, and every other key not given here
+    are the block's own defaults: what a designer gets.
   - >-
     The load steps were recorded again on 2026-12-26, a little further off.
     The bench now waits until a slow loop has settled before it reads the level a
     step is measured from; it had read it while the rail was still moving
     (eng/sim/MEASURED.md, "Boost loop"). Nothing about this board changed.
+  - >-
+    esr: no document states it. Three ceramics at 4 mOhm each, in parallel,
+    the repo's value for a ceramic over 10 uF (scripts/lib/pdnlib.py
+    ESR_CERAMIC, makers' curves), as eng/sim/MEASURED.md says to enter it.
+    Until 2026-12-26 this case took the block's 5 mOhm.
 rows:
   - key: dip
     kind: step_dv
     metric: step_dip
-    err: 3.0622
+    err: 3.0719
     cause: >-
       Not the averaging: the same circuit stepped cycle by cycle gives nearly
       the same step (0.332 V dip, 0.346 V overshoot; the block 0.346, 0.352). The error amp's gm spread
@@ -75,7 +81,7 @@ rows:
   - key: ovs
     kind: step_dv
     metric: step_ovs
-    err: 3.5038
+    err: 3.5144
     cause: >-
       Not the averaging: the same circuit stepped cycle by cycle gives nearly
       the same step (0.332 V dip, 0.346 V overshoot; the block 0.346, 0.352). The error amp's gm spread

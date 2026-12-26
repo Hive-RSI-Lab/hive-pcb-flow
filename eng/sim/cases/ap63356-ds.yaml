@@ -56,6 +56,7 @@ spec:
   rbot: 30.0e3
   l: 6.8e-6
   cout: 35.17e-6
+  esr: 0.002
   fsw: 450e3
   ilim: 5.0
   tss: 4.0e-3
@@ -90,12 +91,17 @@ notes:
     the scales, among them 500 mV and 1 ms per division for Fig 23, and 200 mV
     for Fig 22. The agent who designed our board had read the sheet and wrote
     down no figure from these plots.
+  - >-
+    esr: no document states it. Two ceramics at 4 mOhm each, in parallel, the
+    repo's value for a ceramic over 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC,
+    makers' curves), as eng/sim/MEASURED.md says to enter it. Until 2026-12-26
+    this case took the block's 5 mOhm.
 rows:
   - key: dip
     kind: step_dv
     with: {iout: 3.5, i_lo: 2.5}
     metric: step_dip
-    err: 0.36119
+    err: 0.36205
     cause: >-
       The sheet's loop is slower than the chip's, or its gm is higher than the
       0.3 mS printed for an outside network: with 0.42 mS the block gives this
@@ -113,7 +119,7 @@ rows:
     kind: step_dv
     with: {iout: 3.5, i_lo: 2.5}
     metric: step_ovs
-    err: 0.088921
+    err: 0.089952
     cause: >-
       What blind missed by, 34 %: the network the bench designs is faster than
       this chip's loop. With the sheet's loop it is inside.
@@ -126,7 +132,7 @@ rows:
       level, V (p11 Fig 23, 2.5 to 3.5 A)
   - key: ripple
     kind: ripple
-    with: {iout: 3.5, esr: 0.002}
+    with: {iout: 3.5}
     metric: ripple
     err: -0.38827
     cause: >-

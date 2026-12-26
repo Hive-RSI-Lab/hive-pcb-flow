@@ -18,6 +18,7 @@ spec:
   iout: 2
   l: 6.8e-6
   cout: 39.66e-6
+  esr: 0.002
   fsw: 1100e3
   ilim: 2.8
   tss: 4.0e-3
@@ -37,10 +38,15 @@ notes:
   - >-
     Written and predicted before anybody here had seen the plot or any figure
     for its result.
+  - >-
+    esr: no document states it. Two ceramics at 4 mOhm each, in parallel, the
+    repo's value for a ceramic over 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC,
+    makers' curves), as eng/sim/MEASURED.md says to enter it. Until 2026-12-26
+    this case took the block's 5 mOhm.
 rows:
   - key: ripple
     kind: ripple
-    with: {iout: 2, esr: 0.002}
+    with: {iout: 2}
     metric: ripple
     cause: >-
       not scored: the plot is not of this board as its caption has it (12 V to

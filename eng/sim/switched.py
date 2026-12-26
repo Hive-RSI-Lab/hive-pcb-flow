@@ -29,8 +29,8 @@ The last row of a board, "at its fc", is the switched circuit with its gain
 raised to the crossover the board really had. What still separates it from the
 measured row is phase lag, not gain.
 
-Not modelled: comparator and driver delay, minimum on-time, the error amp's
-own bandwidth, switch resistance. The slope ramp is the block's (the chip's in
+Not modelled: comparator and driver delay, minimum on-time, switch
+resistance. The slope ramp is the block's (the chip's in
 RAMP_A, else the one that gives the assumed sampling Q, Ridley 1991), so both
 models share that input and neither tests it; `ramp` does. A boost's diode has
 no drop.
@@ -42,17 +42,13 @@ import sys
 
 import numpy as np
 
-from eng.sim.blocks.regulator import (Q_SAMPLE, RAMP_A, q_of_ramp,
+from eng.sim.blocks.regulator import (Q_SAMPLE, RAMP_A, comp_cap, q_of_ramp,
                                       sampling_q)
 
-# Body ESR of one ceramic of 10 uF or more, and how many are fitted on each
-# board: scripts/lib/pdnlib.py ESR_CERAMIC, which predates these comparisons.
-ESR_ONE = 4e-3
-BOARDS = {"tps54331-evm": 2, "tps54360-evm": 2, "tps54424-evm": 1,
-          "tps54620-evm": 2}
-BOOSTS = {"tps55340-evm": 3, "lm3478-boost": 3}
+BOARDS = ("tps54331-evm", "tps54360-evm", "tps54424-evm", "tps54620-evm")
+BOOSTS = ("tps55340-evm", "lm3478-boost")
 DCR = 0.03            # the block's own default
-ESR = 5e-3            # likewise
+ESR = 5e-3            # likewise, for a spec that gives none
 # Slope ramp in A of switch current per whole cycle, as TI's own models of the
 # chip have it: (average model, switching model), None where there is no
 # readable one. The block takes the average model's (RAMP_A). Files and
@@ -83,7 +79,8 @@ class _Cell:
         self.vin, self.vout, self.iout = key("vin"), key("vout"), key("iout")
         self.l, self.cout, self.gm = key("l"), key("cout"), key("gm")
         self.ro, self.rc, self.cc = key("ro_ea"), key("rc"), key("cc")
-        self.chf, self.ri, self.vref = key("chf"), key("ri"), key("vref")
+        self.ri, self.vref = key("ri"), key("vref")
+        self.chf = col([comp_cap(s) for s in specs])
         self.fsw, self.re = key("fsw"), col(esr)
         self.dcr = col([s.get("dcr", DCR) for s in specs])
         q = col([q or s.get("q_sample") or sampling_q(s)[0] for s in specs])
@@ -230,7 +227,6 @@ def boosts() -> int:
     todo = []  # (board, row, spec with the row's own changes)
     for cid in BOOSTS:
         c = measured.load_case(cid)
-        c["spec"]["esr"] = ESR_ONE / BOOSTS[cid]
         got = measured.predict(c)
         for r in c["rows"]:
             todo.append((cid, r, {**c["spec"], **r.get("with", {})},
@@ -263,8 +259,7 @@ def every_ramp(points: int = 20, steps: int = 200, cycles: int = 1500,
         c = measured.load_case(cid)
         row = next(r for r in c["rows"] if r["key"] == "pm")
         s = {**c["spec"], **row.get("with", {})}
-        s = {"esr": ESR, "ro_ea": 10e6,
-             "chf": 1 / (math.pi * s["rc"] * s["fsw"]), **s}
+        s = {"ro_ea": 10e6, **s}
         for i, a in enumerate((0, *amps)):
             if a is not None:
                 spec = {**s, "q_sample": q_of_ramp(s, a) if a else Q_SAMPLE}
@@ -305,18 +300,18 @@ def main(argv: list[str] | None = None) -> int:
         return boosts() if what == ["boost"] else ramps()
     from eng.sim import measured
     cases = [measured.load_case(c) for c in BOARDS]
-    esr = [ESR_ONE / n for n in BOARDS.values()]
+    esr = [c["spec"]["esr"] for c in cases]
     ref = loop_gain([c["spec"] for c in cases], esr)
     print(f"{'board':14}{'':10}{'fc kHz':>8}{'pm deg':>8}{'gm dB':>8}")
-    for c, e, (f, t) in zip(cases, esr, ref):
+    for c, (f, t) in zip(cases, ref):
         c["rows"] = [r for r in c["rows"] if r["key"] in ("fc", "pm", "gm")]
-        block = measured.predict(c)
-        c["spec"]["esr"] = e
         meas = {r["key"]: r["meas"] for r in c["rows"]}
+        ours = measured.predict(c)
+        c["spec"]["esr"] = ESR
         for name, m in (("measured", meas),
                         ("switched", margins(f, t)),
-                        ("averaged", measured.predict(c)),
-                        ("  ESR 5m", block),
+                        ("averaged", ours),
+                        ("  ESR 5m", measured.predict(c)),
                         ("at its fc", margins(
                             f, at_crossover(f, t, meas["fc"])))):
             v = [m["fc"] and m["fc"] / 1e3, m["pm"], m["gm"]]

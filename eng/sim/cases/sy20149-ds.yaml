@@ -37,6 +37,7 @@ spec:
   rbot: 100.0e3
   l: 2.2e-6
   cout: 38.77e-6
+  esr: 0.002
   fsw: 1000e3
   ilim: 3.5
   tss: 1.2e-3
@@ -60,12 +61,17 @@ notes:
     The step plot shows the inductor's current and not the load's, so its edge
     is not known and the 0.2 A/us of the rule counts there. The inductor's
     ripple on p5 is about 0.6 A peak to peak.
+  - >-
+    esr: no document states it. Two ceramics at 4 mOhm each, in parallel, the
+    repo's value for a ceramic over 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC,
+    makers' curves), as eng/sim/MEASURED.md says to enter it. Until 2026-12-26
+    this case took the block's 5 mOhm.
 rows:
   - key: dip
     kind: step_dv
     with: {iout: 2, i_lo: 0.2}
     metric: step_dip
-    err: -0.028155
+    err: 0.0216
     meas: 0.0775
     read: 0.006
     blind: 0.075318
@@ -77,13 +83,13 @@ rows:
     kind: step_dv
     with: {iout: 2, i_lo: 0.2}
     metric: step_ovs
-    err: -0.32675
+    err: -0.29683
     cause: >-
-      Part of it is likely the output capacitance: the ripple on the
-      same sheet fits one 22 uF capacitor, not the two of Fig 1. With
-      one the block gives 0.156 V at 1 A/us and 0.116 V at 0.2. It then
-      misses the dip, 0.156 and 0.116 V against 0.078. The plot shows no
-      load edge.
+      Just inside since the ceramics' own ESR went in (2 mOhm, not the default
+      5). Part of what is left is likely the output capacitance: the ripple on
+      the same sheet fits one 22 uF capacitor, not the two of Fig 1. With one
+      the block gives 0.158 V at 1 A/us and 0.116 V at 0.2. It then misses the
+      dip, 0.154 and 0.116 V against 0.078. The plot shows no load edge.
     meas: 0.113
     read: 0.006
     blind: 0.076077
@@ -93,13 +99,13 @@ rows:
       level, V (p6, 0.2 to 2 A)
   - key: ripple
     kind: ripple
-    with: {iout: 2, esr: 0.001}
+    with: {iout: 2}
     metric: ripple
-    err: -0.58754
+    err: -0.55607
     cause: >-
       Input, most likely the output capacitance: with one 22 uF
       capacitor, as in the sheet's electrical table, the block gives
-      0.0034 V, inside. Fig 1 draws two. The sheet doesn't say which
+      0.0037 V, inside. Fig 1 draws two. The sheet doesn't say which
       circuit the plots are of.
     meas: 0.0042
     read: 0.0004

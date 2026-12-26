@@ -38,6 +38,7 @@ spec:
   i_lo: 0.001
   slew: 1.0e+6
   cout: 4.37e-6
+  esr: 0.006
   cin: 1.0e-6
   vdo: 0.18
   ilim: 0.35
@@ -56,19 +57,24 @@ notes:
     vdo and ilim (the peak output current) are the sheet's typical values for
     the new chip.
   - >-
-    esr, vref and every other key not given here are the block's own defaults:
-    what a designer gets.
+    vref and every other key not given here are the block's own defaults: what
+    a designer gets.
   - >-
     Read by eye off an enlargement of the page, against its grid lines
     (the middle of the noise band, before, during and after the step).
     The agent that made the predictions also read the plots, after they
     were pushed (097022ed).
+  - >-
+    esr: no document states it. One ceramic at 6 mOhm, the repo's value for a
+    ceramic of 1 to 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC, makers' curves),
+    as eng/sim/MEASURED.md says to enter it. Until 2026-12-26 this case took
+    the block's 5 mOhm.
 rows:
   - key: dip_150m
     kind: step_dv
     with: {iout: 0.15, i_lo: 0.001}
     metric: step_dip
-    err: -0.86787
+    err: -0.86823
     cause: >-
       Model: a report takes 300 kHz as the loop speed of any LDO, and
       this chip is much slower: the plot read first fits 54 kHz. So the
@@ -85,7 +91,7 @@ rows:
     kind: step_dv
     with: {iout: 0.15, i_lo: 0.001}
     metric: step_ovs
-    err: -0.70144
+    err: -0.70226
     cause: >-
       Model: a report takes 300 kHz as the loop speed of any LDO, and
       this chip is much slower: the plot read first fits 54 kHz. So the
@@ -102,7 +108,7 @@ rows:
     kind: step_dv
     with: {iout: 0.15, i_lo: 0.001}
     metric: step_dip
-    err: -0.86787
+    err: -0.86823
     cause: >-
       Model: a report takes 300 kHz as the loop speed of any LDO, and
       this chip is much slower: the plot read first fits 54 kHz. So the
@@ -119,7 +125,7 @@ rows:
     kind: step_dv
     with: {iout: 0.15, i_lo: 0.001}
     metric: step_ovs
-    err: -0.69058
+    err: -0.69144
     cause: >-
       Model: a report takes 300 kHz as the loop speed of any LDO, and
       this chip is much slower: the plot read first fits 54 kHz. So the

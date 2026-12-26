@@ -12,6 +12,7 @@ qualifies: >-
 group: hold
 spec:
   topology: boost
+  mpn: TPS55340
   vin: 12
   vout: 24.21
   iout: 1.9
@@ -21,6 +22,7 @@ spec:
   l: 10e-6
   dcr: 0.030
   cout: 10.4e-6
+  esr: 0.002
   fsw: 603e3
   gm: 360e-6
   ro_ea: 10e6
@@ -41,30 +43,33 @@ notes:
     0.042 at 5 V in. Its ramp is far larger than the sensed slope, and the
     sheet warns its own model stops holding there.
   - >-
-    esr, slew when the guide does not state it, and every other key not given
-    here are the block's own defaults: what a designer gets.
+    slew when the guide does not state it, and every other key not given here
+    are the block's own defaults: what a designer gets.
   - >-
-    ripple: esr is 4 mOhm over the number of output ceramics, as
-    eng/sim/MEASURED.md told a designer to enter it before any ripple was
-    predicted. Before the prediction was frozen its author had seen the
-    guide's rounded summary-table figure, not the plot; nothing was changed
-    after that.
+    ripple: before the prediction was frozen its author had seen the guide's
+    rounded summary-table figure, not the plot; nothing was changed after
+    that.
+  - >-
+    esr: no document states it. Three ceramics at 6 mOhm each, in parallel,
+    the repo's value for a ceramic of 1 to 10 uF (scripts/lib/pdnlib.py
+    ESR_CERAMIC, makers' curves), as eng/sim/MEASURED.md says to enter it.
+    Until 2026-12-26 this case took the block's 5 mOhm.
 rows:
   - key: fc_12v
     kind: loop_fc
     metric: loop_fc_hz
-    err: 0.57389
+    err: 0.57095
     cause: >-
       Not the averaging: the same circuit stepped cycle by cycle misses the
-      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.8 deg, 5.6
-      dB at 5 V). The plot fits a loop with about half the gain, but this
-      board's own load steps fit the full gain: at half they come out about
-      40 to 60 % too deep. The two measurements disagree with each other
-      about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz,
-      66.5 deg) disagrees with its own plot. A second board with this chip
-      (tps55340-pmp10486) misses its loop plot the same way, and there the
-      load steps agree with the plot. So the chip's real loop has less gain;
-      why this board's steps say otherwise is not known.
+      same way (19.8 kHz, 25.7 deg, 5.0 dB at 12 V; 8.8 kHz, 30.7 deg, 5.5 dB
+      at 5 V). The plot fits a loop with about half the gain, but this board's
+      own load steps fit the full gain: at half they come out about 40 to 80 %
+      too deep. The two measurements disagree with each other about the gain,
+      and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz, 66.5 deg) disagrees
+      with its own plot. A second board with this chip (tps55340-pmp10486)
+      misses its loop plot the same way, and there the load steps agree with
+      the plot. So the chip's real loop has less gain; why this board's steps
+      say otherwise is not known.
     meas: 11640
     read: 300
     blind: 18320
@@ -73,18 +78,18 @@ rows:
   - key: pm_12v
     kind: loop_pm
     metric: loop_pm_deg
-    err: -47.136
+    err: -49.158
     cause: >-
       Not the averaging: the same circuit stepped cycle by cycle misses the
-      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.8 deg, 5.6
-      dB at 5 V). The plot fits a loop with about half the gain, but this
-      board's own load steps fit the full gain: at half they come out about
-      40 to 60 % too deep. The two measurements disagree with each other
-      about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz,
-      66.5 deg) disagrees with its own plot. A second board with this chip
-      (tps55340-pmp10486) misses its loop plot the same way, and there the
-      load steps agree with the plot. So the chip's real loop has less gain;
-      why this board's steps say otherwise is not known.
+      same way (19.8 kHz, 25.7 deg, 5.0 dB at 12 V; 8.8 kHz, 30.7 deg, 5.5 dB
+      at 5 V). The plot fits a loop with about half the gain, but this board's
+      own load steps fit the full gain: at half they come out about 40 to 80 %
+      too deep. The two measurements disagree with each other about the gain,
+      and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz, 66.5 deg) disagrees
+      with its own plot. A second board with this chip (tps55340-pmp10486)
+      misses its loop plot the same way, and there the load steps agree with
+      the plot. So the chip's real loop has less gain; why this board's steps
+      say otherwise is not known.
     meas: 74.5
     read: 1.5
     blind: 27.364
@@ -93,18 +98,18 @@ rows:
   - key: gm_12v
     kind: loop_gm
     metric: loop_gm_db
-    err: -5.7823
+    err: -6.4439
     cause: >-
       Not the averaging: the same circuit stepped cycle by cycle misses the
-      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.8 deg, 5.6
-      dB at 5 V). The plot fits a loop with about half the gain, but this
-      board's own load steps fit the full gain: at half they come out about
-      40 to 60 % too deep. The two measurements disagree with each other
-      about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz,
-      66.5 deg) disagrees with its own plot. A second board with this chip
-      (tps55340-pmp10486) misses its loop plot the same way, and there the
-      load steps agree with the plot. So the chip's real loop has less gain;
-      why this board's steps say otherwise is not known.
+      same way (19.8 kHz, 25.7 deg, 5.0 dB at 12 V; 8.8 kHz, 30.7 deg, 5.5 dB
+      at 5 V). The plot fits a loop with about half the gain, but this board's
+      own load steps fit the full gain: at half they come out about 40 to 80 %
+      too deep. The two measurements disagree with each other about the gain,
+      and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz, 66.5 deg) disagrees
+      with its own plot. A second board with this chip (tps55340-pmp10486)
+      misses its loop plot the same way, and there the load steps agree with
+      the plot. So the chip's real loop has less gain; why this board's steps
+      say otherwise is not known.
     meas: 11.7
     read: 0.5
     blind: 5.9176
@@ -114,18 +119,18 @@ rows:
     kind: loop_fc
     with: {vin: 5, iout: 0.8, q_sample: 0.0415}
     metric: loop_fc_hz
-    err: 1.2006
+    err: 1.1979
     cause: >-
       Not the averaging: the same circuit stepped cycle by cycle misses the
-      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.8 deg, 5.6
-      dB at 5 V). The plot fits a loop with about half the gain, but this
-      board's own load steps fit the full gain: at half they come out about
-      40 to 60 % too deep. The two measurements disagree with each other
-      about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz,
-      66.5 deg) disagrees with its own plot. A second board with this chip
-      (tps55340-pmp10486) misses its loop plot the same way, and there the
-      load steps agree with the plot. So the chip's real loop has less gain;
-      why this board's steps say otherwise is not known.
+      same way (19.8 kHz, 25.7 deg, 5.0 dB at 12 V; 8.8 kHz, 30.7 deg, 5.5 dB
+      at 5 V). The plot fits a loop with about half the gain, but this board's
+      own load steps fit the full gain: at half they come out about 40 to 80 %
+      too deep. The two measurements disagree with each other about the gain,
+      and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz, 66.5 deg) disagrees
+      with its own plot. A second board with this chip (tps55340-pmp10486)
+      misses its loop plot the same way, and there the load steps agree with
+      the plot. So the chip's real loop has less gain; why this board's steps
+      say otherwise is not known.
     meas: 3805
     read: 100
     blind: 8373.3
@@ -135,18 +140,18 @@ rows:
     kind: loop_pm
     with: {vin: 5, iout: 0.8, q_sample: 0.0415}
     metric: loop_pm_deg
-    err: -47.43
+    err: -48.343
     cause: >-
       Not the averaging: the same circuit stepped cycle by cycle misses the
-      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.8 deg, 5.6
-      dB at 5 V). The plot fits a loop with about half the gain, but this
-      board's own load steps fit the full gain: at half they come out about
-      40 to 60 % too deep. The two measurements disagree with each other
-      about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz,
-      66.5 deg) disagrees with its own plot. A second board with this chip
-      (tps55340-pmp10486) misses its loop plot the same way, and there the
-      load steps agree with the plot. So the chip's real loop has less gain;
-      why this board's steps say otherwise is not known.
+      same way (19.8 kHz, 25.7 deg, 5.0 dB at 12 V; 8.8 kHz, 30.7 deg, 5.5 dB
+      at 5 V). The plot fits a loop with about half the gain, but this board's
+      own load steps fit the full gain: at half they come out about 40 to 80 %
+      too deep. The two measurements disagree with each other about the gain,
+      and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz, 66.5 deg) disagrees
+      with its own plot. A second board with this chip (tps55340-pmp10486)
+      misses its loop plot the same way, and there the load steps agree with
+      the plot. So the chip's real loop has less gain; why this board's steps
+      say otherwise is not known.
     meas: 77.8
     read: 1.5
     blind: 30.371
@@ -156,18 +161,18 @@ rows:
     kind: loop_gm
     with: {vin: 5, iout: 0.8, q_sample: 0.0415}
     metric: loop_gm_db
-    err: -8.6248
+    err: -8.9089
     cause: >-
       Not the averaging: the same circuit stepped cycle by cycle misses the
-      same way (20.0 kHz, 26.6 deg, 5.5 dB at 12 V; 8.9 kHz, 30.8 deg, 5.6
-      dB at 5 V). The plot fits a loop with about half the gain, but this
-      board's own load steps fit the full gain: at half they come out about
-      40 to 60 % too deep. The two measurements disagree with each other
-      about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz,
-      66.5 deg) disagrees with its own plot. A second board with this chip
-      (tps55340-pmp10486) misses its loop plot the same way, and there the
-      load steps agree with the plot. So the chip's real loop has less gain;
-      why this board's steps say otherwise is not known.
+      same way (19.8 kHz, 25.7 deg, 5.0 dB at 12 V; 8.8 kHz, 30.7 deg, 5.5 dB
+      at 5 V). The plot fits a loop with about half the gain, but this board's
+      own load steps fit the full gain: at half they come out about 40 to 80 %
+      too deep. The two measurements disagree with each other about the gain,
+      and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz, 66.5 deg) disagrees
+      with its own plot. A second board with this chip (tps55340-pmp10486)
+      misses its loop plot the same way, and there the load steps agree with
+      the plot. So the chip's real loop has less gain; why this board's steps
+      say otherwise is not known.
     meas: 14.4
     read: 0.5
     blind: 5.7753
@@ -177,7 +182,7 @@ rows:
     kind: step_dv
     with: {iout: 1.425, i_lo: 0.475, slew: 1e4}
     metric: step_dip
-    err: -0.083855
+    err: -0.080539
     meas: 0.594
     read: 0.02
     blind: 0.54289
@@ -189,7 +194,7 @@ rows:
     kind: step_dv
     with: {iout: 1.425, i_lo: 0.475, slew: 1e4}
     metric: step_ovs
-    err: -0.033922
+    err: -0.03053
     meas: 0.566
     read: 0.02
     blind: 0.54648
@@ -201,7 +206,7 @@ rows:
     kind: step_dv
     with: {vin: 5, iout: 0.6, i_lo: 0.2, slew: 1e4, q_sample: 0.0415}
     metric: step_dip
-    err: -0.017899
+    err: -0.007443
     meas: 0.79
     read: 0.02
     blind: 0.73138
@@ -213,7 +218,7 @@ rows:
     kind: step_dv
     with: {vin: 5, iout: 0.6, i_lo: 0.2, slew: 1e4, q_sample: 0.0415}
     metric: step_ovs
-    err: 0.0029324
+    err: 0.013743
     meas: 0.74
     read: 0.02
     blind: 0.71758
@@ -223,9 +228,9 @@ rows:
       level, V
   - key: ripple_12v
     kind: ripple
-    with: {iout: 1.9, esr: 0.001333}
+    with: {iout: 1.9}
     metric: ripple
-    err: -0.18154
+    err: -0.16996
     meas: 0.192
     read: 0.005
     blind: 0.15715
@@ -235,9 +240,9 @@ rows:
       (p8 Fig 8, 1.9 A, 12 V in), V
   - key: ripple_5v
     kind: ripple
-    with: {vin: 5, iout: 0.8, q_sample: 0.0415, esr: 0.001333}
+    with: {vin: 5, iout: 0.8, q_sample: 0.0415}
     metric: ripple
-    err: -0.28478
+    err: -0.2688
     meas: 0.148
     read: 0.005
     blind: 0.10585

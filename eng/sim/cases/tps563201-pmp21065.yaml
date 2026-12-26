@@ -48,6 +48,7 @@ spec:
   l: 3.3e-6
   dcr: 0.087
   cout: 12.07e-6
+  esr: 0.00143
   fsw: 580e3
   ilim: 4.2
   tss: 1.0e-3
@@ -75,6 +76,11 @@ notes:
     The load step's edge: 1.035 A in 57 us up (10 to 90 %) and 83 us down,
     about 0.015 A/us. The nearest edge predicted for the rule is 0.025 A/us,
     and that is the one that counts there.
+  - >-
+    esr: C33 and C34 at 4 mOhm, C29 at 6 and C38 at 30, in parallel: the
+    repo's values by size (scripts/lib/pdnlib.py ESR_CERAMIC), as
+    eng/sim/MEASURED.md says to enter it. Until 2026-12-26 this case took the
+    block's 5 mOhm.
 rows:
   - key: dip
     kind: step_dv
@@ -83,8 +89,8 @@ rows:
     cause: >-
       Not scored: the output falls to its full-load level and nothing
       goes below that by more than the trace's own width, so the dip is
-      under 10 mV and can't be told from zero. The block gives 256 mV at
-      1 A/us, and 74 mV with the plot's own edge, about 0.015 A/us.
+      under 10 mV and can't be told from zero. The block gives 259 mV at
+      1 A/us, and 76 mV with the plot's own edge, about 0.015 A/us.
     meas: null
     read: 0.01
     blind: 0.25594
@@ -96,14 +102,14 @@ rows:
     kind: step_dv
     with: {iout: 1.055, i_lo: 0.001}
     metric: step_ovs
-    err: 1.9608
+    err: 2.0022
     cause: >-
       The step starts from no load, where the chip skips pulses and
       holds its output about 87 mV higher. On the release the output
       climbs to that level and stays: it is a shift, not a peak. The
       block has no such state and lets the current run backwards, so its
-      258 mV is a real peak of a loop at fsw/10. With the plot's own
-      edge, about 0.015 A/us, it gives 74 mV. That is near the 87 by
+      261 mV is a real peak of a loop at fsw/10. With the plot's own
+      edge, about 0.015 A/us, it gives 76 mV. That is near the 87 by
       luck, and the row keeps the 1 A/us it was predicted with.
     meas: 0.087
     read: 0.006
@@ -114,9 +120,9 @@ rows:
       level, V (section 6.5, 0 to 1.055 A)
   - key: ripple
     kind: ripple
-    with: {iout: 1.055, esr: 0.001}
+    with: {iout: 1.055}
     metric: ripple
-    err: -0.34284
+    err: -0.34229
     cause: >-
       Input, most likely the output capacitance. The plot's period is
       1.86 us, 539 kHz where the sheet's typical value is 580. With that

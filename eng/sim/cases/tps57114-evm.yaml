@@ -29,6 +29,7 @@ spec:
   l: 0.75e-6
   dcr: 0.0075
   cout: 109.0e-6
+  esr: 0.0008
   fsw: 2012e3
   gm: 245e-6
   rc: 18e3
@@ -56,17 +57,21 @@ notes:
     upper divider resistor; the parts list counts none fitted, and none is
     modelled.
   - >-
-    esr and every other key not given here are the block's own defaults: what
-    a designer gets.
+    keys not given here are the block's own defaults: what a designer gets.
   - >-
     Written and predicted before anybody here had read the plot. The author
     had read the test's conditions with the results blanked out.
+  - >-
+    esr: no document states it. Five ceramics at 4 mOhm each, in parallel, the
+    repo's value for a ceramic over 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC,
+    makers' curves), as eng/sim/MEASURED.md says to enter it. Until 2026-12-26
+    this case took the block's 5 mOhm.
 rows:
   - key: fc
     kind: loop_fc
     with: {iout: 3}
     metric: loop_fc_hz
-    err: -0.0025291
+    err: -0.02899
     blind: 1.4188e+05
     meas: 88100
     read: 1000
@@ -81,27 +86,30 @@ rows:
     kind: loop_pm
     with: {iout: 3}
     metric: loop_pm_deg
-    err: 18.216
+    err: 4.8188
     blind: 80.751
     meas: 42.7
     read: 0.7
     cause: >-
-      in part the slope ramp: the block assumed a less steep one than the chip
-      has. It now takes the one in TI's average model of the TPS54388-Q1, and
-      the error went from 44 to 18 deg (MEASURED.md, the slope ramp). The rest
-      is not found.
+      Inside since the slope ramp and the ESR are the chip's and the
+      capacitors' own. The ramp of TI's average model of the TPS54388-Q1 took
+      the error from 44 to 18 deg (MEASURED.md, the slope ramp), and the ESR
+      of five ceramics side by side, 0.8 mOhm in place of the default 5, from
+      18 to 5.
     defn: >-
       phase margin at that crossover, degrees
   - key: gm
     kind: loop_gm
     with: {iout: 3}
     metric: loop_gm_db
-    err: null
+    err: 11.77
     blind: null
     meas: 10.5
     read: 0.3
     cause: >-
-      the block's phase never reaches zero, so it gives no gain margin; the
-      lag it misses is the one under pm.
+      The block gives a gain margin since the output ceramics' own ESR went in
+      (0.8 mOhm, not the default 5); before, its phase never reached zero. It
+      is too high: above the crossover the board lags more than the block
+      (MEASURED.md, the missing lag).
     defn: >-
       gain margin where the phase margin reaches zero, dB

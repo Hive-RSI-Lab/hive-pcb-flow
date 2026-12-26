@@ -29,6 +29,7 @@ spec:
   l: 3.3e-6
   dcr: 0.0104
   cout: 49.79e-6
+  esr: 0.004
   fsw: 480e3
   gm: 1300e-6
   ro_ea: 2.38e6
@@ -54,11 +55,15 @@ notes:
     chf is the 47 pF fitted and the error amplifier's own 20.7 pF. Same board
     and parts as tps54622-evm but for the chip.
   - >-
-    esr and every other key not given here are the block's own defaults: what
-    a designer gets.
+    keys not given here are the block's own defaults: what a designer gets.
   - >-
     Written and predicted before anybody here had read the plot. The author
     had read the test's conditions with the results blanked out.
+  - >-
+    esr: no document states it. One ceramic at 4 mOhm, the repo's value for a
+    ceramic over 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC, makers' curves), as
+    eng/sim/MEASURED.md says to enter it. Until 2026-12-26 this case took the
+    block's 5 mOhm.
 rows:
   - key: fc
     kind: loop_fc

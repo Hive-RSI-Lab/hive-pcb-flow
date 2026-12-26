@@ -29,6 +29,7 @@ spec:
   l: 2.2e-6
   dcr: 0.015
   cout: 43.09e-6
+  esr: 0.002
   fsw: 1009e3
   gm: 225e-6
   rc: 9.53e3
@@ -54,16 +55,20 @@ notes:
     The coil's resistance is assumed, 15 mOhm: the guide does not give it
     (Coilcraft XPL7030-222ML).
   - >-
-    esr and every other key not given here are the block's own defaults: what
-    a designer gets.
+    keys not given here are the block's own defaults: what a designer gets.
   - >-
     Written and predicted before anybody here had read the plot. The author
     had read the test's conditions with the results blanked out.
+  - >-
+    esr: no document states it. Two ceramics at 4 mOhm each, in parallel, the
+    repo's value for a ceramic over 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC,
+    makers' curves), as eng/sim/MEASURED.md says to enter it. Until 2026-12-26
+    this case took the block's 5 mOhm.
 rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
-    err: -0.16119
+    err: -0.15996
     blind: 57848
     meas: 45200
     read: 700
@@ -78,7 +83,7 @@ rows:
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
-    err: -4.629
+    err: -6.5572
     blind: 67.513
     meas: 54.5
     read: 1
@@ -92,11 +97,11 @@ rows:
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
-    err: 9.1226
+    err: 3.8375
     cause: >-
-      the board has more lag than the block (MEASURED.md, the gain margin).
-      The chip's own slope ramp made this one worse: 27 dB, where the assumed
-      one gave 24. The circuit stepped cycle by cycle has 30.
+      Just inside: the output ceramics' own ESR, 2 mOhm in place of the
+      default 5, took it from 9 dB too high to 4. What is left is lag the
+      board has and the block doesn't (MEASURED.md, the missing lag).
     blind: 20.44
     meas: 17.8
     read: 0.4

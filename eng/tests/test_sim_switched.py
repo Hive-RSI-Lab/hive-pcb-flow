@@ -127,13 +127,45 @@ def test_a_buck_takes_its_chips_own_ramp_by_part_name():
         said(vout=0.95 * spec["vin"], l=spec["l"] / 100)
 
 
+def test_an_error_amps_own_capacitance_comes_from_its_part_name():
+    """gm / (2 pi bandwidth), as the TPS54360 data sheet's equation 16."""
+    from eng.sim.blocks.regulator import comp_cap
+
+    def pf(**kw):
+        return 1e12 * comp_cap({"rc": 10e3, "fsw": 500e3, "chf": 47e-12,
+                                **kw}) - 47
+    for mpn, want in (("TPS54340QDDARQ1", 22.3), ("TPS54360DDA", 22.3),
+                      ("tps54361", 22.3), ("TPS54561DPRR", 22.3),
+                      ("TPS54331DR", 0.42), ("TPS43061RTER", 87.5),
+                      ("TPS55340RTET", 114.6), ("LM5155DSSR", 45.5)):
+        assert pf(mpn=mpn) == pytest.approx(want, rel=0.01), mpn
+    # not on the list, a longer part number, one given by hand
+    assert pf(mpn="TPS54620RGYR") == pf(mpn="TPS543600") == pf() == \
+        pytest.approx(0, abs=1e-9)
+    assert pf(mpn="TPS54360", c_ea=5e-12) == pytest.approx(5)
+    assert pf(mpn="TPS54360", c_ea=0) == pytest.approx(0, abs=1e-9)
+    # without chf the pole at half the switching frequency stands for both,
+    # unless the amp's own is more
+    bare = {"rc": 10e3, "fsw": 500e3}
+    assert comp_cap(bare) == pytest.approx(63.7e-12, rel=0.01)
+    assert comp_cap({**bare, "mpn": "TPS54360"}) == comp_cap(bare)
+    assert comp_cap({**bare, "mpn": "TPS55340"}) == \
+        pytest.approx(114.6e-12, rel=0.01)
+
+
+def test_every_chip_on_the_bandwidth_list_is_on_a_measured_board():
+    from eng.sim.blocks import regulator
+    seen = {regulator._chip(c["spec"]) for c in measured.load_cases()}
+    assert set(regulator.EA_BW) <= seen
+
+
 def test_the_ripple_agrees_with_the_switched_circuit():
-    todo = [("tps54331-evm", {"iout": 3}, 2), ("tps54360-evm", {}, 2),
-            ("tps54424-evm", {"iout": 4}, 1), ("tps54620-evm", {}, 2),
-            ("tps55340-evm", {}, 3), ("lm3478-boost", {}, 3)]
-    specs = [{**measured.load_case(c)["spec"], **w} for c, w, _ in todo]
-    esr = [switched.ESR_ONE / n for *_, n in todo]
-    for (cid, *_), s, e, ref in zip(todo, specs, esr,
+    todo = [("tps54331-evm", {"iout": 3}), ("tps54360-evm", {}),
+            ("tps54424-evm", {"iout": 4}), ("tps54620-evm", {}),
+            ("tps55340-evm", {}), ("lm3478-boost", {})]
+    specs = [{**measured.load_case(c)["spec"], **w} for c, w in todo]
+    esr = [s["esr"] for s in specs]
+    for (cid, _), s, e, ref in zip(todo, specs, esr,
                                     switched.ripple(specs, esr)):
         got = post.ripple_pp(*[s[k] for k in (
             "topology", "vin", "vout", "iout", "l", "fsw", "cout")], e)

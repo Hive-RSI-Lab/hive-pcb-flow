@@ -94,7 +94,7 @@ import engcalc  # noqa: E402
 import signal_limits  # noqa: E402
 import sim_board as sb  # noqa: E402
 import surgelib  # noqa: E402
-from lib import env, mlcc  # noqa: E402
+from lib import env, mlcc, pdnlib  # noqa: E402
 
 from eng.sim import bench as eng_bench  # noqa: E402
 from eng.sim import blocks as eng_blocks  # noqa: E402
@@ -451,7 +451,8 @@ def _output_bank(bd: Board, caps: list[dict], vout: float) -> dict:
     (tantalum, electrolytic, polymer, or any the constraints give an ESR) as
     cout with its own esr, the ceramics as cfast beside it, or ceramics alone
     as cout. A ceramic counts what DC bias leaves of it, and what a small AC
-    swing leaves of that where the maker's figure is known.
+    swing leaves of that where the maker's figure is known. Its ESR is the
+    stated one, else the usual one for its size, as check_converter takes it.
     {p: block keys, src: what the ESR rests on, unread: refs, dc: the sum
     after DC bias alone, ac_table / ac_unknown: refs by where the AC loss
     came from}."""
@@ -462,7 +463,7 @@ def _output_bank(bd: Board, caps: list[dict], vout: float) -> dict:
         if kind in ESR_STAND_IN or src == "constraints ldo_caps":
             bulk.append((e, kind or "capacitor", esr, src))
         else:
-            cer.append(e)
+            cer.append((e, esr))
             if kind is None:
                 unread.append(e["ref"])
     plate = [e for e, k, _r, _s in bulk if k in ESR_STAND_IN]
@@ -473,22 +474,31 @@ def _output_bank(bd: Board, caps: list[dict], vout: float) -> dict:
            "ac_table": [r for r, s in small.items() if s["src"] == "table"],
            "ac_unknown": [r for r, s in small.items()
                           if s["src"] == "unknown"]}
-    fast = sum(small[e["ref"]]["ac"] for e in cer)
+    fast = sum(small[e["ref"]]["ac"] for e, _r in cer)
+    r_cer = 1 / sum(1 / (r or pdnlib.esr_default(e["value"]))
+                    for e, r in cer) if cer else None
+    said = []
+    if cer:
+        given = [e["ref"] for e, r in cer if r]
+        usual = [e["ref"] for e, r in cer if not r]
+        said.append(f"ceramics {r_cer * 1e3:.2g} mohm together: " + ", ".join(
+            [*(f"{ref} as stated" for ref in given),
+             *([f"{' '.join(usual)} by size (lib/pdnlib)"] if usual else [])]))
     if not bulk:
-        return {"p": {"cout": fast}, **out}
+        return {"p": {"cout": fast, "esr": r_cer}, "src": said[0], **out}
     p = {"cout": sum(small[e["ref"]]["ac"] if e["ref"] in small
                      else e["value"] for e, _k, _r, _s in bulk)}
     p["esr"] = 1 / sum(1 / (r or ESR_STAND_IN.get(k, 0.1))
                        for _e, k, r, _s in bulk)
     if fast:
-        p["cfast"] = fast
+        p["cfast"], p["esr_fast"] = fast, r_cer
     lost = [f"{e['ref']} ({bd.comps[e['ref']]['value']}, {k})"
             for e, k, r, _s in bulk if not r]
     if lost:
         p["esr_unknown"] = ", ".join(lost)
     said = [f"{e['ref']} {r:.3g} ohm ({s})" if r else
             f"{e['ref']} not stated, {ESR_STAND_IN[k]:g} ohm stands in "
-            f"({k})" for e, k, r, s in bulk]
+            f"({k})" for e, k, r, s in bulk] + said
     return {"p": p, "src": "; ".join(said), **out}
 
 

@@ -35,6 +35,7 @@ spec:
   i_lo: 0.001
   slew: 1.0e+6
   cout: 0.953e-6
+  esr: 0.015
   cin: 1.0e-6
   vdo: 0.15
   ilim: 0.72
@@ -45,18 +46,23 @@ notes:
   - >-
     vdo and ilim are the sheet's typical values.
   - >-
-    esr, vref and every other key not given here are the block's own defaults:
-    what a designer gets.
+    vref and every other key not given here are the block's own defaults: what
+    a designer gets.
   - >-
     Read by eye off an enlargement of the page, against its grid lines.
     The agent that made the predictions also read the plots, after they
     were pushed (097022ed).
+  - >-
+    esr: no document states it. One ceramic at 15 mOhm, the repo's value for a
+    ceramic up to 1 uF (scripts/lib/pdnlib.py ESR_CERAMIC, makers' curves), as
+    eng/sim/MEASURED.md says to enter it. Until 2026-12-26 this case took the
+    block's 5 mOhm.
 rows:
   - key: dip
     kind: step_dv
     with: {i_lo: 0.001}
     metric: step_dip
-    err: 7.4591
+    err: 7.4017
     cause: >-
       Model: a report takes 300 kHz as the loop speed of any LDO, and
       this chip is faster on a 1 uF output: the block's dip is 8.5 times
@@ -73,7 +79,7 @@ rows:
     kind: step_dv
     with: {i_lo: 0.001}
     metric: step_ovs
-    err: 2.6708
+    err: 2.6442
     cause: >-
       Model: a report takes 300 kHz as the loop speed of any LDO, and
       this chip is faster on a 1 uF output: the block's dip is 8.5 times
