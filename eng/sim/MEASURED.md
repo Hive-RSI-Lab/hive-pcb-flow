@@ -499,11 +499,12 @@ The missing lag showed two inputs that the cases left at a default, though a doc
 This rule was committed before the score was counted with them. It isn't blind: every plot has
 been read, and the first input's effect on the bucks' margins is in the table above.
 
-- **`esr`.** Where the output capacitors are all ceramic and nothing states their ESR, it is
-  4 mOhm / their number, as we already tell designers and as the ripple rows have it. Before, the
-  block took 5 mOhm however many there were. Only capacitors of at least a tenth of the largest
-  one's value count. For ceramics beside a bulk capacitor the same goes into `esr_fast`. It goes
-  into every case, linear regulators and boosts too, and into every row of it. A stated ESR stays.
+- **`esr`.** Where the output capacitors are all ceramic and nothing states their ESR, each gets
+  the value its size has in `scripts/lib/pdnlib.py` `ESR_CERAMIC` (makers' curves: 15 mOhm up to
+  1 uF, 6 up to 10 uF, 4 above), all of them in parallel. `check_converter.py` reads them the same
+  way. Before, the block took 5 mOhm however many there were. For ceramics beside a bulk capacitor
+  the same goes into `esr_fast`. It goes into every case, linear regulators and boosts too, and into
+  every row of it; the ripple rows lose their own value for it. A stated ESR stays.
 - **`c_ea`**, the error amplifier's own capacitance, beside `chf`: gm / (2 * pi * bandwidth), less
   what the sheet says it was measured with. It goes in for each measured chip whose data sheet
   prints a bandwidth, and for no other:
