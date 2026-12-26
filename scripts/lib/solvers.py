@@ -228,8 +228,8 @@ def own_net() -> tuple[str, ...]:
                 return (exe, *OWN_NET)
         except (OSError, subprocess.TimeoutExpired):
             pass
-    print("solvers: bwrap can't give mpirun a network of its own, so it listens on "
-          "every interface while it runs", file=sys.stderr)
+    print("solvers: bwrap can't give mpirun a network of its own here, so solver runs "
+          "use one process, which opens no port, and take longer", file=sys.stderr)
     return ()
 
 
@@ -239,16 +239,20 @@ def mpi_command(tool: str, args: list[str], np: int, root: Path | None = None) -
 
     mpirun listens on every interface whatever oob_tcp_if_include says, and
     won't start without its TCP channel, so it runs in own_net(). The ranks
-    talk through shared memory (btl self,vader) and lose nothing."""
+    talk through shared memory (btl self,vader) and lose nothing. Where there is
+    no own_net(), this is command(): one rank, no mpirun and no port."""
     t = root or toolchain_root()
     argv, env = command(tool, args, t)
+    net = own_net()
+    if not net:
+        return argv, env
     for k in ("OMPI_MCA_ess_singleton_isolated", "OMPI_MCA_plm"):
         env.pop(k, None)
     env["OMPI_MCA_rmaps_base_oversubscribe"] = "1"
     env["OMPI_MCA_hwloc_base_binding_policy"] = "none"
     env["OMP_NUM_THREADS"] = "1"
     ld = t / "lib64/ld-linux-x86-64.so.2"
-    return [*own_net(), str(ld), "--library-path", _libpath(t), str(t / "usr/bin/orterun"), "-np", str(np),
+    return [*net, str(ld), "--library-path", _libpath(t), str(t / "usr/bin/orterun"), "-np", str(np),
             "--oversubscribe", *argv], env
 
 

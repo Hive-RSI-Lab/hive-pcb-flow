@@ -366,6 +366,8 @@ def feed_reads(pdir: Path, terms, freqs) -> list[tuple[list, list]]:
 def _run_palace(cfg_name, work, np_, timeout):
     import subprocess
     argv, env = solvers.mpi_command("palace", [cfg_name], np_)
+    if not solvers.own_net():
+        timeout *= np_           # one rank does the work of np_
     try:
         p = subprocess.run(argv, cwd=work, env=env, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as e:
