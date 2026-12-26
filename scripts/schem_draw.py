@@ -240,6 +240,7 @@ _BJT = [_poly((-1.27, 1.905), (-1.27, -1.905), w=0.4), _poly((-1.27, 0.635), (1.
 # control pin left at (-5.08, 0), the pin current enters at the top, both at x 1.27
 _THREE = [(-5.08, 0, 0, 3.81), (1.27, 5.08, 270, 2.54), (1.27, -5.08, 90, 2.54)]
 _KELVIN = (-5.08, -2.54, 0, 2.54)      # a second source pin, the gate drive's return, under the gate
+_OPEN = ((-5.08, 2.54, 0, 2.54), _KELVIN)      # a pin joined to nothing: a stub over the control pin, or under it
 _UPD = [_poly((0.254, 0.762), (2.286, 0.762), (1.27, 2.032), (0.254, 0.762), w=T), _poly((0.254, 2.032), (2.286, 2.032), w=T)]
 _DND = [_poly((0.254, -2.032), (2.286, -2.032), (1.27, -0.762), (0.254, -2.032), w=T), _poly((0.254, -0.762), (2.286, -0.762), w=T)]
 # two diodes in series, the signal straight through their middle: its pin is a point, so a wire can pass
@@ -561,6 +562,9 @@ class Section:
         Pins of its metal case come out at the bottom.
         A 4-pin crystal is drawn as a crystal in its case, the two case pins on
         the left or below; flip=True puts them on the other side.
+        .start is the end at the top with dir="down" and .end the other one, but on
+        a transistor .start is always the drain or collector and .end the source
+        or emitter. A P part has its source on top: write q["S"] and q["D"].
         half="2 6 1" draws one transistor of a pair: its gate or base, its
         drain or collector, its source or emitter. Call again for the other."""
         sym = self._sym(ref)
@@ -667,6 +671,7 @@ class Section:
         used, pins = set(), []
         unit = sym.unit
         if half is not None:
+            sym, unit = self.plan.unit_with(sym, half)
             by_num = {p.num: p for p in sym.pins if (sym.ref, p.num) not in self.plan.used_pins}
             if len(half) < 3 or any(n not in by_num for n in half):
                 raise PlanError(f"{sym.ref}: half={' '.join(half)!r} isn't three of its free pins: {', '.join(by_num) or 'none left'}")
@@ -677,7 +682,6 @@ class Section:
                                     f"the pins in the order {' '.join(names)}")
             pins = [(p, *base) for p, base in zip(mine, _THREE)]
             used = {p.num for p in sym.pins} - set(half[3:])
-            unit = self.plan.next_unit(sym.ref)
         if order is not None:
             by_num = {p.num: p for p in sym.pins}
             if len(order) != 3 or set(order) - set(by_num):
@@ -693,7 +697,10 @@ class Section:
                 raise PlanError(f"{sym.ref} has no pin named {want}: draw it with ic()")
             used.add(hit.num)
             pins.append((hit, *base))
-        for p in sym.pins:
+        def is_open(p):
+            n = self.plan.net_of(sym, p)
+            return n is None or (not n.names() and len(n.pins) == 1)
+        for p in sorted(sym.pins, key=is_open):      # an open pin takes a place the joined ones leave
             if p.num not in used:
                 n = self.plan.net_of(sym, p)
                 twin = next((b for b in pins if self.plan.net_of(sym, b[0]) is n and n is not None), None)
@@ -704,6 +711,8 @@ class Section:
                 if twin is None and kind == "spdt" and not any(b[1:] == _SHELL for b in pins):   # its metal case
                     graphics = graphics + [_SHELL_BOX]
                     twin = (p, *_SHELL)
+                if twin is None and is_open(p):
+                    twin = next(((p, *at) for at in _OPEN if not any(b[1:] == at for b in pins)), None)
                 if twin is None:
                     raise PlanError(f"{sym.ref} pin {p.num} has no place on a {kind}: draw it with ic()")
                 pins.append((p, *twin[1:]))
@@ -742,10 +751,11 @@ class Section:
         sides = {k: v.split() if isinstance(v, str) else list(v) for k, v in
                  (("left", left), ("right", right), ("top", top), ("bottom", bottom))}
         plan = self.plan
-        n_units = len([k for k in plan.syms if k[0] == ref])
+        asked = [t for toks in sides.values() for t in toks if set(t) != {"-"}]
         if unit is None:
-            unit = plan.next_unit(ref) if n_units <= 1 else 1
-        sym = self._sym(ref, unit)
+            sym, unit = plan.unit_with(self._sym(ref), asked)
+        else:
+            sym = self._sym(ref, unit)
         pool = [p for p in sym.pins if (ref, p.num) not in plan.used_pins]
         placed: dict[str, list] = {}
         taken = set()
@@ -760,7 +770,11 @@ class Section:
                     hit = [p for p in pool if p.num not in taken and tok in (plain(p.name), p.name)]
                 if not hit:
                     left_over = ", ".join(f"{p.num}:{plain(p.name)}" for p in pool if p.num not in taken)
-                    raise PlanError(f"{ref} has no free pin {tok!r}. Free: {left_over or 'none'}")
+                    other = [k[1] for k, s in sorted(plan.syms.items()) if k[0] == ref and s is not sym
+                             and any(tok in (p.num, p.name, plain(p.name)) for p in s.pins)]
+                    raise PlanError(f"{ref} has no free pin {tok!r} in unit {sym.unit}"
+                                    + (f": it is in unit {other[0]}, and one box takes the pins of one unit" if other else "")
+                                    + f". Free: {left_over or 'none'}")
                 taken |= {p.num for p in hit}
                 row += hit
             placed[side] = row
@@ -1404,6 +1418,16 @@ class Section:
 ROT_TP = {"up": 0, "left": 90, "down": 180, "right": 270}
 
 
+def _power_reach(proto) -> tuple[float, float]:
+    """How far from its pin a power symbol's name goes: with the symbol upright,
+    and on its side. KiCad's own symbols are 2.54 mm tall or less, +VDC is not."""
+    reach = 0.0
+    if proto is not None and proto.geo and proto.pins:
+        y = proto.pins[0].ly
+        reach = max((abs(v - y) for g in proto.geo["graphics"] for v in (g.bounds[1], g.bounds[3])), default=0.0)
+    return max(3.75, reach + 1.21), max(3.1, reach + 0.56)
+
+
 def power_box(pw) -> tuple:
     """Box of a power symbol and its name, mm."""
     x, y = pw["c"][0] * C, pw["c"][1] * C
@@ -1411,10 +1435,12 @@ def power_box(pw) -> tuple:
     s = pw["net"].name() if not pw.get("proto") else pw["proto"].value
     w = text_w(s)
     r = 1.27
+    over, beside = _power_reach(pw.get("proto"))
+    over, beside = over + 0.85, beside + 0.1 + w
     if dy:
-        a = (x - max(w / 2, r), min(y, y + dy * 4.6), x + max(w / 2, r), max(y, y + dy * 4.6))
+        a = (x - max(w / 2, r), min(y, y + dy * over), x + max(w / 2, r), max(y, y + dy * over))
     else:
-        a = (min(x, x + dx * (3.2 + w)), y - r, max(x, x + dx * (3.2 + w)), y + r)
+        a = (min(x, x + dx * beside), y - r, max(x, x + dx * beside), y + r)
     return a
 
 
@@ -1624,6 +1650,19 @@ class Plan:
 
     def next_unit(self, ref):
         return max(self.claims[ref], default=0) + 1
+
+    def unit_with(self, sym, toks) -> tuple:
+        """(symbol, unit number) to draw these pins as. On a sheet that has the
+        chip in several units it is the first one that still has them all."""
+        units = [s for (ref, _u), s in sorted(self.syms.items()) if ref == sym.ref]
+        if len(units) > 1:
+            def free(s):
+                return {t for p in s.pins if (s.ref, p.num) not in self.used_pins for t in (p.num, p.name, plain(p.name))}
+            sym = next((s for s in units if set(toks) <= free(s)), sym)
+            if sym.unit not in self.claims[sym.ref]:
+                return sym, sym.unit
+            return sym, max(self.next_unit(sym.ref), max(s.unit for s in units) + 1)
+        return sym, self.next_unit(sym.ref)
 
     def claim(self, sym, unit, shape, sec):
         if unit in self.claims[sym.ref]:
@@ -1977,6 +2016,10 @@ class Plan:
         def hit(a, b, m=0.0):
             return min(a[2], b[2]) - max(a[0], b[0]) > m and min(a[3], b[3]) - max(a[1], b[1]) > m
         for s in self.all_sections():
+            touch = s._touch()
+            for lb in s.labels:
+                if not s._on_wire(lb["c"]) and lb["c"] not in touch:
+                    out.append(f"{s.key}: the name {lb['name']} is on no wire and no pin")
             bs = [(k, w, b) for k, w, b in s.boxes() if k != "art"]
             words = [(k, w, b) for k, w, b in bs if k in ("text", "name")]
             solid = [(k, w, b) for k, w, b in bs if k in ("part", "power")]
@@ -1989,6 +2032,8 @@ class Plan:
                     if hit(b, b2, 0.25):
                         out.append(f"{s.key}: {w} is on {w2}")
                     elif w.split()[:1] != w2.split()[:1] and hit((b[0] - 0.4, b[1], b[2] + 0.4, b[3]), b2, 0.02):
+                        out.append(f"{s.key}: {w} touches {w2}: leave a gap")
+                    elif {k, _k2} == {"text", "name"} and hit((b[0], b[1] - 0.3, b[2], b[3] + 0.3), b2, 0.02):
                         out.append(f"{s.key}: {w} touches {w2}: leave a gap")
                 for k2, w2, b2 in solid:
                     if hit(b, b2, 0.25):
@@ -2007,7 +2052,23 @@ class Plan:
                         break
             for k, w, b in words + [t for t in solid if t[0] == "power"]:
                 out += [f"{s.key}: {w} is on {w2}" for w2, b2 in nums if hit(b, b2, 0.25)]
+            for w, b in leads:
+                up = b[0] == b[2]
+                for wb in wires:
+                    level = wb[1] == wb[3]
+                    if up == level:              # square to the pin: it may meet its tip, not cross it
+                        on = wb[0] <= b[0] <= wb[2] and b[1] + 0.1 < wb[1] < b[3] - 0.1 if up else \
+                            wb[1] <= b[1] <= wb[3] and b[0] + 0.1 < wb[0] < b[2] - 0.1
+                    else:
+                        on = hit(b, (wb[0] - 0.05, wb[1], wb[2] + 0.05, wb[3]) if up else
+                                 (wb[0], wb[1] - 0.05, wb[2], wb[3] + 0.05), -0.01) and (
+                            min(b[3], wb[3]) - max(b[1], wb[1]) if up else min(b[2], wb[2]) - max(b[0], wb[0])) > 0.1
+                    if on:
+                        out.append(f"{s.key}: a wire runs over {w}")
+                        break
             for i, (k, w, b) in enumerate(solid):
+                if k == "power" and any(hit(b, (wb[0] - 0.05, wb[1] - 0.05, wb[2] + 0.05, wb[3] + 0.05), 0.09) for wb in wires):
+                    out.append(f"{s.key}: a wire runs through the {w} symbol")
                 for k2, w2, b2 in solid[i + 1:]:
                     if hit(b, b2, 0.25):
                         out.append(f"{s.key}: {k} {w} is on {k2} {w2}")
@@ -2337,10 +2398,11 @@ def _power(pw, ox, oy, stem, count, sec) -> str:
     if down:
         rot = (rot + 180) % 360
     dx, dy = DIRS[side]
+    over, beside = _power_reach(proto)
     if dy:
-        at, just = (x, y + dy * 3.75), None
+        at, just = (x, y + dy * over), None
     else:
-        at, just = (x + dx * 3.1, y), ("left" if dx > 0 else "right")
+        at, just = (x + dx * beside, y), ("left" if dx > 0 else "right")
     if pw.get("flag"):
         t = proto.text
         end = t.find("(property")
@@ -2487,6 +2549,15 @@ def listing(top: Path) -> dict:
 
 def run(top: Path, plan_file: Path, out_dir: Path | None, png: bool, only: str | None = None,
         draft: bool = False) -> tuple[dict, int]:
+    """Draw, check, and with no out_dir replace the sheets. (report, exit code)"""
+    if out_dir is not None:
+        return _run(top, plan_file, out_dir, png, only, draft, out_dir.resolve())
+    with tempfile.TemporaryDirectory(prefix=".draw-", dir=top.resolve().parent) as td:
+        return _run(top, plan_file, None, png, only, draft, Path(td))
+
+
+def _run(top: Path, plan_file: Path, out_dir: Path | None, png: bool, only: str | None,
+         draft: bool, work: Path) -> tuple[dict, int]:
     files = sl.sheet_files(top)
     todo = plans_for(files, plan_file, only)
     left = [p.stem for p in files if p not in todo]
@@ -2498,7 +2569,6 @@ def run(top: Path, plan_file: Path, out_dir: Path | None, png: bool, only: str |
     texts.update({p: emit(plan, drawn) for p, plan in plans.items()})
     pages = number_pages(texts, top)
     findings = [(f"{p.stem}: " if len(files) > 1 else "") + s for p, plan in plans.items() for s in plan.lint()]
-    work = (out_dir or top.parent / ".draw").resolve()
     work.mkdir(parents=True, exist_ok=True)
     new = {p: work / p.relative_to(top.parent) for p in files}
     if top.with_suffix(".kicad_pro").exists():
@@ -2528,8 +2598,9 @@ def run(top: Path, plan_file: Path, out_dir: Path | None, png: bool, only: str |
         rep.update(draft=[(f"{p.stem}: " if len(files) > 1 else "") + s for p, plan in plans.items() for s in plan.todo])
         for k in ("netlist_changes", "erc_errors", "erc_new_warnings"):
             rep.pop(k)
-    if png:
-        rep["pictures"] = pictures(new[top], [(p, pages.get(p, 1), plan) for p, plan in plans.items()], work)
+    if png:                                      # in place, the pictures outlive the folder drawn in
+        shots = work if out_dir else Path(tempfile.mkdtemp(prefix=f"{top.stem}-drawn-"))
+        rep["pictures"] = pictures(new[top], [(p, pages.get(p, 1), plan) for p, plan in plans.items()], shots)
     if out_dir is not None:
         rep["written"] = str(new[top])
     elif ok:
@@ -2537,8 +2608,10 @@ def run(top: Path, plan_file: Path, out_dir: Path | None, png: bool, only: str |
             os.replace(new[p], p)
         add_lib(top.parent, drawn.text())
         rep["written"] = str(top)
-    if out_dir is None:
-        shutil.rmtree(work)
+    else:
+        rep["refused"] = [f"the drawing changes the netlist: {d}" for d in diff] + (
+            [f"ERC errors go from {e0} to {e1}"] if e1 > e0 else []) + [
+            f"ERC warnings of the kind {k} go from {a} to {b}" for k, (a, b) in more.items()]
     return rep, 0 if ok and not findings else 1
 
 
@@ -2564,6 +2637,8 @@ def main(argv=None) -> int:
         line = next((f"{Path(fr.filename).name}:{fr.lineno}" for fr in reversed(traceback.extract_tb(e.__traceback__))
                      if a.plan and fr.filename.startswith(str(a.plan))), None)
         rep, code = {"sheet": str(a.sch), "error": str(e), "plan_line": line, "written": None}, 2
+    for why in rep.get("refused", []):
+        print(f"not written: {why}", file=sys.stderr)
     s = json.dumps(rep, indent=2)
     if a.out:
         a.out.write_text(s + "\n", encoding="utf-8")
