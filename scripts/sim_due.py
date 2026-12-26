@@ -51,6 +51,12 @@ the gate. A value meant to differ says so on its line (`; not schematic:
 number typed into a .meas or a behavioural expression isn't read:
 sim-analyst writes those as `{R76}` parameters.
 
+A current sink or source whose load plugs into a connector runs its
+loop through the wiring to that load. When a bench's `* covers:` line names
+the op-amp or transistor of such a loop and no bench of it has an inductor on
+the output net (lib/loadwiring.py), that is a `load_wiring_missing` warning
+naming the net. It never fails the gate.
+
 Usage:
   sim_due.py <board.kicad_sch | board.net> [--sims DIR] [--out report.json]
 Exit codes (SPEC): 0 pass, 1 violations, 2 error (JSON on stdout).
@@ -71,6 +77,7 @@ import checklib  # noqa: E402
 SCRIPT = "sim_due"
 CHECK = "sim_not_run"
 DRIFT = "bench_value_drift"
+WIRING = "load_wiring_missing"
 
 _PASSIVE_REF = re.compile(r"^(R|RN|C|L|FB|F|D|LED|TP|JP|SJ|H|MH|J|P|CN|X|SW|K|Y|NT)\d")
 _CONVERTER_PIN = re.compile(r"^(SW\d*|LX\d*|FB\d*|VFB|BOOT|BST)$")
@@ -289,6 +296,24 @@ def drift_findings(sims: Path, nl: dict) -> list[dict]:
     return out
 
 
+def wiring_findings(sims: Path, nl: dict) -> list[dict]:
+    """load_wiring_missing warnings: one for each loop closed through a
+    connector that is simulated without its load's wiring."""
+    import loadwiring  # noqa: PLC0415 - netlist_audit pulls sexpdata in
+    return [checklib.violation(
+        WIRING, "warning", None, None, lp["net"], [*lp["refs"], *lp["connectors"]],
+        f"{', '.join(lp['benches'])}: {' and '.join(lp['refs'])} drive a load "
+        f"on {', '.join(lp['connectors'])} through {lp['net']}, and the bench "
+        "has no inductor on that net. The wiring is inside the loop, about "
+        "1 uH per metre of wire pair, and can make a loop that reads stable "
+        "oscillate. Put an inductor in series with the load, run it at 0, "
+        "300 nH and 1 uH (or the stated length), and name the figures in the "
+        "header; a bench that needs none says "
+        "`* load wiring: not needed: <why>`",
+        "sim.due", testbench=", ".join(lp["benches"]))
+        for lp in loadwiring.missing(sims, nl, _fixed_nets(nl), _named)]
+
+
 def _netlist_for(path: Path) -> tuple[Path, Path | None]:
     """(netlist, scratch dir to remove) for a .net or a .kicad_sch input."""
     if path.suffix == ".net":
@@ -337,6 +362,8 @@ def check(path: Path, sims: Path | None = None) -> dict:
             "a part that truly needs none takes a human-approved waiver",
             "sim.due", due_class=cls))
     vios += drift_findings(sims, nl)
+    if have:
+        vios += wiring_findings(sims, nl)
     facts = {"input": str(path), "due": owed, "sims": str(sims),
              "benches": have, "uncovered": uncovered}
     if not owed:

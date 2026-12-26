@@ -116,6 +116,17 @@ MCUs/switchers (no models), anything needing vendor encrypted models, board
 parasitics. One block per testbench; a bench that sims everything proves
 nothing when it fails.
 
+One thing off the board is in scope: the wiring to a load behind a connector.
+A current sink or source closes its loop through that wiring. Run the loop
+with an inductor in series with the load at 0, 300 nH and 1 uH, or at the
+stated cable length (about 1 uH per metre of wire pair), and name the figures
+in the header (`* load wiring: 0, 300 nH, 1 uH`). Run the op-amp's open-loop
+output resistance as a second corner, at the datasheet's figure near the
+loop's crossover, never a guess: the two together decide the phase margin.
+After any change to the loop, run its pulse bench again too. Gate sim_due
+warns (`load_wiring_missing`) when no bench of the loop has the inductor.
+Where it can't matter, write `* load wiring: not needed: <why>`.
+
 ## Model policy (strict)
 NO vendored vendor model files. Testbenches carry agent-authored GENERIC
 `.model` cards with datasheet-derived parameters, provenance in comments:

@@ -375,3 +375,160 @@ def test_a_zero_ohm_link_may_be_milliohms(tmp_path):
     assert _drift(_two_part(tmp_path, r="0 ohm")) == []
     _bench(tmp_path, "R76 a 0 10")
     assert len(_drift(_two_part(tmp_path, r="0 ohm"))) == 1
+
+
+# ------------------------------------------------------------- load wiring
+
+SINK_BENCH = ("sink loop\n* covers: U1 Q1 R5\n"
+              "XU1 vset sense drv opamp\nR4 drv gate 100\n"
+              "M1 n_led_k gate sense 0 nm\nR5 sense 0 0.1\n{load}\n"
+              ".tran 1u 1m\n.end\n")
+
+
+def _sink(tmp_path, *, connector=True, value="0.1", extra=None) -> Path:
+    """U1 holds Q1's current through R5; the LED hangs on Q1's drain, on J1
+    or on the board."""
+    comps = {"U1": "OPA2171", "Q1": "IRLZ44", "R4": "100", "R5": value,
+             "D1": "LED", "J1": "LED"}
+    end = ("J1", "2", "") if connector else ("D1", "1", "K")
+    nets = {"+3V3": [("U1", "8", "V+")],
+            "+36V": [("J1", "1", ""), ("D1", "2", "A")],
+            "/VSET": [("U1", "3", "+")],
+            "/DRV": [("U1", "1", "OUT"), ("R4", "1", "")],
+            "/GATE": [("R4", "2", ""), ("Q1", "1", "G")],
+            "/SENSE": [("Q1", "3", "S"), ("R5", "1", ""), ("U1", "2", "-")],
+            "/LED_K": [("Q1", "2", "D"), end],
+            "GND": [("U1", "4", "V-"), ("R5", "2", "")]}
+    for net, members in (extra or {}).items():
+        nets.setdefault(net, []).extend(members)
+        comps.update({r: "0" for r, _, _ in members if r not in comps})
+    return _netlist(tmp_path, comps, nets)
+
+
+def _wiring(tmp_path, net: Path, *decks: str) -> list[dict]:
+    sims = tmp_path / "sims"
+    sims.mkdir(exist_ok=True)
+    for i, deck in enumerate(decks):
+        (sims / f"b{i}.cir").write_text(deck, encoding="utf-8")
+    rep = sim_due.check(net, sims)
+    return [v for v in rep["violations"] if v["check"] == sim_due.WIRING]
+
+
+def test_a_sink_with_its_load_on_a_connector_needs_the_wiring(tmp_path):
+    got = _wiring(tmp_path, _sink(tmp_path),
+                  SINK_BENCH.format(load="VL p36 n_led_k 3"))
+    assert len(got) == 1
+    v = got[0]
+    assert v["severity"] == "warning" and v["net"] == "/LED_K"
+    assert v["refs"] == ["J1", "Q1", "U1"]
+    assert "/LED_K" in v["msg"] and "b0.cir" in v["msg"]
+
+
+@pytest.mark.parametrize("load", [
+    "L1 p36 n_led_k 1u",                                  # on the net
+    "LW p36 led_k {lwire}",                               # bare name, a corner
+    "VM n_led_k a 0\nRW a b 50m\nLW b p36 1u",            # past a meter
+])
+def test_an_inductor_on_the_net_is_the_wiring(tmp_path, load):
+    assert not _wiring(tmp_path, _sink(tmp_path),
+                       SINK_BENCH.format(load=load))
+
+
+@pytest.mark.parametrize("load", [
+    "L1 p36 n_led_k 10n",                                 # the board's own
+    "VL p36 n_led_k 3\nL1 vin sw 10u",                    # another net's coil
+    "VL p36 n_led_k 3\nL1 sense 0 1u",                    # the wrong side
+    "VL p36 n_led_k 3\nLbrk n_led_k x 1meg",             # opens the loop
+    "VL p36 n_led_k 3\n* L1 p36 n_led_k 1u",              # commented out
+])
+def test_another_inductor_is_not_the_wiring(tmp_path, load):
+    assert len(_wiring(tmp_path, _sink(tmp_path),
+                       SINK_BENCH.format(load=load))) == 1
+
+
+def test_a_deck_that_names_no_net_counts_any_inductor(tmp_path):
+    deck = SINK_BENCH.replace("n_led_k", "drain")
+    net = _sink(tmp_path)
+    assert not _wiring(tmp_path, net, deck.format(load="L1 p36 drain 1u"))
+    assert len(_wiring(tmp_path, net,
+                       deck.format(load="VL p36 drain 3"))) == 1
+
+
+@pytest.mark.parametrize("coil, warnings", [
+    ("Lh la drn {lh}", 0), ("Rh la drn 1m\nLsrc s0 src 10n", 1)])
+def test_a_channel_in_a_subckt_is_read(tmp_path, coil, warnings):
+    deck = ("two channels\n* covers: U1 Q1\n"
+            ".subckt ch vin src drn params: lh=300n\n"
+            f"M1 drn vin src 0 nm\n{coil}\n.ends\n"
+            "X1 v s d ch lh=1u\n.end\n")
+    assert len(_wiring(tmp_path, _sink(tmp_path), deck)) == warnings
+
+
+def test_one_bench_with_the_wiring_is_enough(tmp_path):
+    assert not _wiring(tmp_path, _sink(tmp_path),
+                       SINK_BENCH.format(load="VL p36 n_led_k 3"),
+                       SINK_BENCH.format(load="L1 p36 n_led_k 1u"))
+
+
+def test_a_reason_in_the_header_silences_it_and_a_bare_one_does_not(tmp_path):
+    deck = SINK_BENCH.format(load="VL p36 n_led_k 3")
+    head = "* covers: U1 Q1 R5\n"
+    net = _sink(tmp_path)
+    assert not _wiring(tmp_path, net, deck.replace(
+        head, head + "* load wiring: not needed: the LED plugs in directly\n"))
+    assert len(_wiring(tmp_path, net, deck.replace(
+        head, head + "* load wiring: not needed\n"))) == 1
+
+
+def test_a_load_on_the_board_is_silent(tmp_path):
+    assert not _wiring(tmp_path, _sink(tmp_path, connector=False),
+                       SINK_BENCH.format(load="VL p36 n_led_k 3"))
+
+
+def test_a_loop_no_bench_covers_is_left_to_the_due_check(tmp_path):
+    deck = SINK_BENCH.format(load="VL p36 n_led_k 3")
+    assert not _wiring(tmp_path, _sink(tmp_path),
+                       deck.replace("covers: U1 Q1 R5", "covers: R7"))
+
+
+def test_a_comparator_driving_a_switch_is_no_loop(tmp_path):
+    """The sense resistor goes to ground alone: nothing comes back."""
+    net = _sink(tmp_path)
+    net.write_text(net.read_text(encoding="utf-8").replace(
+        '(node (ref "U1") (pin "2") (pinfunction "-") (pintype "passive"))',
+        ""), encoding="utf-8")
+    net.write_text(net.read_text(encoding="utf-8").replace(
+        '(net (code "3") (name "/VSET") ',
+        '(net (code "3") (name "/VSET") (node (ref "U1") (pin "2") '
+        '(pinfunction "-") (pintype "passive")) '), encoding="utf-8")
+    assert not _wiring(tmp_path, net,
+                       SINK_BENCH.format(load="VL p36 n_led_k 3"))
+
+
+@pytest.mark.parametrize("held, nets", [
+    (False, ["/AMP_O"]),        # the load is the only feedback
+    (True, []),                 # R2 holds the output's voltage on the board
+])
+def test_an_op_amp_is_a_loop_when_its_load_is_the_feedback(
+        tmp_path, held, nets):
+    comps = {"U2": "OPA192", "R1": "1", "R2": "10k", "J2": "COIL"}
+    board = {"/IN": [("U2", "3", "+")],
+             "/SNS": [("U2", "2", "-"), ("R1", "1", ""), ("J2", "2", "")],
+             "/AMP_O": [("U2", "6", "OUT"), ("J2", "1", "")],
+             "GND": [("R1", "2", "")]}
+    if held:
+        board["/SNS"].append(("R2", "1", ""))
+        board["/AMP_O"].append(("R2", "2", ""))
+    got = _wiring(tmp_path, _netlist(tmp_path, comps, board),
+                  "drive\n* covers: U2\nXU2 in sns n_amp_o op\n.end\n")
+    assert [v["net"] for v in got] == nets
+
+
+def test_the_wiring_warning_never_fails_the_gate(tmp_path):
+    sims = tmp_path / "sims"
+    sims.mkdir()
+    (sims / "b.cir").write_text(
+        SINK_BENCH.format(load="VL p36 n_led_k 3"), encoding="utf-8")
+    rep = sim_due.check(_sink(tmp_path), sims)
+    assert {v["severity"] for v in rep["violations"]
+            if v["check"] == sim_due.WIRING} == {"warning"}
