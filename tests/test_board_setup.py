@@ -944,6 +944,18 @@ def _drc(cli, pcb, parity=False):
     return kc.run_drc(cli, pcb, parity=parity)
 
 
+def _all_but_usb_width(report):
+    """The violations left after usbbuck4's one true finding: its USB pair is
+    drawn 0.25 mm wide on F.Cu, and its 90 ohm target solves to 0.39 (#2107).
+    The golden is never built, so it keeps its tracks and the rule must see
+    them. With --pro the board is read, and the short tracks inside the
+    courtyards of J1, R3 and U1 are let off."""
+    usb = [v for v in report["violations"]
+           if "aiee_diff_w_USB_outer" in (v["msg"] or "")]
+    assert usb and all("actual 0.2500 mm" in v["msg"] for v in usb), usb
+    return [v for v in report["violations"] if v not in usb]
+
+
 def _rule_names(report):
     out = []
     for v in report["violations"]:
@@ -1461,7 +1473,7 @@ def test_rules_gen_clean_golden(cli, tmp_path):
         "--out", str(tmp_path / "r.json")])
     assert rc == 0
     rep = _drc(cli, pcb, parity=True)
-    assert rep["counts"]["total"] == 0, rep["violations"]
+    assert _all_but_usb_width(rep) == []
 
 
 @pytest.mark.smoke
@@ -2123,7 +2135,7 @@ def test_rules_gen_pro_write_keeps_board_clean(cli, tmp_path):
     # ... and the written floors still satisfy the fab profile
     assert fabfloors.check_pro(pro, _cap()) == []
     rep = _drc(cli, pcb, parity=True)
-    assert rep["counts"]["total"] == 0, rep["violations"]
+    assert _all_but_usb_width(rep) == []
 
 
 def test_board_init_retry_keeps_project_settings(tmp_path, monkeypatch):

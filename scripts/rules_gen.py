@@ -753,6 +753,10 @@ def diff_pair_rules(pairs: list[dict], stackup: dict, constraints: dict | None =
     A pair KiCad cannot pair by name (kicad_pairs: USB's _DP/_DM) also gets
     each gap's min as a clearance rule between its two nets, aiee_diff_clr_*
     (pair_clearance_rule): its diff_pair_gap rules never fire (#2047).
+    The outer width gets a track_width rule too, aiee_diff_w_*_outer, left out
+    in the same courtyards as the outer gap (#2107). intersectsCourtyard takes
+    in the whole track that touches the courtyard, so a run with no joint
+    between the pair's two parts is measured by check_diffpair only.
     gap_floor: (outer, inner) clearance no pair gap is drawn under."""
     rules: list[Rule] = []
     facts: list[dict] = []
@@ -786,6 +790,11 @@ def diff_pair_rules(pairs: list[dict], stackup: dict, constraints: dict | None =
                 f"aiee_diff_clr_{safe}", dp, lo, fan,
                 layer="outer" if inner else None,
                 neck_w=w * 0.9 if w + gap > NECK_PITCH_MM else None))
+        # the solved width on F.Cu and B.Cu (#2107): a pair drawn at another
+        # net's width there is off its impedance with DRC clean
+        rules.append(Rule(f"aiee_diff_w_{safe}_outer", "track_width",
+                          layer="outer", condition=_neckdown(cond, fan),
+                          extra=_width_window(w, floor)))
         layers: dict[str, dict] = {}
         for lname, geo in strip.items():
             try:

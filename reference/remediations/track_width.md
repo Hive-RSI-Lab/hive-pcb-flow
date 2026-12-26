@@ -26,6 +26,10 @@ check id - the board-setup floor (`.kicad_pro` `design_settings.rules.min_track_
 - Real but unfixable as a width: an `aiee_pwr_width_<NET>` floor can be geometrically unmeetable at a
   fine-pitch pad - 1.465 mm widest connectable track vs a 1.75 mm rule at a USB-C VBUS pad (LEARNINGS
   782). Ladder step 4.
+- Rule `aiee_diff_w_<PAIR>_outer`: the pair's solved impedance width on F.Cu/B.Cu, so the fix is the width
+  (step 3), not the rule. It is left out for a track that touches the courtyard of one of the pair's own
+  parts or a ball grid. That leaves out the whole track, so a straight run with no joint between two such
+  parts is not checked here; `check_diffpair` measures it.
 - Crumb: `items[0].msg` length far under the required width (lumina-carrier +12V, 0.1414 mm long at
   0.1298 mm wide, work/p7/drc_r1_new.json). Only sub-0.05 mm KRT crumbs delete safely (LEARNINGS 467).
 
