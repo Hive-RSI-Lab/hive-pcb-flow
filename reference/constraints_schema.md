@@ -939,6 +939,9 @@ Consumers per key (script -> phase):
     //        or the seed can leave it far from its chip (crystal_far). An
     //        anchor that is itself a member (Y1 here) takes no template: its
     //        members go beside its pads, each at the one it shares a net with
+    //        A regulator's feedback divider and feed-forward capacitor need
+    //        no group: the seed holds the R and C on its FB / ADJ / VSENSE
+    //        net at that pin. A group that names one of them wins
     "backside_decoupling": false,
     //        false keeps every decoupling cap on its IC's side (place_seed)
     "keepouts": [{"rect": [x1, y1, x2, y2], "side": "front",

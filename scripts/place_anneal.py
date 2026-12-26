@@ -312,6 +312,10 @@ def _inherit_slots(model: PlaceModel, cluster, decoupling, warnings,
                  for k in kept_shapes.get(fp.side, [])
                  if shape.intersects(k)):
             why = "collides inside its own cluster"
+        elif s.feedback and (placelib.feedback_dist(model, s) or 0.0) \
+                > placelib.FEEDBACK_NEAR_MM:  # nobody chose that spot
+            why = (f"is over {placelib.FEEDBACK_NEAR_MM:g} mm from "
+                   f"{s.target_pin[0]}'s feedback pin")
         else:
             for a in declared:
                 if s.ref not in (a.get("cap"), a.get("ic")):

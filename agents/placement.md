@@ -45,6 +45,9 @@ returns `status: checkpoint` (exit 1): the dead end goes to the owner.
   it, and it on its chip (`{"name": "xtal-u1", "anchor": "U1", "members":
   ["Y1"], "pin": "5"}`, the pin being one of the chip's oscillator pads).
   With only the first, the seed can leave it far from its chip.
+- A regulator's feedback divider and feed-forward capacitor go at its FB pin
+  by themselves (found by pin name: FB, ADJ, VSENSE). Name them in a group
+  with a `pin` when the symbol calls that pin something else.
 
 ## Stage 2 - anneal (default on; skip only for trivially small boards)
 Keep the start first, once: `scripts/state.py snapshot --workspace <ws> --label
