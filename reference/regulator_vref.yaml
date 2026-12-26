@@ -375,3 +375,13 @@ regulators:
       1646fb2e4f8cf8c2cbd93aaf22edad368571619ad062476deca8ee29f95c65d3.
       Re-read 2026-11-15.
     verified: true
+  - match: '^TPS6104[01](?!\d)'
+    vref: 1.233
+    tol: 0.0203
+    source: >-
+      TI SLVS413L (revised August 2026) p. 5, 5.5 Electrical Characteristics:
+      'VFB Feedback trip point voltage 1.8V <= VIN <= 6V 1.208 1.233 1.258 V'.
+      URL https://www.ti.com/lit/ds/symlink/tps61040.pdf sha256
+      279330d35424cc3bba166755f52de918d296eec19b290ad0f1e19e9161d3b11e.
+      Read 2026-12-26.
+    verified: true

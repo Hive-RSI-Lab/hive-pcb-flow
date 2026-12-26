@@ -1431,6 +1431,56 @@ def test_krt_finish_batches_keep_progress_and_skip_ripup():
                                     on_done=lambda: None)
 
 
+def test_krt_finish_s_runs_more_batches_and_the_warning_names_the_rest(
+        monkeypatch):
+    """#2100: 1 batch of 11 ran on a 248-net board, and nothing said so or
+    raised the cap. Planted: 250 s a batch, so 600 s runs 3 of 4 (the third
+    starts with 100 s left) and 1200 s runs all; the warning has the count
+    and the flag. Quiet twins: all ran, no pass, another fault."""
+    nets = [f"/N{i}" for i in range(48)]
+    now = [0.0]
+    monkeypatch.setattr(route_auto.time, "monotonic", lambda: now[0])
+
+    def one(extra, t):
+        now[0] += 250
+    said = {}
+    for limit in (600, 1200):
+        ran = route_auto._krt_run_batches(
+            one, route_auto._krt_batches(nets), [], {}, limit,
+            on_done=lambda: None)
+        said[limit] = (ran["done"], route_auto._krt_time_warning(
+            {"nets": nets, "batches": ran}, limit))
+    assert said[1200] == (4, None)
+    assert said[600] == (3, "the KRT finish ran out of time after 3 of 4 "
+                         "batch(es): 1 batch(es), 12 of 48 nets, left out; "
+                         "--krt-finish-s gives it more than 600 s")
+    first = route_auto._krt_time_warning(
+        {"nets": nets, "error": "KRT route.py timed out after 600s"}, 600)
+    assert "0 of 4 batch(es)" in first and "48 of 48 nets" in first
+    for quiet in (None, {}, {"nets": nets, "error": "KRT crashed"}):
+        assert route_auto._krt_time_warning(quiet, 600) is None
+
+
+def test_krt_finish_s_must_be_positive(tmp_path):
+    with pytest.raises(CheckError, match="--no-krt-finish"):
+        route_auto.run(["--pcb", str(tmp_path / "b.kicad_pcb"),
+                        "--krt-finish-s", "0"])
+
+
+def test_nets_a_maze_round_left_out_are_named_unless_joined_later():
+    """#2100: round 1 drops /A and /B, the no-rip retry joins /A."""
+    def drc(*nets):
+        return {"violations": [{"source": "unconnected", "net": n,
+                                "items": [{}, {}]} for n in nets]}
+    out = iter([{"kept": True, "drc": drc("/A", "/B"),
+                 "dropped_nets": ["/A", "/B"],
+                 "rip_split_undone": {"/B": [0, 1]}},
+                {"kept": True, "drc": drc("/B")}, {"kept": False}])
+    facts, _ = route_auto._maze_rounds(lambda *a: next(out),
+                                       drc("/A", "/B", "/C"))
+    assert facts["dropped_nets"] == ["/B"]
+
+
 def test_maze_retries_stop_at_the_finish_deadline():
     """linux-computer: the maze finish ran its rip round, the no-rip retry
     and the wide-rip round, 35 min each, with no deadline. Planted: past

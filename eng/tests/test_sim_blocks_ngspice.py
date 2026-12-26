@@ -75,6 +75,25 @@ def test_a_buck_in_another_mode_reads_its_steady_state_alone():
     assert cot["status"] == "reported" and len(cot["not_checked"]) == 3
 
 
+def test_a_chip_without_a_clock_gets_its_output_voltage_alone():
+    """PFM: ripple, inductor peak and the load it can carry come from the
+    chip's own pulses. The averaged model has none, so it gives no number."""
+    out = run("regulator", {"topology": "boost", "vin": 5, "vout": 11.9,
+                            "vref": 1.233, "rtop": 86.6e3, "rbot": 10e3,
+                            "iout": 0.05, "l": 22e-6, "cout": 10e-6,
+                            "fsw": 5e5, "isat": 0.1, "control": "PFM"})
+    n = out["nominal"]
+    assert n["vout_ss"] == pytest.approx(11.9, rel=0.01)
+    assert not {"ripple", "il_pk", "step_dip", "step_ovs", "loop_pm_deg",
+                "vout_su_max"} & (set(n) | set(out["spread"]))
+    # an inductor far too small for its chip is not passed or failed on it
+    assert {c["measure"] for c in out["checks"]} == {"vout_ss", "t_start"}
+    assert [x["what"] for x in out["not_checked"]] == [
+        "load step", "loop", "start-up overshoot", "output ripple",
+        "inductor peak current", "output at full load"]
+    assert all("PFM" in x["why"] for x in out["not_checked"])
+
+
 def test_tvs_clamps_a_surge():
     out = run("protect", {
         "line": "VBUS_IN", "temps": [25],
@@ -139,6 +158,57 @@ def test_a_linear_rail_draws_its_output_current():
     # overlap at t = 8 to 10 ms: 1 A + 1 A, against 1 A + 0.2 A by power
     assert linear["iin_pk"] == pytest.approx(2.0, rel=0.03)
     assert power["iin_pk"] == pytest.approx(1.2, rel=0.05)
+
+
+def _boosted(boost=None, order=None, **en):
+    """5 V from 12 V in, and a 12 V rail made from the 5 V."""
+    top = {"name": "+12V", "vout": 12.0, "input": "+5V", "iout": 0.02,
+           "tss": 1e-3, "pg_delay": 0, "en": {"delay": 1e-3, **en}}
+    if boost:
+        top["boost"] = boost
+    return run("sequence", {"vin": 12.0, **({"order": order} if order else {}),
+                            "rails": [{"name": "+5V", "vout": 5.0, "tss": 2e-3,
+                                       "pg_delay": 0, "en": {"delay": 0}},
+                                      top]})
+
+
+def test_a_boost_rail_comes_up_above_its_input():
+    """Every rail was held under its input, so a board's 12 V boost from 5 V
+    "never reached power good"."""
+    out = _boosted("sync")
+    n = out["nominal"]
+    assert out["status"] == "pass"
+    # its input is up, then its 1 ms delay, then its ramp
+    assert n["_12v_t10"] > n["_5v_t90"]
+    assert n["_12v_rise"] == pytest.approx(0.8e-3, rel=0.05)
+    assert any("+12V" in x and "cut off from its input" in x
+               for x in out["assumed"])
+    # a step-down rail still cannot pass its input
+    assert _boosted()["nominal"].get("_12v_tpg") is None
+    with pytest.raises(ValueError, match="boost 'yes'"):
+        _boosted("yes")
+
+
+def test_a_boost_with_its_own_diode_follows_its_input_before_it_starts():
+    """The inductor and the diode join input and output, so the rail is up at
+    the input less a diode before the chip is enabled."""
+    n = _boosted("diode", delay=5e-3)["nominal"]
+    assert n["_12v_t10"] < n["_5v_t90"] < n["_12v_t90"]
+    # 4.7 V is there from the start, so the ramp shows from there up only
+    assert n["_12v_t90"] == pytest.approx(
+        _boosted("sync", delay=5e-3)["nominal"]["_12v_t90"], rel=0.01)
+
+
+def test_no_enable_delay_moves_the_start_of_a_boost_with_a_diode():
+    """Its first volts come through the diode: a delay on its own enable
+    cannot open the gap, so the missing one does not decide it."""
+    order = [["+5V", "+12V"]]
+    d = _boosted("diode", order, delay=None)
+    assert "missing_inputs" not in d and not d.get("undecided")
+    assert d["status"] == "finding" and [
+        c["measure"] for c in d["checks"] if not c["ok"]] == ["gap__5v__12v"]
+    s = _boosted("sync", order, delay=None)
+    assert s["missing_inputs"][0]["effects"]["gap__5v__12v"] == "low"
 
 
 RC = "* rc\nV1 a 0 PULSE(0 1 0 1n 1n 1 2)\nR1 a b 1k\nC1 b 0 1u\n"

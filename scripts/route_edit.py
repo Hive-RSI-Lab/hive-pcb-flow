@@ -1007,8 +1007,14 @@ def _verify(staged: Path, ops: list[dict]) -> list[str]:
                     and ("top" not in op or {op["top"], op["bot"]}
                          == {v.layers[0], v.layers[-1]})]
             if not hits:
+                # say what is there instead: the cause was never found (#2100)
+                near = [f"{v.net or 'no net'} {v.kind} {v.diameter:g}/"
+                        f"{v.drill:g}" for v in bg.vias_of()
+                        if _close(want, v.at)]
                 problems.append(f"ops[{i}]: via at {want} ({op['net']}) "
-                                "not in saved board")
+                                "not in saved board"
+                                + (f", there: {', '.join(near)}" if near
+                                   else ", no via there"))
             elif "teardrops" in op and not any(
                     tdl.same_params(op["teardrops"], drops.get(v.uuid))
                     for v in hits):

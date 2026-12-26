@@ -104,7 +104,8 @@ default there, and pinning it is part of your job. Start with `undecided`:
 those are the verdicts a missing input could turn over (a load step's edge,
 an LDO's loop bandwidth, a converter's enable delay). Then `not_checked`:
 what the bench has no model for, such as the load step of a buck that isn't
-peak current mode. Nothing in the report covers those, so take them from the
+peak current mode, or the ripple, inductor peak and most load of a chip without a
+clock (PFM). Nothing in the report covers those, so take them from the
 datasheet's own plot or put them on the bring-up list. A converter with no row in
 `reference/converter_control.yaml` starts in a made-up 1 ms: add its row from
 the datasheet. If the sheet's block diagram draws the control loop with its values,

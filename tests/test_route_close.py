@@ -552,3 +552,14 @@ def test_live_without_the_group_step_c_stays_open(kicad, tmp_path,
     f = _live_close(tmp_path)
     assert f["grouped"] == 0
     assert set(f["open_by_net"]) & {"A", "B", "C"}
+
+
+def test_joins_left_out_of_a_kept_pass_count_as_failed():
+    """#2100: route_finish keeps a pass without the joins that ended with a
+    new error or couldn't be placed. Neither may be tried every round."""
+    conns = [{"net": n, "status": st} for n, st in (
+        ("A", "routed"), ("B", "dropped"), ("C", "not_placed"))]
+    seen = rc.read_chunk({"kept": True, "passes": [
+        {"kept": True, "connections": conns, "unconnected_after": 2}]})
+    assert [c["net"] for c in seen["routed"]] == ["A"]
+    assert [c["net"] for c in seen["failed"]] == ["B", "C"]

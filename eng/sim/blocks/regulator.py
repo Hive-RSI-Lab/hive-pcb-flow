@@ -54,7 +54,9 @@ p keys (SI units; * = required):
                 this block models, taken when absent). Any other name
                 ("D-CAP2", "constant on-time") gets start-up, steady volts and
                 ripple from a stand-in loop, and its load step, loop and
-                start-up overshoot are left out and listed in "not_checked"
+                start-up overshoot are left out and listed in "not_checked".
+                "PFM" (no clock, pulses of one peak current) gets start-up and
+                the steady volts at light load alone
     tss, uvlo, vin_ramp, en_delay   start-up timing
     isat        inductor saturation current: bounds the start-up peak
     pm_min (45), step_dv (0.05), overshoot (0.05), settle_band (0.01)
@@ -68,7 +70,8 @@ the full-load level it settles to, a fraction of vout), vout_ovs / step_ovs
 at iout, a fraction of vout, without switching spikes), loop_fc_hz,
 loop_pm_deg, loop_gm_db. With another "control" there is no vout_su_max, no
 vout_dip / vout_ovs / step_* / ts_step and no loop_*, and il_pk is over
-start-up and the settled full load, not the step. Step bounds are deltas, so
+start-up and the settled full load, not the step; with "PFM" there is no
+ripple, il_pk, vout_hi or load_reg either. Step bounds are deltas, so
 load regulation and reference error are not counted twice.
 """
 from __future__ import annotations
@@ -117,6 +120,20 @@ _SHEET_LOOP = ("the loop is the one the chip's data sheet draws, and no "
                "measure the loop")
 # the control mode the switcher model has
 PEAK = "peak current"
+# no clock: a pulse whenever the output sags, each up to one peak current
+# (TPS61040). The averaged block needs a switching frequency, so all that
+# hangs on one is left out for such a chip.
+PFM = "PFM"
+_NO_CLOCK = {
+    "output ripple": "its pulses come as the load needs them, so the "
+                     "data sheet's ripple plot is the one to use",
+    "inductor peak current": "the chip's own current limit sets it, plus what "
+                             "the input adds while it turns off; hold the "
+                             "inductor's saturation current above that",
+    "output at full load": "the most load it can carry comes from its peak "
+                           "current, inductor and off time: use the "
+                           "maximum-load formula in the data sheet",
+}
 # what a switcher in another mode gets no number for
 _LOOP_SETS = ("vout_su_max", "step_dip", "step_ovs", "loop_pm_deg")
 # what an output capacitor's ESR moves
@@ -301,6 +318,11 @@ Bload out 0 I=V(ild)*max(0, min(1, V(out)/{0.5*vout}))
 .meas tran vout_ss AVG v(out) FROM={tstep-0.25*thold} TO={tstep}
 .meas tran t_90 WHEN v(out)={0.9*vout} RISE=1
 .meas tran iin_pk MAX v(iin) FROM=0 TO={tstep}
+"""
+
+# what full load decides: not for a chip without a clock, whose most load is
+# its peak current and off time, which the block does not have
+_TRAN_FULL = """
 .meas tran vout_hi AVG v(out) FROM={tstep2-0.25*thold} TO={tstep2}
 """
 
@@ -370,6 +392,7 @@ def bench(p: dict) -> dict:
     # a control mode the block does not have, else None
     other = p.get("control") if top != "ldo" else None
     other = None if other == PEAK else other
+    no_clock = other == PFM
     models = [{"ref": p.get("ref", ""), "mpn": p.get("mpn", ""),
                "source": "generic",
                "model": "output-pole LDO" if top == "ldo"
@@ -407,9 +430,11 @@ def bench(p: dict) -> dict:
             dl = Defaults(p)
             d.assumed.append(
                 f"{other} control: the block has no such mode. A stand-in "
-                "loop holds the rail for start-up, steady volts and ripple; "
-                "the load step, the loop and the start-up overshoot are not "
-                "checked")
+                "loop holds the rail for start-up" + (
+                    " and the steady volts at light load; nothing else is "
+                    "checked" if no_clock else
+                    ", steady volts and ripple; the load step, the loop and "
+                    "the start-up overshoot are not checked"))
         gm = dl.get("gm", 200e-6, "error amp gm, generic")
         ri = dl.get("ri", 1.0 / ilim, "comp 1 V at the current limit")
         duty = vout / vin if top == "buck" else 1 - vin / vout
@@ -556,7 +581,8 @@ def bench(p: dict) -> dict:
         {"measure": "t_start", "min": 0, "why": "the rail comes up"},
     ]
     if other:
-        bounds = [b for b in bounds if b["measure"] not in _LOOP_SETS]
+        bounds = [b for b in bounds if b["measure"] not in _LOOP_SETS
+                  and not (no_clock and b["measure"] == "vout_hi")]
     sheet = p.get("step_sheet") or {}
     for b in bounds:
         b["why"] += _MARGIN.get((top, b["measure"]), "")
@@ -586,7 +612,7 @@ def bench(p: dict) -> dict:
             b["report"] = b["no_pass"] = (
                 f"the ESR of {p['esr_unknown']} is not known ({esr:.3g} ohm "
                 "stands in): give the data sheet's")
-    if p.get("isat"):
+    if p.get("isat") and not no_clock:
         bounds.append({"measure": "il_pk", "max": p["isat"],
                        "why": "inductor peak under its saturation current"
                        + (" at start-up and full load, not in the step"
@@ -596,22 +622,25 @@ def bench(p: dict) -> dict:
                        "why": "start-up time"})
     post_tran = [
         {"expr": "t_90 - (vin_ramp*min(1, uvlo/vin) + en_delay)",
-         "name": "t_start"},
-        {"expr": "(vout_ss - vout_hi) / vout", "name": "load_reg"}]
-    if other:
+         "name": "t_start"}]
+    if not no_clock:
+        post_tran.append({"expr": "(vout_ss - vout_hi) / vout",
+                          "name": "load_reg"})
+    if other and not no_clock:
         post_tran.append({"expr": "max(il_up, il_full)", "name": "il_pk"})
-    else:
+    elif not other:
         post_tran += [
             {"expr": "(vout_hi - vout_dip) / vout", "name": "step_dip"},
             {"expr": "(vout_ovs - vout_ss) / vout", "name": "step_ovs"},
             {"settle": {"vector": "v(out)", "final": "vout_hi",
                         "band": f"{band}*vout", "t0": "tstep",
                         "t1": "tstep2"}, "name": "ts_step"}]
-    if top != "ldo":
+    if top != "ldo" and not no_clock:
         post_tran.append({"ripple": top, "name": "ripple"})
     analyses = [
         {"name": "tran", "deck": body_dut + _TRAN
-         + (_TRAN_STAND_IN if other else _TRAN_LOOP),
+         + ("" if no_clock else _TRAN_FULL
+            + (_TRAN_STAND_IN if other else _TRAN_LOOP)),
          "vectors": ["time", "v(out)"], "post": post_tran, "timeout": 60}]
     if not other:
         analyses.append(
@@ -622,6 +651,10 @@ def bench(p: dict) -> dict:
     why = f"not checked, the block has no such mode ({other})"
     whys = {"load step": "; ".join(
         [why, *(f"{m[5:]}: {w}" for m, w in sheet.items())])}
+    unchecked = ["load step", "loop", "start-up overshoot"]
+    if no_clock:
+        unchecked += _NO_CLOCK
+        whys.update({w: f"{why}: {say}" for w, say in _NO_CLOCK.items()})
     return {
         "id": p.get("id", f"{p.get('ref', 'U?')}:regulator"),
         "kind": "regulator",
@@ -630,6 +663,6 @@ def bench(p: dict) -> dict:
         "tolerance": p.get("tolerance", {"analysis": "wca"}),
         "bounds": bounds, "models": models, "assumed": d.assumed,
         "missing": missing,
-        **({"not_checked": [{"what": w, "why": whys.get(w, why)} for w in (
-            "load step", "loop", "start-up overshoot")]} if other else {}),
+        **({"not_checked": [{"what": w, "why": whys.get(w, why)}
+                            for w in unchecked]} if other else {}),
     }
