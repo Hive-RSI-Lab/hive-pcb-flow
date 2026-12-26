@@ -481,3 +481,67 @@ def test_the_power_flags_go_beside_a_row_when_that_saves_a_paper_size(tmp_path):
     for lines, moved in ((36, False), (44, True)):       # with the flags at the foot, 44 lines need an A3 page
         plan = _load(tmp_path, PLAN.replace("The part drops 1.7 V.", "x\\n" * lines))
         assert (plan.paper, plan.order == [["reg", ("div", "flags")]], plan.lint()) == ("A4", moved, [])
+
+
+def test_hidden_pins_stacked_on_one_that_shows_share_its_net(tmp_path):
+    s = schlib.Sheet("hid")
+    s.add_component("Connector_Generic:Conn_01x04", "J1", "chip", (76.2, 76.2))
+    s.wire_pins("J1", {"1": "SIG", "2": "GND", "3": "GND", "4": "OUT"})
+    s.power_flag("GND", (25.4, 127.0), sym="power:GND")
+    sheet = sd.load(s.save(tmp_path, readable=False), _plan(tmp_path, "def draw(p):\n    p.section('x', '1  Chip').ic('J1', (0, 0), left='1 2 3', right='4')\n")).sheet
+    j = next(x for x in sheet.syms if x.ref == "J1")
+    show, hid = (next(p for p in j.pins if p.num == n) for n in "23")
+    hid.hidden, hid.lx, hid.ly = True, show.lx, show.ly
+    net = sheet.pin_net.pop((j.key(), "3"))
+    net.pins.remove((j, hid))
+    plan = sd.Plan(sheet)
+    assert plan.net_of(j, hid) is net and net.pins.count((j, hid)) == 1
+    sd.Plan(sheet)                               # a second plan adds nothing
+    assert net.pins.count((j, hid)) == 1
+
+
+def test_a_name_below_a_point_turns_the_way_the_plan_says(tmp_path):
+    body = """    r = s.put("R9", (0, 0), pin="GND")
+    s.label(r.end, "down", turn="{}")
+"""
+    ends = []
+    for way in ("left", "right"):
+        (tmp_path / way).mkdir()
+        plan = _spares(tmp_path / way, body.format(way), R9=("Device:R", "1k", {"1": "SIG", "2": "GND"}))
+        sec = plan.sections["x"]
+        ends.append(sec.labels[0]["c"][0] - sd.cell(sec.parts[0].end)[0])
+    assert ends[0] < 0 < ends[1]
+
+
+def test_step_boxes_hold_titles_and_words_of_two_lines(tmp_path):
+    plan = _spares(tmp_path, """    s.put("R9", (0, 0))
+    s.flow([("Battery\\nor USB", "3 V\\nto 5 V"), "Out"], at=(10, 0))
+""", R9=("Device:R", "1k", {"1": "SIG", "2": "GND"}))
+    sec = plan.sections["x"]
+    (_r, (_x0, y0), (_x1, y1), *_), *_more = [g for g in sec.shapes if g[0] == "rect"]
+    lines = [t for t in sec.texts if t["s"] in ("Battery\nor USB", "3 V\nto 5 V", "Out")]
+    assert len(lines) == 3 and all(y0 < t["y"] and t["y"] + sd.text_h(t["s"]) < y1 for t in lines)
+    head, words = lines[:2]
+    assert head["y"] + sd.text_h(head["s"]) < words["y"]
+
+
+def test_a_clamp_between_the_rails_lets_the_signal_wire_run_through(tmp_path):
+    plan = _spares(tmp_path, """    r = s.put("R9", (0, 0), "right", pin="IN")
+    d = s.put("D9", (6, 0), kind="clamp", pins="3 2 1")
+    s.wire(r.end, d["3"])
+    s.label(s.wire(d["3"], (10, 0)), "right")
+""", R9=("Device:R", "1k", {"1": "IN", "2": "SIG"}),
+         D9=("Connector_Generic:Conn_01x03", "BAV199", {"1": "GND", "2": "+3V3", "3": "SIG"}))
+    d = next(pl for pl in plan.sections["x"].parts if pl.sym.ref == "D9")
+    assert d["2"].y < d["3"].y < d["1"].y        # cathode to the supply on top, anode to ground below
+    assert not [m for m in plan.lint() if "D9" in m]
+    with pytest.raises(sd.PlanError, match="needs pins="):
+        _spares(tmp_path, '    s.put("D9", (0, 0), kind="clamp")\n',
+                D9=("Connector_Generic:Conn_01x03", "BAV199", {"1": "GND", "2": "+3V3", "3": "SIG"}))
+
+
+def test_a_shunt_reference_takes_its_pins_in_order(tmp_path):
+    plan = _spares(tmp_path, """    s.put("U9", (0, 0), kind="shunt", pins="1 2 3", pin="VREF")
+""", U9=("Connector_Generic:Conn_01x03", "TLV431", {"1": "FB", "2": "VREF", "3": "GND"}))
+    u = plan.sections["x"].parts[0]
+    assert u["2"].y < u["1"].y < u["3"].y and u["1"].x < u["2"].x

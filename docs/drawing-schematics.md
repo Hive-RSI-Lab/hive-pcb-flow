@@ -99,21 +99,22 @@ Each section has its own origin, and its box is fitted round what you draw.
 You never say what connects to what. Each pin's net comes from the sheet, and a
 wire between two different nets is an error. A pin the plan leaves open gets its
 power symbol, its net name or its no-connect by itself, so start with the parts
-and add wires where they help.
+and add wires where they help. A pin the symbol hides under another pin joins that
+pin's net.
 
 | Call | What it does |
 |---|---|
 | `p.section(key, title, purpose)` | a box; returns `s` |
 | `p.about(title)` | the box along the foot of the page |
-| `p.rows([a, b], [c, (d, e)])` | the boxes on the page: rows, `( )` stacks, `[ ]` inside a stack is a row. A stack ends level with its neighbour only if each box grows 12 mm or less, and a box reaches the end of its row only if it nearly does already: put small boxes in a stack beside a tall one |
+| `p.rows([a, b], [c, (d, e)])` | the boxes on the page: rows, `( )` stacks, `[ ]` inside a stack is a row. A stack ends level with its neighbour only if each box grows 12 mm or less, and a box reaches the end of its row only if it nearly does already: put small boxes in a stack beside a tall one. `"flags"` in a row places the power flags box, which else goes at the foot |
 | `s.ic(ref, at, left=, right=, top=, bottom=, w=, h=, says=)` | a chip or connector as a box. Pins by number or name, `-` is a gap. A name takes every pin called that. Call it again with the same ref, here or in another section, for the rest of a big chip. `says={"1": "5 V in"}` writes what a pin is for inside the box. Its pins get longer when a number is, like H10 or A4-B9 |
-| `s.put(ref, at, dir)` | a part with a usual symbol: R, C, L, diode, LED, transistor, crystal, switch, test point. The pin on `at`'s net lands there, `dir` is where it goes. `pin=` picks the pin, `kind=` the symbol, `text=` the side of the name, `flip=` puts a transistor's gate on the right, `half="2 6 1"` draws one of a pair (gate or base, drain or collector, source or emitter). A MOSFET with a source pin of its own for the gate drive gets that pin under the gate. A diode whose symbol only numbers its pins needs `anode="2"`, or once for the page `p.anodes(D1="2")`, which `bank` and `chain` follow too: read it from the datasheet. A surge diode like SMBJ15A is drawn one-way, SMBJ15CA two-way |
+| `s.put(ref, at, dir)` | a part with a usual symbol: R, C, L, diode, LED, transistor, crystal, switch, test point. The pin on `at`'s net lands there, `dir` is where it goes. `pin=` picks the pin, `kind=` the symbol, `text=` the side of the name, `flip=` puts a transistor's gate on the right, `half="2 6 1"` draws one of a pair (gate or base, drain or collector, source or emitter). A MOSFET with a source pin of its own for the gate drive gets that pin under the gate. A diode whose symbol only numbers its pins needs `anode="2"`, or once for the page `p.anodes(D1="2")`, which `bank` and `chain` follow too: read it from the datasheet. A surge diode like SMBJ15A is drawn one-way, SMBJ15CA two-way. A crystal with two case pins is drawn as a crystal in its case. `kind="clamp", pins="3 2 1"` is a dual diode between two rails: middle, top cathode, bottom anode. The signal's wire can run straight through it. `kind="shunt", pins="1 2 3"` is a TLV431: REF, cathode, anode |
 | `s.chain(at, refs, dir, gap=)` | parts in series. Give a gap of 2 where the point between them needs its name |
 | `s.bank(at, refs)` | parts side by side between the same two nets |
 | `s.mark(ref, at)` | a mounting hole or fiducial. A hole that joins a net gets a pin at the bottom: `s.power(s.mark("H1", (0, 0)).start)` |
 | `s.sheet(name, at, title=, says=, left=, right=)` | the box of another sheet |
 | `s.wire(a, b, ...)` | level first, then upright; `route="vh"` the other way. Returns the last point |
-| `s.label(at, side)`, `s.power(at)`, `s.name(at)` | a net's name on a stub, its power symbol, its name on the wire |
+| `s.label(at, side)`, `s.power(at)`, `s.name(at)` | a net's name on a stub, its power symbol, its name on the wire. A name above or below its point runs to the right; `turn="left"` runs it the other way |
 | field `Variant` = `DNP` on a part | drawn with a red cross; say in a note why the place is there |
 | `s.note(text, title=, side=)`, `s.text(at, text)` | words under or beside the drawing, or at a point |
 | `s.table(rows)`, `s.plot(curves, x=, y=, points=)`, `s.flow(steps)` | a table, a line graph, boxes with arrows |
