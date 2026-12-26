@@ -35,7 +35,7 @@ drawn from a plan alone.
 ## What good looks like
 
 - **One section, one job.** 3 to 12 parts, numbered in the order the power or the
-  signal flows: "1  USB power in", "2  Battery charger". A title says what the
+  signal flows, which is also the order on the page: "1  USB power in", "2  Battery charger". A title says what the
   section is, not the part number. Under it, one plain line on what it does.
 - **Reads left to right.** Inputs on the left of a chip, outputs on the right,
   supply on top, ground at the bottom. Leave a gap (`-`) between groups of pins.
@@ -49,16 +49,26 @@ drawn from a plan alone.
   voltage, a filter's response, what each header pin is for. Not for decoration.
 - **Plain words.** Write for somebody clever who doesn't know this board. Don't
   put review history, ticket numbers or "see above" on the page.
-- **True.** Take each number from the board's own files or the datasheet, or work
+- **The real symbol.** A diode, switch or transistor is drawn with `put`, never as
+  a box from `ic`: the lint names each. A pair in one package is two calls with
+  `half=`. A connector says what each pin is for, with `says=`.
+- **True.** Work every sum out again from the values drawn, and put the sum on the
+  page. Don't copy it from `decisions.md`: one there left out a resistor and was
+  1 V wrong. When a number comes from off the page, say where. Take each number from the board's own files or the datasheet, or work
   it out from the values drawn. Say "assumed" or "about" when it is. Leave out
   what you can't back.
-- **A first page that explains the board**, when there are several sheets: the
+- **One page if it fits on A3.** A first page that explains the board is for one
+  with about 60 parts or more: the
   sheet boxes placed in the order of the flow, and `about()` with `flow()`.
 - A4 when it is easy to read there, A3 when not. Two calm pages beat one full one,
   but the tool can't move parts between sheets: that is the generator's job.
   The sections, title and title block have 266 x 179 mm on A4 and 389 x 266 mm on
   A3. When the report's `fits` says "A3 if it were 6 mm shorter", tighten the
   plan (a note beside instead of below, a smaller gap), don't take the bigger page.
+  `fits` also says when the bottom quarter or more of a page is empty. `boxes_mm`
+  gives the size each section needs, to plan the rows with.
+- **Look early.** `--draft --out-dir DIR --png` draws what is placed so far and
+  lists everything still missing under `draft`.
 - **A red cross is a part nobody fits.** KiCad draws it. Say what it is in the
   section's `says`: "A red cross is a bare pad."
 
@@ -95,9 +105,9 @@ and add wires where they help.
 |---|---|
 | `p.section(key, title, purpose)` | a box; returns `s` |
 | `p.about(title)` | the box along the foot of the page |
-| `p.rows([a, b], [c, (d, e)])` | the boxes on the page: rows, `( )` stacks, `[ ]` inside a stack is a row. A stack ends level with its neighbour only if each box grows 12 mm or less |
-| `s.ic(ref, at, left=, right=, top=, bottom=, w=, h=)` | a chip or connector as a box. Pins by number or name, `-` is a gap. A name takes every pin called that. Call it again with the same ref, here or in another section, for the rest of a big chip. Its pins get longer when a number is, like H10 or A4-B9 |
-| `s.put(ref, at, dir)` | a part with a usual symbol: R, C, L, diode, LED, transistor, crystal, switch, test point. The pin on `at`'s net lands there, `dir` is where it goes. `pin=` picks the pin, `kind=` the symbol, `text=` the side of the name, `flip=` puts a transistor's gate on the right |
+| `p.rows([a, b], [c, (d, e)])` | the boxes on the page: rows, `( )` stacks, `[ ]` inside a stack is a row. A stack ends level with its neighbour only if each box grows 12 mm or less, and a box reaches the end of its row only if it nearly does already: put small boxes in a stack beside a tall one |
+| `s.ic(ref, at, left=, right=, top=, bottom=, w=, h=, says=)` | a chip or connector as a box. Pins by number or name, `-` is a gap. A name takes every pin called that. Call it again with the same ref, here or in another section, for the rest of a big chip. `says={"1": "5 V in"}` writes what a pin is for inside the box. Its pins get longer when a number is, like H10 or A4-B9 |
+| `s.put(ref, at, dir)` | a part with a usual symbol: R, C, L, diode, LED, transistor, crystal, switch, test point. The pin on `at`'s net lands there, `dir` is where it goes. `pin=` picks the pin, `kind=` the symbol, `text=` the side of the name, `flip=` puts a transistor's gate on the right, `half="2 6 1"` draws one of a pair (gate or base, drain or collector, source or emitter) |
 | `s.chain(at, refs, dir, gap=)` | parts in series. Give a gap of 2 where the point between them needs its name |
 | `s.bank(at, refs)` | parts side by side between the same two nets |
 | `s.mark(ref, at)` | a mounting hole or fiducial |
