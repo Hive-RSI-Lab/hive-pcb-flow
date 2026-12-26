@@ -424,6 +424,9 @@ What moved where:
   (`tests/test_order_quote_standard.py`).
 - `scripts/cpl_render.py`: the pin 1 outline is drawn over the part, not under
   it (`tests/test_cpl_verify.py`).
+- `scripts/cpl_verify.py`: a diagonal no longer than its own line width is the
+  joint of two outline strokes, not a pin-1 chamfer
+  (`tests/test_cpl_verify.py`).
 - `scripts/check_return_path.py`: a stripline with a plane on one side returns
   on that plane; the signal layer on its other side is not a missing reference
   (`tests/test_t2_returnpath.py`).

@@ -32,4 +32,4 @@
 
 Agreement with the CPL follows from the rotation check: that check proves the CPL puts the part's pin 1 on board pad 1, and this one puts the mark at the same pad.
 
-**Not read:** text such as a "1" beside the pin, marks drawn on the board rather than in the footprint, and a long outline stroke beside pin 1 (these warn as no mark). 2-pad polar parts aren't covered.
+**Not read:** text such as a "1" beside the pin, marks drawn on the board rather than in the footprint, a long outline stroke beside pin 1, and a diagonal no longer than its own line width, which only joins two outline strokes (these warn as no mark). 2-pad polar parts aren't covered.
