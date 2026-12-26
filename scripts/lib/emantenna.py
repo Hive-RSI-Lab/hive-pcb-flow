@@ -915,7 +915,8 @@ def palace_patch(work, W=38.0, L=29.5, h=1.6, er=4.4, G=70.0, A=40.0, *, lc=1.6,
            "Boundaries": {"PEC": {"Attributes": [3]}, "Absorbing": {"Attributes": [4], "Order": 1}},
            "Solver": {"Order": order,
                       "Eigenmode": {"Target": target_ghz, "N": n, "Save": 0, "Tol": 1e-6},
-                      "Linear": {"Type": "Default", "KSPType": "GMRES", "Tol": 1e-8, "MaxIts": 400}}}
+                      "Linear": {"Type": "Default", "KSPType": "GMRES", "Tol": 1e-8, "MaxIts": 400,
+                                 **em.PALACE_NO_ESTIMATE}}}
     (work / "cfg.json").write_text(_json.dumps(cfg, indent=1))
     t0 = time.time()
     r = solvers.run("palace", ["cfg.json"], cwd=work, timeout=timeout)

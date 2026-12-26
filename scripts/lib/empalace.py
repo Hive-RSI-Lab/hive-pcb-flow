@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from . import emboard as eb
+from . import emsolve as em
 from . import solvers
 
 MESH_SCRIPT = Path(__file__).with_name("empalace_mesh.py")
@@ -212,7 +213,8 @@ def config(attrs, spec, plist, excite, freqs, order=2, tol=1e-3, solver_tol=1e-6
             "Solver": {"Order": order,
                        "Driven": {"Samples": [{"Type": "Point", "Freq": [round(f / 1e9, 9) for f in freqs]}],
                                   "AdaptiveTol": tol, "SaveStep": 0},
-                       "Linear": {"Type": "Default", "KSPType": "GMRES", "Tol": solver_tol, "MaxIts": 500}}}
+                       "Linear": {"Type": "Default", "KSPType": "GMRES", "Tol": solver_tol, "MaxIts": 500,
+                                  **em.PALACE_NO_ESTIMATE}}}
 
 
 # ================================================================ compare

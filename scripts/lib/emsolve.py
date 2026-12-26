@@ -696,6 +696,13 @@ def box_mesh_geo(a: float, b: float, d: float, size: float, order: int = 1) -> s
             f"Mesh.ElementOrder = {order};\nMesh.MshFileVersion = 2.2;\n")
 
 
+# Palace's error estimate steers its own mesh refinement, which no case here
+# asks for, and on a big case it took half the run. Palace has no switch for
+# it, so every "Linear" block carries this: one step, any tolerance. The fields
+# and S are solved before it. error-indicators.csv is then meaningless.
+PALACE_NO_ESTIMATE = {"EstimatorTol": 1.0, "EstimatorMaxIts": 1}
+
+
 def palace_eigen_config(mesh: str, n: int, target_ghz: float,
                         eps_r: float = 1.0, order: int = 2) -> dict:
     return {
@@ -707,7 +714,7 @@ def palace_eigen_config(mesh: str, n: int, target_ghz: float,
         "Solver": {"Order": order,
                    "Eigenmode": {"N": n, "Tol": 1e-8, "Target": target_ghz, "Save": 0},
                    "Linear": {"Type": "Default", "KSPType": "GMRES", "Tol": 1e-8,
-                              "MaxIts": 500}},
+                              "MaxIts": 500, **PALACE_NO_ESTIMATE}},
     }
 
 

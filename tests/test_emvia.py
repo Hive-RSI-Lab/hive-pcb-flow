@@ -459,6 +459,15 @@ def test_palace_config_magnetic_end_walls_and_port_directions():
     assert [m["Permittivity"] for m in c["Domains"]["Materials"]] == [4.3, 4.3, 4.3, 1.0]
 
 
+def test_no_palace_case_pays_for_the_error_estimate():
+    """Palace's error estimate steers a mesh refinement nobody here asks for,
+    and took half of a 29-minute run. Every config that lists a linear solver
+    turns it down."""
+    for f in sorted((ROOT / "scripts").rglob("*.py")):
+        s = f.read_text(encoding="utf-8")
+        assert s.count('"KSPType"') == s.count("PALACE_NO_ESTIMATE}"), f.name
+
+
 def test_port_reference_is_a_plane_not_the_other_signal_layer():
     """#1648 item 7: F.Cu to In1.Cu, In1 0.2 mm under F.Cu and In2's plane
     2 mm under In1. Each port's reference is In2 (a plane), never the other
