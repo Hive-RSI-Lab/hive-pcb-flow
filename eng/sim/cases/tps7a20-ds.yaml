@@ -24,6 +24,32 @@ group: hold
 #      and none is predicted at under 60 % of the real one.
 #   4. Otherwise a report goes on assuming 300 kHz, and says so.
 # Read first, not scored: p16 Fig 5-51 and 5-52, 1 to 300 mA and back in 1 us.
+# Added after the read-first plots were read and before any other was opened:
+#   On the TPS7A20 the dip is 6 times the overshoot, on the TLV757P it is half of
+#   it, and one ugf gives both the same. So a second way is tried beside the first,
+#   under the same three conditions: b uses the ugf that gives the read-first dip
+#   for the dips, and the one that gives its overshoot for the overshoots.
+#   a (one ugf from both) is the first rule and stays as it was.
+sheet:
+  read_first: {dip: 0.039, ovs: 0.0065, i_lo: 0.001, slew: 2.99e+5}
+  # the block at 300 kHz on that plot
+  at_300k: {dip: 0.1517, ovs: 0.1528}
+  ugf_a: 1.91e+6
+  ugf_b: {dip: 9.9e+5, ovs: 3.35e+6}
+  a:
+    dip_200n: 0.02308
+    ovs_200n: 0.02332
+    dip_0a: 0.01739
+    ovs_0a: 0.006209
+    dip_0a_200n: 0.02562
+    ovs_0a_200n: 0.01358
+  b:
+    dip_200n: 0.04634
+    ovs_200n: 0.01237
+    dip_0a: 0.04242
+    ovs_0a: -0.000933
+    dip_0a_200n: 0.05005
+    ovs_0a_200n: 0.004961
 spec:
   topology: ldo
   vin: 3.1

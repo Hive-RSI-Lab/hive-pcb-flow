@@ -15,6 +15,18 @@ group: hold
 # Read first, not scored: the load transient row of the electrical table, 40
 # mV each way for 1 to 250 mA and back in 10 us. It is a number in the table
 # and not a plot.
+sheet:
+  read_first: {dip: 0.04, ovs: 0.04, i_lo: 0.001, slew: 2.49e+4}
+  # the block at 300 kHz on that plot
+  at_300k: {dip: 0.06523, ovs: 0.06523}
+  ugf_a: 3.97e+5
+  ugf_b: {dip: 3.97e+5, ovs: 3.97e+5}
+  a:
+    dip: 0.1059
+    ovs: 0.09536
+  b:
+    dip: 0.1059
+    ovs: 0.09536
 spec:
   topology: ldo
   vin: 3.7

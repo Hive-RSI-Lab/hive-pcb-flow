@@ -15,6 +15,18 @@ group: hold
 # Read first, not scored: Fig 5-9 on p8 of the TLV757P's sheet (SBVS322), 1 mA
 # to 1 A at 1 A/us. That is the 1 A chip of the same family, so this case
 # tests a speed borrowed from a sister part.
+sheet:
+  read_first: {dip: 0.043, ovs: 0.081, iout: 1, i_lo: 0.001, vdo: 0.3, ilim: 1.55}
+  # the block at 300 kHz on that plot
+  at_300k: {dip: 0.5132, ovs: 0.5173}
+  ugf_a: 1.8e+6
+  ugf_b: {dip: 2.22e+6, ovs: 1.44e+6}
+  a:
+    dip: 0.03704
+    ovs: 0.03723
+  b:
+    dip: 0.02845
+    ovs: 0.04855
 spec:
   topology: ldo
   vin: 5

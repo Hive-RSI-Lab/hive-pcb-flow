@@ -14,6 +14,34 @@ group: hold
 # chip's other plots.
 # Read first, not scored: p11 Fig 6-23, 1.2 V, 100 to 500 mA and back at 1
 # A/us.
+sheet:
+  read_first: {dip: 0.0088, ovs: 0.0078, iout: 0.5, i_lo: 0.1, vdo: 0.075}
+  # the block at 300 kHz on that plot
+  at_300k: {dip: 0.02001, ovs: 0.02001}
+  ugf_a: 6.91e+5
+  ugf_b: {dip: 6.53e+5, ovs: 7.31e+5}
+  a:
+    dip_1v2_1a: 0.01771
+    ovs_1v2_1a: 0.01771
+    dip_3v3_500m: 0.009802
+    ovs_3v3_500m: 0.009802
+    dip_3v3_1a: 0.0209
+    ovs_3v3_1a: 0.0209
+    dip_5v2_500m: 0.01241
+    ovs_5v2_500m: 0.01241
+    dip_5v2_1a: 0.02638
+    ovs_5v2_1a: 0.02638
+  b:
+    dip_1v2_1a: 0.01888
+    ovs_1v2_1a: 0.0166
+    dip_3v3_500m: 0.01041
+    ovs_3v3_500m: 0.009225
+    dip_3v3_1a: 0.02228
+    ovs_3v3_1a: 0.01958
+    dip_5v2_500m: 0.01318
+    ovs_5v2_500m: 0.01168
+    dip_5v2_1a: 0.02813
+    ovs_5v2_1a: 0.02472
 spec:
   topology: ldo
   vin: 1.7
