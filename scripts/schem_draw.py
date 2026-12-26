@@ -724,7 +724,7 @@ class Section:
             next((a for _p, a in probe.pins if at.net is not None and a.net is at.net), None) or probe.pins[0][1])
         pl = self._place(sym, unit, sh, ((at.x - ref_pin.x) * U, (at.y - ref_pin.y) * U), turn, mirror, kind)
         pl.start, pl.end = pl.pins[1][1], pl.pins[2][1]
-        self._fields(pl, text or ("left" if flip and turn % 180 == 0 else "right"))
+        self._fields(pl, text or ("above" if kind == "spdt" and turn % 180 == 0 else "left" if flip and turn % 180 == 0 else "right"))
         return pl
 
     def ic(self, ref, at, left="", right="", top="", bottom="", unit=None, w=None, h=None, pin=None,
