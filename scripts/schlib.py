@@ -1190,10 +1190,27 @@ def _write_instances(root_path: Path, out_dir: Path,
 
 def _readable(path: Path) -> dict:
     """Redraw a saved schematic for people. Never breaks generation: what can't
-    be redrawn stays as generated, and the report says why."""
+    be redrawn stays as generated, and the report says why.
+
+    A plan at gen/drawing.py (or gen/drawing/, one file a sheet) beside the
+    sheet draws it; without one, or when it fails, the layout does."""
     import schem_layout  # sibling script; deferred (shapely, kicad-cli)
+    failed = None
+    try:
+        for plan in (path.parent / "gen" / "drawing.py", path.parent / "gen" / "drawing"):
+            if plan.exists():
+                import schem_draw
+                report, _code = schem_draw.run(path, plan, None, False)
+                if report["written"]:
+                    return report
+                failed = {k: report[k] for k in ("netlist_changes", "erc_errors", "erc_new_warnings")}
+                break
+    except Exception as exc:  # noqa: BLE001 - the layout draws it instead
+        failed = f"{type(exc).__name__}: {exc}"
     try:
         report, _code = schem_layout.run(path)
+        if failed:
+            report["plan_failed"] = failed
         return report
     except Exception as exc:  # noqa: BLE001 - the drawing is not the design
         return {"error": f"{type(exc).__name__}: {exc}"}

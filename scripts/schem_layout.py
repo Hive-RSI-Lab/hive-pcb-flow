@@ -188,7 +188,7 @@ def forms(text: str, start: int = 0, end: int | None = None):
         elif ch == ")":
             depth -= 1
             if depth == 0:
-                m = re.match(r"\((\S+)", text[open_at:open_at + 40])
+                m = re.match(r"\(([^\s()]+)", text[open_at:open_at + 40])
                 yield (m.group(1) if m else "", open_at, i + 1)
         i += 1
 
@@ -7747,6 +7747,11 @@ def sheet_files(top: Path) -> list[Path]:
     return seen
 
 
+def from_plan(text: str) -> bool:
+    """Drawn by schem_draw.py: every part is placed on purpose, so nothing here moves it."""
+    return '(lib_id "drawn:' in text or '(generator "schem_draw")' in text
+
+
 def _fit(path: Path) -> None:
     import schlib
     schlib.fit_sheet(path, "auto")
@@ -12372,7 +12377,7 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
             report["copy_note"] = COPY_NOTE
         # the site's copy only: the board's own symbols are its library's to mend
         for path in sheet_files(top):
-            if not path.resolve().is_relative_to(out_dir):
+            if not path.resolve().is_relative_to(out_dir) or from_plan(path.read_text(encoding="utf-8")):
                 continue
             try:
                 turned = _face_pins_out(path)
@@ -12388,6 +12393,9 @@ def run(top: Path, out_dir: Path | None = None) -> tuple[dict, int]:
         name = path.name
         original = path.read_text(encoding="utf-8")
         try:
+            if from_plan(original):
+                report["sheets"][name] = {"status": "skipped", "why": "drawn from a plan"}
+                continue
             sheet = Sheet(path)
             if sheet.has_sheets or sheet.has_bus:
                 # its wiring stays, but the boxes should at least fit the page
