@@ -245,12 +245,19 @@ _DND = [_poly((0.254, -2.032), (2.286, -2.032), (1.27, -0.762), (0.254, -2.032),
 # two diodes in series, the signal straight through their middle: its pin is a point, so a wire can pass
 _THROUGH = [(1.27, 0, 0, 0), _THREE[1], _THREE[2]]
 _THROUGH_KINDS = ("clamp",)
-_ORDERED = {"clamp": _THROUGH, "shunt": _THREE}      # kinds that take pins= in this order
+# a changeover switch: the slider on the left, its two contacts on the right, the metal case under it
+_CHANGEOVER = [(-5.08, 0, 0, 3.81), (5.08, 2.54, 180, 2.54), (5.08, -2.54, 180, 2.54)]
+_SHELL = (0, -5.08, 90, 1.27)
+_SHELL_BOX = _poly((-1.778, 3.81), (3.048, 3.81), (3.048, -3.81), (-1.778, -3.81), (-1.778, 3.81))
+_ORDERED = {"clamp": _THROUGH, "shunt": _THREE, "spdt": _CHANGEOVER}      # kinds that take pins= in this order
+_ORDER_SAYS = {"spdt": "the slider, the contact it is drawn on, the other contact"}
 THREE_PIN = {
     "clamp": (_UPD + _DND + [_poly((1.27, 2.54), (1.27, -2.54), w=T), _circle(1.27, 0, 0.254, w=T, fill="outline")], ("COM", "K", "A")),
     "shunt": ([_poly((0.254, -1.016), (2.286, -1.016), (1.27, 1.016), (0.254, -1.016), w=T),
                _poly((-0.1, 0.6), (0.254, 1.016), (2.286, 1.016), (2.64, 1.43), w=T), _poly((-1.27, 0), (0.762, 0), w=T),
                _poly((1.27, 2.54), (1.27, -2.54), w=T)], ("REF", "K", "A")),
+    "spdt": ([_circle(-0.762, 0, 0.508, w=T), _circle(2.032, 2.54, 0.508, w=T), _circle(2.032, -2.54, 0.508, w=T),
+              _poly((-0.4, 0.36), (1.67, 2.18), w=T)], ("COM", "A", "B")),
     # kind: (graphics, pin names in the order of _THREE)
     "nmos": (_MOS_BODY + _NDIO + [_NARR], ("G", "D", "S")),
     "pmos": (_MOS_BODY + _PDIO + [_PARR], ("G", "D", "S")),
@@ -549,6 +556,9 @@ class Section:
         kind="clamp" is a dual diode between two rails, kind="shunt" an adjustable
         shunt reference: pins="3 2 1" gives the middle (or REF), the top cathode,
         the bottom anode. A wire can pass straight through a clamp's middle.
+        kind="spdt" is a changeover switch, slider on the left (flip=True: right):
+        pins="2 1 3" gives the slider, the contact it is drawn on, the other one.
+        Pins of its metal case come out at the bottom.
         A 4-pin crystal is drawn as a crystal in its case, the two case pins on
         the left or below; flip=True puts them on the other side.
         half="2 6 1" draws one transistor of a pair: its gate or base, its
@@ -566,7 +576,8 @@ class Section:
             return self._put_three(sym, at, dir, pin, kind, text, flip, half.split())
         if kind in _ORDERED:
             if not pins:
-                raise PlanError(f"{ref}: kind={kind!r} needs pins= : middle (or REF), top cathode, bottom anode")
+                raise PlanError(f"{ref}: kind={kind!r} needs pins= : "
+                                + _ORDER_SAYS.get(kind, "middle (or REF), top cathode, bottom anode"))
             return self._put_three(sym, at, dir, pin, kind, text, flip, order=pins.split())
         if kind in TWO_PIN:
             return self._put_two(sym, at, dir, pin, kind, text, anode or self.plan.anode_pins.get(sym.ref), flip)
@@ -608,7 +619,9 @@ class Section:
                 continue
             end = 0 if n is self.plan.net_of(sym, first) else 1
             if n is None or (end == 1 and n is not self.plan.net_of(sym, second)):
-                raise PlanError(f"{sym.ref} pin {p.num} is on neither end's net: draw it with ic()")
+                raise PlanError(f"{sym.ref} pin {p.num} is on neither end's net: "
+                                + ("say kind='spdt' if it is a changeover switch, else " if kind == "sw" else "")
+                                + "draw it with ic()")
             pins.append((p, *base[end]))
         nets = [self.plan.net_of(sym, first), self.plan.net_of(sym, second)]
         start = 0
@@ -688,10 +701,13 @@ class Section:
                         and plain(p.name).upper().rstrip("0123456789") in ("S", "SOURCE", "KS", "SS", "K"):
                     graphics = graphics + [_poly((-2.54, -2.54), (1.27, -2.54))]
                     twin = (p, *_KELVIN)
+                if twin is None and kind == "spdt" and not any(b[1:] == _SHELL for b in pins):   # its metal case
+                    graphics = graphics + [_SHELL_BOX]
+                    twin = (p, *_SHELL)
                 if twin is None:
                     raise PlanError(f"{sym.ref} pin {p.num} has no place on a {kind}: draw it with ic()")
                 pins.append((p, *twin[1:]))
-        upright = kind in ("nmos", "npn", "clamp", "shunt")
+        upright = kind in ("nmos", "npn", "clamp", "shunt", "spdt")
         # dir down: current runs down, so the drain of an N part and the source of a P part are up
         turn = {"down": 0, "up": 180, "right": 90, "left": 270}[dir]
         if not upright:
