@@ -215,6 +215,9 @@ def test_route_edit_ecos_apply(kicad, pd):
         "--op", json.dumps({"op": "add_path", "net": "GND", "layer": "B.Cu",
                             "width": 0.3, "points": [[10, 10], [12, 10]]})])
     assert again["results"][0]["status"] == "absent"
+    # it says so: a mistyped net name reads the same (#2000)
+    assert "selected no track or via" in again["results"][0]["warning"]
+    assert "warning" not in rip
     assert again["results"][1]["segments"] == ["exists"]
 
 

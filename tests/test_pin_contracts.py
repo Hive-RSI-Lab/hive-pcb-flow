@@ -5,6 +5,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 sys.path.insert(0, str(REPO / "scripts" / "lib"))
@@ -555,6 +557,26 @@ def test_a_generic_spst_symbol_on_a_tact_part_is_still_an_error():
 
 def test_a_numbered_shell_pad_to_ground_does_not_set_an_active_low_pin():
     sev, _ = _switched_en("SW1", "/NC", "+3V3", en="~{EN}",
+                          extra={"GND": [_m("SW1", "4")]})
+    assert sev == [("pin_level", "error")]
+
+
+MSK12 = {"value": "MSK12C02", "footprint": "lib:SW-SMD_MSK12C02",
+         "libsource": ("lib", "MSK12C02")}
+
+
+@pytest.mark.parametrize("sw", [MSK12, SLIDE, KICAD_SPDT])
+def test_a_one_pole_switch_with_a_numbered_shell_is_a_switched_enable(sw):
+    # #2000: MSK12C02's metal shell is pad 4, on ground
+    sev, _ = _switched_en("SW1", "+3V3", "GND", sw=sw,
+                          extra={"GND": [_m("SW1", "4")],
+                                 "unconnected-(SW1-Pad3)": [_m("SW1", "3")]})
+    assert sev == [("pin_level", "warning")]
+
+
+@pytest.mark.parametrize("sw", [MSK12, SLIDE, KICAD_SPDT])
+def test_a_one_pole_switchs_numbered_shell_is_not_a_contact(sw):
+    sev, _ = _switched_en("SW1", "/NC", "+3V3", sw=sw, en="~{EN}",
                           extra={"GND": [_m("SW1", "4")]})
     assert sev == [("pin_level", "error")]
 

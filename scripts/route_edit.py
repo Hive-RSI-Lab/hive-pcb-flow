@@ -1264,6 +1264,11 @@ def _fold(op: dict, results: list[dict], flat: list[dict]) -> dict:
     elif op["op"] not in ("rip", "renet", "set_width", "move_via",
                           "set_end"):
         out["segments"] = [r["status"] for r in results]
+    if not results and op["op"] in ("rip", "renet", "set_width"):
+        # a rerun of a list already applied reads the same, so a warning
+        out["warning"] = (
+            "selected no track or via: nothing changed (already done, or no "
+            "track or via fits its net, layer, kind and position)")
     return out
 
 

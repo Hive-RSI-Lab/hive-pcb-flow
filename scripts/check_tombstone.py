@@ -261,7 +261,10 @@ def check(bg, check: str = SCRIPT, source: str = SOURCE
             f"({', '.join(refs[:12])}{' ...' if len(refs) > 12 else ''}): "
             "the pour pulls heat from that end at reflow and the part can "
             "stand up on the other - give those pads a thermal relief "
-            "(zone connect thermal), or match the other end",
+            "(place_edit set_pad zone_connection thermal with --refill, "
+            "which refuses one that starves the pad or splits the pour; "
+            "then rerun check_current, as the pour can get narrower), or "
+            "match the other end",
             source, kind=KIND, zone=z.name or None,
             parts=[{k: h[k] for k in ("ref", "pad", "heavy_mm", "light_mm")}
                    for h in hits])
