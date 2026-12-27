@@ -993,7 +993,7 @@ def test_verify_all_strict_with_declared_na_passes(tmp_path, monkeypatch,
         "warning": 3 + 4 + 2 + 1 + 1 + 4 + audit + straps}
     assert {k for k, v in summary["counts"]["by_check"].items() if v} \
         == {"check_connector_fit", "check_detours", "check_ldo_esr", "check_mate_pins", "check_mounting"} | ({"netlist_audit"} if audit else set()) \
-        | {"check_straps", "check_crystal"}
+        | {"check_straps", "check_crystal", "check_silk"}
     cov = summary["coverage"]
     board_only = ["check_diffpair", "check_silk", "check_courtyard", "check_route_style", "check_detours",
                   "check_connector_fit", "check_ep_paste",
