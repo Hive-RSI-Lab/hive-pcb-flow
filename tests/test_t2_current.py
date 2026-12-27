@@ -4659,3 +4659,98 @@ def test_solved_neck_reads_high_by_the_grid_difference(pinch_bg):
     (v,) = _kinds(vs, "pour_neckdown")
     assert "solved" not in v
     assert "not converged" in facts["solved_necks"]["why_not"]
+
+
+# ---- supply pours nothing gives a current for ------------------------------
+
+def _poured(net: str, y: float) -> str:
+    return (f'  (zone (net "{net}") (layer "F.Cu")\n'
+            f'    (polygon (pts (xy 0 {y}) (xy 20 {y}) (xy 20 {y + 0.8}) '
+            f'(xy 0 {y + 0.8})))\n'
+            f'    (filled_polygon (layer "F.Cu") (pts (xy 0 {y}) (xy 20 {y}) '
+            f'(xy 20 {y + 0.8}) (xy 0 {y + 0.8}))))\n')
+
+
+def _supply_part(ref: str, value: str, *pads) -> str:
+    """A part with (net, pin name, pin type) pads, each in its net's pour."""
+    rows = {n: i for i, n in enumerate(_SUPPLY_NETS)}
+    out = [f'  (footprint "lib:{ref}" (layer "F.Cu") (at 0 0)\n'
+           f'    (property "Reference" "{ref}")\n'
+           f'    (property "Value" "{value}")\n']
+    for i, (net, fn, typ) in enumerate(pads, 1):
+        x = 1 + (sum(map(ord, ref)) + 3 * i) % 18
+        out.append(f'    (pad "{i}" smd rect (at {x} {rows[net] + 0.4}) '
+                   f'(size 0.5 0.5) (layers "F.Cu") (net "{net}")'
+                   + (f' (pinfunction "{fn}")' if fn else "")
+                   + (f' (pintype "{typ}")' if typ else "") + ")\n")
+    return "".join(out) + "  )\n"
+
+
+# jack, switch, diode, fuse, regulator; then nets that are no supply
+_SUPPLY_NETS = ["+VDC", "Net-(D1-A)", "Net-(D1-K)", "+15V", "Net-(U3-Vin)",
+                "/VL", "+5V", "/pwr/SW", "/VBUS_SENSE", "Net-(D9-K)", "/OUT",
+                "Net-(Q1-D)", "/pwr/GNDUSB"]
+
+
+def _supply_two(ref, value, a, b):
+    return _supply_part(ref, value, (a, "", ""), (b, "", ""))
+
+
+def _supply_chain() -> str:
+    return "".join(_poured(n, float(i)) for i, n in enumerate(_SUPPLY_NETS)
+                   ) + "".join([
+        _supply_part("J1", "jack", ("+VDC", "", "")),
+        _supply_two("SW1", "SPST", "+VDC", "Net-(D1-A)"),
+        _supply_two("D1", "SS34", "Net-(D1-A)", "Net-(D1-K)"),
+        _supply_two("F1", "2A", "Net-(D1-K)", "+15V"),
+        _supply_part("U3", "REG", ("Net-(U3-Vin)", "VIN", "power_in"),
+              ("/OUT", "EN", "input")),
+        _supply_two("R1", "1mR 2512", "+15V", "/VL"),          # a shunt
+        _supply_two("L2", "10uH", "/pwr/SW", "+5V"),           # a switch node
+        _supply_two("R2", "10k", "+15V", "/OUT"),
+        _supply_two("D9", "LED red", "+5V", "Net-(D9-K)"),
+        _supply_two("D8", "1N4148", "Net-(Q1-D)", "+15V"),     # a relay's flyback
+        _supply_two("Q1", "2N7002", "Net-(Q1-D)", "/pwr/GNDUSB"),
+        _supply_two("D7", "SMBJ15A", "+15V", "/pwr/GNDUSB"),   # a TVS
+    ])
+
+
+def test_supply_pours_with_no_current_are_named(tmp_path_factory):
+    """layout-test L30: a run that judged three outputs said "pass" and never
+    mentioned the five input pours no power entry gave a current for."""
+    bg = _board(tmp_path_factory, "nocurrent", _supply_chain())
+    p = _run_cli(bg, [{"net": "+5V", "current_a": 0.5}])
+    got = {r["net"]: r["supply_by"] for r in p["supply_pours_no_current"]}
+    assert set(got) == {"+VDC", "Net-(D1-A)", "Net-(D1-K)", "+15V",
+                        "Net-(U3-Vin)", "/VL"}
+    assert got["+VDC"] == "its name"
+    assert got["Net-(U3-Vin)"] == "power pin U3 VIN"
+    assert got["Net-(D1-A)"].startswith(("SW1 joins it", "D1 joins it"))
+    assert all(r["area_mm2"] == 16.0 for r in p["supply_pours_no_current"])
+    lines = [n for n in p["not_judged"]
+             if n.startswith("supply_pour_no_current: ")]
+    assert len(lines) == 6 and "+VDC (16 mm2 of pour" in " ".join(lines)
+    # named, not failed
+    assert not {v["net"] for v in p["violations"]} & set(got)
+
+
+def test_supply_pours_all_stated_names_none(tmp_path_factory):
+    bg = _board(tmp_path_factory, "allstated", _supply_chain())
+    nets = ["+VDC", "Net-(D1-A)", "Net-(D1-K)", "+15V", "Net-(U3-Vin)", "+5V"]
+    cons = bg.path.parent / "all.json"
+    cons.write_text(json.dumps({
+        "power": [{"net": n, "current_a": 0.5} for n in nets],
+        "power_paths": [{"net": "/VL", "from": "R1", "to": "L2",
+                         "current_a": 0.5}]}), encoding="utf-8")
+    p = check_current.run(["--pcb", str(bg.path),
+                           "--constraints", str(cons)])[0]
+    assert "supply_pours_no_current" not in p
+    assert not any("supply_pour_no_current" in n
+                   for n in p.get("not_judged", []))
+
+
+def test_supply_with_tracks_only_is_not_named(tmp_path_factory):
+    bg = _board(tmp_path_factory, "tracksonly",
+                '  (segment (start 1 1) (end 9 1) (width 1) (layer "F.Cu") '
+                '(net "+12V"))\n')
+    assert "supply_pours_no_current" not in _run_cli(bg, [])
