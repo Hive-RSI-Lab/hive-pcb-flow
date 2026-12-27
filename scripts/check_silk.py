@@ -965,16 +965,6 @@ def _notch(cv, fp):
 
 
 KICAD5_MODULE = re.compile(r"^\s*\(module\s", re.M)
-FIGURE_STROKES = 7  # a seven-segment display's 8 is seven strokes
-
-
-def _strokes_inside(cv, fp, board: bool) -> int:
-    """Silk line strokes wholly inside the pad field: a figure drawn on the
-    part's body (a display's segments), where a dot is its decimal point."""
-    x0, y0, x1, y1 = cv._pad_field(fp)
-    silk = fp.board_silk if board else fp.own_silk
-    return sum(1 for s in silk if len(s) == 2 and all(
-        x0 < x < x1 and y0 < y < y1 for x, y in s))
 
 
 def _corner_pads(cv, fp) -> set[str]:
@@ -1058,8 +1048,8 @@ def polarity_mark_of(cv, fp) -> dict:
                 "why": f"{len(marks)} mark-like shapes on its silk, so which "
                        f"one is pin 1's is not sure"}
     mx, my = marks[0]
-    inside = _strokes_inside(cv, fp, m.get("source") == "board")
-    if inside >= FIGURE_STROKES:
+    inside = cv.strokes_inside(fp, m.get("source") == "board")
+    if inside >= cv.FIGURE_STROKES:
         return {"state": "not_judged",
                 "why": f"its mark sits in a figure drawn inside its pads "
                        f"({inside} strokes: a display's segments and "

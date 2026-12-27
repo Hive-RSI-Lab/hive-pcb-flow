@@ -105,8 +105,9 @@ small shapes and corner chamfers on the part's own side, and takes each one's
 nearest corner of the pad field. One off pin 1's corner is `silk_mark_wrong` in
 the report and fails the run; none at all is `silk_mark_missing`, a warning,
 since the email costs a delay and not a wrong part
-(reference/jlc_bga_cpl.md). Q parts (SOT-23 and the like) are held to the same
-pin-1 rule, but with no mark they pass: their 2+1 land shows the way round.
+(reference/jlc_bga_cpl.md). A display's decimal point, a dot among the strokes
+drawn inside its pads, isn't a second mark where pin 1 has its own outside
+them. Q parts (SOT-23 and the like) are held to the same pin-1 rule, but with no mark they pass: their 2+1 land shows the way round.
 Two-pad diodes, LEDs and polarised caps go through `polarity_mark()`: a "+"
 must sit by the board's + pad (an LED's by its A pad), else (but for
 electrolytics, whose hatching and chamfers lean either way) the silk must lean
@@ -1103,6 +1104,21 @@ def silk_mark(fp: Footprint, model=None) -> dict:
     return mark
 
 
+FIGURE_STROKES = 7  # a seven-segment display's 8 is seven strokes
+
+
+def _inside(x: float, y: float, box) -> bool:
+    return box[0] < x < box[2] and box[1] < y < box[3]
+
+
+def strokes_inside(fp: Footprint, board: bool = False) -> int:
+    """Silk line strokes wholly inside the pad field: a figure drawn on the
+    part's body (a display's segments), where a dot is its decimal point."""
+    box = _pad_field(fp)
+    return sum(1 for s in (fp.board_silk if board else fp.own_silk)
+               if len(s) == 2 and all(_inside(x, y, box) for x, y in s))
+
+
 def _silk_mark_of(fp: Footprint, model=None) -> dict:
     """Whether the part's pin-1 silk mark is at the board's pin 1. `state` is
     None for parts the rule leaves alone (only ball grids and U/IC/Q parts
@@ -1125,7 +1141,13 @@ def _silk_mark_of(fp: Footprint, model=None) -> dict:
         return {"state": None}
     box = _pad_field(fp)
     want = _nearest_corners(pin.x, pin.y, box)
-    off = [m for m in fp.marks if not _nearest_corners(*m, box) & want]
+    at_pin = [m for m in fp.marks if _nearest_corners(*m, box) & want]
+    off = [m for m in fp.marks if m not in at_pin]
+    if any(not _inside(*m, box) for m in at_pin) and strokes_inside(
+            fp) >= FIGURE_STROKES:
+        # a display with its dot outside the pads at pin 1: the one among its
+        # segments is the decimal point (LCSC C8093)
+        off = [m for m in off if not _inside(*m, box)]
     return {"state": "none" if not fp.marks else "wrong" if off else "ok",
             "pin": pin.number, "off": off}
 
