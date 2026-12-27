@@ -1078,7 +1078,7 @@ def plug_in(plug, a, ctx, vios, unknowns) -> dict:
         b = build(board, parts, rails, model, ctx["switches"], entry, vc,
                   table, ctx["loads"], free=nets, meter=meter,
                   swing=True)
-        setups.append((model, b, nets, v))
+        setups.append((model, b, nets))
         return b, hotplug(model, b, entry, v, ctx["dll"], a.timeout,
                           prefix=prefix + tag, **common)
 
@@ -1091,7 +1091,8 @@ def plug_in(plug, a, ctx, vios, unknowns) -> dict:
     rated, unrated = pin_abs_max(board, parts, ctx["parts_dir"],
                                  b["side"] | nets)
     damper = try_dampers(limits(rated, fwd + rev, board, parts), fwd, rev,
-                         entry, vc, setups, common, ctx["dll"], a.timeout)
+                         entry, vc, setups, ctx["cable"], fets, ctx["dll"],
+                         a.timeout)
     cure = cure_text(damper)
     judge_hotplug(fwd, rated, vc, vios, cure)
     judge_reversed_pins(fwd, rev, rated, vios)
@@ -1149,13 +1150,13 @@ def tightest(lims: list[dict], runs: list[dict]) -> tuple[float, dict] | None:
                key=lambda p: p[0], default=None)
 
 
-def try_dampers(lims, fwd, rev, entry, vc, setups, common, dll, timeout
-                ) -> dict | None:
+def try_dampers(lims, fwd, rev, entry, vc, setups, cable, fets, dll,
+                timeout) -> dict | None:
     """The smallest part of reference/dampers.yaml that keeps every limit
     dampers.MARGIN over the peak; None when nothing is over its limit bare.
 
-    `setups` is [(model, build, nets, volts)], the right way round and, a
-    reversible input, reversed. Every candidate gets one short run on the
+    `setups` is [(model, build, nets)], the right way round and, a
+    reversible input, reversed; `cable` is (ohms, [henries]). Every candidate gets one short run on the
     bare board's worst cable; those that pass it are run in full, smallest
     first, until one passes there too."""
     bare = tightest(lims, fwd + rev)
@@ -1163,23 +1164,23 @@ def try_dampers(lims, fwd, rev, entry, vc, setups, common, dll, timeout
         return None
     cands = dampers.candidates(abs(vc), bool(rev))
     ind = max(fwd + rev, key=lambda r: tightest(lims, [r])[0])["cable_l_h"]
-    kw = {k: v for k, v in common.items() if k != "nets"}
+    ohms, inds = cable
+    volts = [vc, -vc][:len(setups)]
 
     def wired(cand):
-        own = [{"ref": cand["mpn"], "net": dampers.NET,
-                "limit_v": cand["rated_v"]}] if "rated_v" in cand else []
-        return lims + own, [
-            (*dampers.attach(cand, model, b, entry, nets), v)
-            for model, b, nets, v in setups]
+        return [dampers.attach(cand, model, b, entry, nets)
+                for model, b, nets in setups]
 
-    jobs = [_plug_job(m, b, entry, v, kw["ohms"], ind, nets, kw["fets"],
+    jobs = [_plug_job(m, b, entry, v, ohms, ind, nets, fets,
                       "damper", HOTPLUG_TSTOP, 0.0)
-            for c in cands for m, b, nets, v in wired(c)[1]]
+            for c in cands for (m, b, nets), v in zip(wired(c), volts)]
     short = _run_jobs(jobs, dll, timeout) if jobs else []
     n = len(setups)
 
     def row(cand, runs):
-        ratio, lim = tightest(wired(cand)[0], runs)
+        own = [{"ref": cand["mpn"], "net": dampers.NET,
+                "limit_v": cand["rated_v"]}] if "rated_v" in cand else []
+        ratio, lim = tightest(lims + own, runs)
         return {"part": cand["name"], "kind": cand["kind"],
                 "area_mm2": cand["area_mm2"],
                 "entry_peak_v": max(r["peak_abs_v"].get(entry, 0.0)
@@ -1196,8 +1197,10 @@ def try_dampers(lims, fwd, rev, entry, vc, setups, common, dll, timeout
         if not tried[k]["passes"]:
             continue
         c = cands[k]
-        runs = [r for m, b, nets, v in wired(c)[1] for r in hotplug(
-            m, b, entry, v, dll, timeout, nets=nets, prefix="damper", **kw)]
+        runs = [r for (m, b, nets), v in zip(wired(c), volts)
+                for r in hotplug(m, b, entry, v, dll, timeout, ohms=ohms,
+                                 inds=inds, nets=nets, fets=fets,
+                                 prefix="damper")]
         tried[k] = row(c, runs) | {"all_cables": True}
         if tried[k]["passes"] and not any(r["quit_s"] for r in runs):
             named = tried[k]
