@@ -230,6 +230,34 @@ def test_a_connectors_word_is_not_the_leds(look, word, at, found):
     assert len(got) == found and all(v["refs"] == ["D1"] for v in got)
 
 
+def _lit_from(net):
+    """D1 is lit from this net through R2. The board has a +5V too."""
+    def edit(text):
+        assert '(net "/LED")' in text
+        return text.replace('(net "/LED")', f'(net "{net}")')
+    return edit
+
+
+@pytest.mark.parametrize("d1,words,found", [
+    ("-5V", (("+5V", 131.4), ("-5V", 132.4)), 1),
+    ("-5V", (("+5V", 132.4), ("-5V", 131.4)), 0),
+    ("-5V", (("+5V", 131.4), ("-5V", 131.6)), 0),
+    ("-5V", (("GND", 131.4), ("-5V", 132.4)), 0),
+    ("-5V", (("+24V", 131.4), ("-5V", 132.4)), 0),
+    ("-5V", (("+5V", 131.4), ("PWR", 132.4)), 0),
+    ("STATUS", (("+5V", 131.4), ("STATUS", 132.4)), 0)],
+    ids=["other-nearer", "own-nearer", "as-near", "ground", "not-on-the-board",
+         "own-not-printed", "shows-a-signal"])
+def test_another_supplys_name_nearer_an_led(look, d1, words, found):
+    """D1's pads end at y 130.2. The words stand under it, one below the other."""
+    got = look("blinky2", *[(w, (131.5, y)) for w, y in words],
+               kind="led_legend_other_rail", edit=_lit_from(d1))
+    assert len(got) == found
+    if found:
+        assert got[0]["ref"] == "D1" and got[0]["severity"] == "warning"
+        assert "+5V" in got[0]["msg"] and "-5V" in got[0]["msg"]
+
+
 @pytest.mark.parametrize("ink,edit,missing", [
     ((), None, ["its revision"]),
     ((("rev A", (120, 137)),), None, []),

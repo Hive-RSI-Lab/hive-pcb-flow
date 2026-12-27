@@ -105,6 +105,16 @@ mutants:
       kind: led_legend_missing
       ref: D1
 
+  led-other-rail:
+    board: blinky2
+    script: mutations/led_other_rail.py
+    check: check_silk
+    defect: >-
+      an LED, D1, lit from -5V with "+5V" printed nearer it than its own "-5V"
+    expect:
+      kind: led_legend_other_rail
+      ref: D1
+
   board-has-no-name:
     board: rf4
     script: mutations/board_has_no_name.py

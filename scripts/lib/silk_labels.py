@@ -26,6 +26,8 @@ whether the words are there at all, and where a hand can see them:
                         reference beside them. A word on the other side of
                         the board doesn't count, nor one that sits by a
                         connector and names nothing the LED is wired to.
+ led_legend_other_rail  an LED lit from one supply has another supply's name
+                        nearer it than its own: +12V beside the -12V light.
  board_marking_missing  no board name, or no revision, on the board.
  hazard_marking_missing a bare test point, or a part in constraints.json
                         `silk.hazard_refs`, at 48 V or more with no warning
@@ -788,9 +790,66 @@ def _is_a_connectors(b: Board, ref, s, box) -> bool:
                    for t in _tokens(s.text) for n in _shows(b, ref))
 
 
+def _supply(h, name) -> float | None:
+    """The volts a net or a word names (+3V3, 3.3V, -12V), else None. A bare
+    number is a pin's number."""
+    if not re.search(r"\dV|^[+-]\d", _last(name)):
+        return None
+    m = re.fullmatch(r"(-?\d+(?:\.\d+)?)V", h._norm(name))
+    return float(m.group(1)) if m else None
+
+
+def _lit_from(b: Board, ref) -> float | None:
+    """The supply an LED shows: the one it is wired to on one side, directly
+    or through a resistor, with ground on the other. None for a light that
+    a pin or a transistor switches."""
+    ends = set()
+    for net in {p.net for p in b.pads[ref] if p.net}:
+        far = {net}
+        if not GROUND.match(_last(net)) and _supply(b.h, net) is None:
+            far = {p.net for r, pads in b.pads.items()
+                   if re.match(r"^R\d", r) and net in {q.net for q in pads}
+                   for p in pads if p.net and p.net != net}
+        ends |= {"GND" if GROUND.match(_last(n)) else _supply(b.h, n)
+                 for n in far} or {None}
+    volts = ends - {"GND"}
+    return volts.pop() if len(ends) == 2 and len(volts) == 1 else None
+
+
+def _other_rail_nearer(b: Board, leds, words) -> list[dict]:
+    """led_legend_other_rail. `words` gives an LED's own list of words."""
+    out = []
+    rails = {_supply(b.h, p.net) for ps in b.pads.values() for p in ps}
+    for ref in leds:
+        own = _lit_from(b, ref)
+        if own is None:
+            continue
+        mine, others = [], []
+        for s, box in words(ref):
+            said = {_supply(b.h, t) for t in _tokens(s.text)} - {None}
+            at = (box.distance(b.copper[ref]), s.text.strip())
+            if own in said:
+                mine.append(at)
+            elif said & rails:
+                others.append(at)
+        if not mine or not others:
+            continue
+        (d, right), (near, wrong) = min(mine), min(others)
+        if d - near < b.h.LABEL_SLACK_MM:
+            continue
+        out.append(violation(
+            SCRIPT, "warning", _at(b.copper[ref]), None, None, [ref],
+            f'{ref} is lit from {own:+g} V, but "{wrong}" is printed '
+            f'{near:.1f} mm from it and its own "{right}" {d:.1f} mm, so it '
+            f'reads as the {wrong} light. Put "{right}" nearest it',
+            SCRIPT, kind="led_legend_other_rail", ref=ref))
+    return out
+
+
 def check_legends(b: Board, cv, fps) -> list[dict]:
     """One finding for the board: its indicator LEDs and switches that have
-    no word beside them."""
+    no word beside them. And one for each LED that another supply's name is
+    nearer to than its own."""
     leds, keys = [], []
     for ref, part in b.parts.items():
         pads = b.pads.get(ref)
@@ -808,21 +867,24 @@ def check_legends(b: Board, cv, fps) -> list[dict]:
         leds = []
     if len(keys) > MAX_LEDS:
         keys = []
+
+    def words(ref):
+        part = b.parts[ref]
+        side = None if SHINES_THROUGH.search(part.name) else part.side
+        return [(s, x) for s, x in b.near(b.copper[ref], b.h.LABEL_MM, side)
+                if b.seen(ref, s, x) and s.ref in (None, ref)]
+    out = _other_rail_nearer(b, sorted(leds, key=cv._natural), words)
     bare = []
     for ref in sorted(leds + keys, key=cv._natural):
         # a key may be marked A or +; beside an LED those are its polarity
         word = r"[A-Z0-9+<>-]" if ref in keys else r"[A-Z]{2,}|\d+V"
-        part = b.parts[ref]
-        side = None if SHINES_THROUGH.search(part.name) else part.side
-        words = [s for s, x in b.near(b.copper[ref], b.h.LABEL_MM, side)
-                 if b.seen(ref, s, x) and (s.ref in (None, ref))
-                 and re.search(word, s.text, re.I)
-                 and not _is_a_connectors(b, ref, s, x)]
-        if not words:
+        if not any(re.search(word, s.text, re.I)
+                   and not _is_a_connectors(b, ref, s, x)
+                   for s, x in words(ref)):
             bare.append(ref)
     if not bare:
-        return []
-    return [violation(
+        return out
+    return out + [violation(
         SCRIPT, "warning", _at(b.copper[bare[0]]), None, None, bare,
         f"{', '.join(bare)}: no silk word within {b.h.LABEL_MM:g} mm says what "
         "the light shows or the button does. Print one (PWR, FAULT, RESET)",
