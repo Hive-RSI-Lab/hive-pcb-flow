@@ -1841,6 +1841,32 @@ def test_a_chamfer_longer_than_its_line_width_is_still_a_mark(tmp_path):
     assert _quad_row(tmp_path, line.format(y="-"))["silk_mark"] == "wrong"
 
 
+# hive-pulse U1 (LCSC C8093, a 0.5 inch digit): the 8's seven strokes and the
+# decimal point as drawn, inside two rows of five pads.
+DIGIT_PADS = [(str(n + 1), -5.08 + 2.54 * n, 7.62) for n in range(5)] + [
+    (str(n + 6), 5.08 - 2.54 * n, -7.62) for n in range(5)]
+SEGMENTS = [(-3.84, 4.16, -3.28, 1.04), (-3.03, -1.05, -2.47, -4.17),
+            (0.53, 5.25, -3.13, 5.25), (1.34, 0.05, -2.32, 0.05),
+            (1.52, 4.34, 2.08, 1.21), (2.1, -5.16, -1.56, -5.16),
+            (2.33, -0.87, 2.89, -3.99)]
+POINT = ('(fp_arc (start 3.97 4.73) (mid 3.973745 5.309976) '
+         '(end 3.96251 4.730097) (layer "F.SilkS"))')
+
+
+@pytest.mark.parametrize("strokes, dots, state", [
+    (7, [(-6.3, 9.5)], "ok"),                   # as drawn
+    (7, [(6.3, 9.5)], "wrong"),                 # pin 1's dot by pin 5
+    (7, [(-6.3, 9.5), (6.3, -9.5)], "wrong"),   # a second dot outside the pads
+    (7, [], "wrong"),                           # only the point: not cleared
+    (6, [(-6.3, 9.5)], "wrong"),                # no 8 drawn, so no point
+], ids=["display", "moved", "second", "point_only", "no_figure"])
+def test_a_displays_decimal_point_is_not_a_second_mark(strokes, dots, state, tmp_path):
+    silk = POINT + "".join(_dot(*d) for d in dots) + "".join(
+        f'(fp_line (start {a} {b}) (end {c} {d}) (layer "F.SilkS"))'
+        for a, b, c, d in SEGMENTS[:strokes])
+    assert _quad_row(tmp_path, silk, DIGIT_PADS)["silk_mark"] == state
+
+
 def test_a_usb_c_named_like_balls_is_left_alone(tmp_path):
     """eda-crossover J5: pads in rows A, B and C, but slots and not balls."""
     pads = [f'(pad "{r}{k}" smd rect (at {k * 0.5 - 2} {i * 2.0}) (size 0.3 1.1) '
