@@ -1437,9 +1437,10 @@ def test_hotplug_rings_a_ceramic_entry_over_abs_max(tmp_path):
     hits = [v for v in rep["violations"] if v["kind"] == "hotplug_overvoltage"]
     assert [(v["refs"], v["net"]) for v in hits] == [(["U1"], "VBUS")]
     assert all(v["severity"] == "error" for v in hits)
-    # ad09d's hand deck: 2 R + 2.2 uF rings 20 V to 32-33 V
-    peak = max(r["peak_v"]["VBUS"] for r in rep["hotplug"]["runs"])
-    assert 30 < peak < 38
+    # a separate RK4 of the same ring, C(v) from mlcc.c_eff, gives 37.8, 42.9
+    # and 48.1 V (a deck with the capacitors held gave 32 to 33)
+    assert [r["peak_v"]["VBUS"] for r in rep["hotplug"]["runs"]] == \
+        pytest.approx([37.8, 42.9, 48.1], rel=0.02)
     assert any(k["ref"] == "U2" and k["what"] == "pin abs max"
                for k in rep["known_unknowns"])
 
@@ -1568,7 +1569,68 @@ def test_hotplug_input_caps_against_their_rating(tmp_path):
         if fails:
             assert [(h["refs"], h["severity"], h["rated_v"])
                     for h in hits] == [(["C1"], "error", 35)]
-            assert 35 < hits[0]["peak_v"] < 50
+            # RK4 of the 1 uF alone behind 2 uH, the FET off: 52.4 V
+            assert hits[0]["peak_v"] == pytest.approx(52.4, rel=0.02)
+
+
+def test_hotplug_ceramic_shrinks_as_it_rings(tmp_path):
+    """TI SLLY019 Fig 3 and 4: 18 V through 1.5 uH of cable onto 1 uF. The
+    50 V part rang to 56.3 V, over twice the supply, which no fixed value
+    can; the 100 V part to 32.7. C1 either way round has to read the same."""
+    fwd = {"1": ("+18V", ""), "2": ("GND", "")}
+    rev = {"1": ("GND", ""), "2": ("+18V", "")}
+    for k, (val, fp, pins, meas, tol) in enumerate((
+            ("1uF 50V X7R", "C_0603_1608Metric", fwd, 56.31, 0.10),
+            ("1uF 50V X7R", "C_0603_1608Metric", rev, 56.31, 0.10),
+            ("1uF 100V X7R", "C_1206_3216Metric", fwd, 32.67, 0.15))):
+        d = tmp_path / str(k)
+        d.mkdir()
+        board = [("J1", "Conn_01x02", "PinHeader_1x02",
+                  {"1": ("+18V", "Pin_1"), "2": ("GND", "Pin_2")}),
+                 ("C1", val, fp, pins)]
+        rep = _lead(d, board, cons={
+            "voltages": [{"net": "+18V", "voltage": 18}],
+            "hotplug": {"cable_r_ohm": 0.042, "cable_l_uh": 1.5}})
+        for run in rep["hotplug"]["runs"] + rep["hotplug"]["reversed"]:
+            assert run["peak_v"]["+18V"] == pytest.approx(meas, rel=tol)
+        assert bool(_of(rep, "hotplug_cap_overvoltage")) is (meas > 50)
+
+
+def test_charge_expr_is_the_integral_of_c_eff():
+    """The charge a deck gives a ceramic, differentiated, is c_eff at that
+    voltage: the generic curve and a maker's table row, either node order."""
+    import math
+
+    import mlcc
+
+    def slope(expr, u):
+        f = [eval(expr.replace("v(n)", f"({x})"),  # noqa: S307
+                  {"atan": math.atan, "pwl": lambda x, *p: _pwl(x, p)})
+             for x in (u - 1e-3, u + 1e-3)]
+        return (f[1] - f[0]) / 2e-3
+
+    def _pwl(x, p):
+        pts = list(zip(p[::2], p[1::2]))
+        for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+            if x <= x1:
+                return y0 + (x - x0) / (x1 - x0) * (y1 - y0)
+        raise AssertionError(x)
+
+    for kw, c, volts in (
+            ({"footprint": "C_0603", "value": "1uF 50V X7R",
+              "rated_v": 50.0}, 1e-6, (0.5, 18.0, 56.0)),
+            ({"footprint": "C_1210", "value": "47uF",
+              "mpn": "CL32A476MPJNNNE"}, 47e-6, (0.6, 5.1, 9.9, 14.0))):
+        for u in volts:
+            want = mlcc.c_eff(c, u, **kw)["c_eff"]
+            for x in (u, -u):
+                q = mlcc.charge_expr(c, "n", "0", **kw)
+                assert slope(q, x) == pytest.approx(want, rel=0.02), x
+                q = mlcc.charge_expr(c, "0", "n", **kw)
+                assert slope(q, x) == pytest.approx(-want, rel=0.02), x
+    for kw in ({"footprint": "CP_Elec_8x10", "value": "220uF"},
+               {"footprint": "C_0603", "value": "10nF C0G"}):
+        assert mlcc.charge_expr(1e-6, "n", "0", **kw) is None
 
 
 def test_hotplug_reaches_caps_behind_a_fuse_and_diode(tmp_path):

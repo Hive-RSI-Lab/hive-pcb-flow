@@ -636,8 +636,9 @@ resistance. AND90059 also says that the peak "is
 never more than twice the supply voltage"; that is true of its formula, not of a
 ceramic.
 
-`scripts/sim_inrush.py` checks the same plug-in on a whole board and still holds each
-capacitor at its value at the supply voltage, so its peak can read low in the same way.
+`scripts/sim_inrush.py` checks the same plug-in on a whole board. It gives each ceramic on
+the plugged net its curve from `scripts/lib/mlcc.py`, not two fixed points. A
+board with SLLY019's parts reads 55.5 V in it, where it read 35.3 before.
 
 ## Boost loop: the model or the boards?
 
