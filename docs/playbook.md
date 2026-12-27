@@ -281,6 +281,11 @@ weighed like any other report:
   `reference/fet_power.yaml`). Declare the contract in constraints.json
   (`"pd_source": {"contract_v": 28, "contract_a": 5}`) or pass
   `--contract-v/--contract-a`; `--load NET=ohms` adds a regulator's input.
+  When a plug-in rings a pin or capacitor over its limit, it tries the parts
+  of `reference/dampers.yaml` across the entry (an electrolytic with its ESR,
+  ceramics with a resistor, a TVS) and names the smallest that keeps every
+  limit 35 % over the peak, or says none does (`hotplug.dampers` has each
+  part's peak). Add a part there with its data-sheet values to have it tried.
 - `scripts/check_power_path.py --pcb <pcb> --constraints <c>` (also in the
   verify suite): the current each pad -> track -> via -> pour chain carries,
   as a max-flow over the net's copper, with the min cut (the tracks and via

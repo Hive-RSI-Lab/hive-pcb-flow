@@ -92,6 +92,10 @@ source says what holds it there (`held_under_source`): a clamp named there
 conducts for as long as the source is connected, so judge its heating or
 correct the declared voltage. A run the simulator gave up on
 (`quit_at_us`) hasn't shown its peak: don't pass a board on it.
+A ring over a limit names the smallest damper that cures it, from
+`reference/dampers.yaml`, or says none does (`hotplug.dampers` lists each part
+tried and its peak). Put that part in the finding. When it says a limit is too
+close to the source itself, ask for the higher-rated part instead.
 The ring peak has read from 24 % low to 76 % high against published plots:
 a finding a few volts over a rating asks for a scope on the real plug-in, not only a bigger part. Its fitted FET models and thermal data
 live in `reference/fet_power.yaml` - a part missing there runs on a generic model,
