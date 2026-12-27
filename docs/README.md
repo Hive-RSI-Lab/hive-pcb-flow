@@ -749,6 +749,18 @@ A parts.json line can carry `value_min`, the least value the circuit needs there
 tolerance is under it. The loss of a capacitor under DC voltage is not in that
 figure; `check_decoupling` and `check_ldo_esr` have it.
 
+## A capacitor's ESR and ripple current, in words and in data
+
+The checks read a capacitor's attributes, not its `role`. `check_ratings`
+(#1595) looks for a figure that is only in the words: an ESR ("ESR
+30mOhm@100kHz"), a ripple current ("1.51A RMS ripple") or "low ESR" in the
+parts.json line's `value` or `role` or in the board's value field. With no such
+attribute or extraction row, or a worse one, it raises `cap_claim_unbacked`, a
+warning. A window the regulator asks for is not a claim, and a ceramic called
+low-ESR with no figure passes. Figures at two frequencies are compared only
+where ESR falling and the ripple rating rising with frequency settles it; the
+rest are in `not_judged`.
+
 ## A short in the cable
 
 `check_ratings` (#1595) takes each IC input that meets a connector pin with no

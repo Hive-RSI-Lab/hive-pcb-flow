@@ -1,7 +1,8 @@
 """#1595: gate resistors in parallel against the driver's floor (item 4), and
 a part's value less its tolerance against the least it may be (item 8), a
 short in the cable against a chip input's absolute maximum (item 2), and an
-off-time pin that can't reach its trip voltage (item 1)."""
+off-time pin that can't reach its trip voltage (item 1), and a capacitor whose
+words claim an ESR or a ripple current its data doesn't carry (item 9)."""
 import json
 import sys
 from pathlib import Path
@@ -10,10 +11,11 @@ import jsonschema
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-for p in (ROOT / "scripts", ROOT / "tests"):
+for p in (ROOT / "scripts", ROOT / "scripts" / "lib", ROOT / "tests"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
+import cap_claims  # noqa: E402
 import check_ratings as cr  # noqa: E402
 import datasheet_extract  # noqa: E402
 from test_check_ratings import _run, _ws  # noqa: E402
@@ -191,7 +193,8 @@ def test_a_row_without_a_minimum_says_nothing(tmp_path):
 def test_the_kinds_have_a_page_and_a_cluster():
     import cluster_violations as cv
     for kind in ("gate_r_below_floor", "value_below_minimum",
-                 "harness_short_unprotected", "coff_never_trips"):
+                 "harness_short_unprotected", "coff_never_trips",
+                 "cap_claim_unbacked"):
         assert (ROOT / "reference" / "remediations" / f"{kind}.md").is_file()
         assert kind in Path(cv.__file__).read_text()
     assert cr.gate_r_findings and cr.value_min_findings
@@ -407,3 +410,107 @@ def test_the_schema_takes_the_off_timer_and_wants_its_numbers_quoted():
     errors, _ = datasheet_extract.unquoted_limits(
         {"off_timer": [{**row, "trip_max_v": 1.5}]})
     assert [e["path"] for e in errors] == ["off_timer/0/trip_max_v"]
+
+
+# --- item 9 ---------------------------------------------------------------
+
+ESR, RIPPLE = "Equivalent Series Resistance(ESR)", "Ripple Current"
+
+
+def _claim(tmp_path, role, attrs=None, value="100uF", ext=None, fp="CP_Elec_8x10",
+           ref="C1", **row):
+    ws = _ws(tmp_path, [(ref, "C9", {"1": "+5V", "2": "GND"}, fp, value)],
+             {"C9": ext} if ext else {},
+             bom=[{"lcsc": "C9", "refdes": [ref], "value": value, "role": role,
+                   "attributes": [{"name": k, "value": v}
+                                  for k, v in (attrs or {}).items()], **row}])
+    p = _run(ws)
+    return ([v for v in p["violations"] if v["kind"] == "cap_claim_unbacked"],
+            p["cap_claims"],
+            [s for s in p.get("not_judged", []) if "text says" in str(s)])
+
+
+@pytest.mark.parametrize("role, quantity, claimed", [
+    ("tantalum, 3 ohm@100kHz ESR", "esr", 3.0),
+    ("bulk, ESR max 30 m\u03a9", "esr", 0.03),
+    ("bulk, 200mA@120Hz ripple rating", "ripple", 0.2),
+    ("output, 1.51A RMS ripple", "ripple", 1.51),
+    ("low-ESR bulk", "esr", None)])
+def test_a_claim_with_no_attribute_is_a_warning(tmp_path, role, quantity, claimed):
+    [h], [j], _ = _claim(tmp_path, role, {"Voltage Rated": "25V"})
+    assert (h["severity"], h["refs"], h["quantity"], h["claimed"]) == \
+        ("warning", ["C1"], quantity, pytest.approx(claimed) if claimed else None)
+    assert cap_claims.ADD[quantity] in h["msg"] and j["ok"] is False
+
+
+@pytest.mark.parametrize("role, attrs, ok", [
+    ("ESR 30mOhm@100kHz", {ESR: "30m\u03a9@100kHz"}, True),
+    ("ESR 30mOhm@100kHz", {ESR: "28m\u03a9@100kHz"}, True),
+    ("ESR 30mOhm@100kHz", {ESR: "80m\u03a9@100kHz"}, False),
+    ("ripple 2.9A@100kHz", {RIPPLE: "2.9A@100kHz"}, True),
+    ("ripple 2.9A@100kHz", {RIPPLE: "1.2A@100kHz"}, False),
+    ("low ESR", {ESR: "360m\u03a9@100kHz"}, True),
+    # each quantity needs its own
+    ("ESR 30mOhm", {RIPPLE: "2.9A"}, False),
+    ("ESR 30mOhm", {ESR: "-"}, False)])
+def test_the_attribute_must_say_as_much(tmp_path, role, attrs, ok):
+    hits, [j], _ = _claim(tmp_path, role, attrs)
+    assert bool(hits) is not ok and j["ok"] is ok
+
+
+@pytest.mark.parametrize("claim, attrs, ok", [
+    # ESR falls and the ripple rating rises with frequency
+    ("ESR 100mOhm@100kHz", {ESR: "90m\u03a9@120Hz"}, True),
+    ("ESR 100mOhm@120Hz", {ESR: "200m\u03a9@100kHz"}, False),
+    ("ESR 100mOhm@100kHz", {ESR: "200m\u03a9@120Hz"}, None),
+    ("ripple 1A@100kHz", {RIPPLE: "1.2A@120Hz"}, True),
+    ("ripple 1A@120Hz", {RIPPLE: "0.8A@100kHz"}, False),
+    ("ripple 1A@120Hz", {RIPPLE: "1.4A@100kHz"}, None)])
+def test_two_frequencies(tmp_path, claim, attrs, ok):
+    hits, judged, skipped = _claim(tmp_path, claim, attrs)
+    assert bool(hits) is (ok is False)
+    assert [j["ok"] for j in judged] == ([] if ok is None else [ok])
+    assert len(skipped) == (ok is None)
+
+
+def test_an_extraction_row_is_data_too(tmp_path):
+    ext = {"mpn": "CAP", "abs_max": [
+        {"param": "Ripple current (100 kHz)", "value": 2.9, "unit": "A"}]}
+    assert not _claim(tmp_path / "a", "ripple 2.9 A", ext=ext)[0]
+    assert _claim(tmp_path / "b", "ripple 3.5 A", ext=ext)[0]
+
+
+def test_a_ceramic_called_low_esr_passes_but_not_with_a_figure(tmp_path):
+    for i, kw in enumerate([{"value": "10uF X7R"}, {"fp": "C_0805_2012Metric"}]):
+        hits, [j], _ = _claim(tmp_path / str(i), "low-ESR bypass", **kw)
+        assert not hits and j["why"] == "a ceramic"
+    assert _claim(tmp_path / "f", "ESR 5mOhm", value="10uF X7R")[0]
+
+
+@pytest.mark.parametrize("role", [
+    "output cap, ESR window 0.3-22 ohm", "regulator wants ESR at least 0.3 ohm",
+    "do not swap for a lower-ESR part", "not a low-ESR type",
+    "in parallel with low-ESR ceramics", "takes the 447mA-class ripple",
+    "smooths a 12 A channel ripple", "ripple-current/ESR/ESL per datasheet",
+    "no stated ESR", "50mV ripple target", "5 V output bulk"])
+def test_words_that_are_no_claim(tmp_path, role):
+    assert _claim(tmp_path, role) == ([], [], [])
+
+
+def test_only_a_fitted_capacitor_is_read(tmp_path):
+    assert _claim(tmp_path, "ripple 2A, 30 mohm ESR", ref="L1") == ([], [], [])
+
+
+def test_one_finding_for_each_quantity(tmp_path):
+    hits, judged, _ = _claim(tmp_path, "low-ESR, ESR 30mOhm, ripple 2.9A",
+                             value="100uF ESR 30mOhm")
+    assert sorted(h["quantity"] for h in hits) == ["esr", "ripple"]
+    assert len(judged) == 4
+
+
+def test_the_boards_own_value_field_is_read(tmp_path):
+    ws = _ws(tmp_path, [("C1", "C9", {"1": "+5V", "2": "GND"}, "CP_Elec_8x10",
+                         "100uF low-ESR")], {},
+             bom=[{"lcsc": "C9", "value": "100uF", "attributes": []}])
+    [h] = [v for v in _run(ws)["violations"] if v["kind"] == "cap_claim_unbacked"]
+    assert "board value" in h["msg"]

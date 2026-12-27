@@ -982,6 +982,24 @@ modes:
   - lumina-par
   sources:
   - B:PCB-0005-A
+- id: RATE-29
+  category: RATE
+  mode: A capacitor's ESR or ripple current is only in its description
+  shows: '"3 ohm@100kHz ESR" in the role and no ESR attribute; a worse part passes every check'
+  catch: each figure in the words vs the part's own attribute
+  coverage:
+    script: check_ratings
+    rule: cap_claim_unbacked
+    level: L2
+  target_level: L2
+  gap: the attribute is held to the words, not to the datasheet; two figures at
+    frequencies that can't be compared are in not_judged (T#1595)
+  hit_on:
+  - rf-de-20m
+  - g0-sense
+  sources:
+  - B:PCB-0007-A
+  - B:PCB-0015-A
 - id: PI-01
   category: PI
   mode: Missing HF decoupling on an IC supply pin
