@@ -141,6 +141,44 @@ def test_a_transformer_on_one_ground_is_judged(judge):
     assert [v["refs"] for v in _of(out, "power_loop_no_plane")] == [["T1"]]
 
 
+# A push-pull converter's transformer: the primary's centre tap is the supply, so
+# only the secondary has a ground (iso-io's T1-T3).
+PUSH_PULL = _part("T1", 20, 20, ["+5V", "/D1", "/S1", "GND_ISO"], pitch=1.5)
+ISO = {"isolation": {"domains": {"D0": {"nets": ["+5V", "/D1"]},
+                                 "D1": {"nets": ["GND_ISO", "/S1"]},
+                                 "D2": {"nets": ["GND"]}},
+                     "barriers": [{"name": "b", "between": ["D0", "D1"]}]}}
+
+
+def _iso(**changes):
+    return {"isolation": {**ISO["isolation"], **changes}}
+
+
+def test_a_one_ground_transformer_across_a_declared_barrier_is_left_alone(judge):
+    board = PUSH_PULL + _zone("In1.Cu", hole=(16, 16, 24, 24))
+    out = judge(board, ISO)
+    assert not _of(out, "power_loop_no_plane")
+    assert "isolation" in out["ground"]["loops"][0]["exempt"]
+
+
+@pytest.mark.parametrize("cons", [
+    None,
+    _iso(barriers=[]),
+    _iso(barriers=[{"name": "b", "between": ["D0", "D2"]}]),
+    _iso(domains={"D0": {"nets": ["+5V", "/*", "GND_ISO"]}, "D1": {"nets": ["GND"]}}),
+    _iso(domains={"D0": {"nets": ["*"]}, "D1": {"nets": ["GND_ISO"]}}),
+], ids=["no isolation", "no barrier", "another barrier", "one domain", "unreadable"])
+def test_a_one_ground_transformer_no_barrier_crosses_is_judged(judge, cons):
+    out = judge(PUSH_PULL + _zone("In1.Cu", hole=(16, 16, 24, 24)), cons)
+    assert [v["refs"] for v in _of(out, "power_loop_no_plane")] == [["T1"]]
+
+
+def test_an_inductor_is_judged_whatever_the_isolation_entry_says(judge):
+    l9 = _part("L9", 20, 20, ["+5V", "GND_ISO"])
+    out = judge(l9 + _zone("In1.Cu", hole=(16, 16, 24, 24)), ISO)
+    assert [v["refs"] for v in _of(out, "power_loop_no_plane")] == [["L9"]]
+
+
 def test_a_bead_and_a_chip_inductor_are_not_judged(judge):
     out = judge(_part("FB1", 20, 20, ["/A", "/B"], lib="t:L_0805")
                 + _part("L2", 40, 20, ["/A", "/B"], half=(1, 0.5), pitch=1)

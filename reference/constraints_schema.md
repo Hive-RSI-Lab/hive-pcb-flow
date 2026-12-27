@@ -509,6 +509,8 @@ Consumers per key (script -> phase):
   // the clearance number and leaves the path round the slot to check_isolation.
   // A part in parts whose rating covers the barrier gets a pad-to-pad exception.
   // Net globs take * and ? only (no [..]); KiCad matches them case-insensitively.
+  // check_return_path asks for no ground under a transformer whose pads sit on
+  // both sides of a barrier (power_loop_no_plane).
   "isolation": {
     "domains": {"HOST": {"nets": ["VBUS", "GND_USB", "/usb/*"]},
                 "LOGIC": {"nets": ["+3V3", "GND", "/mcu/*"]}},
