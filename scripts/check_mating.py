@@ -10,7 +10,8 @@ in front of it.
    nearest board edge.
  - mating_mouth_inset: it faces the edge but sits too far inside it.
  - mating_zone_blocked: a part in the plug's insertion zone, or a tall part
-   in a vertical connector's finger room.
+   in a vertical connector's finger room (its height from the part's
+   extraction, LCSC attribute, footprint or model name, or 3D model).
  - mating_model_reversed: its copper faces the edge but its 3D model lies
    behind the contact pads, so renders show it turned round.
  - mating_mate_misaligned: a connector declared in constraints.json's
@@ -50,6 +51,11 @@ footprint, pos, edge_gap_mm}): an edge connector nobody showed faces off the
 board (#911, the laptop board's backwards microSD). verify_all --strict
 makes each an error (mating_edge_unjudged), so the release gate fails until
 a family row, a placement.mates entry or a waiver naming it covers it.
+
+A part inside a vertical connector's finger room whose height nothing states
+(matinglib.height_above_board) is in not_judged too, with the connector it was
+not checked against: give its extraction mechanical.height, or its footprint a
+model. A part that cannot be tall (a 0603, a test pad) is not listed.
 
 A row of castellated pads (a module's half-holes) is soldered down, not
 plugged in: it is in soldered_edges, never in not_judged or edge_unjudged.
@@ -101,6 +107,13 @@ def run(argv=None):
                       if CONNECTOR_REF.match(r) and r not in judged | soldered)
     left = [f"{r} ({matinglib._name(model.footprints[r].fpid)})"
             for r in unjudged]
+    beside: dict[str, list[str]] = {}
+    for f in facts:
+        for r in f.get("height_unknown") or []:
+            beside.setdefault(r, []).append(f["ref"])
+    left += [f"{r} ({matinglib._name(model.footprints[r].fpid)}): no height "
+             "in its part file, name or 3D model, so not checked against "
+             f"{', '.join(sorted(cs))}" for r, cs in sorted(beside.items())]
     edge = matinglib.edge_unjudged(model, facts)
     return checklib.report(
         SCRIPT, str(pcb), violations, connectors=facts, not_judged=left,

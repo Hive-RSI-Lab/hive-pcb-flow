@@ -163,6 +163,19 @@ MECHANICAL_SCHEMA: dict = {
                 "source": _SRC,
             },
         },
+        "height": {
+            "type": "object",
+            "description": "how tall the part stands above the board once "
+                           "soldered, read by check_mating for the finger "
+                           "room round a vertical connector",
+            "additionalProperties": False,
+            "required": ["max_mm"],
+            "properties": {
+                "max_mm": {**_POS, "description": "the drawing's largest "
+                           "height, its tolerance added"},
+                "source": _SRC,
+            },
+        },
         "posts": {
             "type": "array",
             "description": "locating posts / bosses / snap pegs that need "
@@ -782,7 +795,10 @@ def do_pdf(args) -> tuple[dict, int]:
                  "drawing into `mechanical` (pin and post cross-sections, "
                  "where the PCB edge falls) for check_connector_fit, and "
                  "for a side-entry connector which end the contact tails "
-                 "are at (mechanical.entry.contacts_at) for check_mating."),
+                 "are at (mechanical.entry.contacts_at) for check_mating. "
+                 "Give any part taller than 3 mm its largest height above "
+                 "the board (mechanical.height.max_mm), also for "
+                 "check_mating."),
     }
     if rendered is not None:
         payload["rendered"] = rendered

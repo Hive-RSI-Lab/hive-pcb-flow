@@ -776,6 +776,137 @@ def test_extraction_schema_takes_the_entry_block():
             jsonschema.validate(bad, datasheet_extract.MECHANICAL_SCHEMA)
 
 
+# --------------------- heights of the parts round a vertical connector (L24)
+
+EURO = "Eurorack_Power_2x8_Shrouded_Lock"
+
+
+def _euro(ref="J7", x=10, y=10):
+    pads = "".join(_pad(str(i + 1), 2.54 * (i % 2), 2.54 * (i // 2), 1.7, 1.7,
+                        "thru_hole circle", '"*.Cu"') for i in range(4))
+    return _fp(ref, EURO, x, y, pads=pads, cy=(-3, -3, 5.5, 5.5))
+
+
+def _near(ref, fpid, x=17.5, y=10, **kw):
+    """A part 1 mm to the right of _euro()'s courtyard."""
+    return _fp(ref, fpid, x, y, pads=_pad("1", 0, 0, 1, 1),
+               extra=kw.pop("extra", "") + _props(**kw))
+
+
+def _nearby(tmp_path, body, parts=None):
+    pcb = _board(tmp_path, _euro() + body)
+    vs, facts = matinglib.violations(placelib.PlaceModel(pcb), pcb, None,
+                                     parts)
+    f = next(f for f in facts if f["ref"] == "J7")
+    return ([v for v in vs if v["kind"] == "mating_zone_blocked"],
+            f["tall_nearby"], f["height_unknown"])
+
+
+def test_shrouded_and_eurorack_power_headers_are_box_headers():
+    for name in ("parts:" + EURO, "x:Eurorack_Power_2x5",
+                 "x:PinHeader_2x05_Shrouded"):
+        fam = matinglib.family_of(name)
+        assert fam and (fam["family"], fam["entry"]) == (
+            "box_header", "vertical"), name
+    # lying down, not shrouded, or a power module and not its header
+    for name in ("x:Eurorack_Power_2x8_Shrouded_Horizontal",
+                 "x:Header_2x5_Shrouded_RightAngle", "x:Hdr_2x5_Unshrouded",
+                 "x:Eurorack_Power_Supply_Module"):
+        fam = matinglib.family_of(name)
+        assert fam is None or fam["family"] != "box_header", name
+
+
+def test_a_height_from_the_part_file_blocks_the_header(tmp_path):
+    """The hit: a P78E12-1000 brick, 10.9 mm tall, 0.6 mm from a Eurorack
+    power header. Its footprint has no model and no height in the name."""
+    parts = _parts_dir(tmp_path, mech={
+        "P78E12-1000": {"height": {"max_mm": 10.9, "source": "p.3"}},
+        "C9": {"height": {"max_mm": 2.0}},
+        "A-B-1.5": {"height": {"max_mm": 9.0}}})
+    brick = _near("U3", "Converter_DCDC_THT", MPN="P78E12-1000")
+    blocked, tall, unknown = _nearby(tmp_path, brick, parts)
+    assert [(v["connector"], v["blocked_by"]) for v in blocked] == [
+        ("J7", ["U3"])]
+    assert "U3 (10.9 mm)" in blocked[0]["msg"]
+    assert (tall, unknown) == (["U3"], [])
+    # no part file: no height, and it says so
+    assert _nearby(tmp_path, brick) == ([], [], ["U3"])
+    # the LCSC code's file comes first, and a low part is no finding
+    both = _near("U3", "Converter_DCDC_THT", LCSC="C9", MPN="P78E12-1000")
+    assert _nearby(tmp_path, both, parts) == ([], [], [])
+    # an MPN with a slash is looked up under its file-safe name
+    slash = _near("U3", "Converter_DCDC_THT", MPN="A/B-1.5")
+    assert _nearby(tmp_path, slash, parts)[1] == ["U3"]
+    outside = _near("U3", "Converter_DCDC_THT", MPN="../parts/C9")
+    assert _nearby(tmp_path, outside, parts) == ([], [], ["U3"])
+
+
+def test_a_height_from_the_attributes_or_a_can_name(tmp_path):
+    parts = _parts_dir(tmp_path, [
+        {"refdes": ["L1"], "lcsc": "C5", "attributes": [
+            {"name": "Height - Seated (Max)", "value": "4.2mm"}]}])
+    assert _nearby(tmp_path, _near("L1", "IND_TEST"), parts)[1] == ["L1"]
+    assert _nearby(tmp_path, _near("L1", "IND_TEST"))[2] == ["L1"]
+    # KiCad's can names: diameter x height
+    assert _nearby(tmp_path, _near("C1", "CP_Elec_6.3x5.4"))[1] == ["C1"]
+    assert _nearby(tmp_path, _near("C1", "CP_Elec_4x3.0")) == ([], [], [])
+
+
+def test_a_height_from_the_model_as_the_board_places_it(tmp_path):
+    """The model's top is read after its scale, turn and offset: a 2 x 2 x 6
+    mm box stands 6 mm tall, 2 mm once laid down, 4 mm sunk by 2."""
+    _box_wrl(tmp_path / "m.wrl", -1, 1, -1, 1, 0, 6)
+
+    def near(rot="0 0 0", off="0 0 0", scale="1 1 1", ext="wrl"):
+        return _nearby(tmp_path, _near("U3", "BRICK", extra=(
+            f'    (model "${{KIPRJMOD}}/m.{ext}" (offset (xyz {off}))'
+            f' (scale (xyz {scale})) (rotate (xyz {rot})))\n')))
+    assert "U3 (6.0 mm)" in near()[0][0]["msg"]
+    assert near("90 0 0") == ([], [], [])
+    assert "U3 (4.0 mm)" in near(off="0 0 -2")[0][0]["msg"]
+    assert "U3 (12.0 mm)" in near(scale="1 1 2")[0][0]["msg"]
+    assert "U3 (6.0 mm)" in near("0 0 45", ext="step")[0][0]["msg"]
+    assert near("30 0 0") == ([], [], ["U3"])     # a tilt: not read
+
+
+def test_parts_that_cannot_be_tall_are_not_listed(tmp_path):
+    for name in ("R0603", "R2010", "C1206", "LED0805-R-RD", "R_0603_1608Metric",
+                 "SOT-23-5_L3.0-W1.7", "TSOT-23-5_L2.9", "SOD-323_L1.7",
+                 "SMA_L4.3-W2.6-LS5.2-RD", "ESSOP-10_L4.9-W3.9",
+                 "MountingHole_3.2mm_M3", "TestPoint_Pad_D1.5mm"):
+        assert _nearby(tmp_path, _near("X1", name)) == ([], [], []), name
+    for name in ("SOT-227_L38", "C2220", "R06031_X", "HS2_HEATSINK_LAND",
+                 "SMD_RH-5015", "LGA-8_BME280_BL", "L_1210"):
+        assert _nearby(tmp_path, _near("X1", name))[2] == ["X1"], name
+
+
+def test_check_mating_names_the_part_it_has_no_height_for(tmp_path):
+    ws = tmp_path / "ws"
+    (ws / "kicad").mkdir(parents=True)
+    pcb = _board(ws / "kicad", _euro() + _near(
+        "U3", "Converter_DCDC_THT", MPN="P78E12-1000"))
+    rep, _ = check_mating.run(["--pcb", str(pcb)])
+    assert rep["violations"] == []
+    assert len(rep["not_judged"]) == 1
+    said = rep["not_judged"][0]
+    assert said.startswith("U3 (Converter_DCDC_THT): no height")
+    assert "J7" in said
+    _parts_dir(ws, mech={"P78E12-1000": {"height": {"max_mm": 10.9}}})
+    rep, _ = check_mating.run(["--pcb", str(pcb)])
+    assert "not_judged" not in rep
+    assert [v["refs"] for v in rep["violations"]] == [["J7", "U3"]]
+
+
+def test_extraction_schema_takes_the_height_block():
+    import datasheet_extract
+    import jsonschema
+    jsonschema.validate({"height": {"max_mm": 10.9, "source": "p.3"}},
+                        datasheet_extract.MECHANICAL_SCHEMA)
+    for bad in ({"height": {}}, {"height": {"max_mm": 0}}, {"height": 10.9}):
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(bad, datasheet_extract.MECHANICAL_SCHEMA)
+
+
 # WJ500V-5.08's wire entry is local -y, the face 5.5 mm from the pad row: a
 # wire runs 8.4 mm in there and 0.8 mm in from +y (#2044). Its library
 # footprint prints the silk entry arrows on -y too. Arrows as the library

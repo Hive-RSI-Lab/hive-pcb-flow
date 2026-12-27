@@ -93,10 +93,12 @@ lies wholly behind the contacts fails (model_reversed); one that is merely
 offset passes. Only a .wrl is read (beside the board, or the .wrl twin of a .step
 model); a connector without one is listed in the facts, never failed.
 
-Part heights (vertical rule) come from the 3D model: a "-H<mm>" in the model
-or footprint name, else the highest vertex of a .wrl model found beside the
-board (VRML units are 2.54 mm). A part with no readable height is listed in
-the facts, never failed.
+Part heights (vertical rule) come from the part's extraction
+(mechanical.height), else its LCSC height attribute, else the footprint or
+model name, else the top of a .wrl model found beside the board, VRML units
+being 2.54 mm (height_above_board). A part with no readable height is listed
+in the fact's height_unknown, never failed, and check_mating names it in
+not_judged; parts that cannot be tall (a 0603, a test pad) are left out.
 """
 from __future__ import annotations
 
@@ -238,19 +240,27 @@ def load_parts(parts: Path | None) -> dict:
     return rows
 
 
-def mechanical_of(parts: Path | None, lcsc: str) -> dict:
-    """The `mechanical` block of LCSC part `lcsc`'s extraction, or {}: the
-    board's parts dir first, then reference/extractions."""
-    if not lcsc:
-        return {}
+def mechanical_of(parts: Path | None, lcsc: str, mpn: str = "") -> dict:
+    """The `mechanical` block of a part's extraction, or {}: LCSC part
+    `lcsc`'s file, else the one named after its MPN (as written, or with the
+    characters a file name can't hold made '-', the names check_ratings
+    reads). The board's parts dir first, then reference/extractions."""
     dirs = ([Path(parts)] if parts else []) + [TABLE.parent / "extractions"]
-    for d in dirs:
-        f = d / f"{lcsc}.json"
-        if f.is_file():
-            ext = checklib.load_json(f, f"extraction {f.name}")
-            return (ext.get("mechanical") or {}) if isinstance(ext, dict) \
-                else {}
+    names = [lcsc, *(re.sub(rx, "-", mpn) for rx in
+                     (r"[^A-Za-z0-9._-]", r"[^A-Za-z0-9_-]"))]
+    for name in dict.fromkeys(n for n in names if n.strip(".")):
+        for d in dirs:
+            f = d / f"{name}.json"
+            if f.is_file():
+                ext = checklib.load_json(f, f"extraction {f.name}")
+                return (ext.get("mechanical") or {}) \
+                    if isinstance(ext, dict) else {}
     return {}
+
+
+def _lcsc(props: dict, row: dict | None) -> str:
+    return (props.get("LCSC") or props.get("LCSC Part")
+            or (row or {}).get("lcsc") or "").strip().upper()
 
 
 def _snap(dx: float, dy: float) -> str:
@@ -404,6 +414,24 @@ def _zone(body, u, gap: float, plug: float, grip: float):
 # ------------------------------------------------------------ part heights
 
 _H_RE = re.compile(r"[-_]H(\d+(?:\.\d+)?)(?![\d.])", re.I)
+# KiCad's electrolytic cans: CP_Elec_<diameter>x<height>
+_CAN_RE = re.compile(r"CP_Elec_\d+(?:\.\d+)?x(\d+(?:\.\d+)?)(?![\d.])", re.I)
+# LCSC attributes that state the part's height above the board, best first
+# ("Insulation Height" is a header's plastic, "Length" a footprint side)
+HEIGHT_ATTRS = ("height above board", "height - seated (max)", "height")
+# footprints with no body on the board
+NO_BODY_FPID = re.compile(
+    r"Fiducial|MountingHole|NetTie|Net_Tie|Logo|Symbol:|TestPoint|"
+    r"Tag-?Connect|TC20[357]0|Jumper.*(Bridged|Open)|SolderJumper", re.I)
+# packages that stay under LOW_MM whatever is in them: chips to 1206 (chip
+# resistors and LEDs to 2512), small SOT and SOD, DO-214AC, shrink SOPs
+LOW_MM = 3.0
+_LOW_RE = re.compile(
+    r"^(R|C|L|D|F|FB|LED)_?(0201|0402|0603|0805|1206)(?!\d)|"
+    r"^(R|LED)_?(1210|2010|2512)(?!\d)|"
+    r"(^|[^A-Z])T?SOT-?(23|25|26|89|143|223|323|343|353|363|523|553|563|723)"
+    r"(?!\d)|(^|[^A-Z])SOD-?(123|323|523|723|882|923)|"
+    r"^(D_)?SMA(_L\d|$)|(^|[^A-Z])([EHTV]?S|T|M)SOP-?\d", re.I)
 
 
 def _xyz(node, key: str, default: list[float]) -> list[float]:
@@ -679,6 +707,75 @@ def part_height(f, model: tuple[str, list[float]] | None,
     return None
 
 
+def _model_top(meta: dict | None, pcb: Path) -> float | None:
+    """How far (mm) the 3D model's top stands above the footprint's side of
+    the board, as the board places it (scale, turn, offset), or None: no .wrl
+    found, or a turn that is not a right angle, where a box says too much."""
+    if not meta or not meta["model"]:
+        return None
+    rot = meta["model"][1]
+    if any(abs(r / 90 - round(r / 90)) > 1e-6 for r in rot[:2]):
+        return None
+    wrl = find_wrl(meta["model"][0], pcb)
+    bb = _wrl_bbox(str(wrl)) if wrl else None
+    if bb is None:
+        return None
+    zs = []
+    for corner in itertools.product(*zip(*bb)):
+        p = tuple(c * s for c, s in zip(corner, meta["scale"]))
+        zs.append(_rot3(_rot3(p, 0, -rot[0]), 1, -rot[1])[2])
+    top = max(zs) + meta["offset"][2]
+    return top if top > 0 else None
+
+
+def stated_height(row: dict) -> tuple[float, str] | None:
+    """(mm, attribute name) of the part's height above the board from its
+    LCSC attributes, the largest figure of a range, or None."""
+    attrs = {str(a.get("name") or "").strip().lower(): str(a.get("value") or "")
+             for a in row.get("attributes") or [] if isinstance(a, dict)}
+    for name in HEIGHT_ATTRS:
+        vals = [float(v) for v in re.findall(
+            r"(\d+(?:\.\d+)?)\s*mm\b", attrs.get(name, ""), re.I)]
+        if vals:
+            return max(vals), next(
+                str(a.get("name")).strip() for a in row["attributes"]
+                if isinstance(a, dict)
+                and str(a.get("name") or "").strip().lower() == name)
+    return None
+
+
+def height_above_board(f, meta: dict | None, row: dict | None,
+                       parts: Path | None, pcb: Path) -> float | None:
+    """How tall (mm) the part on footprint `f` stands, or None when nothing
+    says. Best source first: its extraction's mechanical.height.max_mm (the
+    datasheet's figure with its tolerance), its LCSC height attribute in
+    parts.json, a "-H<mm>" in the model or footprint name, KiCad's
+    CP_Elec_<dia>x<height>, then the top of its 3D model."""
+    props = (meta or {}).get("props") or {}
+    mech = mechanical_of(parts, _lcsc(props, row), part_mpn(props, row))
+    said = (mech.get("height") or {}).get("max_mm")
+    if said:
+        return float(said)
+    attr = stated_height(row or {})
+    if attr:
+        return attr[0]
+    model = (meta or {}).get("model")
+    name = _name(f.fpid)
+    for text in ([Path(model[0]).stem] if model else []) + [name]:
+        m = _H_RE.search(text)
+        if m:
+            return float(m.group(1))
+    can = _CAN_RE.match(name)
+    return float(can.group(1)) if can else _model_top(meta, pcb)
+
+
+def cannot_be_tall(fpid: str, tall_mm: float) -> bool:
+    """No body at all, or a package that is never LOW_MM tall, by name: not
+    worth listing as a part with no known height."""
+    return bool(NO_BODY_FPID.search(fpid)) or (
+        tall_mm >= LOW_MM and bool(_LOW_RE.search(_name(fpid))))
+
+
 # ------------------------------------------------------------ declared mates
 
 def declared_mates(placement: dict | None, fps: dict) -> tuple[dict, list]:
@@ -851,12 +948,10 @@ def violations(model, pcb: Path | None = None,
         if fam_of[r] is None:
             fam_of[r] = {**table["defaults"], **DECLARED_FAMILY}
             matched_on[r] = "declared mate"
-    models = {r: m["model"] for r, m in metas.items() if m["model"]}
 
     def mouth(ref, f, fam, fact):
         props = (metas.get(ref) or {}).get("props") or {}
-        lcsc = (props.get("LCSC") or props.get("LCSC Part")
-                or (rows.get(ref) or {}).get("lcsc") or "").strip().upper()
+        lcsc = _lcsc(props, rows.get(ref))
         d, how = mouth_reading(f, table, mechanical_of(parts, lcsc))
         fact["mouth_from"] = how["from"]
         if "table" in how:
@@ -1012,9 +1107,11 @@ def violations(model, pcb: Path | None = None,
                     continue
                 if o.precise_extents_abs().intersection(zone).area <= EPS_AREA:
                     continue
-                h = part_height(o, models.get(o.ref), pcb)
+                h = height_above_board(o, metas.get(o.ref),
+                                       rows.get(o.ref), parts, pcb)
                 if h is None:
-                    unknown.append(o.ref)
+                    if not cannot_be_tall(o.fpid, fam["tall_mm"]):
+                        unknown.append(o.ref)
                 elif h > fam["tall_mm"]:
                     tall.append((o.ref, h))
             fact.update(tall_nearby=[r for r, _ in tall],
