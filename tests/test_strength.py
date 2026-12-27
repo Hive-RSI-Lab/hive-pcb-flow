@@ -32,6 +32,14 @@ def test_every_planted_fault_is_caught():
                                                  + len(strength.INNER_FAULTS))
 
 
+def test_a_loosened_iron_limit_lets_the_close_chip_through(monkeypatch):
+    import check_iron_room
+    assert _missed(strength.iron_faults()) == []
+    monkeypatch.setattr(check_iron_room, "ROOM_MM", 0.4)
+    assert _missed(strength.iron_faults()) == [
+        "dfm iron-room (dfm_iron_room on C9, warning)"]
+
+
 @pytest.fixture(scope="module")
 def found():
     """The findings the verify and dfm legs' planted faults raise, once."""

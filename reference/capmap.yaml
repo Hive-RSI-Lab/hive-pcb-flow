@@ -54,7 +54,7 @@ domains:   # domain -> words that suggest it in a name or summary (inference onl
   thermal: [thermal, heat, junction, temperature, dissipation]
   safety: [creepage, isolation, esd, surge, eft, iec, barrier, clearance]
   mechanical: [mech, mounting, screw, body, clash, connector, mating, mate, bracket, enclosure]
-  manufacturing: [dfm, paste, stencil, silk, courtyard, tombstone, wicking, fab, stackup, castellation, castellated, bga, assembly, testpoint, via]
+  manufacturing: [dfm, paste, stencil, silk, courtyard, tombstone, iron, wicking, fab, stackup, castellation, castellated, bga, assembly, testpoint, via]
   parts: [bom, rating, ratings, mlcc, part, package, footprint, mpn, abs_max]
   layout: [route, routing, layout, placement, copper, trace, plane]
   requirements: [requirement, constraints, netlist, schematic, observability]
@@ -91,6 +91,7 @@ parents:   # stem -> general parent (law, method or engine), for tools that do n
   fp_verify: pin-to-pad mapping against the part record (pinout, ball-grid view)
   check_fw: pin function map consistency (board vs firmware)
   check_irdrop: resistive network solve (DC current flow in copper)
+  check_iron_room: clearance for a soldering iron between neighbouring pads
   check_isolation: spacing tables by working voltage (IPC-2221 / IEC 60664-1)
   check_kelvin: four-terminal sensing (current path vs sense path)
   check_ldo_esr: linear regulator loop stability (output capacitor ESR window)

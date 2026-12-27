@@ -44,6 +44,9 @@ could hide (docs/score.md, "The planted faults").
           via in D1's GND pad down to the B.Cu plane. check_tombstone must
           raise dfm_tombstone as a warning on each, and none on the board
           as it is; a ratio or band loosened past them lets them through.
+          And a chip planted 0.5 mm from C1 on the same board (IRON_CHIP):
+          check_iron_room must warn when the brief says the board is
+          hand-soldered, and stay quiet when a machine builds it.
 
 ERC and DRC themselves are KiCad's; their planted faults would need
 kicad-cli and are not here (the gate leg still holds what hwde decides
@@ -382,6 +385,41 @@ def tombstone_faults() -> list[tuple[str, str, bool]]:
     return out
 
 
+# C1's lower pad ends at y 21.3; this 0603's upper pad starts at y 21.8
+IRON_CHIP = """\t(footprint "t:C_0603" (at 13.2 22.95) (layer "F.Cu") (attr smd)
+\t\t(property "Reference" "C9" (at 0 0 0) (layer "F.SilkS"))
+\t\t(pad "1" smd rect (at 0 -0.75) (size 0.9 0.8) (layers "F.Cu") (net "GND"))
+\t\t(pad "2" smd rect (at 0 0.75) (size 0.9 0.8) (layers "F.Cu") (net "+5V")))
+"""
+
+
+def iron_faults() -> list[tuple[str, str, bool]]:
+    """IRON_CHIP through check_iron_room, the code dfm's `iron_room` family
+    runs: a warning too, so it is held the way tombstone_faults is."""
+    import check_iron_room
+    import geom
+    import tht_solder
+
+    def hits(pcb: Path, brief: str) -> set[str]:
+        bg = geom.BoardGeom.from_file(pcb)
+        vs, _ = check_iron_room.check(
+            bg, tht_solder.parts_of(pcb, bg, None)[0],
+            {"requirements.md": brief})
+        return {r for v in vs if v.get("kind") == check_iron_room.KIND
+                and v.get("severity") == "warning" for r in v["refs"]}
+    text = TOMB_BOARD.read_text(encoding="utf-8")
+    cut = text.rstrip().rfind(")")
+    with tempfile.TemporaryDirectory(prefix="hwde-strength-") as tmp:
+        work = Path(tmp) / "iron.kicad_pcb"
+        work.write_text(text[:cut] + IRON_CHIP + text[cut:], encoding="utf-8")
+        hand = hits(work, "- Hand-soldered: keep room for an iron.\n")
+        machine = hits(work, "- Assembly: JLC economy PCBA.\n")
+    return [("dfm", f"dfm iron-room ({check_iron_room.KIND} on C9, warning)",
+             "C9" in hand),
+            ("dfm", "dfm iron-room: quiet when a machine builds the board",
+             not machine)]
+
+
 def dfm_faults(found: dict | None = None) -> list[tuple[str, str, bool]]:
     import benchlib
     import yaml
@@ -417,7 +455,7 @@ def dfm_faults(found: dict | None = None) -> list[tuple[str, str, bool]]:
                 found.setdefault("dfm", []).extend(new)
             out.append(("dfm", f"dfm {name} ({kind})", bool(new)))
         out += inner_faults(src, Path(tmp), found)
-    return out + tombstone_faults()
+    return out + tombstone_faults() + iron_faults()
 
 
 def faults() -> list[tuple[str, str, bool]]:

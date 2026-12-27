@@ -39,6 +39,11 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
            in the pad down to one) ties to far more copper than its other
            (dfm_tombstone, warning, one per pour listing its parts); unequal
            by track width alone is info (dfm_tombstone_traces) (#328)
+  iron_room  check_iron_room.py over the BOARD file, parts.json,
+           requirements.md and the fab notes: pads of two parts under
+           1.27 mm apart where one is soldered by hand (dfm_iron_room,
+           warning, one per part listing its close neighbours). Quiet on a
+           board a machine builds
   dead_island  lib/dead_island.py over the BOARD file: a piece of filled zone
            that touches no pad, via or track of its net (dfm_dead_island,
            warning, with its area and nearest pad) (#1602)
@@ -222,6 +227,7 @@ from shapely.strtree import STRtree  # noqa: E402
 
 import acid_trap  # noqa: E402
 import castellation  # noqa: E402
+import check_iron_room  # noqa: E402
 import check_tombstone  # noqa: E402
 import class_fit  # noqa: E402
 import dead_island  # noqa: E402
@@ -2432,6 +2438,7 @@ DFM_FAMILIES = {
                 "dfm_netlist_name_clash"),
     "teardrop": ("dfm_ring_breakout", "dfm_teardrop_missing"),
     "tombstone": (check_tombstone.KIND, check_tombstone.KIND_TRACES),
+    "iron_room": (check_iron_room.KIND,),
     "dead_island": (dead_island.KIND,),
     "tht_solder": tht_solder.KINDS,
     "pour_edge": (pour_edge.KIND,),
@@ -2703,10 +2710,14 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
         if "panel" not in skip:
             _add(vios, facts, panel_lint.check(bg, panel_lint.find(
                 fd, Path(pcba_cpl).parent if pcba_cpl else None)))
-        if "tht_solder" not in skip:
+        if not {"tht_solder", "iron_room"} <= set(skip):
             classes, records = tht_solder.parts_of(pcb, bg, parts)
-            svios, sfacts = tht_solder.check(
-                bg, classes, records, tht_solder.papers(pcb, fd))
+            papers = tht_solder.papers(pcb, fd)
+        if "iron_room" not in skip:
+            _add(vios, facts, check_iron_room.check(
+                bg, classes, papers, check="dfm", source=SOURCE))
+        if "tht_solder" not in skip:
+            svios, sfacts = tht_solder.check(bg, classes, records, papers)
             vios.extend(svios)
             facts["not_judged"] = (list(facts.get("not_judged") or [])
                                    + sfacts.pop("not_judged", []))
@@ -2741,8 +2752,8 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
         # U2 coverage (codex C7): record which families never ran and why.
         skipped_cov: dict[str, str] = {}
         for fam in ("copper", "drill", "silk", "castellation", "zone_fill",
-                    "teardrop", "tombstone", "dead_island", "tht_solder",
-                    "pour_edge", "class_fit", "parity", "acid_trap",
+                    "teardrop", "tombstone", "iron_room", "dead_island",
+                    "tht_solder", "pour_edge", "class_fit", "parity", "acid_trap",
                     "wide_track", "panel"):
             if fam in skip:
                 skipped_cov[fam] = "skipped via --skip"
@@ -2875,7 +2886,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="comma list of groups to skip: "
                          "copper,drill,silk,castellation,zone_fill,"
                          "netlist,placement,teardrop,tombstone,"
-                         "dead_island,tht_solder,pour_edge,class_fit,"
+                         "iron_room,dead_island,tht_solder,pour_edge,class_fit,"
                          "parity,acid_trap,wide_track,panel")
     ap.add_argument("--strict", action="store_true",
                     help="release mode (codex C7): any sub-check family that "

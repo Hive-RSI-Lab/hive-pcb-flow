@@ -3140,6 +3140,21 @@ modes:
   hit_on: []
   sources:
   - '[10]'
+- id: DFA-27
+  category: DFA
+  mode: No room for a soldering iron on a hand-built board
+  shows: bridges, or a neighbour's joint melted or knocked off
+  catch: pad-to-pad gap between parts where one is soldered by hand
+  coverage:
+    script: check_iron_room (dfm family iron_room)
+    rule: dfm_iron_room
+    level: L2
+  target_level: L2
+  gap: a whole board is read as hand-built only where its papers say so; a tall
+    part in the iron's way and room for tweezers are not looked at
+  hit_on: []
+  sources:
+  - '2026-12-26'
 - id: TEST-01
   category: TEST
   mode: No test points on rails

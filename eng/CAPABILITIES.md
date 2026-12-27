@@ -111,6 +111,7 @@ fixes or generalises the tools the run used.
 | `check_fp_package` | parts (inferred) | package identity from part number and drawing | test_check_fp_package.py, test_errata_corpus.py +3 | every part's footprint against the package of the part it names (P8 verify suite). |
 | `check_fw` | digital | pin function map consistency (board vs firmware) | test_check_fw.py, test_check_fw_1643.py +4 | the board against the firmware that runs on it. |
 | `check_irdrop` | layout, power (inferred) | resistive network solve (DC current flow in copper) | test_layout_sim.py, test_t2_current.py +1 | DC IR-drop + sheet current density per power net (layout sim). |
+| `check_iron_room` | manufacturing, parts (inferred) | clearance for a soldering iron between neighbouring pads | test_iron_room.py | pads of neighbouring parts too close for a soldering iron (dfm family `iron_room`). |
 | `check_isolation` | safety (inferred) | spacing tables by working voltage (IPC-2221 / IEC 60664-1) | test_check_isolation.py, test_constraints_consumer_keys.py +4 | isolation barriers, judged as barriers (hive-hwde #353). |
 | `check_keepout` | layout, rf | keep-out geometry rule on copper layers | test_check_keepout.py, test_connkeep.py +2 | a declared copper keep-out is drawn on the board and holds no copper. |
 | `check_kelvin` | analog, layout (inferred) | four-terminal sensing (current path vs sense path) | test_constraints_consumer_keys.py, test_gate_strict.py +3 | does each current-sense amplifier read its shunt, or the shunt plus copper? |
@@ -151,7 +152,7 @@ fixes or generalises the tools the run used.
 | `check_vias` | manufacturing (inferred) | stackup as a manufacturable layer build | test_errata_corpus.py, test_false_pass.py +6 | every via can be built in the board's stackup: blind, buried and micro spans against the lamination, laser and mechanical drill sizes,... |
 | `check_wicking` | manufacturing (inferred) | solder volume and wetting area (stencil aperture rules) | test_check_wicking.py, test_check_testpoints.py +10 | open vias that steal solder from SMD pads (P8 verify; board only; hive-hwde #475), and open vias under low-standoff bodies (#1088). |
 | `constraints_lint` | requirements (inferred) | requirement completeness lint | test_constraints_lint.py, test_body_clash.py +21 | machine-validate research fragments + merged constraints. |
-| `dfm_check` | manufacturing (inferred) | fabrication capability limits (minimum feature rules) | test_assembly.py, test_attest.py +36 | gerber-level DFM against jlc_capabilities.yaml (SPEC P9). |
+| `dfm_check` | manufacturing (inferred) | fabrication capability limits (minimum feature rules) | test_assembly.py, test_attest.py +37 | gerber-level DFM against jlc_capabilities.yaml (SPEC P9). |
 | `fp_verify` | parts (inferred) | pin-to-pad mapping against the part record (pinout, ball-grid view) | test_fp_verify_board.py, test_connector_fit.py +5 | footprint pad geometry vs. |
 | `netlist_audit` | requirements (inferred) | requirement completeness lint | test_netlist_audit_pcb.py, test_netlist_audit_precision.py +50 | netlist vs constraints.json cross-check (SPEC P4). |
 | `route_quality` | layout (inferred) | routing geometry quality metrics | test_route_quality.py, test_check_detours.py +1 | how good the routing is, per net class, not only whether it is legal. |
@@ -185,7 +186,7 @@ fixes or generalises the tools the run used.
 | `lib/emantenna` | rf (inferred) | full-wave field solution (FDTD / FEM) | test_emantenna.py | a board's PCB antenna as an openEMS deck with a radiation boundary and a near-field to far-field transform (#481). |
 | `lib/emboard` | layout, rf (inferred) | full-wave field solution (FDTD / FEM) | test_emboard.py, test_emloss.py +2 | a board's copper as an openEMS N-port deck (#455). |
 | `lib/emloss` | signal-integrity (inferred) | causal dielectric and conductor loss models | test_emloss.py, test_empalace.py | wideband causal loss for board S-parameters (#553). |
-| `lib/empalace` | - (inferred) | full-wave field solution (FDTD / FEM) | test_empalace.py | the same board region and ports as lib/emboard.py, solved by Palace (driven FEM), so a second solver checks the S-matrix (#616). |
+| `lib/empalace` | - (inferred) | full-wave field solution (FDTD / FEM) | test_empalace.py, test_solvers.py | the same board region and ports as lib/emboard.py, solved by Palace (driven FEM), so a second solver checks the S-matrix (#616). |
 | `lib/emsolve` | - (inferred) | full-wave field solution (FDTD / FEM) | test_check_esd.py, test_emantenna.py +4 | decks for the field solvers in lib/solvers.py, and their readers. |
 | `lib/emvia` | manufacturing (inferred) | full-wave field solution (FDTD / FEM) | test_emvia.py, test_empalace.py | via transitions and launches in 3D (#479, #599 item 3). |
 | `lib/engcalc` | - (inferred) | closed-form engineering relations | test_engcalc_rf.py, test_capmap.py +3 | deterministic engineering calculations (no engine, no board). |
@@ -259,6 +260,7 @@ shared engine; a family of one is a parent with a single case.
 - **circuit simulation (SPICE) as a reference for hand calcs** (1): `analog_verify`
 - **circuit simulation (SPICE) of the board netlist** (1): `sim_board`
 - **circuit simulation of a schematic's functional blocks** (1): `sim_blocks`
+- **clearance for a soldering iron between neighbouring pads** (1): `check_iron_room`
 - **closed-form engineering relations** (1): `lib/engcalc`
 - **closed-form engineering relations (eng/calcs registry)** (1): `eng_calc`
 - **conductor temperature rise vs current (IPC-2152)** (1): `check_current`
