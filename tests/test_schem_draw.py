@@ -564,6 +564,52 @@ def test_a_changeover_switch_takes_its_slider_and_contacts(tmp_path):
             _spares(tmp_path, f"    {body}\n", **slide)
 
 
+_RELAY = {"K9": ("Connector_Generic:Conn_01x08", "G6K-2F-Y", {"1": "+3V3", "8": "COIL", "3": "HI", "2": "GND", "4": "DRV", "6": "SNS", "5": "ON"})}
+
+
+def test_a_relay_is_a_coil_over_its_contacts_at_rest(tmp_path):
+    plan = _spares(tmp_path, """    k = s.relay("K9", (0, 0), coil="1 8", contacts="3 2 4 / 6 7 5")
+""", **_RELAY)
+    k = plan.sections["x"].parts[0]
+    assert (k["3"].x, k["3"].y) == (0, 0) and (k.start, k.end) == (k["3"], k["4"])
+    assert k["1"].y == k["8"].y < k["2"].y < k["3"].y < k["4"].y < k["7"].y < k["6"].y < k["5"].y
+    assert k["1"].x == k["3"].x == k["6"].x < k["8"].x == k["2"].x == k["4"].x == k["5"].x == k["7"].x
+    arms = [g[1] for g in k.shape.graphics if g[0] == "poly" and len(g[1]) == 2 and g[1][0][0] < -2]
+    assert len(arms) == 2 and all(b[1] > a[1] + 2 for a, b in arms)       # each lies on the contact it rests on
+    assert not [m for m in plan.lint() if "K9" in m]
+
+
+def test_a_relay_comes_apart_into_its_coil_and_its_sets(tmp_path):
+    plan = _spares(tmp_path, """    s.relay("K9", (0, 0), coil="1 8")
+    s.relay("K9", (0, 12), contacts="3 2 4", flip=True)
+    s.relay("K9", (12, 12), contacts="6 7 5")
+""", **_RELAY)
+    coil, turned, other = plan.sections["x"].parts
+    assert len({pl.unit for pl in (coil, turned, other)}) == 3
+    assert turned["3"].x > turned["2"].x == turned["4"].x and other["6"].x < other["7"].x
+
+
+def test_a_relay_with_one_make_contact_is_drawn_open(tmp_path):
+    plan = _spares(tmp_path, """    s.relay("K9", (0, 0), coil="1 2", contacts="3 - 4")
+""", K9=("Connector_Generic:Conn_01x04", "HF32F", {"1": "+3V3", "2": "COIL", "3": "HI", "4": "DRV"}))
+    k = plan.sections["x"].parts[0]
+    assert k["3"].y == k["4"].y
+    (a, b), = [g[1] for g in k.shape.graphics if g[0] == "poly" and len(g[1]) == 2 and g[1][0][0] < -2]
+    assert b[1] - a[1] > 1.5
+
+
+@pytest.mark.parametrize("call, says", [
+    ('coil="1 8", contacts="3 2"', "takes three for each arm"),
+    ('contacts="3 - -"', "takes three for each arm"),
+    ('coil="1"', "isn't the coil's two pins"),
+    ('coil="1 8", contacts="3 1 4"', "1 isn't a free pin of it, or is named twice"),
+    ("", "needs coil= or contacts="),
+])
+def test_a_relay_says_what_is_wrong_with_its_pins(tmp_path, call, says):
+    with pytest.raises(sd.PlanError, match=says):
+        _spares(tmp_path, f'    s.relay("K9", (0, 0), {call})\n', **_RELAY)
+
+
 def test_a_slanted_wire_is_an_error(tmp_path):
     slant = PLAN.replace('    s.power(a.start)\n', '    s.power(a.start)\n    s.segs.append(((0, 20), (6, 23)))\n')
     sec = _load(tmp_path, slant).sections["reg"]
