@@ -95,7 +95,9 @@ from pathlib import Path
 
 from shapely.geometry import Point
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(SCRIPTS / "lib"))
 import checklib  # noqa: E402
 import copperpath  # noqa: E402
 import geom  # noqa: E402
