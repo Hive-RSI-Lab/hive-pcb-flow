@@ -8,6 +8,13 @@ whether the words are there at all, and where a hand can see them:
                         pin, or three or more named nets, and pins no text
                         within LABEL_MM names. Text under the part's own body
                         does not count. A pin's own number beside it does.
+ power_polarity_unmarked a two-wire power connector (one supply, one ground)
+                        with nothing visible at it that says which wire is
+                        +: no +, -, supply name or ground name nearer its own
+                        pad than the other. Pole numbers don't say it. Asked
+                        of plugs with a key too, whose cable can be made
+                        backwards. Not raised where pin_labels_missing is,
+                        nor where the sign is there but by the wrong pole.
  pin1_cue_hidden        the connector's pin 1 dot, arrow or "1" is under its
                         body, and nothing outside shows which end is pin 1.
                         (form "neighbour") a part's pin 1 mark is under the
@@ -17,7 +24,8 @@ whether the words are there at all, and where a hand can see them:
  silk_polarity_conflict one part's silk has two marks for its polarity or
                         pin 1, at opposite ends.
  silk_polarity_wrong    (form "text") a "K", "A", "+" or "-" printed on the
-                        board beside the pad of the other polarity.
+                        board beside the pad of the other polarity, or
+                        beside the other pole of a two-wire power connector.
  polarity_unverified    a polarised part whose silk shows no polarity and
                         whose parts.json row has no datasheet to read it in.
  silk_required_missing  a text constraints.json `silk.required` asks for is
@@ -78,6 +86,9 @@ HAND_WIRED = {"wire_to_board_side", "wire_to_board_top",
 HAND_WIRED_FP = re.compile(
     r"TERMINAL|SCREW|JST|MOLEX|PIN_?HEADER|PIN_?SOCKET|(^|[^A-Z])HDR|WAGO|"
     r"PHOENIX|(^|[^A-Z])(KF|DB)\d{3}|WJ\d|(^|[^A-Z])XH-|(^|[^A-Z])PH-", re.I)
+SUPPLY_REF = re.compile(r"^(J|CN|P|X|BT)\d", re.I)
+# a USB plug's power pins are the standard's, whatever the board prints
+FIXED_POLES = re.compile(r"USB", re.I)
 TAG_CONNECT = re.compile(r"TAG-?CONNECT|(^|[^A-Z])TC20\d\d", re.I)
 GROUND = re.compile(r"^(?:[ADPSC]?GND[A-Z0-9_]*|[A-Z0-9]+_GND|VSS[A-Z]?|"
                     r"0V|COM|GROUND|EARTH|PE|[A-Z]*BAT-|V-)$")
@@ -400,6 +411,89 @@ def _pins(b: Board, ref):
         nets=[left[k] for k in sorted(left)], pins_needed=len(want))
 
 
+def supply_poles(b: Board, ref) -> dict:
+    """{"+": net, "-": net} of a connector or battery holder with one supply
+    and one ground on its pads and nothing else; {} for any other part."""
+    part = b.parts.get(ref)
+    if part is None or not SUPPLY_REF.match(ref):
+        return {}
+    nets = {p.net for p in b.pads[ref] if p.number and b.h._named(p.net)}
+    ground = [n for n in nets if GROUND.match(_last(n))]
+    rail = [n for n in nets if RAIL.match(_last(n)) and n not in ground]
+    if len(nets) != 2 or len(ground) != 1 or len(rail) != 1:
+        return {}
+    fam, _on = matinglib.classify(ref, part.fpid, part.props, b.rows.get(ref))
+    if FIXED_POLES.search(f"{(fam or {}).get('family', '')} {part.name}"):
+        return {}
+    mates = {str(e.get(k)) for e in b.cons.get("mating_pairs") or []
+             if isinstance(e, dict) for k in ("ref", "mate_ref") if e.get(k)}
+    return {} if ref in mates else {"+": rail[0], "-": ground[0]}
+
+
+def _nearer(b: Board, ref, at, net, other) -> bool:
+    """Is a mark LABEL_SLACK_MM nearer a pad on `net` than one on `other`?"""
+    near = {n: min(math.dist(at, p.center) for p in b.pads[ref] if p.net == n)
+            for n in (net, other)}
+    return near[other] - near[net] >= b.h.LABEL_SLACK_MM - 1e-6
+
+
+def _pole_word(h, token, sign, net) -> bool:
+    if sign == "+":
+        return (token[0] == "+" or token[-1] == "+"
+                or names_pin(h, token, net)) and token not in GROUND_WORDS
+    return names_pin(h, token, net)
+
+
+def _pole_marked(b: Board, cv, fps, ref, poles_) -> bool:
+    """Does anything in sight say which pole is which?"""
+    for s, x in _labels(b, ref):
+        words = _tokens(s.text)
+        said = {sign for sign, net in poles_.items()
+                if any(_pole_word(b.h, w, sign, net) for w in words)}
+        if len(said) == 2 or len(words) > 1 and {"+", "-"} & set(words):
+            return True                      # "+ 12V -", "CENTRE +"
+        for sign in said:
+            other = poles_["-" if sign == "+" else "+"]
+            if _nearer(b, ref, _at(x), poles_[sign], other):
+                return True
+    fp = fps.get(ref)
+    if fp is None:
+        return False
+    fp = replace(fp, own_silk=fp.own_silk + fp.board_silk)
+    # a drawn + is in the footprint's own frame; turn it onto the board
+    turn = math.radians(fp.rot)
+    cos, sin = math.cos(turn), math.sin(turn)
+    body = b.parts[ref].body
+    for ux, uy in ((1.0, 0.0), (0.0, 1.0)):
+        for x, y in cv._plus_signs(fp, ux, uy):
+            at = (fp.x + x * cos + y * sin, fp.y - x * sin + y * cos)
+            if (_nearer(b, ref, at, poles_["+"], poles_["-"])
+                    and not (body is not None and body.contains(Point(at)))):
+                return True
+    return False
+
+
+def check_power_marks(b: Board, cv, fps, skip: set[str]) -> list[dict]:
+    """A power connector whose silk doesn't say which wire is + (#1595)."""
+    out = []
+    for ref in sorted(b.pads):
+        poles_ = {} if ref in skip else supply_poles(b, ref)
+        if not poles_ or _pole_marked(b, cv, fps, ref, poles_):
+            continue
+        plus, minus = _last(poles_["+"]), _last(poles_["-"])
+        nums = sorted({p.number for p in b.pads[ref]
+                       if p.net == poles_["+"] and p.number})
+        out.append(violation(
+            SCRIPT, "warning", _at(b.copper[ref]), None, poles_["+"], [ref],
+            f"{ref} takes power on two wires, {plus} and {minus}, and nothing "
+            f"in sight within {b.h.LABEL_MM:g} mm says which is +. Wired or "
+            f"plugged in backwards, {plus} goes negative. Print a + beside "
+            f"pad {', '.join(nums)}, where the fitted part doesn't cover it",
+            SCRIPT, kind="power_polarity_unmarked", ref=ref, plus_pads=nums,
+            plus_net=poles_["+"], minus_net=poles_["-"]))
+    return out
+
+
 def _pin1_cues(b: Board, ref):
     """(pad 1, the other pads, the marks beside pad 1); None where the part
     has no one pad 1."""
@@ -584,6 +678,44 @@ def _roles(cv, h, fp) -> dict:
 
 def _is_led(part) -> bool:
     return "LED" in part.name.upper() or "LED" in part.value.upper()
+
+
+def check_supply_signs(b: Board, cv, fps) -> list[dict]:
+    """A "+" or "-" by a two-wire power connector's other pole. The sign is
+    the connector's when its pad is the nearest and no polarised part is
+    near enough for the sign to be that part's."""
+    out = []
+    pads = [p for p in b.bg.pads_of() if p.ref and p.number]
+    for s in b.silks:
+        word = (s.text or "").strip()
+        if s.kind != "text" or word not in ("+", "-"):
+            continue
+        near = sorted(((s.geom.distance(p.poly), p.ref) for p in pads
+                       if s.side in b.h.pad_side(p)))
+        if not near or near[0][0] > b.h.LABEL_MM:
+            continue
+        ref = near[0][1]
+        poles_ = supply_poles(b, ref)
+        if not poles_ or s.ref not in (None, "", ref):
+            continue
+        if any(r != ref and d <= max(TEXT_POLARITY_MM, near[0][0] + 1.0)
+               and r in fps and cv.is_polar(fps[r]) for d, r in near):
+            continue
+        right = poles_[word]
+        wrong = poles_["-" if word == "+" else "+"]
+        if not _nearer(b, ref, _at(s.geom), wrong, right):
+            continue
+        nums = sorted({p.number for p in b.pads[ref]
+                       if p.net == right and p.number})
+        out.append(violation(
+            SCRIPT, "error", s.pos, f"{s.side}.SilkS", None, [ref],
+            f'{ref}: the "{word}" on the silk is beside its {_last(wrong)} '
+            f"pad, and {_last(right)} is pad {', '.join(nums)}. Wired to the "
+            "silk, the supply goes in backwards", SCRIPT,
+            kind="silk_polarity_wrong", ref=ref, mark="text",
+            mark_at=[rnd(s.pos[0]), rnd(s.pos[1])], pin=nums[0],
+            footprint=b.parts[ref].name))
+    return out
 
 
 def check_polarity_text(b: Board, cv, fps) -> list[dict]:
@@ -1045,10 +1177,15 @@ def findings(h, cv, pcb: Path, bg, root, silks, cons, rows, parts_dir,
         return {r for v in before if v.get("kind") == kind
                 for r in v.get("refs") or []}
     out, fact = check_connectors(b, had("pin_labels_missing"))
+    signs = check_supply_signs(b, cv, fps)
+    out += check_power_marks(
+        b, cv, fps, had("pin_labels_missing") | {v["ref"] for v in signs}
+        | {v["ref"] for v in out if v["kind"] == "pin_labels_missing"})
     out += check_cue_under_neighbour(
         b, cv, fps, {v["ref"] for v in out if v["kind"] == "pin1_cue_hidden"})
     out += check_refdes_over(b, had("silk_misattributed"))
     out += check_polarity_text(b, cv, fps)
+    out += signs
     out += check_conflict(b, cv, fps)
     out += check_unverified(b, cv, polarity)
     out += check_required(b)

@@ -3337,6 +3337,22 @@ modes:
   hit_on: []
   sources:
   - '2026-12-26'
+- id: DFA-29
+  category: DFA
+  mode: Nothing at a power connector says which wire is +
+  shows: bench leads or a home-made cable go in backwards; the supply is reversed
+  catch: a +, a - or a supply name in sight, nearer its own pad than the other pole
+  coverage:
+    script: check_silk
+    rule: power_polarity_unmarked, pin_labels_missing; silk_polarity_wrong
+    level: L2
+  target_level: L2
+  gap: two-wire connectors only; one with more nets on it is judged by
+    pin_labels_missing where it is wired by hand (T#1595)
+  hit_on:
+  - rf-de-20m
+  sources:
+  - B:PCB-0007-A
 - id: TEST-01
   category: TEST
   mode: No test points on rails
