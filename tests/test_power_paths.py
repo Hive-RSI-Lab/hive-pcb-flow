@@ -1657,7 +1657,13 @@ def test_hotplug_reversed_source_against_bvdss(tmp_path):
             # the source itself is over BVdss: no EAR rides that out
             ([("VDS drain-source voltage", -20, "V"),
               ("EAR repetitive avalanche energy", 50, "mJ")], "error"),
-            ([("VDS drain-source voltage", -100, "V")], None))):
+            ([("VDS drain-source voltage", -100, "V")], None),
+            # a threshold's test condition names VDS: not a 3 V FET
+            ([("VDS drain-source voltage", -100, "V"),
+              ("Gate Threshold Voltage VGS(th), VDS=VGS, ID=-250uA",
+               "-1.7 / -2.3 / -3", "V")], None),
+            ([("VDS drain-source voltage", -100, "V"),
+              ("Vth, VDS = 10 V, ID = 1 mA", "0.8 to 2.0", "V")], None))):
         d = tmp_path / str(i)
         d.mkdir()
         rep = _lead(d, LEAD_ENTRY, rows)
