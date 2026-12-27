@@ -1,12 +1,12 @@
 # How far the simulator is from a real circuit
 
-Fifty-six circuits that TI, Renesas, Diodes, Silergy, onsemi, Linear Technology, Analog Devices, Richtek and Pololu measured and published, predicted by
+Fifty-eight circuits that TI, Renesas, Diodes, Silergy, onsemi, Linear Technology, Analog Devices, Richtek and Pololu measured and published, predicted by
 this engine from the schematic alone. (Three more cases have no plot that counts: the guides of the
 TPS54623 and the TPS54318 print another chip's, and the AP63203's doesn't fit its own caption.)
 We have not measured any of them ourselves.
 The allowed errors (`cases/allowed.yaml`) were committed first, then the
 predictions, and only then did someone who had not seen them read the plots.
-(On the AP63356, the five small LDOs, the last two bucks, the last boost and the first four plug-in papers one agent did both, in separate commits. For the last five plug-in papers a second agent read the plots first and kept the peaks sealed. Fourteen of the 32 plug-in rows aren't blind at all: their value was in the document's text or known. They are marked `seen`, and the blind count leaves them out.)
+(On the AP63356, the five small LDOs, the last four bucks, the last boost and the first four plug-in papers one agent did both, in separate commits. For the last five plug-in papers a second agent read the plots first and kept the peaks sealed. Fourteen of the 32 plug-in rows aren't blind at all: their value was in the document's text or known. They are marked `seen`, and the blind count leaves them out.)
 The engine was then fixed where it was wrong, so read the two error columns
 differently: "blind" is what it did on circuits it had never seen, "now" is
 after the fixes. Cases marked hold were not used to make a fix, but some of them
@@ -29,8 +29,9 @@ whether a fast buck does ("Two fast bucks").
 | Boost load-step dip | within 12 % on three boards and about 4 times too deep on the fourth. On the fifth, a TPS55340, the real dip was 1.4 to 1.5 times the block's and the overshoot 1.3 times | keep the limit 1.6 times over the predicted step; a report lists a pass with less under `thin`. Don't size from it |
 | LDO load step | no better than a guess. On nine parts the real number was anywhere from a fifteenth of the block's to 21 times it. With 1 to 10 uF of ceramic on four small parts the block at its assumed 300 kHz is mostly too deep, 2 to 15 times. On the LP2985 it is 3 to 8 times too shallow, and on four bigger parts too shallow as well: 1.1 to 3.7 times on the three a fix was made from, and 5 and 21 times on the fourth (see the two LDO sections) | don't size from it, and don't act on a finding from it before looking at the sheet: use the load-step plot in the part's own data sheet with the nearest output capacitor, step, edge and starting load, then measure the step. A report never passes an LDO's step. A `ugf` read off a sheet's plot didn't make it good enough |
 | Output ripple, without the switching spikes | with the generic DC-bias curve the real one was higher on all seven plots: 1.1 to 1.4 times on three, 1.6 to 2.2 times on three, 5.9 times on the seventh. The makers' curves bring three of them, 1.7, 2.2 and 5.9, to 1.2, 1.5 and 4.8 (see the ripple section). On five chips of ours it was 0.9, 1.0, 1.4, 1.6 and 3.3 times (next section), 1.5 and 2.3 times on the two last bucks, and 1.9 and 2.0 times on the two plots of a second TPS55340 board | keep the limit 2.5 times over the predicted ripple, which covers fourteen of the sixteen, and measure it. The spikes are not in the number: they made the plots 1.0 to 7 times taller |
-| Soft-start time | within 16 % on seven converters of eight when the chip's own time is entered (`tss`), and 35 % long on the eighth, which starts faster than its sheet's typical time. On a ninth board the input came up slower than the chip starts, and the output followed the input. `sim_blocks.py` takes it from `reference/converter_control.yaml`, which has the bucks on our own boards; a chip that isn't there gets 1 ms, and the report says so. On five eFuse starts: within 11 % on three, 17 % short on one, 30 % long on one whose slew rate came from a table row at another input voltage | 30 %, and take the slew rate at your own input voltage |
+| Soft-start time | within 22 % on nine converters of ten when the chip's own time is entered (`tss`), and 35 % long on the tenth, which starts faster than its sheet's typical time. On an eleventh board the input came up slower than the chip starts, and the output followed the input. `sim_blocks.py` takes it from `reference/converter_control.yaml`, which has the bucks on our own boards; a chip that isn't there gets 1 ms, and the report says so. On five eFuse starts: within 11 % on three, 17 % short on one, 30 % long on one whose slew rate came from a table row at another input voltage | 30 %, and take the slew rate at your own input voltage |
 | Inrush into the output capacitors (eFuse, load switch) | five starts on four boards, 0.3 to 55 A, all predicted blind: within 10 % on four, 28 % too low on the fifth, for the same slew rate (see the inrush section) | 40 %. The block has no current limit and does not see the short spike when a live supply is plugged in (next row) |
+| A buck's own input current while it soft-starts, its load included | two small TI bucks, 0.13 and 0.17 A, both predicted blind: 9 and 22 % too low. The part above the settled current, which charges the output capacitors, was 1.2 and 1.6 times the block's (see the inrush section) | 40 %, and enter the shortest soft start the sheet allows, since a faster ramp takes more current. Not checked above 0.2 A, on a boost, or on a chip that starts at its current limit instead of along a ramp |
 | Peak voltage when a live supply is plugged onto a ceramic (`hotplug`) | sixteen measurements from nine papers. With the capacitor held at its DC-bias value the real peak was 0.79 to 1.8 times the sum, and above twice the supply on five. With `c_nom` as well, so that the capacitor shrinks as it rings, it was 0.57 to 1.32 times: the sum is too high on ten, and the real peak at most 32 % above it (see the plug-in section) | give `c_nom`, and keep the pin's or capacitor's limit 35 % over the peak. A fail with `c_nom` may be a false one, most of all with a small resistance entered: look at the real board with a scope before adding parts for it |
 | Sequencer gap | within 14 %, but it leaves out a converter's own turn-on delay when the spec doesn't give it (60 % short on one gap) | 25 %, and enter each converter's delay (`en.delay`; the report warns when it is left out) |
 | Filter and op-amp gain | within 0.1 dB | 0.3 dB |
@@ -38,10 +39,9 @@ whether a fast buck does ("Two fast bucks").
 | Op-amp noise, 0.1 to 10 Hz | 8 % low with the sheet's 1/f figure (`en_lf_pp`), 69 % low without it | 20 %, and enter the figure |
 | TVS clamp voltage | a little high on two weak cases, both far under the rated current. Near it the model can read low: compare with the sheet's maximum there | 15 % |
 
-Never checked against a measurement: ESD peaks, a converter's own inrush, anything over
-temperature.
+Never checked against a measurement: ESD peaks, a boost's own inrush, anything over temperature.
 
-These are few circuits, twenty bucks, nine LDOs, six boosts and one to five of each other kind, all from the chip
+These are few circuits, twenty-two bucks, nine LDOs, six boosts and one to five of each other kind, all from the chip
 makers' own papers. Treat the margins as the best we have, not as limits.
 
 ## The buck chips on our own boards
@@ -595,9 +595,32 @@ sheet's equation. The rise time missed, and the current was 28 % low.
 
 Not covered: a start that hits the current limit, the current spike as a live supply
 connects (about three times the plateau on one of these plots; the next section has its
-voltage), and the inrush of
-a switching converter in soft-start. The block also puts a fixed 0.01 ohm in
+voltage). The block also puts a fixed 0.01 ohm in
 series with the output, which costs about 5 % at 50 A.
+
+Two bucks' own inrush in soft start, the TPS62260 (Fig 23 of its sheet) and the TPS62230
+(Fig 34), predicted and committed in 29ffcda8 before either figure was opened. One agent did
+both. The number is the highest input current averaged over the switching, with the load in
+it, as a fuse sees it:
+
+| | TPS62260, 3.6 to 1.8 V, 10 ohm | TPS62230, 3.6 to 2.5 V, 20 ohm |
+|---|---|---|
+| highest input current, block | 0.119 A | 0.135 A |
+| the same, plot | 0.131 A | 0.172 A |
+| settled input current, plot | 0.097 A | 0.093 A |
+| start to 90 %, block | 250 us | 90 us |
+| the same, plot | 274 us | 74 us |
+
+Both are low. The block has no losses but the coil's, which is 6 to 7 mA of it. The TPS62230's
+sheet gives 100 us from the enable pin to regulation, and its output rose in about 82: with that
+the block gives 0.145 A. The rest would fit an output capacitor of 4.0 uF where the generic
+DC-bias curve left 2.8 of the 4.7, but the sheet doesn't say which one was fitted.
+
+About 85 TI sheets were searched by their text for a start-up plot with an input current trace.
+The TPS62125's has no label on that trace and the TPS62750 limits its own input current, so
+neither was used. The TPS62050's doesn't print its output voltage. The TPS62240, TPS62242,
+TPS62243 and TPS62560 carry what looks like the TPS62260's own picture. Analog Devices' site
+didn't answer.
 
 ## Plugging in a live supply: the capacitor shrinks as it rings
 
@@ -951,7 +974,7 @@ change `blind` or widen `allowed.yaml`. The plots were read by eye; each
 number's reading error is in its case file, with the link to the source.
 
 <!-- table -->
-114 of 224 numbers are inside their allowed error now; 88 of the 210 predicted blind were then.
+118 of 228 numbers are inside their allowed error now; 92 of the 214 predicted blind were then.
 
 | case | number | measured | blind | error | now | error | allowed | |
 |---|---|---|---|---|---|---|---|---|
@@ -1162,6 +1185,10 @@ number's reading error is in its case file, with the link to the source.
 | tps57114-evm | fc | 8.81e+04 | 1.419e+05 | +61 % | 8.555e+04 | -3 % | ±25 % | ok |
 | tps57114-evm | pm | 42.7 | 80.75 | +38.1 | 47.52 | +4.8 | ±10.0 | ok |
 | tps57114-evm | gm | 10.5 |  | no value | 22.27 | +11.8 | ±4.0 | MISS |
+| tps62230-ds | inrush | 0.172 | 0.1347 | -22 % | 0.1347 | -22 % | ±30 % | ok |
+| tps62230-ds | t_ss | 7.4e-05 | 9.027e-05 | +22 % | 9.027e-05 | +22 % | ±25 % | ok |
+| tps62260-ds | inrush | 0.131 | 0.1189 | -9 % | 0.1189 | -9 % | ±30 % | ok |
+| tps62260-ds | t_ss | 0.000274 | 0.0002502 | -9 % | 0.0002502 | -9 % | ±25 % | ok |
 | tps7a20-ds | dip_200n | 0.079 | 0.156 | +97 % | 0.1548 | +96 % | ±30 % | MISS |
 | tps7a20-ds | ovs_200n | 0.02 | 0.1575 | +687 % | 0.1563 | +681 % | ±30 % | MISS |
 | tps7a20-ds | dip_0a | 0.169 | 0.1631 | -4 % | 0.1621 | -4 % | ±30 % | ok |
@@ -1184,7 +1211,7 @@ number's reading error is in its case file, with the link to the source.
 |---|---|---|---|---|---|
 | corner | 4 | 6 % | -9 % | 6 % | -9 % |
 | gain | 5 | 0.1 dB | +0.1 dB | 0.1 dB | +0.1 dB |
-| i_inrush | 5 | 5 % | -28 % | 5 % | -28 % |
+| i_inrush | 7 | 9 % | -28 % | 9 % | -28 % |
 | loop_fc | 23 | 44 % | +683 % | 17 % | +683 % |
 | loop_gm | 20 | 3.3 dB | +9.2 dB | 4.1 dB | +11.8 dB |
 | loop_pm | 23 | 14.8 deg | -47.4 deg | 6.6 deg | -49.2 deg |
@@ -1193,7 +1220,7 @@ number's reading error is in its case file, with the link to the source.
 | ripple | 16 | 38 % | -83 % | 33 % | -79 % |
 | step_dv | 75 | 72 % | +1430 % | 55 % | +1419 % |
 | t_gap | 3 | 14 % | -60 % | 14 % | -60 % |
-| t_start | 14 | 12 % | -77 % | 12 % | -77 % |
+| t_start | 16 | 12 % | -77 % | 12 % | -77 % |
 | v_clamp | 2 | 16 % | +20 % | 10 % | +13 % |
 | v_plug | 32 | 14 % | +65 % | 16 % | +76 % |
 

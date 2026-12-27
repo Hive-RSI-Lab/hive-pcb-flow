@@ -30,10 +30,11 @@ spec:
   en_delay: 1.0e-3
 notes:
   - >-
-    THE RULE for this case and tps62230-ds, written before either plot was opened. The number is the highest input current, averaged
-    over the switching, from the output's first rise until it has settled. What a
-    fuse sees, so the load's share stays in. The settled input current is read as
-    well and noted, to show the trace's zero is right; it is not scored. A trace
+    THE RULE for this case and tps62230-ds, written before either plot was
+    opened. The number is the highest input current, averaged over the
+    switching, from the output's first rise until it has settled. What a fuse
+    sees, so the load's share stays in. The settled input current is read as well
+    and noted, to show the trace's zero is right; it is not scored. A trace
     without a zero that can be found is not scored.
   - >-
     tss: the sheet gives 250 us from 5 to 95 % of the output, so 278 us for all
@@ -57,19 +58,28 @@ notes:
     A third plot, Fig 19 of the TPS62050 sheet (SLVS432), was left out before it
     was opened. It doesn't print the output voltage, and its 2.7 ohm at the 3.3 V
     of the sheet's main circuit would be 1.2 A from an 0.8 A chip.
+  - >-
+    Read afterwards, off the picture in the PDF, 50 pixels a division. The input
+    current settles at 0.097 A. The ideal 0.090 A and the chip's losses give
+    about that, so the zero is right. The peak is 0.034 A above it; the block has
+    0.029 A.
 rows:
   - key: inrush
     kind: i_inrush
     metric: iin_pk
+    err: -0.092413
     blind: 0.11889
-    meas: null
+    meas: 0.131
+    read: 0.003
     defn: >-
       highest input current while the output rises, averaged over the switching
       cycle, load included, A
   - key: t_ss
     kind: t_start
     metric: t_start
+    err: -0.086849
     blind: 0.0002502
-    meas: null
+    meas: 2.74e-4
+    read: 6.0e-6
     defn: >-
       from the output starting to rise to 90 % of its final value, s
