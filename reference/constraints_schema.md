@@ -102,8 +102,8 @@ Consumers per key (script -> phase):
     // netlist_audit (ldo_dropout) picks a linear regulator's dropout row by
     // the sum of its output rail's loads.
     "loads": {"U402": 0.12},
-    // max_v (netlist_audit rail_no_ov_cutoff and sense_idle_branch_high,
-    // #1639): the most volts the parts on this rail take, from their
+    // max_v (netlist_audit rail_no_ov_cutoff, sense_idle_branch_high and
+    // fb_dac_fails_high, #1639, #1662): the most volts the parts on this rail take, from their
     // datasheets or the module's specification.
     "max_v": 3.465
   }, {

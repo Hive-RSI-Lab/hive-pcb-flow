@@ -198,7 +198,10 @@ page covers how an agent runs it inside the Hive.
   from a connector has no pull-up (`offboard_input_floating`).
 - A linear charger with a row under `chargers` in
   `reference/source_limits.yaml` adds the charge current its resistor sets to
-  the USB port's load (`vbus_over`).
+  the USB port's load (`vbus_over`). The same rule warns when a USB-C socket
+  with only its two 5.1k resistors feeds a net whose constraints `power`
+  `current_a` is over 0.9 A, unless a chip reads the CC pins or a PTC holds
+  the draw to 0.9 A (#1662).
 - `netlist_audit` also warns when an enable pin's only pull holds the part off
   and nothing else drives the line (`enable_held_off`), such as an ESP32's EN
   pulled to ground. The same fault on a reset pin is the error
@@ -237,6 +240,13 @@ page covers how an agent runs it inside the Hive.
   branch and so lifts the branches that draw nothing over their limit. Give
   the limit as `max_v` on the rail's constraints `power` entry; without it the
   first rule takes 1.3 times the rail and the second says it can't judge.
+- `netlist_audit` also judges a supply that a DAC or a filtered PWM pin sets
+  through its feedback pin (#1662). `fb_dac_fails_high` warns when the output
+  with the DAC dead at 0 V is over the rail's `max_v`. With no `max_v` it
+  takes 1.3 times the rail, or 1.3 times the lowest output the DAC can set.
+- `analog_input_on_digital_net` is an error when an ADC's, amplifier's or
+  comparator's input shares a net with an SPI, I2C or audio data pin, or with
+  a net named for one (#1662).
 - `netlist_audit` also follows a comparator's feedback resistors (#1595).
   `comparator_feedback_on_sensor` is an error when one lands on a net with a
   thermistor or one an ADC reads, because the reading then steps each time the

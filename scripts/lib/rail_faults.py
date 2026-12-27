@@ -1,5 +1,6 @@
-"""rail_faults.py - a buck's rail above what its loads take (#1639):
-netlist_audit's rail_no_ov_cutoff and sense_idle_branch_high.
+"""rail_faults.py - a regulator's rail above what its loads take (#1639,
+#1662): netlist_audit's rail_no_ov_cutoff, sense_idle_branch_high and
+fb_dac_fails_high.
 
 A regulator here is an IC with a switch pin (SW, LX, PH) and a feedback pin
 (FB, ADJ, VSENSE) on a divider of its own: one resistor leg to ground and one
@@ -38,6 +39,19 @@ plus the drop is held to max_v of each rail the regulator feeds, when it
 feeds two or more loads. The drop is the series parts' ohms x the sensed
 rail's current_a, plus that entry's irdrop_mv_max for the copper. With no
 copper figure it also warns when less than MARGIN of the limit is left.
+
+fb_dac_fails_high. A DAC, or a filtered PWM pin, that sets a supply through a
+third resistor on the feedback pin works backwards: the output is highest
+with the DAC at 0 V, Vref x (1 + Rh/Rl + Rh/Rd). A dead or unprogrammed DAC
+then gives full output. The regulator may be a buck, a boost or linear. It
+warns when that voltage is above
+  - constraints `power` max_v of a rail it reaches, else
+  - OVER x the rail's known volts, else
+  - OVER x the lowest output the DAC can set (case unstated): state max_v.
+A buck or a linear part gives no more than its input, unless a USB PD chip
+can raise that. The walk and what stops
+it are rail_no_ov_cutoff's. An enable pin a microcontroller holds off doesn't
+quiet it: the output still goes to the top once enabled.
 """
 from __future__ import annotations
 
@@ -68,10 +82,17 @@ MCU_RE = re.compile(r"(?<![A-Z0-9])(?:STM32|STM8|ESP32|ESP8266|RP20[45]0|"
                     r"RP235\d|NRF5\d|ATMEGA|ATTINY|ATSAM|SAM[DE]\d|PIC\d\d|"
                     r"DSPIC|MSP430|MSPM0|GD32|CH32|LPC\d|MIMXRT|MK\d\d|EFR32|"
                     r"CC26\d|CC13\d|R7FA)", re.I)
+DAC_RE = re.compile(r"(?<![A-Z0-9])(?:DAC\w*|MCP47\w+|MCP48\w+|MCP49\w+|"
+                    r"AD5[3-7]\d\d|LTC26\d\d|MAX58\d\d|MAX55\d\d|TLV56\d\d|"
+                    r"GP8\d\d\d|TPC116\w+)(?![A-Z])", re.I)
+DAC_PIN = re.compile(r"V?OUT_?[A-H\d]?|DAC\w*|IOUT\d?")
+DAC_NET = re.compile(r"(?:^|[/_.])V?(?:DAC|PWM)(?:$|[_\d])|[_.](?:DAC|PWM)\d?$",
+                     re.I)
+DAC_VDD = 3.3
 
 
 class Rails(inf.Walk):
-    """input_fuse's walk of the netlist, and what these two rules add."""
+    """input_fuse's walk of the netlist, and what these rules add."""
 
     def __init__(self, nl: dict, volts: dict, tops: dict):
         super().__init__(nl)
@@ -146,9 +167,11 @@ class Rails(inf.Walk):
         whole, frac = (a, b) if a else (c, d)
         return float(e or f or f"{whole}.{frac or 0}")
 
-    def leg(self, ref: str, net: str) -> tuple[list[str], float, str] | None:
+    def leg(self, ref: str, net: str, caps: bool = True
+            ) -> tuple[list[str], float, str] | None:
         """(resistors, ohms, end net) of a divider leg away from `net`,
-        through nets only two resistors touch."""
+        through nets only two resistors touch; without `caps` a capacitor
+        there, an RC filter's, is looked past."""
         refs, ohms = [], 0.0
         while True:
             v = self.ohm(ref)
@@ -158,11 +181,24 @@ class Rails(inf.Walk):
             ohms += v
             net = self.far(ref, net)
             rest = [r for r in self.on[net] if r != ref
-                    and not r.startswith("TP")]
+                    and not r.startswith("TP")
+                    and (caps or inf._kind(r) != "C")]
             if self.is_ground(net) or net in self.volts or len(rest) != 1 \
                     or self.ohm(rest[0]) is None:
                 return refs, ohms, net
             ref = rest[0]
+
+    def stage(self, ref: str, sws: set[str]) -> tuple[set, set, bool]:
+        """(nets past the coil, input nets, is it a boost)."""
+        coil = {self.far(r, n) for n in sws for r in self.on[n]
+                if inf._kind(r) == "L" and len(self.of[r]) == 2} - sws
+        coil = {n for n in coil if not self.is_ground(n)}
+        ins = self.nets_of(ref, inf.IN_PIN)
+        boost = bool(coil & ins) or any(
+            inf._kind(r) == "D" and len(self.of[r]) == 2
+            and not self.is_ground(self.far(r, n))
+            for n in sws for r in self.on[n])
+        return coil, ins - coil - sws, boost
 
     def bucks(self) -> list[dict]:
         """Every IC with a switch node and a two-leg feedback divider."""
@@ -176,18 +212,50 @@ class Rails(inf.Walk):
                     if self.ohm(r) is not None]
             low = [g for g in legs if g and self.is_ground(g[2])]
             high = [g for g in legs if g and not self.is_ground(g[2])]
-            coil = {self.far(r, n) for n in sws for r in self.on[n]
-                    if inf._kind(r) == "L" and len(self.of[r]) == 2} - sws
-            coil = {n for n in coil if not self.is_ground(n)}
-            vins = {n for n in self.nets_of(ref, inf.IN_PIN)
-                    if n not in coil and n not in sws}
-            boost = coil & self.nets_of(ref, inf.IN_PIN) or any(
-                inf._kind(r) == "D" and len(self.of[r]) == 2
-                and not self.is_ground(self.far(r, n))
-                for n in sws for r in self.on[n])
+            coil, vins, boost = self.stage(ref, sws)
             if len(low) == len(high) == 1 and len(coil) == 1 and not boost:
                 out.append({"ref": ref, "fb": fb, "high": high[0],
                             "low": low[0], "tap": coil.pop(), "vins": vins})
+        return out
+
+    def dac(self, net: str) -> str | None:
+        """The DAC or PWM source that drives `net`, else None."""
+        for r in sorted(self.on.get(net, ())):
+            if inf._kind(r) not in inf.IC_KINDS:
+                continue
+            if DAC_RE.search(self.text(r)) and self._has(r, DAC_PIN, net) or \
+                    any(re.search(r"DAC", n) for n, _ in self.pins(r, net)):
+                return r
+            if DAC_NET.search(net) and MCU_RE.search(self.text(r)):
+                return r
+        return None
+
+    def dac_set(self) -> list[dict]:
+        """Every regulator whose feedback pin a DAC pulls on: the resistors
+        from it to ground, the DAC and the output."""
+        out = []
+        for ref in self.ics():
+            fbs = self.nets_of(ref, FB_PIN)
+            if len(fbs) != 1:
+                continue
+            (fb,) = fbs
+            legs = [self.leg(r, fb, caps=False) for r in sorted(self.on[fb])
+                    if self.ohm(r) is not None]
+            if None in legs:
+                continue
+            low = [g for g in legs if self.is_ground(g[2])]
+            dac = [g for g in legs if g not in low and self.dac(g[2])]
+            high = [g for g in legs if g not in low and g not in dac]
+            if len(dac) != 1 or len(high) != 1 or len(low) > 1:
+                continue
+            sws = self.nets_of(ref, inf.SW_PIN)
+            coil, vins, boost = self.stage(ref, sws)
+            out.append({"ref": ref, "fb": fb, "high": high[0], "dac": dac[0],
+                        "low": low[0] if low else ([], None, ""),
+                        "by": self.dac(dac[0][2]), "vins": vins,
+                        "step_down": not boost,
+                        "tap": coil.pop() if len(coil) == 1 and not boost
+                        else high[0][2]})
         return out
 
     def is_mcu(self, ref: str, net: str) -> bool:
@@ -363,3 +431,71 @@ def idle_branch_msg(h: dict) -> str:
         f"divider, or sense nearer the regulator"
         + ("" if h["copper"] else f"; state the copper's drop as "
            f"irdrop_mv_max on {h['sense']}'s power entry"))
+
+
+def dac_fails_high(w: Rails, cons: dict, vrefs: list[dict], find_vref,
+                   usb_pd: bool = False) -> tuple[list[dict], dict]:
+    """fb_dac_fails_high: (hits, facts), one per regulator. With `usb_pd` a
+    USB input can be raised to 20 V or more, so only a stated max_v on the
+    input bounds the output."""
+    ent, hits, facts = _entries(cons), [], {"checked": [], "not_judged": []}
+    for b in w.dac_set():
+        ref, c = b["ref"], w.b.comps[b["ref"]]
+        vr = find_vref([str(c.get(k) or "") for k in ("value", "mpn")], vrefs)
+        if vr is None:
+            facts["not_judged"].append(
+                f"fb_dac_fails_high: {b['by']} sets {ref}'s output, but its "
+                f"Vref isn't in reference/regulator_vref.yaml")
+            continue
+        facts["checked"].append(ref)
+        rh, rd, rl = b["high"][1], b["dac"][1], b["low"][1]
+        top = vr[0] * (1 + rh / rd + (rh / rl if rl else 0))
+        vdd = max((w.volts.get(n) or 0 for n in w.nets_of(b["by"], inf.IN_PIN)
+                   ), default=0) or DAC_VDD
+        least = max(top - vdd * rh / rd, 0.0)
+        vin = max((_num(ent.get(n), "max_v") or
+                   (0.0 if usb_pd else w.tops.get(n) or 0.0)
+                   for n in b["vins"]), default=0.0)
+        if vin and b["step_down"]:
+            top = min(top, vin)
+        way = w.spread(b["tap"], ref,
+                       lambda r, n: w.ov_limited(r) or w.gate_ov(r))
+        rail = next((w.volts[n] for n in way if w.volts.get(n)), None)
+        over = []
+        for net in way:
+            loads = sorted(r for r in w.on[net] if r != ref
+                           and w.is_load(r, net) and not w.switch_out(r, net))
+            if not loads:
+                continue
+            stated = _num(ent.get(net), "max_v")
+            most = stated or OVER * (rail or least)
+            clamps = [v for m in way if set(way[m]) <= set(way[net])
+                      for x in w.on[m]
+                      if (v := w.clamp_v(x, m)) is not None]
+            if top > most and not any(
+                    v <= (most if stated or rail else top) for v in clamps):
+                over.append({"net": net, "loads": loads, "most": most,
+                             "case": "stated" if stated else
+                             "rail" if rail else "unstated"})
+        if over:
+            worst = min(over, key=lambda x: (x["case"] == "unstated",
+                                             x["most"], x["net"]))
+            hits.append({**b, **worst, "top": top, "least": least,
+                         "rail": rail})
+    return hits, facts
+
+
+def dac_fails_high_msg(h: dict) -> str:
+    limit = {"stated": f"over its constraints power max_v, {h['most']:g} V",
+             "rail": f"over {h['most']:.3g} V, taken as {OVER:g} x the rail",
+             "unstated": f"and the DAC can set it as low as {h['least']:.2g} "
+             f"V. If the loads take {h['top']:.3g} V, state it as max_v on "
+             f"the net's constraints power entry"}[h["case"]]
+    return (
+        f"{h['by']} sets {h['ref']}'s output through "
+        f"{'/'.join(h['dac'][0])} into its feedback pin, so the output is "
+        f"highest with {h['by']} at 0 V: a dead or unprogrammed DAC puts "
+        f"{h['top']:.3g} V on {h['net']} ({_names(h['loads'])}), {limit}. "
+        f"Pick the divider so that 0 V gives a safe output, or cut the "
+        f"output off above the limit (an eFuse with its overvoltage pin "
+        f"set). Holding the enable off doesn't help once it is on")

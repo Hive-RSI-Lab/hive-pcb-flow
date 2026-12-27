@@ -582,4 +582,3 @@ netlist_audit:
     - transceiver_drives_host_bus
     - uart_direction
     - uart_flow_swap
-    - vbus_over
