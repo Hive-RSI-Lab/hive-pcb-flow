@@ -610,6 +610,69 @@ def test_a_relay_says_what_is_wrong_with_its_pins(tmp_path, call, says):
         _spares(tmp_path, f'    s.relay("K9", (0, 0), {call})\n', **_RELAY)
 
 
+_OPTO = {"U9": ("Connector_Generic:Conn_01x04", "TLP293", {"1": "+3V3", "2": "GND", "4": "HI", "3": "SNS"})}
+
+
+def _corners(k):
+    return {tuple(pt) for g in k.shape.graphics if g[0] == "poly" for pt in g[1]}
+
+
+@pytest.mark.parametrize("flip", (False, True))
+def test_an_opto_isolator_is_an_led_beside_a_transistor(tmp_path, flip):
+    plan = _spares(tmp_path, f"""    s.opto("U9", (0, 0), led="1 2", out="4 3", flip={flip})
+""", **_OPTO)
+    k = plan.sections["x"].parts[0]
+    assert (k["1"].x, k["1"].y) == (0, 0) and (k.start, k.end) == (k["1"], k["2"])
+    assert k["1"].y == k["4"].y < k["2"].y == k["3"].y
+    assert k["1"].x == k["2"].x and k["4"].x == k["3"].x and (k["1"].x > k["4"].x) == flip
+    assert [g for g in k.shape.graphics if g[0] == "poly" and g[3] == "outline"], "the emitter has no arrow"
+    assert not [g for g in k.shape.graphics if g[0] == "circle"]
+    assert {(-5.08, 2.54), (-5.08, -2.54), (5.08, 2.54), (5.08, -2.54)} <= _corners(k)      # every pin meets a line
+    assert not [m for m in plan.lint() if "U9" in m]
+
+
+def test_a_light_driven_relay_is_an_led_beside_an_open_switch(tmp_path):
+    plan = _spares(tmp_path, """    s.opto("U9", (0, 0), led="1 2", out="4 3", kind="switch", pin="4", flip=True)
+""", **_OPTO)
+    k = plan.sections["x"].parts[0]
+    assert (k["4"].x, k["4"].y) == (0, 0) and k["1"].x > k["4"].x
+    top, low = [g for g in k.shape.graphics if g[0] == "circle"]
+    a, b = k.shape.graphics[-1][1]                       # the arm: hinged on the lower contact, clear of the upper one
+    assert abs(a[1] - low[1][1]) < 0.5 and top[1][0] - b[0] > 2 * top[2]
+    assert {(-5.08, 2.54), (-5.08, -2.54), (5.08, 2.54), (5.08, -2.54)} <= _corners(k)
+    assert not [m for m in plan.lint() if "U9" in m]
+
+
+def test_a_long_opto_name_stays_off_its_pin_numbers(tmp_path):
+    plan = _spares(tmp_path, """    s.opto("U9", (0, 0), led="1 2", out="4 3")
+""", U9=(_OPTO["U9"][0], "TLP383(D4GL)", _OPTO["U9"][2]))
+    k = plan.sections["x"].parts[0]
+    x, y, just = k.fields["Value"]
+    low = sd.sl.text_box("TLP383(D4GL)", (x, y), just)
+    assert low[2] - low[0] > 10.16                                        # wider than the box
+    assert low[3] < k["1"].y * sd.U - 1.5                                 # a pin number is 1.27 mm tall, just over its line
+
+
+def test_each_channel_of_an_opto_isolator_is_a_unit(tmp_path):
+    plan = _spares(tmp_path, """    s.opto("U9", (0, 0), led="1 2", out="8 7")
+    s.opto("U9", (0, 8), led="3 4", out="6 5")
+""", U9=("Connector_Generic:Conn_01x08", "LTV-827", {"1": "+3V3", "2": "GND", "3": "HI", "4": "DRV", "5": "SNS", "6": "ON", "7": "COIL", "8": "LOW"}))
+    one, two = plan.sections["x"].parts
+    assert one.unit != two.unit and two["3"].y - one["1"].y == 8
+
+
+@pytest.mark.parametrize("call, says", [
+    ('led="1", out="4 3"', "isn't the LED's anode and cathode"),
+    ('led="1 2", out="4"', "the collector and the emitter"),
+    ('led="1 2", out="4", kind="switch"', "the switch's two contacts"),
+    ('led="1 2", out="4 1"', "1 isn't a free pin of it, or is named twice"),
+    ('led="1 2", out="4 3", kind="triac"', "use npn or switch"),
+])
+def test_an_opto_isolator_says_what_is_wrong_with_its_pins(tmp_path, call, says):
+    with pytest.raises(sd.PlanError, match=says):
+        _spares(tmp_path, f'    s.opto("U9", (0, 0), {call})\n', **_OPTO)
+
+
 def test_a_slanted_wire_is_an_error(tmp_path):
     slant = PLAN.replace('    s.power(a.start)\n', '    s.power(a.start)\n    s.segs.append(((0, 20), (6, 23)))\n')
     sec = _load(tmp_path, slant).sections["reg"]
