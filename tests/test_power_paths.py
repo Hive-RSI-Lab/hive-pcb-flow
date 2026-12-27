@@ -1477,8 +1477,9 @@ LEAD_ENTRY = [
 ]
 
 
-def _lead(tmp_path, board, abs_max=(), cons=None):
-    """sim_inrush on a board whose Q1 has the given extraction rows."""
+def _lead(tmp_path, board, abs_max=(), cons=None, inside=False):
+    """sim_inrush on a board whose Q1 has the given extraction rows;
+    `inside` runs it in this process, where a test can patch it."""
     if env.find_ngspice_dll() is None:
         pytest.skip("no ngspice shared library")
     parts = tmp_path / "parts"
@@ -1494,17 +1495,130 @@ def _lead(tmp_path, board, abs_max=(), cons=None):
         {"voltages": [{"net": "+24V", "voltage": 24}]}, **(cons or {}))),
         encoding="utf-8")
     out = tmp_path / "r.json"
-    cp = subprocess.run([
-        sys.executable, str(SCRIPTS / "sim_inrush.py"), "--net",
-        str(write_net(tmp_path / "b.net", board)), "--parts", str(parts),
-        "--constraints", str(con), "--out", str(out)],
-        capture_output=True, text=True, timeout=900)
-    assert out.is_file(), cp.stdout + cp.stderr
+    args = ["--net", str(write_net(tmp_path / "b.net", board)), "--parts",
+            str(parts), "--constraints", str(con), "--out", str(out)]
+    if inside:
+        sim_inrush.main(args)
+    else:
+        cp = subprocess.run([
+            sys.executable, str(SCRIPTS / "sim_inrush.py"), *args],
+            capture_output=True, text=True, timeout=900)
+        assert out.is_file(), cp.stdout + cp.stderr
     return json.loads(out.read_text(encoding="utf-8"))
 
 
 def _of(rep, kind):
     return [v for v in rep["violations"] if v["kind"] == kind]
+
+
+def _entry_runs(tmp_path, *parts, rail=24, inside=False):
+    """The forward runs of a 2-pin header on +24V with `parts` across it."""
+    board = [LEAD_ENTRY[0]] + [
+        (ref, val, fp, {"1": ("+24V", "K"), "2": ("GND", "A")})
+        for ref, val, fp in parts]
+    rep = _lead(tmp_path, board, cons={
+        "voltages": [{"net": "+24V", "voltage": rail}]}, inside=inside)
+    return rep, rep["hotplug"]["runs"]
+
+
+def test_hotplug_runs_until_a_big_capacitor_has_peaked(tmp_path):
+    """2.2 mF behind 0.08 + 0.02 ohm and L: series RLC, whose peak is
+    V (1 + exp(-pi a / w)) or, overdamped, V. Its time constant is 220 us,
+    so a 100 us run ended at under half of 24 V."""
+    import math
+    rep, runs = _entry_runs(tmp_path, ("C1", "2200uF 63V", "CP_Radial_D16"))
+    for r in runs:
+        ind = r["cable_l_h"]
+        a, w2 = 0.1 / (2 * ind), 1 / (ind * 2.2e-3) - (0.1 / (2 * ind)) ** 2
+        want = 24 * (1 + (math.exp(-math.pi * a / math.sqrt(w2))
+                          if w2 > 0 else 0))
+        assert r["peak_v"]["+24V"] == pytest.approx(want, rel=0.01), r
+        assert r["run_us"] > 400
+        assert r["still_climbing"] == []
+        assert r["held_under_source"] is None
+    # a small ceramic has peaked in the first 100 us: nothing runs longer
+    d = tmp_path / "small"
+    d.mkdir()
+    _rep, runs = _entry_runs(d, ("C1", "1uF 100V X7R", "C_1206_3216Metric"))
+    assert {r["run_us"] for r in runs} == {100}
+    assert all(r["peak_v"]["+24V"] > 40 for r in runs)
+
+
+def test_hotplug_names_what_holds_an_entry_under_its_source(tmp_path):
+    """A clamp or a load that keeps the entry under the source is named with
+    its current; a clamp's steady current is a known unknown."""
+    bulk = ("C1", "470uF 63V", "CP_Radial_D16")
+    for i, (part, kind) in enumerate((
+            (("D1", "SMCJ28A", "D_SMC"), "TVS"),
+            (("R1", "1", "R_2512"), "resistor"))):
+        d = tmp_path / str(i)
+        d.mkdir()
+        rep, runs = _entry_runs(d, bulk, part, rail=45)
+        for r in runs:
+            text = r["held_under_source"]
+            assert f"held by {part[0]} ({kind}, " in text, text
+            amps = float(text.split(f"({kind}, ")[1].split(" A")[0])
+            volts = float(text.split("settles at ")[1].split(" V")[0])
+            # Ohm's law on the cable, and the part takes all of it
+            assert amps == pytest.approx((45 - volts) / 0.08, rel=0.02)
+            assert r["still_climbing"] == []
+        steady = [k["ref"] for k in rep["known_unknowns"]
+                  if k["what"] == "clamp's steady current"]
+        # the header goes in reversed too, the TVS then conducting forward
+        assert steady == (["D1", "D1"] if kind == "TVS" else [])
+
+
+def test_hotplug_says_when_its_longest_run_was_too_short(tmp_path):
+    rep, runs = _entry_runs(tmp_path, ("C1", "1F 63V", "CP_Radial_D16"))
+    assert all("not settled after 25.6 ms" in r["held_under_source"]
+               for r in runs)
+    assert [k for k in rep["known_unknowns"] if k["what"] == "plug-in peak"]
+
+
+def test_hotplug_says_when_the_engine_quit_early(tmp_path, monkeypatch):
+    """ngspice can stop a run part-way without an error. Its cut-off climb is
+    not a net still climbing, and its peaks are not to be relied on."""
+    asked = []
+
+    def cut(decks, dll, timeout):
+        plots, v = engine(decks, dll, timeout)
+        plug = [d.startswith("* sim_inrush hotplug") for d in decks]
+        asked.extend(p for p in plug if p)
+        return [{k: x[:len(x) // 50] for k, x in p.items()} if h else p
+                for p, h in zip(plots, plug)], v
+
+    engine = sim_inrush.sim_board.run_engine
+    monkeypatch.setattr(sim_inrush.sim_board, "run_engine", cut)
+    rep, runs = _entry_runs(tmp_path, ("C1", "470uF 63V", "CP_Radial_D16"),
+                            inside=True)
+    for r in runs:
+        assert 0 < r["quit_at_us"] < 10
+        assert r["run_us"] == r["quit_at_us"]
+        assert r["still_climbing"] == []
+    # three cables, each way round, and none run again
+    assert len(asked) == 6
+    quits = [k for k in rep["known_unknowns"] if k["what"] == "plug-in run"]
+    assert len(quits) == 6
+    assert all("gave up at" in k["why"] for k in quits)
+
+
+def test_hotplug_runs_through_a_net_fed_by_a_rectifier(tmp_path):
+    """Two ceramics behind a Schottky with no junction capacitance made the
+    engine quit at 11 us. Every run reaches its end, and the net peaks a
+    diode drop under the entry, never over it (PCB-0022-A)."""
+    board = [LEAD_ENTRY[0],
+             ("C1", "10uF 50V X7R", "C_1210_3225Metric",
+              {"1": ("+24V", "1"), "2": ("GND", "2")}),
+             ("D1", "SS34", "D_SMA", {"1": ("+5V", "K"), "2": ("+24V", "A")}),
+             ("C2", "10uF 10V X5R", "C_0603_1608Metric",
+              {"1": ("+5V", "1"), "2": ("GND", "2")}),
+             ("C3", "100nF 50V X7R", "C_0603_1608Metric",
+              {"1": ("+5V", "1"), "2": ("GND", "2")})]
+    rep = _lead(tmp_path, board, cons={"voltages": [
+        {"net": "+24V", "voltage": 24}, {"net": "+5V", "voltage": 5}]})
+    for r in rep["hotplug"]["runs"]:
+        assert r["quit_at_us"] is None, r
+        assert r["peak_v"]["+5V"] < r["peak_v"]["+24V"], r
 
 
 def test_hotplug_fet_peak_current_against_idm(tmp_path):

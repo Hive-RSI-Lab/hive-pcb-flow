@@ -87,7 +87,11 @@ A board with a load switch, a USB PD input or a 2-wire power input also gets
 temperature, hard reset). It also plugs a supply into every jack, header
 or battery input, both ways round: ring peak against IC pins and capacitor
 ratings, a FET's surge against IDM, |Vds| reversed against BVdss (declare
-the lead in constraints `hotplug`). The ring peak has read from 17 % low to
+the lead in constraints `hotplug`). A run whose entry stays under its
+source says what holds it there (`held_under_source`): a clamp named there
+conducts for as long as the source is connected, so judge its heating or
+correct the declared voltage. A run the simulator gave up on
+(`quit_at_us`) hasn't shown its peak: don't pass a board on it. The ring peak has read from 17 % low to
 76 % high against published plots: a finding a few volts over a rating asks
 for a scope on the real plug-in, not only a bigger part. Its fitted FET models and thermal data
 live in `reference/fet_power.yaml` - a part missing there runs on a generic model,

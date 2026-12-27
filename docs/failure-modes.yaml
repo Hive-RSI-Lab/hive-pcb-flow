@@ -838,8 +838,8 @@ modes:
     rule: pd_overcurrent, sink_bulk_over_pd, hotplug_overvoltage; netlist_audit:vbus_bulk_cap
     level: L1
   target_level: L1
-  gap: 'rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds
-    the sim_inrush ones yet; vbus_bulk_cap (over 10 uF on a USB device port''s
+  gap: 'rated L1 from a code read of the named rules (#1560); no seeded mutant holds
+    the sim_inrush ones yet (hotplug_overvoltage: tests/test_power_paths.py, and it runs on our boards); vbus_bulk_cap (over 10 uF on a USB device port''s
     VBUS, #2236) has one in tests/golden/manifest.d/netlist_audit_prelayout.yaml'
   hit_on: []
   sources:
@@ -1485,7 +1485,9 @@ modes:
     rule: hotplug_overvoltage
     level: L1
   target_level: L1
-  gap: rated L1 from a code read of the named rules (#1560); no seeded mutant or board run holds it yet
+  gap: rated L1 from a code read of the named rules (#1560); tests/test_power_paths.py holds it on small
+    circuits and it runs on our boards, no seeded mutant yet; a TVS that conducts for as long as the
+    source is connected is a known unknown, its heating isn't judged
   hit_on: []
   sources:
   - '[17]'
