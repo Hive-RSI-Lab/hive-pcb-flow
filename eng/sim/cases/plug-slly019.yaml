@@ -1,0 +1,36 @@
+id: plug-slly019
+calc: hotplug
+title: "TI: 18 V battery shorted onto a 1 uF ceramic through 1 m of cable"
+doc: "TI SLLY019"
+url: https://www.ti.com/lit/pdf/slly019
+schematic: "p2 Fig 1, p3 text"
+plot: "p3 Fig 3 and 4"
+qualifies: >-
+  Scope pictures of the lab test the text describes.
+group: hold
+spec:
+  v: 18
+  l: 1.5e-6
+  r: 0.042
+  c: 1e-6
+notes:
+  - >-
+    1.5 uH is the paper's own figure for its 1 m of 18 AWG; 0.042 ohm is two conductors of 21 mohm/m.
+  - >-
+    c is the DC-bias value at the supply voltage from the generic curve of scripts/lib/mlcc.py, as the calc asks: the paper says the first part falls to nearly 10 % while it rings, which is a 1 uF 50 V part in 0603 on that curve (54 % at 18 V); the second keeps about 80 % at its peak, 95 % at 18 V.
+rows:
+  - key: v_50v_part
+    kind: v_plug
+    with: {c: 0.545e-6}
+    metric: v_peak_v
+    seen: true
+    blind: null
+    defn: >-
+      Fig 3, the 50 V part: the highest voltage across the capacitor, V
+  - key: v_better_part
+    kind: v_plug
+    with: {c: 0.947e-6}
+    metric: v_peak_v
+    blind: 35.081
+    defn: >-
+      Fig 4, the part that keeps its capacitance: the same, V

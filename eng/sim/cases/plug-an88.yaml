@@ -1,0 +1,65 @@
+id: plug-an88
+calc: hotplug
+title: "Linear: 24 V adapter switched onto ceramic input capacitors"
+doc: "Linear Technology AN88"
+url: https://www.analog.com/media/en/technical-documentation/application-notes/an88f.pdf
+schematic: "p1 Fig 1"
+plot: "p2 Fig 2 and Table 1, p3 Fig 4 and Table 3"
+qualifies: >-
+  Scope pictures; the tables give their peaks.
+group: hold
+spec:
+  v: 24
+  l: 1e-6
+  r: 0.1
+  c: 10.4e-6
+notes:
+  - >-
+    The series resistance is not given: 0.1 ohm, the calc's own default.
+  - >-
+    c is the DC-bias value at the supply voltage from the generic curve of scripts/lib/mlcc.py, as the calc asks: type and package are not given for the 10 and 22 uF, taken as 35 V X5R in 1812, 66 and 47 % at 24 V.
+  - >-
+    The tantalum, OS-CON and TVS traces are left out: no ESR given, or a clamp the calc has no key for. So is 10 uF with 10 uH: the text says a MOSFET was in avalanche and cut the peak.
+  - >-
+    The agent that made the case knew the note's 57 V from memory, so that row is
+    marked seen as well.
+rows:
+  - key: v_10u_1uh
+    kind: v_plug
+    with: {c: 6.6e-6}
+    metric: v_peak_v
+    seen: true
+    blind: null
+    defn: >-
+      Table 1, 10 uF and 1 uH: VIN peak, V
+  - key: v_22u_1uh
+    kind: v_plug
+    metric: v_peak_v
+    seen: true
+    blind: null
+    defn: >-
+      Table 1, 22 uF and 1 uH: VIN peak, V
+  - key: v_22u_10uh
+    kind: v_plug
+    with: {l: 10e-6}
+    metric: v_peak_v
+    seen: true
+    blind: null
+    defn: >-
+      Table 1, 22 uF and 10 uH: VIN peak, V
+  - key: v_rc_leg
+    kind: v_plug
+    with: {c_bulk: 10.4e-6, esr_bulk: 0.5}
+    metric: v_peak_v
+    seen: true
+    blind: null
+    defn: >-
+      Table 3, a second 22 uF with 0.5 ohm in series beside it: VIN peak, V
+  - key: v_electrolytic
+    kind: v_plug
+    with: {c_bulk: 47e-6, esr_bulk: 0.44}
+    metric: v_peak_v
+    seen: true
+    blind: null
+    defn: >-
+      Table 3, a 47 uF electrolytic of 0.44 ohm beside it: VIN peak, V
