@@ -22,7 +22,9 @@ scores them.
 
 A case file:
 
-    id, block, title, doc, url     what it is and where it was published
+    id, block, title, doc, url     what it is and where it was published;
+                                   `calc` in place of `block` for a sum of
+                                   eng.calcs, its inputs in `spec`
     schematic, plot                pages and figures
     qualifies                      why the plot is a measurement
     group                          "find" (fixes may be made from it) or
@@ -37,6 +39,10 @@ A case file:
             scale                  optional factor on the metric (default 1)
             defn                   what exactly to read off the plot
             blind                  predicted before the plot was read
+            seen                   true when the document's text gave the
+                                   value away before a prediction: `blind`
+                                   stays null and the blind score leaves the
+                                   row out
             meas, read             the measured value and how well the plot
                                    can be read (+-)
             err                    the error the engine is held to (`accept`)
@@ -96,6 +102,11 @@ def load_cases() -> list[dict]:
 
 def predict(case: dict, solver=None, workers: int = 2) -> dict:
     """Nominal values, typical parts, at the temperature of the test."""
+    if "calc" in case:
+        from eng import calcs
+        return {r["key"]: calcs.run(case["calc"], {
+                    **case["spec"], **(r.get("with") or {})})[r["metric"]]
+                * r.get("scale", 1) for r in case["rows"]}
     from eng import sim
     from eng.sim import blocks
     from eng.sim.bench import run_bench
@@ -131,11 +142,11 @@ def compare(cases: list[dict], now: dict | None = None) -> list[dict]:
     for c in cases:
         for r in c["rows"]:
             v = (now or {}).get(c["id"], {}).get(r["key"])
-            row = {"case": c["id"], "block": c["block"],
+            row = {"case": c["id"], "block": c.get("block") or c["calc"],
                    "group": c.get("group", "find"), "max":
                    rules[r["kind"]]["max"], "how": rules[r["kind"]]["how"],
                    "now": v, **{k: r.get(k) for k in (
-                       "key", "kind", "blind", "meas", "read", "cause")}}
+                       "key", "kind", "blind", "seen", "meas", "read", "cause")}}
             row["err_blind"] = error(r["kind"], r.get("blind"),
                                      r.get("meas"), rules)
             row["err_now"] = error(r["kind"], v, r.get("meas"), rules)
@@ -192,9 +203,10 @@ def markdown(rows: list[dict]) -> str:
         return sum(r.get(col) is not None and abs(r[col]) <= r["max"]
                    for r in rows if r["meas"] is not None)
     n_rows = sum(r["meas"] is not None for r in rows)
+    n_seen = sum(r["meas"] is not None and bool(r.get("seen")) for r in rows)
     L[:0] = [f"{inside('err_now')} of {n_rows} numbers are inside their "
-             f"allowed error now; {inside('err_blind')} were when predicted "
-             "blind.", ""]
+             f"allowed error now; {inside('err_blind')} of the "
+             f"{n_rows - n_seen} predicted blind were then.", ""]
     return "\n".join(L) + "\n"
 
 
@@ -236,7 +248,8 @@ def freeze(cid: str) -> dict:
     with only such rows is refused: a prediction is made once."""
     case = load_case(cid)
     new = [r["key"] for r in case["rows"]
-           if "blind" not in r and r.get("meas") is None]
+           if "blind" not in r and r.get("meas") is None
+           and not r.get("seen")]
     if not new:
         raise SystemExit(f"{cid}: already predicted or read; not blind")
     now = predict(case)

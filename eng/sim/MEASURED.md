@@ -1,12 +1,12 @@
 # How far the simulator is from a real circuit
 
-Forty-seven circuits that TI, Renesas, Diodes and Silergy measured and published, predicted by
+Fifty-one circuits that TI, Renesas, Diodes, Silergy, onsemi and Linear Technology measured and published, predicted by
 this engine from the schematic alone. (Three more cases have no plot that counts: the guides of the
 TPS54623 and the TPS54318 print another chip's, and the AP63203's doesn't fit its own caption.)
 We have not measured any of them ourselves.
 The allowed errors (`cases/allowed.yaml`) were committed first, then the
 predictions, and only then did someone who had not seen them read the plots.
-(On the AP63356, the five small LDOs, the last two bucks and the last boost one agent did both, in separate commits.)
+(On the AP63356, the five small LDOs, the last two bucks, the last boost and the four plug-in papers one agent did both, in separate commits. Fourteen of the 20 plug-in rows aren't blind at all: their value was in the document's text or known. They are marked `seen`, and the blind count leaves them out.)
 The engine was then fixed where it was wrong, so read the two error columns
 differently: "blind" is what it did on circuits it had never seen, "now" is
 after the fixes. Cases marked hold were not used to make a fix, but some of them
@@ -30,15 +30,16 @@ whether a fast buck does ("Two fast bucks").
 | LDO load step | no better than a guess. On nine parts the real number was anywhere from a fifteenth of the block's to 21 times it. With 1 to 10 uF of ceramic on four small parts the block at its assumed 300 kHz is mostly too deep, 2 to 15 times. On the LP2985 it is 3 to 8 times too shallow, and on four bigger parts too shallow as well: 1.1 to 3.7 times on the three a fix was made from, and 5 and 21 times on the fourth (see the two LDO sections) | don't size from it, and don't act on a finding from it before looking at the sheet: use the load-step plot in the part's own data sheet with the nearest output capacitor, step, edge and starting load, then measure the step. A report never passes an LDO's step. A `ugf` read off a sheet's plot didn't make it good enough |
 | Output ripple, without the switching spikes | with the generic DC-bias curve the real one was higher on all seven plots: 1.1 to 1.4 times on three, 1.6 to 2.2 times on three, 5.9 times on the seventh. The makers' curves bring three of them, 1.7, 2.2 and 5.9, to 1.2, 1.5 and 4.8 (see the ripple section). On five chips of ours it was 0.9, 1.0, 1.4, 1.6 and 3.3 times (next section), 1.5 and 2.3 times on the two last bucks, and 1.9 and 2.0 times on the two plots of a second TPS55340 board | keep the limit 2.5 times over the predicted ripple, which covers fourteen of the sixteen, and measure it. The spikes are not in the number: they made the plots 1.0 to 7 times taller |
 | Soft-start time | within 16 % on seven converters of eight when the chip's own time is entered (`tss`), and 35 % long on the eighth, which starts faster than its sheet's typical time. On a ninth board the input came up slower than the chip starts, and the output followed the input. `sim_blocks.py` takes it from `reference/converter_control.yaml`, which has the bucks on our own boards; a chip that isn't there gets 1 ms, and the report says so. On five eFuse starts: within 11 % on three, 17 % short on one, 30 % long on one whose slew rate came from a table row at another input voltage | 30 %, and take the slew rate at your own input voltage |
-| Inrush into the output capacitors (eFuse, load switch) | five starts on four boards, 0.3 to 55 A, all predicted blind: within 10 % on four, 28 % too low on the fifth, for the same slew rate (see the inrush section) | 40 %. The block has no current limit and does not see the short spike when a live supply is plugged in |
+| Inrush into the output capacitors (eFuse, load switch) | five starts on four boards, 0.3 to 55 A, all predicted blind: within 10 % on four, 28 % too low on the fifth, for the same slew rate (see the inrush section) | 40 %. The block has no current limit and does not see the short spike when a live supply is plugged in (next row) |
+| Peak voltage when a live supply is plugged onto a ceramic (`hotplug`) | ten measurements from four papers. With the capacitor held at its DC-bias value the real peak was 0.92 to 1.6 times the sum, and above twice the supply on three. With `c_nom` as well, so that the capacitor shrinks as it rings, it was 0.57 to 1.21 times: the sum is too high on six, and the real peak never more than 21 % above it (see the plug-in section) | give `c_nom`, and keep the pin's or capacitor's limit 25 % over the peak. A fail with `c_nom` may be a false one: look at the real board with a scope before adding parts for it |
 | Sequencer gap | within 14 %, but it leaves out a converter's own turn-on delay when the spec doesn't give it (60 % short on one gap) | 25 %, and enter each converter's delay (`en.delay`; the report warns when it is left out) |
 | Filter and op-amp gain | within 0.1 dB | 0.3 dB |
 | Filter corner | within 10 % | 10 % plus the parts' tolerance |
 | Op-amp noise, 0.1 to 10 Hz | 8 % low with the sheet's 1/f figure (`en_lf_pp`), 69 % low without it | 20 %, and enter the figure |
 | TVS clamp voltage | a little high on two weak cases, both far under the rated current. Near it the model can read low: compare with the sheet's maximum there | 15 % |
 
-Never checked against a measurement: ESD peaks, the spike when a live
-supply is plugged in, a converter's own inrush, anything over temperature.
+Never checked against a measurement: ESD peaks, a converter's own inrush, anything over
+temperature.
 
 These are few circuits, twenty bucks, nine LDOs, six boosts and one to five of each other kind, all from the chip
 makers' own papers. Treat the margins as the best we have, not as limits.
@@ -592,10 +593,51 @@ the one miss: the TPS25210's data sheet lists 0.5 V/ms for the capacitor fitted,
 at 2.7 V in. At 5 V the board rose at about 0.64 V/ms, near the 0.61 from the
 sheet's equation. The rise time missed, and the current was 28 % low.
 
-Not covered: a start that hits the current limit, the spike as a live supply
-connects (about three times the plateau on one of these plots), and the inrush of
+Not covered: a start that hits the current limit, the current spike as a live supply
+connects (about three times the plateau on one of these plots; the next section has its
+voltage), and the inrush of
 a switching converter in soft-start. The block also puts a fixed 0.01 ohm in
 series with the output, which costs about 5 % at 50 A.
+
+## Plugging in a live supply: the capacitor shrinks as it rings
+
+A cable's inductance and a ceramic input capacitor ring when a live supply is plugged
+in. The `hotplug` calc held the capacitor at one value, and then the peak can't pass
+twice the supply. TI (SLLY019) measured 56.3 V on a 1 uF 50 V part fed from 18 V. The LT1936 data sheet has 50 V and AN88 57.2 V, both from 24 V. A smaller
+capacitor takes less charge per volt, so the last of the energy lifts it further.
+
+With `c_nom`, the value at 0 V, the calc solves the ring with
+C(u) = c_nom / (1 + (u / v_half)^2) through both values. Against a separate energy sum
+without loss it gives the same peak to a part in a million.
+
+| Measurement | Peak | Capacitor held | With `c_nom` |
+|---|---|---|---|
+| SLLY019, 1 uF 50 V, 18 V in | 56.3 V | 35.3 | 55.5 |
+| SLLY019, 1 uF 100 V, 18 V in | 32.7 V | 35.1 | 36.3 |
+| AND90059, 1 uF 50 V leaded, 30 V in | 54.0 V | 53.7 | 61.5 |
+| LT1936, 4.7 uF, 24 V in | 50 V | 35.3 | 41.3 |
+| LT1936, the same with 0.7 ohm | 27.2 V | 24.6 | 24.4 |
+| AN88, 10 uF, 1 uH, 24 V in | 57.2 V | 40.0 | 47.5 |
+| AN88, 22 uF, 1 uH | 41 V | 38.4 | 50.7 |
+| AN88, 22 uF, 10 uH | 41 V | 44.4 | 72.2 |
+| AN88, 22 uF, 1 uH and a 22 uF + 0.5 ohm leg | 30 V | 31.1 | 34.8 |
+| AN88, 22 uF, 1 uH and a 47 uF electrolytic | 25 V | 25.6 | 28.1 |
+
+By the allowed 10 % the old way is right on seven and the new way on one. It is still
+the one to use for a stress check: the old way's three misses are all 29 to 37 % too low, on the
+three highest rings, where a part breaks. The new way reads too high because the real
+circuits lose more energy than their papers' resistance says. The peak in SLLY019
+Fig 4 fits about 0.2 ohm, and the cable alone is 0.04. Nothing was
+fitted to these ten, so the calc still takes the resistance it is given.
+
+AN88 and the LT1936 sheet don't give the capacitor's package or rating, so those seven rest on
+a guess of its curve. The LT1936 sheet doesn't give the inductance either, and AN88 no
+resistance. AND90059 also says that the peak "is
+never more than twice the supply voltage"; that is true of its formula, not of a
+ceramic.
+
+`scripts/sim_inrush.py` checks the same plug-in on a whole board and still holds each
+capacitor at its value at the supply voltage, so its peak can read low in the same way.
 
 ## Boost loop: the model or the boards?
 
@@ -845,7 +887,7 @@ change `blind` or widen `allowed.yaml`. The plots were read by eye; each
 number's reading error is in its case file, with the link to the source.
 
 <!-- table -->
-104 of 192 numbers are inside their allowed error now; 83 were when predicted blind.
+112 of 212 numbers are inside their allowed error now; 86 of the 198 predicted blind were then.
 
 | case | number | measured | blind | error | now | error | allowed | |
 |---|---|---|---|---|---|---|---|---|
@@ -896,6 +938,26 @@ number's reading error is in its case file, with the link to the source.
 | opa827-noise-filter | f_lo | 0.1035 | 0.09948 | -4 % | 0.09948 | -4 % | ±10 % | ok |
 | opa827-noise-filter | f_hi | 9.7 | 9.96 | +3 % | 9.96 | +3 % | ±10 % | ok |
 | opa827-noise-pp | vn_pp | 0.027 | 0.008349 | -69 % | 0.02477 | -8 % | ±20 % | ok |
+| plug-an88 | v_10u_1uh | 57.2 |  | no value | 39.98 | -30 % | ±10 % | MISS |
+| plug-an88 | v_10u_1uh_c_nom | 57.2 |  | no value | 47.51 | -17 % | ±10 % | MISS |
+| plug-an88 | v_22u_1uh | 41 |  | no value | 38.36 | -6 % | ±10 % | ok |
+| plug-an88 | v_22u_1uh_c_nom | 41 |  | no value | 50.69 | +24 % | ±10 % | MISS |
+| plug-an88 | v_22u_10uh | 41 |  | no value | 44.44 | +8 % | ±10 % | ok |
+| plug-an88 | v_22u_10uh_c_nom | 41 |  | no value | 72.2 | +76 % | ±10 % | MISS |
+| plug-an88 | v_rc_leg | 30 |  | no value | 31.06 | +4 % | ±10 % | ok |
+| plug-an88 | v_rc_leg_c_nom | 30 |  | no value | 34.84 | +16 % | ±10 % | MISS |
+| plug-an88 | v_electrolytic | 25 |  | no value | 25.56 | +2 % | ±10 % | ok |
+| plug-an88 | v_electrolytic_c_nom | 25 |  | no value | 28.09 | +12 % | ±10 % | MISS |
+| plug-and90059 | v_peak | 54 | 53.73 | -1 % | 53.73 | -1 % | ±10 % | ok |
+| plug-and90059 | v_peak_c_nom | 54 | 61.52 | +14 % | 61.52 | +14 % | ±10 % | MISS |
+| plug-lt1936 | v_ceramic | 50 |  | no value | 35.34 | -29 % | ±10 % | MISS |
+| plug-lt1936 | v_ceramic_c_nom | 50 |  | no value | 41.28 | -17 % | ±10 % | MISS |
+| plug-lt1936 | v_series_r | 27.2 | 24.61 | -10 % | 24.61 | -10 % | ±10 % | ok |
+| plug-lt1936 | v_series_r_c_nom | 27.2 | 24.37 | -10 % | 24.37 | -10 % | ±10 % | MISS |
+| plug-slly019 | v_50v_part | 56.31 |  | no value | 35.3 | -37 % | ±10 % | MISS |
+| plug-slly019 | v_50v_part_c_nom | 56.31 |  | no value | 55.53 | -1 % | ±10 % | ok |
+| plug-slly019 | v_better_part | 32.67 | 35.08 | +7 % | 35.08 | +7 % | ±10 % | ok |
+| plug-slly019 | v_better_part_c_nom | 32.67 | 36.31 | +11 % | 36.31 | +11 % | ±10 % | MISS |
 | sm6t36ca-surge | v_1000 | 41.05 | 46.22 | +13 % | 46.22 | +13 % | ±15 % | ok |
 | smaj33a-surge | v_8a4 | 42.16 | 50.59 | +20 % | 45.36 | +8 % | ±15 % | ok |
 | sy20149-ds | dip | 0.0775 | 0.07532 | -3 % | 0.07917 | +2 % | ±30 % | ok |
@@ -1057,6 +1119,7 @@ number's reading error is in its case file, with the link to the source.
 | t_gap | 3 | 14 % | -60 % | 14 % | -60 % |
 | t_start | 14 | 12 % | -77 % | 12 % | -77 % |
 | v_clamp | 2 | 16 % | +20 % | 10 % | +13 % |
+| v_plug | 20 | 10 % | +14 % | 12 % | +76 % |
 
 ## Why the misses
 
@@ -1074,6 +1137,18 @@ number's reading error is in its case file, with the link to the source.
 - **lp2985-ds** dip_150m, ovs_150m, dip_150m_nobyp, ovs_150m_nobyp: Model: a report takes 300 kHz as the loop speed of any LDO, and this chip is much slower: the plot read first fits 54 kHz. So the real dip is 7.6 times the block's and the real overshoot 3.3 times. This is the unsafe side.
 - **lp5907-ds** dip: Model: a report takes 300 kHz as the loop speed of any LDO, and this chip is faster on a 1 uF output. The table's row, 40 mV for a 10 us edge, fits 397 kHz, and that still gives a dip 2.2 times the real one here. The plot doesn't state its edge; 1 A/us is assumed.
 - **opa827-noise-pp** vn_pp: Model: the op-amp had only its flat noise. The block now takes the sheet's 0.1 to 10 Hz peak-to-peak noise as en_lf_pp, and says so when it is missing.
+- **plug-an88** v_10u_1uh: The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher: this peak is above twice the supply, which no fixed capacitor can reach even without loss. The `_c_nom` row has the shrinking. Not blind: the agent knew the value.
+- **plug-an88** v_10u_1uh_c_nom: Package, rating and resistance are not given: the capacitor may shrink faster than the generic curve taken here, and the resistance may be under 0.1 ohm. Not blind: the agent knew the value.
+- **plug-an88** v_22u_1uh, v_22u_10uh, v_rc_leg, v_electrolytic: Not blind: the document's text gives the value.
+- **plug-an88** v_22u_1uh_c_nom, v_rc_leg_c_nom, v_electrolytic_c_nom: With the capacitor shrinking as it rings the peak reads high: the real circuit loses more energy each cycle than the resistance given here takes. The source, the switch or contact and the ceramic itself are not in the document's figures, and nothing was fitted to them. Not blind: the document's text gives the value.
+- **plug-an88** v_22u_10uh_c_nom: Far too high. The note says a MOSFET in this converter broke down and cut the peak at 50 V in the trace beside it, and that an inductor may saturate; it doesn't say which happened here. Not blind: the document's text gives the value.
+- **plug-and90059** v_peak_c_nom: With the capacitor shrinking as it rings the peak reads high: the real circuit loses more energy each cycle than the resistance given here takes. The source, the switch or contact and the ceramic itself are not in the document's figures, and nothing was fitted to them.
+- **plug-lt1936** v_ceramic: The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher: this peak is above twice the supply, which no fixed capacitor can reach even without loss. The `_c_nom` row has the shrinking. Not blind: the document's text gives the value.
+- **plug-lt1936** v_ceramic_c_nom: The inductance is a guess: the calc's 0.6 uH/m gives 1.1 uH, and the ring in the same picture (14 us) says about 2 uH with this capacitor, which gives 47 V. Not blind: the document's text gives the value.
+- **plug-lt1936** v_series_r, v_series_r_c_nom: The inductance is a guess: with the 2 uH that the ring in Fig 8a says, both ways of counting the capacitor give about 26.8 V.
+- **plug-slly019** v_50v_part: The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher: this peak is above twice the supply, which no fixed capacitor can reach even without loss. The `_c_nom` row has the shrinking. Not blind: the document's text gives the value.
+- **plug-slly019** v_50v_part_c_nom: Not blind: the document's text gives the value.
+- **plug-slly019** v_better_part_c_nom: With the capacitor shrinking as it rings the peak reads high: the real circuit loses more energy each cycle than the resistance given here takes. The source, the switch or contact and the ceramic itself are not in the document's figures, and nothing was fitted to them.
 - **smaj33a-surge** v_8a4: Model: the sheet rates the clamp voltage for a 10/1000 us pulse, and the block read it as an 8/20 us one. ipp_wave now says which. The conversion comes from 44 types on Vishay's SM6T and ST's SMAJ sheets, not from this case.
 - **sy20149-ds** ovs: Just inside since the ceramics' own ESR went in (2 mOhm, not the default 5). Part of what is left is likely the output capacitance: the ripple on the same sheet fits one 22 uF capacitor, not the two of Fig 1. With one the block gives 0.158 V at 1 A/us and 0.116 V at 0.2. It then misses the dip, 0.154 and 0.116 V against 0.078. The plot shows no load edge.
 - **sy20149-ds** ripple: Input, most likely the output capacitance: with one 22 uF capacitor, as in the sheet's electrical table, the block gives 0.0037 V, inside. Fig 1 draws two. The sheet doesn't say which circuit the plots are of.
