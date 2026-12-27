@@ -3059,7 +3059,8 @@ modes:
     rule: silk_polarity_wrong, silk_polarity_conflict, pin1_cue_hidden
     level: L2
   target_level: L2
-  gap: a mark under a part is found on connectors only
+  gap: a mark under its own part is found on connectors only; one under the
+    part next to it on any part with a single pad 1
   hit_on:
   - rf-de-20m
   - g0-sense

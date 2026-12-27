@@ -10,6 +10,8 @@ whether the words are there at all, and where a hand can see them:
                         does not count. A pin's own number beside it does.
  pin1_cue_hidden        the connector's pin 1 dot, arrow or "1" is under its
                         body, and nothing outside shows which end is pin 1.
+                        (form "neighbour") a part's pin 1 mark is under the
+                        part next to it, a quarter of it or more.
  silk_misattributed     (form "over") a reference printed on another part's
                         pads, whatever its distance from its own.
  silk_polarity_conflict one part's silk has two marks for its polarity or
@@ -49,6 +51,9 @@ KEEP_OUT_MM = 1.0      # a courtyard is this much bigger than what it's for
 CUE_MM = 2.0           # a pin 1 mark sits this near pad 1
 BRACKET_MM = 3.0       # one line of a corner bracket
 CUE_MAX_MM = 2.0       # and is no bigger than this
+CUE_COVERED = 0.25     # a mark with this much of it under a neighbour is hidden
+# copper, holes and drawings: nothing stands on the board there
+NOT_FITTED = re.compile(r"^(AE|TP|FID|FD|MH|H|LOGO|NT|JP|SJ|SB|REF|G)\d*$", re.I)
 TEXT_POLARITY_MM = 2.0  # a "K" or "+" this near a part's pad is that part's
 REQUIRED_MM = 10.0     # silk.required text sits this near its ref's pads
 HAZARD_MM = 10.0
@@ -387,10 +392,12 @@ def _pins(b: Board, ref):
         nets=[left[k] for k in sorted(left)], pins_needed=len(want))
 
 
-def _pin1(b: Board, ref):
+def _pin1_cues(b: Board, ref):
+    """(pad 1, the other pads, the marks beside pad 1); None where the part
+    has no one pad 1."""
     part = b.parts[ref]
     first = [p for p in b.pads[ref] if p.number in ("1", "A1")]
-    if part.body is None or not part.drawn or len(first) != 1:
+    if len(first) != 1:
         return None
     pad = first[0]
     others = [p for p in b.pads[ref] if p is not pad and p.number]
@@ -405,21 +412,99 @@ def _pin1(b: Board, ref):
         d = s.geom.distance(pad.poly)
         if d <= CUE_MM and all(s.geom.distance(o.poly) > d for o in others):
             cues.append(s)
+    return pad, others, cues
+
+
+def _pin1(b: Board, ref):
+    part, got = b.parts[ref], _pin1_cues(b, ref)
+    if part.body is None or not part.drawn or got is None:
+        return None
+    pad, others, cues = got
     if not cues or not all(part.body.intersection(s.geom).area
                            > 0.8 * s.geom.area for s in cues):
         return None
     if _bracketed(b, ref, pad, others):
         return None
-    want, _ = needed(b, ref)
-    labels = _labels(b, ref)
-    if any(names_pin(b.h, t, want.get(pad.number)) for s, _x in labels
-           for t in _tokens(s.text)) and pad.number in want:
+    if _named(b, ref, pad):
         return None                         # its label says which end it is
     return violation(
         SCRIPT, "warning", pad.center, f"{part.side}.SilkS", pad.net, [ref],
         f"{ref}: its pin 1 mark is under its own body, where nobody sees it "
         "once the part is on. Print a dot or a 1 outside the outline", SCRIPT,
         kind="pin1_cue_hidden", ref=ref, cues=len(cues))
+
+
+def _named(b: Board, ref, pad) -> bool:
+    """A text beside the connector names pin 1's net."""
+    want, _ = needed(b, ref)
+    return pad.number in want and any(
+        names_pin(b.h, t, want[pad.number]) for s, _x in _labels(b, ref)
+        for t in _tokens(s.text))
+
+
+def _covers(b: Board) -> dict:
+    """{ref: (side, the board a fitted part covers)}: the hull of its body and
+    its pads, since a chip part stands over the gap between its pads."""
+    out = {}
+    for ref, copper in b.copper.items():
+        part = b.parts.get(ref)
+        if part is None or NOT_FITTED.match(ref) or "dnp" in (
+                (b.bg.footprints.get(ref) or {}).get("attrs") or ()):
+            continue
+        out[ref] = (part.side, unary_union(
+            [g for g in (part.body, copper) if g is not None]).convex_hull)
+    return out
+
+
+def check_cue_under_neighbour(b: Board, cv, fps, done: set[str]) -> list[dict]:
+    """Every pin 1 mark a part has is under the part next to it."""
+    out, covers = [], _covers(b)
+    for ref in sorted(covers, key=cv._natural):
+        if ref in done or len({p.number for p in b.pads[ref] if p.number}) < 3:
+            continue
+        got = _pin1_cues(b, ref)
+        if got is None:
+            continue
+        pad, others, cues = got
+        part, own = b.parts[ref], b.copper[ref].centroid
+        cues = [s for s in cues if s.ref in (None, "", ref)]
+        near = {r: g for r, (side, g) in covers.items()
+                if r != ref and side == part.side and not g.contains(own)
+                and any(g.intersects(s.geom) for s in cues)}
+        if not near:
+            continue
+        over, least = set(), 1.0
+        for s in cues:
+            under = {r for r, g in near.items()
+                     if g.intersection(s.geom).area > 0.02 * s.geom.area}
+            share = unary_union([near[r] for r in under]).intersection(
+                s.geom).area / s.geom.area
+            if share >= CUE_COVERED:
+                over |= under
+                least = min(least, share)
+            elif part.body is None or not part.drawn or part.body.intersection(
+                    s.geom).area <= 0.8 * s.geom.area:
+                over = set()                # this mark shows
+                break
+        if not over or part.body is not None and _bracketed(
+                b, ref, pad, others):
+            continue
+        if ref in fps and (b.h._notch(cv, fps[ref]) or ("", ""))[1] == "ok":
+            continue                        # the outline's notch shows its end
+        if b.h.CONNECTOR_REF.match(ref) and _named(b, ref, pad):
+            continue
+        names = sorted(over, key=cv._natural)
+        at = _at(unary_union([s.geom for s in cues]))
+        out.append(violation(
+            SCRIPT, "warning", at, f"{part.side}.SilkS", pad.net,
+            [ref, *names],
+            f"{ref}: its pin 1 mark is under {' and '.join(names)}, "
+            f"{100 * least:.0f}% of it, so it is hard to see or gone once "
+            f"{'they are' if len(names) > 1 else 'that is'} on. Print a dot "
+            f"or a 1 beside pad {pad.number} in the open", SCRIPT,
+            kind="pin1_cue_hidden", ref=ref, form="neighbour", over=names,
+            hidden_pct=round(100 * least), cues=len(cues)))
+    return out
 
 
 def _bracketed(b: Board, ref, pad, others) -> bool:
@@ -864,6 +949,8 @@ def findings(h, cv, pcb: Path, bg, root, silks, cons, rows, parts_dir,
         return {r for v in before if v.get("kind") == kind
                 for r in v.get("refs") or []}
     out, fact = check_connectors(b, had("pin_labels_missing"))
+    out += check_cue_under_neighbour(
+        b, cv, fps, {v["ref"] for v in out if v["kind"] == "pin1_cue_hidden"})
     out += check_refdes_over(b, had("silk_misattributed"))
     out += check_polarity_text(b, cv, fps)
     out += check_conflict(b, cv, fps)

@@ -41,6 +41,18 @@ mutants:
       ref: J2
       pos: [146.5, 110.5]   # J2 pad 1
 
+  pin1-mark-under-capacitor:
+    board: blinky2
+    script: mutations/pin1_mark_under_capacitor.py
+    check: check_silk
+    defect: >-
+      C6 stands on U2's pin 1 triangle, the only mark that shows U2's pin 1, so
+      nobody sees it once C6 is soldered
+    expect:
+      kind: pin1_cue_hidden
+      ref: U2
+      pos: [108.47, 102.52]   # the triangle
+
   led-dot-at-anode:
     board: blinky2
     script: mutations/led_dot_at_anode.py
