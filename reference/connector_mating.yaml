@@ -249,14 +249,20 @@ mouth:
   'KF128-': '+y'
   # Dorabo DB128V-5.08: model turned 180, openings at local +y; the
   # silkscreen arrows on that side point the same way.
-  'DB128[VL]-': '+y'
+  'DB128V-': '+y'
+  # Dorabo DB128L-5.08 (C395868, C430603): the L footprint is the V one turned
+  # round. A line at wire height in the vendor's model runs 8.0 mm in from
+  # local -y. From +y it stops on metal after 1.2 mm: those tall openings are
+  # windows onto the back of the clamp, and were read as the entry until
+  # 2026-12-26.
+  'DB128L-': '-y'
   # WJ500V-5.08: the wire funnels are on the face 5.5 mm from the pad row
   # (courtyard -5.5 .. +4.5), local -y, where the library's silk arrows are.
   # In the vendor's 3D model a line at wire height, on the pin, runs 8.4 mm
   # in from -y and stops on metal 0.8 mm in from +y: the two windows on the
   # +y face look into the back of the clamp and take no wire. They were read
   # as the entry once (#1591, undone by #2044), so measure how far a wire
-  # gets in, not whether a face has a hole. KF301- and DB128 above pass the
+  # gets in, not whether a face has a hole. KF301- and DB128V above pass the
   # same test at +y (6.8 and 9.8 mm).
   'WJ500V-': '-y'
   # Phoenix PT 1,5/..-H (KiCad library): wire entry at local +y, the side
