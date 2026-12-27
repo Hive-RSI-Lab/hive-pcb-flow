@@ -1136,8 +1136,9 @@ def run(argv=None):
     violations.extend(check_label_nets(bg, silks))
     pol_vios, polarity = check_polarity_marks(Path(args.pcb))
     violations.extend(pol_vios)
+    import cpl_verify as cv
     more, pin_labels = silk_labels.findings(
-        sys.modules[__name__], Path(args.pcb), bg, root, silks, cons, rows,
+        sys.modules[__name__], cv, Path(args.pcb), bg, root, silks, cons, rows,
         args.parts, violations, polarity)
     violations.extend(more)
 

@@ -852,11 +852,11 @@ def unknown_refs(b: Board) -> list[str]:
 
 # ------------------------------------------------------------ all of them
 
-def findings(h, pcb: Path, bg, root, silks, cons, rows, parts_dir,
+def findings(h, cv, pcb: Path, bg, root, silks, cons, rows, parts_dir,
              before: list[dict], polarity: dict) -> tuple[list[dict], dict]:
-    """(violations, the pin_labels fact). `before` is what check_silk's
+    """(violations, the pin_labels fact). `h` is check_silk and `cv` is
+    cpl_verify, both handed in by the caller. `before` is what check_silk's
     older rules found: a part they named is not named twice."""
-    import cpl_verify as cv
     b = Board(h, bg, root, silks, cons, rows, parts_dir)
     fps = cv.tree_footprints(root)
 
