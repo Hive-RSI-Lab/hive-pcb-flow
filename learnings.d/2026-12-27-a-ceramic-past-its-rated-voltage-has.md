@@ -1,5 +1,5 @@
 ## 2026-12-27 [power][sim] A ceramic past its rated voltage has no curve
-`sim_inrush` lets an X7R shrink as a plug-in rings it up, and on six boards the ring
+`sim_inrush` lets an X7R shrink as a plug-in rings it up, and on seven boards the ring
 went past the capacitor's own rating. Makers' DC-bias curves stop there, and no
 measured one past it was found, so "180 V on a 100 V part" was a number with
 nothing under it. The finding stays, since the rating is passed on the way
