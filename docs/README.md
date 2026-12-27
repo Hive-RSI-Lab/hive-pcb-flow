@@ -754,6 +754,16 @@ is listed in the fact `harness_shorts` and not raised. `netlist_audit`'s
 common parts (reference/pin_abs_max.yaml); this one needs the part's own
 extraction.
 
+## An LED driver whose off-timer stops
+
+A constant-off-time LED driver ends its off-time when a resistor from the LED
+output has charged a capacitor to a trip voltage. A FET across the LEDs, there
+to dim them, takes that output to 0 V. `check_ratings` (#1595) finds such a
+FET, works out what else charges the pin at its worst corner, and holds it to
+the trip voltage's maximum, the extraction's `off_timer`. Under it is
+`coff_never_trips`, an error. A driver whose output no FET shorts is listed in
+the fact `off_timers` and not raised.
+
 ## A part that holds itself in reset
 
 A supervisor or a brown-out reset lets go once its rail passes a threshold, and

@@ -1,6 +1,7 @@
 """#1595: gate resistors in parallel against the driver's floor (item 4), and
-a part's value less its tolerance against the least it may be (item 8), and a
-short in the cable against a chip input's absolute maximum (item 2)."""
+a part's value less its tolerance against the least it may be (item 8), a
+short in the cable against a chip input's absolute maximum (item 2), and an
+off-time pin that can't reach its trip voltage (item 1)."""
 import json
 import sys
 from pathlib import Path
@@ -190,7 +191,7 @@ def test_a_row_without_a_minimum_says_nothing(tmp_path):
 def test_the_kinds_have_a_page_and_a_cluster():
     import cluster_violations as cv
     for kind in ("gate_r_below_floor", "value_below_minimum",
-                 "harness_short_unprotected"):
+                 "harness_short_unprotected", "coff_never_trips"):
         assert (ROOT / "reference" / "remediations" / f"{kind}.md").is_file()
         assert kind in Path(cv.__file__).read_text()
     assert cr.gate_r_findings and cr.value_min_findings
@@ -284,3 +285,125 @@ def test_an_input_with_no_rating_is_named(tmp_path):
     assert not hits and not judged
     assert len(skipped) == 1 and "J1.2" in skipped[0]
     assert "no absolute maximum" in skipped[0]
+
+
+BUCK = {"mpn": "BUCK", "description": "constant off-time LED driver",
+        "pinout": [{"pin": "1", "name": "COFF", "type": "input"},
+                   {"pin": "2", "name": "VCC", "type": "power_out"},
+                   {"pin": "3", "name": "GND", "type": "ground"},
+                   {"pin": "4", "name": "SW", "type": "output"}]}
+TRIP = [{"pins": ["COFF"], "trip_max_v": 1.05, "supply_pins": ["VCC"],
+         "supply_min_v": 4.8, "source": "p.6"}]
+SHUNT = ("Q1", "C2", {"1": "/PWM", "2": "/LEDA", "3": "GND"})
+CAP = ("C1", "", {"1": "/COFF", "2": "GND"}, "C_0402", "470p")
+ROFF1 = _r("R1", "/COFF", "/LEDA", "10k")
+
+
+def _coff(tmp_path, *parts, trip=TRIP, fet=FET, min5=None):
+    ext = dict(BUCK) if trip is None else {**BUCK, "off_timer": trip}
+    ws = _ws(tmp_path, [
+        ("U1", "C1", {"1": "/COFF", "2": "/VCC", "3": "GND", "4": "/SW"}),
+        ("L1", "", {"1": "/SW", "2": "/LEDA"}, "L_1210", "22u"), CAP,
+        *parts], {"C1": ext, **({"C2": fet} if fet else {})})
+    con = tmp_path / "constraints.json"
+    con.write_text(json.dumps({"voltages": [
+        {"net": "+5V", "voltage": 5, **({"min": min5} if min5 else {})}]}))
+    p = _run(ws, con)
+    return ([v for v in p["violations"] if v["kind"] == "coff_never_trips"],
+            {j["ref"]: j for j in p["off_timers"]},
+            [s for s in p.get("not_judged", []) if "off-time pin" in str(s)])
+
+
+def test_a_shorted_output_with_no_second_resistor_never_trips(tmp_path):
+    hits, judged, skipped = _coff(tmp_path, ROFF1, SHUNT)
+    assert [(h["severity"], h["refs"], h["pin"], h["net"], h["settles_v"],
+             h["limit_v"]) for h in hits] == \
+        [("error", ["U1"], "U1.1", "/COFF", 0, 1.05)]
+    assert "nothing else charges the pin" in hits[0]["msg"]
+    assert judged["U1"]["ok"] is False and not skipped
+
+
+@pytest.mark.parametrize("ohm, hit", [("30k", False), ("33k", False),
+                                      ("36k", True), ("47k", True)])
+def test_the_divider_is_taken_at_its_worst_corner(tmp_path, ohm, hit):
+    """33k: 1.099 V from 4.8 V at 1 %. 36k: 1.03 V there, though 5 V and
+    nominal resistors give 1.09 V. 47k: what the first PAR light had."""
+    hits, judged, _ = _coff(tmp_path, ROFF1, SHUNT,
+                            _r("R2", "/COFF", "/VCC", ohm))
+    assert bool(hits) is hit
+    r1, r2 = 9900, float(ohm[:-1]) * 1010
+    assert judged["U1"]["settles_v"] == \
+        pytest.approx(4.8 * r1 / (r1 + r2), abs=1e-3)
+
+
+def _d(ref, k, a):
+    return (ref, "", {"1": k, "2": a}, "D_SOD-323", "1N4148")
+
+
+def test_a_diode_keeps_the_shorted_output_off_the_pin(tmp_path):
+    feed = _r("R2", "/COFF", "/VCC", "750k")
+    held = _r("R1", "/M", "/LEDA", "56k")
+    assert not _coff(tmp_path / "a", held, _d("D1", "/COFF", "/M"), SHUNT,
+                     feed)[0]
+    assert _coff(tmp_path / "b", held, _d("D1", "/M", "/COFF"), SHUNT,
+                 feed)[0]
+    hits, _, _ = _coff(tmp_path / "c", held, _d("D1", "/COFF", "/M"), SHUNT)
+    assert hits and hits[0]["settles_v"] == 0
+
+
+def test_a_feed_through_a_diode_loses_its_drop(tmp_path):
+    parts = (_r("R1", "/M", "/LEDA", "56k"), _d("D1", "/COFF", "/M"), SHUNT,
+             _r("R2", "/N", "+5V", "750k"), _d("D2", "/COFF", "/N"))
+    hits, judged, _ = _coff(tmp_path / "a", *parts, min5=4.5)
+    assert not hits
+    assert judged["U1"]["settles_v"] == pytest.approx(3.8, abs=1e-3)
+    assert _coff(tmp_path / "b", *parts, min5=1.7)[0]
+
+
+def test_an_unfitted_second_resistor_does_not_count(tmp_path):
+    assert _coff(tmp_path, ROFF1, SHUNT, _r("R2", "/COFF", "/VCC", "DNP"))[0]
+
+
+def test_a_short_carries_through_a_bead(tmp_path):
+    assert _coff(tmp_path, ROFF1,
+                 ("FB1", "", {"1": "/LEDA", "2": "/OUT"}, "L_0603", "600R"),
+                 ("Q1", "C2", {"1": "/PWM", "2": "/OUT", "3": "GND"}))[0]
+
+
+def test_a_driver_with_no_shunt_fet_is_listed_and_not_raised(tmp_path):
+    hits, judged, skipped = _coff(tmp_path, ROFF1)
+    assert not hits and not skipped and judged["U1"]["ok"] is None
+
+
+@pytest.mark.parametrize("why, parts, kw", [
+    ("add `off_timer`", (ROFF1, SHUNT), {"trip": None}),
+    ("no value to read on R2",
+     (ROFF1, SHUNT, _r("R2", "/COFF", "/VCC", "TBD")), {}),
+    ("what D1 does on /COFF", (ROFF1, SHUNT, (
+        "D1", "", {"1": "/COFF", "2": "/VCC", "3": "GND"}, "SOT-23",
+        "BAT54S")), {}),
+    ("what /N sits at", (ROFF1, SHUNT, _r("R2", "/COFF", "/N", "10k"),
+                         _r("R3", "/N", "/VCC", "10k"),
+                         _r("R4", "/N", "GND", "10k")), {}),
+    ("which pin of Q1", (ROFF1, SHUNT), {"fet": None})])
+def test_an_off_timer_it_cannot_judge_is_named(tmp_path, why, parts, kw):
+    hits, judged, skipped = _coff(tmp_path, *parts, **kw)
+    assert not hits and not judged
+    assert len(skipped) == 1 and why in skipped[0]
+
+
+def test_an_empty_off_timer_list_says_nothing(tmp_path):
+    assert _coff(tmp_path, ROFF1, SHUNT, trip=[]) == ([], {}, [])
+
+
+def test_the_schema_takes_the_off_timer_and_wants_its_numbers_quoted():
+    row = {**TRIP[0], "source": "p.6: 'VOFT 0.95 1.00 1.05 V; VCC 4.8 5.2 V'"}
+    prop = datasheet_extract.DATASHEET_SCHEMA["properties"]["off_timer"]
+    jsonschema.validate([row], prop)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate([{k: v for k, v in row.items()
+                              if k != "supply_min_v"}], prop)
+    assert datasheet_extract.unquoted_limits({"off_timer": [row]}) == ([], [])
+    errors, _ = datasheet_extract.unquoted_limits(
+        {"off_timer": [{**row, "trip_max_v": 1.5}]})
+    assert [e["path"] for e in errors] == ["off_timer/0/trip_max_v"]

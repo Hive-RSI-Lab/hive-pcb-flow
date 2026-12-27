@@ -31,3 +31,14 @@ mutants:
     expect:
       kind: harness_short_unprotected
       ref: U1
+  coff-never-trips:
+    board: blinky2
+    script: mutations/coff_never_trips.py
+    check: check_ratings
+    defect: >-
+      SIDECAR fault + board edit: an LED driver's off-time pin is charged only
+      from the LED net, which a FET shorts to ground to dim, so the pin never
+      reaches its trip voltage
+    expect:
+      kind: coff_never_trips
+      ref: U1

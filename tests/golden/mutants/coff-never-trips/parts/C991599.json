@@ -1,0 +1,41 @@
+{
+  "mpn": "SEEDED-LED-DRV",
+  "lcsc": "C991599",
+  "description": "constant off-time LED driver",
+  "pinout": [
+    {
+      "pin": "15",
+      "name": "COFF",
+      "type": "input"
+    },
+    {
+      "pin": "8",
+      "name": "GND",
+      "type": "ground"
+    },
+    {
+      "pin": "23",
+      "name": "GND",
+      "type": "ground"
+    },
+    {
+      "pin": "35",
+      "name": "GND",
+      "type": "ground"
+    },
+    {
+      "pin": "47",
+      "name": "GND",
+      "type": "ground"
+    }
+  ],
+  "off_timer": [
+    {
+      "pins": [
+        "COFF"
+      ],
+      "trip_max_v": 1.05,
+      "source": "seeded p.1"
+    }
+  ]
+}
