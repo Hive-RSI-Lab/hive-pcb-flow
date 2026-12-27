@@ -1,10 +1,11 @@
 # footprint_waivers.yaml - DRC floors a vendor footprint's OWN geometry is
 # held to, where it sits under a KiCad default the fab doesn't require (#813).
 #
-# Consumed by scripts/lib/fpwaivers.py: rules_gen emits each entry into the
-# board's .kicad_dru (after the aiee_* fab floors, before every design rule,
-# so an HV or class rule still wins), and board_init merges the entries whose
-# footprint is on the board into the .kicad_dru its setup DRC reads.
+# Consumed by scripts/lib/fpwaivers.py: rules_gen emits each entry whose
+# footprint is on the board into its .kicad_dru (after the aiee_* fab floors,
+# before every design rule, so an HV or class rule still wins; with no board
+# to look at, every entry). board_init merges the same entries into the
+# .kicad_dru its setup DRC reads, and board_update adds a new part's.
 #
 # An entry is narrow by construction. Its rule matches only when BOTH items
 # belong to a footprint with that library ID (KiCad 10 memberOfFootprint
