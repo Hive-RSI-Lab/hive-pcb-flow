@@ -984,12 +984,13 @@ def test_verify_all_strict_with_declared_na_passes(tmp_path, monkeypatch,
     # warns that C5 and C6, both 0805 ceramics, sit under 5 mm from the board
     # edge (#1644). check_detours warns that +3V3 runs 157 mm where its pads
     # need 69 (#2224). check_crystal warns that Y1 is 15.9 mm from U1, over
-    # the 12 mm limit (ANA-10). Nothing else.
+    # the 12 mm limit (ANA-10). check_silk warns that J1's and J2's pins, what
+    # D1 shows and the board's revision aren't printed (#1599): 4. Nothing else.
     assert summary["status"] in ("pass", "violations")
     audit = 0 if no_models else 3
     straps = 1
     assert summary["counts"]["by_severity"] == {
-        "warning": 3 + 4 + 2 + 1 + 1 + audit + straps}
+        "warning": 3 + 4 + 2 + 1 + 1 + 4 + audit + straps}
     assert {k for k, v in summary["counts"]["by_check"].items() if v} \
         == {"check_connector_fit", "check_detours", "check_ldo_esr", "check_mate_pins", "check_mounting"} | ({"netlist_audit"} if audit else set()) \
         | {"check_straps", "check_crystal"}

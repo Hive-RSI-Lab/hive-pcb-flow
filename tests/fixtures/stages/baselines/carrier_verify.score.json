@@ -5,7 +5,7 @@
  "board": "lumina-carrier",
  "metrics": {
   "errors": 270,
-  "warnings": 188,
+  "warnings": 193,
   "by_check": {
    "check_return_path": 5,
    "check_current": 30,
@@ -13,7 +13,7 @@
    "check_diffpair": 3,
    "check_creepage": 42,
    "check_thermal": 0,
-   "check_silk": 3,
+   "check_silk": 8,
    "check_route_style": 118,
    "check_mating": 0,
    "check_pdn": 0,
@@ -71,6 +71,7 @@
   },
   "by_kind": {
    "antenna_side_clearance": 1,
+   "board_marking_missing": 1,
    "body_unjudged": 1,
    "cap_dc_bias_low": 7,
    "corridor_void": 4,
@@ -87,9 +88,11 @@
    "esd_unclamped": 4,
    "etch_derated_track": 7,
    "gnd_stub_long": 1,
+   "hazard_marking_missing": 1,
    "hv_net_unruled": 7,
    "insufficient_transition_vias": 6,
    "keepout_uncovered": 1,
+   "led_legend_missing": 1,
    "magjack_led_unprotected": 4,
    "mlcc_flex_zone": 8,
    "model_path_absolute": 2,
@@ -97,6 +100,7 @@
    "paste_on_via": 11,
    "path_capacity": 1,
    "pin_cap_far": 1,
+   "pin_labels_missing": 2,
    "pour_neckdown": 2,
    "power_loop_no_plane": 1,
    "route_style": 118,
@@ -120,7 +124,7 @@
  "metrics_live": null,
  "penalties": {
   "errors": 270.0,
-  "warnings": 188.0,
+  "warnings": 193.0,
   "known_answer_missed": 0.0,
   "forbidden_errors": 0.0
  },

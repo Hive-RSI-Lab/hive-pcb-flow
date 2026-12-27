@@ -5,7 +5,7 @@
  "board": "rf4",
  "metrics": {
   "errors": 1,
-  "warnings": 6,
+  "warnings": 8,
   "by_check": {
    "check_return_path": 1,
    "check_current": 0,
@@ -13,7 +13,7 @@
    "check_diffpair": 0,
    "check_creepage": 0,
    "check_thermal": 0,
-   "check_silk": 1,
+   "check_silk": 3,
    "check_route_style": 0,
    "check_mating": 0,
    "check_pdn": 0,
@@ -70,8 +70,10 @@
    "netlist_audit": 0
   },
   "by_kind": {
+   "board_marking_missing": 1,
    "corridor_void": 1,
    "mate_shift_hazard": 1,
+   "pin_labels_missing": 1,
    "silk_misattributed": 1,
    "tht_hole_ipc2222": 1,
    "wick_via_in_pad": 3
@@ -87,11 +89,11 @@
  "metrics_live": null,
  "penalties": {
   "errors": 1.0,
-  "warnings": 6.0,
+  "warnings": 8.0,
   "known_answer_missed": 0.0,
   "forbidden_errors": 0.0
  },
- "composite": 98.9,
+ "composite": 98.7,
  "composite_inputs": "full",
  "known_answer": {
   "status": "ok",
@@ -101,7 +103,7 @@
  },
  "e2e": null,
  "_baseline": {
-  "created": "2026-12-24",
+  "created": "2026-12-26",
   "kicad_version": null
  }
 }
