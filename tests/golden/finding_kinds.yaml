@@ -285,6 +285,7 @@ check_mating:
     - mating_mouth_disagrees
     - mating_mouth_inset
     - mating_mouth_recessed
+    - mating_plugs_collide
     - mating_silk_arrow_face
     - mating_zone_blocked
 

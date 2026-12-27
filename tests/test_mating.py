@@ -173,6 +173,53 @@ def test_usb_mouth_recessed_warns_past_0p2(tmp_path):
         == ["mating_mouth_recessed"]
 
 
+# A barrel jack: three pads at the back (local y = -4), body reaching to
+# y = +6, 9 mm wide - the mouth is +y.
+def jack(ref, x, y, angle=0.0, layer="F.Cu"):
+    return _fp(ref, "BarrelJack_TEST", x, y, angle, "".join(
+        _pad(str(i + 1), 3.0 * (i - 1), -4.0, 1.5, 1.5) for i in range(3)),
+        (-4.5, -5.0, 4.5, 6.0), layer)
+
+
+def _collide(pcb):
+    vs, _ = _run(pcb)
+    return [v for v in vs if v["kind"] == "mating_plugs_collide"]
+
+
+def test_two_jacks_too_close_for_two_plugs(tmp_path):
+    # bottom edge at y = 20: J1 and J2 12.2 mm apart, J3 14.3 mm past J2
+    pcb = _board(tmp_path, jack("J1", 10, 14) + jack("J2", 22.2, 14)
+                 + jack("J3", 36.5, 14), w=60)
+    got = _collide(pcb)
+    assert [v["refs"] for v in got] == [["J1", "J2"]]
+    v = got[0]
+    assert v["severity"] == "warning" and v["mouth"] == "+y"
+    assert v["pitch_mm"] == pytest.approx(12.2, abs=0.01)
+    assert v["need_mm"] == pytest.approx(14.2, abs=0.01)
+    assert [x["kind"] for x in place_metrics.illegal(got)] \
+        == ["mating_plugs_collide"]
+
+
+def test_plugs_collide_reads_across_a_side_edge(tmp_path):
+    # turned 90 degrees both mouths face the right edge, at x = 30
+    pcb = _board(tmp_path, jack("J1", 24, 10, 90) + jack("J2", 24, 22, 90),
+                 h=40)
+    got = _collide(pcb)
+    assert [(v["refs"], v["mouth"]) for v in got] == [(["J1", "J2"], "+x")]
+    assert got[0]["pitch_mm"] == pytest.approx(12.0, abs=0.01)
+
+
+def test_plugs_that_never_meet_are_quiet(tmp_path):
+    # J1 faces the bottom edge and J2 the top one; J3 is under the board; J4
+    # is a USB-C beside J1, a family with no plug width
+    pcb = _board(tmp_path, jack("J1", 10, 34) + jack("J2", 20, 6, 180)
+                 + jack("J3", 20, 34, layer="B.Cu") + usbc("J4", 18, 36), h=40)
+    vs, facts = _run(pcb)
+    assert {f["ref"]: f["mouth"] for f in facts} \
+        == {"J1": "+y", "J2": "-y", "J3": "+y", "J4": "+y"}
+    assert not [v for v in vs if v["kind"] == "mating_plugs_collide"]
+
+
 def test_mouth_warn_only_on_usb_families():
     t = matinglib.load_table()
     warn = {f["family"]: f.get("mouth_warn_mm") for f in t["families"]}

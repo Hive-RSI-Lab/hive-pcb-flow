@@ -69,6 +69,12 @@ table rather than guessing.
                        centre to the arrows' centre, and an arrow that does
                        not point along that face's normal is not counted.
 
+  mating_plugs_collide (warning) two connectors side by side at one edge,
+                       their mouths facing the same way, stand closer middle
+                       to middle than half of each one's plug_w_mm added up:
+                       each takes its plug alone, but not both at once.
+                       Judged only between families with a plug_w_mm.
+
 Mouth direction is read from the pad layout: the contact pads (the most
 common pad size) sit at the back of the housing and the body extends toward
 the mouth, so the mouth points from the contact-pad centroid toward the
@@ -115,7 +121,7 @@ KINDS = ("mating_faces_inward", "mating_mouth_inset", "mating_zone_blocked",
          "mating_model_reversed", "mating_mate_misaligned",
          "mating_mate_invalid", "mating_direction_unknown",
          "mating_mouth_disagrees", "mating_silk_arrow_face",
-         "mating_mouth_recessed")
+         "mating_mouth_recessed", "mating_plugs_collide")
 # reference designators that name a connector: only these are matched on
 # their value, MPN and LCSC category as well as the footprint name (#953)
 CONNECTOR_REF = re.compile(r"^(J|P|CN|CON)\d+$")
@@ -829,6 +835,7 @@ def violations(model, pcb: Path | None = None,
     fps = model.footprints
     mates, out = declared_mates(placement, fps)
     facts: list[dict] = []
+    plugs: list[tuple] = []
     fam_of = {r: family_of(f.fpid, table) for r, f in fps.items()}
     matched_on = {r: "footprint" for r, fam in fam_of.items() if fam}
     need = any(fam_of.values()) or any(
@@ -924,6 +931,8 @@ def violations(model, pcb: Path | None = None,
             fact.update(mouth=facing, gap_mm=checklib.rnd(gap, 2),
                         nearest_edge=nearest)
             c = f.center_abs()
+            if fam.get("plug_w_mm"):
+                plugs.append((ref, f.side, facing, body, fam))
             # brief: "A connector whose mating direction is horizontal must
             # face the nearest board edge, with its mouth at or over that
             # edge." Mouth more than the tolerance short of the edge it
@@ -1020,4 +1029,39 @@ def violations(model, pcb: Path | None = None,
                     "leaves no room for the plug housing and a finger",
                     SOURCE, kind="mating_zone_blocked", connector=ref,
                     blocked_by=sorted(r for r, _ in tall)))
+    out += _plugs_collide(plugs)
     return out, facts
+
+
+def _plugs_collide(plugs: list[tuple]) -> list[dict]:
+    """A warning for each two side-by-side connectors whose plugs meet.
+
+    plugs: (ref, side, facing, body box, family) of each horizontal connector
+    whose family has a plug_w_mm. The plug is taken to sit on the middle of
+    the courtyard. Two whose fronts are more than a plug's length apart along
+    the way in never have their plugs beside each other."""
+    out = []
+    for (ra, sa, da, ba, fa), (rb, sb, db, bb, fb) in itertools.combinations(
+            plugs, 2):
+        if (sa, da) != (sb, db):
+            continue
+        ux, uy = AXES[da]
+        ca, cb = ba.centroid, bb.centroid
+        dx, dy = cb.x - ca.x, cb.y - ca.y
+        if abs(dx * ux + dy * uy) >= min(fa["plug_mm"], fb["plug_mm"]):
+            continue
+        pitch = abs(dx * uy) + abs(dy * ux)
+        need = (fa["plug_w_mm"] + fb["plug_w_mm"]) / 2
+        if pitch >= need - 1e-6:
+            continue
+        out.append(checklib.violation(
+            "place", "warning", ((ca.x + cb.x) / 2, (ca.y + cb.y) / 2),
+            None, None, [ra, rb],
+            f"{ra} and {rb} ({fa['family']}, {fb['family']}) are "
+            f"{pitch:.1f} mm middle to middle, but two plugs side by side "
+            f"take up to {need:.1f} mm: both may not go in at once. Move "
+            "them apart, or name slimmer plugs in the brief",
+            SOURCE, kind="mating_plugs_collide", connector=ra, other=rb,
+            mouth=da, pitch_mm=checklib.rnd(pitch, 2),
+            need_mm=checklib.rnd(need, 2)))
+    return out

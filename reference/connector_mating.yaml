@@ -55,6 +55,10 @@
 # connector's 3D model must also reach ahead of its contact pads toward the
 # mouth (mating_model_reversed), or every render shows it the wrong way round.
 #
+# plug_w_mm: how wide a fat plug of the family is, across the way in. Two such
+# connectors side by side at one edge need half of each between their middles,
+# or mating_plugs_collide warns. No default: a family without it isn't judged.
+#
 # entry_arrows: true marks a family whose footprints print wire-entry arrows
 # (filled silk polygons) at the mouth. Each arrow must sit on the mouth face
 # and point through it; arrows on another face warn (mating_silk_arrow_face),
@@ -83,7 +87,12 @@ families:
   - {family: usb_micro_mini, entry: horizontal, plug_mm: 20.0,
      mouth_warn_mm: 0.2,
      match: 'MICRO-?USB|MINI-?USB|USB_MICRO|USB_MINI|USB-SMD_USB-111|USB-?B\b|USB_B'}
-  - {family: barrel_jack, entry: horizontal, plug_mm: 25.0,
+  # plug_w_mm 14.2: Switchcraft's moulded 5.5 mm plugs 760, 762 and S760 are
+  # all 0.56 in across (drawing ca_____07984_cd.pdf,
+  # https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/8888/ca_____07984_cd.pdf).
+  # A slim one, Same Sky PP3-002A, is 8.2 mm
+  # (https://www.sameskydevices.com/product/resource/pp3-002a.pdf).
+  - {family: barrel_jack, entry: horizontal, plug_mm: 25.0, plug_w_mm: 14.2,
      match: 'DC-?JACK|BARREL|DC-0\d\d|PJ-0\d\d'}
   # 8P8C plug body 22.5 mm (AIM-Cambridge 32-5998UL, Emitex EM06.015) plus a
   # 26.5-28 mm boot (Emitex EM06.107, Klein VDV824-650) over the cable: 30 is

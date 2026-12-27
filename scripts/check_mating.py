@@ -23,6 +23,8 @@ in front of it.
  - mating_mouth_recessed (warning): a USB connector (a family with
    mouth_warn_mm) within the inset limit but more than mouth_warn_mm
    inside its edge, so a plug's overmould may not seat (#1615).
+ - mating_plugs_collide (warning): two connectors side by side at one edge
+   (families with plug_w_mm: barrel jacks) are too close for a plug in each.
  - mating_silk_arrow_face (warning): a screw terminal (a family marked
    entry_arrows) whose silk wire-entry arrows sit on a face other than its
    mouth, so the print tells whoever wires it the wrong face (#1591).

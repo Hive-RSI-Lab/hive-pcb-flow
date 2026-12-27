@@ -248,6 +248,7 @@ PIPELINE_KINDS = [
     "mating_direction_unknown", "mating_model_reversed",
     "mating_mate_misaligned", "mating_mate_invalid", "mating_mouth_disagrees",
     "mating_silk_arrow_face", "mating_mouth_recessed",
+    "mating_plugs_collide",
     # S11 routing
     "critical_route_failed", "critical_missing_net", "zone_unfilled",
     "stitch_impossible", "plane_split", "plane_split_unrepairable",
