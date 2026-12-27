@@ -788,6 +788,10 @@ the spawn ledger. Never silently drop to a weaker tier.
   the copper round the part, re-routes the nets and keeps it only if no net
   gains an island, DRC is no worse and no violation is new near the part.
 - order_quote figures are estimated:true; the JLC cart is the only real quote.
+  The parts are the exception: `price_table --bom fab/BOM.csv --boards N`
+  reads JLC's listed price for each one, with no account, and links its page.
+  It buys JLC's attrition extras and placement minimum too, from the catalogue
+  record; nobody has compared that count with a paid cart yet.
 - JLCPCB Open API: PCB ordering only - there is NO assembly/PCBA API
   (BOM/CPL ordering stays the JLC web flow), and 4-layer boards are the
   web path (`--api-create` guards on layer count). copperWeight as a

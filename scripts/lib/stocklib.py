@@ -102,6 +102,20 @@ def _int(v):
         return None
 
 
+def _breaks(rows) -> list[dict]:
+    """JLC's price steps for an assembled part, US$: [{"qty", "price"}]."""
+    out = []
+    for r in rows or []:
+        q = _int(r.get("startNumber"))
+        try:
+            p = float(r.get("productPrice"))
+        except (TypeError, ValueError):
+            continue
+        if q is not None and p > 0:
+            out.append({"qty": q, "price": p})
+    return sorted(out, key=lambda b: b["qty"])
+
+
 def jlc_record(code: str, fetch=http_fetch) -> dict | None:
     """JLC's record for an exact C code, or None when it has none."""
     body = fetch("POST", JLC_SEARCH,
@@ -130,6 +144,11 @@ def jlc_record(code: str, fetch=http_fetch) -> dict | None:
                 "min_purchase": _int(r.get("minPurchaseNum")),
                 "description": r.get("describe") or "",
                 "package": r.get("componentSpecificationEn") or "",
+                "type": r.get("componentTypeEn") or "",
+                "price_breaks": _breaks(r.get("componentPrices")),
+                "url": f"https://jlcpcb.com/partdetail/{code.upper()}",
+                "attrition": _int(r.get("lossNumber")) or 0,
+                "least_placed": _int(r.get("leastPatchNumber")) or 0,
             }
     return None
 

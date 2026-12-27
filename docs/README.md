@@ -71,6 +71,14 @@ page covers how an agent runs it inside the Hive.
   brings its symbol (with its pins), footprint and 3D model. Run both for every
   part before the schematic; don't scrape LCSC, JLC or EasyEDA pages, which
   return empty shells or 403 from a sandbox (docs/playbook.md, P3).
+- The price: `pcb-flow price_table --bom fab/BOM.csv --boards N` prints one
+  table for the person: each part at JLC's listed price with a link to its
+  page, every line that is still an estimate, and every part with no price.
+  Before there is a design, a CSV with the columns
+  `Comment,Designator,Footprint,LCSC Part #` is enough. Add the board,
+  assembly, shipping and tax with `--extra "Shipping=50"` (an estimate) or
+  `--extra "Cable=14.99=https://..."` (a price read on that page), and their
+  money with `--currency "CA$" --rate R`. `--top 10` keeps it short.
 - Part datasheets: `pcb-flow datasheet_extract --fetch boards/<name>` puts
   each parts.json line's PDF in `parts/datasheets/<lcsc>.pdf` (not
   committed; `index.json` beside them keeps URL and sha256). LCSC's
