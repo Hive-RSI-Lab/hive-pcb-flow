@@ -2166,11 +2166,11 @@ modes:
   shows: wrong temperature
   catch: divider range vs ADC
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: netlist_audit
+    rule: adc_divider_range
+    level: L2
+  target_level: L2
+  gap: warns only; assumes B 3950 K and 0 to 85 C where nothing states them
   hit_on: []
   sources:
   - '[27]'
@@ -2346,6 +2346,20 @@ modes:
     level: L2
   target_level: L2
   gap: warns only; goes by ENC, QEI, HALL or TACH in the net's or pin's name
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
+- id: ANA-22
+  category: ANA
+  mode: An RC filter before an ADC cuts into the signal
+  shows: a fast signal reads low and late
+  catch: keep the corner at 3 times the signal's highest frequency or more
+  coverage:
+    script: netlist_audit
+    rule: rc_corner_vs_band
+    level: L2
+  target_level: L2
+  gap: warns only, and only on a net whose band_hz constraints `analog` states
   hit_on: []
   sources:
   - tests/golden/manifest.d/netlist_audit_prelayout.yaml
@@ -3388,7 +3402,8 @@ modes:
   mode: Boot strap pins floating or wrong
   shows: wrong boot mode
   catch: BOOT0 pull-down; ESP32 strapping valid at
-    reset; a USB-PD controller's ADCIN pair picks a mode this board can use
+    reset; a USB-PD controller's ADCIN pair picks a mode this board can use;
+    a PD sink's straps ask for the voltage the board is designed for
   coverage:
     script: check_straps
     rule: '-'

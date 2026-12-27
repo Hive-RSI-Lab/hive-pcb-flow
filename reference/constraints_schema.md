@@ -606,6 +606,14 @@ Consumers per key (script -> phase):
   // analog switches it reaches (#1642).
   "line_inputs": [{"ref": "J4", "vrms": 2.0,
                    "why": "line in from a DJ controller"}],
+  // analog (netlist_audit, #1639): an analog net and what its signal does.
+  // band_hz is the highest frequency in the signal: rc_corner_vs_band warns
+  // when the RC filter before the pin reading it has its corner under 3x
+  // that. temp_min_c and temp_max_c are what a thermistor on the net has to
+  // read (default 0 to 85), for adc_divider_range.
+  "analog": [{"net": "/ISENSE", "band_hz": 10000,
+              "why": "current sense for a 2 kHz control loop"},
+             {"net": "/T_FET", "temp_min_c": -20, "temp_max_c": 120}],
   // input_drive (sim_board resistor_overpower, #1618): what an off-board
   // connector's signal pins are driven with, where the sims leave the
   // connector open: v_high and v_low (default 0) in volts and duty, the
@@ -1090,7 +1098,9 @@ Consumers per key (script -> phase):
   // A USB-PD input's contract. check_power_path judges the VBUS path at
   // contract_a (else 3 A, flagged, when a PD sink IC is on the board);
   // sim_inrush judges the inrush against contract_v and contract_a (its
-  // --contract-v/--contract-a win; else the highest switch-input rail, 3 A).
+  // --contract-v/--contract-a win; else the highest switch-input rail, 3 A);
+  // check_straps holds contract_v against the voltage a PD sink's CFG, SEL or
+  // VSET strap asks for.
   "pd_source": {"contract_a": 3, "contract_v": 5},
   // sim_inrush: the supply lead a source is plugged in through, each a number
   // or a list (default 0.08 ohm; 0.5, 1 and 2 uH). It runs every inductance

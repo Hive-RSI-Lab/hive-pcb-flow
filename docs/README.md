@@ -222,6 +222,13 @@ page covers how an agent runs it inside the Hive.
   (`mcu_periph_clash`). If firmware makes the bus in software or only reads a
   pin as high or low, state that pin in constraints `pin_modes`. The dielectric
   has to be in the capacitor's value or part number.
+- `netlist_audit` also checks what an ADC pin gets (#1639). `adc_divider_range`
+  warns when a divider or thermistor goes above the ADC's reference at the top
+  voltage's `max` in constraints `voltages`, or uses under 20% of its range. It
+  takes a thermistor as 3950 K from 0 to 85 C where nothing says otherwise, and
+  the warning says so. `rc_corner_vs_band` warns when the RC filter before an
+  ADC, op-amp or comparator pin starts to cut the signal. It needs the signal's
+  highest frequency, so add the net to constraints `analog` with `band_hz`.
 - A board that runs firmware gets `pcb-flow check_fw --board boards/<name>`,
   run at every schematic change, not first at bring-up. It runs hive-fw's
   `fw constraints` (with `fw pins` inside it) for each firmware target whose
@@ -526,6 +533,12 @@ every board:
   with a host that runs the charger), is a warning. `sense_reset`: a BQ257xx
   charger whose sense resistor isn't the value it assumes from power-on is a
   warning; if firmware writes the bit first, say so in a waiver.
+  `pd_strap_voltage` works out what a USB-PD sink's strap asks a charger for
+  (CH224 CFG1-3 or its set resistor, CH221K CFG, HUSB238 VSET, IP2721 SEL)
+  and is an error when that isn't constraints `pd_source.contract_v`, or the
+  volts in its supply net's name (`VBUS_20V`). With neither stated, the
+  report says what the chip asks for. A set resistor the datasheet doesn't
+  list is a warning.
 - `check_reset_drive` builds beside it with the same resolver: every FET
   gate, BJT base and part enable (EN, ON, SHDN, SDZ...) an MCU pin reaches,
   directly or through one resistor, must sit at its off level at power-on

@@ -41,7 +41,10 @@
 # resistance may sit from one and still count (WCH states none; 0.10 is this
 # table's own choice, and the closest pair is a factor of 1.75 apart); `open`
 # is what no resistor gives, left out where the datasheet doesn't list it;
-# `ground_ok` marks a pin that also takes a straight tie to ground;
+# `ground_ok` marks a pin that also takes a straight tie to ground, and
+# `short` is the setting such a tie gives; `supply_pins` and `host_pins` are
+# the pins check_straps' pd_strap_voltage reads the board's voltage and an I2C
+# host from;
 # `own_pins` are the part's own pins its circuit ties to this one.
 # mcu_like: part Values that are an MCU, known here or not. A board with one
 # the `mcus` rows don't match has had nothing judged, and check_straps says so
@@ -788,6 +791,8 @@ set_pins:
       - {ohm: 210000, gives: 28 V}
     tol: 0.10
     ground_ok: true   # 表 5-2: CFG1 at 0 hands the choice to CFG2/CFG3
+    supply_pins: [VBUS, VHV]
+    host_pins: [CFG2, CFG3]
     source: WCH CH224 datasheet V2.1, 5.2.1 表 5-1 and 5.2.2 表 5-2
     cite:
       - {doc: ch224k.pdf, sha256: df4f8a9f305df715b1c3617e89505faaa2223a0e4053b44373c5deb565b63c0d, page: 5, table: 表 5-1, quote: '6.8KΩ 9V 24KΩ 12V 56KΩ 15V 120KΩ 20V 210KΩ 28V', fields: [bands]}
@@ -796,6 +801,7 @@ set_pins:
     match: '^CH224D'
     pin: CFG1
     own_pins: [DRV]
+    supply_pins: [VBUS, VDD]
     bands:
       - {ohm: 6800, gives: 9 V}
       - {ohm: 24000, gives: 12 V}
@@ -809,6 +815,7 @@ set_pins:
   - part: CH221K
     match: '^CH221K'
     pin: CFG
+    supply_pins: [VBUS, VDD]
     bands:
       - {ohm: 10000, gives: 5 V}
       - {ohm: 20000, gives: 9 V}
@@ -819,6 +826,94 @@ set_pins:
     source: WCH CH224 datasheet V2.1, 6.4 reference circuit, the Rset table beside it
     cite:
       - {doc: ch224k.pdf, sha256: df4f8a9f305df715b1c3617e89505faaa2223a0e4053b44373c5deb565b63c0d, page: 10, table: Rset阻值, quote: '10KΩ 5V 20KΩ 9V 47KΩ 12V 100KΩ 15V 200KΩ 20V', fields: [bands]}
+    verified: true
+  - part: HUSB238
+    match: '^HUSB238(?!A)'
+    pin: VSET
+    supply_pins: [VIN]
+    host_pins: [SCL, SDA]
+    bands:
+      - {ohm: 6040, gives: 9 V}
+      - {ohm: 10000, gives: 12 V}
+      - {ohm: 14000, gives: 15 V}
+      - {ohm: 17800, gives: 18 V}
+    tol: 0.05
+    short: 5 V
+    open: 20 V
+    source: Hynetek HUSB238 datasheet Rev. 2.0, VSET pin, Table 5
+    cite:
+      - {doc: husb238.pdf, sha256: f6fb03b7218e726583a7989c1927432e45504b8f1145bc5b8c6fbcbd285feedc, page: 8, table: Table 5, quote: '0 5 6.04 9 10 12 14 15 17.8 18 Open 20', fields: [bands, short, open]}
+    verified: true
+
+# pd_levels: USB-PD sinks that pick their voltage from pins read high, low or
+# open, for check_straps' pd_strap_voltage (#1639). states: the levels of
+# `pins` in order (1, 0, open, x where the datasheet doesn't care) and what
+# they ask for; floating: the level a pin's internal pull gives it when open;
+# high_pins: the chip's own pins a high strap is tied to; resistor_mode: a
+# resistor from the first pin to ground is another way to set it (its
+# set_pins row where the datasheet lists the values, else no_values says
+# that it doesn't).
+pd_levels:
+  - part: CH224Q / CH224A
+    match: '^CH224[QA]'
+    pins: [CFG1, CFG2, CFG3]
+    high_pins: [VBUS, VHV]
+    supply_pins: [VBUS, VHV]
+    floating: {CFG2: 1, CFG3: 1}
+    resistor_mode: true
+    states:
+      - {levels: [1, x, x], gives: 5 V}
+      - {levels: [0, 0, 0], gives: 9 V}
+      - {levels: [0, 0, 1], gives: 12 V}
+      - {levels: [0, 1, 1], gives: 20 V}
+      - {levels: [0, 1, 0], gives: 28 V}
+    source: WCH CH224 datasheet V2.1, 5.2.2 表 5-2 and the text under it (CFG2 and CFG3 have pull-ups)
+    cite:
+      - {doc: ch224k.pdf, sha256: df4f8a9f305df715b1c3617e89505faaa2223a0e4053b44373c5deb565b63c0d, page: 5, table: 表 5-2, quote: '0 0 0 9V 0 0 1 12V 0 1 1 20V 0 1 0 28V 1 X X 5V', fields: [states]}
+      - {doc: ch224k.pdf, sha256: df4f8a9f305df715b1c3617e89505faaa2223a0e4053b44373c5deb565b63c0d, page: 5, quote: 'CFG2 和 CFG3 内置上拉电阻', fields: [floating]}
+    verified: true
+  - part: CH224K
+    match: '^CH224K'
+    pins: [CFG1, CFG2, CFG3]
+    high_pins: [VBUS, VDD]
+    supply_pins: [VBUS, VDD]
+    resistor_mode: true   # drawn in 7.2.1
+    no_values: datasheet V2.1 lists no values for its set resistor
+    states:
+      - {levels: [1, x, x], gives: 5 V}
+      - {levels: [0, 0, 0], gives: 9 V}
+      - {levels: [0, 0, 1], gives: 12 V}
+      - {levels: [0, 1, 1], gives: 15 V}
+      - {levels: [0, 1, 0], gives: 20 V}
+    source: WCH CH224 datasheet V2.1, 6.2 reference circuit, the table beside it; 7.1 (CFG2 and CFG3 have no pull-ups)
+    cite:
+      - {doc: ch224k.pdf, sha256: df4f8a9f305df715b1c3617e89505faaa2223a0e4053b44373c5deb565b63c0d, page: 9, table: 6.2, quote: '1 X X 5V 0 0 0 9V 0 0 1 12V 0 1 1 15V 0 1 0 20V', fields: [states]}
+    verified: true
+  - part: IP2721_MAX12
+    match: '^IP2721[-_ ]?MAX12'
+    pins: [SEL]
+    high_pins: [VIN, VBUS]
+    supply_pins: [VIN, VBUS]
+    states:
+      - {levels: [1], gives: 12 V}
+      - {levels: [open], gives: 9 V}
+      - {levels: [0], gives: 5 V}
+    source: Injoinic IP2721 datasheet V1.02, SEL pin
+    cite:
+      - {doc: ip2721.pdf, sha256: e119a9688a606491183cd46a84d6c2bd544b13c29c7f97f6fa99d6f07d819887, page: 5, table: SEL pin, quote: 'VSELH 20V 12V Floating 15V 9V GND 5V 5V', fields: [states]}
+    verified: true
+  - part: IP2721
+    match: '^IP2721'
+    pins: [SEL]
+    high_pins: [VIN, VBUS]
+    supply_pins: [VIN, VBUS]
+    states:
+      - {levels: [1], gives: 20 V}
+      - {levels: [open], gives: 15 V}
+      - {levels: [0], gives: 5 V}
+    source: Injoinic IP2721 datasheet V1.02, SEL pin
+    cite:
+      - {doc: ip2721.pdf, sha256: e119a9688a606491183cd46a84d6c2bd544b13c29c7f97f6fa99d6f07d819887, page: 5, table: SEL pin, quote: 'VSELH 20V 12V Floating 15V 9V GND 5V 5V', fields: [states]}
     verified: true
 
 # A chip's power-on state that a board can contradict, for

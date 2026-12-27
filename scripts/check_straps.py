@@ -90,6 +90,14 @@ Findings:
                       datasheet gives for another board than this one (an
                       EEPROM or a charger with NegotiateHighVoltage, no host
                       to run the charger, nothing to end SafeMode)
+  pd_strap_voltage    error: the CFG, SEL or VSET strap of a USB-PD sink
+                      (CH224, CH221K, HUSB238, IP2721) asks a charger for
+                      another voltage than constraints pd_source.contract_v,
+                      or than the volts in its supply net's name (VBUS_20V);
+                      warning: its resistor is one the datasheet doesn't
+                      list. A pin on an MCU or a switch isn't judged, nor a
+                      chip that asks for less until firmware raises it over
+                      I2C (lib/pd_request.py, #1639)
   sense_default       warning: a BQ257xx charger's sense resistor isn't the
                       value its register assumes from power-on, so its
                       current limits are off by that ratio until firmware
@@ -113,7 +121,8 @@ as "no straps", not as "no MCU".
 The netlist is the board's own `<board>.net` beside the .kicad_pcb (the one
 the pipeline exports), or --netlist.
 
-CLI: --pcb board.kicad_pcb [--netlist board.net] [--out report.json]
+CLI: --pcb board.kicad_pcb [--netlist board.net]
+     [--constraints constraints.json] [--out report.json]
      exit 0 pass / 1 violations / 2 error, per SPEC section 6.
 """
 from __future__ import annotations
@@ -132,10 +141,12 @@ import check_net_tie  # noqa: E402
 import checklib  # noqa: E402
 import engcalc  # noqa: E402
 import geom  # noqa: E402
+import pd_request  # noqa: E402
 import power_on  # noqa: E402
 import simlib  # noqa: E402
 import way_in  # noqa: E402
 from check_ratings import volts_from_name  # noqa: E402
+from pd_request import ohm_text  # noqa: E402
 
 SCRIPT = "check_straps"
 SOURCE = SCRIPT  # verify_all, gate and the scorecard match a finding to its check by source
@@ -189,6 +200,7 @@ def load_kb(path: Path = RESET_YAML) -> dict:
     for row in doc.get("set_pins") or []:
         row["_match"] = re.compile(row["match"], re.I)
     power_on.compile_rows(doc)
+    pd_request.compile_rows(doc)
     osc = doc.get("oscillators") or {}
     for k in ("refs", "output", "enable"):
         osc["_" + k] = re.compile(osc.get(k) or "$^", re.I)
@@ -874,12 +886,14 @@ NOT_FITTED = re.compile(r"\b(DNP|DNF|DNI|DO NOT (POPULATE|FIT)|NOT FITTED)\b",
 SET_QUIET = ("C", "TP", "H", "MH")   # no DC path
 
 
-def set_network(board, bg, ref: str, pin: str, row: dict) -> dict:
+def set_network(board, bg, ref: str, pin: str, row: dict,
+                stops=()) -> dict:
     """The resistors, 0 R links and 2-pad jumpers a resistor-set pin reaches,
     out to the rails: {start, legs: [{ref, kind, nets, ohm, closed}], why}.
     Walked on the netlist's own nets, since Board merges a 0 R link that a
     builder is meant to take off. why: the parts on it whose resistance
-    isn't known (a switch, a transistor), which this doesn't look past."""
+    isn't known (a switch, a transistor), which this doesn't look past.
+    stops: more nets to end at, as a named rail does."""
     start = board.pins[ref][pin]["net"]
     on_net: dict[str, list] = {}
     for r, pins in board.pins.items():
@@ -889,7 +903,7 @@ def set_network(board, bg, ref: str, pin: str, row: dict) -> dict:
     legs, why, seen, todo = {}, [], {start}, [start]
     while todo:
         net = todo.pop()
-        if volts_from_name(net) is not None:
+        if net in stops or volts_from_name(net) is not None:
             continue
         for r, q in on_net.get(net, []):
             if (r, q) == (ref, pin) or r in legs:
@@ -995,12 +1009,6 @@ def set_ohms(net: dict, flip=()) -> float | None:
     return 1 / s if s else float("inf")
 
 
-def ohm_text(r: float) -> str:
-    if r == float("inf"):
-        return "open"
-    return f"{r / 1000:.3g} kΩ" if r >= 1000 else f"{r:.3g} Ω"
-
-
 def check_set_pins(board, kb, bg) -> tuple[list, list]:
     """A solder jumper that picks a resistor-set pin's resistor (#1600). The
     resistors sit in parallel, so the jumper a builder bridges is right only
@@ -1046,6 +1054,8 @@ def check_set_pins(board, kb, bg) -> tuple[list, list]:
             lists none, "" where this doesn't judge it."""
             if r is None or (r < 1 and row.get("ground_ok")):
                 return ""
+            if r < 1:
+                return row.get("short")
             if r == float("inf"):
                 return row.get("open")
             return next((b["gives"] for b in row["bands"]
@@ -1076,6 +1086,8 @@ def check_set_pins(board, kb, bg) -> tuple[list, list]:
                            for b in row["bands"])
         if row.get("open"):
             listed += f", open {row['open']}"
+        if row.get("short"):
+            listed += f", tied to ground {row['short']}"
         viols.append(checklib.violation(
             SCRIPT, "warning", pad_pos(bg, ref, pin), None, label,
             [ref] + [g["ref"] for g in legs if g["kind"] != "short"],
@@ -1382,7 +1394,8 @@ def find_netlist(pcb: Path) -> Path | None:
     return nets[0] if len(nets) == 1 else None
 
 
-def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
+def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None,
+          cons: dict | None = None):
     kb = load_kb() if kb is None else kb
     bg = geom.load_board(pcb)
     netlist = netlist or find_netlist(pcb)
@@ -1430,6 +1443,9 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
     viols += v
     v, pd_straps = power_on.check_pd_straps(board, kb, bg, pad_pos)
     viols += v
+    v, pd_asks = pd_request.check(board, kb, bg, pad_pos, cons, set_network,
+                                  set_ohms)
+    viols += v
     v, senses = power_on.check_sense_reset(board, kb, bg, pad_pos)
     viols += v
     for ref, val in sorted(unknown.items()):
@@ -1445,12 +1461,13 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
             "straps": straps, "reset_pulls": pulls,
             "enables": enables, "set_pins": set_pins,
             "ways_in": ways,
-            "pd_straps": pd_straps, "sense_reset": senses,
+            "pd_straps": pd_straps, "pd_requests": pd_asks, "sense_reset": senses,
             "expander_pins": ios, "net_ties": ties}
     left = [f"{f['mcu']} {f['strap']}: {f['not_judged']}" for f in straps
             if f.get("not_judged")]
     left += [f"{f['ref']} {f['name']}: {f['not_judged']}"
-             for f in set_pins + pd_straps + senses if f.get("not_judged")]
+             for f in set_pins + pd_straps + pd_asks + senses
+             if f.get("not_judged")]
     if left:
         seen["not_judged"] = left
     no_straps = [m["ref"] for m in mcus if m["row"].get("no_straps")]
@@ -1458,7 +1475,9 @@ def check(pcb: Path, netlist: Path | None = None, kb: dict | None = None):
         seen["no_straps"] = no_straps
     why = mcu_verdict(mcus, unknown)
     judged = (any(f.get("states") for f in set_pins)
-              or any("codes" in f or "mohm" in f for f in pd_straps + senses))
+              or any("codes" in f or "mohm" in f for f in pd_straps + senses)
+              or any(f["asks_v"] and f["designed_v"] for f in pd_asks
+                     if "asks_v" in f))
     if why and not ios and not judged:
         seen["nothing_to_judge"] = why
     return viols, seen
@@ -1468,6 +1487,7 @@ def run(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--pcb", required=True)
     ap.add_argument("--netlist")
+    ap.add_argument("--constraints", help="constraints.json (pd_source)")
     ap.add_argument("--out", help="write the JSON report here")
     args = ap.parse_args(argv)
     pcb = Path(args.pcb)
@@ -1476,7 +1496,9 @@ def run(argv=None):
     nl = Path(args.netlist) if args.netlist else None
     if nl is not None and not nl.is_file():
         raise checklib.CheckError(f"netlist not found: {nl}")
-    viols, seen = check(pcb, nl)
+    cons = (checklib.load_json(args.constraints, "constraints")
+            if args.constraints else None)
+    viols, seen = check(pcb, nl, cons=cons)
     return checklib.report(SCRIPT, pcb, viols, checked=[seen],
                            nothing_to_judge=seen.get("nothing_to_judge"),
                            not_judged=seen.get("not_judged")), args.out

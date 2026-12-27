@@ -380,7 +380,7 @@ check_stackup:
     - thickness_quote_differs
 
 check_straps:
-  modules: [scripts/lib/power_on.py, scripts/lib/way_in.py]
+  modules: [scripts/lib/power_on.py, scripts/lib/way_in.py, scripts/lib/pd_request.py]
   no_fault:
     - enable_rc
     - fet_on_at_reset
