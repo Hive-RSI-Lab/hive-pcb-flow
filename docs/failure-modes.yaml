@@ -1591,6 +1591,23 @@ modes:
   hit_on: []
   sources:
   - tests/golden/manifest.d/check_backfeed.yaml
+- id: PROT-16
+  category: PROT
+  mode: A short in the cable puts a neighbour's voltage on a chip input
+  shows: 20 V VBUS on a CC pin that stands 8 V
+  catch: each unprotected input's abs max vs the highest volts on its connector
+  coverage:
+    script: check_ratings
+    rule: harness_short_unprotected
+    level: L2
+  target_level: L2
+  gap: any resistor or clamp counts, its size isn't judged; a short between two
+    rails is listed, not raised; an input with no abs-max row is in not_judged
+    (T#1595)
+  hit_on:
+  - pd-trigger
+  sources:
+  - B:PCB-0003-A
 - id: EMC-01
   category: EMC
   mode: Signal crosses a plane gap or loses its return corridor

@@ -1,4 +1,4 @@
-# Seeded faults for check_ratings' gate-resistor and part-minimum rules (#1595).
+# Seeded faults for check_ratings' rules from the review lessons of #1595.
 mutants:
   gate-r-below-floor:
     board: blinky2
@@ -21,3 +21,13 @@ mutants:
     expect:
       kind: value_below_minimum
       ref: C6
+  harness-short-unprotected:
+    board: blinky2
+    script: mutations/harness_short_unprotected.py
+    check: check_ratings
+    defect: >-
+      SIDECAR fault + board edit: the debug header takes a cable and carries
+      5 V beside SWDIO, which goes straight to an MCU pin rated 4 V
+    expect:
+      kind: harness_short_unprotected
+      ref: U1

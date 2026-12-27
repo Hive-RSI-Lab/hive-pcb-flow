@@ -246,6 +246,15 @@ Findings (kind = violation `kind`, remediations under reference/remediations/):
  - value_below_minimum (error): a parts.json row's `value_min` is over the
    part's value less its tolerance (#1595). Facts `value_minimums` lists each
    part judged; one with no value to read is named in not_judged.
+ - harness_short_unprotected (error): an IC input wired straight to a
+   connector pin, with no series resistor and no clamp on its net, is rated
+   (absolute maximum) under the highest declared or clamp voltage on another
+   pin of the same connector (#1595). A bead, a fuse, a net tie and a 0 ohm
+   link don't count as protection. Connectors that stay inside the product
+   (constraints esd.internal, flat-flex, board-to-board, Tag-Connect) are
+   left out. An input tied to a supply rail is listed with `ok` null, not
+   raised. Facts `harness_shorts` lists each input judged; one with no
+   voltage rating to read is named in not_judged.
  - connector_rate_low (error), connector_rate_unread (warning): a connector
    on a constraints diff_pairs lane is rated under the lane's
    data_rate_mbps, or its rating is not read on a lane over 5 Gb/s (#2153).
@@ -2145,6 +2154,9 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
     gate_facts = gate_r_findings(board, bom_by_lcsc, exts, volts, emit)
     vmin_facts = value_min_findings(board, bom_rows, emit)
     lane_facts = lane_rate_findings(on_board, exts, volts, constraints, emit)
+    harness_facts = harness_short_findings(
+        on_board, bom_by_lcsc, exts, netfns, volts, vsrc, levels, constraints,
+        emit)
     unrated_passives = [r for r in unrated_passives if r not in trusted]
     for r in unrated_passives:
         no_row.setdefault(r, (
@@ -2254,7 +2266,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
              + clamp_not_judged + fb_ctx["not_judged"] + ldo_not_judged
              + uvlo_facts["not_judged"]
              + gate_facts["not_judged"] + vmin_facts["not_judged"]
-             + lane_facts["not_judged"]
+             + lane_facts["not_judged"] + harness_facts["not_judged"]
              + [no_row[r] for r in sorted(no_row)],
              "lines_needing_volts": need_volts,
              "nothing_to_judge": nothing,
@@ -2265,6 +2277,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
              "gate_resistance": gate_facts["judged"],
              "value_minimums": vmin_facts["judged"],
              "connector_lanes": lane_facts["judged"],
+             "harness_shorts": harness_facts["judged"],
              "suspect_datasheets": suspect,
              "unassessed_datasheets": unassessed,
              "ledger_facts": lfacts,
@@ -4683,6 +4696,230 @@ def lane_rate_findings(board: list[dict], exts: dict, volts: dict,
              rated_gbd=(res["rated"] or {}).get("gbd"),
              lanes=sorted({str(x["p"]) for x in got}))
     return {"judged": judged, "not_judged": skipped}
+
+
+HARNESS_IC_RE = re.compile(r"^(?:U|IC)\d")
+HARNESS_LINK_RE = re.compile(r"^(?:R|FB|F|FU|NT|JP|SJ)\d")
+
+
+def _harness_straight(net: str, board: list[dict]) -> set[str]:
+    """NET and every net a bead, a fuse, a net tie, a closed jumper or a
+    0 ohm resistor joins to it: the same node for a short circuit."""
+    seen, todo = {net}, [net]
+    while todo:
+        here = todo.pop()
+        for b in board:
+            if _is_dnp(b) or len(b["pads"]) != 2 or \
+                    here not in b["pads"].values() or \
+                    not HARNESS_LINK_RE.match(b["ref"]):
+                continue
+            if b["ref"].startswith("R") and _ohms(b["value"]) != 0:
+                continue
+            if re.match(r"^(?:JP|SJ)", b["ref"]) and re.search(
+                    r"(?<![a-z])open(?![a-z])",
+                    f"{b['footprint']} {b['value']}", re.I):
+                continue
+            for n in b["pads"].values():
+                if n not in seen and not is_ground(n):
+                    seen.add(n)
+                    todo.append(n)
+    return seen
+
+
+def _harness_clamps(nets: set[str], board: list[dict], bom_by_lcsc: dict,
+                    volts: dict) -> list[str]:
+    """The parts that hold one of NETS: a diode from it to ground or to a
+    supply, or a TVS or ESD array on it. An LED holds nothing."""
+    from check_esd import CLAMP_RE
+    got = []
+    for b in board:
+        on = nets & set(b["pads"].values())
+        if not on or _is_dnp(b) or INPUT_CONN_RE.match(b["ref"]):
+            continue
+        text = f"{b['value']} {b['mpn']} {b['footprint']}"
+        if clamp_kind(bom_by_lcsc.get(b["lcsc"]))[0] or CLAMP_RE.search(text):
+            got.append(b["ref"])
+        elif re.match(r"^D\d", b["ref"]) and not re.search(
+                r"(?<![a-z])LED", text, re.I) and any(
+                is_ground(n) or n in volts
+                for n in b["pads"].values() if n not in on):
+            got.append(b["ref"])
+    return sorted(got, key=_ref_key)
+
+
+def _harness_limit(b: dict, pin: str, ext: dict | None, volts: dict):
+    """(volts, source, None), or (None, None, why it can't be judged): the
+    most the pin takes by its absolute maximum rows, measured from the
+    part's ground. A row that names a supply is that supply's rail plus the
+    offset."""
+    if ext is None:
+        return None, None, "no extraction"
+    pinout = ext.get("pinout") or []
+    grounds = {b["pads"][p["pin"]] for p in pinout
+               if p["type"] == "ground" and p["pin"] in b["pads"]}
+    if grounds and not any(is_ground(base_net(n)) or volts.get(n) == 0
+                           for n in grounds):
+        return None, None, "its ground pin is not on 0 V"
+    rows = [r for r in part_ratings(ext).get(pin, {}).get(("voltage", "abs"), [])
+            if r["hi"] is not None]
+    if not rows:
+        return None, None, "no absolute maximum voltage for this pin"
+    idx, got, unknown = pin_index(pinout), [], None
+    for r in rows:
+        if isinstance(r["hi"], tuple):
+            on = [volts[b["pads"][h["pin"]]]
+                  for h in ref_hits(r["hi"][0], idx, pinout)
+                  if b["pads"].get(h["pin"]) in volts]
+            if not on:
+                unknown = f"its limit follows {r['hi'][0]}, a supply of unknown volts"
+                continue
+            got.append((max(on) + r["hi"][1], r["src"]))
+        elif r["ref"] is None or any(p["type"] == "ground" for p in
+                                     ref_hits(r["ref"], idx, pinout)):
+            got.append((r["hi"], r["src"]))
+    if not got:
+        return None, None, unknown or "its rating is against another pin"
+    return *min(got), None
+
+
+def _harness_rail(nets: set[str], ics: list[dict], exts: dict,
+                  constraints: dict | None) -> bool:
+    """NETS are a supply rail: named or declared as one, or an IC's supply pin
+    sits on them. A resistor at one input saves nothing there, the short is
+    from rail to rail."""
+    from check_esd import is_power
+    if any(is_power(base_net(n)) for n in nets) or nets & {
+            e.get("net") for e in (constraints or {}).get("power") or []}:
+        return True
+    return any(b["pads"].get(p["pin"]) in nets for b in ics
+               for p in (exts.get(b["lcsc"]) or {}).get("pinout") or []
+               if p["type"] in ("power_in", "power_out"))
+
+
+def _harness_internal(b: dict, constraints: dict | None,
+                      bom: dict | None) -> bool:
+    """A connector that joins two boards of one product, or takes a
+    programming clip: no cable of its own to short."""
+    import check_esd as esd
+    cfg = (constraints or {}).get("esd") or {}
+    if b["ref"] in (cfg.get("external") or []):
+        return False
+    text = f"{b['value']} {b['footprint']}"
+    return b["ref"] in (cfg.get("internal") or []) or any(
+        rx.search(text) for rx in (esd.INTERNAL_RE, esd.B2B_RE,
+                                   esd.TAGCONNECT_RE)) or bool(
+        esd.FFC_LISTING_RE.search(str((bom or {}).get("description") or "")))
+
+
+def harness_short_findings(board: list[dict], bom_by_lcsc: dict, exts: dict,
+                           netfns: dict, volts: dict, vsrc: dict, levels: dict,
+                           constraints: dict | None, emit) -> dict:
+    """harness_short_unprotected (#1595): an IC input that meets a connector
+    pin with nothing between them, where a short to another pin of that
+    connector puts more on it than it stands. `board` is every footprint:
+    a connector is often left out of the BOM. One finding per IC pin, on its
+    worst connector. An input tied to a supply rail that the short would burn
+    keeps `ok` null and raises nothing: that is a short between two rails."""
+    clamps = rail_clamps(board, exts, bom_by_lcsc, netfns, volts, vsrc,
+                         constraints)
+    joined: dict[str, set] = {}
+
+    def straight(net):
+        if net not in joined:
+            joined[net] = _harness_straight(net, board)
+        return joined[net]
+
+    def highest(conn, pad):
+        """(volts, why) of the most a connector pin carries, else None."""
+        got = []
+        if (lvl := levels.get((conn["ref"], pad))):
+            got.append((lvl[1], lvl[2]))
+        for n in straight(conn["pads"][pad]):
+            if volts.get(n) is not None and vsrc.get(n) != "pull-up":
+                got.append((volts[n], vsrc.get(n) or "stated"))
+            if (c := clamps.get(n)) and c["vc"] is not None:
+                got.append((c["vc"], "clamp " + ", ".join(c["by"])))
+        return max(got) if got else None
+
+    def rank(row):
+        return ((False, None, True).index(row["ok"]),
+                row["limit_v"] - row["short_v"])
+
+    ics = [b for b in board if HARNESS_IC_RE.match(b["ref"]) and not _is_dnp(b)]
+    worst: dict[tuple, dict] = {}
+    unread: dict[tuple, set] = {}
+    for conn in board:
+        if not INPUT_CONN_RE.match(conn["ref"]) or _is_dnp(conn) or \
+                re.search(r"crystal|oscillator",
+                          f"{conn['value']} {conn['footprint']}", re.I) or \
+                _harness_internal(conn, constraints,
+                                  bom_by_lcsc.get(conn["lcsc"])):
+            continue
+        top = {pad: h for pad in conn["pads"]
+               if (h := highest(conn, pad)) and h[0] > 0}
+        for pad, net in conn["pads"].items():
+            if is_ground(net):
+                continue
+            nets = straight(net)
+            others = {q: h for q, h in top.items()
+                      if conn["pads"][q] not in nets}
+            if not others:
+                continue
+            hot = max(others, key=lambda q: (others[q][0], q))
+            held, rail = None, _harness_rail(nets, ics, exts, constraints)
+            for b in ics:
+                ext = exts.get(b["lcsc"])
+                types = {p["pin"]: p for p in (ext or {}).get("pinout") or []}
+                for pin, n in b["pads"].items():
+                    if n not in nets:
+                        continue
+                    if ext is None:
+                        if not rail:
+                            unread.setdefault((b["ref"], "no extraction"),
+                                              set()).add(conn["ref"])
+                        continue
+                    if (types.get(pin) or {}).get("type") not in IN_TYPES or \
+                            types[pin].get("self_driven"):
+                        continue
+                    if held is None:
+                        held = _harness_clamps(nets, board, bom_by_lcsc, volts)
+                    limit, src, why = _harness_limit(b, pin, ext, volts)
+                    if limit is None:
+                        if not held and not rail:
+                            unread.setdefault((b["ref"], why), set()).add(
+                                f"{conn['ref']}.{pad}")
+                        continue
+                    v, vwhy = others[hot]
+                    row = {"ref": b["ref"], "pin": f"{b['ref']}.{pin}",
+                           "name": types[pin].get("name"), "net": n,
+                           "connector_pin": f"{conn['ref']}.{pad}",
+                           "short_to": f"{conn['ref']}.{hot}",
+                           "short_net": conn["pads"][hot], "short_v": v,
+                           "short_from": vwhy, "limit_v": limit,
+                           "rating": src, "clamp": held, "rail": rail}
+                    row["ok"] = bool(held) or v <= limit + EPS or (
+                        None if rail else False)
+                    old = worst.get((b["ref"], pin))
+                    if old is None or rank(row) < rank(old):
+                        worst[(b["ref"], pin)] = row
+    judged = [worst[k] for k in sorted(
+        worst, key=lambda k: (_ref_key(k[0]), _ref_key(k[1])))]
+    for r in judged:
+        if r["ok"] is not False:
+            continue
+        emit("harness_short_unprotected", "error", r["ref"], r["net"],
+             f"{r['pin']} ({r['name']}) goes straight to {r['connector_pin']} "
+             f"on {r['net']}: a short in the cable to {r['short_to']} "
+             f"({r['short_net']}) puts {_fmt(r['short_v'])} V "
+             f"({r['short_from']}) on a pin that stands "
+             f"{_fmt(r['limit_v'])} V ({r['rating']}); add a series resistor "
+             "or a clamp",
+             **{k: r[k] for k in ("pin", "connector_pin", "short_to",
+                                  "short_net", "short_v", "limit_v",
+                                  "rating")})
+    return {"judged": judged, "not_judged": [
+        f"{ref}: a short in the cable at {', '.join(sorted(at))} is not "
+        f"judged: {why}" for (ref, why), at in sorted(unread.items())]}
 
 
 VR_ATTR_RE = re.compile(r"reverse.*volt|\(vr\)|\bvrrm\b", re.I)

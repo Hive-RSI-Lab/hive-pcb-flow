@@ -741,6 +741,19 @@ A parts.json line can carry `value_min`, the least value the circuit needs there
 tolerance is under it. The loss of a capacitor under DC voltage is not in that
 figure; `check_decoupling` and `check_ldo_esr` have it.
 
+## A short in the cable
+
+`check_ratings` (#1595) takes each IC input that meets a connector pin with no
+series resistor and no clamp between, and asks what a short to any other pin of
+that connector would put on it. Over the input's absolute maximum is
+`harness_short_unprotected`, an error. The volts are the declared, named or
+clamp volts of the other pins. Connectors inside the product are left out, by
+constraints `esd.internal` or by their kind, and an input tied to a supply rail
+is listed in the fact `harness_shorts` and not raised. `netlist_audit`'s
+`offboard_input_unprotected`, a warning, asks a wider question from a table of
+common parts (reference/pin_abs_max.yaml); this one needs the part's own
+extraction.
+
 ## A part that holds itself in reset
 
 A supervisor or a brown-out reset lets go once its rail passes a threshold, and

@@ -1,0 +1,55 @@
+{
+  "mpn": "SEEDED-MCU",
+  "lcsc": "C991598",
+  "description": "microcontroller",
+  "pinout": [
+    {
+      "pin": "34",
+      "name": "SWDIO",
+      "type": "bidirectional"
+    },
+    {
+      "pin": "24",
+      "name": "VDD",
+      "type": "power_in"
+    },
+    {
+      "pin": "36",
+      "name": "VDD",
+      "type": "power_in"
+    },
+    {
+      "pin": "48",
+      "name": "VDD",
+      "type": "power_in"
+    },
+    {
+      "pin": "8",
+      "name": "VSS",
+      "type": "ground"
+    },
+    {
+      "pin": "23",
+      "name": "VSS",
+      "type": "ground"
+    },
+    {
+      "pin": "35",
+      "name": "VSS",
+      "type": "ground"
+    },
+    {
+      "pin": "47",
+      "name": "VSS",
+      "type": "ground"
+    }
+  ],
+  "abs_max": [
+    {
+      "param": "Voltage on SWDIO",
+      "value": "-0.3 to 4.0",
+      "unit": "V",
+      "source": "seeded p.1"
+    }
+  ]
+}
