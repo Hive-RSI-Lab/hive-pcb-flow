@@ -516,6 +516,10 @@ schematic-level structural problems BEFORE board work starts:
  - adc_divider_range (warning): a divider or thermistor goes above the ADC
    pin's reference (case over), or uses under 20% of its range (case small).
    Fact adc_dividers_checked (lib/adc_range.py, #1639).
+ - comparator_feedback_on_sensor (error): a comparator's feedback resistor
+   lands on a net with a thermistor or an ADC pin (case sensor), or moves the
+   - input more than the + input, so trip and release swap (case inverted).
+   Fact comparator_feedbacks_checked (lib/comparator_feedback.py, #1595).
  - rail_no_ov_cutoff (warning): a buck with an external feedback divider
    feeds a connector or a microcontroller, its input is above what they take,
    and nothing on the way cuts or clamps the voltage. Fact ov_cutoffs_checked.
@@ -7753,6 +7757,23 @@ def audit(parsed: dict, constraints: dict,
           adc_range.message(hit, comps), at=[f"{hit['ref']}.{hit['pin']}"],
           case=hit["case"])
 
+    # 66b. a comparator whose feedback resistor sits on its sensor or goes to
+    # the wrong input (lib/comparator_feedback.py)
+    import comparator_feedback  # noqa: PLC0415
+    cf_checked = 0
+    for hit in comparator_feedback.findings(
+            nets, comps, comp_pins, an_h, str(symdir) if symdir else None):
+        if "checked" in hit:
+            cf_checked = hit["checked"]
+            not_judged += [
+                f"comparator_feedback_on_sensor: {x}: a resistor around it "
+                f"has no value this can read" for x in hit["unread"]]
+            continue
+        v("error", "comparator_feedback_on_sensor", hit["net"],
+          [hit["ref"], *hit["way"]], comparator_feedback.message(hit, comps),
+          at=[f"{hit['ref']}.{hit[p]}" for p in ("out", "plus", "minus")],
+          case=hit["case"])
+
     # 67. a buck's rail with nothing to cut it off when its feedback fails,
     # and 68. rails lifted by remote sense on another branch
     # (lib/rail_faults.py)
@@ -7857,6 +7878,7 @@ def audit(parsed: dict, constraints: dict,
         "mcu_blocks_checked": pp_mcus,
         "rc_corners_checked": rb_checked,
         "adc_dividers_checked": ar_checked,
+        "comparator_feedbacks_checked": cf_checked,
         "ov_cutoffs_checked": ov_facts["checked"],
         "remote_senses_checked": rs_facts["checked"],
         "usb_device_ports_checked": vb_ports,

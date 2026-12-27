@@ -44,6 +44,9 @@ OVER = 1.005
 T_COLD, T_HOT, B_USUAL = 0.0, 85.0, 3950.0
 _NTC_REF = re.compile(r"^(TH|RT|NTC)\d")
 _NTC = re.compile(r"\bNTC|THERMISTOR", re.I)
+# a note that says what a plain resistor is for: 22k 1% (NTC top)
+_NOTE = re.compile(r"\((?!(?:NTC|THERMISTOR|B?[\d.]+[kK%]*(?![\d.])|[\s,/=]|B)+\))[^)]*\)",
+                   re.I)
 _B = re.compile(r"(?<![A-Z0-9])B\s*(?:25/\d+)?\s*[=:]?\s*([2-5]\d{3})(?!\d)|"
                 r"(?<!\d)([2-5]\d{3})\s?K(?![A-Z0-9])")
 _ADC_NAME = re.compile(r"(?<![A-Z])(ADC\d*|AIN\d*|AN\d+)(?![A-Z])", re.I)
@@ -63,12 +66,9 @@ def ntc_ohms(r25, b, t_c):
     return r25 * math.exp(b * (1 / (t_c + 273.15) - 1 / 298.15))
 
 
-def findings(nets, comps, comp_pins, h, symdir, entries=None):
-    """Yield hits, then {'checked': n}, middles judged. h: rails (nominal
-    volts), tops (highest volts), ohms, part_kind, is_ground, supply."""
-    checked = 0
-    temps = {e.get("net"): e for e in entries or []}
-
+def readers(nets, comps, comp_pins, symdir):
+    """(fitted, ntc, adc_pin): the fitted pins of a net, whether a part is a
+    thermistor, and the ADC pin on a net. comparator_feedback uses them too."""
     def fitted(net):
         return [m for m in nets[net] if not m["ref"].startswith(("#", "TP"))
                 and not (comps.get(m["ref"]) or {}).get("dnp")]
@@ -78,28 +78,7 @@ def findings(nets, comps, comp_pins, h, symdir, entries=None):
         text = " ".join(str(x or "") for x in (c.get("value"), c.get("mpn"),
                                                *(c.get("libsource") or ())))
         return bool(_NTC_REF.match(ref)
-                    or re.match(r"^R\d", ref) and _NTC.search(text))
-
-    def is_r(ref):
-        return len(comp_pins.get(ref, {})) == 2 and (
-            h["part_kind"](ref) == "R" or ntc(ref))
-
-    def ends(net):
-        return h["is_ground"](net) or net in h["rails"]
-
-    def chain(m, net):
-        """(refs, far net) following resistors in a row away from NET."""
-        refs, ref, pin = [m["ref"]], m["ref"], m["pin"]
-        while True:
-            far = next((n for p, n in comp_pins[ref].items() if p != pin),
-                       net)
-            on = [x for x in fitted(far)
-                  if h["part_kind"](x["ref"]) != "C" and x["ref"] != ref]
-            if ends(far) or len(refs) > 8 or len(on) != 1 \
-                    or not is_r(on[0]["ref"]) or on[0]["ref"] in refs:
-                return refs, far
-            ref, pin = on[0]["ref"], on[0]["pin"]
-            refs.append(ref)
+                    or re.match(r"^R\d", ref) and _NTC.search(_NOTE.sub("", text)))
 
     def adc_pin(net, analog):
         for m in fitted(net):
@@ -122,6 +101,37 @@ def findings(nets, comps, comp_pins, h, symdir, entries=None):
                     or analog and not alts and _PORT.match(_name(m)):
                 return ref, m["pin"], func
         return None
+
+    return fitted, ntc, adc_pin
+
+
+def findings(nets, comps, comp_pins, h, symdir, entries=None):
+    """Yield hits, then {'checked': n}, middles judged. h: rails (nominal
+    volts), tops (highest volts), ohms, part_kind, is_ground, supply."""
+    checked = 0
+    temps = {e.get("net"): e for e in entries or []}
+    fitted, ntc, adc_pin = readers(nets, comps, comp_pins, symdir)
+
+    def is_r(ref):
+        return len(comp_pins.get(ref, {})) == 2 and (
+            h["part_kind"](ref) == "R" or ntc(ref))
+
+    def ends(net):
+        return h["is_ground"](net) or net in h["rails"]
+
+    def chain(m, net):
+        """(refs, far net) following resistors in a row away from NET."""
+        refs, ref, pin = [m["ref"]], m["ref"], m["pin"]
+        while True:
+            far = next((n for p, n in comp_pins[ref].items() if p != pin),
+                       net)
+            on = [x for x in fitted(far)
+                  if h["part_kind"](x["ref"]) != "C" and x["ref"] != ref]
+            if ends(far) or len(refs) > 8 or len(on) != 1 \
+                    or not is_r(on[0]["ref"]) or on[0]["ref"] in refs:
+                return refs, far
+            ref, pin = on[0]["ref"], on[0]["pin"]
+            refs.append(ref)
 
     def reference(ref):
         """(volts, pin name) of REF's ADC reference, None when unknown."""

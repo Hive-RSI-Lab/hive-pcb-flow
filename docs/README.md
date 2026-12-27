@@ -237,6 +237,14 @@ page covers how an agent runs it inside the Hive.
   branch and so lifts the branches that draw nothing over their limit. Give
   the limit as `max_v` on the rail's constraints `power` entry; without it the
   first rule takes 1.3 times the rail and the second says it can't judge.
+- `netlist_audit` also follows a comparator's feedback resistors (#1595).
+  `comparator_feedback_on_sensor` is an error when one lands on a net with a
+  thermistor or one an ADC reads, because the reading then steps each time the
+  output switches, and when the output moves the - input further than the +
+  input, because the comparator then oscillates near its threshold. With known
+  supplies it prints both trip points. The cure is a resistor between the
+  sensor and the input, with the feedback on the input's side. A step under
+  0.5% of the output's swing is left alone. Waive one you meant.
 - The checks that read a netlist take the `.net` beside the board when there is
   one. `verify_all` warns when that file no longer joins the same pins as the
   board (`netlist_stale`): export it again with `kicad-cli sch export netlist`.
