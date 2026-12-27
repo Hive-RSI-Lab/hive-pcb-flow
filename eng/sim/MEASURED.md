@@ -1,12 +1,12 @@
 # How far the simulator is from a real circuit
 
-Fifty-one circuits that TI, Renesas, Diodes, Silergy, onsemi and Linear Technology measured and published, predicted by
+Fifty-six circuits that TI, Renesas, Diodes, Silergy, onsemi, Linear Technology, Analog Devices, Richtek and Pololu measured and published, predicted by
 this engine from the schematic alone. (Three more cases have no plot that counts: the guides of the
 TPS54623 and the TPS54318 print another chip's, and the AP63203's doesn't fit its own caption.)
 We have not measured any of them ourselves.
 The allowed errors (`cases/allowed.yaml`) were committed first, then the
 predictions, and only then did someone who had not seen them read the plots.
-(On the AP63356, the five small LDOs, the last two bucks, the last boost and the four plug-in papers one agent did both, in separate commits. Fourteen of the 20 plug-in rows aren't blind at all: their value was in the document's text or known. They are marked `seen`, and the blind count leaves them out.)
+(On the AP63356, the five small LDOs, the last two bucks, the last boost and the first four plug-in papers one agent did both, in separate commits. For the last five plug-in papers a second agent read the plots first and kept the peaks sealed. Fourteen of the 32 plug-in rows aren't blind at all: their value was in the document's text or known. They are marked `seen`, and the blind count leaves them out.)
 The engine was then fixed where it was wrong, so read the two error columns
 differently: "blind" is what it did on circuits it had never seen, "now" is
 after the fixes. Cases marked hold were not used to make a fix, but some of them
@@ -31,7 +31,7 @@ whether a fast buck does ("Two fast bucks").
 | Output ripple, without the switching spikes | with the generic DC-bias curve the real one was higher on all seven plots: 1.1 to 1.4 times on three, 1.6 to 2.2 times on three, 5.9 times on the seventh. The makers' curves bring three of them, 1.7, 2.2 and 5.9, to 1.2, 1.5 and 4.8 (see the ripple section). On five chips of ours it was 0.9, 1.0, 1.4, 1.6 and 3.3 times (next section), 1.5 and 2.3 times on the two last bucks, and 1.9 and 2.0 times on the two plots of a second TPS55340 board | keep the limit 2.5 times over the predicted ripple, which covers fourteen of the sixteen, and measure it. The spikes are not in the number: they made the plots 1.0 to 7 times taller |
 | Soft-start time | within 16 % on seven converters of eight when the chip's own time is entered (`tss`), and 35 % long on the eighth, which starts faster than its sheet's typical time. On a ninth board the input came up slower than the chip starts, and the output followed the input. `sim_blocks.py` takes it from `reference/converter_control.yaml`, which has the bucks on our own boards; a chip that isn't there gets 1 ms, and the report says so. On five eFuse starts: within 11 % on three, 17 % short on one, 30 % long on one whose slew rate came from a table row at another input voltage | 30 %, and take the slew rate at your own input voltage |
 | Inrush into the output capacitors (eFuse, load switch) | five starts on four boards, 0.3 to 55 A, all predicted blind: within 10 % on four, 28 % too low on the fifth, for the same slew rate (see the inrush section) | 40 %. The block has no current limit and does not see the short spike when a live supply is plugged in (next row) |
-| Peak voltage when a live supply is plugged onto a ceramic (`hotplug`) | ten measurements from four papers. With the capacitor held at its DC-bias value the real peak was 0.92 to 1.6 times the sum, and above twice the supply on three. With `c_nom` as well, so that the capacitor shrinks as it rings, it was 0.57 to 1.21 times: the sum is too high on six, and the real peak never more than 21 % above it (see the plug-in section) | give `c_nom`, and keep the pin's or capacitor's limit 25 % over the peak. A fail with `c_nom` may be a false one: look at the real board with a scope before adding parts for it |
+| Peak voltage when a live supply is plugged onto a ceramic (`hotplug`) | sixteen measurements from nine papers. With the capacitor held at its DC-bias value the real peak was 0.79 to 1.8 times the sum, and above twice the supply on five. With `c_nom` as well, so that the capacitor shrinks as it rings, it was 0.57 to 1.32 times: the sum is too high on ten, and the real peak at most 32 % above it (see the plug-in section) | give `c_nom`, and keep the pin's or capacitor's limit 35 % over the peak. A fail with `c_nom` may be a false one, most of all with a small resistance entered: look at the real board with a scope before adding parts for it |
 | Sequencer gap | within 14 %, but it leaves out a converter's own turn-on delay when the spec doesn't give it (60 % short on one gap) | 25 %, and enter each converter's delay (`en.delay`; the report warns when it is left out) |
 | Filter and op-amp gain | within 0.1 dB | 0.3 dB |
 | Filter corner | within 10 % | 10 % plus the parts' tolerance |
@@ -622,23 +622,86 @@ without loss it gives the same peak to a part in a million.
 | AN88, 22 uF, 10 uH | 41 V | 44.4 | 72.2 |
 | AN88, 22 uF, 1 uH and a 22 uF + 0.5 ohm leg | 30 V | 31.1 | 34.8 |
 | AN88, 22 uF, 1 uH and a 47 uF electrolytic | 25 V | 25.6 | 28.1 |
+| AN048, two 10 uF 25 V, 12 V in | 29.2 V | 23.4 | 43.5 |
+| 0J16, 10 uF, 12 V in | 39.6 V | 22.1 | 30.0 |
+| Analog Devices article, 1 uF, 24 V in | 40 V | 44.9 | 49.7 |
+| Analog Devices article, 10 uF, 24 V in | 32.1 V | 40.8 | 52.9 |
+| LT3493, 2.2 uF, 24 V in | 46.1 V | 37.4 | 41.6 |
+| LT3470, 2.2 uF, 24 V in | 36.2 V | 37.4 | 41.6 |
 
-By the allowed 10 % the old way is right on seven and the new way on one. It is still
-the one to use for a stress check: the old way's three misses are all 29 to 37 % too low, on the
-three highest rings, where a part breaks. The new way reads too high because the real
-circuits lose more energy than their papers' resistance says. The peak in SLLY019
-Fig 4 fits about 0.2 ohm, and the cable alone is 0.04. Nothing was
-fitted to these ten, so the calc still takes the resistance it is given.
+By the allowed 10 % the old way is right on eight and the new way on two. It is still
+the one to use for a stress check: the old way is 19 to 44 % too low on the
+six rings that go highest over their supply, where a part breaks. The new way is 24 % too low at worst. It mostly
+reads too high, because the real circuits lose more energy than their papers' resistance
+says (next section).
 
-AN88 and the LT1936 sheet don't give the capacitor's package or rating, so those seven rest on
-a guess of its curve. The LT1936 sheet doesn't give the inductance either, and AN88 no
-resistance. AND90059 also says that the peak "is
+Only SLLY019, AND90059 and AN048 give the capacitor, the inductance and the resistance. The other
+twelve measurements rest on a guess of the capacitor's curve, most of them on a guess of the inductance or
+resistance too. 0J16 shows how far that can go: even with no loss at all the
+generic curve gives 35.6 V there, and the scope shows 39.6. Its capacitor shrinks more than
+the curve says. The LT3493 and LT3470 sheets describe the same circuit in the same
+words and differ by 10 V. AND90059 also says that the peak "is
 never more than twice the supply voltage"; that is true of its formula, not of a
 ceramic.
 
 `scripts/sim_inrush.py` checks the same plug-in on a whole board. It gives each ceramic on
 the plugged net its curve from `scripts/lib/mlcc.py`, not two fixed points. A
 board with SLLY019's parts reads 55.5 V in it, where it read 35.3 before.
+
+### How fast the ring dies
+
+The decay from swing to swing gives the loss without knowing the inductance. This table
+leaves out the first swing, where the capacitor changes most. A damping of 1 would
+be no ring at all. The resistance is 2 x damping x 2 pi x L / period, with the paper's L or
+the one assumed in its case.
+
+| Ring | Period | Damping read | Damping from the stated values | Resistance read | Resistance stated |
+|---|---|---|---|---|---|
+| SLLY019 Fig 3, 50 V part | 4.6 us | 0.08 | 0.013 | 0.31 ohm | 0.042 |
+| SLLY019 Fig 4, 100 V part | 6.5 us | 0.08 | 0.017 | 0.24 ohm | 0.042 |
+| AND90059 Fig 8 | 3.7 us | 0.10 | 0.07 | 0.17 ohm | 0.12 |
+| AN048 Fig 11 | 24 us | 0.10 | 0.015 | 0.08 ohm | 0.0125 |
+| LT1936 Fig 8a | 13.8 us | 0.12 | 0.23 | 0.12 ohm | 0.31, the wire alone |
+| LT3493 Fig 9a | 11.6 us | 0.13 | 0.18 | 0.16 ohm | 0.31, the wire alone |
+| LT3470 Fig 6a | 12 us | 0.23 | 0.18 | 0.26 ohm | 0.31, the wire alone |
+| 0J16, page 8 | 10.7 us | 0.11 | 0.06 | 0.23 ohm | 0.061, the wire alone |
+| Analog Devices, 1 uF | 12.2 us | 0.15 | | | not given |
+| Analog Devices, 10 uF (first swing only) | 28 us | 0.4 | | | not given |
+| AN88, 10 uF, 1 uH | 18.4 us | 0.11 | | | not given |
+| AN88, 10 uF, 10 uH (read by eye) | 40.5 us | 0.05 | | | not given |
+| AN88, 22 uF, 1 uH | 39.8 us | 0.15 | | | not given |
+
+On all four rings from papers that state a resistance the real loss is higher: 1.4 times on AND90059 and
+6 to 7 times on the other three. Those papers count the cable and leave out the supply, the switch and
+most of the ceramic. On the three LT sheets the wire's own resistance is
+enough or too much, but there the inductance is a guess. Ten of the thirteen rings lie between 0.08 and 0.15.
+
+SLLY019 Fig 3 reads right in the calc, 55.5 V for 56.3, because two errors cancel. The
+calc takes too little loss, and a capacitor that shrinks less than the real one.
+
+The rule tried: never less damping than 0.1, so a resistance of at least 0.2 x sqrt(L / C) with C at its
+DC-bias value. It was fixed on the first ten measurements and committed with its predictions before
+the last six were opened.
+
+| Measurement | Peak | As stated | With the rule |
+|---|---|---|---|
+| **AN048, the blind test that decides** | 29.2 V | 43.5 (+49 %) | 31.3 (+7 %) |
+| Analog Devices, 1 uF, blind | 40 V | 49.7 (+24 %) | 44.9 (+12 %) |
+| 0J16, blind | 39.6 V | 30.0 (-24 %) | 26.6 (-33 %) |
+| SLLY019 Fig 3 | 56.3 V | 55.5 (-1 %) | 42.1 (-25 %) |
+| SLLY019 Fig 4 | 32.7 V | 36.3 (+11 %) | 31.9 (-2 %) |
+| AND90059 | 54 V | 61.5 (+14 %) | 58.5 (+8 %) |
+| AN88, 22 uF, 10 uH | 41 V | 72.2 (+76 %) | 60.8 (+48 %) |
+
+It changes nothing on the other nine: the resistance in their case is already above it. AN048 was
+chosen to decide because it is the only new paper that states all its values, and the rule brings it
+inside 10 %. Over all sixteen, four are then inside 10 % in place of two.
+
+The calc still doesn't use the rule by itself. On 0J16 and SLLY019 Fig 3, the two highest rings for their supply,
+it takes the peak from 24 and 1 % too low to 33 and 25 % too low, and a stress check must not
+pass a part on that. Use it by hand, as a second look at a fail: run the calc again with
+`r` = 0.2 x sqrt(L / C). If the part fails there too, believe it. If it passes
+only there, measure the board.
 
 ## Boost loop: the model or the boards?
 
@@ -888,7 +951,7 @@ change `blind` or widen `allowed.yaml`. The plots were read by eye; each
 number's reading error is in its case file, with the link to the source.
 
 <!-- table -->
-112 of 212 numbers are inside their allowed error now; 86 of the 198 predicted blind were then.
+114 of 224 numbers are inside their allowed error now; 88 of the 210 predicted blind were then.
 
 | case | number | measured | blind | error | now | error | allowed | |
 |---|---|---|---|---|---|---|---|---|
@@ -939,6 +1002,14 @@ number's reading error is in its case file, with the link to the source.
 | opa827-noise-filter | f_lo | 0.1035 | 0.09948 | -4 % | 0.09948 | -4 % | ±10 % | ok |
 | opa827-noise-filter | f_hi | 9.7 | 9.96 | +3 % | 9.96 | +3 % | ±10 % | ok |
 | opa827-noise-pp | vn_pp | 0.027 | 0.008349 | -69 % | 0.02477 | -8 % | ±20 % | ok |
+| plug-0j16 | v_peak | 39.6 | 22.09 | -44 % | 22.09 | -44 % | ±10 % | MISS |
+| plug-0j16 | v_peak_c_nom | 39.6 | 30.01 | -24 % | 30.01 | -24 % | ±10 % | MISS |
+| plug-adi-aftermarket | v_1u | 40 | 44.94 | +12 % | 44.94 | +12 % | ±10 % | MISS |
+| plug-adi-aftermarket | v_1u_c_nom | 40 | 49.74 | +24 % | 49.74 | +24 % | ±10 % | MISS |
+| plug-adi-aftermarket | v_10u | 32.1 | 40.79 | +27 % | 40.79 | +27 % | ±10 % | MISS |
+| plug-adi-aftermarket | v_10u_c_nom | 32.1 | 52.87 | +65 % | 52.87 | +65 % | ±10 % | MISS |
+| plug-an048 | v_peak | 29.2 | 23.44 | -20 % | 23.44 | -20 % | ±10 % | MISS |
+| plug-an048 | v_peak_c_nom | 29.2 | 43.51 | +49 % | 43.51 | +49 % | ±10 % | MISS |
 | plug-an88 | v_10u_1uh | 57.2 |  | no value | 39.98 | -30 % | ±10 % | MISS |
 | plug-an88 | v_10u_1uh_c_nom | 57.2 |  | no value | 47.51 | -17 % | ±10 % | MISS |
 | plug-an88 | v_22u_1uh | 41 |  | no value | 38.36 | -6 % | ±10 % | ok |
@@ -955,6 +1026,10 @@ number's reading error is in its case file, with the link to the source.
 | plug-lt1936 | v_ceramic_c_nom | 50 |  | no value | 41.28 | -17 % | ±10 % | MISS |
 | plug-lt1936 | v_series_r | 27.2 | 24.61 | -10 % | 24.61 | -10 % | ±10 % | ok |
 | plug-lt1936 | v_series_r_c_nom | 27.2 | 24.37 | -10 % | 24.37 | -10 % | ±10 % | MISS |
+| plug-lt3470 | v_ceramic | 36.2 | 37.36 | +3 % | 37.36 | +3 % | ±10 % | ok |
+| plug-lt3470 | v_ceramic_c_nom | 36.2 | 41.59 | +15 % | 41.59 | +15 % | ±10 % | MISS |
+| plug-lt3493 | v_ceramic | 46.1 | 37.36 | -19 % | 37.36 | -19 % | ±10 % | MISS |
+| plug-lt3493 | v_ceramic_c_nom | 46.1 | 41.59 | -10 % | 41.59 | -10 % | ±10 % | ok |
 | plug-slly019 | v_50v_part | 56.31 |  | no value | 35.3 | -37 % | ±10 % | MISS |
 | plug-slly019 | v_50v_part_c_nom | 56.31 |  | no value | 55.53 | -1 % | ±10 % | ok |
 | plug-slly019 | v_better_part | 32.67 | 35.08 | +7 % | 35.08 | +7 % | ±10 % | ok |
@@ -1120,7 +1195,7 @@ number's reading error is in its case file, with the link to the source.
 | t_gap | 3 | 14 % | -60 % | 14 % | -60 % |
 | t_start | 14 | 12 % | -77 % | 12 % | -77 % |
 | v_clamp | 2 | 16 % | +20 % | 10 % | +13 % |
-| v_plug | 20 | 10 % | +14 % | 12 % | +76 % |
+| v_plug | 32 | 14 % | +65 % | 16 % | +76 % |
 
 ## Why the misses
 
@@ -1138,6 +1213,12 @@ number's reading error is in its case file, with the link to the source.
 - **lp2985-ds** dip_150m, ovs_150m, dip_150m_nobyp, ovs_150m_nobyp: Model: a report takes 300 kHz as the loop speed of any LDO, and this chip is much slower: the plot read first fits 54 kHz. So the real dip is 7.6 times the block's and the real overshoot 3.3 times. This is the unsafe side.
 - **lp5907-ds** dip: Model: a report takes 300 kHz as the loop speed of any LDO, and this chip is faster on a 1 uF output. The table's row, 40 mV for a 10 us edge, fits 397 kHz, and that still gives a dip 2.2 times the real one here. The plot doesn't state its edge; 1 A/us is assumed.
 - **opa827-noise-pp** vn_pp: Model: the op-amp had only its flat noise. The block now takes the sheet's 0.1 to 10 Hz peak-to-peak noise as en_lf_pp, and says so when it is missing.
+- **plug-0j16** v_peak: The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher: this peak is 3.3 times the supply. The `_c_nom` row has the shrinking.
+- **plug-0j16** v_peak_c_nom: The capacitor shrinks far more than the generic curve says. The ring's 10.7 us and the assumed 1.83 uH need about 1.6 uF at 12 V, where the curve gives 6. The note gives no rating or dielectric.
+- **plug-adi-aftermarket** v_1u, v_1u_c_nom: The real circuit loses more: the ring dies at 0.15 of critical damping, and the guessed wire gives 0.04. The inductance is a guess too: the ring's 12.2 us says about 4.5 uH with this capacitor.
+- **plug-adi-aftermarket** v_10u, v_10u_c_nom: The real circuit loses far more: the ring dies at 0.4 of critical damping, and the guessed wire gives 0.11. The article gives no wire, inductance or resistance.
+- **plug-an048** v_peak: The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher: this peak is 2.4 times the supply. The `_c_nom` row has the shrinking.
+- **plug-an048** v_peak_c_nom: Too little loss. The ring in the plot dies at a tenth of critical damping, 0.08 ohm at 1.5 uH; the note's 0.0125 ohm is a seventh of that. With 0.08 ohm the peak is 31.3 V.
 - **plug-an88** v_10u_1uh: The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher: this peak is above twice the supply, which no fixed capacitor can reach even without loss. The `_c_nom` row has the shrinking. Not blind: the agent knew the value.
 - **plug-an88** v_10u_1uh_c_nom: Package, rating and resistance are not given: the capacitor may shrink faster than the generic curve taken here, and the resistance may be under 0.1 ohm. Not blind: the agent knew the value.
 - **plug-an88** v_22u_1uh, v_22u_10uh, v_rc_leg, v_electrolytic: Not blind: the document's text gives the value.
@@ -1147,6 +1228,8 @@ number's reading error is in its case file, with the link to the source.
 - **plug-lt1936** v_ceramic: The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher: this peak is above twice the supply, which no fixed capacitor can reach even without loss. The `_c_nom` row has the shrinking. Not blind: the document's text gives the value.
 - **plug-lt1936** v_ceramic_c_nom: The inductance is a guess: the calc's 0.6 uH/m gives 1.1 uH, and the ring in the same picture (14 us) says about 2 uH with this capacitor, which gives 47 V. Not blind: the document's text gives the value.
 - **plug-lt1936** v_series_r, v_series_r_c_nom: The inductance is a guess: with the 2 uH that the ring in Fig 8a says, both ways of counting the capacitor give about 26.8 V.
+- **plug-lt3470** v_ceramic_c_nom: The real circuit loses more: the ring dies at 0.23 of critical damping where the wire gives 0.18, and the capacitor is a guess. The LT3493's sheet describes the same circuit and shows 46.1 V, so the two parts' capacitors differ.
+- **plug-lt3493** v_ceramic: The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher. The `_c_nom` row has the shrinking.
 - **plug-slly019** v_50v_part: The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher: this peak is above twice the supply, which no fixed capacitor can reach even without loss. The `_c_nom` row has the shrinking. Not blind: the document's text gives the value.
 - **plug-slly019** v_50v_part_c_nom: Not blind: the document's text gives the value.
 - **plug-slly019** v_better_part_c_nom: With the capacitor shrinking as it rings the peak reads high: the real circuit loses more energy each cycle than the resistance given here takes. The source, the switch or contact and the ceramic itself are not in the document's figures, and nothing was fitted to them.
