@@ -42,17 +42,17 @@ from pathlib import Path
 import fabfloors
 import lanerate
 
-# Terminal-block families whose wire entry faces local +Y (KiCad y down):
-# KF128 (LEARNINGS 2026-07-28) and DB128L (2026-08-09, confirmed on the
-# side render). Match on the MPN; an extraction's
-# land_pattern.wire_entry_local outranks this table.
+# Terminal-block families and the local side (KiCad y down) the wire goes in
+# at: KF128 (LEARNINGS 2026-07-28) and DB128L (measured in the vendor's model,
+# 2026-12-26; the 2026-08-09 lesson read the back windows as the entry). Match
+# on the MPN; an extraction's land_pattern.wire_entry_local outranks this table.
 WIRE_ENTRY_FAMILIES = [
     (re.compile(r"^KF128", re.I), "+Y"),
-    (re.compile(r"^DB128L?[-_]", re.I), "+Y"),
+    (re.compile(r"^DB128L[-_]", re.I), "-Y"),
 ]
 # Rotation (KiCad degrees, CCW on screen) that turns a local direction to
 # face OFF each board edge. Local +Y at rot 90 faces +x (right) and at rot
-# 270 faces -x (left) - the DB128L finding's "270 = out the LEFT edge".
+# 270 faces -x (left); local -Y is the other way round.
 _EDGE_VEC = {"left": (-1, 0), "right": (1, 0), "top": (0, -1),
              "bottom": (0, 1)}
 _LOCAL_VEC = {"+Y": (0, 1), "-Y": (0, -1), "+X": (1, 0), "-X": (-1, 0)}

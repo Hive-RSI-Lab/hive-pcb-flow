@@ -59,11 +59,13 @@ def test_so8ep_via_capacity_known_answer():
 
 
 def test_db128l_wire_entry_rotations():
-    assert li.wire_entry("DB128L-5.08-2P-GN-S", None) == "+Y"
+    assert li.wire_entry("DB128L-5.08-2P-GN-S", None) == "-Y"
     assert li.wire_entry("KF128-2.54-3P", None) == "+Y"
     assert li.wire_entry("AP64350SP-13", None) is None
     assert li.edge_rotations("+Y") == {"left": 270, "right": 90,
                                        "top": 180, "bottom": 0}
+    assert li.edge_rotations("-Y") == {"left": 90, "right": 270,
+                                       "top": 0, "bottom": 180}
     # the extraction's own field outranks the family table
     ext = {"land_pattern": {"pad_count": 2, "wire_entry_local": "-X"}}
     assert li.wire_entry("DB128L-5.08-2P-GN-S", ext) == "-X"
@@ -96,7 +98,7 @@ def test_screen_on_sbuck_emits_both_known_answers(tmp_path):
     assert (tv["wanted"], tv["max"]) == (16, 12)
     rots = {c["ref"]: c["want_rot"] for c in out["conflicts"]
             if c["kind"] == "wire_entry_faces_inward"}
-    assert rots == {"J1": 270, "J2": 90}
+    assert rots == {"J1": 90, "J2": 270}
     u1 = next(p for p in out["parts"] if p["refs"] == ["U1"])
     assert u1["thermal_vias"]["max_vias"] == 12
     assert u1["routing"]["track_between_pads"] is True
@@ -113,8 +115,8 @@ def test_screen_is_clean_once_constraints_carry_the_answers(tmp_path):
     cj = ws / "architecture" / "constraints.json"
     c = json.loads(cj.read_text())
     c["thermal"][0]["min_vias"] = 12
-    c["placement"]["edges"][0]["rot"] = 270
-    c["placement"]["edges"][1]["rot"] = 90
+    c["placement"]["edges"][0]["rot"] = 90
+    c["placement"]["edges"][1]["rot"] = 270
     cj.write_text(json.dumps(c))
     code, out = _cli("datasheet_extract.py", "--screen", str(ws),
                      "--board-mm", "50x40")

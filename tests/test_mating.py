@@ -867,6 +867,11 @@ def test_a_terminal_the_layout_table_turns_is_judged_here_too():
         rule = [d for rx, d in matinglib.load_table()["mouth"]
                 if rx.search(mpn)]
         assert [d.lower() for d in rule] == [said.lower()], mpn
+    # one maker, two footprints: the V takes its wire at +Y, the L at -Y
+    assert [layoutimpl.wire_entry(f"DB128{k}-5.08-2P", None) for k in "LV"] \
+        == ["-Y", None]
+    assert [d for rx, d in matinglib.load_table()["mouth"]
+            if rx.search("DB128V-5.08-2P")] == ["+y"]
     assert len(layoutimpl.WIRE_ENTRY_FAMILIES) == 2, "add the new one above"
 
 
