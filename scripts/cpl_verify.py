@@ -1176,6 +1176,9 @@ def polarity_mark(fp: Footprint, model=None) -> dict:
         # a model may name a diode's pins "+" and "-" (LCSC C8598, B5819W),
         # where "+" is the anode, not the end a mark goes on
         roles = board_roles(fp, None)
+        if _POLAR_REF.match(fp.ref) and set(roles.values()) == {"+", "-"}:
+            # the board's pads carry those names too, off the symbol's pins
+            roles = {n: "A" if r == "+" else "K" for n, r in roles.items()}
     mark = next((n for n, r in roles.items() if r in ("K", "+")), None)
     other = next((n for n, r in roles.items() if r in ("A", "-")), None)
     if not mark or not other:
