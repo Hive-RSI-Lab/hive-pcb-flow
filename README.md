@@ -1,6 +1,6 @@
 # hive-pcb-flow
 
-The pcb-flow module: KiCad hardware design for the Hive, in the Hive org like the other modules. It began as ihsan-sa/pcb-flow's Claude Code skill and is its own now ([where it came from](docs/upstream.md)).
+The pcb-flow module: KiCad hardware design for [the Hive](https://github.com/ihsan-sa/hive), open-source software that runs a team of AI agents on your own computer. It began as ihsan-sa/pcb-flow's Claude Code skill and is its own now ([where it came from](docs/upstream.md)).
 
 An agent designs a PCB from a written brief: research, architecture, parts, schematic, placement, routing, then the checks (ERC, DRC, the verify suite, JLCPCB DFM on the exported Gerbers), ending in a fab package. The person signs off between stages. Ordering and paying are always the person's.
 
