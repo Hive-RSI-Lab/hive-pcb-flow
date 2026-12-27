@@ -480,6 +480,7 @@ MOUNTS_BY = ("clip", "adhesive", "stack", "rail", "edge_card", "castellated",
              "cable", "none")
 # check_mounting.ORIGINS, kept equal the same way
 HOLE_ORIGINS = ("top_left", "bottom_left", "file")
+SCREW_SIZES = ("M2", "M2.5", "M3", "M3.5", "M4", "M5")
 
 
 def _is_num(v) -> bool:
@@ -950,6 +951,20 @@ class _FileLint:
                     self.add("error", "bad_type",
                              f"{path}: mechanical.floating_holes must be "
                              "{refs: [ref, ...], why: text}", path)
+                scr = val.get("screws") if isinstance(val, dict) else None
+                if scr is not None and not (
+                        isinstance(scr, list) and scr and all(
+                            isinstance(e, dict)
+                            and e.get("size") in SCREW_SIZES
+                            and isinstance(e.get("refs"), list) and e["refs"]
+                            and all(isinstance(x, str) and x
+                                    for x in e["refs"])
+                            for e in scr)):
+                    # check_mounting: the screw each mounting hole takes
+                    self.add("error", "bad_type",
+                             f"{path}: mechanical.screws must be [{{size: "
+                             f"one of {', '.join(SCREW_SIZES)}, refs: "
+                             "[ref, ...]}, ...]", path)
                 cap = val.get("outline_max_mm") \
                     if isinstance(val, dict) else None
                 if cap is not None and not (

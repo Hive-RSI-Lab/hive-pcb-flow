@@ -484,6 +484,35 @@ def hole_demands(said: str) -> list[dict]:
     return out
 
 
+_REFS = re.compile(r"\b(?P<p>MH|H)(?P<a>\d+)(?:\s*(?:to|through|-|\u2013)\s*"
+                   r"(?:MH|H)?(?P<b>\d+))?\b")
+
+
+def hole_screws(text: str) -> list[dict]:
+    """{size, refs, n, line} of every mounting hole the brief gives a screw:
+    "Four M3 mounting holes (H1 to H4)". A hole for another thing (a heatsink,
+    the enclosure) is left out."""
+    out, astray = [], after_other(text)
+    for line, said in demands(text)[0]:
+        if len(said) > LONG or (line, said) in astray:
+            continue
+        found = list(_HOLES.finditer(said))
+        for i, m in enumerate(found):
+            rest = said[m.end():found[i + 1].start() if i + 1 < len(found)
+                        else len(said)]
+            size = re.search(r"\bM(\d(?:\.\d)?)\b", m[0], re.I) or (
+                _FOR_SCREW.match(rest)
+                and re.search(r"\bM(\d(?:\.\d)?)\b", rest, re.I))
+            if not size or _FOR_OTHER.search(rest) or not _HOLE_WORDS.fullmatch(
+                    (m["m"] or "") + m["what"]):
+                continue
+            refs = [f"{r['p']}{n}" for r in _REFS.finditer(rest)
+                    for n in range(int(r["a"]), int(r["b"] or r["a"]) + 1)]
+            out.append({"size": f"M{size[1]}", "refs": refs,
+                        "n": number(m["n"]), "line": line})
+    return out
+
+
 def corner_misses(bg, holes: list[dict], edge_mm: float | None) -> list[dict]:
     """The corners of the outline's box with no hole in reach."""
     x0, y0, x1, y1 = bg.outline.bounds

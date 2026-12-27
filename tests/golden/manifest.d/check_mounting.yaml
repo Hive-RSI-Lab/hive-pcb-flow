@@ -59,6 +59,18 @@ mutants:
       ref: C90
       pos: [108.1, 133.0]
       radius_mm: 2.0
+  screw-hole-tight:
+    board: blinky2
+    script: mutations/screw_hole_tight.py
+    check: check_mounting
+    defect: >-
+      MECHANICAL fault: a mounting hole for an M3 screw is drilled 3.0 mm, the
+      screw's own diameter, so the screw doesn't go in (KiCad's DRC doesn't
+      know the screw)
+    expect:
+      kind: screw_hole_tight
+      ref: H1
+      pos: [105.0, 136.0]
   plated-hole-floating:
     board: blinky2
     script: mutations/plated_hole_floating.py

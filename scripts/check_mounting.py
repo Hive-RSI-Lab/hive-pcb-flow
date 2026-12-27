@@ -41,6 +41,18 @@ Findings:
                      the case. The washer's radius is half the short side of
                      a placement.keepouts rect that names the hole or is
                      centred on it, else one drill diameter.
+  screw_hole_tight   (warning, one per screw size and drill) a mounting hole
+                     smaller than ISO 273's fine series gives its screw (M2
+                     2.2, M2.5 2.7, M3 3.2, M4 4.3, M5 5.3 mm): the screw
+                     binds or won't go in. The screw is the one constraints
+                     `mechanical.screws` gives the hole, else the one the
+                     brief gives it by name ("Four M3 mounting holes (H1 to
+                     H4)"), else the M size in the footprint's name or value
+                     ("MountingHole_3.2mm_M3"), else the brief's, when it
+                     gives all its mounting holes one size. A hole nobody names a
+                     screw for isn't judged: 4.0 mm may be a button's pivot.
+                     The brief is requirements.md beside the board or above
+                     kicad/, or --requirements.
   mlcc_flex_zone     (warning, one per part) a ceramic capacitor of 0805 or
                      longer, or a BGA, with a pad under 5 mm from the board's
                      outer edge or from a mounting hole's wall: the board
@@ -91,7 +103,8 @@ face). Thresholds: MIN_AREA_MM2 2500 (a 50 x 50 mm board) or a long side of
 MIN_SIDE_MM 80; smaller boards (breakouts, sensor tabs, wearables) are often
 held by their connector, a header or tape, and are not judged.
 
-CLI: --pcb board.kicad_pcb [--constraints c.json] [--out report.json]
+CLI: --pcb board.kicad_pcb [--constraints c.json] [--requirements brief.md]
+     [--out report.json]
      exit 0 pass / 1 violations / 2 error, per SPEC section 6.
 """
 from __future__ import annotations
@@ -143,6 +156,12 @@ _MECH_PAD = re.compile(r"^((MP|MH|MNT|SH|SHELL|SHIELD|S|TAB|PEG|CASE)[_-]?\d*)?$
 ORIGINS = ("top_left", "bottom_left", "file")
 WASHER_TOL_MM = 0.01     # copper that only touches the washer's edge
 KEEPOUT_CENTRE_MM = 0.5  # a keepout rect centred this near is the hole's
+# ISO 273:1979, fine series: the smallest clearance hole for each screw, mm
+ISO273_FINE_MM = {"M2": 2.2, "M2.5": 2.7, "M3": 3.2, "M3.5": 3.7, "M4": 4.3,
+                  "M5": 5.3}
+SCREW_TOL_MM = 0.05     # a drill this much under the table still passes
+_SCREW = re.compile(r"(?<![A-Za-z0-9])M(2\.5|3\.5|[2-5])(?:\.0)?"
+                    r"(?=$|[^A-Za-z0-9.]|x\d)", re.I)
 KEEPOUT_MAX_DRILLS = 2.0  # a wider keepout (a heatsink's) is not a washer's
 # ground and case nets: a screw on these is meant, or harmless
 _GROUND = re.compile(r"(^|[^A-Z])[ADPS]?GND|GROUND|SHIELD|SHLD|CHASSIS|EARTH|"
@@ -208,6 +227,82 @@ def plated_no_net(bg, constraints: dict | None
             "constraints mechanical.floating_holes {refs, why}",
             SOURCE, kind="plated_hole_no_net", pads=names, holes=len(pads)))
     return out, {"plated_pads": n, "open_pins": opened}
+
+
+def declared_screws(constraints: dict | None) -> dict[str, str]:
+    """constraints mechanical.screws, checked: {ref: "M3"}."""
+    rows = _mechanical(constraints).get("screws")
+    if rows is None:
+        return {}
+    if not (isinstance(rows, list) and rows and all(
+            isinstance(r, dict) and r.get("size") in ISO273_FINE_MM
+            and isinstance(r.get("refs"), list) and r["refs"]
+            and all(isinstance(x, str) and x for x in r["refs"])
+            for r in rows)):
+        raise checklib.CheckError(
+            "constraints mechanical.screws must be [{size: one of "
+            f"{', '.join(ISO273_FINE_MM)}, refs: [ref, ...]}}, ...]")
+    return {ref: r["size"] for r in rows for ref in r["refs"]}
+
+
+def brief_screws(brief: Path | None) -> list[dict]:
+    """The screws the brief's mounting holes are for: {size, refs, n, line}."""
+    if brief is None:
+        return []
+    import check_brief  # noqa: PLC0415  (it imports this module)
+    text = brief.read_text(encoding="utf-8", errors="replace")
+    return [s for s in check_brief.hole_screws(text)
+            if s["size"] in ISO273_FINE_MM]
+
+
+def screw_of(bg, hole: dict, said: dict[str, str], brief: list[dict] = ()
+             ) -> tuple[str, str] | None:
+    """(size, where it was read) of the screw HOLE is for, or None."""
+    ref = hole["ref"]
+    if ref in said:
+        return said[ref], "constraints mechanical.screws"
+    for row in brief:
+        if ref in row["refs"]:
+            return row["size"], f"the brief, line {row['line']}"
+    fp = bg.footprints.get(ref, {}) if ref else {}
+    for text, where in ((fp.get("lib", "").rpartition(":")[2], "footprint"),
+                        (fp.get("value") or "", "value")):
+        sizes = {f"M{m[1]}" for m in _SCREW.finditer(text)}
+        if len(sizes) == 1:
+            return sizes.pop(), f"its {where} {text}"
+    if len({row["size"] for row in brief}) == 1 and not brief[0]["refs"] \
+            and hole["how"] == "footprint":
+        # a hole under the screw's own diameter is some other screw's
+        size = brief[0]["size"]
+        if hole["drill_mm"] >= float(size[1:]) - SCREW_TOL_MM:
+            return size, f"the brief, line {brief[0]['line']}"
+    return None
+
+
+def tight_holes(bg, holes: list[dict], constraints: dict | None,
+                brief: Path | None = None) -> list[dict]:
+    """screw_hole_tight: one per screw size, drill and source."""
+    said, asked = declared_screws(constraints), brief_screws(brief)
+    tight: dict[tuple, list[dict]] = {}
+    for hole in holes:
+        screw = screw_of(bg, hole, said, asked)
+        if screw and hole["drill_mm"] < \
+                ISO273_FINE_MM[screw[0]] - SCREW_TOL_MM - 1e-6:
+            tight.setdefault((*screw, hole["drill_mm"]), []).append(hole)
+    out = []
+    for (size, where, drill), rows in sorted(tight.items()):
+        refs = sorted({h["ref"] for h in rows}, key=lambda r: (len(r), r))
+        need = ISO273_FINE_MM[size]
+        why = (f"drilled {drill:g} mm for an {size} screw ({where}), which "
+               f"needs {need:g} mm or more (ISO 273, fine series): it binds "
+               "or won't go in. Drill it wider, or name the screw it does "
+               "take in constraints mechanical.screws [{size, refs}]")
+        out.append(checklib.violation(
+            SCRIPT, "warning", rows[0]["at"], None, None, refs,
+            f"{', '.join(refs)}: {why}", SOURCE, kind="screw_hole_tight",
+            screw=size, screw_from=where, drill_mm=drill, needs_mm=need,
+            holes=[h["at"] for h in rows]))
+    return out
 
 
 def mounting_holes(bg) -> list[dict]:
@@ -677,7 +772,8 @@ def in_flex_zone(row: dict) -> dict:
 
 
 def check(pcb: Path, constraints: dict | None = None,
-          parts: Path | None = None) -> tuple[list[dict], dict]:
+          parts: Path | None = None, brief: Path | None = None
+          ) -> tuple[list[dict], dict]:
     bg = geom.BoardGeom.from_file(pcb)
     estimated = bg.outline.is_empty
     if estimated:
@@ -708,6 +804,7 @@ def check(pcb: Path, constraints: dict | None = None,
     if pattern:
         out += pattern_mismatch(bg, pattern)
     out += under_washers(bg, holes, constraints)
+    out += tight_holes(bg, holes, constraints, brief)
     loose, plated = plated_no_net(bg, constraints)
     seen.update(plated)
     out += loose
@@ -764,6 +861,9 @@ def run(argv=None):
     ap.add_argument("--constraints")
     ap.add_argument("--parts", help="parts dir or parts.json: a capacitor its "
                     "text calls soft-termination passes mlcc_flex_zone")
+    ap.add_argument("--requirements", help="the brief, read for the screw "
+                    "its mounting holes take (default: requirements.md beside "
+                    "the board or above kicad/)")
     ap.add_argument("--out", help="write the JSON report here")
     args = ap.parse_args(argv)
     pcb = Path(args.pcb)
@@ -771,7 +871,14 @@ def run(argv=None):
         raise checklib.CheckError(f"board not found: {pcb}")
     cons = checklib.load_json(args.constraints, "constraints") \
         if args.constraints else None
-    vios, seen = check(pcb, cons, Path(args.parts) if args.parts else None)
+    brief = Path(args.requirements) if args.requirements else next(
+        (d / "requirements.md" for d in (pcb.resolve().parent,
+                                         pcb.resolve().parent.parent)
+         if (d / "requirements.md").is_file()), None)
+    if brief and not brief.is_file():
+        raise checklib.CheckError(f"requirements not found: {brief}")
+    vios, seen = check(pcb, cons, Path(args.parts) if args.parts else None,
+                       brief)
     return checklib.report(
         SCRIPT, pcb, vios, checked=[seen],
         nothing_to_judge=None if vios or seen["judged"] or seen["washers"]

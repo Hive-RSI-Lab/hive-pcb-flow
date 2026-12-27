@@ -228,7 +228,8 @@ def test_a_declared_hole_the_board_lacks_errors(tmp_path):
 
 
 def test_a_declared_hole_of_the_wrong_drill_errors(tmp_path):
-    pcb = _board(tmp_path, 40, 30, _hole(4, 5, drill=2.7))
+    pcb = _board(tmp_path, 40, 30, _hole(
+        4, 5, lib="MountingHole:MountingHole_2.7mm_M2.5", drill=2.7))
     assert _check(pcb, _mech(mounting_holes={"holes": [H4]}))[0] \
         == ["mounting_pattern_mismatch"]
 
@@ -539,3 +540,106 @@ def test_a_floating_holes_entry_with_no_reason_is_refused(tmp_path, bad):
     with pytest.raises(checklib.CheckError):
         _loose(tmp_path, _plated("H1", ("1", None)), cons)
     assert _lint_errors(tmp_path, cons) == ["bad_type"]
+
+
+# ---- screw_hole_tight: a hole no bigger than its screw
+def _tight(tmp_path, *holes, cons=None, brief=None):
+    path = None
+    if brief:
+        path = tmp_path / "requirements.md"
+        path.write_text(brief, encoding="utf-8")
+    vios, _ = check_mounting.check(_board(tmp_path, 40, 30, *holes), cons,
+                                   brief=path)
+    return [v for v in vios if v["kind"] == "screw_hole_tight"]
+
+
+def _screws(size, *refs):
+    return {"mechanical": {"screws": [{"size": size, "refs": list(refs)}]}}
+
+
+# the board this came from: the brief says M3, the footprint says 3 mm
+NAMED = "- Four M3 mounting holes (H1 to H4, tied to GND) 4 mm in from each edge."
+PLAIN_3MM = "parts:MountingHole_3mm_Pad"
+
+
+def _row(n, lib=PLAIN_3MM, drill=3.0):
+    return [_hole(5 + 8 * i, 5, f"H{i + 1}", lib, drill) for i in range(n)]
+
+
+def test_a_hole_no_bigger_than_the_screw_the_brief_names_warns_once(tmp_path):
+    got = _tight(tmp_path, *_row(4), brief=NAMED)
+    assert [(v["severity"], v["refs"], v["screw"], v["needs_mm"])
+            for v in got] == [("warning", ["H1", "H2", "H3", "H4"], "M3", 3.2)]
+
+
+@pytest.mark.parametrize("brief, refs", [
+    ("Four M3 corner holes.", ["H1", "H2"]),
+    ("4 mounting holes for M3 at the corners.", ["H1", "H2"]),
+    ("Two M3 mounting holes (H2).", ["H2"]),
+    ("Four mounting holes at the corners.", []),
+    ("Two M3 heatsink holes.", []),
+    ("Two M3 mounting holes for the fan.", []),
+    ("Two M3 mounting holes and two M2 mounting holes.", []),
+    ("Four M4 mounting holes at the corners.", [])])
+def test_only_the_screw_the_brief_gives_these_holes_counts(tmp_path, brief,
+                                                           refs):
+    # M4 with no names: a 3.0 mm hole is under M4's own size, so not its hole
+    got = _tight(tmp_path, *_row(2), brief=brief)
+    assert [r for v in got for r in v["refs"]] == refs
+
+
+@pytest.mark.parametrize("lib, drill, screw", [
+    ("MountingHole:MountingHole_3.2mm_M3", 3.0, "M3"),
+    ("MountingHole:MountingHole_3.2mm_M3", 3.1, "M3"),
+    ("lib:standoff-M2.5x6", 2.5, "M2.5"), ("lib:MountingHole_M4", 4.2, "M4")])
+def test_the_screw_in_the_footprints_name_is_used(tmp_path, lib, drill, screw):
+    assert [v["screw"] for v in _tight(
+        tmp_path, _hole(5, 5, "H1", lib, drill))] == [screw]
+
+
+@pytest.mark.parametrize("lib, drill", [
+    ("MountingHole:MountingHole_2.2mm_M2", 2.2),
+    ("MountingHole:MountingHole_2.7mm_M2.5", 2.7),
+    ("MountingHole:MountingHole_3.2mm_M3_Pad_Via", 3.2),
+    ("MountingHole:MountingHole_4.3mm_M4", 4.3),
+    ("MountingHole:MountingHole_5.3mm_M5", 5.3),
+    ("lib:MountingHole_2.1mm_Pico", 2.1),
+    ("MountingHole:MountingHole_4mm", 4.0)])
+def test_a_clearance_hole_or_an_unknown_one_is_quiet(tmp_path, lib, drill):
+    assert _tight(tmp_path, _hole(5, 5, "X1", lib, drill)) == []
+
+
+def test_declared_screws_win_over_the_brief_and_the_name(tmp_path):
+    assert _tight(tmp_path, *_row(1), cons=_screws("M2.5", "H1"),
+                  brief=NAMED) == []
+    named = _hole(5, 5, "H1", "MountingHole:MountingHole_3.2mm_M3", 3.2)
+    assert [v["screw"] for v in _tight(
+        tmp_path, named, cons=_screws("M4", "H1"))] == ["M4"]
+
+
+@pytest.mark.parametrize("bad", [
+    {}, [], ["M3"], [{"size": "M3"}], [{"size": "M9", "refs": ["H1"]}],
+    [{"size": "M3", "refs": []}], [{"size": "M3", "refs": [1]}]])
+def test_a_bad_screws_entry_is_refused(tmp_path, bad):
+    cons = {"mechanical": {"screws": bad}}
+    with pytest.raises(checklib.CheckError):
+        _tight(tmp_path, cons=cons)
+    assert _lint_errors(tmp_path, cons) == ["bad_type"]
+
+
+def test_the_lint_knows_the_same_screws(tmp_path):
+    assert constraints_lint.SCREW_SIZES == tuple(check_mounting.ISO273_FINE_MM)
+    assert _lint_errors(tmp_path, _screws("M3", "H1")) == []
+
+
+def test_the_cli_reads_requirements_md_above_kicad(tmp_path):
+    (tmp_path / "kicad").mkdir()
+    pcb = _board(tmp_path / "kicad", 40, 30, *_row(4))
+    out = tmp_path / "r.json"
+    args = ["--pcb", str(pcb), "--out", str(out)]
+    check_mounting.main(args)
+    assert json.loads(out.read_text())["violations"] == []
+    (tmp_path / "requirements.md").write_text(NAMED, encoding="utf-8")
+    check_mounting.main(args)
+    assert [v["kind"] for v in json.loads(out.read_text())["violations"]] \
+        == ["screw_hole_tight"]

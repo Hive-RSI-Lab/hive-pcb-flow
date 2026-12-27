@@ -936,7 +936,11 @@ or the hole's own lies under a screw's head or washer (`copper_under_washer`): a
 washer is one drill diameter in radius unless a `placement.keepouts` rect that
 names the hole says otherwise. It warns too when a plated mounting hole, or a
 connector's metal shell pin, is on no net (`plated_hole_no_net`, #1775), unless
-`mechanical.floating_holes` says why. An open signal pin is only counted. State the case in constraints and it is compared
+`mechanical.floating_holes` says why. An open signal pin is only counted. And it warns
+when a mounting hole is smaller than ISO 273's fine clearance for its screw
+(`screw_hole_tight`: an M3 hole under 3.2 mm). The screw is the one
+`mechanical.screws` or the brief gives the hole, or the M size in the footprint's
+name or value. A hole nobody names a screw for isn't judged. State the case in constraints and it is compared
 too: `mechanical.outline_max_mm` (`outline_over_cap`, a warning) and
 `mechanical.mounting_holes` (`mounting_pattern_mismatch`, an error). Neither is
 judged when it isn't declared. On a board of any size it also warns about each
