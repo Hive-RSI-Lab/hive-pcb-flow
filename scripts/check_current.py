@@ -360,6 +360,16 @@ the board, whatever the net's power entry says (scripts/lib/plane_region.py):
 Per entry the figures are in "planned_planes"; one naming a net or layer the
 board lacks is in "not_judged".
 
+Supply pours with no current: a filled pour of a supply net that no power entry
+and no power_paths entry gives a current for is not judged, and the run says
+so: facts "supply_pours_no_current" (net, area_mm2, and why it is a supply),
+one not_judged line each. Not a finding. A net is a supply by its name (+12V,
+VBUS, VIN_RAW; not VBUS_SENSE), by an IC's power pin on it, or because a fuse,
+bead, inductor, switch, jumper, shunt (<= 0.1 ohm) or two-net diode joins it to
+one or to a net with a power entry. Returns, switch nodes and a net that a
+transistor pulls to the return are left out, and so is a net only a transistor
+joins to a supply.
+
 CLI: --pcb board.kicad_pcb --constraints constraints.json [--out report.json]
      [--etch-tolerance MM]   exit 0/1/2 per SPEC section 6.
 
@@ -3931,6 +3941,111 @@ def inferred_switch_entries(entries: list[dict], bg: geom.BoardGeom,
     return list(found.values()), list(uniq.values())
 
 
+# Two-ended parts a supply runs through: fuse, bead, inductor, switch, jumper.
+SERIES_KINDS = ("F", "FB", "FL", "L", "SW", "S", "JP", "SJ")
+# /power/LX_B1, SW_3V3: a switch node when an inductor sits on it.
+SWITCH_WORD = re.compile(r"(?:^|_)(?:SW|LX|PH)\d*(?:_|$)", re.I)
+POWER_PINTYPES = ("power_in", "power_out")
+
+
+def supply_pours_no_current(bg: geom.BoardGeom, entries: list[dict],
+                            cons: dict, stated: set) -> list[dict]:
+    """Filled pours of supply nets that nothing in the constraints gives a
+    current for (module docstring). `stated`: the nets this run judged or
+    was given a current for."""
+    import check_mate_pins               # these three read this module or
+    import check_power_path              # load tables only this list needs
+    import check_ratings
+
+    volts = _declared_volts(cons)
+    kind = check_power_path._kind
+
+    def leaf(net):
+        return net.rsplit("/", 1)[-1]
+
+    def is_return(net):
+        return _is_return(net, volts) or (
+            net not in volts and bool(RETURN_NET.fullmatch(leaf(net))))
+
+    def is_shunt(ref):
+        # "1mR 2512": the size follows the value, and R is the unit
+        text = str((bg.footprints.get(ref) or {}).get("value") or "").split()
+        ohms = (engcalc.parse_value(re.sub(r"(?<=m)R$", "", text[0]))
+                if text else None)
+        return (kind(ref) == "R" and ohms is not None
+                and ohms <= check_power_path.SHUNT_OHMS)
+
+    nets_of: dict[str, set] = {}
+    refs_of: dict[str, set] = {}
+    for p in bg.pads_of():
+        if p.net and p.ref and not p.net.startswith("unconnected-"):
+            nets_of.setdefault(p.ref, set()).add(p.net)
+            refs_of.setdefault(p.net, set()).add(p.ref)
+
+    def pulled_down(net):
+        """A transistor joins it to the return, straight or by a shunt."""
+        low = {n for ref in refs_of.get(net, ()) if kind(ref) == "Q"
+               for n in nets_of[ref] if n != net}
+        return any(is_return(n) or any(
+            is_shunt(r) and any(is_return(m) for m in nets_of[r])
+            for r in refs_of[n]) for n in low)
+
+    rows = switch_rows()
+    switch = switch_nets(bg, entries, rows) | {
+        n for n in refs_of if SWITCH_WORD.search(leaf(n))
+        and any(INDUCTOR_REF.fullmatch(r) for r in refs_of[n])}
+
+    def left_out(net):
+        return net in switch or is_return(net) or pulled_down(net)
+
+    def named(net):
+        words = set(check_ratings.base_net(net).split("_"))
+        return not words & (check_ratings.SIGNAL_WORDS | {"VREF"}) and (
+            check_mate_pins.is_rail(net)
+            or bool(check_ratings.volts_from_name(net)))
+
+    def power_pin(net):
+        return next((f"{p.ref} {pin_name(p) or p.number}"
+                     for p in bg.pads_of(net=net)
+                     if kind(p.ref) in check_power_path.IC_KINDS
+                     and p.pintype in POWER_PINTYPES
+                     and not RETURN_NET.fullmatch(pin_name(p))), None)
+
+    why: dict[str, str] = {}
+    for net in sorted(refs_of):
+        if left_out(net):
+            continue
+        pin = None if net in stated or named(net) else power_pin(net)
+        if net in stated:
+            why[net] = "stated"
+        elif named(net):
+            why[net] = "its name"
+        elif pin:
+            why[net] = f"power pin {pin}"
+    todo = list(why)
+    for net in todo:                     # grows as series parts are crossed
+        for ref in sorted(refs_of[net]):
+            k = kind(ref)
+            text = " ".join(str((bg.footprints.get(ref) or {}).get(f) or "")
+                            for f in ("value", "lib"))
+            diode = (k == "D" and len(nets_of[ref]) == 2
+                     and "LED" not in text.upper())
+            if not (k in SERIES_KINDS or diode or is_shunt(ref)):
+                continue
+            for far in sorted(nets_of[ref] - set(why)):
+                if not left_out(far):
+                    why[far] = f"{ref} joins it to {net}"
+                    todo.append(far)
+    out = []
+    for net in sorted(set(why) - stated):
+        area = sum(z.fill_area(layer) for z in bg.zones_of(net=net)
+                   if not z.teardrop for layer in z.fills)
+        if area > 0:
+            out.append({"net": net, "area_mm2": checklib.rnd(area, 1),
+                        "supply_by": why[net]})
+    return out
+
+
 SCREEN_WIDTH_MM = 0.25         # default signal width: the no-load screen's ceiling
 SCREEN_MIN_RATED_A = 1.0       # ... on a regulator rated at least this
 SCREEN_KINDS = ("undersized_track", "insufficient_transition_vias")
@@ -4662,7 +4777,16 @@ def run(argv=None):
         ([], [], []) if mismatch else plane_region.judge(SCRIPT, bg, cons)
     violations.extend(planes)
 
+    unstated = [] if mismatch else supply_pours_no_current(
+        bg, entries, cons,
+        {f["net"] for f in checked} | set(timed_out)
+        | {e.get("net") for e in entries}
+        | {p.get("net") for p in cons.get("power_paths") or []
+           if isinstance(p, dict) and _amps(p.get("current_a"))})
+
     extra = {"unrated_switch_nodes": unrated} if unrated else {}
+    if unstated:
+        extra["supply_pours_no_current"] = unstated
     if no_load:
         extra["no_declared_load"] = no_load
     if plane_facts:
@@ -4687,6 +4811,10 @@ def run(argv=None):
                     "with no power entry" for u in unrated]
         + [f"no_declared_load: {n['from_part']} ({n['part']}) {n['net']}: "
            f"{n['why']}" for n in no_load]
+        + [f"supply_pour_no_current: {u['net']} ({u['area_mm2']:g} mm2 of pour, "
+           f"a supply by {u['supply_by']}): no power entry gives its current, "
+           "so whether its copper is wide enough wasn't judged"
+           for u in unstated]
         + ([f"constraints_mismatch: none of the constraints file's power "
             f"nets ({', '.join(missing)}) is on this board, so it belongs to "
             f"another revision; switch nodes "
