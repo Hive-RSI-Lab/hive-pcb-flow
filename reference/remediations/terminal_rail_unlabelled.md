@@ -1,7 +1,7 @@
 # terminal_rail_unlabelled
 
 Two or more screw terminals with the same footprint carry different rails, and this one has no
-IN/OUT or rail-name silk text by it. One warning per unlabelled terminal.
+IN/OUT/SWITCH or rail-name silk text by it. One warning per unlabelled terminal.
 
 - Emitted by: scripts/check_mate_pins.py (`terminal_warnings`, #1590)   Gate: verify (P8)
 - Severity: warning. Fixer domain: silk (a label to add).
@@ -19,9 +19,10 @@ board without that label gets the supply wired into the output sooner or later.
   TerminalBlock, ScrewTerminal, KF/DG/WJ LCSC parts) with a J, P, CN, CON or X ref.
 - Two terminals are twins when they share a footprint and some pin carries a different net on
   each where either net is a supply rail.
-- Labelled: silk text (board gr_text or footprint text other than the reference) inside the box
-  around the terminal's pads, grown by the largest pad's half-size plus 3 mm, with a word IN, OUT,
-  INPUT, OUTPUT, VIN or VOUT, or one of the terminal's rail names (12V for +12V).
+- Labelled: silk text (board gr_text or footprint text other than the reference) with a word IN,
+  OUT, INPUT, OUTPUT, VIN, VOUT or SWITCH, or one of the terminal's rail names (12V for +12V). Its
+  anchor is inside the box around the terminal's pads, grown by the largest pad's half-size plus
+  3 mm, or within 3 mm of the terminal's courtyard with no twin nearer to it.
 - Text on a fab layer, or hidden, does not count: the person with the screwdriver reads silk.
 
 ## Fix

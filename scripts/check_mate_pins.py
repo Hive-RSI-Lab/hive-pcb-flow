@@ -53,7 +53,8 @@ MECH-06, on this board alone:
    rail, so a plug made for one, put in the other, meets the wrong rail.
  - terminal_rail_unlabelled (warning): the same for screw terminals (a
    "wired" family): any wire fits any terminal, so it is a warning on each,
-   and only when no IN/OUT or rail-name silk text sits within 3 mm (#1590).
+   and only when no IN/OUT/SWITCH or rail-name silk text sits within 3 mm of
+   its body (#1590).
  - mate_shift_hazard / mate_reverse_hazard (warnings): a single-row unkeyed
    connector (ref J/P/CN/CON/X, not in a declared stack or flip pair) whose
    plug put on one pin over, or turned round, makes a rail meet ground or
@@ -114,6 +115,7 @@ import checklib  # noqa: E402
 import placelib  # noqa: E402
 import sexpdata  # noqa: E402
 import yaml  # noqa: E402
+from shapely.geometry import Point  # noqa: E402
 from geom import (_head, _is_node, _kid, _kids, _nums, _rot, _strs,  # noqa: E402
                   _tok, fp_field)
 
@@ -183,7 +185,7 @@ MARK_R_MM = 0.5       # a silk dot: circle radius at most this
 MARK_SPAN_MM = 1.0    # a silk triangle or blob: poly span at most this
 MARK_L_MM = 2.0       # each arm of a free silk L-corner at most this long
 LABEL_MM = 3.0        # silk text this near a terminal labels it
-LABEL_WORDS = {"IN", "OUT", "INPUT", "OUTPUT", "VIN", "VOUT"}
+LABEL_WORDS = {"IN", "OUT", "INPUT", "OUTPUT", "VIN", "VOUT", "SWITCH"}
 
 
 def _hidden(node) -> bool:
@@ -896,9 +898,12 @@ def plug_hazards(model, table: dict, skip: set, notes: dict, outputs: set
     return out, facts
 
 
-def _labelled(fp, texts: list, rails: set) -> bool:
-    """Silk text within LABEL_MM of the terminal's pads saying IN/OUT or
-    naming one of its rails ("12V" for +12V)."""
+def _labelled(fp, texts: list, rails: set, others: list) -> bool:
+    """Silk text within LABEL_MM of the terminal's pads or its body saying
+    IN/OUT/SWITCH or naming one of its rails ("12V" for +12V). The body
+    reaches well past the pins on the side the wires go in, and that is where
+    a label goes. By the body it counts only when none of `others` (the same
+    terminal elsewhere on the board) is nearer to it."""
     pads = fp.pad_centers_abs()
     if not pads:
         return False
@@ -906,9 +911,14 @@ def _labelled(fp, texts: list, rails: set) -> bool:
     x0, x1 = min(p[2] for p in pads) - pad, max(p[2] for p in pads) + pad
     y0, y1 = min(p[3] for p in pads) - pad, max(p[3] for p in pads) + pad
     names = {r.lstrip("+") for r in rails} | rails
+    body = fp.extents_abs()
     for text, x, y in texts:
         if not (x0 <= x <= x1 and y0 <= y <= y1):
-            continue
+            at = Point(x, y)
+            far = body.distance(at)
+            if far > LABEL_MM or any(o.extents_abs().distance(at) < far
+                                     for o in others):
+                continue
         words = {w.upper() for w in re.findall(r"[+\-]?[\w.]+", text)}
         if words & LABEL_WORDS or words & names or \
                 {w.lstrip("+") for w in words} & names:
@@ -934,7 +944,7 @@ def terminal_warnings(groups: dict, texts: list) -> list[dict]:
             if fp.ref not in twins:
                 continue
             rails = {canon(p.net) for p in fp.pads if is_rail(p.net)}
-            if _labelled(fp, texts, rails):
+            if _labelled(fp, texts, rails, [o for o in fps if o is not fp]):
                 continue
             others = sorted(twins[fp.ref])
             out.append(checklib.violation(
@@ -942,9 +952,10 @@ def terminal_warnings(groups: dict, texts: list) -> list[dict]:
                 [fp.ref] + others,
                 f"{fp.ref} ({fp.fpid.split(':')[-1]}) is the same screw "
                 f"terminal as {', '.join(others)} but carries "
-                f"{', '.join(sorted(rails)) or 'no rail'}, and no IN/OUT or "
-                f"rail-name silk text sits within {LABEL_MM:g} mm: a wire "
-                f"meant for one goes into the other. Label it on silk",
+                f"{', '.join(sorted(rails)) or 'no rail'}, and no IN/OUT/SWITCH "
+                f"or rail-name silk text sits within {LABEL_MM:g} mm of its "
+                f"body: a wire meant for one goes into the other. Label it "
+                f"on silk",
                 SCRIPT, kind="terminal_rail_unlabelled", connector=fp.ref,
                 twins=others, rails=sorted(rails)))
     return out

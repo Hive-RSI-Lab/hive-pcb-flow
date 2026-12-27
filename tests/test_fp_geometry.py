@@ -156,6 +156,32 @@ def test_drill_vs_stock(tmp_path, stock):
     assert kinds(pcb, stock)[0] == [("J1", "fp_drill_small_vs_stock")]
 
 
+def test_a_slot_is_not_read_by_its_short_side(tmp_path, stock):
+    """Two barrel jacks with 1.5 x 0.9 mm slots for flat leads were told
+    "pad 1's hole is 0.90 mm where the stock one's is 1.60 mm"."""
+    hdr = {str(i + 1): (0.0, 2.54 * i) for i in range(3)}  # stock: 1.0 mm round
+    fpid = "Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical"
+
+    def th(d):
+        return "".join(pad(k, x, y, 1.7, 1.7, drill=d, kind="thru_hole")
+                       for k, (x, y) in hdr.items())
+    pcb = board(tmp_path,
+                # as long as the stock hole's widest lead (1.0 - 0.15): a
+                # flat lead goes in, and only the drawing says it is flat
+                footprint("J1", fpid, th("oval 0.9 0.5")),
+                # too short for that lead whichever way it lies
+                footprint("J2", fpid, th("oval 0.8 0.5")),
+                # as wide as the stock hole all along: nothing to ask
+                footprint("J3", fpid, th("oval 2 1")),
+                footprint("J4", fpid, th(0.9)))
+    v, _judged, nj = g.check(pcb, stock=stock, rows=[])
+    assert [(x["refs"][0], x["kind"]) for x in v] == [
+        ("J2", "fp_drill_small_vs_stock"), ("J4", "fp_drill_small_vs_stock")]
+    assert "0.80 x 0.50 mm slot" in v[0]["msg"]
+    assert "0.90 mm where" in v[1]["msg"]
+    assert [refs for why, refs in nj.items() if "slot" in why] == [["J1"]]
+
+
 ROW = {"part": "SiT1602B 3225", "source": "test drawing", "match": r"^SiT1602B",
        # pins 1 and 2 on one long side, 2.1 mm apart (top view)
        "pads": {"1": [-1.05, 0.825], "2": [1.05, 0.825],

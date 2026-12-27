@@ -479,6 +479,44 @@ def test_outline_and_edge_rules(tmp_path_factory):
     assert not any(r == ("H1",) for _k, r in kinds)   # board_only exempt
 
 
+def test_a_round_pad_in_a_board_corner_is_judged_round(tmp_path_factory):
+    """An M3 hole's round pad in the rounded corner of a board: the pad and
+    its 0.25 mm are inside all the way round, and the corner of a square
+    drawn round them is not."""
+    from shapely.geometry import box as _box
+
+    def outside(name, kind, size=6.0, **kw):
+        body = _fp("H1", 3.3, 3.3, attr=None,
+                   pads=_pad("1", 0, 0, size=size, kind=kind), **kw)
+        m = _model(tmp_path_factory, name, body)
+        m.outline = _box(3, 3, 27, 17).buffer(3)     # corners of 3 mm radius
+        out = []
+        for _ in range(2):      # as drawn, then turned over
+            out.append([v["refs"] for v in placelib.legality_violations(m, {})
+                        if v["kind"] == "outside_outline"])
+            m.footprints["H1"].mirror()
+        assert out[0] == out[1]
+        return out[0]
+    none = {"courtyard": None}
+    assert outside("round", "thru_hole circle") == []
+    assert outside("round_bare", "thru_hole circle", **none) == []
+    # a square pad there does stick out, and so does a round one too large
+    assert outside("square", "thru_hole rect") == [["H1"]]
+    assert outside("square_bare", "thru_hole rect", **none) == [["H1"]]
+    assert outside("large", "thru_hole circle", size=7.0) == [["H1"]]
+
+
+def test_an_oval_pad_is_judged_along_its_turn(tmp_path_factory):
+    """A 4 x 2 pad turned 90 degrees reaches 2 mm along y, 1 mm along x."""
+    pad = ('    (pad "1" thru_hole oval (at 0 0 90) (size 4 2) (drill 1)'
+           ' (layers "*.Cu"))\n')
+    m = _model(tmp_path_factory, "oval",
+               _fp("J1", 10, 10, pads=pad, cy=(-.5, -.5, .5, .5)))
+    x0, y0, x1, y1 = m.footprints["J1"].outline_shape_abs().bounds
+    assert [round(v, 3) for v in (x0, y0, x1, y1)] == [
+        8.75, 7.75, 11.25, 12.25]
+
+
 def test_a_part_on_the_other_side_than_its_pin_is_an_error(tmp_path_factory):
     """placement.sides pins J2 to the front. It sat on the back, the annealer
     said so in a warning, and the place gate passed."""

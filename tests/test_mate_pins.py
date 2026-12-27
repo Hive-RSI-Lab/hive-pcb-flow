@@ -657,6 +657,43 @@ def test_screw_terminals_with_different_rails_want_a_label(tmp_path):
         _board(tmp_path / "c" / "b.kicad_pcb", far), plug=True)] == ["J1"]
 
 
+def _terminal(ref, x, y, nets):
+    """A terminal whose body reaches 6 mm below its pins, as they do on the
+    side the wires go in."""
+    fp = _fp(ref, TB2, x, y, nets, pitch=5)
+    assert "(end 11 1.5)" in fp
+    return fp.replace("(end 11 1.5)", "(end 11 6)")
+
+
+def test_a_terminal_label_is_measured_from_the_body(tmp_path):
+    body = (_terminal("J1", 5, 3, ["+12V", "GND"])
+            + _terminal("J2", 5, 17, ["+5V", "GND"]))
+    # 7 mm from J1's pins and 1 mm from its body
+    near = body + _text("INPUT", 7.5, 10) + _text("5V", 7.5, 15)
+    assert _run(_board(tmp_path / "a" / "b.kicad_pcb", near), plug=True) == []
+    # 3 mm past the body is still the limit
+    far = body + _text("INPUT", 20, 6) + _text("5V", 7.5, 15)
+    assert [v["connector"] for v in _run(
+        _board(tmp_path / "b" / "b.kicad_pcb", far), plug=True)] == ["J1"]
+
+
+def test_a_label_by_the_next_terminal_is_that_ones(tmp_path):
+    # J2's INPUT is within 3 mm of J1's body too, but J2 is the nearer
+    body = (_terminal("J1", 5, 3, ["+12V", "GND"])
+            + _terminal("J2", 5, 14, ["+5V", "GND"]))
+    vs = _run(_board(tmp_path / "b.kicad_pcb",
+                     body + _text("INPUT", 7.5, 11.5)), plug=True)
+    assert [v["connector"] for v in vs] == ["J1"]
+
+
+def test_switch_labels_a_terminal(tmp_path):
+    body = (_fp("J1", TB2, 5, 5, ["+12V", "GND"], pitch=5)
+            + _fp("SW1", TB2, 5, 20, ["/SW_OUT", "+12V"], pitch=5))
+    vs = _run(_board(tmp_path / "b.kicad_pcb", body + _text("12V", 7.5, 2.5)
+                     + _text("SWITCH", 7.5, 22.5)), plug=True)
+    assert vs == []
+
+
 def test_screw_terminal_family_names():
     table = check_mate_pins.load_table()
     for fpid in (TB2, "x:CONN-TH_2P-P5.00_KF301-5.0-2P",

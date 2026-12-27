@@ -46,7 +46,10 @@ Kinds (one per ref and source; the worst first):
                                     footprint's (an extra or missing pin)
   fp_pad_small_vs_stock    warning  a pad under half the stock one's area
   fp_drill_small_vs_stock  warning  a hole more than 0.05 mm smaller than
-                                    the stock one (the lead may not fit)
+                                    the stock one (the lead may not fit); a
+                                    slot where the stock one is round, when
+                                    it is shorter than the lead that hole
+                                    takes
   fp_courtyard_small_vs_stock warning  the courtyard ends more than 0.5 mm
                                     inside the stock one's and another
                                     part's pad sits in the strip it leaves out
@@ -232,6 +235,7 @@ class P:
     h: float
     drill: float | None = None
     shape: str = ""   # rect, roundrect, circle, oval, custom...
+    slot: float | None = None   # a slotted hole's long side (drill: its short)
 
 
 @dataclass
@@ -303,7 +307,8 @@ def _pads(node, fp_rot: float) -> list[P]:
             w = h = min(w, h)  # an odd angle: only the narrow side is sure
         dn = _nums(_kid(pad, "drill"))
         out.append(P(num, at[0], at[1], w, h, min(dn) if dn else None,
-                     str(_t(pad[3]))))
+                     str(_t(pad[3])),
+                     max(dn[:2]) if len(dn) > 1 and dn[0] != dn[1] else None))
     return out
 
 
@@ -1702,7 +1707,7 @@ def check(pcb: Path, live: bool = False, easyeda_cache: Path | None = None,
                         f"{off[0]:.3f} mm", stock=str(sp.name), pitch_mm=round(off[0], 3),
                         board_pitch_mm=round(off[1], 3))
                 else:
-                    small, drill = _sizes(fp.pads, spads, common)
+                    small, drill, slot = _sizes(fp.pads, spads, common)
                     if small:
                         k, b, s = small
                         add(fp, "warning", "fp_pad_small_vs_stock",
@@ -1719,10 +1724,18 @@ def check(pcb: Path, live: bool = False, easyeda_cache: Path | None = None,
                             f"check they clear the package", stock=str(sp.name),
                             short_mm=round(mm, 3), intruders=who)
                     if drill:
-                        k, b, s = drill
+                        k, b, s, long_ = drill
+                        hole = (f"{b:.2f} mm" if long_ is None else
+                                f"a {long_:.2f} x {b:.2f} mm slot")
                         add(fp, "warning", "fp_drill_small_vs_stock",
-                            f"pad {k}'s hole is {b:.2f} mm where the stock {sp.stem}'s "
+                            f"pad {k}'s hole is {hole} where the stock {sp.stem}'s "
                             f"is {s:.2f} mm: check the lead fits", stock=str(sp.name), pad=k)
+                    if slot:
+                        k, (long_, b), s = slot
+                        not_judged.setdefault(
+                            f"pad {k}'s hole is a {long_:.2f} x {b:.2f} mm slot where "
+                            f"the stock {sp.stem}'s is {s:.2f} mm round: it takes a "
+                            "flat lead only, so check the drawing", []).append(fp.ref)
         lcsc = lcsc_of(fp)
         if lcsc and fp.connector:
             # LCSC's connector models number pins by their own convention
@@ -1927,23 +1940,36 @@ def _courtyard_short(fp: FP, got: dict, scrt, sref: dict, fps=()):
 
 def _sizes(bpads: list[P], spads: list[P], common: set):
     """(pad, board w h, stock w h) of the first pad under half the area of the
-    stock one; (pad, board drill, stock drill) of the first smaller hole."""
+    stock one; (pad, board drill, stock drill, slot length or None) of the
+    first smaller hole; (pad, slot w h, stock drill) of the first slot whose
+    fit hangs on the lead's shape.
+
+    A slot against a round stock hole: the lead the stock hole takes is at
+    most HOLE_CLEAR_C_MM under it. A slot shorter than that lead can't take
+    it. A longer one takes it if the lead is flat, which only the drawing
+    says."""
     def by(pads):
         out = {}
         for p in pads:
             out.setdefault(p.number, p)
         return out
     b, s = by(bpads), by(spads)
-    small = drill = None
+    small = drill = slot = None
     for k in sorted(common, key=lambda x: (len(x), x)):
         bp, sp = b[k], s[k]
         # by area: a pad's w and h are not sure on a turned footprint
         if small is None and bp.w * bp.h < SMALL_AREA_FRAC * sp.w * sp.h:
             small = (k, (bp.w, bp.h), (sp.w, sp.h))
-        if (drill is None and bp.drill is not None and sp.drill is not None
-                and bp.drill < sp.drill - DRILL_TOL_MM):
-            drill = (k, bp.drill, sp.drill)
-    return small, drill
+        if (bp.drill is None or sp.drill is None
+                or bp.drill >= sp.drill - DRILL_TOL_MM):
+            continue
+        if (bp.slot is not None and sp.slot is None
+                and bp.slot >= sp.drill - HOLE_CLEAR_C_MM - 1e-6):
+            slot = slot or (k, (bp.slot, bp.drill), sp.drill)
+        elif drill is None:
+            drill = (k, bp.drill, sp.drill,
+                     bp.slot if sp.slot is None else None)
+    return small, drill, slot
 
 
 def run(argv=None):
