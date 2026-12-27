@@ -1,0 +1,75 @@
+id: tps62260-ds
+block: regulator
+title: "TPS62260 buck, 3.6 V to 1.8 V into 10 ohm, its own inrush at soft start"
+doc: "TI SLVS763 (TPS62260, TPS62261, TPS62262 data sheet)"
+url: https://www.ti.com/lit/ds/symlink/tps62260.pdf
+schematic: "section 9.2, typical application, 1.8 V; section 7.5 for the chip's typical values"
+plot: "Fig 23, Start-Up Timing, trace II (100 mA/div)"
+qualifies: >-
+  An oscilloscope capture of a working circuit in the maker's data sheet, with
+  the load, the voltages and the place of the current probe printed on it.
+group: hold
+spec:
+  topology: buck
+  control: voltage mode
+  mpn: TPS62260
+  vin: 3.6
+  vout: 1.8
+  iout: 0.18
+  i_lo: 0.18
+  vref: 0.6
+  l: 2.2e-6
+  dcr: 0.11
+  cout: 8.423e-6
+  esr: 0.006
+  cin: 4.7e-6
+  fsw: 2.25e6
+  ilim: 1.0
+  uvlo: 1.95
+  tss: 2.778e-4
+  en_delay: 1.0e-3
+notes:
+  - >-
+    THE RULE for this case and tps62230-ds, written before either plot was opened. The number is the highest input current, averaged
+    over the switching, from the output's first rise until it has settled. What a
+    fuse sees, so the load's share stays in. The settled input current is read as
+    well and noted, to show the trace's zero is right; it is not scored. A trace
+    without a zero that can be found is not scored.
+  - >-
+    tss: the sheet gives 250 us from 5 to 95 % of the output, so 278 us for all
+    of it.
+  - >-
+    cout is the 10 uF 6.3 V 0603 of the sheet's circuit at 1.8 V by the repo's
+    generic curve. esr by size, as scripts/lib/pdnlib.py has it.
+  - >-
+    The load is a 10 ohm resistor. The block's follows the output up to half its
+    value and is a constant 0.18 A from there, so it is too high in the ramp's
+    second half and right at the top.
+  - >-
+    en_delay only makes sure the input capacitor has charged before the ramp
+    starts, as in the plot, where the input is already there.
+  - >-
+    The block has no switch resistance and no other loss but the coil's.
+  - >-
+    The TPS62240, 62242, 62243 and 62560 sheets carry a figure with the same
+    caption and values. It is likely the same picture, so none is a second case.
+  - >-
+    A third plot, Fig 19 of the TPS62050 sheet (SLVS432), was left out before it
+    was opened. It doesn't print the output voltage, and its 2.7 ohm at the 3.3 V
+    of the sheet's main circuit would be 1.2 A from an 0.8 A chip.
+rows:
+  - key: inrush
+    kind: i_inrush
+    metric: iin_pk
+    blind: 0.11889
+    meas: null
+    defn: >-
+      highest input current while the output rises, averaged over the switching
+      cycle, load included, A
+  - key: t_ss
+    kind: t_start
+    metric: t_start
+    blind: 0.0002502
+    meas: null
+    defn: >-
+      from the output starting to rise to 90 % of its final value, s
