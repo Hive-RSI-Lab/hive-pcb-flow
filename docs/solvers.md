@@ -16,7 +16,7 @@ binary through the image's own loader. Nothing is installed.
 | OpenVAF | Verilog-A to OSDI compiler, for compact models in ngspice | 20260616 (OpenVAF-reloaded) | `solvers.compile_va` |
 | FastHenry2 | quasi-static L / R extraction | 3.0.1 | `lib/emsolve.py` |
 | FasterCap | quasi-static C extraction | 6.0.7 | `lib/emsolve.py` |
-| thermalfv | board-plane heat spreading + electro-thermal coupling | pcb-flow's own | `lib/thermalfv.py` |
+| thermalfv | board-plane heat spreading, one sheet or every copper layer, + electro-thermal coupling | pcb-flow's own | `lib/thermalfv.py`, `lib/boardheat.py` |
 
 `pcb-flow sim_solve probe` lists them; `pcb-flow sim_solve validate` checks them.
 

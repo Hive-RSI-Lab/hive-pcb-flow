@@ -910,7 +910,7 @@ modes:
     rule: rating_over_current, rating_over_voltage, rating_over_temperature; sim_board:resistor_overpower; sim_board:resistor_overvoltage
     level: L2
   target_level: L2
-  gap: PPTC and fuse rerating use typical tables (Bourns/Littelfuse), not the part's own; DC-bias and tolerance derating live in mlcc_dcbias and sim_board
+  gap: PPTC and fuse rerating use typical tables (Bourns/Littelfuse), not the part's own; a PPTC's neighbours count only with a thermal entry or as its series diode, and no neighbour warms an ordinary fuse; DC-bias and tolerance derating live in mlcc_dcbias and sim_board
   hit_on:
   - CH224 boards
   sources:

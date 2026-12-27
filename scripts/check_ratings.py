@@ -135,7 +135,11 @@ Findings (kind = violation `kind`, remediations under reference/remediations/):
    a constraints power[].current_a: over its rating at the ambient is an
    error, a fuse past 75 % of its rerated current (k_T, Littelfuse) or a
    PPTC whose Ihold at the ambient (typical Bourns/Littelfuse table) clears
-   the current by under 10 % a warning (R-RAT-3, R-RAT-4).
+   the current by under 10 % a warning (R-RAT-3, R-RAT-4). A PPTC that
+   clears both is judged again at the air plus the heat its neighbours give
+   it through the board's copper (constraints thermal[].power_w, and a diode
+   in series with it: forward voltage x the fuse's current); under 10 %
+   there is a warning naming them (lib/boardheat).
  - rating_unrated (warning): a part with no rating to check a connected
    pin against - no extraction, no row that names or classes the pin, or a
    relative bound whose reference supply has no known voltage. One per
@@ -2106,7 +2110,8 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
     before_fuses = dict(checked_by_ref)
     fuse_facts = fuse_findings(board, bom_by_lcsc, volts, vsrc, currents,
                                amb, emit, checked_by_ref, unrated_passives,
-                               exts, part_loads)
+                               exts, part_loads,
+                               NeighbourHeat(pcb, constraints))
     fuse_tier = {f["ref"]: ("datasheet" if f.get("rated_v_from") and
                             f["rated_a"] is None else "distributor")
                  for f in fuse_facts}
@@ -3737,11 +3742,87 @@ def declared_loads(constraints: dict | None) -> dict[tuple[str, str], float]:
     return out
 
 
+VF_ATTR_RE = re.compile(r"forward.*volt|volt.*forward|\bvf\b", re.I)
+NEIGHBOUR_NAMED_C = 1.0     # a neighbour adding less isn't named
+
+
+def _series_diodes(ref: str, board: list[dict], bom_by_lcsc: dict,
+                   volts: dict) -> dict[str, float]:
+    """{diode: forward volts} for the plain diodes in series with a fuse: the
+    net between them holds nothing else that takes a steady current (a
+    capacitor, a test point and a clamp may hang there), so the fuse's
+    current is the diode's. The volts are its parts.json forward voltage; a
+    diode without one is left out."""
+    on: dict[str, set[str]] = {}
+    for b in board:
+        for n in set(b["pads"].values()):
+            on.setdefault(n, set()).add(b["ref"])
+    by_ref = {b["ref"]: b for b in board}
+
+    def idle(r: str) -> bool:
+        return bool(re.match(r"^(?:C|TP)\d", r)) or (
+            bool(re.match(r"^D\d", r)) and
+            clamp_kind(bom_by_lcsc.get(by_ref[r]["lcsc"]))[0] is not None)
+
+    out = {}
+    for n in set(by_ref[ref]["pads"].values()):
+        rest = [r for r in on[n] - {ref} if not idle(r)]
+        if len(rest) != 1 or not re.match(r"^D\d", rest[0]):
+            continue
+        d = by_ref[rest[0]]
+        nets = set(d["pads"].values())
+        m = re.search(r"(\d*\.?\d+)\s*(m?)V", _attr(
+            bom_by_lcsc.get(d["lcsc"]), VF_ATTR_RE) or "")
+        if m and len(nets) == 2 and not any(volts.get(x) == 0 for x in nets):
+            out[d["ref"]] = float(m.group(1)) * (1e-3 if m.group(2) else 1)
+    return out
+
+
+class NeighbourHeat:
+    """What warms a part beyond the board's air: the losses constraints
+    `thermal` states (an entry with a heatsink or forced air is left out: the
+    board doesn't carry its heat), and the diode in series with it. The heat
+    goes through the board's copper (lib/boardheat), worked out only when a
+    fuse asks. `skipped` says why it could not be."""
+
+    def __init__(self, pcb: Path, constraints: dict | None):
+        self.pcb, self.skipped = pcb, None
+        self._board = None
+        self.watts = {}
+        for e in (constraints or {}).get("thermal") or []:
+            w = e.get("power_w")
+            if e.get("ref") and isinstance(w, (int, float)) and \
+                    not isinstance(w, bool):
+                self.watts[e["ref"]] = 0.0 if e.get("heatsink") or \
+                    e.get("airflow_m_s") else float(w)
+
+    def rises(self, ref: str, extra_w: dict[str, float]) -> dict[str, dict]:
+        """{source: {w, rise_c}} at `ref`; a thermal entry's watts win over
+        `extra_w`."""
+        w = {r: x for r, x in {**extra_w, **self.watts}.items()
+             if x > 0 and r != ref}
+        if not w or self.skipped:
+            return {}
+        try:
+            if self._board is None:
+                import boardheat
+                import geom
+                self._board = boardheat.BoardHeat(
+                    geom.fresh_board(self.pcb)[0])
+            per = self._board.per_watt(ref, w)
+        except Exception as exc:  # noqa: BLE001 - the air's verdict stands
+            self.skipped = f"{type(exc).__name__}: {str(exc)[:120]}"
+            return {}
+        return {r: {"w": round(w[r], 3), "rise_c": round(per[r] * w[r], 1)}
+                for r in sorted(per, key=lambda r: -per[r] * w[r])}
+
+
 def fuse_findings(board: list[dict], bom_by_lcsc: dict, volts: dict,
                   vsrc: dict, currents: dict, amb: dict, emit,
                   checked: dict, unrated_passives: list[str],
                   exts: dict | None = None,
-                  part_loads: dict | None = None) -> list[dict]:
+                  part_loads: dict | None = None,
+                  heat: NeighbourHeat | None = None) -> list[dict]:
     """Fuses and PPTCs (F*, or a parts.json hold-current attribute) at the
     board's ambient (R-RAT-3, R-RAT-4). The current is the larger of its two
     nets' figures: the fuse's own power[].loads entry on that net when there
@@ -3752,7 +3833,10 @@ def fuse_findings(board: list[dict], bom_by_lcsc: dict, volts: dict,
       fuse: I_op over 0.75 x k_T x I_rated warns (it ages open), over
             k_T x I_rated is an error;
       PPTC: Ihold(T) = Ihold x the typical derating table, under I_op is an
-            error (it trips in normal running), under 1.1 x I_op warns;
+            error (it trips in normal running), under 1.1 x I_op warns.
+            One that clears both in the board's air is judged again at the
+            air plus what its neighbours' heat adds (`heat`): under
+            1.1 x I_op there warns;
       either: a voltage rating (Vmax) under the rail is an error.
     With no Vmax attribute, the extraction's voltage row (board or library)
     gives it."""
@@ -3821,6 +3905,34 @@ def fuse_findings(board: list[dict], bom_by_lcsc: dict, volts: dict,
                     emit("rating_over_current", "warning", ref, net,
                          why + ": under the 10 % hold margin", limit_a=hold,
                          current_a=iop, ambient_c=t)
+                elif heat is not None and (near := heat.rises(ref, {
+                        d: vf * iop for d, vf in _series_diodes(
+                            ref, board, bom_by_lcsc, volts).items()})):
+                    warm = round(t + sum(x["rise_c"] for x in near.values()),
+                                 1)
+                    k = engcalc.pptc_hold_factor(warm)
+                    hold = irated * k
+                    fact.update(heat_from=near, warmed_c=warm,
+                                hold_warmed_a=round(hold, 4))
+                    if iop * engcalc.PPTC_MARGIN > hold + EPS:
+                        named = [r for r in near if near[r]["rise_c"] >=
+                                 NEIGHBOUR_NAMED_C] or list(near)[:1]
+                        emit("rating_over_current", "warning", ref, net,
+                             f"{ref} (PPTC) holds {_fmt(irated)} A at 23 C, "
+                             f"but about {_fmt(hold)} A at the {warm:.0f} C "
+                             "its neighbours give it: " + ", ".join(
+                                 f"{r} adds {near[r]['rise_c']:.0f} C "
+                                 f"({near[r]['w']:.1g} W)" for r in named)
+                             + f" to air at {_fmt(t)} C ({amb['src']}), "
+                             f"against {_fmt(iop)} A on {ifrom}: "
+                             + ("it can trip in normal running"
+                                if iop > hold + EPS else
+                                "under the 10 % hold margin")
+                             + ". Worked out through the board's copper, "
+                             "not measured", limit_a=hold, current_a=iop,
+                             ambient_c=warm, heat_from=near)
+                if heat is not None and heat.skipped:
+                    fact["heat_not_judged"] = heat.skipped
             else:
                 k = engcalc.fuse_rerate(t)
                 cap = irated * k
