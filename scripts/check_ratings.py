@@ -243,6 +243,13 @@ Findings (kind = violation `kind`, remediations under reference/remediations/):
    `gate_r_min`. Facts `gate_resistance` lists each output judged; a driver
    with no such field, or an output that can't be followed to a gate, is
    named in not_judged.
+ - coff_never_trips (error): with the FET across its LEDs on, the resistors on
+   a constant-off-time LED driver's timing pin leave it under the voltage it
+   trips at, so each off-time runs to the driver's longest (#1595). The trip
+   voltage is the extraction's `off_timer`; resistors at their tolerance,
+   supplies at their lowest. Facts `off_timers` lists each pin judged, with
+   `ok` null when no FET shorts the output; a network that can't be followed
+   is named in not_judged.
  - value_below_minimum (error): a parts.json row's `value_min` is over the
    part's value less its tolerance (#1595). Facts `value_minimums` lists each
    part judged; one with no value to read is named in not_judged.
@@ -2152,6 +2159,8 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
     uvlo_facts = driver_uvlo_findings(board, bom_by_lcsc, exts, volts, vsrc,
                                       netfns, constraints, emit)
     gate_facts = gate_r_findings(board, bom_by_lcsc, exts, volts, emit)
+    coff_facts = coff_findings(board, bom_by_lcsc, exts, netfns, volts, vsrc,
+                               constraints, emit)
     vmin_facts = value_min_findings(board, bom_rows, emit)
     lane_facts = lane_rate_findings(on_board, exts, volts, constraints, emit)
     harness_facts = harness_short_findings(
@@ -2265,7 +2274,8 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
              + no_volts_lines(need_volts, no_volts)
              + clamp_not_judged + fb_ctx["not_judged"] + ldo_not_judged
              + uvlo_facts["not_judged"]
-             + gate_facts["not_judged"] + vmin_facts["not_judged"]
+             + gate_facts["not_judged"] + coff_facts["not_judged"]
+             + vmin_facts["not_judged"]
              + lane_facts["not_judged"] + harness_facts["not_judged"]
              + [no_row[r] for r in sorted(no_row)],
              "lines_needing_volts": need_volts,
@@ -2275,6 +2285,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
              "operating_range": temp_facts,
              "driver_uvlo": uvlo_facts["judged"],
              "gate_resistance": gate_facts["judged"],
+             "off_timers": coff_facts["judged"],
              "value_minimums": vmin_facts["judged"],
              "connector_lanes": lane_facts["judged"],
              "harness_shorts": harness_facts["judged"],
@@ -4508,6 +4519,248 @@ def gate_r_findings(board: list[dict], bom_by_lcsc: dict, exts: dict,
                  f"for at least {_fmt(floor)} ohm ({src})",
                  pin=f"{ref}.{pin['pin']}", ohms=round(ohms, 4),
                  limit_ohm=floor, parts=path["parts"], rating=src)
+    return {"judged": judged, "not_judged": skipped}
+
+
+# the pin that times a constant-off-time driver's off-time with an outside RC
+COFF_PIN_RE = re.compile(r"^C_?OFF\d*$", re.I)
+COFF_FIELD = ("add `off_timer` ({pins, trip_max_v, supply_pins, supply_min_v, "
+              "source}) to its extraction, or an empty list when the pin has no "
+              "trip voltage")
+
+
+def shorted_nets(board: list[dict], exts: dict) -> tuple[dict, dict]:
+    """({net: ref} of the nets a fitted FET shorts to ground when it is on,
+    {net: [ref]} of the fitted transistors whose gate pin nothing names). A net
+    tie, a bead or a 0 ohm link carries the short on."""
+    _, _, unread = fet_gate_nets(board, exts)
+    got: dict[str, str] = {}
+    for b in board:
+        if _is_dnp(b) or not GATE_FET_REF_RE.match(b["ref"]):
+            continue
+        names = {**b.get("fns", {}), **{
+            str(p["pin"]): str(p["name"])
+            for p in (exts.get(b["lcsc"]) or {}).get("pinout") or []}}
+        if not any(GATE_PIN_RE.match(names.get(p, "")) for p in b["pads"]):
+            continue
+        ends = {n for p, n in b["pads"].items()
+                if not GATE_PIN_RE.match(names.get(p, ""))}
+        hot = [n for n in ends if not is_ground(n)]
+        if len(hot) == 1 and len(ends) > 1:
+            got.setdefault(hot[0], b["ref"])
+    links = [list(b["pads"].values()) for b in board
+             if not _is_dnp(b) and len(b["pads"]) == 2 and _zero_ohm(b)]
+    todo = list(got)
+    while todo:
+        net = todo.pop()
+        for pair in links:
+            for far in (pair if net in pair else ()):
+                if far not in got and not is_ground(far):
+                    got[far] = got[net]
+                    todo.append(far)
+    return got, unread
+
+
+def _zero_ohm(b: dict) -> bool:
+    """A net tie, a ferrite bead or a 0 ohm link: one node at DC."""
+    kind = _fb_kind(b)
+    return bool(kind == "tie" or re.match(r"^FB\d", b["ref"])
+                or kind == "res" and _ohms(b["value"]) == 0)
+
+
+def coff_branches(start: str, own: dict, board: list[dict],
+                  bom_by_lcsc: dict, exts: dict, netfns: dict, level
+                  ) -> tuple[list[dict], list[str], set[str]]:
+    """Each way DC gets on or off an off-time pin's net: resistors, links and
+    diodes in a row, up to a net level(net) gives volts for. -> (branches
+    {net, volts, how, shorted, lo, hi (ohms), dirs (+1 a diode that conducts
+    toward the pin, -1 away), parts}, [why one can't be followed], the nets
+    walked)."""
+    on: dict[str, list[dict]] = {}
+    for b in board:
+        # one net on every pad is a test point; a capacitor is open at DC
+        if b is own or _is_dnp(b) or len(set(b["pads"].values())) < 2 \
+                or _fb_kind(b) == "cap":
+            continue
+        for n in set(b["pads"].values()):
+            on.setdefault(n, []).append(b)
+    ctx = {"bom_by_lcsc": bom_by_lcsc}
+    out, lost, seen = [], [], {start}
+    for first in on.get(start, []):
+        net, b, lo, hi, dirs, parts = start, first, 0.0, 0.0, [], []
+        while True:
+            ref = b["ref"]
+            if len(b["pads"]) != 2:
+                lost.append(f"what {ref} does on {net} is not known")
+                break
+            if _zero_ohm(b):
+                pass
+            elif _fb_kind(b) == "res":
+                ohm = _ohms(b["value"])
+                if ohm is None:
+                    lost.append(f"no value to read on {ref}")
+                    break
+                tol = _r_tol(b, ctx)
+                lo, hi = lo + ohm * (1 - tol), hi + ohm * (1 + tol)
+            elif re.match(r"^D\d", ref) and \
+                    clamp_kind(bom_by_lcsc.get(b["lcsc"]))[0] is None and \
+                    (dio := diode_pads(b, exts.get(b["lcsc"]), netfns)):
+                dirs.append(1 if b["pads"][dio["k"]] == net else -1)
+            else:
+                lost.append(f"what {ref} does on {net} is not known")
+                break
+            parts.append(ref)
+            net = next(n for n in b["pads"].values() if n != net)
+            seen.add(net)
+            end = level(net)
+            if end:
+                out.append({"net": net, **end, "lo": lo, "hi": hi,
+                            "dirs": dirs, "parts": parts})
+                break
+            past = [x for x in on.get(net, []) if x is not b]
+            if not past:
+                break               # goes nowhere: no current
+            if len(past) > 1 or past[0]["ref"] in parts:
+                lost.append(f"what {net} sits at is not known")
+                break
+            b = past[0]
+    return out, lost, seen
+
+
+def _branch_amps(br: dict, v: float) -> float:
+    """Current one branch puts into a pin held at v, on the tolerance corner
+    that keeps the pin low."""
+    amps = br["volts"] - v
+    if br["dirs"]:
+        drop = DIODE_DROP_V * len(br["dirs"])
+        if len(set(br["dirs"])) > 1:
+            return 0.0
+        amps = max(0.0, amps - drop) if br["dirs"][0] > 0 else \
+            min(0.0, amps + drop)
+    return amps / max(br["hi"] if amps > 0 else br["lo"], 1e-3)
+
+
+def coff_settles(branches: list[dict]) -> float:
+    """The lowest volts at which the branches stop charging the pin."""
+    lo, hi = 0.0, max([0.0, *(br["volts"] for br in branches)])
+
+    def amps(v):
+        return sum(_branch_amps(br, v) for br in branches)
+
+    if amps(lo) <= 0:
+        return 0.0
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if amps(mid) > 0 else (lo, mid)
+    return hi
+
+
+def coff_findings(board: list[dict], bom_by_lcsc: dict, exts: dict,
+                  netfns: dict, volts: dict, vsrc: dict,
+                  constraints: dict | None, emit) -> dict:
+    """coff_never_trips (#1595): the resistors that charge a constant-off-time
+    driver's timing pin leave it under its trip voltage while a FET shorts the
+    LEDs out. The usual resistor runs from the LED output, which is then at
+    0 V: only a second one from a supply can charge the pin."""
+    judged, skipped = [], []
+    shorts, unread = None, {}
+    for b in sorted(board, key=lambda x: x["ref"]):
+        ref, ext = b["ref"], exts.get(b["lcsc"])
+        rows = (ext or {}).get("off_timer")
+        pinout = (ext or {}).get("pinout") or []
+        names = {**netfns.get(ref, {}),
+                 **{str(p["pin"]): str(p["name"]) for p in pinout}}
+        if _is_dnp(b) or len(b["pads"]) < 4 or not (rows or any(
+                COFF_PIN_RE.match(names.get(p, "")) for p in b["pads"])):
+            continue
+        say = f"{ref} ({b['mpn'] or b['value'] or b['lcsc']}): off-time pin " \
+              "not judged: "
+        if ext is None:
+            skipped.append(say + "no datasheet extraction")
+            continue
+        if rows is None:
+            skipped.append(f"{say}no trip voltage read; {COFF_FIELD}")
+            continue
+        if shorts is None:
+            shorts, unread = shorted_nets(board, exts)
+        idx = pin_index(pinout)
+
+        def pads_of(want):
+            return [p for n in want for p in idx.get(str(n).upper())
+                    or ref_hits(n, idx, pinout) if p["pin"] in b["pads"]]
+
+        for row in rows:
+            feeds = {b["pads"][p["pin"]] for p in
+                     pads_of(row.get("supply_pins") or [])}
+
+            def level(net):
+                if is_ground(net):
+                    return {"volts": 0.0, "how": "ground", "shorted": False}
+                if net in feeds and "supply_min_v" in row:
+                    return {"volts": float(row["supply_min_v"]),
+                            "how": f"{ref}'s own supply at its lowest",
+                            "shorted": False}
+                if net in shorts:
+                    return {"volts": 0.0, "how": f"{shorts[net]} on",
+                            "shorted": True}
+                got = _supply_minimum(net, board, volts, vsrc, netfns, exts,
+                                      constraints)
+                return got and {"volts": got[0], "how": got[1] if got[2] else
+                                f"{got[1]}, no lowest voltage stated",
+                                "shorted": False}
+
+            pins = pads_of(row["pins"])
+            if not pins:
+                skipped.append(f"{say}its trip voltage is on "
+                               f"{', '.join(row['pins'])}, which no pad on the "
+                               "board is")
+            for pin in pins:
+                net = b["pads"][pin["pin"]]
+                name = f"{pin['name']} on {net}"
+                ways, lost, seen = coff_branches(
+                    net, b, board, bom_by_lcsc, exts, netfns, level)
+                fets = sorted({r for n in seen for r in unread.get(n, [])})
+                if fets:
+                    skipped.append(f"{say}{name}: which pin of "
+                                   f"{', '.join(fets)} is the gate is not "
+                                   "known (no extraction)")
+                    continue
+                short = [w for w in ways if w["shorted"]]
+                trip = float(row["trip_max_v"])
+                fact = {"ref": ref, "pin": pin["name"], "net": net,
+                        "trip_max_v": trip, "settles_v": None, "ok": None,
+                        "from": [{"net": w["net"], "volts": w["volts"],
+                                  "how": w["how"], "parts": w["parts"]}
+                                 for w in ways]}
+                if not short:
+                    judged.append({**fact, "why": "no FET found that shorts "
+                                                  "the net its resistor is on"})
+                    continue
+                if lost:
+                    skipped.append(f"{say}{name}: {'; '.join(lost)}")
+                    continue
+                v = coff_settles(ways)
+                ok = v > trip + EPS
+                judged.append({**fact, "settles_v": round(v, 4), "ok": ok})
+                if ok:
+                    continue
+                src = row.get("source") or "extraction off_timer"
+                fed = [w for w in ways if _branch_amps(w, 0.0) > 0]
+                what = "nothing else charges the pin" if not fed else \
+                    "; ".join(f"{', '.join(w['parts'])} from {w['net']} "
+                              f"({_fmt(w['volts'])} V, {w['how']})"
+                              for w in fed) + " is too weak against it"
+                emit("coff_never_trips", "error", ref, net,
+                     f"{ref}.{pin['pin']} ({pin['name']}, {net}) gets no higher "
+                     f"than {_fmt(v)} V while {shorts[short[0]['net']]} shorts "
+                     f"{short[0]['net']} to ground through "
+                     f"{', '.join(short[0]['parts'])}, and trips at up to "
+                     f"{_fmt(trip)} V ({src}): {what}. Every off-time runs to "
+                     "the driver's longest, so ripple is not held and dimming "
+                     "is not linear", pin=f"{ref}.{pin['pin']}",
+                     settles_v=round(v, 4), limit_v=trip,
+                     parts=sorted({p for w in ways for p in w["parts"]}),
+                     rating=src)
     return {"judged": judged, "not_judged": skipped}
 
 

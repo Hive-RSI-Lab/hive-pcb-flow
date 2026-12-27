@@ -111,7 +111,7 @@ FIXER_HINTS = {
     "ldo_reverse_path": "schematic",
     "driver_uvlo_margin": "schematic",
     "gate_r_below_floor": "schematic", "value_below_minimum": "parts",
-    "harness_short_unprotected": "schematic",
+    "harness_short_unprotected": "schematic", "coff_never_trips": "schematic",
     "connector_rate_low": "parts", "connector_rate_unread": "parts",
     "reset_threshold_in_range": "schematic",
     # sim gate (sim_run.py) - a failed bound is a schematic-value defect;

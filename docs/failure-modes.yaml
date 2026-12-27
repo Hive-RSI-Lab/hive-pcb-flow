@@ -965,6 +965,23 @@ modes:
   sources:
   - review-2 AUDIO-4
   - review-2 DIGITAL-14
+- id: RATE-28
+  category: RATE
+  mode: LED driver's off-timer never trips while a FET shorts the LEDs
+  shows: each off-time runs to the driver's longest; ripple grows, dimming isn't linear
+  catch: the off-time pin's DC level with the output shorted vs its trip voltage
+  coverage:
+    script: check_ratings
+    rule: coff_never_trips
+    level: L2
+  target_level: L2
+  gap: a driver whose extraction has no `off_timer`, and a zener, LED or 3-pad
+    part on the pin's net, are in not_judged; the shorting FET's own drop isn't
+    counted (T#1595)
+  hit_on:
+  - lumina-par
+  sources:
+  - B:PCB-0005-A
 - id: PI-01
   category: PI
   mode: Missing HF decoupling on an IC supply pin

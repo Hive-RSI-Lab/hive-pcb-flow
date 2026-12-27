@@ -131,6 +131,13 @@ venv python; JSON out, exit 0/1/2. Keep output ASCII.
   if fitted. A value from an example circuit is not a minimum. The datasheet
   states none: write an empty list. check_ratings holds the board's gate
   resistors, in parallel, against it.
+- off_timer (constant-off-time LED drivers and bucks: a COFF pin with an outside
+  resistor and capacitor): {pins, trip_max_v, supply_pins, supply_min_v,
+  source}. trip_max_v is the off-time threshold's max column, never the
+  typical. When the driver has a supply output of its own (VCC) measured to
+  ground, name it in supply_pins with its table minimum in supply_min_v; leave
+  both out when it is measured from VIN. No such threshold: write an empty
+  list. check_ratings holds the board's resistors against it.
 - lane_rating (connectors that carry a serial link: SFP, QSFP, OSFP, PCIe,
   USB-C, board-to-board, backplane): {rated_gbps_per_lane, rated_gbd,
   modulation nrz|pam4, source page}. One lane's rate, never the port's total

@@ -475,6 +475,30 @@ DATASHEET_SCHEMA: dict = {
                 },
             },
         },
+        # check_ratings coff_never_trips: the pin whose outside RC times a
+        # constant-off-time driver, the highest voltage it trips at, and the
+        # lowest volts of the driver's own supply pin a resistor may charge it
+        # from (measured to the same ground). An empty list: the pin has none.
+        "off_timer": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["pins", "trip_max_v"],
+                "additionalProperties": False,
+                "dependentRequired": {"supply_pins": ["supply_min_v"],
+                                      "supply_min_v": ["supply_pins"]},
+                "properties": {
+                    "pins": {"type": "array", "items": {"type": "string"},
+                             "minItems": 1},
+                    "trip_max_v": {"type": "number", "exclusiveMinimum": 0},
+                    "supply_pins": {"type": "array",
+                                    "items": {"type": "string"},
+                                    "minItems": 1},
+                    "supply_min_v": {"type": "number", "exclusiveMinimum": 0},
+                    "source": {"type": "string"},
+                },
+            },
+        },
         # check_ratings connector_rate_low: what a connector is rated to carry
         # on ONE lane, never the port's total (a 400G port of 8 lanes is 50).
         # rated_gbd: the symbol rate; a "56G" PAM4 part is 28 GBd.
@@ -1554,7 +1578,8 @@ def do_implications(args) -> tuple[dict, int]:
 # while the page and revision in front can't stand in for the number.
 _QUOTE_FROM = re.compile(r"(?<!\w)['\"\u2018\u201c](?=\S).*", re.S)
 _LIMIT_FIELDS = {"pin_ratings": ("min", "max"), "uvlo": ("rising_max_v",),
-                 "gate_r_min": ("min_ohm",)}
+                 "gate_r_min": ("min_ohm",),
+                 "off_timer": ("trip_max_v", "supply_min_v")}
 _LIMIT_UNITS = {"voltage": "V", "current": "A", "power": "W"}
 _TABLE_UNITS = {"gate_r_min": "(?:\u03a9|[Oo]hms?)"}
 
