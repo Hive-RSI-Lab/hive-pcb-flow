@@ -138,6 +138,7 @@ import board_init  # noqa: E402  (parse_netlist - the P5 netlist reader)
 import checklib  # noqa: E402
 import env  # noqa: E402
 import fplib  # noqa: E402
+import fpwaivers  # noqa: E402
 import geom  # noqa: E402
 import kc  # noqa: E402
 import netconn  # noqa: E402
@@ -1620,6 +1621,21 @@ def _unconnected_count(report: dict) -> int:
                if (v.get("source") or "") == "unconnected")
 
 
+def _new_waivers(pcb: Path) -> list[str]:
+    """rules_gen writes a footprint waiver (#813) only for a part on its
+    board, so a part added after it brings its own. The waivers the board's
+    .kicad_dru lacks, now written into it; every other rule stays."""
+    dru = pcb.with_suffix(".kicad_dru")
+    libs = [p["lib"] for p in geom.BoardGeom.from_file(pcb).placements]
+    have = {name for _, _, name in fpwaivers._blocks(
+        dru.read_text(encoding="utf-8"))} if dru.is_file() else set()
+    new = [r["name"] for r in fpwaivers.rules(footprints=libs)
+           if r["name"] not in have]
+    if new:
+        board_init.write_waivers(dru, libs)
+    return new
+
+
 def apply_update(pcb: Path, plan: dict, resolved: dict, orphans: dict,
                  comps: list[dict], netmap: dict, fp_paths: list[Path],
                  warnings: list[str]) -> dict:
@@ -1691,6 +1707,8 @@ def apply_update(pcb: Path, plan: dict, resolved: dict, orphans: dict,
                 raise CheckError("post-apply verify failed (rolled back): "
                                  + "; ".join(problems[:10]))
 
+            waivers = _new_waivers(staged) if adds else []
+
             refilled = False
             if list(before_bg.zones_of()):
                 drc_after = kc.run_drc(cli, staged, refill=True,
@@ -1716,6 +1734,9 @@ def apply_update(pcb: Path, plan: dict, resolved: dict, orphans: dict,
                     f"orphan surgery left NEW dangling copper (DRC dangling "
                     f"{d_before} -> {d_after}) - rolled back")
 
+            if waivers:
+                os.replace(staged.with_suffix(".kicad_dru"),
+                           pcb.with_suffix(".kicad_dru"))
             os.replace(staged, pcb)
             break
         finally:
@@ -1740,6 +1761,7 @@ def apply_update(pcb: Path, plan: dict, resolved: dict, orphans: dict,
                                           "removed_texts", "absent_uuids")
                    if k in result},
         "refilled": refilled,
+        "footprint_waivers": waivers,
         "ripped": {"tracks": len(orphans["tracks"]),
                    "vias": len(orphans["vias"]), "rounds": attempt + 1},
         "drc": {

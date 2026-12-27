@@ -12,7 +12,9 @@ real geometry, and DRC runs there. Kinds:
   rule_cannot_fire    (warning) a rule gave no hit: its condition matches
                       nothing it tests on this board,
                       or a later rule overrides it, so a clean DRC says
-                      nothing about it
+                      nothing about it. Not said of a floor with no
+                      condition whose later rules all ask as much or more:
+                      its entry in `rules` names them in covered_by
   rules_file_ignored  (error) KiCad drops the whole file on a value its
                       parser rejects (#1273), so DRC checks none of it
 Every rule, with its hit count and the kinds of item it hit, is in the
@@ -91,7 +93,9 @@ def run(argv=None):
         raise checklib.CheckError(f"drc-probe failed: {probe.get('error')}")
     viols = [_row(r) for r in probe.get("violations", [])]
     rules = [{"rule": r["rule"], "hits": r["hits"],
-              "kinds": r.get("kinds") or {}, "run": r.get("run")}
+              "kinds": r.get("kinds") or {}, "run": r.get("run"),
+              **({"covered_by": r["covered_by"]} if r.get("covered_by")
+                 else {})}
              for r in probe.get("rules", [])]
     return checklib.report(
         SCRIPT, pcb, viols, rules=rules, runs=probe.get("runs", []),

@@ -74,7 +74,9 @@ def test_dead_rule_row_is_a_warning_the_scorer_matches(monkeypatch, tmp_path):
                 "rules": [{"rule": "live", "hits": 3, "kinds": {"Track": 3},
                            "run": 1},
                           {"rule": "dead", "hits": 0, "kinds": {},
-                           "run": None}],
+                           "run": None},
+                          {"rule": "floor", "hits": 0, "kinds": {},
+                           "covered_by": ["live"]}],
                 "violations": [{
                     "check": "rule_cannot_fire", "severity": "warning",
                     "pos": None, "layer": None, "net": None, "refs": [],
@@ -89,7 +91,9 @@ def test_dead_rule_row_is_a_warning_the_scorer_matches(monkeypatch, tmp_path):
     assert (v["check"], v["source"], v["kind"], v["rule"], v["severity"]) == (
         cdp.SCRIPT, cdp.SCRIPT, "rule_cannot_fire", "dead", "warning")
     assert [(r["rule"], r["hits"]) for r in rep["rules"]] == [
-        ("live", 3), ("dead", 0)]
+        ("live", 3), ("dead", 0), ("floor", 0)]
+    assert [r.get("covered_by") for r in rep["rules"]] == [
+        None, None, ["live"]]
 
 
 def test_a_probe_error_is_a_check_error(monkeypatch, tmp_path):

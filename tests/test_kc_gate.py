@@ -391,6 +391,55 @@ def test_drc_probe_reruns_past_kicads_report_cap(monkeypatch, tmp_path):
     assert rep["runs"][0]["checks_at_cap"] == ["track_width"]
 
 
+def test_drc_probe_takes_a_floor_its_stricter_later_rules_cover(monkeypatch,
+                                                                tmp_path):
+    """The fab's 0.1 mm floor has no condition and a later 0.2 mm rule
+    applies everywhere, so KiCad never names the floor. Whatever a later rule
+    takes is held to more than the floor, so nothing gets past it: covered,
+    not dead. Any later rule that asks less brings the warning back."""
+    def fake(cli, args, pcb):
+        dru = pcb.with_suffix(".kicad_dru").read_text("utf-8")
+        hit = '"wide" (constraint clearance (min 1.2mm))' in dru
+        return {"violations": [{
+            "type": "clearance", "severity": "error",
+            "description": "Clearance violation (rule 'wide' clearance "
+                           "1.2000 mm; actual 0.3000 mm)",
+            "items": []}] if hit else []}
+    monkeypatch.setattr(kc, "_run_json_report", fake)
+    board = tmp_path / "b.kicad_pcb"
+    board.write_text("(kicad_pcb)\n", encoding="utf-8")
+    floor = '(rule "floor" (constraint clearance (min 0.1mm)))\n'
+    wide = '(rule "wide" (constraint clearance (min 0.2mm)))\n'
+
+    def dead(*forms):
+        (tmp_path / "b.kicad_dru").write_text(
+            "(version 1)\n" + "".join(forms), encoding="utf-8")
+        rep = kc.run_drc_probe(Path("kicad-cli"), board)
+        return ([v["msg"].split('"')[1] for v in rep["violations"]],
+                {r["rule"]: r.get("covered_by") for r in rep["rules"]})
+    assert dead(floor, wide) == ([], {"floor": ["wide"], "wide": None})
+    # a condition on the floor: it may match nothing, so it stays reported
+    on_vin = floor.replace("mm)))", "mm)) (condition \"A.NetName == 'VIN'\"))")
+    assert dead(on_vin, wide)[0] == ["floor"]
+    # the same for a floor on one layer
+    assert dead(floor.replace('"floor"', '"floor" (layer "F.Cu")'),
+                wide)[0] == ["floor"]
+    # a later rule asks less, asks nothing, or reports nothing
+    for loose in ('(rule "loose" (constraint clearance (min 0.05mm)))\n',
+                  '(rule "loose" (constraint clearance (opt 0.3mm)))\n',
+                  '(rule "loose" (severity ignore) (constraint clearance '
+                  '(min 0.2mm)))\n',
+                  '(rule "loose" (severity warning) (constraint clearance '
+                  '(min 0.2mm)))\n'):
+        assert "floor" in dead(floor, wide, loose)[0], loose
+    # nothing after it fired, or the stricter rule comes first
+    assert "floor" in dead(floor, wide.replace("0.2mm", "0.3mm"))[0]
+    assert dead(wide, floor)[0] == ["floor"]
+    # a second constraint nothing later covers
+    assert dead(floor.replace("mm)))", "mm)) (constraint hole_clearance "
+                              "(min 0.1mm)))"), wide)[0] == ["floor"]
+
+
 def test_drc_probe_widens_the_gap_for_nets_that_sit_apart(monkeypatch,
                                                          tmp_path):
     """A clearance rule between two nets 2 mm apart gets no hit at +1 mm,

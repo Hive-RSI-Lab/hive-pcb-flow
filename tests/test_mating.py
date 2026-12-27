@@ -987,6 +987,29 @@ def test_kf128_funnels_are_plus_y_and_its_test_slots_are_the_back(tmp_path):
     assert (facts[0]["mouth_from"], facts[0]["mouth"]) == ("override", "-y")
 
 
+UCON_PADS = "".join(
+    _pad(n, x, 0, 2.4, 2.4, "thru_hole circle", '"*.Cu" "*.Mask"')
+    for n, x in (("1", 0), ("2", 3.5)))
+
+
+def test_4ucon_horizontal_terminal_takes_its_wire_at_plus_y(tmp_path):
+    """KiCad's own 3.5 mm terminal had no family row, so a board with four of
+    them was told nobody knew which way they face."""
+    def at(angle):
+        return _fp("J1", "TerminalBlock_4UCON_1x02_P3.50mm_Horizontal", 20,
+                   4.0, angle, UCON_PADS, (-2.25, -3.9, 5.75, 4.1))
+    # board top edge at y 0: rot 0 turns the openings (+y) into the board
+    out, facts = _run(_board(tmp_path, at(0)))
+    assert "mating_faces_inward" in {v["kind"] for v in out}
+    assert (facts[0]["family"], facts[0]["mouth"]) == \
+        ("screw_terminal_side", "+y")
+    front = tmp_path / "front"
+    front.mkdir()
+    out, facts = _run(_board(front, at(180)))
+    assert out == []
+    assert (facts[0]["mouth_from"], facts[0]["mouth"]) == ("override", "-y")
+
+
 def test_a_terminal_the_layout_table_turns_is_judged_here_too():
     """layoutimpl.WIRE_ENTRY_FAMILIES has known KF128 opens to +Y since July;
     this table did not, and a board went by on it."""
