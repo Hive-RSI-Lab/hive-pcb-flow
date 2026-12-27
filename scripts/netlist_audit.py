@@ -7692,19 +7692,20 @@ def audit(parsed: dict, constraints: dict,
               f"{hit['reader'][0]}.{hit['reader'][1]}"])
 
     # 64. an STM32's analog nets and serial blocks (lib/periph_pins.py)
-    pp_mcus = 0
+    pp_mcus, pp_hits = 0, []
     if symdir:
         import periph_pins  # noqa: PLC0415
-        for hit in periph_pins.findings(
-                nets, comps, comp_pins, fb_h, str(symdir),
-                constraints.get("pin_modes")):
-            if "checked" in hit:
-                pp_mcus = hit["checked"]
-                continue
-            v("warning", hit["kind"], hit["net"], [hit["ref"]],
-              periph_pins.message(hit, comps[hit["ref"]].get("value")),
-              at=[f"{hit['ref']}.{r[0]}" for r in hit["rows"]]
-              if "rows" in hit else [f"{hit['ref']}.{hit['pin']}"])
+        *pp_hits, last = periph_pins.findings(
+            nets, comps, comp_pins, fb_h, str(symdir),
+            constraints.get("pin_modes"))
+        pp_mcus = last["checked"]
+    for kind in ("mcu_adc_channel", "mcu_periph_split", "mcu_periph_clash"):
+        for hit in pp_hits:
+            if hit["kind"] == kind:
+                pins = [r[0] for r in hit.get("rows") or [(hit.get("pin"),)]]
+                v("warning", kind, hit["net"], [hit["ref"]],
+                  periph_pins.message(hit, comps[hit["ref"]].get("value")),
+                  at=[f"{hit['ref']}.{p}" for p in pins])
 
     facts = {
         "nets": len(nets),
