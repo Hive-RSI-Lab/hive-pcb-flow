@@ -2313,6 +2313,34 @@ modes:
   hit_on: []
   sources:
   - tests/golden/manifest.d/netlist_audit_prelayout.yaml
+- id: ANA-20
+  category: ANA
+  mode: No capacitor on a microcontroller's reset pin
+  shows: the board resets when a cable is touched or a motor starts
+  catch: put 100 nF from the reset pin to ground
+  coverage:
+    script: netlist_audit
+    rule: reset_cap_missing
+    level: L2
+  target_level: L2
+  gap: warns only; the families it knows are STM32 and its copies, and SAM
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
+- id: ANA-21
+  category: ANA
+  mode: An encoder or Hall line from a connector has no pull-up
+  shows: the count changes with the sensor unplugged
+  catch: fit a resistor to the reading chip's supply
+  coverage:
+    script: netlist_audit
+    rule: offboard_input_floating
+    level: L2
+  target_level: L2
+  gap: warns only; goes by ENC, QEI, HALL or TACH in the net's or pin's name
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: FAB-01
   category: FAB
   mode: Track width or spacing below fab minimum
@@ -3140,6 +3168,20 @@ modes:
   hit_on: []
   sources:
   - '[10]'
+- id: DFA-27
+  category: DFA
+  mode: A polarized capacitor drawn with the plain symbol
+  shows: the capacitor is fitted backwards and fails
+  catch: draw it with C_Polarized
+  coverage:
+    script: netlist_audit
+    rule: polar_cap_symbol
+    level: L2
+  target_level: L2
+  gap: warns only; needs the value, part number or footprint to say what kind it is, and doesn't judge a maker's own symbol
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: TEST-01
   category: TEST
   mode: No test points on rails
@@ -4899,3 +4941,17 @@ baseline:
     errors: 0
     warnings: 1
   notes: P9; route jogs, silk width
+- id: CONC-17
+  category: CONC
+  mode: A push switch wired across two pads joined inside it
+  shows: the button is pressed for good, so the board stays in reset
+  catch: read the pad pairs off the datasheet's contact diagram
+  coverage:
+    script: netlist_audit
+    rule: switch_terminal_pairing,switch_pairing_unverified
+    level: L2
+  target_level: L2
+  gap: an error only for a switch with a row in reference/switch_pairs.yaml; any other 4-pad switch gets a warning
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml

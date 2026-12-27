@@ -12,6 +12,10 @@
 #   pin     the pin the part serves
 #   to      the other pin of the same IC the part's far end goes to (its net
 #           is whatever net that pin is on)
+#   across  top_leg, in place of `to`: the part sits across the upper
+#           resistor of the feedback divider on `pin` (a feedforward
+#           capacitor), whichever net that resistor hangs from. Not judged
+#           where the pin has no divider (#1611)
 #   kinds   the part kinds that do: C, L, R (from the refdes letter)
 #   value   nominal; a part qualifies within one E3 step either side (/2.2,
 #           x2.2) unless min/max (base units, F/H/ohm) say otherwise.
@@ -347,3 +351,19 @@ parts:
          source: "DS5319 Rev 20 Figure 14 caution: the 4.7 uF capacitor must be connected to VDD3",
          cite: [{doc: stm32f103c8.pdf, sha256: 1e54ce18e6c34c5b4a78986f26e245e143748c721009fc9af5953795c30686bc, page: 36, table: '', quote: 'In Figure 14, the 4.7 µF capacitor must be connected to VDD3.', fields: [min]},
                 {doc: stm32f101c8.pdf, sha256: 860032e75b7a7da11935c474ee08fb80778a93a5882ae7658f91ca6044c8fbe5, page: 31, table: '', quote: 'In Figure 11, the 4.7 µF capacitor must be connected to VDD3.', fields: [min]}]}
+  # The feedforward capacitor (#1611): it goes to the top of the divider, a
+  # net no pin of the chip is on.
+  - mpn: TPS61040
+    match: '^TPS6104[01](?!\d)'
+    verified: true   # TI SLVS413L read 2026-12-26 (page 13)
+    requires:
+      - id: CFF
+        pin: FB
+        across: top_leg
+        kinds: [C]
+        severity: warning
+        source: >-
+          TI SLVS413L page 13: 10 pF is the starting point. It can be left
+          out where the extra output ripple does no harm
+        cite:
+          - {doc: tps61040.pdf, sha256: 279330d35424cc3bba166755f52de918d296eec19b290ad0f1e19e9161d3b11e, page: 13, table: '', quote: 'A feedforward capacitor across the upper feedback resistor R1 is required to provide sufficient overdrive for the error comparator.', fields: []}
