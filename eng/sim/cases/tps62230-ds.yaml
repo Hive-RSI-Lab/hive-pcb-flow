@@ -1,0 +1,73 @@
+id: tps62230-ds
+block: regulator
+title: "TPS62230 buck, 3.6 V to 2.5 V into 20 ohm, its own inrush at soft start"
+doc: "TI SLVS941 (TPS6223x data sheet)"
+url: https://www.ti.com/lit/ds/symlink/tps62230.pdf
+schematic: "section 9.2, typical application; section 7.5 for the chip's typical values"
+plot: "Fig 34, Start-Up into 20 ohm Load, trace IIN (50 mA/div)"
+qualifies: >-
+  An oscilloscope capture of a working circuit in the maker's data sheet, with
+  the load, coil, output capacitor and voltages printed on it.
+group: hold
+spec:
+  topology: buck
+  control: hysteretic PWM
+  mpn: TPS62230
+  vin: 3.6
+  vout: 2.5
+  iout: 0.125
+  i_lo: 0.125
+  vref: 0.7
+  l: 1.0e-6
+  cout: 2.772e-6
+  esr: 0.006
+  cin: 2.2e-6
+  fsw: 3.0e6
+  ilim: 0.85
+  uvlo: 1.9
+  tss: 1.0e-4
+  en_delay: 1.0e-3
+notes:
+  - >-
+    The rule is in tps62260-ds.
+  - >-
+    tss: the sheet gives only 100 us from the enable pin to the output in
+    regulation. How much of it is a delay it doesn't say, so all of it counts as
+    ramp. A real delay makes the ramp faster and the current higher.
+  - >-
+    cout is a 4.7 uF 6.3 V 0402, the first the sheet's list names, at 2.5 V by
+    the repo's generic curve. The list has an 0603 too; that would leave 4.02 uF.
+  - >-
+    The sheet doesn't say on which side of the input capacitor the probe sits. A
+    trace that jumps between zero and the coil's current each cycle would be
+    behind it, and then its average over a cycle counts.
+  - >-
+    Read afterwards at 341 dpi, 72 pixels a division. The trace is a smooth band
+    16 pixels wide and its middle was read. It settles at 0.093 A, near the ideal
+    0.087 A and the chip's losses, so the zero is right. The peak is 0.079 A above
+    it; the block has 0.048 A. The output rises in about 82 us, so some of the
+    sheet's 100 us was a delay, as the note on tss says it could be.
+  - >-
+    Tried after reading: with an 82 us ramp the block gives 0.145 A. With the
+    0603's 4.02 uF as well it gives 0.172 A, the plot's number. The sheet doesn't
+    say which capacitor was on the board, so this is a fit and no explanation.
+rows:
+  - key: inrush
+    kind: i_inrush
+    metric: iin_pk
+    err: -0.21679
+    blind: 0.13471
+    meas: 0.172
+    read: 0.004
+    defn: >-
+      highest input current while the output rises, averaged over the switching
+      cycle, load included, A
+  - key: t_ss
+    kind: t_start
+    metric: t_start
+    err: 0.21989
+    blind: 9.0272e-05
+    meas: 7.4e-5
+    read: 2.0e-6
+    defn: >-
+      from the output starting to rise to 90 % of its final value, s
