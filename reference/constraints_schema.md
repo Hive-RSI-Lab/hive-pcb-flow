@@ -377,6 +377,12 @@ Consumers per key (script -> phase):
     // check_mounting (#1775): parts whose plated holes are on no net on
     // purpose; the others get plated_hole_no_net. why is required.
     "floating_holes": {"refs": ["H3"], "why": "nylon standoff, nothing to tie"},
+    // check_mounting: the screw each mounting hole takes. size: M2 | M2.5 |
+    // M3 | M3.5 | M4 | M5. Write it whenever the brief names the screw: a
+    // hole under ISO 273's fine clearance for it (M3: 3.2 mm) is
+    // screw_hole_tight, a warning. Without it the brief's words are read
+    // ("four M3 mounting holes"), then the footprint's name and value.
+    "screws": [{"size": "M3", "refs": ["H1", "H2"]}],
     // mounting_holes: each hole the case has a boss for, x and y in mm from
     // the outline's bounding box. origin top_left (the default, y down) |
     // bottom_left (y up, as most mechanical drawings) | file (KiCad's own
