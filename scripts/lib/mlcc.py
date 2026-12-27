@@ -224,7 +224,10 @@ def charge_expr(c_f: float, a: str, b: str, *, footprint: str = "",
     rises instead of staying at the value one bias gives it. The integral of
     the curve c_eff reads: C / (1 + (v / v_half)^2) gives
     C v_half atan(v / v_half); a table row's points are integrated and joined
-    by straight lines. At 25 C. None for a part that does not derate here."""
+    by straight lines. At 25 C. None for a part that does not derate here.
+    Makers' curves stop at the rated voltage. Past it the generic curve goes
+    on falling and a table row stays flat, and neither is measured: a peak
+    over the rating is known to be over it, not how high it is."""
     cls = classify(value, footprint, " ".join([text, mpn]))
     if cls["kind"] != "class2" or c_f <= 0:
         return None

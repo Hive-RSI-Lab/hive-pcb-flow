@@ -1689,6 +1689,8 @@ def test_hotplug_input_caps_against_their_rating(tmp_path):
         if fails:
             assert [(h["refs"], h["severity"], h["rated_v"])
                     for h in hits] == [(["C1"], "error", 35)]
+            assert hits[0]["past_rating"] == ["C1"]
+            assert "past the rating, size unknown" in hits[0]["msg"]
             # RK4 of the 1 uF alone behind 2 uH, the FET off: 52.4 V
             assert hits[0]["peak_v"] == pytest.approx(52.4, rel=0.02)
 
@@ -1714,6 +1716,35 @@ def test_hotplug_ceramic_shrinks_as_it_rings(tmp_path):
         for run in rep["hotplug"]["runs"] + rep["hotplug"]["reversed"]:
             assert run["peak_v"]["+18V"] == pytest.approx(meas, rel=tol)
         assert bool(_of(rep, "hotplug_cap_overvoltage")) is (meas > 50)
+        assert any(r["past_rating"] == ["C1"]
+                   for r in rep["hotplug"]["runs"]) is (meas > 50)
+
+
+def test_hotplug_c0g_past_its_rating_keeps_its_peak(tmp_path):
+    """A C0G keeps its value at any voltage: over its rating it is a finding
+    like any other, and its peak is not called unknown."""
+    board = [("J1", "Conn_01x02", "PinHeader_1x02",
+              {"1": ("+18V", "Pin_1"), "2": ("GND", "Pin_2")}),
+             ("C1", "100nF 25V C0G", "C_1206_3216Metric",
+              {"1": ("+18V", ""), "2": ("GND", "")})]
+    rep = _lead(tmp_path, board, cons={
+        "voltages": [{"net": "+18V", "voltage": 18}],
+        "hotplug": {"cable_r_ohm": 0.042, "cable_l_uh": 1.5}})
+    hit, = _of(rep, "hotplug_cap_overvoltage")
+    assert hit["past_rating"] == []
+    assert "size unknown" not in hit["msg"]
+
+
+def test_hotplug_pin_limit_above_a_ceramic_past_its_rating():
+    """A limit under the capacitor's rating is passed for certain; one above
+    it may or may not be."""
+    import sim_inrush
+    run = {"past_rating": {"C1": 50.0, "C2": 100.0}}
+    refs, words = sim_inrush._past(run, 76.0, 38.0)
+    assert refs == ["C1"] and "is not known" not in words
+    refs, words = sim_inrush._past(run, 76.0, 60.0)
+    assert refs == ["C1"] and "whether 60 V is reached is not known" in words
+    assert sim_inrush._past(run, 45.0, 38.0) == ([], "")
 
 
 def test_charge_expr_is_the_integral_of_c_eff():

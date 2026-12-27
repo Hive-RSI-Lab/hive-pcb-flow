@@ -856,6 +856,37 @@ def _worst(runs: list[dict], get) -> tuple[dict, float] | None:
     return max(vals, key=lambda x: x[1]) if vals else None
 
 
+def past_rating(run: dict, board: dict, parts: dict) -> dict[str, float]:
+    """ref -> rating of each class-II ceramic this run lifts over its own
+    rating. Makers' DC-bias curves stop at the rating, so from there on the
+    deck runs on a curve nobody has measured: that the rating is passed
+    holds, how far it is passed does not (eng/sim/MEASURED.md)."""
+    out = {}
+    for ref, v in run["caps"].items():
+        facts = _cap_facts({"ref": ref}, board, parts)
+        kind = mlcc.classify(facts["value"], facts["footprint"],
+                             " ".join([facts["text"], facts["mpn"]]))["kind"]
+        if kind == "class2" and facts["rated_v"] and v > facts["rated_v"]:
+            out[ref] = facts["rated_v"]
+    return out
+
+
+def _past(run: dict, v: float, limit: float) -> tuple[list[str], str]:
+    """(refs, words) for a peak of `v` that rests on a ceramic past its
+    rating; ([], "") when it does not."""
+    past = {r: x for r, x in run.get("past_rating", {}).items() if v > x}
+    if not past:
+        return [], ""
+    refs, low = sorted(past, key=sim_board._natural), min(past.values())
+    return refs, (
+        "; past the rating, size unknown: no maker's curve for "
+        f"{', '.join(refs)} goes past the rated "
+        f"{' or '.join(f'{x:g}' for x in sorted(set(past.values())))} V, so "
+        f"{v:.3g} V is a guess" + (
+            "" if limit <= low else
+            f" and whether {limit:g} V is reached is not known"))
+
+
 def _how(run: dict) -> str:
     v = run["source_v"]
     return (f"{run['scenario']}: a {abs(v):g} V source plugged in"
@@ -878,13 +909,15 @@ def judge_caps(runs, board, parts, vios, unknowns):
         elif v > rated:
             net = next((p["net"] for p in board["comps"][ref]["pins"]
                         .values() if p["net"] in run["peak_v"]), run["entry"])
+            past, words = _past(run, v, rated)
             vios.append(_vio(
                 "hotplug_cap_overvoltage", "error", [ref], net,
                 f"{_how(run)} puts {v:.3g} V across {ref}, over its "
-                f"{rated:g} V rating ({src}) - a higher-rated part, or damp "
+                f"{rated:g} V rating ({src}){words} - a higher-rated part, "
+                "or damp "
                 "the entry (an RC snubber or electrolytic across it, a TVS)"
                 + RING_TRUST, scenario=run["scenario"], peak_v=v,
-                rated_v=rated))
+                rated_v=rated, past_rating=past))
 
 
 def judge_fets(fwd, rev, fets, rating, vc, vios, unknowns):
@@ -920,6 +953,7 @@ def judge_fets(fwd, rev, fets, rating, vc, vios, unknowns):
             energy = 0.5 * run["cable_l_h"] * run["src_peak_a"] ** 2 * \
                 bv / (bv - vc) if bv > vc else None
             rides = energy is not None and (r["ear_j"] or 0.0) > energy
+            past, words = _past(run, v, bv)
             tail = "a source at or over BVdss: the avalanche does not end" \
                 if energy is None else \
                 f"the ring holds {energy * 1e3:.3g} mJ, " + (
@@ -930,10 +964,11 @@ def judge_fets(fwd, rev, fets, rating, vc, vios, unknowns):
                 "hotplug_reverse_overvoltage",
                 "warning" if rides else "error", [ref], run["entry"],
                 f"{_how(run)} puts {v:.3g} V across {ref}'s drain-source, "
-                f"over its {bv:g} V BVdss ({r['source']}); {tail} - a "
+                f"over its {bv:g} V BVdss ({r['source']}){words}; {tail} - a "
                 "higher-voltage FET, or a bidirectional TVS or damping on "
                 "the connector side", scenario=run["scenario"], peak_v=v,
-                abs_max_v=bv, ring_energy_j=energy, ear_j=r["ear_j"]))
+                abs_max_v=bv, ring_energy_j=energy, ear_j=r["ear_j"],
+                past_rating=past))
 
 
 def held_text(run: dict) -> str | None:
@@ -998,12 +1033,15 @@ def judge_reversed_pins(fwd, rev, rated, vios):
         if not hit or hit[1] <= p["max_v"] or (ok and ok[1] > p["max_v"]):
             continue
         run, v = hit
+        past, words = _past(run, v, p["max_v"])
         vios.append(_vio(
             "hotplug_reverse_overvoltage", "error", [ref], net,
             f"{_how(run)} takes {net} to {v:.3g} V in magnitude, over {ref} "
-            f"{p['fn']}'s {p['max_v']:g} V abs max ({p['source']}) - put "
+            f"{p['fn']}'s {p['max_v']:g} V abs max ({p['source']}){words} - "
+            "put "
             "reverse protection ahead of it" + RING_TRUST,
-            scenario=run["scenario"], peak_v=v, abs_max_v=p["max_v"], pin=p["pin"]))
+            scenario=run["scenario"], peak_v=v, abs_max_v=p["max_v"], pin=p["pin"],
+            past_rating=past))
 
 
 def plug_in(plug, a, ctx, vios, unknowns) -> dict:
@@ -1029,6 +1067,8 @@ def plug_in(plug, a, ctx, vios, unknowns) -> dict:
     b, fwd = sim(ctx["rails"], vc, "hotplug")
     # reversed, nothing powers the board yet: no rail is held
     rev = sim({}, -vc, "hotplug_reversed")[1] if plug["reversible"] else []
+    for run in fwd + rev:
+        run["past_rating"] = past_rating(run, board, parts)
     rated, unrated = pin_abs_max(board, parts, ctx["parts_dir"],
                                  b["side"] | nets)
     judge_hotplug(fwd, rated, vc, vios)
@@ -1073,16 +1113,17 @@ def judge_hotplug(runs, rated, vc, vios):
         v = worst["peak_v"].get(p["net"])
         if v is None or v <= p["max_v"]:
             continue
+        past, words = _past(worst, v, p["max_v"])
         vios.append(_vio(
             "hotplug_overvoltage", "error", [p["ref"]], p["net"],
             f"{worst['scenario']}: a {vc:g} V source plugged in through "
             f"{worst['cable_l_h'] * 1e6:g} uH of cable rings {p['net']} to "
             f"{v:.3g} V, over {p['ref']} {p['fn']}'s {p['max_v']:g} V abs "
-            f"max ({p['source']}) - damp the entry (an RC snubber or "
+            f"max ({p['source']}){words} - damp the entry (an RC snubber or "
             "electrolytic across it, a TVS that clamps below the abs max) "
             "or add an inrush-limited switch" + RING_TRUST,
             scenario=worst["scenario"],
-            peak_v=v, abs_max_v=p["max_v"], pin=p["pin"]))
+            peak_v=v, abs_max_v=p["max_v"], pin=p["pin"], past_rating=past))
 
 
 # ------------------------------------------------------------- judging
@@ -1255,6 +1296,8 @@ def run(a) -> dict:
                  "quit_at_us": rnd(r["quit_s"] * 1e6, 1)
                  if r["quit_s"] is not None else None,
                  "held_under_source": held_text(r),
+                 "past_rating": sorted(r["past_rating"],
+                                       key=sim_board._natural),
                  "peak_v": {n: rnd(v, 4) for n, v in r[
                      "peak_v" if r["source_v"] > 0 else "peak_abs_v"].items()}}
                 for r in runs]

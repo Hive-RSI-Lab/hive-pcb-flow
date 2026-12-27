@@ -671,6 +671,29 @@ ceramic.
 the plugged net its curve from `scripts/lib/mlcc.py`, not two fixed points. A
 board with SLLY019's parts reads 55.5 V in it, where it read 35.3 before.
 
+**Past the capacitor's rating nobody publishes a curve.** The three measured rings that pass it do
+so by little: 1.13 times on SLLY019, 1.08 on AND90059 and 1.17 on AN048, where the model reads 43.5 V
+for a measured 29.2. A model peak further out has nothing to stand on. Looked for on 2026-12-27 and not found:
+a measured capacitance or charge of an X5R or X7R above its rated voltage. The nearest is a 2012 IEEE EMC paper on
+ceramics under discharges (Li, doi 10.1109/MEMC.2012.6397056), of which only the abstract could be
+opened. So `sim_inrush.py` still fails a capacitor or a pin on such a peak, because the rating itself is
+passed on the way up, but says "past the rating, size unknown" and lists the capacitors under
+`past_rating`. When a pin's limit is above the capacitor's rating it adds that nobody knows whether the pin's limit is
+reached. A C0G keeps its value, so its peak is left as it is.
+
+On our boards on that day, all from the 2 uH cable:
+
+| Board | Source | Peak, a guess | Capacitors past their rating | Pins on that net that fail |
+|---|---|---|---|---|
+| PCB-0003-A, PCB-0003-B | 20 V, reversed | 55.8 V | C1A, C1B, C2 (50 V) | none |
+| PCB-0005-A | 57 V | 179.5 V | C106, C107 (100 V) | none |
+| PCB-0010-A | 30 V | 76.1 V | C1, C2, C3, C10 (50 V) | U1, 38 V |
+| PCB-0016-A, PCB-0016-B | 20 V, reversed | 65.5 V | C1 (50 V) | U1, 32 V |
+| PCB-0022-A | 26 V | 83.9 V | C12 (25 V), C23, C31 (50 V) | U4, 20 V; U8, 7 V |
+
+No finding appeared or went away, and no peak moved. The 432 V on PCB-0007-A's tank is not one of these: its
+capacitors there are 1 kV C0G, and none on that board passes its rating.
+
 ### How fast the ring dies
 
 The decay from swing to swing gives the loss without knowing the inductance. This table
