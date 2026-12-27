@@ -1,5 +1,6 @@
 """#1595: gate resistors in parallel against the driver's floor (item 4), and
-a part's value less its tolerance against the least it may be (item 8)."""
+a part's value less its tolerance against the least it may be (item 8), and a
+short in the cable against a chip input's absolute maximum (item 2)."""
 import json
 import sys
 from pathlib import Path
@@ -186,9 +187,100 @@ def test_a_row_without_a_minimum_says_nothing(tmp_path):
     assert _vmin(tmp_path, "1uF") == ([], [], [])
 
 
-def test_both_kinds_have_a_page_and_a_cluster():
+def test_the_kinds_have_a_page_and_a_cluster():
     import cluster_violations as cv
-    for kind in ("gate_r_below_floor", "value_below_minimum"):
+    for kind in ("gate_r_below_floor", "value_below_minimum",
+                 "harness_short_unprotected"):
         assert (ROOT / "reference" / "remediations" / f"{kind}.md").is_file()
         assert kind in Path(cv.__file__).read_text()
     assert cr.gate_r_findings and cr.value_min_findings
+
+
+CC = {"mpn": "PDC", "pinout": [
+    {"pin": "1", "name": "VDD", "type": "power_in"},
+    {"pin": "2", "name": "GND", "type": "ground"},
+    {"pin": "3", "name": "CC1", "type": "bidirectional"},
+    {"pin": "4", "name": "EN", "type": "input"}],
+    "abs_max": [{"param": "Voltage on CC1", "value": "-0.3 to 8", "unit": "V"},
+                {"param": "Voltage on EN", "value": "-0.3 to VDD+0.3",
+                 "unit": "V"}]}
+
+
+def _short(tmp_path, *parts, pin="/CC1", ext=CC, vbus=20, conn="USB_C",
+           en="/EN", **con):
+    """J1: 1 VBUS, 2 /CC1, 3 GND; U1's CC1 on `pin`."""
+    ws = _ws(tmp_path, [
+        ("J1", "", {"1": "VBUS", "2": "/CC1", "3": "GND"}, conn),
+        ("U1", "C1", {"1": "+3V3", "2": "GND", "3": pin, "4": en}),
+        *parts], {"C1": ext} if ext else {})
+    c = tmp_path / "constraints.json"
+    c.write_text(json.dumps({"voltages": [
+        {"net": "VBUS", "voltage": vbus}, {"net": "+3V3", "voltage": 3.3}],
+        **con}))
+    p = _run(ws, c)
+    return ([v for v in p["violations"]
+             if v["kind"] == "harness_short_unprotected"],
+            {j["pin"]: j for j in p["harness_shorts"]},
+            [s for s in p.get("not_judged", [])
+             if "short in the cable" in str(s)])
+
+
+def test_an_input_beside_a_higher_voltage_is_an_error(tmp_path):
+    hits, judged, _ = _short(tmp_path)
+    assert [(h["severity"], h["refs"], h["pin"], h["connector_pin"],
+             h["short_to"], h["short_v"], h["limit_v"]) for h in hits] == \
+        [("error", ["U1"], "U1.3", "J1.2", "J1.1", 20, 8)]
+    assert judged["U1.3"]["ok"] is False
+
+
+def test_a_neighbour_within_the_rating_passes(tmp_path):
+    hits, judged, _ = _short(tmp_path, vbus=5)
+    assert not hits and judged["U1.3"]["ok"] is True
+
+
+@pytest.mark.parametrize("part, hit", [
+    (("R1", "", {"1": "/CC1", "2": "/A"}, "R_0402", "1k"), False),
+    (("R1", "", {"1": "/CC1", "2": "/A"}, "R_0402", "0"), True),
+    (("FB1", "", {"1": "/CC1", "2": "/A"}, "L_0402", "600R"), True),
+    (("F1", "", {"1": "/CC1", "2": "/A"}, "Fuse_0603", "100mA"), True)])
+def test_only_a_resistor_in_series_protects(tmp_path, part, hit):
+    hits, _, _ = _short(tmp_path, part, pin="/A")
+    assert bool(hits) is hit
+
+
+@pytest.mark.parametrize("part, hit", [
+    (("D1", "", {"1": "/CC1", "2": "GND"}, "D_SOD-323", "PESD5V0S1BA"), False),
+    (("D1", "", {"1": "+3V3", "2": "/CC1"}, "D_SOD-323", "BAT54"), False),
+    (("D1", "", {"1": "/CC1", "2": "GND"}, "LED_0603", "LED_red"), True),
+    (("C1", "", {"1": "/CC1", "2": "GND"}, "C_0402", "330pF"), True)])
+def test_a_clamp_protects_and_a_led_or_a_capacitor_does_not(
+        tmp_path, part, hit):
+    hits, _, _ = _short(tmp_path, part)
+    assert bool(hits) is hit
+
+
+def test_a_connector_inside_the_product_is_left_out(tmp_path):
+    assert _short(tmp_path / "a", esd={"internal": ["J1"]})[:2] == ([], {})
+    ffc = "Connector_FFC-FPC:FFC_1x03"
+    assert not _short(tmp_path / "b", conn=ffc)[0]
+    assert _short(tmp_path / "c", conn=ffc, esd={"external": ["J1"]})[0]
+
+
+def test_an_input_on_a_supply_rail_is_listed_and_not_raised(tmp_path):
+    hits, judged, _ = _short(
+        tmp_path, ("J2", "", {"1": "VBUS", "2": "+3V3"}, "JST"), en="+3V3")
+    assert [h["pin"] for h in hits] == ["U1.3"]
+    assert judged["U1.4"]["ok"] is None and judged["U1.4"]["rail"]
+
+
+def test_a_limit_that_follows_a_supply(tmp_path):
+    _, judged, _ = _short(tmp_path / "a", pin="/X", en="/CC1")
+    assert judged["U1.4"]["limit_v"] == pytest.approx(3.6)
+    assert judged["U1.4"]["ok"] is False
+
+
+def test_an_input_with_no_rating_is_named(tmp_path):
+    hits, judged, skipped = _short(tmp_path, ext={**CC, "abs_max": []})
+    assert not hits and not judged
+    assert len(skipped) == 1 and "J1.2" in skipped[0]
+    assert "no absolute maximum" in skipped[0]
