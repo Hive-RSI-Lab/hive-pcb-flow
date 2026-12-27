@@ -673,6 +673,157 @@ def test_an_opto_isolator_says_what_is_wrong_with_its_pins(tmp_path, call, says)
         _spares(tmp_path, f'    s.opto("U9", (0, 0), {call})\n', **_OPTO)
 
 
+def test_a_varistor_is_a_resistor_with_a_bent_line_through_it(tmp_path):
+    two = {"1": "SIG", "2": "GND"}
+    plan = _spares(tmp_path, """    s.put("RV1", (0, 0))
+    s.put("RV2", (12, 0))
+""", RV1=("Connector_Generic:Conn_01x02", "14D471K", two), RV2=("Connector_Generic:Conn_01x02", "TRIMMER 10k", two))
+    mov, trimmer = plan.sections["x"].parts
+    assert (mov.kind, trimmer.kind) == ("varistor", "r")                  # RV is a trimmer's letter too
+    assert mov.start.net.name() == "SIG" and mov.end.y > mov.start.y      # ground at the foot, as for a resistor
+    assert plan.lint() == []
+
+
+_POT = {"RV9": ("Connector_Generic:Conn_01x03", "3296W 200k", {"1": "SIG", "2": "GND", "3": "HI"})}
+
+
+@pytest.mark.parametrize("flip", (False, True))
+def test_a_trimmer_is_a_resistor_with_its_wiper_beside_it(tmp_path, flip):
+    plan = _spares(tmp_path, f"""    s.put("RV9", (0, 0), kind="pot", pins="2 1 3", pin="1", flip={flip})
+""", **_POT)
+    k = plan.sections["x"].parts[0]
+    assert (k["1"].x, k["1"].y) == (0, 0) and k["1"].x == k["3"].x
+    assert k["1"].y < k["2"].y < k["3"].y and (k["2"].x > k["1"].x) == flip
+    assert k.shape.numbers and [g for g in k.shape.graphics if g[0] == "poly" and g[3] == "outline"], "the wiper has no arrow"
+    assert not [m for m in plan.lint() if "RV9" in m]
+
+
+def test_a_trimmer_needs_its_wiper_named(tmp_path):
+    with pytest.raises(sd.PlanError, match="the wiper, the end drawn first"):
+        _spares(tmp_path, '    s.put("RV9", (0, 0), kind="pot")\n', **_POT)
+
+
+_PAIR = {"D9": ("Connector_Generic:Conn_01x03", "BAV70", {"1": "+3V3", "2": "HI", "3": "SNS"})}
+
+
+@pytest.mark.parametrize("kind", ("d", "schottky", "zener"))
+@pytest.mark.parametrize("common", ("cathode", "anode"))
+@pytest.mark.parametrize("flip", (False, True))
+def test_a_diode_pair_is_two_diodes_that_share_an_end(tmp_path, kind, common, flip):
+    plan = _spares(tmp_path, f"""    s.pair("D9", (0, 0), ends="1 2", joined="3", common="{common}", kind="{kind}", flip={flip})
+""", **_PAIR)
+    k = plan.sections["x"].parts[0]
+    assert (k["1"].x, k["1"].y) == (0, 0) and (k.start, k.end) == (k["1"], k["3"])
+    assert k["1"].x == k["2"].x and k["1"].y < k["3"].y < k["2"].y and (k["3"].x < k["1"].x) == flip
+    arrows = [g[1] for g in k.shape.graphics if g[0] == "poly" and len(g[1]) == 4 and g[1][0] == g[1][-1]]
+    assert len(arrows) == 2
+    for a in arrows:                                      # the tip is the corner that stands alone, on the cathode's side
+        tip = next(q for q in a[:3] if sum(abs(q[0] - r[0]) < 0.01 for r in a[:3]) == 1)
+        assert (tip[0] > 0) == (common == "cathode")
+    assert {(2.54, 2.54), (2.54, -2.54), (-2.54, 2.54), (-2.54, -2.54)} <= _corners(k)      # every pin meets a line
+    assert not [m for m in plan.lint() if "D9" in m]
+
+
+@pytest.mark.parametrize("call, says", [
+    ('ends="1", joined="3"', "each diode's own pin, then the one pin they share"),
+    ('ends="1 2", joined="3 4"', "each diode's own pin, then the one pin they share"),
+    ('ends="1 2", joined="2"', "2 isn't a free pin of it, or is named twice"),
+    ('ends="1 2", joined="3", common="gate"', "use cathode or anode"),
+    ('ends="1 2", joined="3", kind="led"', "use d, schottky, zener"),
+])
+def test_a_diode_pair_says_what_is_wrong_with_its_pins(tmp_path, call, says):
+    with pytest.raises(sd.PlanError, match=says):
+        _spares(tmp_path, f'    s.pair("D9", (0, 0), {call})\n', **_PAIR)
+
+
+def test_a_diode_pair_goes_by_the_names_of_its_pins(tmp_path):
+    path = _named(tmp_path, "D9", "BAV70", ["A1", "A2", "K"], _PAIR["D9"][2])
+    body = "def draw(p):\n    s = p.section('x', '1  Pair')\n    s.pair('D9', (0, 0), ends='1 2', joined='3'%s)\n"
+    assert sd.load(path, _plan(tmp_path, body % "")).sections["x"].parts[0].kind == "pair"
+    with pytest.raises(sd.PlanError, match="pin 1 is called A1, so it isn't the cathode"):
+        sd.load(path, _plan(tmp_path, body % ", common='anode'"))
+
+
+_COILS = {"T9": ("Connector_Generic:Conn_01x08", "750314727", {"1": "+3V3", "3": "DRV", "4": "GND", "5": "HI", "6": "SNS", "7": "LOW"})}
+
+
+_NETS = ("+3V3", "DRV", "GND", "HI", "SNS", "LOW")
+
+
+def _wound(n):
+    return {"T9": (f"Connector_Generic:Conn_01x{n:02d}", "10mH", {str(i + 1): net for i, net in enumerate(_NETS[:n])})}
+
+
+def _dots(k):
+    return sorted((g[1][0], g[1][1]) for g in k.shape.graphics if g[0] == "circle")
+
+
+@pytest.mark.parametrize("flip", (False, True))
+def test_a_transformer_is_its_windings_on_both_sides_of_a_core(tmp_path, flip):
+    plan = _spares(tmp_path, f"""    s.coils("T9", (0, 0), left="1 2 3 / 5 4", right="6 7", dots="3 5 6", free="/ 8", flip={flip})
+""", **_COILS)
+    k = plan.sections["x"].parts[0]
+    assert (k["1"].x, k["1"].y) == (0, 0) and (k.start, k.end) == (k["1"], k["3"])
+    assert [k[n].y for n in "12354"] == [0, 2, 4, 5, 7] and len({k[n].x for n in "12354"}) == 1
+    assert k["6"].x == k["7"].x == k["8"].x and (k["6"].x < k["1"].x) == flip
+    assert k["7"].y - k["6"].y == 2 and k["8"].y > k["4"].y
+    assert sum(g[0] == "arc" for g in k.shape.graphics) == 4 * 4          # 1-2, 2-3, 5-4, 6-7
+    low, top = sorted(y for x, y in _dots(k) if x < 0)                    # 3 is the foot of its winding, 5 the top of the next
+    assert -4 * sd.U < top < -3 * sd.U and -6 * sd.U < low < -5 * sd.U and len(_dots(k)) == 3
+    core = [g[1] for g in k.shape.graphics if g[0] == "poly" and len(g[1]) == 2 and g[1][0][0] == g[1][1][0]]
+    assert len(core) == 2
+    assert not [m for m in plan.lint() if "T9" in m]
+
+
+def test_a_transformer_has_no_dots_and_no_case_unless_asked(tmp_path):
+    plan = _spares(tmp_path, """    s.coils("T9", (0, 0), left="1 2", right="3 4", core=False)
+""", **_wound(4))
+    k = plan.sections["x"].parts[0]
+    assert _dots(k) == [] and k["1"].y == k["3"].y and k["2"].y == k["4"].y
+    assert not [g for g in k.shape.graphics if g[0] == "poly" and (len(g[1]) > 2 or g[1][0][0] == g[1][1][0])]
+
+
+def test_a_choke_is_two_windings_that_lie_along_their_lines(tmp_path):
+    plan = _spares(tmp_path, """    s.coils("T9", (0, 0), across="1 2 / 4 3", dots="1 4", pitch=3)
+""", **_wound(4))
+    k = plan.sections["x"].parts[0]
+    assert (k["1"].x, k["1"].y) == (0, 0) and k["2"].y == 0 and k["4"].y == k["3"].y == 3
+    assert k["1"].x == k["4"].x < k["2"].x == k["3"].x
+    (x0, low), (x1, top) = _dots(k)
+    assert x0 == x1 < 0 and top > 0 and low < -3 * sd.U                    # outside the coils, at the ends that match
+    assert not [m for m in plan.lint() if "T9" in m]
+
+
+def test_a_third_winding_gets_a_core_of_its_own(tmp_path):
+    plan = _spares(tmp_path, """    s.coils("T9", (0, 0), across="1 2 / 3 4 / 5 6")
+""", **_wound(6))
+    k = plan.sections["x"].parts[0]
+    assert [k[n].y for n in "135"] == [0, 2, 4]
+    flat = [g for g in k.shape.graphics if g[0] == "poly" and len(g[1]) == 2 and g[1][0][1] == g[1][1][1]]
+    assert len(flat) == 4
+
+
+@pytest.mark.parametrize("call, says", [
+    ("", "takes left= and right=, or across="),
+    ('left="1 3", across="5 4"', "takes left= and right=, or across="),
+    ('left="1 / 5 4"', "'1' isn't a winding: it needs its two ends, and any tap between them"),
+    ('across="1 2 3"', "isn't a winding: it needs its two ends$"),
+    ('across="1 3 / 5 4", free="8"', "free= is the open pins on the left / on the right"),
+    ('left="1 3", dots="4"', "dots= names 4, which is on no winding"),
+    ('left="1 3", right="5 1"', "1 isn't a free pin of it, or is named twice"),
+])
+def test_a_transformer_says_what_is_wrong_with_its_pins(tmp_path, call, says):
+    with pytest.raises(sd.PlanError, match=says):
+        _spares(tmp_path, f'    s.coils("T9", (0, 0), {call})\n', **_COILS)
+
+
+def test_a_transformer_pin_that_joins_something_is_not_free(tmp_path):
+    with pytest.raises(sd.PlanError, match="free= names 4, which joins something"):
+        _spares(tmp_path, """    s.coils("T9", (0, 0), left="1 3", free="4")
+    s.put("R9", (12, 0))
+""", R9=("Device:R", "1k", {"1": "SIG", "2": "GND"}), **_COILS)
+
+
 def test_a_slanted_wire_is_an_error(tmp_path):
     slant = PLAN.replace('    s.power(a.start)\n', '    s.power(a.start)\n    s.segs.append(((0, 20), (6, 23)))\n')
     sec = _load(tmp_path, slant).sections["reg"]

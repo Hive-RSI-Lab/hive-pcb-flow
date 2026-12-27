@@ -206,6 +206,8 @@ TWO_PIN = {
             _poly((-1.778, -0.762), (1.778, 0.762), w=T)], 2.032),
     "fuse": ([_poly((-0.762, 2.54), (0.762, 2.54), (0.762, -2.54), (-0.762, -2.54), (-0.762, 2.54), w=T),
               _poly((0, 2.54), (0, -2.54))], 2.54),
+    "varistor": ([_poly((-0.762, 2.54), (0.762, 2.54), (0.762, -2.54), (-0.762, -2.54), (-0.762, 2.54), w=T),
+                  _poly((-1.778, 2.54), (-1.778, 1.778), (1.778, -1.778), w=T)], 2.54),
     "d": (_bar(), 1.27),
     "led": (_bar(*_RAYS), 1.27),
     "zener": (_bar(_poly((-1.27, -1.27), (-1.27, -0.762), w=T), _poly((1.27, -1.27), (1.27, -1.778), w=T)), 1.27),
@@ -251,8 +253,9 @@ _THROUGH_KINDS = ("clamp",)
 _CHANGEOVER = [(-5.08, 0, 0, 3.81), (5.08, 2.54, 180, 2.54), (5.08, -2.54, 180, 2.54)]
 _SHELL = (0, -5.08, 90, 1.27)
 _SHELL_BOX = _poly((-1.778, 3.81), (3.048, 3.81), (3.048, -3.81), (-1.778, -3.81), (-1.778, 3.81))
-_ORDERED = {"clamp": _THROUGH, "shunt": _THREE, "spdt": _CHANGEOVER}      # kinds that take pins= in this order
-_ORDER_SAYS = {"spdt": "the slider, the contact it is drawn on, the other contact"}
+_ORDERED = {"clamp": _THROUGH, "shunt": _THREE, "spdt": _CHANGEOVER, "pot": _THREE}      # kinds that take pins= in this order
+_ORDER_SAYS = {"spdt": "the slider, the contact it is drawn on, the other contact",
+               "pot": "the wiper, the end drawn first, the other end"}
 THREE_PIN = {
     "clamp": (_UPD + _DND + [_poly((1.27, 2.54), (1.27, -2.54), w=T), _circle(1.27, 0, 0.254, w=T, fill="outline")], ("COM", "K", "A")),
     "shunt": ([_poly((0.254, -1.016), (2.286, -1.016), (1.27, 1.016), (0.254, -1.016), w=T),
@@ -260,6 +263,9 @@ THREE_PIN = {
                _poly((1.27, 2.54), (1.27, -2.54), w=T)], ("REF", "K", "A")),
     "spdt": ([_circle(-0.762, 0, 0.508, w=T), _circle(2.032, 2.54, 0.508, w=T), _circle(2.032, -2.54, 0.508, w=T),
               _poly((-0.4, 0.36), (1.67, 2.18), w=T)], ("COM", "A", "B")),
+    "pot": ([_poly(*((x + 1.27, y) for x, y in _zigzag()[1]), w=T),
+             _poly((-1.27, 0), (-0.508, 0), w=T), _poly((0.254, 0), (-0.635, 0.45), (-0.635, -0.45), (0.254, 0), fill="outline")],
+            ("W", "A", "B")),
     # kind: (graphics, pin names in the order of _THREE)
     "nmos": (_MOS_BODY + _NDIO + [_NARR], ("G", "D", "S")),
     "pmos": (_MOS_BODY + _PDIO + [_PARR], ("G", "D", "S")),
@@ -282,6 +288,33 @@ _LIT = {
                _poly((3.302, 1.651), (3.302, 2.54), (5.08, 2.54), w=T), _poly((3.302, -1.651), (3.302, -2.54), (5.08, -2.54), w=T),
                _poly((3.13, -0.93), (1.778, 1.397), w=T)],
 }
+
+
+def _moved(graphics, to):
+    """The same lines with every point (x, y) taken to to(x, y); no fills or circles to turn."""
+    return [(g[0], tuple(to(*p) for p in g[1]), *g[2:]) for g in graphics]
+
+
+# two diodes in one case with an end in common: their own ends on the left, the shared one on the right
+_PAIR_PINS = [(-5.08, 2.54, 0, 2.54), (-5.08, -2.54, 0, 2.54), (5.08, 0, 180, 2.54)]
+_PAIR = [_poly((2.54, 2.54), (2.54, -2.54), w=T), _circle(2.54, 0, 0.254, w=T, fill="outline"),
+         *(_poly((a, y), (b, y), w=T) for y in (2.54, -2.54) for a, b in ((-2.54, -1.27), (1.27, 2.54)))]
+_PAIR_KINDS = ("d", "schottky", "zener")
+
+
+def _pair(kind, common):
+    turn = 1 if common == "cathode" else -1       # which way the arrows point
+    return _PAIR + [g for y0 in (2.54, -2.54) for g in _moved(TWO_PIN[kind][0], lambda x, y, y0=y0: (-turn * y, y0 + x))]
+
+
+_CORE = 0.381            # a transformer's core: two lines, this far either side of its middle
+
+
+def _coil(n, to):
+    """n turns of 1.27 mm from (0, 0) down, their round side to +x, moved by to(x, y)."""
+    return _moved([_arc((0, -i * 1.27), (0.635, -0.635 - i * 1.27), (0, -1.27 - i * 1.27), w=T) for i in range(n)], to)
+
+
 _PIN_ALIASES = {"G": ("G", "GATE"), "D": ("D", "DRAIN"), "S": ("S", "SOURCE"),
                 "B": ("B", "BASE"), "C": ("C", "COLLECTOR"), "E": ("E", "EMITTER")}
 _ANODE = ("A", "+", "ANODE", "P", "POS")
@@ -571,6 +604,8 @@ class Section:
         text= is where the name goes: right, left, above, below.
         anode="2" says which pin is a diode's anode (or an electrolytic's +)
         when its symbol only numbers them: take it from the datasheet.
+        kind="pot" is a trimmer or potentiometer: pins= is the wiper, then the
+        end drawn first, then the other end.
         kind="clamp" is a dual diode between two rails, kind="shunt" an adjustable
         shunt reference: pins="3 2 1" gives the middle (or REF), the top cathode,
         the bottom anode. A wire can pass straight through a clamp's middle.
@@ -659,7 +694,7 @@ class Section:
         elif at.net is not None:
             raise PlanError(f"{sym.ref} isn't on {at.net.name()}: it joins "
                             f"{' and '.join(n.name() if n else 'nothing' for n in nets)}")
-        elif kind in ("r", "c", "l", "fb", "fuse", "sw", "jumper", "cp") and all(nets):
+        elif kind in ("r", "c", "l", "fb", "fuse", "sw", "jumper", "cp", "varistor") and all(nets):
             down = dir in ("down", "right")
             low = [n.low for n in nets]
             rail = [n.rail and not n.low for n in nets]
@@ -733,7 +768,7 @@ class Section:
                 if twin is None:
                     raise PlanError(f"{sym.ref} pin {p.num} has no place on a {kind}: draw it with ic()")
                 pins.append((p, *twin[1:]))
-        upright = kind in ("nmos", "npn", "clamp", "shunt", "spdt")
+        upright = kind in ("nmos", "npn", "clamp", "shunt", "spdt", "pot")
         # dir down: current runs down, so the drain of an N part and the source of a P part are up
         turn = {"down": 0, "up": 180, "right": 90, "left": 270}[dir]
         if not upright:
@@ -744,7 +779,7 @@ class Section:
             mirror = "y"
         if turn in (90, 270):
             mirror = "x" if flip else None
-        sh = Shape(graphics, pins, numbers=False, names=False)
+        sh = Shape(graphics, pins, numbers=kind == "pot", names=False)      # which end is which matters on a trimmer
         probe = Placed(self, sym, unit, sh, (0.0, 0.0), turn, mirror, kind)
         ref_pin = probe[pin] if pin is not None else (
             next((a for _p, a in probe.pins if at.net is not None and a.net is at.net), None) or probe.pins[0][1])
@@ -752,6 +787,16 @@ class Section:
         pl.start, pl.end = pl.pins[1][1], pl.pins[2][1]
         self._fields(pl, text or ("above" if kind == "spdt" and turn % 180 == 0 else "left" if flip and turn % 180 == 0 else "right"))
         return pl
+
+    def _take(self, ref, asked):
+        """The unit that has these pins, each named once, and its free pins by number."""
+        sym, unit = self.plan.unit_with(self._sym(ref), asked)
+        free = {p.num: p for p in sym.pins if (ref, p.num) not in self.plan.used_pins}
+        lost = [n for n in asked if n not in free or asked.count(n) > 1]
+        if lost:
+            raise PlanError(f"{ref}: {', '.join(dict.fromkeys(lost))} isn't a free pin of it, or is named twice. "
+                            f"Free: {', '.join(free) or 'none'}")
+        return sym, unit, free
 
     def relay(self, ref, at, coil=None, contacts="", pin=None, flip=False, text="above") -> Placed:
         """A relay as its coil and its contacts, each contact drawn at rest.
@@ -776,12 +821,7 @@ class Section:
                 raise PlanError(f"{ref}: contacts= takes three for each arm: its pin, the contact it rests on, "
                                 f"the contact it moves to ('-' for none), not {' '.join(c)!r}")
         asked = [n for c in [ends, *sets] for n in c if n != "-"]
-        sym, unit = self.plan.unit_with(self._sym(ref), asked)
-        free = {p.num: p for p in sym.pins if (ref, p.num) not in self.plan.used_pins}
-        lost = [n for n in asked if n not in free or asked.count(n) > 1]
-        if lost:
-            raise PlanError(f"{ref}: {', '.join(dict.fromkeys(lost))} isn't a free pin of it, or is named twice. "
-                            f"Free: {', '.join(free) or 'none'}")
+        sym, unit, free = self._take(ref, asked)
         graphics, pins, links = [], [], []
         if ends:
             graphics += [_poly((-3.81, 1.27), (3.81, 1.27), (3.81, -1.27), (-3.81, -1.27), (-3.81, 1.27), w=0.254),
@@ -835,18 +875,119 @@ class Section:
             raise PlanError(f"{ref}: out={out!r} isn't two pins: "
                             + ("the collector and the emitter" if kind == "npn" else "the switch's two contacts"))
         asked = [*ends, *far]
-        sym, unit = self.plan.unit_with(self._sym(ref), asked)
-        free = {p.num: p for p in sym.pins if (ref, p.num) not in self.plan.used_pins}
-        lost = [n for n in asked if n not in free or asked.count(n) > 1]
-        if lost:
-            raise PlanError(f"{ref}: {', '.join(dict.fromkeys(lost))} isn't a free pin of it, or is named twice. "
-                            f"Free: {', '.join(free) or 'none'}")
+        sym, unit, free = self._take(ref, asked)
         pins = [(free[n], *base) for n, base in zip(asked, _OPTO_PINS)]
-        sh = Shape(_OPTO + _LIT[kind], pins, names=False)
+        return self._put_own(ref, at, Shape(_OPTO + _LIT[kind], pins, names=False), sym, unit, pin or ends[0], flip, text,
+                             "opto", ends)
+
+    def pair(self, ref, at, ends, joined, common="cathode", kind="d", pin=None, flip=False, text="above") -> Placed:
+        """Two diodes in one case that share an end, like a BAV70 or a BAW56.
+
+        ends="1 2" is each diode's own pin, top one first; joined="3" is the
+        pin they share, which common= says is the cathode or the anode. Read
+        them from the datasheet. kind="schottky" or "zener" draws that sort.
+        The shared pin is on the right, flip=True puts it on the left. at is
+        where the first of ends lands, or the pin named by pin=. .start is the
+        first of ends and .end the shared pin. Two diodes in a row between two
+        rails, like a BAV99, are put(..., kind="clamp")."""
+        own, one = ends.split(), joined.split()
+        if len(own) != 2 or len(one) != 1:
+            raise PlanError(f"{ref}: ends={ends!r}, joined={joined!r}: give each diode's own pin, then the one pin they share")
+        if common not in ("cathode", "anode"):
+            raise PlanError(f"{ref}: common={common!r}: use cathode or anode")
+        if kind not in _PAIR_KINDS:
+            raise PlanError(f"{ref}: kind={kind!r}: use " + ", ".join(_PAIR_KINDS))
+        sym, unit, free = self._take(ref, [*own, *one])
+        for n, role in [(own[0], common == "anode"), (own[1], common == "anode"), (one[0], common == "cathode")]:
+            name = plain(free[n].name).upper().rstrip("0123456789")
+            if name in (_ANODE if role else _CATHODE):       # role: this pin is a cathode
+                raise PlanError(f"{ref} pin {n} is called {plain(free[n].name)}, so it isn't the {'cathode' if role else 'anode'}")
+        pins = [(free[n], *base) for n, base in zip([*own, *one], _PAIR_PINS)]
+        return self._put_own(ref, at, Shape(_pair(kind, common), pins, names=False), sym, unit, pin or own[0], flip,
+                             text, "pair", (own[0], one[0]))
+
+    def coils(self, ref, at, left="", right="", across="", dots="", free="", core=True, pitch=2, pin=None,
+              flip=False, text="above") -> Placed:
+        """A transformer or a common-mode choke as its windings, side by side.
+
+        left="1 2 3 / 5 4" is the windings on the left, top one first, each
+        with its pins top to bottom: its two ends, and a tap between them if
+        it has one. right= is the other side. across="1 2 / 4 3" lays the
+        windings flat instead, one under the other, each with its left pin and
+        its right pin: for a choke in two lines, or a current transformer.
+        pitch= is how far apart those lie. dots="3 5 8" puts the dot at those
+        ends: only where the datasheet does. free="6 / 7 9" is the pins that
+        join nothing, left and right, under the windings. core=False leaves the
+        core's lines out. at is where the first pin lands, or the pin named by
+        pin=. flip=True swaps left and right. .start and .end are the ends of
+        the first winding."""
+        def windings(words):
+            return [w.split() for w in words.split("/")] if words.strip() else []
+        sides, rows = [windings(left), windings(right)], windings(across)
+        spare = [w.split() for w in free.split("/")] if free else []
+        if bool(rows) == bool(sides[0] or sides[1]):
+            raise PlanError(f"{ref}: coils() takes left= and right=, or across=")
+        for w in rows + sides[0] + sides[1]:
+            if len(w) < 2 or rows and len(w) != 2:
+                raise PlanError(f"{ref}: {' '.join(w)!r} isn't a winding: it needs its two ends"
+                                + ("" if rows else ", and any tap between them"))
+        if len(spare) > 2 or rows and spare:
+            raise PlanError(f"{ref}: free= is the open pins on the left / on the right, with left= and right=")
+        spare += [[]] * (2 - len(spare))
+        wound = [n for w in rows + sides[0] + sides[1] for n in w]
+        sym, unit, by = self._take(ref, wound + spare[0] + spare[1])
+        lost = [n for n in dots.split() if n not in wound]
+        if lost:
+            raise PlanError(f"{ref}: dots= names {', '.join(lost)}, which is on no winding")
+        used = [n for n in spare[0] + spare[1] if (net := self.plan.net_of(sym, by[n])) and len(net.pins) > 1]
+        if used:
+            raise PlanError(f"{ref}: free= names {', '.join(used)}, which joins something")
+        dotted, graphics, pins = set(dots.split()), [], []
+
+        def dot(x, y):
+            graphics.append(_circle(x, y, 0.254, w=T, fill="outline"))
+        if rows:
+            for i, (a, b) in enumerate(rows):
+                y = -i * pitch * U
+                up = 1 if i == len(rows) - 1 and i else -1      # the last one's round side faces the core above it
+                graphics += _coil(4, lambda cx, cy, y=y, up=up: (-2.54 - cy, y + up * cx))
+                pins += [(by[a], -5.08, y, 0, 2.54), (by[b], 5.08, y, 180, 2.54)]
+                for n, x in ((a, -1.905), (b, 1.905)):
+                    if n in dotted:
+                        dot(x, y - up * 0.762)
+                if i and core:
+                    graphics += [_poly((-2.54, y + pitch * U / 2 + c), (2.54, y + pitch * U / 2 + c), w=T) for c in (_CORE, -_CORE)]
+        else:
+            tall = [sum(2 * (len(w) - 1) for w in side) + max(len(side) - 1, 0) for side in sides]
+            low = -max(tall) * U
+            for side, out in zip((0, 1), (-1, 1)):
+                y = -((max(tall) - tall[side]) // 2) * U
+                for w in sides[side]:
+                    for i, n in enumerate(w):
+                        pins.append((by[n], out * 7.62, y, 0 if out < 0 else 180, 2.54))
+                        graphics.append(_poly((out * 5.08, y), (out * 1.905, y), w=T))
+                        if n in dotted:
+                            dot(out * 2.667, y - 0.762 if i < len(w) - 1 else y + 0.762)
+                        if i < len(w) - 1:
+                            graphics += _coil(4, lambda cx, cy, y=y, out=out: (out * (1.905 - cx), y + cy))
+                            y -= 2 * U
+                    y -= U
+                for i, n in enumerate(spare[side]):
+                    pins.append((by[n], out * 7.62, low - (i + 1) * U, 0 if out < 0 else 180, 2.54))
+            if core:
+                graphics += [_poly((c, 0), (c, low), w=T) for c in (-_CORE, _CORE)]
+            if any(spare):                     # an open pin ends on the case
+                foot = low - (max(map(len, spare)) + 0.5) * U
+                graphics.append(_poly((-5.08, 1.27), (5.08, 1.27), (5.08, foot), (-5.08, foot), (-5.08, 1.27)))
+        first = (rows or sides[0] or sides[1])[0]
+        return self._put_own(ref, at, Shape(graphics, pins, names=False), sym, unit, pin or first[0], flip, text,
+                             "coils", (first[0], first[-1]))
+
+    def _put_own(self, ref, at, sh, sym, unit, pin, flip, text, kind, ends):
+        """Place a symbol that has a call of its own, with its pin on at."""
         mirror = "y" if flip else None
-        on = Placed(self, sym, unit, sh, (0.0, 0.0), 0, mirror, "opto")[pin if pin is not None else ends[0]]
-        at = pt(at)
-        pl = self._place(sym, unit, sh, ((at.x - on.x) * U, (at.y - on.y) * U), 0, mirror, "opto")
+        on, at = Placed(self, sym, unit, sh, (0.0, 0.0), 0, mirror, kind)[pin], pt(at)
+        pl = self._place(sym, unit, sh, ((at.x - on.x) * U, (at.y - on.y) * U), 0, mirror, kind)
         pl.start, pl.end = pl[ends[0]], pl[ends[1]]
         self._fields(pl, text)
         return pl
@@ -998,7 +1139,9 @@ class Section:
             two |= {k: ((two[k][0][0], cy - 3.1, two[k][0][2]), (two[k][1][0], cy - 1.2, two[k][1][2])) for k in ("left", "right")}
         if pl.kind == "relay":              # clear of the pin numbers, which stand beside its body
             two |= {k: tuple((x, y + d, j) for x, y, j in two[k]) for k, d in (("above", -1.8), ("below", 1.8))}
-        if pl.kind == "opto":               # a long part name reaches past the box, over the pin numbers
+        if pl.kind == "coils":              # its top line is a pin's, with the number standing on it
+            two["above"] = tuple((x, y - 1.8, j) for x, y, j in two["above"])
+        if pl.kind in ("opto", "pair"):     # a long part name reaches past the box, over the pin numbers
             two["above"] = tuple((x, y - 0.8, j) for x, y, j in two["above"])
         if side not in two:
             raise PlanError(f"text={side!r}: use " + ", ".join(two))
@@ -1632,8 +1775,10 @@ def guess_kind(sym, n=None) -> str:
         return "tp"
     if n == 2 or pre in ("SW", "S") and n == 4:
         table = {"R": "r", "C": "c", "L": "l", "FB": "fb", "F": "fuse", "D": "d", "LED": "led", "Y": "xtal", "X": "xtal",
-                 "SW": "sw", "S": "sw", "JP": "jumper", "RT": "r", "RV": "r", "RS": "r", "TVS": "tvs", "Z": "zener"}
+                 "SW": "sw", "S": "sw", "JP": "jumper", "RT": "r", "RV": "varistor", "RS": "r", "TVS": "tvs", "Z": "zener"}
         k = table.get(pre, "ic")
+        if pre == "RV" and re.search(r"POT|TRIM", words):       # a trimmer wired as a resistor
+            return "r"
         if k == "d":
             if re.search(r"LED|RED|GREEN|BLUE|ORANGE|YELLOW|WHITE|AMBER", words):
                 return "led"
