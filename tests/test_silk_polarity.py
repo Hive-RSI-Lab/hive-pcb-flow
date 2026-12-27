@@ -270,3 +270,33 @@ def test_a_band_at_the_anode_with_no_circle_is_still_wrong(tmp_path):
     pcb = _board(tmp_path, _fp("D3", "D_SOD-123",
                                [("1", 0, 0, "K"), ("2", 5.08, 0, "A")], silk))
     assert _polarity(pcb)[0] == ["D3"]
+
+
+# KiCad and EasyEDA number an LED's cathode 1. A "+" on an LED is its anode.
+LED = [("1", -1.4, 0, "K"), ("2", 1.4, 0, "A")]
+
+
+def _plus(x):
+    return (f'(fp_text user "+" (at {x} -1.3) (layer "F.SilkS") '
+            f'(effects (font (size 0.8 0.8) (thickness 0.12))))')
+
+
+@pytest.mark.parametrize("x,want", [(1.4, []), (-1.4, ["D1"])])
+def test_an_leds_plus_goes_by_its_anode(x, want, tmp_path):
+    pcb = _board(tmp_path, _fp("D1", "X:LED_0805", LED, _plus(x)))
+    assert _polarity(pcb)[0] == want
+
+
+def test_an_leds_drawn_plus_by_its_anode(tmp_path):
+    cross = _lines([(1.1, -1.3, 1.7, -1.3), (1.4, -1.6, 1.4, -1.0)])
+    pcb = _board(tmp_path, _fp("D1", "X:LED_0805", LED, cross))
+    assert _polarity(pcb)[0] == []
+
+
+def test_a_rectifiers_plus_by_its_anode_leaves_it_to_the_band(tmp_path):
+    """A "+" on a zener or a TVS can be the end that goes to the rail, so by
+    the anode it settles nothing, and the band still does."""
+    for sx, want in ((1, []), (-1, ["D1"])):
+        pcb = _board(tmp_path, _fp("D1", "X:SOD123", SOD,
+                                   _plus(1.65) + _lines(SOD_BAND, sx=sx)))
+        assert _polarity(pcb)[0] == want

@@ -50,11 +50,11 @@ One concern: silkscreen that will not assemble or read.
 
  - SILK POLARITY: a polarised part's silk mark on the wrong end versus its
    pads - silk_polarity_wrong (error): a diode's band or cut corners, or a
-   polarised cap's "+", leaning to the A or - pad (the K or + pad by pin
-   function, A/K pad names or the KiCad footprint name), or an IC's pin-1
-   dot, chamfer or outline notch at a corner or end away from pin 1. The
-   marks are read by cpl_verify's silk_mark, here from the board alone, with
-   no CPL. A pin-1 mark is called wrong only when it is the part's one mark
+   polarised cap's "+", leaning to the A or - pad, or an LED's "+" by its K
+   pad (the K or + pad by pin function, A/K pad names or the KiCad footprint
+   name), or an IC's pin-1 dot, chamfer or outline notch at a corner or end
+   away from pin 1. The marks are read by cpl_verify's silk_mark, here from
+   the board alone, with no CPL. A pin-1 mark is called wrong only when it is the part's one mark
    and sits by a corner pad. Parts whose mark or pad roles aren't known are
    listed in the `polarity_marks` fact as not_judged, with why.
  - WORDS AT THE BENCH (#1599): lib/silk_labels.py asks whether the words are
