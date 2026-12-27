@@ -1,0 +1,56 @@
+# Parts that damp a plug-in: what sim_inrush.py tries across an entry whose
+# hot-plug ring takes a pin or a capacitor over its limit (lib/dampers.py).
+#
+# Every part here is a stock part with a datasheet at `source`. Sizes are the
+# body in mm, [length, width]; the smallest is named by the area of its bodies.
+# electrolytics: c_uf, rated_v, esr_ohm (100 kHz, 20 C: the maximum). One row
+#      per body and series: the largest capacitance made in it. kind `can` is
+#      an aluminium electrolytic, `hybrid` a conductive-polymer hybrid. Both
+#      are polarised.
+# ceramics: tried one, two or three at a time as `counts` says, in series with
+#      one resistor of each value in `resistors_ohm`. footprint and text are
+#      what lib/mlcc.py reads the DC-bias curve from.
+# tvs: per family the body and, per stand-off voltage, the peak pulse current.
+#      vbr is [least, most] at 1 mA and vc the clamping voltage at that pulse
+#      current. The same numbers hold for the one-way (A) and two-way (CA)
+#      part.
+# verified: as in fet_power.yaml. `false`: read off the datasheet once, not
+#      checked by a second reader.
+electrolytics:
+  - {mpn: EEEFK1V220R, kind: can, c_uf: 22, rated_v: 35, esr_ohm: 0.70, body: [5.3, 5.3], source: &fk "Panasonic FK series, impedance table", verified: false}
+  - {mpn: EEEFK1V470P, kind: can, c_uf: 47, rated_v: 35, esr_ohm: 0.36, body: [6.6, 6.6], source: *fk, verified: false}
+  - {mpn: EEEFK1V101XP, kind: can, c_uf: 100, rated_v: 35, esr_ohm: 0.34, body: [6.6, 6.6], source: *fk, verified: false}
+  - {mpn: EEEFK1V221P, kind: can, c_uf: 220, rated_v: 35, esr_ohm: 0.16, body: [8.3, 8.3], source: *fk, verified: false}
+  - {mpn: EEEFK1V331P, kind: can, c_uf: 330, rated_v: 35, esr_ohm: 0.08, body: [10.3, 10.3], source: *fk, verified: false}
+  - {mpn: EEEFK1H220P, kind: can, c_uf: 22, rated_v: 50, esr_ohm: 0.88, body: [6.6, 6.6], source: *fk, verified: false}
+  - {mpn: EEEFK1H470XP, kind: can, c_uf: 47, rated_v: 50, esr_ohm: 0.68, body: [6.6, 6.6], source: *fk, verified: false}
+  - {mpn: EEEFK1H101P, kind: can, c_uf: 100, rated_v: 50, esr_ohm: 0.34, body: [8.3, 8.3], source: *fk, verified: false}
+  - {mpn: EEEFK1H221P, kind: can, c_uf: 220, rated_v: 50, esr_ohm: 0.18, body: [10.3, 10.3], source: *fk, verified: false}
+  - {mpn: EEEFK1E220R, kind: can, c_uf: 22, rated_v: 25, esr_ohm: 0.70, body: [5.3, 5.3], source: *fk, verified: false}
+  - {mpn: EEEFK1E470P, kind: can, c_uf: 47, rated_v: 25, esr_ohm: 0.36, body: [6.6, 6.6], source: *fk, verified: false}
+  - {mpn: EEHZA1V220R, kind: hybrid, c_uf: 22, rated_v: 35, esr_ohm: 0.100, body: [5.3, 5.3], source: &za "Panasonic EEH-ZA series, characteristics table", verified: false}
+  - {mpn: EEHZA1V470P, kind: hybrid, c_uf: 47, rated_v: 35, esr_ohm: 0.060, body: [6.6, 6.6], source: *za, verified: false}
+  - {mpn: EEHZA1V680XP, kind: hybrid, c_uf: 68, rated_v: 35, esr_ohm: 0.035, body: [6.6, 6.6], source: *za, verified: false}
+  - {mpn: EEHZA1V101P, kind: hybrid, c_uf: 100, rated_v: 35, esr_ohm: 0.027, body: [8.3, 8.3], source: *za, verified: false}
+  - {mpn: EEHZA1V221P, kind: hybrid, c_uf: 220, rated_v: 35, esr_ohm: 0.020, body: [10.3, 10.3], source: *za, verified: false}
+  - {mpn: EEHZA1H220P, kind: hybrid, c_uf: 22, rated_v: 50, esr_ohm: 0.080, body: [6.6, 6.6], source: *za, verified: false}
+  - {mpn: EEHZA1H470P, kind: hybrid, c_uf: 47, rated_v: 50, esr_ohm: 0.030, body: [8.3, 8.3], source: *za, verified: false}
+  - {mpn: EEHZA1H101P, kind: hybrid, c_uf: 100, rated_v: 50, esr_ohm: 0.028, body: [10.3, 10.3], source: *za, verified: false}
+
+ceramics:
+  - {mpn: CL31B475KBHNNN, c_uf: 4.7, rated_v: 50, text: "4.7uF 50V X7R", counts: [1], footprint: C_1206_3216Metric, body: [3.2, 1.6], source: "Samsung Electro-Mechanics product page", verified: false}
+  - {mpn: CL31A106KBHNNN, c_uf: 10, rated_v: 50, text: "10uF 50V X5R", counts: [1, 2, 3], footprint: C_1206_3216Metric, body: [3.2, 1.6], source: "Samsung Electro-Mechanics product page", verified: false}
+resistors_ohm: [0.47, 1.0]
+resistor_body: [3.2, 1.6]               # 1206
+
+tvs:
+  standoffs:
+    - {v: 5, vbr: [6.40, 7.00], vc: 9.2}
+    - {v: 20, vbr: [22.2, 24.5], vc: 32.4}
+    - {v: 24, vbr: [26.7, 29.5], vc: 38.9}
+    - {v: 26, vbr: [28.9, 31.9], vc: 42.1}
+    - {v: 30, vbr: [33.3, 36.8], vc: 48.4}
+  families:
+    - {name: SMAJ, body: [5.28, 2.79], ipp_a: {5: 43.5, 20: 12.3, 24: 10.3, 26: 9.5, 30: 8.3}, source: "Bourns SMAJ series", verified: false}
+    - {name: SMBJ, body: [5.59, 3.94], ipp_a: {20: 18.6, 24: 15.5, 26: 14.3, 30: 12.4}, source: "Bourns SMBJ series", verified: false}
+    - {name: SMCJ, body: [8.13, 6.22], ipp_a: {20: 46.3, 24: 38.6, 26: 35.7, 30: 31.0}, source: "Bourns SMCJ series", verified: false}

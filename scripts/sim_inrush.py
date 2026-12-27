@@ -54,6 +54,11 @@ Findings (kind; severity):
                      voltage implies. Against sixteen published scope
                      plots this ring read from 24 % low to 76 % high
                      (eng/sim/MEASURED.md): near a limit, measure it.
+                     When a pin or capacitor goes over, each part of
+                     reference/dampers.yaml is put across the entry in turn
+                     (hotplug.dampers) and the finding names the smallest
+                     that keeps every limit 35 % over the peak, or says
+                     that none does.
                      A run lasts 100 us, then 4 times longer, up to 25.6 ms,
                      until no net on the path is still climbing and the
                      entry has passed the source or settled under it.
@@ -117,6 +122,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
 import checklib  # noqa: E402
+import dampers  # noqa: E402
 import mlcc  # noqa: E402
 import pdsource  # noqa: E402
 import sim_board  # noqa: E402
@@ -771,9 +777,24 @@ def _longer(old: dict | None, new: dict) -> dict:
 
 def _plug_runs(model, b, entry, vc, dll, timeout, ohms, inds, nets, fets,
                prefix, tstop, since) -> list[dict]:
-    """hotplug's runs at one length. Peaks count from `since` on: a longer
-    run takes longer steps, so what came before is the shorter run's to
-    say."""
+    """hotplug's runs at one length."""
+    jobs = [_plug_job(model, b, entry, vc, ohms, ind, nets, fets,
+                      f"{prefix}_{ind * 1e6:g}uH", tstop, since)
+            for ind in inds]
+    return _run_jobs(jobs, dll, timeout)
+
+
+def _run_jobs(jobs: list[tuple], dll, timeout) -> list[dict]:
+    """Every (deck, reader) of `jobs` in one engine worker."""
+    plots, _v = sim_board.run_engine([d for d, _r in jobs], dll, timeout)
+    return [read(plot) for (_d, read), plot in zip(jobs, plots)]
+
+
+def _plug_job(model, b, entry, vc, ohms, ind, nets, fets, name, tstop,
+              since) -> tuple:
+    """(deck, what reads its plot into a run's facts) of one plug-in. Peaks
+    count from `since` on: a longer run takes longer steps, so what came
+    before is the shorter run's to say."""
     node = model["node"]
     sc = {"fw": [(0.0, 0)], "pg": [(0.0, 0)]}
     x = tstop / HOTPLUG_TSTOP
@@ -792,13 +813,10 @@ def _plug_runs(model, b, entry, vc, dll, timeout, ohms, inds, nets, fets,
                    if n in node and node[n] != "0"})
     want += ["vhp#branch", *vecs] + [f"vsw_{e['ref']}#branch" for e in fets]
     tran = f".save {' '.join(want)}\n{tran}"
-    names = [f"{prefix}_{ind * 1e6:g}uH" for ind in inds]
-    decks = [deck(model, b, entry, dict(sc, name=name),
-                  src=hotplug_src(node[entry], vc, ind, ohms), tran=tran)
-             for name, ind in zip(names, inds)]
-    plots, _v = sim_board.run_engine(decks, dll, timeout)
-    out = []
-    for name, ind, plot in zip(names, inds, plots):
+    text = deck(model, b, entry, dict(sc, name=name),
+                src=hotplug_src(node[entry], vc, ind, ohms), tran=tran)
+
+    def read(plot: dict) -> dict:
         t = plot["time"]
         ended = t[-1] >= 0.99 * tstop
         first = next((i for i, y in enumerate(t) if y >= since), 0) \
@@ -830,7 +848,7 @@ def _plug_runs(model, b, entry, vc, dll, timeout, ohms, inds, nets, fets,
                     settled = still and ended
         isrc = (plot.get("vhp#branch") or [0.0])[first:]
         by = holders(plot, vecs, model) if settled else []
-        out.append({
+        return {
             "scenario": name, "cable_l_h": ind, "entry": entry,
             "source_v": vc, "peak_v": peaks, "peak_abs_v": mags,
             "run_s": min(t[-1], tstop), "climbing": rising,
@@ -846,8 +864,9 @@ def _plug_runs(model, b, entry, vc, dll, timeout, ohms, inds, nets, fets,
                     f"vsw_{e['ref']}#branch".lower()) or [])[first:]),
                     default=None),
                 "vds_peak_v": across(e["roles"]["D"], e["roles"]["S"])}
-                for e in fets}})
-    return out
+                for e in fets}}
+
+    return text, read
 
 
 def _worst(runs: list[dict], get) -> tuple[dict, float] | None:
@@ -894,7 +913,7 @@ def _how(run: dict) -> str:
             f"{run['cable_l_h'] * 1e6:g} uH of cable at {run['entry']}")
 
 
-def judge_caps(runs, board, parts, vios, unknowns):
+def judge_caps(runs, board, parts, vios, unknowns, cure):
     """Each entry-path capacitor's peak |V|, either way round, against its
     rating."""
     for ref in sorted({r for run in runs for r in run["caps"]},
@@ -913,9 +932,7 @@ def judge_caps(runs, board, parts, vios, unknowns):
             vios.append(_vio(
                 "hotplug_cap_overvoltage", "error", [ref], net,
                 f"{_how(run)} puts {v:.3g} V across {ref}, over its "
-                f"{rated:g} V rating ({src}){words} - a higher-rated part, "
-                "or damp "
-                "the entry (an RC snubber or electrolytic across it, a TVS)"
+                f"{rated:g} V rating ({src}){words} - {cure}"
                 + RING_TRUST, scenario=run["scenario"], peak_v=v,
                 rated_v=rated, past_rating=past))
 
@@ -1061,9 +1078,11 @@ def plug_in(plug, a, ctx, vios, unknowns) -> dict:
         b = build(board, parts, rails, model, ctx["switches"], entry, vc,
                   table, ctx["loads"], free=nets, meter=meter,
                   swing=True)
+        setups.append((model, b, nets))
         return b, hotplug(model, b, entry, v, ctx["dll"], a.timeout,
                           prefix=prefix + tag, **common)
 
+    setups: list[tuple] = []
     b, fwd = sim(ctx["rails"], vc, "hotplug")
     # reversed, nothing powers the board yet: no rail is held
     rev = sim({}, -vc, "hotplug_reversed")[1] if plug["reversible"] else []
@@ -1071,9 +1090,13 @@ def plug_in(plug, a, ctx, vios, unknowns) -> dict:
         run["past_rating"] = past_rating(run, board, parts)
     rated, unrated = pin_abs_max(board, parts, ctx["parts_dir"],
                                  b["side"] | nets)
-    judge_hotplug(fwd, rated, vc, vios)
+    damper = try_dampers(limits(rated, fwd + rev, board, parts), fwd, rev,
+                         entry, vc, setups, ctx["cable"], fets, ctx["dll"],
+                         a.timeout)
+    cure = cure_text(damper)
+    judge_hotplug(fwd, rated, vc, vios, cure)
     judge_reversed_pins(fwd, rev, rated, vios)
-    judge_caps(fwd + rev, board, parts, vios, unknowns)
+    judge_caps(fwd + rev, board, parts, vios, unknowns, cure)
     note_holds(fwd + rev, unknowns)
     rating = {}
     for e in fets:
@@ -1091,13 +1114,131 @@ def plug_in(plug, a, ctx, vios, unknowns) -> dict:
                   "why": "an IC drives its gate: its peak current and "
                          "voltage at plug-in are not judged"}
                  for e in undriven]
-    return {"runs": fwd, "reversed": rev, "rated": rated, "fets": [
+    return {"runs": fwd, "reversed": rev, "rated": rated, "damper": damper,
+            "fets": [
         {"ref": e["ref"], "entry": entry, **rating[e["ref"]],
          "id_peak_a": max((r["fets"][e["ref"]]["id_peak_a"] or 0.0
                            for r in fwd), default=None)} for e in fets]}
 
 
-def judge_hotplug(runs, rated, vc, vios):
+def limits(rated, runs, board, parts) -> list[dict]:
+    """What a damper has to keep under: each rated pin's net and each rated
+    capacitor the plug-in reaches, {ref, limit_v, net | None}."""
+    out = [{"ref": p["ref"], "net": p["net"], "limit_v": p["max_v"]}
+           for p in rated]
+    for ref in sorted({r for run in runs for r in run["caps"]},
+                      key=sim_board._natural):
+        v = sim_board.cap_rating(board["comps"][ref], parts.get(ref))[0]
+        if v is not None:
+            out.append({"ref": ref, "net": None, "limit_v": v})
+    return out
+
+
+def peak_at(lim: dict, runs: list[dict]) -> float | None:
+    """The most the runs put on one limit's pin or capacitor: a pin the right
+    way round is judged on its positive peak, reversed on its magnitude."""
+    return max((v for r in runs if (v := r["caps"].get(lim["ref"])
+                if lim["net"] is None else
+                r["peak_v" if r["source_v"] > 0 else "peak_abs_v"].get(
+                    lim["net"])) is not None), default=None)
+
+
+def tightest(lims: list[dict], runs: list[dict]) -> tuple[float, dict] | None:
+    """(peak / limit, limit) of the one nearest to or furthest over it."""
+    return max(((v / x["limit_v"], x) for x in lims
+                if (v := peak_at(x, runs)) is not None),
+               key=lambda p: p[0], default=None)
+
+
+def try_dampers(lims, fwd, rev, entry, vc, setups, cable, fets, dll,
+                timeout) -> dict | None:
+    """The smallest part of reference/dampers.yaml that keeps every limit
+    dampers.MARGIN over the peak; None when nothing is over its limit bare.
+
+    `setups` is [(model, build, nets)], the right way round and, a
+    reversible input, reversed; `cable` is (ohms, [henries]). Every candidate gets one short run on the
+    bare board's worst cable; those that pass it are run in full, smallest
+    first, until one passes there too."""
+    bare = tightest(lims, fwd + rev)
+    if bare is None or bare[0] <= 1:
+        return None
+    cands = dampers.candidates(abs(vc), bool(rev))
+    ind = max(fwd + rev, key=lambda r: tightest(lims, [r])[0])["cable_l_h"]
+    ohms, inds = cable
+    volts = [vc, -vc][:len(setups)]
+
+    def wired(cand):
+        return [dampers.attach(cand, model, b, entry, nets)
+                for model, b, nets in setups]
+
+    jobs = [_plug_job(m, b, entry, v, ohms, ind, nets, fets,
+                      "damper", HOTPLUG_TSTOP, 0.0)
+            for c in cands for (m, b, nets), v in zip(wired(c), volts)]
+    short = _run_jobs(jobs, dll, timeout) if jobs else []
+    n = len(setups)
+
+    def row(cand, runs):
+        own = [{"ref": cand["mpn"], "net": dampers.NET,
+                "limit_v": cand["rated_v"]}] if "rated_v" in cand else []
+        ratio, lim = tightest(lims + own, runs)
+        return {"part": cand["name"], "kind": cand["kind"],
+                "area_mm2": cand["area_mm2"],
+                "entry_peak_v": max(r["peak_abs_v"].get(entry, 0.0)
+                                    for r in runs),
+                "peak_over_limit": ratio, "tightest": lim["ref"],
+                "passes": ratio * dampers.MARGIN <= 1}
+
+    tried = [row(c, short[k * n:k * n + n]) for k, c in enumerate(cands)]
+    named = None
+    # of two parts the same size, the one that leaves more margin goes first
+    order = sorted(range(len(cands)), key=lambda k: (
+        tried[k]["area_mm2"], tried[k]["peak_over_limit"]))
+    for k in order:
+        if not tried[k]["passes"]:
+            continue
+        c = cands[k]
+        runs = [r for (m, b, nets), v in zip(wired(c), volts)
+                for r in hotplug(m, b, entry, v, dll, timeout, ohms=ohms,
+                                 inds=inds, nets=nets, fets=fets,
+                                 prefix="damper")]
+        tried[k] = row(c, runs) | {"all_cables": True}
+        if tried[k]["passes"] and not any(r["quit_s"] for r in runs):
+            named = tried[k]
+            break
+    low = min(lims, key=lambda x: x["limit_v"])
+    return {"entry": entry, "source_v": abs(vc),
+            "bare_peak_v": max(r["peak_abs_v"].get(entry, 0.0)
+                               for r in fwd + rev),
+            "named": named, "tried": [tried[k] for k in order],
+            "lowest": min(tried, key=lambda t: t["peak_over_limit"],
+                          default=None),
+            "limit_too_low": low if low["limit_v"] < abs(vc) * dampers.MARGIN
+            else None}
+
+
+def cure_text(d: dict | None) -> str:
+    """What the trial says to do about an entry that rings."""
+    over = f"{(dampers.MARGIN - 1) * 100:.0f} %"
+    if d is None:
+        return "damp the entry or add an inrush-limited switch"
+    if d["named"]:
+        return (f"fit {d['named']['part']} across {d['entry']}: the smallest "
+                f"of {len(d['tried'])} dampers tried that keeps every limit "
+                f"{over} over the peak ({d['entry']} then peaks at "
+                f"{d['named']['entry_peak_v']:.3g} V)")
+    why, low = "", d["limit_too_low"]
+    if low:
+        why = (f": {low['ref']}'s {low['limit_v']:g} V is not {over} over "
+               f"the {d['source_v']:g} V source itself")
+    best = "" if not d["lowest"] else (
+        f"; the best, {d['lowest']['part']}, still lets {d['entry']} reach "
+        f"{d['lowest']['entry_peak_v']:.3g} V")
+    return (f"none of {len(d['tried'])} dampers tried keeps every limit "
+            f"{over} over the peak{why}{best} - use higher-rated parts or an "
+            "inrush-limited switch")
+
+
+def judge_hotplug(runs, rated, vc, vios, cure):
     """One finding per IC and net: its lowest-rated pin there."""
     by: dict[tuple, dict] = {}
     for p in rated:
@@ -1119,9 +1260,7 @@ def judge_hotplug(runs, rated, vc, vios):
             f"{worst['scenario']}: a {vc:g} V source plugged in through "
             f"{worst['cable_l_h'] * 1e6:g} uH of cable rings {p['net']} to "
             f"{v:.3g} V, over {p['ref']} {p['fn']}'s {p['max_v']:g} V abs "
-            f"max ({p['source']}){words} - damp the entry (an RC snubber or "
-            "electrolytic across it, a TVS that clamps below the abs max) "
-            "or add an inrush-limited switch" + RING_TRUST,
+            f"max ({p['source']}){words} - {cure}" + RING_TRUST,
             scenario=worst["scenario"],
             peak_v=v, abs_max_v=p["max_v"], pin=p["pin"], past_rating=past))
 
@@ -1271,14 +1410,23 @@ def run(a) -> dict:
             raise checklib.CheckError(f"--load {n}: no such net")
     vios: list[dict] = []
     plugs = [dict(p) for p in inputs]
+    # what the source gives the entry: its own rail, not that of a switch
+    # another connector feeds
+    vp = vc
+    if entry in rails and not (a.contract_v or pd.get("contract_v")):
+        side = _clusters(model, SOURCE_SIDE_OHMS)
+        path = plug_path(board, plug_model, entry)[0]
+        if not any(s["in"] in path or side[s["in"]] == side[entry]
+                   for s in switches):
+            vp = rails[entry][0]
     same = next((p for p in plugs if p["entry"] == entry), None)
     if same:
-        same["v"] = max(same["v"], vc or 0.0)
-    elif entry and vc and not a.no_hotplug and not (
+        same["v"] = max(same["v"], vp or 0.0)
+    elif entry and vp and not a.no_hotplug and not (
             a.entry is None and any(entry in plug_path(
                 board, plug_model, p["entry"])[0] for p in plugs)):
         # (an entry a 2-net input feeds is plugged at that connector)
-        plugs.insert(0, {"entry": entry, "connectors": [], "v": vc,
+        plugs.insert(0, {"entry": entry, "connectors": [], "v": vp,
                          "reversible": False})
     ctx = {"board": board, "parts": parts, "model": plug_model,
            "table": table, "rails": rails, "switches": switches, "loads": loads, "dll": dll,
@@ -1302,6 +1450,13 @@ def run(a) -> dict:
                      "peak_v" if r["source_v"] > 0 else "peak_abs_v"].items()}}
                 for r in runs]
 
+    def rounded(d):
+        if isinstance(d, dict):
+            return {k: rounded(v) for k, v in d.items()}
+        if isinstance(d, list):
+            return [rounded(v) for v in d]
+        return checklib.rnd(d, 4) if isinstance(d, float) else d
+
     hp_facts = {
         "source_v": plugs[0]["v"], "cable_r_ohm": ctx["cable"][0],
         "runs": shown(r for h in hps for r in h["runs"]),
@@ -1311,6 +1466,7 @@ def run(a) -> dict:
         "inputs": [{"connector": c, "rail": p["entry"], "source_v": p["v"],
                     "reversible": p["reversible"]}
                    for p in inputs for c in p["connectors"]],
+        "dampers": [rounded(h["damper"]) for h in hps if h["damper"]],
         "inputs_skipped": skipped} if hps else None
     if not switches or vc is None:
         return checklib.report(

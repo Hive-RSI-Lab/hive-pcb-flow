@@ -1459,6 +1459,101 @@ def test_hotplug_damped_entry_passes(tmp_path):
     assert 20 < peak < 27
 
 
+def test_hotplug_names_the_smallest_damper_that_works(tmp_path):
+    """The BQ25798's 30 V pins ask for a peak of 22.2 V or less. The part it
+    names, built onto the board, clears the finding and leaves that margin;
+    the next smaller one leaves less."""
+    import dampers
+    rep = _hotplug(tmp_path, CERAMIC_ENTRY)
+    (d,) = rep["hotplug"]["dampers"]
+    named = d["named"]
+    assert d["entry"] == "VBUS" and named["passes"], d
+    assert d["bare_peak_v"] == pytest.approx(48.1, rel=0.02)
+    smaller = [t for t in d["tried"] if t["area_mm2"] < named["area_mm2"]]
+    assert smaller and not any(t["passes"] for t in smaller)
+    hit = next(v for v in rep["violations"]
+               if v["kind"] == "hotplug_overvoltage")
+    assert f"fit {named['part']} across VBUS" in hit["msg"]
+
+    cands = {c["name"]: c for c in dampers.candidates(20.0, False)}
+
+    def fitted(part):
+        c = cands[part]
+        assert c["kind"] == "electrolytic", part
+        board = CERAMIC_ENTRY + [
+            ("R9", f"{c['esr_ohm']:g}", "R_2512",
+             {"1": ("VBUS", ""), "2": ("/ESR", "")}),
+            ("C9", f"{c['c_f'] * 1e6:g}uF/{c['rated_v']:g}V polymer",
+             "CP_Elec_6.3x5.8", {"1": ("/ESR", ""), "2": ("GND", "")})]
+        r = _hotplug(tmp_path, board)
+        return r, max(x["peak_v"]["VBUS"] for x in r["hotplug"]["runs"])
+
+    rep2, peak = fitted(named["part"])
+    assert not [v for v in rep2["violations"]
+                if v["kind"].startswith("hotplug")]
+    assert rep2["hotplug"]["dampers"] == []
+    assert peak * dampers.MARGIN <= 30
+    assert peak == pytest.approx(named["entry_peak_v"], rel=0.02)
+    below = [t for t in smaller if t["kind"] == "electrolytic"][-1]
+    assert fitted(below["part"])[1] * dampers.MARGIN > 30
+
+
+def test_hotplug_says_when_no_damper_is_enough(tmp_path):
+    """A 25 V capacitor on a 20 V entry has under 35 % before it rings."""
+    board = [(r[0], "1uF 25V X5R", *r[2:]) if r[0] == "C3" else r
+             for r in CERAMIC_ENTRY]
+    rep = _hotplug(tmp_path, board)
+    (d,) = rep["hotplug"]["dampers"]
+    assert d["named"] is None and d["tried"]
+    assert d["limit_too_low"]["ref"] == "C3"
+    msg = next(v["msg"] for v in rep["violations"]
+               if v["kind"] == "hotplug_cap_overvoltage" and v["refs"] == ["C3"])
+    assert "none of" in msg and "C3's 25 V is not 35 % over" in msg
+    assert "damp the entry" not in msg
+
+
+def test_dampers_suit_the_source():
+    import dampers
+    one, two = (dampers.candidates(20.0, rev) for rev in (False, True))
+    assert {c["kind"] for c in one} == {"electrolytic", "rc", "tvs"}
+    assert {c["kind"] for c in two} == {"rc", "tvs"}     # none polarised
+    assert all(c["both_ways"] for c in two if c["kind"] == "tvs")
+    for c in one:
+        assert c.get("rated_v", 99) >= 27 and c.get("bv", 99) > 20
+    sizes = [c["area_mm2"] for c in one]
+    assert sizes == sorted(sizes)
+
+
+def test_an_entry_is_plugged_at_its_own_voltage(tmp_path):
+    """A 5 V USB socket on a board whose load switch sits on a 26 V jack: the
+    switch's 26 V was put on the socket."""
+    if env.find_ngspice_dll() is None:
+        pytest.skip("no ngspice shared library")
+    board = [
+        ("J1", "USB-C", "USB_C_Receptacle", {"1": ("VBUS", "VBUS"),
+                                             "2": ("GND", "GND")}),
+        ("C1", "10uF 25V X5R", "C_0805_2012Metric", {"1": ("VBUS", ""),
+                                                     "2": ("GND", "")}),
+        ("J2", "Jack", "BarrelJack", {"1": ("VIN", ""), "2": ("GND", "")}),
+        ("Q1", "AO4407A", "SOIC-8", {
+            "1": ("VIN", "S"), "2": ("VIN", "S"), "3": ("VIN", "S"),
+            "4": ("/G", "G"), "5": ("VOUT", "D"), "6": ("VOUT", "D"),
+            "7": ("VOUT", "D"), "8": ("VOUT", "D")}),
+        ("R1", "100k", "R_0603", {"1": ("VIN", ""), "2": ("/G", "")}),
+        ("C2", "22uF 50V X5R", "C_1210_3225Metric", {"1": ("VOUT", ""),
+                                                     "2": ("GND", "")})]
+    net = write_net(tmp_path / "b.net", board)
+    out = tmp_path / "r.json"
+    subprocess.run([sys.executable, str(SCRIPTS / "sim_inrush.py"), "--net",
+                    str(net), "--rail", "VBUS=5", "--rail", "VIN=26",
+                    "--rail", "VOUT=26", "--out", str(out)],
+                   capture_output=True, text=True, timeout=900)
+    rep = json.loads(out.read_text(encoding="utf-8"))
+    assert [s["ref"] for s in rep["switches"]] == ["Q1"], rep
+    volts = {r["entry"]: r["source_v"] for r in rep["hotplug"]["runs"]}
+    assert volts["VBUS"] == 5.0
+
+
 # A 24 V supply lead on a 2-pin header: 1 uF ahead of a P-FET reverse
 # protection (drain to the input, source to the board, gate to ground
 # through 10k), bulk behind it.

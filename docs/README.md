@@ -115,7 +115,8 @@ page covers how an agent runs it inside the Hive.
   `pcb-flow sim_inrush --workspace boards/<name> --out boards/<name>/reports/sim_inrush.json`
   (load switches against a USB PD source: inrush, a switch that conducts
   with firmware off, turn-on SOA as a peak junction temperature, hard
-  reset), `pcb-flow check_power_path` (in the verify suite: the current each
+  reset, and a cable plugged in live: a ring over a part's limit names the
+  damper to fit, out of `reference/dampers.yaml`), `pcb-flow check_power_path` (in the verify suite: the current each
   pad-track-via chain carries, against the budget, `power_paths` and the
   PD contract; and any power input or battery that reaches a load with no
   fuse, PTC, eFuse or current-limited switch in series) and
