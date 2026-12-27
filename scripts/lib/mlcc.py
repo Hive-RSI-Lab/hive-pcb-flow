@@ -128,16 +128,24 @@ def _table_fraction(row: dict, vdc: float) -> float:
     return pts[-1][1]
 
 
+def half_bias(c_f: float, pkg: str | None, dielectric: str = "X5R",
+              a: float = A_TYP, rated_v: float | None = None
+              ) -> float | None:
+    """The bias at which the generic curve has lost half the capacitance."""
+    if pkg not in PACKAGE_MM or c_f <= 0:
+        return None
+    l, w, t = PACKAGE_MM[pkg]
+    return a * STRONG_BIAS.get(dielectric, 1.0) * math.sqrt(
+        l * w * t / (c_f * 1e6)) * ((rated_v or 10.0) / 10.0) ** 0.25
+
+
 def bias_fraction(c_f: float, pkg: str | None, vdc: float,
                   dielectric: str = "X5R", a: float = A_TYP,
                   rated_v: float | None = None) -> float | None:
     """Remaining fraction of capacitance at DC bias vdc (generic curve)."""
-    if pkg not in PACKAGE_MM or c_f <= 0:
-        return None
-    l, w, t = PACKAGE_MM[pkg]
-    v_half = a * STRONG_BIAS.get(dielectric, 1.0) * math.sqrt(
-        l * w * t / (c_f * 1e6)) * ((rated_v or 10.0) / 10.0) ** 0.25
-    return 1.0 / (1.0 + (abs(vdc) / v_half) ** K)
+    v_half = half_bias(c_f, pkg, dielectric, a, rated_v)
+    return None if v_half is None else \
+        1.0 / (1.0 + (abs(vdc) / v_half) ** K)
 
 
 def temp_fraction(dielectric: str | None, temp_c: float) -> float:
@@ -205,6 +213,41 @@ def c_eff(c_f: float, vdc: float, *, footprint: str = "", value: str = "",
     out.update(c_eff=c_f * fb * ft, c_eff_low=c_f * fl * ft,
                fraction=fb * ft, curve="generic")
     return out
+
+
+def charge_expr(c_f: float, a: str, b: str, *, footprint: str = "",
+                value: str = "", text: str = "", mpn: str = "",
+                rated_v: float | None = None,
+                table: list[dict] | None = None) -> str | None:
+    """The charge on a class-II capacitor between nodes `a` and `b` as an
+    ngspice expression (`C1 a b Q='...'`), so that it shrinks as its voltage
+    rises instead of staying at the value one bias gives it. The integral of
+    the curve c_eff reads: C / (1 + (v / v_half)^2) gives
+    C v_half atan(v / v_half); a table row's points are integrated and joined
+    by straight lines. At 25 C. None for a part that does not derate here."""
+    cls = classify(value, footprint, " ".join([text, mpn]))
+    if cls["kind"] != "class2" or c_f <= 0:
+        return None
+    sign = "-" if a == "0" else ""         # ngspice has no v(0)
+    v = f"v({b})" if a == "0" else f"v({a})" if b == "0" else f"v({a},{b})"
+    row = table_row(mpn, table)
+    if row is None:
+        vh = half_bias(c_f, package(footprint), cls["dielectric"], A_TYP,
+                       rated_v)
+        return None if vh is None else \
+            f"{sign}{c_f * vh:.9g}*atan({v}/{vh:.9g})"
+    top = max(float(x) for x, _f in row["curve"])
+    n = 40
+    pts, q = [(0.0, 0.0)], 0.0
+    for k in range(n):
+        v0, v1 = top * k / n, top * (k + 1) / n
+        q += c_f * (v1 - v0) * _table_fraction(row, (v0 + v1) / 2)
+        pts.append((v1, q))
+    # past the last point the fraction stays flat, as in _table_fraction
+    pts.append((top + 1000.0, q + 1000.0 * c_f * _table_fraction(row, top)))
+    pts = [(-x, -y) for x, y in reversed(pts[1:])] + pts
+    return f"{sign}pwl({v}, " + ", ".join(
+        f"{x:.6g}, {y:.9g}" for x, y in pts) + ")"
 
 
 # --- rated voltage from the part number or the Value field (#1307) ---------

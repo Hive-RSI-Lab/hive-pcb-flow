@@ -22,7 +22,9 @@ with it on; open-drain status nets (PG, FAULT...) are pulled low through
 25 ohm while the contract is good. A FET found in reference/fet_power.yaml
 uses its fitted model and thermal data; its Vth corners (min/max) are run
 on the 30 V/ms step. Ceramic capacitors are taken at their DC-bias value
-(lib/mlcc.py) where their DC is known.
+(lib/mlcc.py) where their DC is known; in the hot-plug run they follow
+their DC-bias curve as the net rings, since a ceramic that shrinks on the
+way up can pass twice the supply.
 
 Findings (kind; severity):
   pd_overcurrent     the source delivers more than the contract current
@@ -49,7 +51,9 @@ Findings (kind; severity):
                      pin with neither is a known unknown. Runs with or
                      without a load switch; --no-hotplug skips it. A TVS
                      is given the series resistance its family's clamping
-                     voltage implies.
+                     voltage implies. Against ten published scope plots
+                     this ring read from 17 % low to 76 % high
+                     (eng/sim/MEASURED.md): near a limit, measure it.
   hotplug_cap_overvoltage  the same plug-in puts a capacitor on the entry
                      path over its voltage rating (error); rating from
                      parts.json, else the value field
@@ -124,6 +128,10 @@ VTO_RE = re.compile(r"Vto=\s*-?[\d.eE+-]+", re.I)
 # hot-plug: a source already at its voltage switched onto the entry net
 # through a cable (contact closure), no load switch in the way
 HOTPLUG_L = (0.5e-6, 1e-6, 2e-6)
+# How far the plug-in ring has read off published scope plots
+# (eng/sim/MEASURED.md, "the capacitor shrinks as it rings").
+RING_TRUST = ("; against ten published plots this ring read from 17 % low "
+              "to 76 % high, so near the limit measure the real plug-in")
 HOTPLUG_R = 0.08
 FUSE_OHMS = 0.02                       # a cold fuse in the plug-in's path
 HOTPLUG_T0 = 1e-6
@@ -228,18 +236,23 @@ def entry_net(board: dict, model: dict, switches: list[dict],
 
 # ------------------------------------------------------------- the deck
 
-def derated(e: dict, board: dict, parts: dict, volts: dict) -> float:
-    a, b = e["nets"]
-    if a not in volts or b not in volts:
-        return e["value"]
+def _cap_facts(e: dict, board: dict, parts: dict) -> dict:
+    """What lib/mlcc.py reads a capacitor's DC-bias curve from."""
     c = board["comps"][e["ref"]]
     part = parts.get(e["ref"]) or {}
     text = " ".join([part.get("description") or ""] +
                     list((part.get("attrs") or {}).values()))
     rated, _ = sim_board.cap_rating(c, parts.get(e["ref"]))
+    return {"footprint": c["footprint"], "value": c["value"], "text": text,
+            "mpn": part.get("mpn", ""), "rated_v": rated}
+
+
+def derated(e: dict, board: dict, parts: dict, volts: dict) -> float:
+    a, b = e["nets"]
+    if a not in volts or b not in volts:
+        return e["value"]
     return mlcc.c_eff(e["value"], abs(volts[a] - volts[b]),
-                      footprint=c["footprint"], value=c["value"], text=text,
-                      mpn=part.get("mpn", ""), rated_v=rated)["c_eff"]
+                      **_cap_facts(e, board, parts))["c_eff"]
 
 
 def tvs_card(e: dict, board: dict, parts: dict) -> str | None:
@@ -259,11 +272,14 @@ def tvs_card(e: dict, board: dict, parts: dict) -> str | None:
 
 
 def build(board, parts, rails, model, switches, entry, vc, table, loads,
-          free: set[str] = frozenset(), meter: set[str] = frozenset()):
+          free: set[str] = frozenset(), meter: set[str] = frozenset(),
+          swing: bool = False):
     """Everything but the scenario: element lines, models, which rails get
     ideal sources, the io/open-drain nets, and the per-net DC the caps are
     derated at. `free` nets get no ideal source either; `meter` names FETs
-    to give a drain ammeter besides the switches."""
+    to give a drain ammeter besides the switches. `swing`: a ceramic on a net
+    no ideal source holds follows its DC-bias curve as the net moves, not
+    its value at the net's DC."""
     node = model["node"]
     src_side = _clusters(model, SOURCE_SIDE_OHMS)
     down = _clusters(model, DOWNSTREAM_OHMS)
@@ -281,11 +297,15 @@ def build(board, parts, rails, model, switches, entry, vc, table, loads,
         if e["kind"] == "C":
             a, b = (node[n] for n in e["nets"])
             c = derated(e, board, parts, volts)
-            if c >= ESR_FROM_F:
-                lines.append(f"C{e['ref']} {a} esr_{e['ref']} {c:.6g}")
-                lines.append(f"RESR{e['ref']} esr_{e['ref']} {b} {ESR_OHMS:g}")
-            else:
-                lines.append(f"C{e['ref']} {a} {b} {c:.6g}")
+            esr = c >= ESR_FROM_F
+            bot = f"esr_{e['ref']}" if esr else b
+            q = mlcc.charge_expr(e["value"], a, bot,
+                                 **_cap_facts(e, board, parts)) \
+                if swing and set(e["nets"]) & (side | outs | free) else None
+            lines.append(f"C{e['ref']} {a} {bot} " +
+                         (f"Q='{q}'" if q else f"{c:.6g}"))
+            if esr:
+                lines.append(f"RESR{e['ref']} {bot} {b} {ESR_OHMS:g}")
             continue
         if e["kind"] == "Q" and e["type"] in ("pmos", "nmos"):
             row = fet_row(board, parts, e.get("comp", e["ref"]), table)
@@ -700,8 +720,9 @@ def judge_caps(runs, board, parts, vios, unknowns):
                 "hotplug_cap_overvoltage", "error", [ref], net,
                 f"{_how(run)} puts {v:.3g} V across {ref}, over its "
                 f"{rated:g} V rating ({src}) - a higher-rated part, or damp "
-                "the entry (an RC snubber or electrolytic across it, a TVS)",
-                scenario=run["scenario"], peak_v=v, rated_v=rated))
+                "the entry (an RC snubber or electrolytic across it, a TVS)"
+                + RING_TRUST, scenario=run["scenario"], peak_v=v,
+                rated_v=rated))
 
 
 def judge_fets(fwd, rev, fets, rating, vc, vios, unknowns):
@@ -771,8 +792,8 @@ def judge_reversed_pins(fwd, rev, rated, vios):
             "hotplug_reverse_overvoltage", "error", [ref], net,
             f"{_how(run)} takes {net} to {v:.3g} V in magnitude, over {ref} "
             f"{p['fn']}'s {p['max_v']:g} V abs max ({p['source']}) - put "
-            "reverse protection ahead of it", scenario=run["scenario"],
-            peak_v=v, abs_max_v=p["max_v"], pin=p["pin"]))
+            "reverse protection ahead of it" + RING_TRUST,
+            scenario=run["scenario"], peak_v=v, abs_max_v=p["max_v"], pin=p["pin"]))
 
 
 def plug_in(plug, a, ctx, vios, unknowns) -> dict:
@@ -790,7 +811,8 @@ def plug_in(plug, a, ctx, vios, unknowns) -> dict:
 
     def sim(rails, v, prefix):
         b = build(board, parts, rails, model, ctx["switches"], entry, vc,
-                  table, ctx["loads"], free=nets, meter=meter)
+                  table, ctx["loads"], free=nets, meter=meter,
+                  swing=True)
         return b, hotplug(model, b, entry, v, ctx["dll"], a.timeout,
                           prefix=prefix + tag, **common)
 
@@ -847,7 +869,8 @@ def judge_hotplug(runs, rated, vc, vios):
             f"{v:.3g} V, over {p['ref']} {p['fn']}'s {p['max_v']:g} V abs "
             f"max ({p['source']}) - damp the entry (an RC snubber or "
             "electrolytic across it, a TVS that clamps below the abs max) "
-            "or add an inrush-limited switch", scenario=worst["scenario"],
+            "or add an inrush-limited switch" + RING_TRUST,
+            scenario=worst["scenario"],
             peak_v=v, abs_max_v=p["max_v"], pin=p["pin"]))
 
 

@@ -9,4 +9,4 @@ of the ten.
 Lesson: for a stress check put the part's change with voltage inside the time solution. A
 value taken at the resting voltage reads low exactly where the ring is highest.
 
-Triage: now L2 | target L2 | owner eng/calcs/protect.py | status done | note c_nom on hotplug; sim_inrush.py's board check still holds the capacitor at one value
+Triage: now L2 | target L2 | owner eng/calcs/protect.py | status done | note c_nom on hotplug; sim_inrush.py's board check follows the curve too
