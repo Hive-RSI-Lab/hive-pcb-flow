@@ -1,0 +1,26 @@
+{
+  "parts": [
+    {
+      "ref_prefix_hint": "C",
+      "mpn": "SEEDED-CAP",
+      "lcsc": "C991597",
+      "value": "10uF",
+      "package": "0805",
+      "attributes": [
+        {
+          "name": "Capacitance",
+          "value": "10uF"
+        },
+        {
+          "name": "Tolerance",
+          "value": "\u00b110%"
+        },
+        {
+          "name": "Voltage Rated",
+          "value": "25V"
+        }
+      ],
+      "role": "U2 input capacitor, ESR 30mOhm@100kHz"
+    }
+  ]
+}

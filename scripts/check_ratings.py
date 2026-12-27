@@ -253,6 +253,12 @@ Findings (kind = violation `kind`, remediations under reference/remediations/):
  - value_below_minimum (error): a parts.json row's `value_min` is over the
    part's value less its tolerance (#1595). Facts `value_minimums` lists each
    part judged; one with no value to read is named in not_judged.
+ - cap_claim_unbacked (warning): a capacitor's value or role text states an ESR
+   or a ripple current, or says "low ESR", and its data doesn't: no such
+   parts.json attribute or extraction row, or one that is worse (#1595). A
+   ceramic called low-ESR with no figure is let through. Facts `cap_claims`
+   lists each claim judged; figures at frequencies that can't be compared are
+   named in not_judged. See lib/cap_claims.py.
  - harness_short_unprotected (error): an IC input wired straight to a
    connector pin, with no series resistor and no clamp on its net, is rated
    (absolute maximum) under the highest declared or clamp voltage on another
@@ -325,6 +331,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "lib"))
 import checklib  # noqa: E402
+import cap_claims  # noqa: E402
 import engcalc  # noqa: E402
 import mlcc  # noqa: E402
 import diode_vr  # noqa: E402
@@ -2162,6 +2169,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
     coff_facts = coff_findings(board, bom_by_lcsc, exts, netfns, volts, vsrc,
                                constraints, emit)
     vmin_facts = value_min_findings(board, bom_rows, emit)
+    claim_facts = cap_claim_findings(board, bom_rows, exts, emit)
     lane_facts = lane_rate_findings(on_board, exts, volts, constraints, emit)
     harness_facts = harness_short_findings(
         on_board, bom_by_lcsc, exts, netfns, volts, vsrc, levels, constraints,
@@ -2275,7 +2283,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
              + clamp_not_judged + fb_ctx["not_judged"] + ldo_not_judged
              + uvlo_facts["not_judged"]
              + gate_facts["not_judged"] + coff_facts["not_judged"]
-             + vmin_facts["not_judged"]
+             + vmin_facts["not_judged"] + claim_facts["not_judged"]
              + lane_facts["not_judged"] + harness_facts["not_judged"]
              + [no_row[r] for r in sorted(no_row)],
              "lines_needing_volts": need_volts,
@@ -2287,6 +2295,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
              "gate_resistance": gate_facts["judged"],
              "off_timers": coff_facts["judged"],
              "value_minimums": vmin_facts["judged"],
+             "cap_claims": claim_facts["judged"],
              "connector_lanes": lane_facts["judged"],
              "harness_shorts": harness_facts["judged"],
              "suspect_datasheets": suspect,
@@ -4796,6 +4805,85 @@ def mpn_tolerance(kind: str, nom: float, mpn: str) -> float | None:
     return None
 
 
+def _row_parts(row: dict, board: list[dict]) -> tuple[list[dict], str]:
+    """The fitted parts a parts.json row stands for, by the refs it names,
+    else by its LCSC number; and what to call the row."""
+    lcsc = str(row.get("lcsc") or "").strip()
+    named = row.get("refdes") or row.get("refs") or []
+    named = set(re.findall(r"[A-Za-z]+\d+", named)
+                if isinstance(named, str) else map(str, named))
+    return ([b for b in board if not _is_dnp(b)
+             and (b["ref"] in named if named else lcsc and b["lcsc"] == lcsc)],
+            row.get("mpn") or lcsc or row.get("value") or "a parts line")
+
+
+def cap_claim_findings(board: list[dict], bom: list[dict], exts: dict,
+                       emit) -> dict:
+    """cap_claim_unbacked (#1595): a capacitor whose value or role text states
+    an ESR or a ripple current, or calls it low-ESR, with no attribute that
+    says so or a worse one. The checks read the attribute, never the prose, so
+    a figure only in words is one nothing holds the part to. One finding per
+    part and quantity, on its first claim that fails."""
+    judged, skipped = [], []
+    unit = {"esr": "ohm", "ripple": "A"}
+
+    def says(q: str, d: dict) -> str:
+        return _prefixed(d["value"], unit[q]) + (
+            f" at {_prefixed(d['hz'], 'Hz')}" if d["hz"] else "")
+
+    for row in bom:
+        parts, label = _row_parts(row, board)
+        for b in sorted(parts, key=lambda x: x["ref"]):
+            if not re.match(r"^C\d", b["ref"]):
+                continue
+            own = {"value": str(row.get("value") or ""),
+                   "role": str(row.get("role") or "")}
+            if str(b["value"] or "") not in ("", own["value"]):
+                own["board value"] = str(b["value"])
+            found = [{**c, "where": where} for where, text in own.items()
+                     for c in cap_claims.claims(text)]
+            failed = set()
+            for c in found:
+                q, name = c["q"], cap_claims.NAME[c["q"]]
+                data, unread = cap_claims.stated(q, row, exts.get(b["lcsc"]))
+                fact = {"ref": b["ref"], "claim": c["words"],
+                        "where": c["where"], "quantity": q,
+                        "claimed": c["value"], "stated": data and data["value"],
+                        "stated_in": data and data["src"]}
+                say = (f"{b['ref']} ({label}): its {c['where']} text says "
+                       f"\"{c['words']}\"")
+                if data is None and c["value"] is None and \
+                        cap_claims.is_ceramic([*own.values(), str(
+                            row.get("description") or "")], b["footprint"]):
+                    judged.append({**fact, "ok": True, "why": "a ceramic"})
+                    continue
+                ok = data is not None and cap_claims.judge(c, data)
+                if ok is None:
+                    skipped.append(f"{say} and {data['src']} is {says(q, data)}"
+                                   ": figures at these two frequencies can't be "
+                                   "compared")
+                    continue
+                judged.append({**fact, "ok": ok})
+                if ok or q in failed:
+                    continue
+                failed.add(q)
+                if data:
+                    why = (f"but {data['src']} states {says(q, data)}, which is "
+                           "worse")
+                elif unread:
+                    why = f"but no {name} can be read from \"{unread}\""
+                else:
+                    why = (f"but it has no {name} attribute, so no check holds "
+                           "the part to it")
+                emit("cap_claim_unbacked", "warning", b["ref"], None,
+                     f"{say}, {why}. Copy the figure from the datasheet or the "
+                     f"listing into the parts.json line's attributes "
+                     f"(\"{cap_claims.ADD[q]}\")", quantity=q,
+                     claim=c["words"], claimed=c["value"],
+                     stated=fact["stated"], rating=fact["stated_in"])
+    return {"judged": judged, "not_judged": skipped}
+
+
 def value_min_findings(board: list[dict], bom: list[dict], emit) -> dict:
     """value_below_minimum (#1595): a part whose parts.json row declares the
     least value the circuit works with (`value_min`), and whose value less its
@@ -4809,13 +4897,7 @@ def value_min_findings(board: list[dict], bom: list[dict], emit) -> dict:
     import engcalc
     import tolerance
     for row in rows:
-        lcsc = str(row.get("lcsc") or "").strip()
-        named = row.get("refdes") or row.get("refs") or []
-        named = set(re.findall(r"[A-Za-z]+\d+", named)
-                    if isinstance(named, str) else map(str, named))
-        parts = [b for b in board if not _is_dnp(b)
-                 and (b["ref"] in named if named else lcsc and b["lcsc"] == lcsc)]
-        label = row.get("mpn") or lcsc or row.get("value") or "a parts line"
+        parts, label = _row_parts(row, board)
         need = row["value_min"]
         if not isinstance(need, (int, float)):
             need = engcalc.parse_value(str(need))

@@ -42,3 +42,13 @@ mutants:
     expect:
       kind: coff_never_trips
       ref: U1
+  cap-claim-unbacked:
+    board: blinky2
+    script: mutations/cap_claim_unbacked.py
+    check: check_ratings
+    defect: >-
+      SIDECAR fault: C6's parts.json line says "ESR 30mOhm@100kHz" in its role
+      and has no ESR attribute, so nothing holds the part to the figure
+    expect:
+      kind: cap_claim_unbacked
+      ref: C6
