@@ -247,3 +247,26 @@ def test_a_kicad5_board_is_not_judged_not_passed(tmp_path):
     refs, fact = _polarity(pcb)
     assert refs == [] and fact["ok"] == 0 and fact["not_judged"] == 1
     assert "KiCad 5" in fact["not_judged_board"]
+
+
+@pytest.mark.parametrize("under", ["2", "1"])
+def test_an_upright_diodes_round_outline_is_no_mark(tmp_path, under):
+    """KiCad draws an axial diode standing on one lead as a circle round that
+    pad and a line toward the other (mains-psu D2). It is the body, not a
+    band."""
+    x, way = (5.08, 1) if under == "2" else (0.0, -1)
+    silk = _dot(x, 0, 2.72) + _lines([(2.36, 0, 1.9, 0) if way > 0
+                                      else (2.72, 0, 3.18, 0)])
+    pcb = _board(tmp_path, _fp(
+        "D2", "D_DO-201AD_P5.08mm_Vertical_CathodeUp",
+        [("1", 0, 0, "K"), ("2", 5.08, 0, "A")], silk, size=(3.2, 3.2)))
+    refs, fact = _polarity(pcb)
+    assert refs == []
+    assert fact["not_judged"] == 1
+
+
+def test_a_band_at_the_anode_with_no_circle_is_still_wrong(tmp_path):
+    silk = _lines([(5.9, -0.6, 5.9, 0.6), (5.8, -0.6, 5.8, 0.6)])
+    pcb = _board(tmp_path, _fp("D3", "D_SOD-123",
+                               [("1", 0, 0, "K"), ("2", 5.08, 0, "A")], silk))
+    assert _polarity(pcb)[0] == ["D3"]

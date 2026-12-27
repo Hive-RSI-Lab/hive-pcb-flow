@@ -367,10 +367,9 @@ check_si:
     - si_skew
 
 check_silk:
+  modules: [scripts/lib/silk_labels.py]
   no_fault:
     - silk_illegible
-    - silk_misattributed
-    - silk_polarity_wrong
     - silk_thin
 
 check_stackup:

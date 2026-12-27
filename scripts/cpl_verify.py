@@ -1154,6 +1154,14 @@ def _plus_signs(fp: Footprint, ux: float, uy: float) -> list[tuple[float, float]
     return out
 
 
+def _stands_on(ring, pad, far) -> bool:
+    """Is this silk line a circle centred on `pad` that stops short of `far`?"""
+    if len(ring) < 9 or math.dist(ring[0], ring[-1]) > 0.05:
+        return False
+    r = [math.dist(p, pad) for p in ring]
+    return max(r) - min(r) <= 0.1 * max(r) and max(r) < math.dist(pad, far)
+
+
 def polarity_mark(fp: Footprint, model=None) -> dict:
     """silk_mark for a two-pad diode, LED or polarised cap (#800): whether its
     cathode bar or "+" is at the board's K or + pad. A "+" decides it where
@@ -1212,6 +1220,13 @@ def polarity_mark(fp: Footprint, model=None) -> dict:
                         f"the board's {roles[other]} pad, not pad {mark}")}
     if _ELEC_FP.search(fp.name):
         return {"state": None}
+    if any(_stands_on(ring, pad, far) for ring in fp.own_silk
+           for pad, far in ((at(mark), at(other)), (at(other), at(mark)))):
+        # KiCad's upright axial diodes: the circle is the body, whichever lead
+        # it stands on, and the library marks the cathode with a "K"
+        return {"state": None, "basis": "polarity",
+                "note": "silk polarity mark not judged: the diode stands on "
+                        "one lead, and its outline is a circle round that pad"}
     segs = [(a, b) for s in fp.own_silk for a, b in zip(s, s[1:])
             if math.dist(a, b) > 0]
     # an outline's cut corners (EasyEDA's LEDs and diodes) are at the K end,

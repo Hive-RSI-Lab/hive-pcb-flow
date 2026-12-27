@@ -1182,6 +1182,19 @@ Consumers per key (script -> phase):
   "layout_limits": {"clearance_mm": 0.153, "track_width_mm": 0.153,
                     "why": "the brief: 6 mil gap and track"},
 
+  // check_silk (#1599): what must be printed on the board. `required`: each
+  // text, with `ref` when it goes within 10 mm of that part and `layer`
+  // (F.SilkS or B.SilkS) when the side matters; case and spaces don't count,
+  // and a missing one is an error. Write them at P2 from the brief and from
+  // any waiver that says "marked on the board". `hazard_refs`: parts with
+  // bare metal a hand can reach on a dangerous net; each needs its volts, HV
+  // or DANGER within 10 mm on the silk and on its schematic sheet. A test
+  // point on a net `voltages` puts at 48 V or more is judged without a line
+  // here.
+  "silk": {"required": [{"text": "5V ONLY", "ref": "J1", "layer": "F.SilkS",
+                         "why": "12 V destroys U2"}],
+           "hazard_refs": ["J2"]},
+
   // verify_all: a check that does not apply to this board, by its name (an
   // unknown name is an error), with reason and approved (who and when; a
   // placeholder such as TBD or <who> <when> is not an approval).

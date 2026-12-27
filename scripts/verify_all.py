@@ -152,7 +152,9 @@ BUILTIN_CHECKS = [
      "args": lambda a: (["--constraints", a["constraints"]]
                         if a.get("constraints") else [])},
     {"name": "check_silk", "needs": [],
-     "args": lambda a: []},
+     "args": lambda a: (["--constraints", a["constraints"]]
+                        if a.get("constraints") else [])
+     + (["--parts", a["parts"]] if a.get("parts") else [])},
     {"name": "check_route_style", "needs": [],
      "args": lambda a: (["--constraints", a["constraints"]]
                         if a.get("constraints") else [])},

@@ -5,7 +5,7 @@
  "board": "usbbuck4",
  "metrics": {
   "errors": 3,
-  "warnings": 12,
+  "warnings": 15,
   "by_check": {
    "check_return_path": 2,
    "check_current": 0,
@@ -13,7 +13,7 @@
    "check_diffpair": 0,
    "check_creepage": 0,
    "check_thermal": 0,
-   "check_silk": 0,
+   "check_silk": 3,
    "check_route_style": 2,
    "check_mating": 0,
    "check_pdn": 0,
@@ -70,13 +70,16 @@
    "netlist_audit": 0
   },
   "by_kind": {
+   "board_marking_missing": 1,
    "body_unjudged": 1,
    "crystal_far": 1,
+   "led_legend_missing": 1,
    "mate_reverse_hazard": 1,
    "mate_shift_hazard": 1,
    "missing_return_via": 1,
    "mlcc_flex_zone": 3,
    "no_netlist": 1,
+   "pin_labels_missing": 1,
    "plane_edge_near": 1,
    "route_style": 2,
    "tht_hole_ipc2222": 2,
@@ -93,11 +96,11 @@
  "metrics_live": null,
  "penalties": {
   "errors": 3.0,
-  "warnings": 12.0,
+  "warnings": 15.0,
   "known_answer_missed": 0.0,
   "forbidden_errors": 0.0
  },
- "composite": 97.3,
+ "composite": 97.0,
  "composite_inputs": "full",
  "known_answer": {
   "status": "ok",
@@ -107,7 +110,7 @@
  },
  "e2e": null,
  "_baseline": {
-  "created": "2026-12-25",
+  "created": "2026-12-26",
   "kicad_version": null
  }
 }

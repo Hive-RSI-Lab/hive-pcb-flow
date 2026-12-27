@@ -3055,11 +3055,11 @@ modes:
   shows: chamfer hidden under part; "+" on pad 1
   catch: polarity cue vs pad function
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_silk
+    rule: silk_polarity_wrong, silk_polarity_conflict, pin1_cue_hidden
+    level: L2
   target_level: L2
-  gap: T#255, T#258, T#322 open
+  gap: a mark under a part is found on connectors only
   hit_on:
   - rf-de-20m
   - g0-sense
@@ -3244,11 +3244,11 @@ modes:
   shows: misprobe
   catch: TP labels, pin 1
   coverage:
-    script: check_silk (partial)
-    rule: '-'
+    script: check_silk
+    rule: pin_labels_missing, led_legend_missing
     level: L1
   target_level: L1
-  gap: none
+  gap: connectors, LEDs and switches; a test point with no label is not looked for
   hit_on:
   - g0-sense
   sources:
@@ -3287,11 +3287,11 @@ modes:
   shows: spin confusion
   catch: silk text
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_silk
+    rule: board_marking_missing
+    level: L1
   target_level: L1
-  gap: none
+  gap: the date is not asked for
   hit_on: []
   sources:
   - '[10]'
@@ -3693,11 +3693,11 @@ modes:
   shows: 48 V bench board unmarked
   catch: silk for > 50 V and hot surfaces
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_silk
+    rule: hazard_marking_missing
+    level: L1
   target_level: L1
-  gap: none
+  gap: 48 V and up; a hot surface is not looked for
   hit_on:
   - lumina-par
   sources:

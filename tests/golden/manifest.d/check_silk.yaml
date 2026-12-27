@@ -27,3 +27,98 @@ mutants:
       kind: pin_label_wrong
       ref: J9
       pos: [98.4, 132.6]   # the legend's position
+
+  # Seeded faults for the words on the silk (#1599, scripts/lib/silk_labels.py).
+  pin1-dot-under-header:
+    board: blinky2
+    script: mutations/pin1_dot_under_header.py
+    check: check_silk
+    defect: >-
+      J2's pin 1 dot is inside the header's own outline and its corner bracket
+      is gone, so nothing shows pin 1 once the header is soldered
+    expect:
+      kind: pin1_cue_hidden
+      ref: J2
+      pos: [146.5, 110.5]   # J2 pad 1
+
+  led-dot-at-anode:
+    board: blinky2
+    script: mutations/led_dot_at_anode.py
+    check: check_silk
+    defect: >-
+      D1 has a bar at its cathode and a dot at its anode: two polarity marks
+      at opposite ends
+    expect:
+      kind: silk_polarity_conflict
+      ref: D1
+
+  k-beside-anode:
+    board: blinky2
+    script: mutations/k_beside_anode.py
+    check: check_silk
+    defect: a "K" printed on the board beside D1's anode, pad 2
+    expect:
+      kind: silk_polarity_wrong
+      ref: D1
+      pos: [129.3, 129.5]   # the K
+
+  led-polarity-nowhere:
+    board: blinky2
+    script: mutations/led_polarity_nowhere.py
+    check: check_silk
+    defect: >-
+      D1's silk has no cathode bar and its parts.json row no datasheet, so
+      nothing says which way it goes on
+    expect:
+      kind: polarity_unverified
+      ref: D1
+
+  asked-text-not-printed:
+    board: blinky2
+    script: mutations/asked_text_not_printed.py
+    check: check_silk
+    defect: >-
+      SIDECAR fault (copper unchanged): constraints.json silk.required asks
+      for "5V ONLY" beside J1 and the silk doesn't have it
+    expect:
+      kind: silk_required_missing
+      ref: J1
+
+  led-says-nothing:
+    board: rf4
+    script: mutations/led_says_nothing.py
+    check: check_silk
+    defect: an LED, D1, with no word beside it to say what its light shows
+    expect:
+      kind: led_legend_missing
+      ref: D1
+
+  board-has-no-name:
+    board: rf4
+    script: mutations/board_has_no_name.py
+    check: check_silk
+    defect: neither the board's name nor its revision is printed on it
+    expect:
+      kind: board_marking_missing
+
+  hv-terminal-unmarked:
+    board: blinky2
+    script: mutations/hv_terminal_unmarked.py
+    check: check_silk
+    defect: >-
+      SIDECAR fault (copper unchanged): constraints.json puts +5V at 90 V and
+      names J1 in silk.hazard_refs, and no warning is printed beside J1
+    expect:
+      kind: hazard_marking_missing
+      ref: J1
+      net: +5V
+
+  refdes-on-neighbour:
+    board: rf4
+    script: mutations/refdes_on_neighbour.py
+    check: check_silk
+    defect: C14's reference is printed on C2, 0.8 mm from C14's own pads
+    expect:
+      kind: silk_misattributed
+      ref: C14
+      pos: [124.6, 116.6]   # where the reference went

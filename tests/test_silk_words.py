@@ -1,0 +1,221 @@
+"""check_silk's words at the bench (#1599, scripts/lib/silk_labels.py): is each
+thing a hand needs printed, and where it can be seen? Each rule's planted fault
+is a mutant (tests/golden/manifest.d/check_silk.yaml); here each has the quiet
+twin beside it, made on the same golden boards by adding ink."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+MUT = REPO / "tests" / "golden" / "mutations"
+sys.path[:0] = [str(REPO / "scripts"), str(REPO / "scripts" / "lib"), str(MUT)]
+
+import check_silk as cs  # noqa: E402
+import led_polarity_nowhere  # noqa: E402
+import mutlib  # noqa: E402
+import pin1_dot_under_header  # noqa: E402
+import silk_labels as sl  # noqa: E402
+
+
+def _ink(*texts):
+    """Silk texts, each (words, (x, y)) or (words, (x, y), layer)."""
+    out = ""
+    for i, (words, at, *layer) in enumerate(texts):
+        t = mutlib.silk_text_sexpr(words, at, f"aaaa0010-dead-beef-1599-{i:012d}")
+        out += t.replace("F.SilkS", layer[0]) if layer else t
+    return out
+
+
+@pytest.fixture
+def look(tmp_path):
+    """look(board, ink=, kind=, cons=, parts=, edit=) -> that kind's findings."""
+    def go(board, *ink, kind, cons=None, parts=None, edit=None):
+        text = mutlib.load_golden(board)
+        if edit:
+            text = edit(text)
+        if ink:
+            text = mutlib.append_items(text, _ink(*ink), "ink")
+        pcb = tmp_path / f"{board}.kicad_pcb"
+        pcb.write_text(text, encoding="utf-8")
+        argv = ["--pcb", str(pcb)]
+        if cons is not None:
+            (tmp_path / "constraints.json").write_text(json.dumps(cons))
+            argv += ["--constraints", str(tmp_path / "constraints.json")]
+        if parts is not None:
+            (tmp_path / "parts.json").write_text(json.dumps(parts))
+            argv += ["--parts", str(tmp_path)]
+        report, _code = cs.run(argv)
+        return [v for v in report["violations"] if v["kind"] == kind]
+    return go
+
+
+# ------------------------------------------------------------ pin names
+
+# J2 on blinky2: pads at y 110.5, pin 1 at x 146.5 to pin 4 at 138.88; the
+# header's body is y 109.23 to 111.77
+J2_X = (146.5, 143.96, 141.42, 138.88)
+
+
+def _j2(found):
+    return [v for v in found if v["ref"] == "J2"]
+
+
+def test_a_debug_header_with_no_names_is_flagged_with_each_pin(look):
+    v, = _j2(look("blinky2", kind="pin_labels_missing"))
+    assert v["severity"] == "warning" and v["form"] == "pins"
+    assert v["pins"] == ["1", "2", "3", "4"]
+
+
+@pytest.mark.parametrize("words", [("1", "2", "3", "4"), ("3V3", "DIO", "CLK", "GND")])
+def test_names_or_pole_numbers_beside_the_pins_are_enough(look, words):
+    ink = [(w, (x, 113.2)) for w, x in zip(words, J2_X)]
+    assert not _j2(look("blinky2", *ink, kind="pin_labels_missing"))
+
+
+def test_names_under_the_header_are_not_there_once_it_is_fitted(look):
+    ink = [(w, (x, 110.5)) for w, x in zip(("3V3", "DIO", "CLK", "GND"), J2_X)]
+    v, = _j2(look("blinky2", *ink, kind="pin_labels_missing"))
+    assert v["form"] == "hidden" and "under the part's body" in v["msg"]
+
+
+def test_one_name_short_names_the_pin_left(look):
+    ink = [(w, (x, 113.2)) for w, x in zip(("3V3", "DIO", "CLK"), J2_X)]
+    v, = _j2(look("blinky2", *ink, kind="pin_labels_missing"))
+    assert v["pins"] == ["4"] and v["nets"] == ["GND"]
+
+
+@pytest.mark.parametrize("token,net,named", [
+    ("+", "+12V", True), ("-", "GND", True), ("TX", "/MCU_TX", True),
+    ("GND", "+12V", False), ("+", "GND", False), ("RX", "/MCU_TX", False),
+    ("12V", "+12V", True), ("BR1", "/BR2_EP", False)])
+def test_a_word_names_a_pin_by_its_net_or_its_place_in_the_supply(token, net, named):
+    assert sl.names_pin(cs, token, net) is named
+
+
+# ------------------------------------------------------------ pin 1
+
+def _dot_only(text):
+    return pin1_dot_under_header.surgery(text)[0]
+
+
+def test_a_dot_under_the_header_shows_nobody_pin_1(look):
+    v, = look("blinky2", kind="pin1_cue_hidden", edit=_dot_only)
+    assert v["ref"] == "J2" and v["severity"] == "warning"
+
+
+def test_a_1_outside_the_outline_as_well_is_enough(look):
+    assert not look("blinky2", ("1", (148.6, 110.5)), kind="pin1_cue_hidden",
+                    edit=_dot_only)
+
+
+def test_the_corner_bracket_kicad_draws_at_pin_1_is_enough(look):
+    def dot(text):
+        s, e = mutlib.footprint_block(text, "J2")
+        return (text[:s] + text[s:e].replace(
+            "(fp_line", pin1_dot_under_header.DOT + "(fp_line", 1) + text[e:])
+    assert not look("blinky2", kind="pin1_cue_hidden", edit=dot)
+
+
+# ------------------------------------------------------------ polarity
+
+@pytest.mark.parametrize("word,x,wrong", [
+    ("K", 129.3, True), ("K", 133.7, False), ("A", 129.3, False),
+    ("+", 129.3, False), ("+", 133.7, True)])
+def test_a_letter_beside_an_led_pad(look, word, x, wrong):
+    """D1's pad 2, the anode, is at x 130.56 and pad 1 at 132.44."""
+    got = look("blinky2", (word, (x, 129.5)), kind="silk_polarity_wrong")
+    assert bool([v for v in got if v.get("mark") == "text"]) is wrong
+
+
+@pytest.mark.parametrize("x,clash", [(1.95, True), (-1.95, False)])
+def test_a_dot_and_a_bar_must_agree(look, x, clash):
+    dot = (f'(fp_circle (center {x} 0) (end {x + 0.15} 0) (stroke (width 0.1) '
+           '(type solid)) (fill yes) (layer "F.SilkS"))')
+
+    def edit(text):
+        s, e = mutlib.footprint_block(text, "D1")
+        return (text[:s] + text[s:e].replace("(fp_line", dot + "(fp_line", 1)
+                + text[e:])
+    assert bool(look("blinky2", kind="silk_polarity_conflict", edit=edit)) is clash
+
+
+@pytest.mark.parametrize("sheet,found", [(None, 1), ("led.pdf", 0)])
+def test_no_mark_and_no_datasheet(look, sheet, found):
+    row = dict(led_polarity_nowhere.PARTS["parts"][0], datasheet=sheet)
+    got = look("blinky2", kind="polarity_unverified", parts={"parts": [row]},
+               edit=lambda t: led_polarity_nowhere.surgery(t)[0])
+    assert len(got) == found
+
+
+# ------------------------------------------------------------ legends
+
+@pytest.mark.parametrize("ink,found", [
+    ((), 1), ((("PWR", (131.5, 132.5)),), 0), ((("+", (129.0, 129.5)),), 1),
+    ((("PWR", (131.5, 137.5)),), 1)])
+def test_an_led_needs_a_word_beside_it(look, ink, found):
+    assert len(look("blinky2", *ink, kind="led_legend_missing")) == found
+
+
+@pytest.mark.parametrize("ink,edit,missing", [
+    ((), None, ["its revision"]),
+    ((("rev A", (120, 137)),), None, []),
+    ((), lambda t: t.replace('"rf4"\n\t\t(at', '"hello"\n\t\t(at'),
+     ["its name", "its revision"]),
+    ((("PCB-0042-B", (120, 103)), ("v1.2", (120, 105))),
+     lambda t: t.replace('"rf4"\n\t\t(at', '"hello"\n\t\t(at'), [])])
+def test_the_board_says_what_it_is(look, ink, edit, missing):
+    got = look("rf4", *ink, kind="board_marking_missing", edit=edit)
+    assert (got[0]["missing"] if got else []) == missing
+
+
+@pytest.mark.parametrize("ink,entry,found", [
+    ((), "5V ONLY", 1),
+    ((("5v only", (120, 138)),), "5V ONLY", 0),
+    ((("5V ONLY", (130, 138)),), {"text": "5V ONLY", "ref": "J1"}, 1),
+    ((("5V ONLY", (105, 107)),), {"text": "5V ONLY", "ref": "J1"}, 0),
+    ((("5V ONLY", (105, 107)),), {"text": "5V ONLY", "layer": "B.SilkS"}, 1),
+    ((("5V ONLY", (105, 107), "B.SilkS"),), {"text": "5V ONLY", "layer": "B.SilkS"}, 0)])
+def test_the_texts_the_brief_asks_for(look, ink, entry, found):
+    got = look("blinky2", *ink, kind="silk_required_missing",
+               cons={"silk": {"required": [entry]}})
+    assert len(got) == found and all(v["severity"] == "error" for v in got)
+
+
+# ------------------------------------------------------------ hazard
+
+def _cons(volts, refs=("J1",)):
+    return {"voltages": [{"net": "+5V", "voltage": volts}],
+            "silk": {"hazard_refs": list(refs)}}
+
+
+def test_bare_metal_at_90_v_wants_a_warning_near_it(look):
+    got = look("blinky2", kind="hazard_marking_missing", cons=_cons(90))
+    assert {(v["form"], v["severity"]) for v in got} == {
+        ("board", "warning"), ("ref", "error")}
+
+
+@pytest.mark.parametrize("words", ["90V", "HV", "DANGER", "90 V DC"])
+def test_the_volts_or_a_warning_word_beside_it_is_enough(look, words):
+    assert not look("blinky2", (words, (105, 107)),
+                    kind="hazard_marking_missing", cons=_cons(90))
+
+
+def test_a_warning_at_the_far_end_clears_the_board_and_not_the_part(look):
+    v, = look("blinky2", ("HV", (140, 137)), kind="hazard_marking_missing",
+              cons=_cons(90))
+    assert v["form"] == "ref" and v["ref"] == "J1"
+
+
+def test_a_low_voltage_board_needs_no_warning(look):
+    assert not look("blinky2", kind="hazard_marking_missing", cons=_cons(24, ()))
+
+
+# ------------------------------------------------------------ references
+
+def test_a_reference_beside_its_own_part_is_quiet(look):
+    got = look("blinky2", kind="silk_misattributed")
+    assert not [v for v in got if v.get("form") == "over"]

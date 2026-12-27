@@ -849,24 +849,37 @@ def test_golden_clean_diffpair(board):
     assert payload["status"] == "pass", json.dumps(payload["violations"])
 
 
+# True warnings on goldens that predate the rule, pinned exactly so any other
+# finding still fails. rf4's C14 refdes sits 4.14 mm beyond its own pads and
+# 0.50 mm from C1. The rest came with #1599: the silk names the board but no
+# revision, headers name no pin (blinky2 J1 J2, usbbuck4 J2, rf4 J2), and D1
+# has nothing beside it that says what it shows.
+GOLDEN_SILK = {
+    "blinky2": {("board_marking_missing", ()), ("led_legend_missing", ("D1",)),
+                ("pin_labels_missing", ("J1",)),
+                ("pin_labels_missing", ("J2",))},
+    "usbbuck4": {("board_marking_missing", ()),
+                 ("led_legend_missing", ("D1",)),
+                 ("pin_labels_missing", ("J2",))},
+    "rf4": {("board_marking_missing", ()), ("pin_labels_missing", ("J2",)),
+            ("silk_misattributed", ("C14",))},
+}
+
+
+def _assert_golden_silk(board, payload, note=""):
+    vs = payload["violations"]
+    assert sorted((v["kind"], tuple(v["refs"])) for v in vs) \
+        == sorted(GOLDEN_SILK[board]), note + json.dumps(vs)
+    assert {v["severity"] for v in vs} == {"warning"}, note + json.dumps(vs)
+
+
 @pytest.mark.parametrize("board", BOARDS)
 def test_golden_clean_silk(board):
     payload, _ = check_silk.run(["--pcb", str(board_path(board))])
-    if board == "rf4":
-        # T6: the refdes-attribution metric found a TRUE instance in this
-        # golden - C14's refdes sits 4.14 mm beyond its own pads and 0.50 mm
-        # from C1 (the EasyEDA (0,-4) blanket-offset class the check was
-        # built for). The golden predates the check and is generator-owned
-        # (fixing it means regenerating the S1 corpus), so the finding is
-        # pinned EXACTLY: any second finding, severity change or kind change
-        # still trips this test. Zero FALSE positives on goldens holds.
-        vs = payload["violations"]
-        assert [v["kind"] for v in vs] == ["silk_misattributed"], \
-            json.dumps(vs)
-        assert vs[0]["refs"] == ["C14"] and vs[0]["nearest_ref"] == "C1"
-        assert vs[0]["severity"] == "warning"
-    else:
-        assert payload["status"] == "pass", json.dumps(payload["violations"])
+    _assert_golden_silk(board, payload)
+    for v in payload["violations"]:
+        if v["kind"] == "silk_misattributed":
+            assert v["nearest_ref"] == "C1"
 
 
 @pytest.mark.parametrize("board", BOARDS)
@@ -898,15 +911,15 @@ GOLDEN_KNOWN_WARNINGS = {
     "blinky2": {"check_connector_fit": 2, "check_crystal": 1,
                 "check_detours": 1, "check_ldo_esr": 1,
                 "check_mate_pins": 4, "check_mounting": 2,
-                "check_power_path": 1, "check_straps": 1,
+                "check_power_path": 1, "check_silk": 4, "check_straps": 1,
                 "netlist_audit": 1},
-    "rf4": {"check_silk": 1, "check_wicking": 3, "check_connector_fit": 1,
+    "rf4": {"check_silk": 3, "check_wicking": 3, "check_connector_fit": 1,
             "check_mate_pins": 1},
     "usbbuck4": {"check_wicking": 1, "check_connector_fit": 2,
                  "check_body_clash": 1, "check_crystal": 1,
                  "check_mate_pins": 2,
                  "check_mounting": 3, "check_power_path": 1,
-                 "check_return_path": 1, "check_straps": 1,
+                 "check_return_path": 1, "check_silk": 3, "check_straps": 1,
                  "netlist_audit": 1},
 }
 # true findings at error severity that a golden predates: usbbuck4's USB pair
@@ -921,9 +934,8 @@ def test_verify_all_goldens_clean(tmp_path):
              "--constraints", str(GOLDEN / board / "constraints.json"),
              "--decoupling", str(GOLDEN / board / "decoupling.json"),
              "--reports-dir", str(tmp_path / board)])
-        # the known warnings, nothing else: rf4's C14 silk_misattributed
-        # (see test_golden_clean_silk); open vias in pads (#475): rf4's J1
-        # edge-SMA ground pads (top and bottom) and U1 pad 1, usbbuck4's
+        # the known warnings, nothing else: check_silk's are GOLDEN_SILK;
+        # open vias in pads (#475): rf4's J1 edge-SMA ground pads (top and bottom) and U1 pad 1, usbbuck4's
         # Y1 pad 4; KiCad's stock 1.0 mm header drill under IPC-2222 (#474:
         # tht_hole_ipc2222, one per header: blinky2 J1 J2, rf4 J2,
         # usbbuck4 J2 J3); blinky2's AMS1117 with only ceramics on its
@@ -1092,14 +1104,9 @@ def test_non_target_mutants_stay_clean(mutant):
                      "--decoupling",
                      str(mutant_input(mutant, "decoupling.json"))]
         payload, _ = mod.run(argv)
-        if script == "check_silk" and board == "rf4":
-            # rf4-derived mutants inherit the golden's one known C14
-            # silk_misattributed warning (see test_golden_clean_silk);
-            # pinned exactly so real cross-talk still trips
-            vs = payload["violations"]
-            assert [v["kind"] for v in vs] == ["silk_misattributed"] \
-                and vs[0]["refs"] == ["C14"], \
-                f"{script} fired on {mutant}: {json.dumps(vs)}"
+        if script == "check_silk":
+            # a mutant inherits its golden's known warnings, nothing more
+            _assert_golden_silk(board, payload, f"{script} on {mutant}: ")
             continue
         if script == "check_route_style" and board == "usbbuck4":
             # usbbuck4-derived mutants inherit the golden's true square corners
@@ -1177,7 +1184,7 @@ def test_verify_all_skips_missing_inputs(tmp_path):
          "--reports-dir", str(tmp_path)])
     assert summary["checks"]["check_decoupling"]["status"] == "skipped"
     assert summary["checks"]["check_pdn"]["status"] == "skipped"
-    assert summary["checks"]["check_silk"]["status"] == "pass"
+    assert summary["checks"]["check_silk"]["status"] == "violations"  # GOLDEN_SILK
     # blinky2 has no differential pair: it ran, with nothing to judge (#591)
     assert summary["checks"]["check_diffpair"]["status"] == "nothing_to_judge"
     assert "check_diffpair" in summary["coverage"]["nothing_to_judge"]
@@ -1411,8 +1418,8 @@ def test_silk_misattributed_hidden_ref_skipped(tmp_path_factory):
     assert not [v for v in payload["violations"]
                 if v["kind"] == "silk_misattributed"]
     # hidden is not silently dropped: the report lists it (as a fact, not a
-    # violation, so the status stays pass) for the assembly drawing
-    assert payload["status"] == "pass"
+    # violation) for the assembly drawing; the two-part board has no name either
+    assert [v["kind"] for v in payload["violations"]] == ["board_marking_missing"]
     assert payload["refdes_off_silk"] == [{"ref": "R1", "why": "hidden"}]
     assert payload["checked"][0]["refdes_off_silk"] == 1
 
