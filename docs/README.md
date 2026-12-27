@@ -924,6 +924,8 @@ any part's with a quarter or more of it under the part next to it
 within 10 mm (`hazard_marking_missing`; an error above 60 V). `silk.required`
 lists text the brief or a waiver asks for, and `silk.hazard_refs` adds parts to
 the voltage rule (`reference/constraints_schema.md`).
+A word on the other side of the board, or one that stands by a connector and
+names nothing the LED is wired to, isn't the LED's label.
 
 `check_mounting` (verify suite, #1088, #1593, #1644) asks how the board is held and
 whether it fits its case. It warns when a board big enough to need screws has no
