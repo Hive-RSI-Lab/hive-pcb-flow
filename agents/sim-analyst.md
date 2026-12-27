@@ -87,7 +87,10 @@ A board with a load switch, a USB PD input or a 2-wire power input also gets
 temperature, hard reset). It also plugs a supply into every jack, header
 or battery input, both ways round: ring peak against IC pins and capacitor
 ratings, a FET's surge against IDM, |Vds| reversed against BVdss (declare
-the lead in constraints `hotplug`). A run whose entry stays under its
+the lead in constraints `hotplug`). A net only USB-C sockets feed is plugged
+at 5 V, the charger's volts before a contract. A 2-pin connector on a USB
+socket's net counts as an output: read `inputs_skipped`, and name it in
+`hotplug.inputs` if a supply goes in there. A run whose entry stays under its
 source says what holds it there (`held_under_source`): a clamp named there
 conducts for as long as the source is connected, so judge its heating or
 correct the declared voltage. A run the simulator gave up on

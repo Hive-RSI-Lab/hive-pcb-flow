@@ -41,8 +41,8 @@ Findings (kind; severity):
   sink_bulk_over_pd  more than 100 uF effective on the source side
                      (cSnkBulkPd; error); over 10 uF is a fact (cSnkBulk)
 
-  hotplug_overvoltage  a source already at the contract voltage closed onto
-                     the entry through 0.08 ohm and 0.5/1/2 uH of cable
+  hotplug_overvoltage  a source already at the entry's voltage (a USB-C
+                     socket's: 5 V, below) closed onto the entry through 0.08 ohm and 0.5/1/2 uH of cable
                      (no switch in the way: the entry's own ceramics, RC
                      dampers and TVS take the edge) rings a net on the
                      source side over an IC pin's abs max (error). Abs max
@@ -78,7 +78,12 @@ Findings (kind; severity):
 Hot-plug entries: the entry above, and every connector whose pads sit on
 one ground and one positive rail (check_ratings.input_connectors), at the
 rail's constraints voltages[].max (else its voltage). A rail one of the
-board's own regulators makes is an output, not an entry. The entry path is
+board's own regulators makes is an output, not an entry, and so is a 2-pin
+connector on the net a USB socket feeds, unless it is a jack or battery or
+constraints hotplug.inputs names it (lib/usb_entry.py). A net only USB-C
+sockets feed is plugged in at 5 V, also with --contract-v: a charger raises
+VBUS to the contract after the plug-in, on a ramp the scenarios above run.
+The entry path is
 every net a plug-in charges - through L, a fuse, R <= 100 ohm, a series
 diode or a FET whose gate no IC drives - and starts at 0 V, not at its
 rail. FET ratings: the part's extraction, else hwde's own; BVdss else
@@ -108,6 +113,8 @@ constraints.json may carry {"pd_source": {"contract_v": 28,
 "contract_a": 5}}; the default contract is the entry rail's voltage at 3 A.
 {"hotplug": {"cable_r_ohm": [0.03, 0.1], "cable_l_uh": [0.5, 1]}} replaces
 the plug-in's cable; the lowest resistance is the one simulated.
+{"hotplug": {"inputs": ["J2"]}} names a 2-pin connector on a USB socket's
+net that a supply is plugged into.
 Exit 0 pass / 1 violations / 2 error.
 """
 from __future__ import annotations
@@ -127,6 +134,7 @@ import mlcc  # noqa: E402
 import pdsource  # noqa: E402
 import sim_board  # noqa: E402
 import soa  # noqa: E402
+import usb_entry  # noqa: E402
 from lib import env  # noqa: E402
 
 SCRIPT = "sim_inrush"
@@ -620,21 +628,31 @@ def made_here(board: dict, model: dict, rails: dict, net: str) -> str | None:
     return None
 
 
+def board_items(board: dict) -> list[dict]:
+    """The netlist's parts as check_ratings' board items."""
+    return [{"ref": ref, "value": c["value"], "footprint": c["footprint"],
+             "pads": {k: p["net"] for k, p in c["pins"].items()},
+             "fns": {k: p["fn"] for k, p in c["pins"].items()}}
+            for ref, c in sorted(board["comps"].items(),
+                                 key=lambda kv: sim_board._natural(kv[0]))]
+
+
 def plug_inputs(board: dict, model: dict, rails: dict, cons: dict | None
                 ) -> tuple[list[dict], list[dict]]:
     """The 2-net power inputs: (plugs [{entry, connectors, v, reversible}],
     skipped [{connector, rail, why}]). A connector with a VBUS pin is keyed
-    and never reversed."""
+    and never reversed; a net only a USB-C socket feeds is plugged at 5 V."""
     import check_ratings
     vmax = {e.get("net"): e.get("max") for e in
             (cons or {}).get("voltages") or [] if e.get("max") is not None}
-    items = [{"ref": ref, "pads": {k: p["net"] for k, p in
-                                   board["comps"][ref]["pins"].items()}}
-             for ref in sorted(board["comps"], key=sim_board._natural)]
+    items = board_items(board)
+    usb_entry.declared_inputs(cons, board["comps"])
+    volts = {n: v for n, (v, _s) in rails.items()}
     plugs: dict[str, dict] = {}
-    skipped = []
-    for conn, net in check_ratings.input_connectors(
-            items, {n: v for n, (v, _s) in rails.items()}):
+    skipped: list[dict] = []
+    outputs: list[dict] = []
+    for conn, net in check_ratings.input_connectors(items, volts, cons,
+                                                    outputs):
         ref = conn["ref"]
         why = made_here(board, model, rails, net)
         if why:
@@ -648,7 +666,22 @@ def plug_inputs(board: dict, model: dict, rails: dict, cons: dict | None
         p["reversible"] |= not any(
             f.startswith("VBUS") for q in board["comps"][ref]["pins"].values()
             for f in q["fn"])
+    for p in plugs.values():
+        p["v"] = at_attach(board, rails, p["entry"], p["v"], p["connectors"])
+    skipped += [dict(o, why=f"an output: {o['why']}") for o in outputs]
     return list(plugs.values()), skipped
+
+
+def at_attach(board: dict, rails: dict, net: str, v: float | None,
+              connectors=()) -> float | None:
+    """`v`, or the 5 V a USB-C charger gives before any contract when that
+    is less and only USB-C sockets feed `net`."""
+    import check_ratings
+    items = board_items(board)
+    usb = usb_entry.attach_v(net, items, usb_entry.sockets(
+        items, {n: x for n, (x, _s) in rails.items()},
+        check_ratings.is_ground), connectors)
+    return v if v is None or usb is None else min(v, usb)
 
 
 def cable(cons: dict | None) -> tuple[float, tuple[float, ...]]:
@@ -1420,6 +1453,8 @@ def run(a) -> dict:
                    for s in switches):
             vp = rails[entry][0]
     same = next((p for p in plugs if p["entry"] == entry), None)
+    vp = at_attach(board, rails, entry, vp,
+                   same["connectors"] if same else ())
     if same:
         same["v"] = max(same["v"], vp or 0.0)
     elif entry and vp and not a.no_hotplug and not (

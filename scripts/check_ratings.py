@@ -336,6 +336,7 @@ import engcalc  # noqa: E402
 import mlcc  # noqa: E402
 import diode_vr  # noqa: E402
 import lanerate  # noqa: E402
+import usb_entry  # noqa: E402
 from checklib import CheckError, violation  # noqa: E402
 
 SCRIPT = "check_ratings"
@@ -2119,10 +2120,13 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
     # a 2-net power input plugged in the wrong way round: what each diode
     # it reaches is asked to block (a design that says "the LED blocks
     # reverse current" is claiming exactly this). A fault case, so a warning.
-    reversed_inputs = []
+    reversed_inputs: list[dict] = []
+    outputs: list[dict] = []
     # solder pads for the supply wires are no BOM line, but are plugged in
     for conn, rail in input_connectors(
-            [b for b in on_board if b["ref"] not in feats], volts):
+            [dict(b, fns={**netfns.get(b["ref"], {}), **b.get("fns", {})})
+             for b in on_board if b["ref"] not in feats], volts, constraints,
+            outputs):
         rev = reversed_input_volts(board, volts, vsrc, rail)
         reversed_inputs.append({"connector": conn["ref"], "rail": rail,
                                 "rail_v": -volts[rail]})
@@ -2268,6 +2272,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
              "pins_by_position": by_position,
              "pins_by_number_why": position_not_used,
              "reversed_inputs": reversed_inputs,
+             "power_outputs": outputs,
              "regulator_windows": window_facts,
              "supply_minimums": low_facts,
              "supply_minimums_skipped": low_skipped,
@@ -5745,11 +5750,17 @@ def reversed_input_volts(board: list[dict], volts: dict, vsrc: dict,
     return rev
 
 
-def input_connectors(board: list[dict], volts: dict) -> list[tuple]:
+def input_connectors(board: list[dict], volts: dict,
+                     constraints: dict | None = None,
+                     outputs: list | None = None) -> list[tuple]:
     """(connector, rail net) for each 2-net power input: a J/P/CN/X/BT part
     whose pads sit on one ground net and one positive rail and nothing else -
-    a header, jack or battery that can be plugged in the wrong way round."""
+    a header, jack or battery that can be plugged in the wrong way round. One
+    on the net a USB socket feeds is where the power leaves the board
+    (lib/usb_entry.py): it goes to `outputs` as {connector, rail, why}."""
     out = []
+    feeds = usb_entry.sockets(board, volts, is_ground)
+    declared = usb_entry.declared_inputs(constraints)
     for b in board:
         nets = set(b["pads"].values())
         if not INPUT_CONN_RE.match(b["ref"]) or len(nets) != 2:
@@ -5758,7 +5769,12 @@ def input_connectors(board: list[dict], volts: dict) -> list[tuple]:
         rails = [n for n in nets if not is_ground(n)
                  and (volts.get(n) or 0) > 0]
         if len(gnd) == 1 and len(rails) == 1:
-            out.append((b, rails[0]))
+            why = usb_entry.output_of(b, rails[0], feeds, declared)
+            if why is None:
+                out.append((b, rails[0]))
+            elif outputs is not None:
+                outputs.append({"connector": b["ref"], "rail": rails[0],
+                                "why": why})
     return out
 
 

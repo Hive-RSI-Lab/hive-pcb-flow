@@ -281,7 +281,9 @@ weighed like any other report:
   `reference/fet_power.yaml`). Declare the contract in constraints.json
   (`"pd_source": {"contract_v": 28, "contract_a": 5}`) or pass
   `--contract-v/--contract-a`; `--load NET=ohms` adds a regulator's input.
-  When a plug-in rings a pin or capacitor over its limit, it tries the parts
+  A USB-C entry is plugged in at 5 V, whatever the contract, and a 2-pin
+  connector on its net is an output unless constraints `hotplug.inputs` names
+  it. When a plug-in rings a pin or capacitor over its limit, it tries the parts
   of `reference/dampers.yaml` across the entry (an electrolytic with its ESR,
   ceramics with a resistor, a TVS) and names the smallest that keeps every
   limit 35 % over the peak, or says none does (`hotplug.dampers` has each

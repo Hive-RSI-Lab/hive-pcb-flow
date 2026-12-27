@@ -1343,12 +1343,14 @@ def test_inrush_review_fix_passes(tmp_path):
 
 # ------------------------------------------------------------ hot-plug
 
-# bms-4s's charger entry (#430): a USB-C VBUS straight onto a BQ25798's
+# bms-4s's charger entry (#430): a VBUS pin straight onto a BQ25798's
 # VBUS/VAC pins with ceramics only and the data sheet's 2 R + 2.2 uF RC -
-# no load switch, so the switch scenarios have nothing to judge.
+# no load switch, so the switch scenarios have nothing to judge. The
+# connector is a keyed one that brings its 20 V at the plug-in; a USB-C
+# socket gets 5 V there (USB_C_J1).
 CERAMIC_ENTRY = [
-    ("J1", "USB-C", "USB_C_Receptacle", {"1": ("VBUS", "VBUS"),
-                                         "2": ("GND", "GND")}),
+    ("J1", "Charge dock", "Dock_1x02", {"1": ("VBUS", "VBUS"),
+                                        "2": ("GND", "GND")}),
     ("C1", "10uF 50V X5R", "C_1206_3216Metric", {"1": ("VBUS", ""),
                                                  "2": ("GND", "")}),
     ("C2", "10uF 50V X5R", "C_1206_3216Metric", {"1": ("VBUS", ""),
@@ -1363,6 +1365,8 @@ CERAMIC_ENTRY = [
                                  "11": ("/STAT", "STAT")}),
     ("U2", "XYZ123", "SOT-23-6", {"1": ("VBUS", "VIN"), "2": ("GND", "GND")}),
 ]
+USB_C_J1 = ("J1", "USB-C", "USB_C_Receptacle", {"1": ("VBUS", "VBUS"),
+                                                "2": ("GND", "GND")})
 
 
 def test_tvs_card_has_its_clamp_resistance(tmp_path):
@@ -1420,13 +1424,13 @@ def test_pin_abs_max_finds_the_extraction_by_lcsc(tmp_path, row, field):
     assert ("U2", 20.0) in {(r["ref"], r["max_v"]) for r in rated}, unrated
     assert unrated == []
 
-def _hotplug(tmp_path, board):
+def _hotplug(tmp_path, board, *argv):
     if env.find_ngspice_dll() is None:
         pytest.skip("no ngspice shared library")
     net = write_net(tmp_path / "b.net", board)
     out = tmp_path / "r.json"
     subprocess.run([sys.executable, str(SCRIPTS / "sim_inrush.py"), "--net",
-                    str(net), "--rail", "VBUS=20", "--out", str(out)],
+                    str(net), "--rail", "VBUS=20", "--out", str(out), *argv],
                    capture_output=True, text=True, timeout=900)
     return json.loads(out.read_text(encoding="utf-8"))
 
@@ -1552,6 +1556,72 @@ def test_an_entry_is_plugged_at_its_own_voltage(tmp_path):
     assert [s["ref"] for s in rep["switches"]] == ["Q1"], rep
     volts = {r["entry"]: r["source_v"] for r in rep["hotplug"]["runs"]}
     assert volts["VBUS"] == 5.0
+
+
+@pytest.mark.parametrize("argv", [(), ("--contract-v", "20")])
+def test_a_usb_c_socket_is_plugged_in_at_5_v(tmp_path, argv):
+    """A charger gives a USB-C socket 5 V at the plug-in and raises it to the
+    contract later. The 20 V of the contract was put on the plug, so the
+    ring read 48 V on 30 V pins."""
+    rep = _hotplug(tmp_path, [USB_C_J1, *CERAMIC_ENTRY[1:]], *argv)
+    runs = rep["hotplug"]["runs"]
+    assert {r["source_v"] for r in runs} == {5.0}
+    assert 5 < max(r["peak_v"]["VBUS"] for r in runs) < 15
+    assert not [v for v in rep["violations"]
+                if v["kind"].startswith("hotplug")]
+
+
+# a PD trigger: a USB-C socket and a 2-pin terminal on one VBUS net
+OUT_J2 = ("J2", "OUT", "TerminalBlock_1x02", {"1": ("VBUS", ""),
+                                              "2": ("GND", "")})
+
+
+def _plugs(tmp_path, board, cons=None):
+    import sim_board
+    b = sim_board.load_board(write_net(tmp_path / "b.net", board))
+    rails = {"VBUS": (20.0, "test")}
+    model = sim_board.build_model(b, {}, rails)
+    plugs, skipped = sim_inrush.plug_inputs(b, model, rails, cons)
+    return ({c: (p["v"], p["reversible"]) for p in plugs
+             for c in p["connectors"]}, skipped)
+
+
+def test_a_2_pin_output_beside_a_usb_socket_is_not_plugged_in(tmp_path):
+    """The terminal a PD trigger gives its volts out of was plugged with a
+    supply, reversed too."""
+    plugs, skipped = _plugs(tmp_path, [USB_C_J1, OUT_J2, CERAMIC_ENTRY[1]])
+    assert plugs == {"J1": (5.0, False)}
+    (s,) = skipped
+    assert (s["connector"], s["rail"]) == ("J2", "VBUS")
+    assert "an output" in s["why"] and "J1" in s["why"]
+
+
+def test_a_2_pin_input_beside_a_usb_socket_stays_one(tmp_path):
+    """Named in the constraints, or a jack or a battery by its own name: it
+    is plugged both ways round, at the rail's volts."""
+    named = {"hotplug": {"inputs": ["J2"]}}
+    plugs, skipped = _plugs(tmp_path, [USB_C_J1, OUT_J2, CERAMIC_ENTRY[1]],
+                            named)
+    assert plugs["J2"][0] == 20.0 and skipped == []
+    for row in (("J2", "DC jack", "BarrelJack", OUT_J2[3]),
+                ("BT1", "2S pack", "Conn_1x02", OUT_J2[3])):
+        plugs, skipped = _plugs(tmp_path, [USB_C_J1, row, CERAMIC_ENTRY[1]])
+        assert plugs[row[0]][0] == 20.0 and skipped == [], row
+    with pytest.raises(sim_inrush.checklib.CheckError, match="J9"):
+        _plugs(tmp_path, [USB_C_J1, OUT_J2],
+               {"hotplug": {"inputs": ["J9"]}})
+
+
+def test_a_terminal_on_a_net_the_usb_socket_does_not_feed_stays(tmp_path):
+    """A socket the board powers (CC pulled up, or USB-A) feeds nothing, so
+    the terminal beside it is the way in."""
+    host = ("J1", "USB-C", "USB_C_Receptacle", {
+        "1": ("VBUS", "VBUS"), "2": ("GND", "GND"), "3": ("/CC1", "CC1")})
+    pull = ("R9", "56k", "R_0603", {"1": ("VBUS", ""), "2": ("/CC1", "")})
+    usb_a = ("J1", "USB_A", "USB_A_Receptacle", USB_C_J1[3])
+    for board in ([host, pull, OUT_J2], [usb_a, OUT_J2]):
+        plugs, skipped = _plugs(tmp_path, [*board, CERAMIC_ENTRY[1]])
+        assert plugs["J2"][0] == 20.0 and skipped == [], board
 
 
 # A 24 V supply lead on a 2-pin header: 1 uF ahead of a P-FET reverse

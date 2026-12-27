@@ -486,6 +486,34 @@ def test_reversed_input_within_rating_or_not_a_two_net_input(tmp_path):
                    for v in p["violations"])
 
 
+def test_an_output_beside_a_usb_socket_is_not_plugged_in_reversed(tmp_path):
+    """J1 on the net a USB-C socket feeds is where the 5 V leaves the board:
+    nobody plugs a supply in there, unless the constraints say so."""
+    c = tmp_path / "c.json"
+    cons = {"voltages": [{"net": "+5V", "voltage": 5.25}]}
+    c.write_text(json.dumps(cons))
+    ws = _ws(tmp_path, [*_led_board(), ("J2", "", {
+        "A4": "+5V", "A1": "GND", "A5": "/CC1"}, "USB_C_Receptacle")],
+        {"C7": LED})
+    pcb = ws / "kicad" / "board.kicad_pcb"
+    s = pcb.read_text()
+    old = '(pad "A4" smd rect (net "+5V")'
+    assert old in s
+    pcb.write_text(s.replace(old, old + ' (pinfunction "VBUS")'))
+    p = _run(ws, c)
+    assert p["reversed_inputs"] == []
+    assert [(o["connector"], o["rail"]) for o in p["power_outputs"]] == [
+        ("J1", "+5V")]
+    assert not any(v["kind"] == "rating_reverse_polarity"
+                   for v in p["violations"])
+    c.write_text(json.dumps(dict(cons, hotplug={"inputs": ["J1"]})))
+    p = _run(ws, c)
+    assert [r["connector"] for r in p["reversed_inputs"]] == ["J1"]
+    assert p["power_outputs"] == []
+    assert any(v["kind"] == "rating_reverse_polarity"
+               for v in p["violations"])
+
+
 LDO = {"mpn": "TESTLDO", "pinout": [
     {"pin": "1", "name": "GND", "type": "ground"},
     {"pin": "2", "name": "VOUT", "type": "power_out"},
