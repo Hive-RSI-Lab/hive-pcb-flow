@@ -526,6 +526,12 @@ schematic-level structural problems BEFORE board work starts:
  - sense_idle_branch_high (warning): a regulator that senses at the far end
    of one branch lifts its other rails over the most they take, constraints
    `power` max_v. Fact remote_senses_checked (both lib/rail_faults.py, #1639).
+ - fb_dac_fails_high (warning): a DAC or filtered PWM sets a regulator through
+   its feedback pin, and with it dead at 0 V the output goes above what the
+   rail takes. Fact dac_set_supplies_checked (lib/rail_faults.py, #1662).
+ - analog_input_on_digital_net (error): an ADC's, amplifier's or comparator's
+   input shares a net with an SPI, I2C or audio data line. Fact
+   analog_inputs_checked (lib/analog_on_digital.py, #1662).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
    rail+gnd); value drift cap-vs-netlist is a warning.
@@ -4750,6 +4756,9 @@ _SL_PD_RE = re.compile(r"^(STUSB45|FUSB30|TPS2575|TPS6598|CYPD|HUSB23|CH22[14]|"
 _SL_SS_RE = re.compile(r"^(SSTX|SSRX|TX\d?[+-]|RX\d?[+-]|STDA_SS|SSTX[+-]|"
                        r"SS_?[TR]X)", re.I)
 _SL_CC_RE = re.compile(r"^CC\d?$", re.I)
+_SL_ESD_RE = re.compile(r"ESD|TVS|USBLC|SRV05|PRTR|TPD\d|IP42\d|RCLAMP|SP05",
+                        re.I)
+USB_DEFAULT_A = 0.9     # the most a port gives without saying more on CC
 
 
 def load_source_limits(path: Path = SOURCE_LIMITS) -> dict:
@@ -5196,7 +5205,7 @@ def _switched_loads(nets: dict, comps: dict,
 
 def _source_limits(nets: dict, comps: dict,
                    comp_pins: dict[str, dict[str, str]], table: dict,
-                   rails: dict):
+                   rails: dict, constraints: dict | None = None):
     """Rule 32's findings: (kind, sev, net, refs, msg, rows, extra) and
     ("not_judged", msg) notes, then ("checked", n)."""
     from check_ratings import reg_out_volts  # noqa: PLC0415
@@ -5379,7 +5388,74 @@ def _source_limits(nets: dict, comps: dict,
                        f"{_sl_src(ld['rows'])}]"),
                    ld["rows"], {"limit_a": lim,
                                 "load_a": round(ld["peak"], 4)})
+            continue
+        yield from _sl_rd_only(ref, vb[0], pins, funcs, nets, comps,
+                               comp_pins, constraints or {})
     yield ("checked", checked)
+
+
+def _sl_rd_only(ref, vbus, pins, funcs, nets, comps, comp_pins, cons):
+    """vbus_over by the board's own figure (#1662): a Type-C sink with only
+    its two 5.1k resistors takes what the port offers, and nothing on the
+    board reads whether that is 0.5, 0.9, 1.5 or 3 A. The draw is constraints
+    `power` current_a on VBUS, or past a series fuse or bead, and no more
+    than a PTC's hold current when all of it goes through one."""
+    cc = {pins[p] for p, f in funcs.items() if _SL_CC_RE.match(f)
+          and not pins[p].startswith("unconnected-")}
+    rd = set()
+    for n in cc:
+        for m in nets.get(n, []):
+            r = m["ref"]
+            if r == ref or comps.get(r, {}).get("dnp"):
+                continue
+            ends = set(comp_pins.get(r, {}).values())
+            ohms = engcalc.parse_value(comps.get(r, {}).get("value") or "")
+            if re.match(r"R\d", r) and ohms and 4590 <= ohms <= 5610 and \
+                    any(_is_ground_name(e) for e in ends):
+                rd.add(n)
+            elif re.match(r"(?:U|IC|Q)\d", r) and not _SL_ESD_RE.search(
+                    comps.get(r, {}).get("value") or ""):
+                return              # something reads the port's offer
+    if not cc or rd != cc:
+        return
+    amps = {e["net"]: float(e["current_a"]) for e in cons.get("power") or []
+            if isinstance(e, dict) and e.get("net")
+            and isinstance(e.get("current_a"), (int, float))}
+    series, others = [], []
+    for m in nets.get(vbus, []):
+        r = m["ref"]
+        k = _part_kind(r)
+        if r == ref or comps.get(r, {}).get("dnp") or k in ("C", "D", "TP"):
+            continue
+        ends = set(comp_pins.get(r, {}).values()) - {vbus}
+        if re.match(r"(?:F|FB|L)\d", r) and len(ends) == 1:
+            series.append((r, ends.pop()))
+        elif re.match(r"(?:U|IC|Q|J|M|K|RL)\d", r) and not \
+                _SL_ESD_RE.search(comps.get(r, {}).get("value") or ""):
+            others.append(r)
+    at = max((n for n in [vbus, *(n for _, n in series)] if n in amps),
+             key=lambda n: amps[n], default=None)
+    if at is None or amps[at] <= USB_DEFAULT_A:
+        return
+    if len(series) == 1 and not others:
+        text = comps[series[0][0]].get("value") or ""
+        if re.search(r"PTC|poly|resettable|[MF]F-?[MNPS]", text, re.I):
+            hold = [float(x) / (1000 if u else 1) for x, u in re.findall(
+                r"(\d+(?:\.\d+)?)\s*(m?)A(?![A-Za-z])", text)]
+            if not hold:
+                yield ("not_judged", f"vbus_over on {vbus}: {series[0][0]}'s "
+                       f"hold current isn't in its value '{text}'")
+                return
+            if min(hold) <= USB_DEFAULT_A:
+                return
+    yield ("vbus_over", "warning", vbus, [ref], (
+        f"constraints power gives '{at}' {amps[at]:g} A, but {ref} is a "
+        f"Type-C sink with only its CC resistors: a port may give no more "
+        f"than 0.5 A (USB 2) or {USB_DEFAULT_A:g} A (USB 3), and nothing on "
+        f"the board reads which. Read the CC voltages, or add a chip that "
+        f"does, and hold the load back until 1.5 A or 3 A is on offer; or "
+        f"limit the input to {USB_DEFAULT_A:g} A [USB Type-C 2.0 4.5.2.3]"),
+        [], {"limit_a": USB_DEFAULT_A, "load_a": amps[at]})
 
 
 def _pair_rules(v, not_judged, violations, nets, comps, comp_pins, rails,
@@ -7013,7 +7089,8 @@ def audit(parsed: dict, constraints: dict,
     sl_checked = 0
     sw_checked = 0
     for hit in itertools.chain(
-            _source_limits(nets, comps, comp_pins, sl_table, pl_rails),
+            _source_limits(nets, comps, comp_pins, sl_table, pl_rails,
+                           constraints),
             (("sw_" + h[0], h[1]) if h[0] == "checked" else h
              for h in _switched_loads(
                  nets, comps, comp_pins, sl_table, pl_rails,
@@ -7792,7 +7869,28 @@ def audit(parsed: dict, constraints: dict,
         v("warning", "sense_idle_branch_high", hit["net"],
           [hit["ref"], *hit["loads"]], rail_faults.idle_branch_msg(hit),
           left_mv=round(hit["left"] * 1000, 1))
-    not_judged += ov_facts["not_judged"] + rs_facts["not_judged"]
+
+    # 69. a supply that goes to full output when the DAC that sets it is dead
+    fd_hits, fd_facts = rail_faults.dac_fails_high(
+        rf_walk, constraints, check_ratings.load_vrefs(),
+        check_ratings.find_vref,
+        usb_pd=any(_SL_PD_RE.match(c.get("value") or "")
+                   for c in comps.values()))
+    for hit in fd_hits:
+        v("warning", "fb_dac_fails_high", hit["net"],
+          [hit["ref"], hit["by"], *hit["loads"]],
+          rail_faults.dac_fails_high_msg(hit), case=hit["case"],
+          top_v=round(hit["top"], 3))
+    not_judged += (ov_facts["not_judged"] + rs_facts["not_judged"]
+                   + fd_facts["not_judged"])
+
+    # 70. an analog input on a digital bus's net (lib/analog_on_digital.py)
+    import analog_on_digital  # noqa: PLC0415
+    ad_hits, ad_checked = analog_on_digital.findings(nets, comps)
+    for hit in ad_hits:
+        v("error", "analog_input_on_digital_net", hit["net"], [hit["ref"]],
+          analog_on_digital.message(hit, comps),
+          at=[f"{hit['ref']}.{p}" for _, p in hit["pins"]])
 
     facts = {
         "nets": len(nets),
@@ -7881,6 +7979,8 @@ def audit(parsed: dict, constraints: dict,
         "comparator_feedbacks_checked": cf_checked,
         "ov_cutoffs_checked": ov_facts["checked"],
         "remote_senses_checked": rs_facts["checked"],
+        "dac_set_supplies_checked": fd_facts["checked"],
+        "analog_inputs_checked": ad_checked,
         "usb_device_ports_checked": vb_ports,
     }
     if swaps_as_stated:

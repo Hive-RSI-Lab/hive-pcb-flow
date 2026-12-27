@@ -2478,6 +2478,38 @@ modes:
   - PCB-0005-A
   sources:
   - tests/golden/manifest.d/netlist_audit_prelayout.yaml
+- id: ANA-24
+  category: ANA
+  mode: A supply set by a DAC goes to full output when the DAC is dead
+  shows: the load gets the supply's highest voltage before the firmware runs
+  catch: a divider whose output at DAC 0 V is safe, or an overvoltage cut-off
+  coverage:
+    script: netlist_audit
+    rule: fb_dac_fails_high
+    level: L2
+  target_level: L2
+  gap: >-
+    doesn't judge a digital potentiometer in the divider, or a DAC behind an
+    amplifier
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
+- id: ANA-25
+  category: ANA
+  mode: An analog input is labelled onto a digital bus
+  shows: the converter reads its own data line, and ERC passes the net
+  catch: the input on its signal, or on its bias if it is half of a pair
+  coverage:
+    script: netlist_audit
+    rule: analog_input_on_digital_net
+    level: L2
+  target_level: L2
+  gap: >-
+    doesn't judge an analog input on a chip select, a UART or a clock with no
+    bus name, or an analog pin with a name it doesn't know
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: FAB-01
   category: FAB
   mode: Track width or spacing below fab minimum

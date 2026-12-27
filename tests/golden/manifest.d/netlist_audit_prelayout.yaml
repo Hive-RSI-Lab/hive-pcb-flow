@@ -304,3 +304,33 @@ mutants:
     expect:
       kind: sense_idle_branch_high
       ref: U91
+  fb-dac-fails-high:
+    board: usbbuck4
+    script: mutations/fb_dac_fails_high.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: a DAC sets a buck through its feedback pin, and dead at
+      0 V it sends the output to 7.4 V where the load takes 3.6 V
+    expect:
+      kind: fb_dac_fails_high
+      ref: U91
+  analog-in-on-bus:
+    board: usbbuck4
+    script: mutations/analog_in_on_bus.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: an ADC's negative input carries the label of its SPI
+      data line
+    expect:
+      kind: analog_input_on_digital_net
+      ref: U91
+  usb-rd-only-over:
+    board: usbbuck4
+    script: mutations/usb_rd_only_over.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: a USB-C socket with only its CC resistors feeds a 2 A
+      supply
+    expect:
+      kind: vbus_over
+      ref: J99
