@@ -1,4 +1,4 @@
-"""check_iron_room (DFA-27, dfm family `iron_room`): pads of two parts too close
+"""check_iron_room (DFA-28, dfm family `iron_room`): pads of two parts too close
 for a soldering iron, on a board or a part soldered by hand.
 
 Boards are 0603 chips (test_tombstone._chip): pads 0.8 x 0.95 mm at x -0.75 and
