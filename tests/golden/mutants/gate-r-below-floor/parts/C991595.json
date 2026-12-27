@@ -1,0 +1,41 @@
+{
+  "mpn": "SEEDED-DRV",
+  "lcsc": "C991595",
+  "description": "low-side gate driver",
+  "pinout": [
+    {
+      "pin": "15",
+      "name": "OUTH",
+      "type": "output"
+    },
+    {
+      "pin": "8",
+      "name": "GND",
+      "type": "ground"
+    },
+    {
+      "pin": "23",
+      "name": "GND",
+      "type": "ground"
+    },
+    {
+      "pin": "35",
+      "name": "GND",
+      "type": "ground"
+    },
+    {
+      "pin": "47",
+      "name": "GND",
+      "type": "ground"
+    }
+  ],
+  "gate_r_min": [
+    {
+      "pins": [
+        "OUTH"
+      ],
+      "min_ohm": 2,
+      "source": "seeded p.1"
+    }
+  ]
+}

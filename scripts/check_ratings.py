@@ -237,6 +237,15 @@ Findings (kind = violation `kind`, remediations under reference/remediations/):
    volts (the message then says no minimum was stated), less the driver's
    ground. Facts `driver_uvlo` lists each supply judged; a gate driver with
    no threshold or no known supply is named in not_judged.
+ - gate_r_below_floor (error): the resistors from one gate-driver output to
+   the FET gates it drives come, in parallel, under the lowest series gate
+   resistance its datasheet allows (#1595). The floor is the extraction's
+   `gate_r_min`. Facts `gate_resistance` lists each output judged; a driver
+   with no such field, or an output that can't be followed to a gate, is
+   named in not_judged.
+ - value_below_minimum (error): a parts.json row's `value_min` is over the
+   part's value less its tolerance (#1595). Facts `value_minimums` lists each
+   part judged; one with no value to read is named in not_judged.
  - connector_rate_low (error), connector_rate_unread (warning): a connector
    on a constraints diff_pairs lane is rated under the lane's
    data_rate_mbps, or its rating is not read on a lane over 5 Gb/s (#2153).
@@ -1558,6 +1567,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                            parts_dir / LISTINGS / "parts.json")
                if f.is_file()), None)
     bom = checklib.load_json(pj, "parts.json").get("parts", []) if pj else []
+    bom_rows = bom          # the name is reused for one row below
     # footprints that are not parts - excluded from the BOM (printed RF
     # structures, logos, test coupons) or classed board_feature - have no
     # rating to check (#429)
@@ -2132,6 +2142,8 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
     temp_facts = temperature_findings(board, bom_by_lcsc, exts, amb, emit)
     uvlo_facts = driver_uvlo_findings(board, bom_by_lcsc, exts, volts, vsrc,
                                       netfns, constraints, emit)
+    gate_facts = gate_r_findings(board, bom_by_lcsc, exts, volts, emit)
+    vmin_facts = value_min_findings(board, bom_rows, emit)
     lane_facts = lane_rate_findings(on_board, exts, volts, constraints, emit)
     unrated_passives = [r for r in unrated_passives if r not in trusted]
     for r in unrated_passives:
@@ -2241,6 +2253,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
              + no_volts_lines(need_volts, no_volts)
              + clamp_not_judged + fb_ctx["not_judged"] + ldo_not_judged
              + uvlo_facts["not_judged"]
+             + gate_facts["not_judged"] + vmin_facts["not_judged"]
              + lane_facts["not_judged"]
              + [no_row[r] for r in sorted(no_row)],
              "lines_needing_volts": need_volts,
@@ -2249,6 +2262,8 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
              "ambient": amb, "fuses": fuse_facts,
              "operating_range": temp_facts,
              "driver_uvlo": uvlo_facts["judged"],
+             "gate_resistance": gate_facts["judged"],
+             "value_minimums": vmin_facts["judged"],
              "connector_lanes": lane_facts["judged"],
              "suspect_datasheets": suspect,
              "unassessed_datasheets": unassessed,
@@ -4315,6 +4330,266 @@ def driver_uvlo_findings(board: list[dict], bom_by_lcsc: dict, exts: dict,
                  f"({lk['src']}) and 10% over that is {need:.2f} V: {then}",
                  pin=f"{ref}.{lk['pin']['pin']}", net_v=v,
                  limit_v=round(need, 4), rating=lk["src"])
+    return {"judged": judged, "not_judged": skipped}
+
+
+GATE_PIN_RE = re.compile(r"^(?:G(?:ATE)?\d*|G_?[A-D12]|[QM]?\d?G\d?)$", re.I)
+GATE_FET_REF_RE = re.compile(r"^(?:Q|M|T)\d")
+GATE_R_FIELD = ("add `gate_r_min` ({pins, min_ohm, source}) to its extraction, "
+                "or an empty list when the datasheet states no minimum")
+
+
+def fet_gate_nets(board: list[dict], exts: dict) -> tuple[dict, set, dict]:
+    """({net: [Q1.4, ...]} of the fitted FETs' gates, the nets of their other
+    pins, {net: [ref]} of the fitted transistors whose gate pin nothing
+    names). The pin's name is the extraction's, else the footprint's."""
+    gates: dict[str, list[str]] = {}
+    others: set[str] = set()
+    unread: dict[str, list[str]] = {}
+    for b in board:
+        if _is_dnp(b) or not GATE_FET_REF_RE.match(b["ref"]):
+            continue
+        ext = exts.get(b["lcsc"]) or {}
+        names = {**b.get("fns", {}), **{str(p["pin"]): str(p["name"])
+                                        for p in ext.get("pinout") or []}}
+        g = {p for p in b["pads"] if GATE_PIN_RE.match(names.get(p, ""))}
+        for pad, net in b["pads"].items():
+            if pad in g:
+                gates.setdefault(net, []).append(f"{b['ref']}.{pad}")
+            elif g:
+                others.add(net)
+            elif not names:
+                unread.setdefault(net, []).append(b["ref"])
+    return gates, others, unread
+
+
+def gate_paths(start: str, board: list[dict], gates: dict, stop: set) -> dict:
+    """Ohms from a driver's output net to the gates it drives, taken as one
+    node: resistors to separate gates are in parallel, two in a row add up. A
+    net tie or a bead is 0 ohm. Never through ground, a net of known volts or
+    a FET's drain or source, so a gate's pull-down is not a path.
+    -> {ohms or None when no gate is reached, parts, gates, unread, diodes,
+    nets}"""
+    got = {"parts": [], "gates": [], "unread": [], "diodes": [], "nets": []}
+    links: dict[str, list[tuple[str, dict]]] = {}
+    for b in board:
+        nets = list(b["pads"].values())
+        if _is_dnp(b) or len(nets) != 2 or nets[0] == nets[1]:
+            continue
+        for a, z in (nets, nets[::-1]):
+            links.setdefault(a, []).append((z, b))
+
+    def siemens(net: str, seen: frozenset) -> float:
+        got["nets"].append(net)
+        if net in gates:
+            got["gates"] += gates[net]
+            return float("inf")
+        total = 0.0
+        for far, b in links.get(net, []):
+            if far in seen or is_ground(far) or far in stop:
+                continue
+            if re.match(r"^D\d", b["ref"]):
+                got["diodes"].append(b["ref"])
+                continue
+            kind = _fb_kind(b)
+            if re.match(r"^FB\d", b["ref"]) or kind == "tie":
+                ohms = 0.0
+            elif kind == "res":
+                ohms = _ohms(b["value"])
+            else:
+                continue
+            past = siemens(far, seen | {far})
+            if not past:
+                continue
+            got["parts"].append(b["ref"])
+            if ohms is None:
+                got["unread"].append(b["ref"])
+                continue
+            r = ohms + 1 / past
+            total += 1 / r if r else float("inf")
+        return total
+
+    s = siemens(start, frozenset({start}))
+    return {**{k: sorted(set(v)) for k, v in got.items()},
+            "ohms": 1 / s if s else None}
+
+
+def gate_r_findings(board: list[dict], bom_by_lcsc: dict, exts: dict,
+                    volts: dict, emit) -> dict:
+    """gate_r_below_floor (#1595): the resistance between a gate driver's
+    output and the gates on it is under the least its datasheet allows. The
+    trap is one resistor per FET that each pass, on one output that sees them
+    in parallel. A driver whose floor is not known is listed under
+    not_judged, never passed over."""
+    judged, skipped = [], []
+    gates, others, unread_fets = fet_gate_nets(board, exts)
+    stop = set(volts) | (others - set(gates))
+    for b in sorted(board, key=lambda x: x["ref"]):
+        ref, ext = b["ref"], exts.get(b["lcsc"])
+        floors = (ext or {}).get("gate_r_min")
+        if not b["pads"] or _is_dnp(b) or not (floors or is_gate_driver(
+                b, ext, bom_by_lcsc.get(b["lcsc"]))):
+            continue
+        say = f"{ref} ({b['mpn'] or b['value'] or b['lcsc']}): gate " \
+              "resistance not judged: "
+        if ext is None:
+            skipped.append(say + "no datasheet extraction")
+            continue
+        if floors is None:
+            skipped.append(f"{say}no minimum read; {GATE_R_FIELD}")
+            continue
+        pinout = ext.get("pinout") or []
+        idx = pin_index(pinout)
+        worst: dict[str, dict] = {}         # output net -> its highest floor
+        for fl in floors:
+            for name in fl["pins"]:
+                hits = [p for p in idx.get(str(name).upper())
+                        or ref_hits(name, idx, pinout) if p["pin"] in b["pads"]]
+                if not hits:
+                    skipped.append(f"{say}its minimum is on {name}, which no "
+                                   "pad on the board is")
+                for p in hits:
+                    net = b["pads"][p["pin"]]
+                    if net not in worst or fl["min_ohm"] > worst[net]["min_ohm"]:
+                        worst[net] = {**fl, "pin": p}
+        for net, fl in sorted(worst.items()):
+            pin = fl["pin"]
+            name = f"{pin['name']} on {net}"
+            path = gate_paths(net, board, gates, stop - {net})
+            if path["unread"]:
+                skipped.append(f"{say}{name}: no value to read on "
+                               f"{', '.join(path['unread'])}")
+                continue
+            lost = sorted({r for n in path["nets"]
+                           for r in unread_fets.get(n, [])})
+            if lost:
+                skipped.append(f"{say}{name}: which pin of {', '.join(lost)} "
+                               "is the gate is not known (no extraction)")
+                continue
+            if path["ohms"] is None:
+                skipped.append(f"{say}{name}: no FET gate found past its "
+                               "resistors")
+                continue
+            if path["diodes"]:
+                skipped.append(
+                    f"{say}{name}: the path through {', '.join(path['diodes'])}"
+                    " (only the resistors beside it were added up)")
+            ohms, floor = path["ohms"], float(fl["min_ohm"])
+            direct = not path["parts"]
+            ok = ohms >= floor - EPS or bool(direct and fl.get("optional"))
+            judged.append({"ref": ref, "pin": pin["name"], "net": net,
+                           "ohms": round(ohms, 4), "min_ohm": floor,
+                           "parts": path["parts"], "gates": path["gates"],
+                           "ok": ok})
+            if ok:
+                continue
+            n = len(path["gates"])
+            how = "with no resistor between" if direct else \
+                f"through {', '.join(path['parts'])}, {_fmt(round(ohms, 3))} " \
+                "ohm as the output sees them"
+            src = fl.get("source") or "extraction gate_r_min"
+            emit("gate_r_below_floor", "error", ref, net,
+                 f"{ref}.{pin['pin']} ({pin['name']}, {net}) drives "
+                 f"{n} FET gate{'s' if n > 1 else ''} "
+                 f"({', '.join(path['gates'])}) {how}, but its datasheet asks "
+                 f"for at least {_fmt(floor)} ohm ({src})",
+                 pin=f"{ref}.{pin['pin']}", ohms=round(ohms, 4),
+                 limit_ohm=floor, parts=path["parts"], rating=src)
+    return {"judged": judged, "not_judged": skipped}
+
+
+# EIA letters after a value code: 105K is 1 uF at 10 %
+TOL_LETTER = {"B": 0.001, "C": 0.0025, "D": 0.005, "F": 0.01, "G": 0.02,
+              "J": 0.05, "K": 0.10, "M": 0.20}
+MPN_CODE_RE = re.compile(r"(\d\d)(\d)([BCDFGJKM])(?![a-z])")
+MPN_R_TOL_RE = re.compile(r"^(?:RC|AC|RT)\d{4}([BCDFGJ])[A-Z]"
+                          r"|^\d{4}W[A-Z0-9]([BCDFGJ])\d{3}")
+MPN_CODE_UNIT = {"C": 1e-12, "L": 1e-6}
+
+
+def _prefixed(v: float, unit: str) -> str:
+    """9e-07 F as 900 nF."""
+    for scale, p in ((1e6, "M"), (1e3, "k"), (1, ""), (1e-3, "m"),
+                     (1e-6, "u"), (1e-9, "n"), (1e-12, "p")):
+        if v >= scale * (1 - 1e-9):
+            break
+    return f"{v / scale:.4g} {p}{unit}"
+
+
+def mpn_tolerance(kind: str, nom: float, mpn: str) -> float | None:
+    """A passive's tolerance from the letter in its part number. A capacitor
+    or inductor's counts only right after the digits that spell the part's own
+    value, so a letter of the series or the voltage is never taken for it."""
+    if kind == "R":
+        m = MPN_R_TOL_RE.match(mpn)
+        return TOL_LETTER[m.group(1) or m.group(2)] if m else None
+    for m in MPN_CODE_RE.finditer(mpn):
+        v = int(m.group(1)) * 10 ** int(m.group(2)) * MPN_CODE_UNIT[kind]
+        if abs(v - nom) <= 0.01 * nom:
+            return TOL_LETTER[m.group(3)]
+    return None
+
+
+def value_min_findings(board: list[dict], bom: list[dict], emit) -> dict:
+    """value_below_minimum (#1595): a part whose parts.json row declares the
+    least value the circuit works with (`value_min`), and whose value less its
+    tolerance is under it. The tolerance is the row's attribute, else the one
+    in its value, else the part number's letter, else the kind's usual one,
+    and the message says which."""
+    judged, skipped = [], []
+    rows = [p for p in bom if p.get("value_min") not in (None, "")]
+    if not rows:
+        return {"judged": judged, "not_judged": skipped}
+    import engcalc
+    import tolerance
+    for row in rows:
+        lcsc = str(row.get("lcsc") or "").strip()
+        named = row.get("refdes") or row.get("refs") or []
+        named = set(re.findall(r"[A-Za-z]+\d+", named)
+                    if isinstance(named, str) else map(str, named))
+        parts = [b for b in board if not _is_dnp(b)
+                 and (b["ref"] in named if named else lcsc and b["lcsc"] == lcsc)]
+        label = row.get("mpn") or lcsc or row.get("value") or "a parts line"
+        need = row["value_min"]
+        if not isinstance(need, (int, float)):
+            need = engcalc.parse_value(str(need))
+        if isinstance(need, bool) or not need or need <= 0:
+            skipped.append(f"{label}: value_min {row['value_min']!r} is not a "
+                           "value, so its tolerance was not judged")
+            continue
+        if not parts:
+            skipped.append(f"{label}: value_min {row['value_min']} not judged: "
+                           "no fitted part on the board is this line's")
+        for b in sorted(parts, key=lambda x: x["ref"]):
+            m = re.match(r"^(R|C|L)[A-Z]*\d", b["ref"])
+            kind = m.group(1) if m else None
+            text = str(b["value"] or row.get("value") or "")
+            nom = engcalc.parse_value(text) if kind else None
+            if not nom:
+                skipped.append(f"{b['ref']} ({label}): value_min "
+                               f"{row['value_min']} not judged: no resistor, "
+                               f"capacitor or inductor value in {text!r}")
+                continue
+            p = tolerance.part_tolerance(kind, text, _attr(row, TOL_ATTR_RE),
+                                         footprint=b["footprint"], nom=nom)
+            low, src = p.lo, p.source
+            tol = mpn_tolerance(kind, nom, str(row.get("mpn") or b["mpn"])) \
+                if not src.startswith(("tolerance field", "value field")) \
+                else None
+            if tol is not None:
+                low, src = nom * (1 - tol), f"part number {row.get('mpn') or b['mpn']}"
+            ok = low >= need * (1 - 1e-9)
+            judged.append({"ref": b["ref"], "value": nom, "low": low,
+                           "value_min": need, "tolerance_from": src, "ok": ok})
+            if ok:
+                continue
+            unit = {"R": "ohm", "C": "F", "L": "H"}[kind]
+            emit("value_below_minimum", "error", b["ref"], None,
+                 f"{b['ref']} ({label}) is {_prefixed(nom, unit)} and can be "
+                 f"{_prefixed(low, unit)} at the low end of its tolerance "
+                 f"({src}), under the {_prefixed(need, unit)} its parts.json "
+                 "line needs "
+                 "(value_min)", value=nom, low=low, limit=need, rating=src)
     return {"judged": judged, "not_judged": skipped}
 
 
