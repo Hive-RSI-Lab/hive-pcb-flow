@@ -4512,7 +4512,7 @@ def test_regulator_ground_through_one_via(tmp_path_factory, vias, fires):
 
 # ---- pour necks judged at the solved current (#2087) -----------------------
 
-def _pinch_body(run: float) -> str:
+def _pinch_body(run: float, vias=(4.5, 17)) -> str:
     """A 20 x 4 mm F.Cu pour with a 0.5 mm web `run` long at x = 10; vias
     and a pad at each end, J3 left of the web too."""
     a, b = 10 - run / 2, 10 + run / 2
@@ -4523,12 +4523,12 @@ def _pinch_body(run: float) -> str:
     (property "Reference" "{ref}" (at 0 0 0))
     (pad "1" smd rect (at 0 0) (size 0.6 3.6) (layers "F.Cu") (net "PWR")))
 """ for ref, x in (("J1", 0.6), ("J3", 3.0), ("J2", 19.4)))
+    holes = "".join(f"""  (via (at {x} 2) (size 0.6) (drill 0.3)
+    (layers "F.Cu" "B.Cu") (net "PWR"))\n""" for x in vias)
     return f"""  (zone (net "PWR") (layer "F.Cu")
     (polygon (pts (xy 0 0) (xy 20 0) (xy 20 4) (xy 0 4)))
     (filled_polygon (layer "F.Cu") (pts {xy})))
-  (via (at 4.5 2) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "PWR"))
-  (via (at 17 2) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "PWR"))
-{pads}"""
+{holes}{pads}"""
 
 
 def _pinch_entry(at_j2: float, **extra) -> dict:
@@ -4576,6 +4576,61 @@ def test_full_budget_neck_stays_when_the_solve_cannot_judge(pinch_bg):
     vs, facts = check_current.check_net(pinch_bg, gone)
     assert len(_kinds(vs, "pour_neckdown")) == 1
     assert facts["solved_necks"]["why_not"]
+
+
+@pytest.fixture(scope="module")
+def pad_pinch_bg(tmp_path_factory):
+    """No via past the web, so only the pad test (pour_neck_pad) sees it."""
+    return _board(tmp_path_factory, "padpinch", _pinch_body(8.0, (4.5,)))
+
+
+def _necks(violations) -> list:
+    return [v for v in violations if v["kind"].startswith("pour_neck")]
+
+
+def test_pad_neck_is_judged_at_the_loads_past_it(pad_pinch_bg):
+    """J3 draws before the web and J2 after it. 0.1 A of the 3 A crosses: a
+    warning at the whole budget, none once the entry says who draws what."""
+    plain = {"net": "PWR", "current_a": 3.0, "dt_c": 10}
+    vs, facts = check_current.check_net(pad_pinch_bg, plain)
+    assert "solved_necks" not in facts
+    (v,) = _necks(vs)
+    assert v["kind"] == "pour_neck_pad" and v["severity"] == "warning" and v["current_a"] == 3.0
+    said = v["msg"]
+    vs, facts = check_current.check_net(pad_pinch_bg, _pinch_entry(0.1))
+    assert _necks(vs) == []
+    assert "source_ref and sinks that add up to 3 A" in said
+    assert [round(n["neck_mm"], 1)
+            for n in facts["solved_necks"]["replaced"]] == [0.5]
+
+
+def test_pad_neck_too_narrow_for_the_loads_past_it_is_found(pad_pinch_bg):
+    vs, _ = check_current.check_net(pad_pinch_bg, _pinch_entry(2.5))
+    (v,) = _necks(vs)
+    assert v["kind"] == "pour_neckdown" and v["solved"] is True
+    assert v["severity"] == "error"
+    assert v["current_a"] == pytest.approx(2.5, rel=0.03)
+    assert v["neck_mm"] == pytest.approx(0.5, abs=0.01)
+
+
+def test_pad_neck_stays_when_the_solve_cannot_judge(pad_pinch_bg):
+    short = _pinch_entry(0.1, sinks=[{"ref": "J2", "current_a": 0.1}])
+    vs, facts = check_current.check_net(pad_pinch_bg, short)
+    (v,) = _kinds(vs, "pour_neck_pad")
+    assert v["current_a"] == 3.0
+    assert "0.1 A of the 3 A" in facts["solved_necks"]["why_not"]
+
+
+def test_a_net_solved_for_its_via_necks_is_not_solved_again(pinch_bg):
+    """The first solve's findings cover the whole net: its pad necks go, and
+    nothing is reported twice."""
+    first = {"cell_mm": 0.05, "replaced": [
+        {"layer": "F.Cu", "pos": [1, 1], "neck_mm": 0.4}]}
+    neck = {"layer": "F.Cu", "pos": [2, 2], "neck_mm": 0.5, "msg": "neck"}
+    found, facts = check_current.judge_necks_solved(
+        pinch_bg, _pinch_entry(3.0), 3.0, [neck], first)
+    assert found == []
+    assert [n["neck_mm"] for n in facts["replaced"]] == [0.4, 0.5]
 
 
 def _ball_field_body(run: float, track: float = 3.4) -> str:

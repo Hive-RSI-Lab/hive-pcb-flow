@@ -19,6 +19,11 @@ through that strip.
 - Only pads of parts that carry the rail are attachment points (see relief_on_power_pad for the
   list); capacitor pads are not.
 - Not judged on a power entry whose source is inferred.
+- It is judged at the rail's whole current. When a load sits before the neck, less crosses it: give
+  the power entry `source_ref` and `sinks` (who feeds the rail, who draws how much, adding up to
+  `current_a`). The net is then solved, and this finding goes. A place too narrow for the current
+  that does cross it comes back as `pour_neckdown` with `solved: true`. When the solve can't
+  judge the net, this finding stays and `solved_necks.why_not` says why.
 
 ## Fix
 1. Widen the pour at the neck: move the copper or keepout that pinches it, or pull back the other
@@ -34,4 +39,4 @@ bin/pcb-flow check_current --pcb boards/<name>/kicad/<name>.kicad_pcb --constrai
 
 ## Sources
 - hive-pcb-flow issue #1586
-- check_current.py `pour_pad_necks`, `pour_neck`
+- check_current.py `pour_pad_necks`, `pour_neck`, `judge_necks_solved`
