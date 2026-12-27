@@ -457,6 +457,80 @@ def test_decoupling_copper_far_though_close_in_plan(tmp_path_factory):
     assert not [v for v in vs if v["kind"] == "decoupler_copper"]
 
 
+def _filter_board(tmp_path_factory, name, cap=(13, 5), copper=None, ind="L9",
+                  far="VIN", extra=""):
+    """L9 at x=2 feeds U9.7 at x=8; C9 at `cap`. `copper` lists the tracks."""
+    def part(ref, x, y, *pads):
+        return (f'  (footprint "t:{ref}" (at {x} {y}) (layer "F.Cu")\n'
+                f'    (property "Reference" "{ref}" (at 0 0 0))\n'
+                + "".join(f'    (pad "{n}" smd rect (at {dx} 0) (size 0.5 0.5)'
+                          f' (layers "F.Cu") (net "{net}"))\n'
+                          for n, dx, net in pads) + "  )\n")
+    if copper is None:
+        copper = [((2, 5), (8, 5)), ((8, 5), cap)]
+    body = (part(ind, 2, 5, ("1", 0, "VDD"), ("2", -1, far))
+            + part("U9", 8, 5, ("7", 0, "VDD"))
+            + part("C9", *cap, ("1", 0, "VDD"), ("2", 1, "GND"))
+            + "".join(f'  (segment (start {a[0]} {a[1]}) (end {b[0]} {b[1]})'
+                      ' (width 0.25) (layer "F.Cu") (net "VDD"))\n'
+                      for a, b in copper)
+            + extra + FULL_FILL)
+    return _board(tmp_path_factory, name, body)
+
+
+def _past(bg):
+    vs, _ = check_decoupling.check_association(bg, dict(META), None, {})
+    return [v for v in vs if v["kind"] == "filter_cap_past_pin"]
+
+
+def test_filter_cap_past_the_pin_warns(tmp_path_factory):
+    """layout-test run 3, C9 and U3: L1, then the pin, then the capacitor."""
+    v, = _past(_filter_board(tmp_path_factory, "past"))
+    assert v["severity"] == "warning"
+    assert v["refs"] == ["C9", "L9", "U9"]
+    assert (v["to_pin_mm"], v["to_cap_mm"], v["pin_to_cap_mm"]) == (
+        pytest.approx(6, abs=.05), pytest.approx(11, abs=.05),
+        pytest.approx(5, abs=.05))
+    assert _past(_filter_board(tmp_path_factory, "pastfb", ind="FB9"))
+
+
+def test_filter_cap_past_the_pin_round_a_pour_corner(tmp_path_factory):
+    """The pour turns at the pin, and the capacitor is down the turn. The line
+    over the copper cuts the inside corner, so the walk alone reads long."""
+    pour = """  (zone (net "VDD") (layer "F.Cu")
+    (polygon (pts (xy 1 4) (xy 9 4) (xy 9 9.6) (xy 7 9.6) (xy 7 6) (xy 1 6)))
+    (filled_polygon (layer "F.Cu")
+      (pts (xy 1 4) (xy 9 4) (xy 9 9.6) (xy 7 9.6) (xy 7 6) (xy 1 6))))
+"""
+    v, = _past(_filter_board(tmp_path_factory, "corner", (8, 9.2), [], extra=pour))
+    # 2,5 -> 7,6 -> 8,9.2
+    assert v["to_cap_mm"] == pytest.approx(8.45, abs=.1)
+
+
+@pytest.mark.parametrize("name,kw", [
+    ("between", {"cap": (5, 5), "copper": [((2, 5), (8, 5))]}),
+    ("beside", {"cap": (8, 8), "copper": [((2, 5), (8, 5)), ((5, 5), (8, 8))]}),
+    ("close", {"cap": (9.6, 5)}),
+    ("unrouted", {"copper": []}),
+    ("buck", {"far": "/SW", "extra": """  (footprint "t:U" (at 2 8) (layer "F.Cu")
+    (property "Reference" "U5" (at 0 0 0))
+    (pad "1" smd rect (at 0 0) (size 0.5 0.5) (layers "F.Cu") (net "/SW")))
+"""}),
+    ("ground", {"far": "GND"}),
+    ("connector", {"extra": """  (footprint "t:J" (at 5 5) (layer "F.Cu")
+    (property "Reference" "J5" (at 0 0 0))
+    (pad "1" smd rect (at 0 0) (size 0.5 0.5) (layers "F.Cu") (net "VDD")))
+"""}),
+    ("othercap", {"extra": """  (footprint "t:C" (at 5 5) (layer "F.Cu")
+    (property "Reference" "C5" (at 0 0 0))
+    (pad "1" smd rect (at 0 0) (size 0.5 0.5) (layers "F.Cu") (net "VDD"))
+    (pad "2" smd rect (at 0 1) (size 0.5 0.5) (layers "F.Cu") (net "GND")))
+"""}),
+])
+def test_filter_cap_quiet(tmp_path_factory, name, kw):
+    assert _past(_filter_board(tmp_path_factory, name, **kw)) == []
+
+
 def test_decoupling_short_copper_passes_and_unrouted_is_not_judged(tmp_path_factory):
     short = '  (segment (start 5 5) (end 7.6 5) (width 0.25) (layer "F.Cu") (net "VDD"))\n'
     bg = _rail_walk(tmp_path_factory, "shortrail", short)

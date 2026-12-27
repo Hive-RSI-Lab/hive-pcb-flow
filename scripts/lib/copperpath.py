@@ -26,6 +26,7 @@ import itertools
 import math
 
 from shapely.geometry import LineString, Point
+from shapely.geometry.polygon import orient
 from shapely.prepared import prep
 
 import netconn
@@ -196,3 +197,48 @@ class CopperPaths:
         # same island, so copper joins them: every line across a pour was
         # refused, and the floor is all that can be said
         return self.between(a, b, slots=False)
+
+
+def geodesic_mm(copper, a, b) -> float | None:
+    """The shortest line from `a` to `b` that stays on `copper` (one layer's
+    geom.net_copper), or None when no one piece of it holds both points. Unlike
+    CopperPaths.between it can turn at any inside corner of a pour, so it
+    doesn't read long there."""
+    pa, pb = Point(a), Point(b)
+    parts = getattr(copper, "geoms", [copper])
+    piece = next((g for g in parts if g.covers(pa) and g.covers(pb)), None)
+    if piece is None:
+        return None
+    # rounded corners are many short edges: a coarser outline, grown by more
+    # than the coarsening took off, keeps every real path
+    piece = piece.simplify(0.02).buffer(0.03, join_style="mitre")
+    if piece.geom_type != "Polygon":
+        return None
+    # a shortest path only turns where the copper is on the outside of the turn
+    piece = orient(piece)
+    nodes = [tuple(a), tuple(b)]
+    for ring in (piece.exterior, *piece.interiors):
+        pts = list(ring.coords)[:-1]
+        for i, (x, y) in enumerate(pts):
+            (x0, y0), (x1, y1) = pts[i - 1], pts[(i + 1) % len(pts)]
+            if (x - x0) * (y1 - y) - (y - y0) * (x1 - x) < 0:
+                nodes.append((x, y))
+    inside = prep(piece.buffer(1e-6))
+    done: set = set()
+    best = {0: 0.0}
+    heap = [(math.dist(a, b), 0.0, 0)]
+    while heap:
+        _, d, u = heapq.heappop(heap)
+        if u in done:
+            continue
+        done.add(u)
+        if u == 1:
+            return d
+        for v, xy in enumerate(nodes):
+            nd = d + math.dist(nodes[u], xy)
+            if v in done or nd >= best.get(v, math.inf):
+                continue
+            if inside.covers(LineString([nodes[u], xy])):
+                best[v] = nd
+                heapq.heappush(heap, (nd + math.dist(xy, b), nd, v))
+    return None

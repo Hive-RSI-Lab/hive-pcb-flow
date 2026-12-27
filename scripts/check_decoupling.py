@@ -69,6 +69,18 @@ Per association:
    pass too, and "max_copper_mm" also overrides this limit. It warns and doesn't
    fail: most of such a walk is pour and plane, far less inductive per mm than
    the track the class limits were set for.
+ - Filter capacitor past its pin (kind=filter_cap_past_pin, a warning): one
+   inductor or ferrite feeds the rail, the rest of it is this IC, capacitors,
+   resistors and test points, and the copper from the inductor reaches the pin
+   first. The capacitor then hangs on a stub behind the pin, and the ripple
+   meets the pin before it meets the capacitor. With the shortest lines over
+   one layer's copper (copperpath.geodesic_mm), inductor to pin P, inductor to
+   cap C and pin to cap S, the cap's own branch leaves (P + S - C) / 2 before
+   the pin. It is past the pin when that is under PAST_SHARE of S and the rest
+   of S is over PAST_MIN_MM; a cap square to the side of the pin gets about
+   half of S. Quiet when any other capacitor on the rail isn't past the pin,
+   when the inductor's far side is a switch node or ground (a converter's own
+   inductor), and when the three pads share no one piece of copper on a layer.
 
 CLI: --pcb board.kicad_pcb --metadata decoupling.json [--out report.json]
      exit 0/1/2 per SPEC section 6.
@@ -87,6 +99,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import checklib  # noqa: E402
 import copperpath  # noqa: E402
 import geom  # noqa: E402
+from check_current import _is_ic, _switchers_on  # noqa: E402
+from check_ratings import is_ground  # noqa: E402
 from checklib import CheckError, manhattan, violation  # noqa: E402
 
 SCRIPT = "check_decoupling"
@@ -94,6 +108,8 @@ NH_PER_MM = 0.7        # trace inductance heuristic (kicad-happy DC-003)
 NH_PER_VIA = 1.0       # spec: via ~1 nH
 GND_STUB_WARN_MM = 5.0 # cap ground pad this far from any ground via -> warning
 DETOUR_RATIO = 2.0     # ground copper / plan distance that counts as a detour
+PAST_SHARE = 1 / 3     # filter cap: less of its branch than this before the pin
+PAST_MIN_MM = 2.0      # and more than this past it (~1.4 nH, a ceramic's own ESL)
 
 CLASSES = {  # value_min_f, dist warn/error mm, loop warn/error nH
     "bulk": {"min_f": 1e-6, "dist": (20.0, 30.0), "loop": (30.0, 60.0)},
@@ -244,6 +260,69 @@ def hot_loop(bg: geom.BoardGeom, ic: str, rail: str, gnd: str, cap: str,
             "rail_mm": rail_mm, "gnd_mm": gnd_mm, "vias": vias}
 
 
+def filter_feed(bg: geom.BoardGeom, rail: str, ic: str):
+    """(the pad of the one inductor or ferrite that feeds `rail`, its
+    capacitors' pads there), or None when anything else could feed the rail."""
+    feeds, caps = [], []
+    for p in bg.pads_of(net=rail):
+        if p.ref == ic:
+            if p.pintype not in ("", "power_in", "input", "passive"):
+                return None
+        elif re.match(r"(L|FB)\d", p.ref):
+            feeds.append(p)
+        elif re.match(r"C\d", p.ref):
+            caps.append(p)
+        elif not re.match(r"(R|TP)\d", p.ref):
+            return None
+    if len(feeds) != 1 or not _is_ic(ic):
+        return None
+    far = {p.net for p in bg.pads_of(ref=feeds[0].ref)} - {rail}
+    if len(far) != 1:
+        return None
+    far = far.pop()
+    if not far or is_ground(far) or _switchers_on(bg, far):
+        return None
+    return feeds[0], caps
+
+
+def past_pin(copper, feed, pin_pad, cap_pad):
+    """How `cap_pad` sits behind the pin, seen from `feed`: a dict of lengths
+    in mm with "past" True or False, or None when this copper doesn't join
+    the three."""
+    at = [p.copper_center for p in (feed, pin_pad, cap_pad)]
+    legs = [copperpath.geodesic_mm(copper, a, b) for a, b in
+            ((at[0], at[1]), (at[0], at[2]), (at[1], at[2]))]
+    if None in legs:
+        return None
+    to_pin, to_cap, stub = legs
+    before = max(0.0, (to_pin + stub - to_cap) / 2)
+    return {"to_pin": to_pin, "to_cap": to_cap, "stub": stub,
+            "past": before < PAST_SHARE * stub and stub - before > PAST_MIN_MM}
+
+
+def filter_cap_past(bg: geom.BoardGeom, rail: str, ic: str, pin_pad, cap_pad):
+    """(inductor refdes, past_pin's lengths) when every capacitor on a filtered
+    rail sits behind the pin and `cap_pad` is the nearest of them, else None."""
+    found = filter_feed(bg, rail, ic)
+    if not found:
+        return None
+    feed, caps = found
+    worst = None
+    for layer in set(feed.layers) & set(pin_pad.layers) & set(cap_pad.layers):
+        copper = bg.net_copper(rail, layer)
+        mine = past_pin(copper, feed, pin_pad, cap_pad)
+        if mine is None:
+            continue
+        rest = [past_pin(copper, feed, pin_pad, c) for c in caps
+                if c.ref != cap_pad.ref]
+        if not mine["past"] or any(
+                r is None or not r["past"] or r["stub"] < mine["stub"]
+                for r in rest):
+            return None
+        worst = mine
+    return worst and (feed.ref, worst)
+
+
 def check_association(bg: geom.BoardGeom, a: dict, reg_groups: dict | None = None,
                       paths: dict | None = None):
     cap, ic = a.get("cap"), a.get("ic")
@@ -365,6 +444,21 @@ def check_association(bg: geom.BoardGeom, a: dict, reg_groups: dict | None = Non
             SCRIPT, **{**common, "kind": "decoupler_copper",
                        "copper_mm": checklib.rnd(copper_mm),
                        "limit_mm": copper_err}))
+    behind = filter_cap_past(bg, rail, ic, pin_pad, cap_pad)
+    if behind:
+        ind, way = behind
+        violations.append(violation(
+            SCRIPT, "warning", cap_pad.center, cap_pad.layers[0], rail,
+            [cap, ind, ic],
+            f"{cap} filters {rail} with {ind}, but the copper from {ind} "
+            f"reaches {ic} pin {pin} first: {way['to_pin']:.1f} mm to the pin, "
+            f"{way['to_cap']:.1f} mm to {cap}, {way['stub']:.1f} mm between "
+            f"them. Fix: move {cap} between {ind} and the pin, or beside the "
+            f"pin", SCRIPT,
+            **{**common, "kind": "filter_cap_past_pin", "inductor": ind,
+               "to_pin_mm": checklib.rnd(way["to_pin"]),
+               "to_cap_mm": checklib.rnd(way["to_cap"]),
+               "pin_to_cap_mm": checklib.rnd(way["stub"])}))
     gnd_limit = (CLASSES[cls]["dist"][1] if a.get("max_copper_mm") is None
                  else float(a["max_copper_mm"]))
     # metadata often leaves gnd at its default on a board with split grounds
