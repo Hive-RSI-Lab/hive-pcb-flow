@@ -271,6 +271,85 @@ def test_model_dir_finds_a_model_by_name(tmp_path):
     assert cbc.check(pcb, None, [d])[1]["bodies"] == 1
 
 
+def _step(path: Path, x0, y0, z0, x1, y1, z1) -> Path:
+    """A box as a STEP B-rep, in mm."""
+    ents: list[str] = []
+
+    def add(body):
+        ents.append(body)
+        return f"#{len(ents)}"
+    add("( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )")
+    corners = [(x, y, z) for z in (z0, z1) for y in (y0, y1) for x in (x0, x1)]
+    vert = [add(f"VERTEX_POINT('',{add(f'''CARTESIAN_POINT('',({x:.3f},{y:.3f},{z:.3f}))''')})")
+            for x, y, z in corners]
+    for quad in [(0, 1, 3, 2), (4, 5, 7, 6), (0, 1, 5, 4), (2, 3, 7, 6),
+                 (0, 2, 6, 4), (1, 3, 7, 5)]:
+        edges = []
+        for a, b in zip(quad, quad[1:] + quad[:1]):
+            line = add("LINE('',$,$)")
+            edge = add(f"EDGE_CURVE('',{vert[a]},{vert[b]},{line},.T.)")
+            edges.append(add(f"ORIENTED_EDGE('',*,*,{edge},.T.)"))
+        loop = add(f"EDGE_LOOP('',({','.join(edges)}))")
+        bound = add(f"FACE_BOUND('',{loop},.T.)")
+        plane = add("PLANE('',$)")
+        add(f"ADVANCED_FACE('',({bound}),{plane},.T.)")
+    path.write_text("ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n" + "".join(
+        f"#{i} = {e};\n" for i, e in enumerate(ents, 1))
+        + "ENDSEC;\nEND-ISO-10303-21;\n", encoding="utf-8")
+    return path
+
+
+def test_a_missing_wrl_is_read_from_the_step_of_its_name(tmp_path):
+    """KiCad 10's library has STEP files only; a board that names the .wrl
+    had every part of it skipped, and the clash with them."""
+    _step(tmp_path / "cap.step", -2, -2, 0, 2, 2, 3)
+    _step(tmp_path / "ind.stp", -2, -2, 0, 2, 2, 3)
+    pcb = _board(tmp_path, _fp("C1", 50, 50, "${KIPRJMOD}/cap.wrl"),
+                 _fp("L1", 53, 50, "${KIPRJMOD}/ind.wrl"),
+                 _fp("R1", 70, 50, "${KIPRJMOD}/none.wrl"))
+    kinds, viols, facts = _kinds(pcb)
+    assert facts["bodies"] == 2 and kinds == ["body_clash"]
+    assert viols[0]["refs"] == ["C1", "L1"]
+    assert viols[0]["overlap"]["x"] == pytest.approx([51.0, 52.0], abs=0.25)
+    assert facts["read_from_step"] == {"C1": "cap.step", "L1": "ind.stp"}
+    assert facts["models_missing"] == {"R1": "${KIPRJMOD}/none.wrl"}
+
+
+def test_a_missing_wrl_is_read_from_a_step_in_the_model_dirs(tmp_path):
+    d = tmp_path / "other.3dshapes"
+    d.mkdir()
+    _step(d / "m.step", -1, -1, 0, 1, 1, 1)
+    pcb = _board(tmp_path, _fp("R1", 50, 50, "${KIPRJMOD}/nowhere/m.wrl"))
+    assert cbc.check(pcb)[1]["bodies"] == 0
+    assert cbc.check(pcb, None, [d])[1]["bodies"] == 1
+
+
+def test_the_wrl_wins_and_a_step_off_its_pads_is_not_used(tmp_path):
+    _wrl(tmp_path / "a.wrl", [(-1, -1, 0, 1, 1, 1)])
+    _step(tmp_path / "a.step", -1, -1, 0, 1, 1, 9)
+    _step(tmp_path / "far.step", 30, 30, 0, 32, 32, 1)
+    pad = ('(pad "1" smd rect (at 0 0) (size 0.5 0.5)'
+           ' (layers "F.Cu" "F.Paste" "F.Mask"))')
+    pcb = _board(tmp_path, _fp("R1", 50, 50, "${KIPRJMOD}/a.wrl"),
+                 _fp("R2", 60, 50, "${KIPRJMOD}/far.wrl", pad=False, extra=pad))
+    facts = cbc.check(pcb)[1]
+    assert facts["bodies"] == 1 and facts["tallest_mm"] == pytest.approx(1, abs=0.2)
+    assert facts["models_missing"] == {"R2": "${KIPRJMOD}/far.wrl"}
+    assert "read_from_step" not in facts
+
+
+def test_kicad_5s_name_for_the_library_is_read(tmp_path, monkeypatch):
+    """A board begun in KiCad 5 names its stock models ${KISYS3DMOD}/..."""
+    lib = tmp_path / "stock"
+    (lib / "LED.3dshapes").mkdir(parents=True)
+    _step(lib / "LED.3dshapes" / "led.step", -1, -1, 0, 1, 1, 1)
+    monkeypatch.delenv("KISYS3DMOD", raising=False)
+    monkeypatch.setattr(cbc.cmf, "stock_dirs", lambda: [lib])
+    pcb = _board(tmp_path, _fp("D2", 50, 50, "${KISYS3DMOD}/LED.3dshapes/led.wrl"))
+    facts = cbc.check(pcb)[1]
+    assert facts["bodies"] == 1 and "models_missing" not in facts
+
+
 def test_open_shells_still_clash(tmp_path):
     """Four walls and no lid or floor, as a STEP's curved parts read: open."""
     def walls(path, x0, y0, x1, y1, z1):

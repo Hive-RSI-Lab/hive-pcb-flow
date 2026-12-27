@@ -184,7 +184,7 @@ def resolver(pcb: Path):
     envv = dict(os.environ)
     stock = stock_dirs()
     if stock:
-        for v in kc.MODEL_VARS:
+        for v in (*kc.MODEL_VARS, "KISYS3DMOD"):      # KiCad 5's name for it
             envv.setdefault(v, str(stock[0]))
     return kc._model_resolver(pcb, envv)
 
