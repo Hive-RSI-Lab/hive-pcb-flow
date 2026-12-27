@@ -355,6 +355,10 @@ NESTED: dict[str, tuple[str, dict]] = {
     # check_irdrop: the parts drawing the rail's current
     "sinks": ("list", {"required": {"ref": "str", "current_a": "num"},
                        "optional": {}}),
+    # check_silk: a text, the part it goes beside, and the layer it is on
+    "silk_texts": ("list", {"required": {"text": "str"},
+                            "optional": {"ref": "str", "layer": "str",
+                                         "why": "str"}}),
     # pdnlib: the die and package the rail feeds, and its regulator
     "package": ("object", {"required": {"l_pkg_nh": "num", "c_die_nf": "num"},
                            "optional": {"r_pkg_mohm": "num",
@@ -416,6 +420,9 @@ TOP_OBJECTS: dict[str, dict] = {
     # rules_gen brief_limits: the brief's own smallest gap and track
     "layout_limits": {"required": {}, "optional": {
         "clearance_mm": "num", "track_width_mm": "num", "why": "str"}},
+    # check_silk: words the board must carry, and parts that need a warning
+    "silk": {"required": {}, "optional": {
+        "required": "silk_texts", "hazard_refs": "str_list"}},
     "release": {"required": {},
                 "optional": {"not_applicable": "not_applicable"}},
     "verification": {"required": {},

@@ -57,6 +57,13 @@ One concern: silkscreen that will not assemble or read.
    no CPL. A pin-1 mark is called wrong only when it is the part's one mark
    and sits by a corner pad. Parts whose mark or pad roles aren't known are
    listed in the `polarity_marks` fact as not_judged, with why.
+ - WORDS AT THE BENCH (#1599): lib/silk_labels.py asks whether the words are
+   there at all: every pin of a hand-wired connector named where the fitted
+   part doesn't cover it, the pin 1 mark in sight, a legend by each LED and
+   switch, the board's name and revision, a warning by bare metal at 48 V or
+   more, and the texts constraints.json `silk.required` asks for. Its
+   docstring lists the kinds. Connectors it leaves alone (a standard plug, a
+   debug cable's fixed pinout) are in the `pin_labels` fact, with why.
 
 Silk geometry is parsed here (not in geom.py, which is copper-only): top-level
 gr_text / gr_line / gr_poly / gr_rect / gr_circle / gr_arc on *.SilkS, plus the
@@ -66,7 +73,8 @@ pads. Text is approximated by its bounding rectangle; the stroke-font metrics
 (char advance ~1.0 x size, box height ~1.6 x size + thickness) were calibrated
 against KiCad 10's own PCB_TEXT.GetBoundingBox (see PROGRESS S5).
 
-CLI: --pcb board.kicad_pcb [--out report.json]   exit 0/1/2 per SPEC section 6.
+CLI: --pcb board.kicad_pcb [--constraints c.json] [--parts DIR]
+     [--out report.json]   exit 0/1/2 per SPEC section 6.
 """
 from __future__ import annotations
 
@@ -85,6 +93,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import checklib  # noqa: E402
 import geom  # noqa: E402
+import matinglib  # noqa: E402
+import silk_labels  # noqa: E402
 from checklib import violation  # noqa: E402
 
 SCRIPT = "check_silk"
@@ -1109,8 +1119,14 @@ def run(argv=None):
         description="Silkscreen over-pad / legibility check.")
     ap.add_argument("--pcb", required=True, help="path to .kicad_pcb")
     ap.add_argument("--out", help="write JSON report here instead of stdout")
+    ap.add_argument("--constraints", help="constraints.json (silk, voltages, "
+                    "mating_pairs)")
+    ap.add_argument("--parts", help="the board's parts dir (parts.json)")
     args = ap.parse_args(argv)
 
+    cons = (checklib.load_json(Path(args.constraints), "constraints.json")
+            if args.constraints else {})
+    rows = matinglib.load_parts(Path(args.parts) if args.parts else None)
     bg = geom.load_board(Path(args.pcb))
     root = sexpdata.loads(Path(args.pcb).read_text(encoding="utf-8"))
     silks = parse_silk(root)
@@ -1120,6 +1136,10 @@ def run(argv=None):
     violations.extend(check_label_nets(bg, silks))
     pol_vios, polarity = check_polarity_marks(Path(args.pcb))
     violations.extend(pol_vios)
+    more, pin_labels = silk_labels.findings(
+        sys.modules[__name__], Path(args.pcb), bg, root, silks, cons, rows,
+        args.parts, violations, polarity)
+    violations.extend(more)
 
     off_silk = refdes_off_silk(root)
     payload = checklib.report(
@@ -1131,6 +1151,7 @@ def run(argv=None):
                   "refdes_off_silk": len(off_silk)}],
         refdes_off_silk=off_silk,
         polarity_marks=polarity,
+        pin_labels=pin_labels,
         nothing_to_judge=None if violations or silks or refdes_texts(root)
         else "the board has no silk and no reference text")
     return payload, args.out
