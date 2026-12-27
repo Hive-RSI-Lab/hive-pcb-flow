@@ -8,8 +8,10 @@
    the field goes on through the board. A hot loop is the power entry's
    "switch_node": {"hot_loop": [refs]}, its area the hull of those parts'
    pads. Left alone: a printed or air-core coil, an antenna and a common-mode
-   choke (all want no plane under them), and a transformer whose pads sit on
-   two grounds or on none (the gap under it is the isolation).
+   choke (all want no plane under them), a transformer whose pads sit on two
+   grounds or on none (the gap under it is the isolation), and one whose pads
+   sit in two domains that a constraints.json isolation barrier separates: a
+   push-pull converter's has one ground, the other centre tap being the supply.
  plane_edge_near (warning): a fast net runs over EDGE_RUN_MM within EDGE_H
    times its dielectric height (EDGE_CLAMP_MM) of the outer boundary of the
    ground plane it is referenced to. A stripline is judged on the better of
@@ -39,10 +41,11 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import check_courtyard  # noqa: E402
+import check_isolation  # noqa: E402
 import check_ratings  # noqa: E402
 import placelib  # noqa: E402
 import stitch_vias  # noqa: E402
-from checklib import poly_coords, rnd, violation  # noqa: E402
+from checklib import CheckError, poly_coords, rnd, violation  # noqa: E402
 
 LOOP_COVER_MIN = 0.90
 LOOP_MIN_MM2 = 5.0              # an 0402/0603 chip inductor: its field is tiny
@@ -93,14 +96,31 @@ def hot_loops(cons: dict) -> list[tuple[str, list[str]]]:
 
 # ------------------------------------------------------ power_loop_no_plane
 
-def _exempt(bg, ref: str, lib: str, value: str) -> str | None:
+def barrier_parts(bg, cons: dict) -> set[str]:
+    """Refs with pads on both sides of a declared isolation barrier. An isolation
+    entry that can't be read gives none: check_isolation reports the entry."""
+    iso = cons.get("isolation")
+    if not isinstance(iso, dict):
+        return set()
+    try:
+        netmap, _ = check_isolation.domain_map(iso, sorted(n for n in bg.nets if n))
+    except CheckError:
+        return set()
+    pairs = [set(b["between"]) for b in iso.get("barriers") or []
+             if isinstance(b, dict) and isinstance(b.get("between"), list)
+             and len(b["between"]) == 2]
+    return {ref for ref, doms in check_isolation.spanning_parts(bg, netmap).items()
+            if any(pair <= set(doms) for pair in pairs)}
+
+
+def _exempt(bg, ref: str, lib: str, value: str, across: set[str]) -> str | None:
     """Why a magnetic part wants no plane under it, or None."""
     if NO_PLANE_RE.search(lib) or NO_PLANE_RE.search(value):
         return "a printed or air-core coil, an antenna or a common-mode choke"
     if TRANSFORMER_RE.match(ref) or TRANSFORMER_LIB_RE.search(lib):
         grounds = {p.net for p in bg.pads_of(ref=ref)
                    if p.net and check_ratings.is_ground(p.net)}
-        if len(grounds) != 1:
+        if len(grounds) != 1 or ref in across:
             return "a transformer across an isolation gap"
     return None
 
@@ -114,6 +134,7 @@ def _cover(bg, layer: str, area):
 def loop_ground(bg, pcb, cons: dict) -> tuple[list[dict], list[dict], list[str]]:
     model = placelib.PlaceModel(Path(pcb))
     facts, not_judged, targets = [], [], []
+    across = barrier_parts(bg, cons)
     for ref, f in sorted(model.footprints.items()):
         info = bg.footprints.get(ref) or {}
         lib, value = str(info.get("lib") or ""), str(info.get("value") or "")
@@ -130,7 +151,7 @@ def loop_ground(bg, pcb, cons: dict) -> tuple[list[dict], list[dict], list[str]]
             continue
         if area.area < LOOP_MIN_MM2:
             continue
-        why = _exempt(bg, ref, lib, value)
+        why = _exempt(bg, ref, lib, value, across)
         if why:
             facts.append({"ref": ref, "exempt": why})
             continue
