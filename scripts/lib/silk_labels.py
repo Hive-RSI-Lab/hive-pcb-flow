@@ -45,7 +45,9 @@ from checklib import rnd, violation
 
 SCRIPT = "check_silk"
 POLE_MM = 3.0          # a pole number counts this near its own pad
+KEEP_OUT_MM = 1.0      # a courtyard is this much bigger than what it's for
 CUE_MM = 2.0           # a pin 1 mark sits this near pad 1
+BRACKET_MM = 3.0       # one line of a corner bracket
 CUE_MAX_MM = 2.0       # and is no bigger than this
 TEXT_POLARITY_MM = 2.0  # a "K" or "+" this near a part's pad is that part's
 REQUIRED_MM = 10.0     # silk.required text sits this near its ref's pads
@@ -124,12 +126,15 @@ class Part:
         self.value = self.props.get("Value", "")
         lay = h._kid(node, "layer")
         self.side = "B" if lay is not None and "B.Cu" in h._strs(lay) else "F"
+        self.drawn = False      # is body the part itself, or a guess at it?
         self.body = self._outline(h, node)
 
     def _outline(self, h, node):
-        """The hull of the part's Fab drawing on its own side, else of its
-        courtyard, else None. A Fab drawing far thinner than the courtyard
-        is a line of it (EasyEDA's JST rows), not the body."""
+        """The hull of the part's Fab drawing on its own side, else its
+        courtyard less KEEP_OUT_MM all round, else None. A Fab drawing far
+        thinner than the courtyard is a line of it (EasyEDA's JST rows), not
+        the body. The courtyard takes in the pads too, and ink beside a pad
+        shows: only a Fab drawing says a pin 1 mark is covered."""
         at = h._kid(node, "at")
         n = h._nums(at) if at is not None else []
         x, y = (n + [0.0, 0.0])[:2]
@@ -150,9 +155,21 @@ class Part:
                 hull = unary_union(got).convex_hull
                 if hull.area > 0.5:
                     hulls.append(hull)
+                    self.drawn = self.drawn or layer.endswith("Fab")
         if len(hulls) == 2 and _thin(hulls[0]) < _thin(hulls[1]) / 3:
-            return hulls[1]
-        return hulls[0] if hulls else None
+            self.drawn = False
+            hulls = hulls[1:]
+        if not hulls:
+            return None
+        if self.drawn:
+            return hulls[0]
+        inner = hulls[0].buffer(-KEEP_OUT_MM)
+        return None if inner.is_empty else inner
+
+
+def _long(g) -> float:
+    x0, y0, x1, y1 = g.bounds
+    return max(x1 - x0, y1 - y0)
 
 
 def _thin(g) -> float:
@@ -373,7 +390,7 @@ def _pins(b: Board, ref):
 def _pin1(b: Board, ref):
     part = b.parts[ref]
     first = [p for p in b.pads[ref] if p.number in ("1", "A1")]
-    if part.body is None or len(first) != 1:
+    if part.body is None or not part.drawn or len(first) != 1:
         return None
     pad = first[0]
     others = [p for p in b.pads[ref] if p is not pad and p.number]
@@ -383,13 +400,15 @@ def _pin1(b: Board, ref):
             continue
         if s.kind == "text" and (s.text or "").strip() not in ("1", "A1"):
             continue
-        x0, y0, x1, y1 = s.geom.bounds
-        if s.kind != "text" and max(x1 - x0, y1 - y0) > CUE_MAX_MM:
+        if s.kind != "text" and _long(s.geom) > CUE_MAX_MM:
             continue
         d = s.geom.distance(pad.poly)
         if d <= CUE_MM and all(s.geom.distance(o.poly) > d for o in others):
             cues.append(s)
-    if not cues or not all(part.body.contains(s.geom.centroid) for s in cues):
+    if not cues or not all(part.body.intersection(s.geom).area
+                           > 0.8 * s.geom.area for s in cues):
+        return None
+    if _bracketed(b, ref, pad, others):
         return None
     want, _ = needed(b, ref)
     labels = _labels(b, ref)
@@ -399,8 +418,26 @@ def _pin1(b: Board, ref):
     return violation(
         SCRIPT, "warning", pad.center, f"{part.side}.SilkS", pad.net, [ref],
         f"{ref}: its pin 1 mark is under its own body, where nobody sees it "
-        "once the part is on. Print a dot or a 1 outside the outline", SCRIPT, kind="pin1_cue_hidden", ref=ref,
-        cues=len(cues))
+        "once the part is on. Print a dot or a 1 outside the outline", SCRIPT,
+        kind="pin1_cue_hidden", ref=ref, cues=len(cues))
+
+
+def _bracketed(b: Board, ref, pad, others) -> bool:
+    """Short lines outside the body round pad 1 and round no other pad: the
+    corner KiCad's pin headers draw at pin 1."""
+    part = b.parts[ref]
+    lines = [s.geom for s in b.silks
+             if s.kind == "line" and s.ref == ref and s.side == part.side
+             and _long(s.geom) <= BRACKET_MM
+             and not part.body.contains(s.geom.centroid)]
+
+    def by(p):
+        rest = [q for q in [pad, *others] if q is not p]
+        return sum(1 for g in lines if g.distance(p.poly) <= CUE_MM
+                   and all(g.distance(q.poly) > g.distance(p.poly)
+                           for q in rest))
+    mine = by(pad)
+    return mine > 0 and all(by(o) < mine for o in others)
 
 
 # ------------------------------------------------------------ references

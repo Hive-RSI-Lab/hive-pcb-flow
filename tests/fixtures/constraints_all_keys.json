@@ -374,6 +374,9 @@
   },
   "layout_limits": {"clearance_mm": 0.153, "track_width_mm": 0.153,
                     "why": "the brief's smallest gap and track"},
+  "silk": {"required": [{"text": "5V ONLY", "ref": "J1", "layer": "F.SilkS",
+                         "why": "12 V destroys U2"}],
+           "hazard_refs": ["J2"]},
   "design_intent": {
     "modules": [
       {

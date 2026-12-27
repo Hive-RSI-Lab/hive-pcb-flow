@@ -17,6 +17,75 @@ entries:
       predates the check; tests/test_checks_s5.py pins it as a true finding.
 
   - board: golden:blinky2
+    check: check_silk
+    kind: pin_labels_missing
+    refs: [J1]
+    verdict: real
+    reason: >-
+      True: J1 takes +5V and GND and the board names neither pin. The golden predates the rule (#1599).
+
+  - board: golden:blinky2
+    check: check_silk
+    kind: pin_labels_missing
+    refs: [J2]
+    verdict: real
+    reason: >-
+      True: J2 is the SWD header and none of its four pins is named. The golden predates the rule (#1599).
+
+  - board: golden:usbbuck4
+    check: check_silk
+    kind: pin_labels_missing
+    refs: [J2]
+    verdict: real
+    reason: >-
+      True: J2 is the SWD header and none of its four pins is named. The golden predates the rule (#1599).
+
+  - board: golden:rf4
+    check: check_silk
+    kind: pin_labels_missing
+    refs: [J2]
+    verdict: real
+    reason: >-
+      True: J2 carries the supply, SPI and reset and none of its eight pins is named. The golden predates the rule (#1599).
+
+  - board: golden:blinky2
+    check: check_silk
+    kind: led_legend_missing
+    refs: [D1]
+    verdict: real
+    reason: >-
+      True: D1 has nothing beside it but its reference, so nobody can tell what it shows. The golden predates the rule (#1599).
+
+  - board: golden:usbbuck4
+    check: check_silk
+    kind: led_legend_missing
+    refs: [D1]
+    verdict: real
+    reason: >-
+      True: D1 has nothing beside it but its reference, so nobody can tell what it shows. The golden predates the rule (#1599).
+
+  - board: golden:blinky2
+    check: check_silk
+    kind: board_marking_missing
+    verdict: real
+    reason: >-
+      True: the silk gives the board's name and no revision. The golden predates the rule (#1599).
+
+  - board: golden:usbbuck4
+    check: check_silk
+    kind: board_marking_missing
+    verdict: real
+    reason: >-
+      True: the silk gives the board's name and no revision. The golden predates the rule (#1599).
+
+  - board: golden:rf4
+    check: check_silk
+    kind: board_marking_missing
+    verdict: real
+    reason: >-
+      True: the silk gives the board's name and no revision. The golden predates the rule (#1599).
+
+  - board: golden:blinky2
     check: check_mounting
     kind: mlcc_flex_zone
     refs: [C5]
