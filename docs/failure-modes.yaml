@@ -63,10 +63,10 @@ modes:
   catch: keepout in front of the mouth
   coverage:
     script: check_mating
-    rule: mating_zone_blocked
+    rule: mating_zone_blocked; mating_plugs_collide (two plugs side by side)
     level: L2
   target_level: L2
-  gap: only declared families
+  gap: only declared families; two plugs side by side only for barrel jacks
   hit_on: []
   sources:
   - cd6ca77
