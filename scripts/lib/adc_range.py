@@ -18,9 +18,10 @@ which an ADC pin is on or behind one series resistor. Resistors in a chain
 count as one. A port pin whose name doesn't say it has an ADC (an ESP32's
 IO7) counts when the net has a thermistor or an analog name (NTC, VSENSE).
 
-The top net's highest voltage is constraints `voltages` max, else 5.5 V for USB VBUS, else its nominal volts. A thermistor (TH, RT or NTC
-in the reference, or a resistor with NTC in its value) has R25 from its value
-and B from its value or part number, else 3950 K; its range is constraints
+The top net's highest voltage is constraints `voltages` max, else 5.5 V for
+USB VBUS, else its nominal volts. A thermistor (TH, RT or NTC in the
+reference, or a resistor with NTC in its value) has R25 from its value and B
+from its value or part number, else 3950 K; its range is constraints
 `analog` temp_min_c and temp_max_c, else 0 to 85 C. The message says which
 were assumed. R(T) = R25 x exp(B x (1/T - 1/298.15)).
 

@@ -14,10 +14,15 @@ says none).
 from __future__ import annotations
 
 import re
+import sys
+from pathlib import Path
 
-import checklib
-import power_on
-from check_ratings import base_net, volts_from_name
+_SCRIPTS = str(Path(__file__).resolve().parents[1])
+if _SCRIPTS not in sys.path:
+    sys.path.insert(0, _SCRIPTS)
+import checklib  # noqa: E402
+import power_on  # noqa: E402
+from check_ratings import base_net, volts_from_name  # noqa: E402
 
 SCRIPT = "check_straps"
 SOURCE = "reference/reset_states.yaml (set_pins, pd_levels)"
