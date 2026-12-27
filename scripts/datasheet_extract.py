@@ -1587,6 +1587,19 @@ def unquoted_limits(data: dict) -> tuple[list[dict], list[str]]:
     return errors, silent
 
 
+def supplies_without_a_range(data: dict) -> list[str]:
+    """Each power_in pin no recommended minimum covers, as check_ratings reads
+    the rows: it holds a supply's lowest volts to that figure, and says nothing
+    about a pin that has none."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from check_ratings import part_ratings
+    rated = part_ratings(data)
+    return [f"{p['pin']} {p['name']}" for p in data.get("pinout") or []
+            if p.get("type") == "power_in"
+            and not any(r["lo"] is not None for r in
+                        rated.get(p["pin"], {}).get(("voltage", "rec"), []))]
+
+
 def do_validate(args) -> tuple[dict, int]:
     import jsonschema
     path = Path(args.validate)
@@ -1603,12 +1616,23 @@ def do_validate(args) -> tuple[dict, int]:
               for e in sorted(validator.iter_errors(data),
                               key=lambda e: list(e.path))]
     silent: list[str] = []
+    bare: list[str] = []
     if not errors:
         errors, silent = unquoted_limits(data)
-    not_judged = {"not_judged": [{
-        "check": "limit_in_its_quote", "at": silent,
-        "why": "the row's source quotes no datasheet line to hold the number "
-               "to: add the line, in quotes, after the page"}]} if silent else {}
+        bare = supplies_without_a_range(data)
+    gaps = []
+    if silent:
+        gaps.append({
+            "check": "limit_in_its_quote", "at": silent,
+            "why": "the row's source quotes no datasheet line to hold the "
+                   "number to: add the line, in quotes, after the page"})
+    if bare:
+        gaps.append({
+            "check": "supply_has_a_range", "at": bare,
+            "why": "no recommended minimum on this supply pin, so check_ratings "
+                   "can't tell a rail that is too low for it: add a "
+                   "`pin_ratings` row, level recommended"})
+    not_judged = {"not_judged": gaps} if gaps else {}
     if not errors:
         return {"script": "datasheet_extract", "status": "pass",
                 "file": str(path), "mpn": data.get("mpn"),
