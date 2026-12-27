@@ -102,7 +102,8 @@ message.
 renamed net, a finding since fixed) used to do nothing and say nothing. It is
 now named in the result as `waivers_unmatched` and on stderr; the grade does
 not change, except that a strict gate fails on one (exit 1, recorded like any
-fail): a release waiver must describe a finding the board has. Findings below
+fail): a release waiver must describe a finding the board has. `waiver_prune.py`
+takes them out. Findings below
 the fail bar count as matches, since bin/score.py applies waivers to them.
 
 2026-10-05: the place gate applies <workspace>/reports/place-waivers.json by
@@ -1303,6 +1304,10 @@ def main(argv: list[str] | None = None) -> int:
     for u in result.get("waivers_unmatched", []):
         print(f"gate {args.gate}: "
               f"{'FAIL' if gate.get('strict') else 'warning'}: {u['problem']}",
+              file=sys.stderr)
+    if result.get("waivers_unmatched"):
+        print(f"gate {args.gate}: scripts/waiver_prune.py --report "
+              f"{args.out or 'RESULT'} takes those out of the waiver file",
               file=sys.stderr)
     short = result.get("waivers_not_release_ready")
     if short:
