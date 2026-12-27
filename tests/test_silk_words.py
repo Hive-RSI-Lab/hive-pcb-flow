@@ -206,6 +206,30 @@ def test_an_led_needs_a_word_beside_it(look, ink, found):
     assert len(look("blinky2", *ink, kind="led_legend_missing")) == found
 
 
+def _reverse_mount(text):
+    return text.replace('"LED_SMD:LED_0805_2012Metric"',
+                        '"LED_SMD:LED_0805_ReverseMount"', 1)
+
+
+@pytest.mark.parametrize("change,found", [(None, 1), (_reverse_mount, 0)],
+                         ids=["front", "shines-through"])
+def test_a_word_on_the_back_is_not_beside_an_led_on_the_front(look, change, found):
+    assert len(look("blinky2", ("PWR", (131.5, 132.5), "B.SilkS"),
+                    kind="led_legend_missing", edit=change)) == found
+
+
+@pytest.mark.parametrize("word,at,found", [
+    ("DEBUG", (142, 112.2), 1), ("LED", (142, 112.2), 0), ("PWR", (142, 118), 0)],
+    ids=["the-connectors", "names-the-leds-net", "nearer-the-led"])
+def test_a_connectors_word_is_not_the_leds(look, word, at, found):
+    """D1 moved to 4 mm below J2. A word at y 112.2 touches J2's pads and is
+    2 mm from D1; R2 joins D1 to the net /LED."""
+    got = look("blinky2", (word, at), kind="led_legend_missing",
+               edit=lambda t: mutlib.edit_footprint(
+                   t, "D1", "(at 131.5 129.5 180)", "(at 142 116 180)", "move D1"))
+    assert len(got) == found and all(v["refs"] == ["D1"] for v in got)
+
+
 @pytest.mark.parametrize("ink,edit,missing", [
     ((), None, ["its revision"]),
     ((("rev A", (120, 137)),), None, []),

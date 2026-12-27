@@ -23,7 +23,9 @@ whether the words are there at all, and where a hand can see them:
  silk_required_missing  a text constraints.json `silk.required` asks for is
                         not printed, or not beside the part it is for.
  led_legend_missing     indicator LEDs and switches with nothing but a
-                        reference beside them.
+                        reference beside them. A word on the other side of
+                        the board doesn't count, nor one that sits by a
+                        connector and names nothing the LED is wired to.
  board_marking_missing  no board name, or no revision, on the board.
  hazard_marking_missing a bare test point, or a part in constraints.json
                         `silk.hazard_refs`, at 48 V or more with no warning
@@ -61,6 +63,10 @@ HAZARD_V = 48.0
 SHOCK_V = 60.0         # above 60 V DC is no longer safe to touch
 MAX_PINS = 20          # more poles than this take a pinout, not labels
 MAX_LEDS = 16          # more LEDs than this are an array, not indicators
+OWNED_MM = 1.0         # a word this much nearer a connector is the connector's
+CONNECTOR = re.compile(r"^(J|P|CN|CON|X)\d")
+# its light comes out on the other side, so its word may be there
+SHINES_THROUGH = re.compile(r"REVERSE", re.I)
 
 # Connectors with a standard pinout and a keyed plug: nobody wires them pin
 # by pin, so nobody needs the pins named (reference/connector_mating.yaml).
@@ -757,6 +763,31 @@ def _plain(text) -> str:
     return re.sub(r"\s+", "", str(text)).upper().replace("\u03a9", "OHM")
 
 
+def _shows(b: Board, ref) -> set[str]:
+    """The nets a light or button is wired to, and those one resistor on."""
+    own = {p.net for p in b.pads[ref] if p.net}
+    out = set(own)
+    for r, pads in b.pads.items():
+        nets = {p.net for p in pads if p.net}
+        if re.match(r"^R\d", r) and len(nets) == 2 and any(
+                n in own and not GROUND.match(_last(n)) for n in nets):
+            out |= nets
+    return {n for n in out if not GROUND.match(_last(n))}
+
+
+def _is_a_connectors(b: Board, ref, s, box) -> bool:
+    """The word stands by a connector, clearly nearer than to this part, and
+    names nothing this part is wired to: DC OUT on a jack beside an LED that
+    shows the input."""
+    mine = box.distance(b.copper[ref]) - OWNED_MM
+    if not any(CONNECTOR.match(r) and b.parts[r].side == s.side
+               and g.distance(box) <= mine
+               for r, g in b.copper.items() if r in b.parts):
+        return False
+    return not any(names_pin(b.h, t, n)
+                   for t in _tokens(s.text) for n in _shows(b, ref))
+
+
 def check_legends(b: Board, cv, fps) -> list[dict]:
     """One finding for the board: its indicator LEDs and switches that have
     no word beside them."""
@@ -781,9 +812,12 @@ def check_legends(b: Board, cv, fps) -> list[dict]:
     for ref in sorted(leds + keys, key=cv._natural):
         # a key may be marked A or +; beside an LED those are its polarity
         word = r"[A-Z0-9+<>-]" if ref in keys else r"[A-Z]{2,}|\d+V"
-        words = [s for s, x in b.near(b.copper[ref], b.h.LABEL_MM)
+        part = b.parts[ref]
+        side = None if SHINES_THROUGH.search(part.name) else part.side
+        words = [s for s, x in b.near(b.copper[ref], b.h.LABEL_MM, side)
                  if b.seen(ref, s, x) and (s.ref in (None, ref))
-                 and re.search(word, s.text, re.I)]
+                 and re.search(word, s.text, re.I)
+                 and not _is_a_connectors(b, ref, s, x)]
         if not words:
             bare.append(ref)
     if not bare:
