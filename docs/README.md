@@ -1063,6 +1063,14 @@ A pair with its own `max_dist_mm` in `decoupling.json` is judged there instead.
 Planted fault `bst-cap-far`: usbbuck4's bootstrap capacitor moved past the
 inductor (issues #2124, #1624).
 
+`check_decoupling` also warns (`filter_cap_past_pin`) when an inductor or
+ferrite filters a chip's supply and its copper reaches the pin before the
+filter's capacitor, so the ripple meets the chip first. It stays
+quiet when the capacitor's branch leaves the line before the pin by a third of
+the pin-to-capacitor length or more, or when the capacitor is within 2 mm of
+that branch. Both numbers are ours, not a datasheet's. Planted fault
+`filter-cap-past-pin`.
+
 Kind `pin_cap_return` (a warning) is about where a driver's supply capacitor
 returns to. An LM3409's VCC capacitor goes to VIN, but with a FET of more than
 30 nC of gate charge it goes to CSN, or the gate current trips the peak

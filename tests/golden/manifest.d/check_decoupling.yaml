@@ -1,0 +1,12 @@
+# Seeded fault for check_decoupling (a filter's capacitor behind the pin, PI-02).
+mutants:
+  filter-cap-past-pin:
+    board: usbbuck4
+    script: mutations/filter_cap_past_pin.py
+    check: check_decoupling
+    defect: >-
+      L97 filters U97's supply and the track reaches the pin first; C97 hangs
+      4.5 mm behind it, wired legally and inside its distance limits
+    expect:
+      kind: filter_cap_past_pin
+      ref: C97

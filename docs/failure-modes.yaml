@@ -985,7 +985,7 @@ modes:
   catch: distance and loop nH limit
   coverage:
     script: check_decoupling
-    rule: decoupler_distance,decoupler_loop; place_metrics:decoupler_distance
+    rule: decoupler_distance,decoupler_loop,filter_cap_past_pin; place_metrics:decoupler_distance
     level: L2
   target_level: L2
   gap: centre-to-centre rules; locked refs skipped (T#197, T#219)
