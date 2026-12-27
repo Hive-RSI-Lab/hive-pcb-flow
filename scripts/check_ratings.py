@@ -108,6 +108,13 @@ Findings (kind = violation `kind`, remediations under reference/remediations/):
    verified), its top over a recommended maximum or its bottom under a supply
    pin's recommended minimum a warning. `scenario` names the regulator; facts
    `regulator_windows` lists each window and the parts judged at it.
+ - rating_outside_recommended, also (`scenario` "supply at its lowest"): a
+   supply pin against the lowest its rail is stated to sit at, constraints
+   `voltages[].min` or a rail_budget source's `vout_min_v`, on the net itself
+   or one bead or fuse before it. A 15 to 20 V input into a converter that
+   needs 16 V passes at the rail's one stated figure. A rail with no stated
+   low end is not judged at one; facts `supply_minimums` lists each pin that
+   was.
  - rating_over_voltage, also (warning, field `assumed_v`): a resistor from a
    known rail to a line nothing states (#1595), over 80 % of its rating with
    the whole rail across it. A line that is only a resistor string to known
@@ -2073,6 +2080,8 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                  pins=unrated)
     window_facts = window_consumers(board, exts, volts, vsrc,
                                     fb_ctx.get("windows") or [], emit)
+    low_facts = low_supply_findings(board, exts, volts, vsrc, netfns,
+                                    constraints, out, emit)
     # a 2-net power input plugged in the wrong way round: what each diode
     # it reaches is asked to block (a design that says "the LED blocks
     # reverse current" is claiming exactly this). A fault case, so a warning.
@@ -2218,6 +2227,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
              "pins_by_number_why": position_not_used,
              "reversed_inputs": reversed_inputs,
              "regulator_windows": window_facts,
+             "supply_minimums": low_facts,
              "clamped_rails": clamped,
              "pins_on_unknown_nets": unknown_net_pins,
              "not_judged": [
@@ -4124,6 +4134,74 @@ def _past_beads(net: str, board: list[dict]) -> list[str]:
                    and len(b["pads"]) == 2 and net in b["pads"].values()
                    for n in b["pads"].values()
                    if n != net and not is_ground(n)})
+
+
+def _before_fuse(net: str, board: list[dict]) -> list[str]:
+    """The nets one fuse (F*/FU*) away. A fuse only drops volts, so a supply
+    too low on one side of it is no better on the other."""
+    return sorted({n for b in board if re.match(r"^FU?\d", b["ref"])
+                   and len(b["pads"]) == 2 and net in b["pads"].values()
+                   for n in b["pads"].values()
+                   if n != net and not is_ground(n)})
+
+
+def low_supply_findings(board: list[dict], exts: dict, volts: dict,
+                        vsrc: dict, netfns: dict, constraints: dict | None,
+                        out: list[dict], emit) -> list[dict]:
+    """Each extracted part's supply pins at the lowest their rail is stated to
+    sit at. run_check holds a pin's recommended minimum to the rail's one
+    stated figure, so an input of 15 to 20 V stated at 20 V passed a converter
+    that needs 16 V. Only a stated low end counts (_supply_minimum), on the
+    net itself, else a bead or a fuse away. One finding per part and net, at
+    its highest minimum, and none where the stated volts or a regulator's
+    window already gave one (`out`). Left out, as in window_consumers: a bound
+    relative to another pin, and a part whose ground is not at 0 V. Returns
+    facts: every pin judged."""
+    told = [(v.get("pin"), v["net"], v["net_v"]) for v in out
+            if v["kind"] == "rating_outside_recommended"]
+    facts = []
+    for b in sorted(board, key=lambda x: _ref_key(x["ref"])):
+        ext = exts.get(b["lcsc"])
+        if ext is None:
+            continue
+        pinout = ext.get("pinout") or []
+        if any(volts.get(n, 0.0 if is_ground(n) else None) != 0.0 for n in
+               (b["pads"][p["pin"]] for p in pinout
+                if p["type"] == "ground" and p["pin"] in b["pads"])):
+            continue    # its volts are not measured from 0 V
+        ratings = part_ratings(ext)
+        need: dict[str, tuple] = {}     # net -> (highest minimum, src, pin)
+        for p in pinout:
+            net = b["pads"].get(p["pin"])
+            if net is None or p["type"] != "power_in":
+                continue
+            for r in ratings.get(p["pin"], {}).get(("voltage", "rec"), []):
+                if not r["ref"] and isinstance(r["lo"], (int, float)) and (
+                        net not in need or r["lo"] > need[net][0]):
+                    need[net] = (float(r["lo"]), r["src"], p)
+        for net, (lo, src, p) in sorted(need.items()):
+            for n in dict.fromkeys([net, *_past_beads(net, board),
+                                    *_before_fuse(net, board)]):
+                got = _supply_minimum(n, board, volts, vsrc, netfns, exts,
+                                      constraints)
+                if got and got[2]:
+                    break
+            else:
+                continue
+            v, pin = got[0], f"{b['ref']}.{p['pin']}"
+            ok = not 0 < v < lo - EPS
+            facts.append({"ref": b["ref"], "pin": p["pin"], "net": net,
+                          "supply_v": v, "supply_from": got[1],
+                          "need_v": lo, "ok": ok})
+            if ok or any(t[:2] == (pin, net) and t[2] < lo for t in told):
+                continue
+            at = net if n == net else f"{n}, which feeds {net},"
+            emit("rating_outside_recommended", "warning", b["ref"], net,
+                 f"{pin} ({p['name']}): {at} can be as low as {_fmt(v)} V "
+                 f"({got[1]}); its recommended minimum is {_fmt(lo)} V [{src}]",
+                 pin=pin, scenario="supply at its lowest", net_v=v,
+                 limit_v=lo, rating=src)
+    return facts
 
 
 def driver_uvlo_findings(board: list[dict], bom_by_lcsc: dict, exts: dict,
