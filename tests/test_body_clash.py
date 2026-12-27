@@ -817,3 +817,91 @@ def test_a_body_height_that_cannot_be_read_is_not_judged(tmp_path, monkeypatch):
     found, facts = _stack(tmp_path, body_mm=2.5)
     assert found == [] and "J1" in facts["not_judged"]
     assert "body_mm was not compared" in facts["not_judged_why"]["J1"]
+
+
+def _fab(x0, y0, x1, y1, side="F"):
+    """A body outline drawn on the Fab layer as four lines, as KiCad's are."""
+    c = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+    return "".join(
+        f'(fp_line (start {a} {b}) (end {p} {q}) (layer "{side}.Fab")'
+        ' (stroke (width 0.1)))' for (a, b), (p, q) in zip(c, c[1:]))
+
+
+def test_a_part_with_no_model_is_judged_by_its_drawn_outline(tmp_path):
+    chip = _wrl(tmp_path / "chip.wrl", [(-2, -2, 0.1, 2, 2, 1)])
+    near = _fp("U2", 53, 50, None, extra=_fab(-2, -1, 2, 1))
+    kinds, viols, facts = _kinds(_board(tmp_path, _fp("U1", 50, 50, chip), near))
+    assert kinds == ["body_clash"] and viols[0]["refs"] == ["U1", "U2"]
+    assert viols[0]["by_outline"] == ["U2"] and "no 3D model" in viols[0]["msg"]
+    assert facts["judged_by_outline"] == ["U2"] and facts["not_judged"] == []
+    assert facts["bodies"] == 1          # bodies counts models only
+    clear = _fp("U2", 55, 50, None, extra=_fab(-2, -1, 2, 1))
+    assert _kinds(_board(tmp_path, _fp("U1", 50, 50, chip), clear))[0] == []
+
+
+def test_two_drawn_outlines_meet_and_a_turned_one_does_not(tmp_path):
+    a = _fp("U1", 50, 50, None, extra=_fab(-1, -4, 1, 4))
+    b = _fp("U2", 53, 50, None, extra=_fab(-3, -1, 3, 1))
+    turned = _fp("U2", 53, 50, None, angle=90, extra=_fab(-3, -1, 3, 1))
+    assert _kinds(_board(tmp_path, a, b))[0] == ["body_clash"]
+    kinds, _, facts = _kinds(_board(tmp_path, a, turned))
+    assert kinds == [] and facts["judged_by_outline"] == ["U1", "U2"]
+    pcb = _board(tmp_path, a, turned)
+    payload, _ = cbc.run(["--pcb", str(pcb)])
+    assert not payload.get("nothing_to_judge")
+
+
+def test_an_outline_is_read_on_its_own_side(tmp_path):
+    front = _fp("U1", 50, 50, None, extra=_fab(-2, -2, 2, 2))
+    under = _fp("U2", 50, 50, None, back=True, extra=_fab(-2, -2, 2, 2, "B"))
+    beside = _fp("U3", 51, 50, None, back=True, extra=_fab(-2, -2, 2, 2, "B"))
+    assert _kinds(_board(tmp_path, front, under))[0] == []
+    _, viols, _ = _kinds(_board(tmp_path, front, under, beside))
+    assert [v["refs"] for v in viols] == [["U2", "U3"]]
+    wrong = _fp("U3", 51, 50, None, back=True, extra=_fab(-2, -2, 2, 2, "F"))
+    assert _kinds(_board(tmp_path, under, wrong))[2]["not_judged"] == ["U3"]
+
+
+def test_an_outline_over_a_mounting_hole_fails(tmp_path):
+    hole = ('(footprint "MountingHole:MountingHole_3.2mm" (layer "F.Cu") (at 50 50)\n'
+            ' (property "Reference" "H1" (at 0 0) (layer "F.SilkS"))\n'
+            ' (pad "" np_thru_hole circle (at 0 0) (size 3.2 3.2) (drill 3.2)'
+            ' (layers "*.Cu")))\n')
+    on = _fp("U1", 53, 50, None, extra=_fab(-2, -2, 2, 2))
+    off = _fp("U1", 56, 50, None, extra=_fab(-2, -2, 2, 2))
+    kinds, viols, _ = _kinds(_board(tmp_path, hole, on))
+    assert kinds == ["body_over_hole"] and "drawn outline" in viols[0]["msg"]
+    assert _kinds(_board(tmp_path, hole, off))[0] == []
+
+
+def test_only_a_closed_outline_as_big_as_a_part_is_used(tmp_path):
+    line = ('(fp_line (start -9 0) (end 9 0) (layer "F.Fab")'
+            ' (stroke (width 0.1)))')
+    mark = _fab(-0.05, -0.05, 0.05, 0.05)
+    nb = _fp("U9", 54, 50, None, extra=_fab(-1, -1, 1, 1))
+    for extra in (line, mark):
+        kinds, _, facts = _kinds(_board(tmp_path, nb, _fp("U1", 50, 50, None, extra=extra)))
+        assert kinds == [] and facts["not_judged"] == ["U1"]
+    # a stray line beside a closed outline doesn't widen it
+    kinds, _, facts = _kinds(_board(tmp_path, nb, _fp(
+        "U1", 50, 50, None, extra=line + _fab(-1, -1, 1, 1))))
+    assert kinds == [] and facts["judged_by_outline"] == ["U1", "U9"]
+
+
+def test_an_outline_is_no_height_and_a_connector_still_warns(tmp_path):
+    pcb = _board(tmp_path, _fp("J1", 30, 30, None, extra=_fab(-2, -2, 2, 2)),
+                 _fp("J2", 60, 60, None))
+    over, facts = _over(pcb, _limit())
+    assert over == [] and facts["height_not_judged"] == ["J1", "J2"]
+    kinds, viols, facts = _kinds(pcb)
+    assert kinds == ["body_unjudged"] and viols[0]["refs"] == ["J1", "J2"]
+    assert "J2: these connectors' bodies were checked against nothing" in viols[0]["msg"]
+    assert "J1: only the body outline" in viols[0]["msg"]
+    assert facts["not_judged"] == ["J2"] and facts["tallest_mm"] == 0
+
+
+def test_a_plug_in_module_of_unknown_height_is_not_judged_by_outline(tmp_path):
+    pcb = _board(tmp_path, _fp("U1", 40, 50, None, pad=False,
+                               name="Module:Arduino_Nano",
+                               extra=_tht(NANO) + _fab(-9, -20, 9, 20)))
+    assert _kinds(pcb)[2]["not_judged"] == ["U1"]
