@@ -51,9 +51,12 @@ Findings (kind; severity):
                      pin with neither is a known unknown. Runs with or
                      without a load switch; --no-hotplug skips it. A TVS
                      is given the series resistance its family's clamping
-                     voltage implies. Against ten published scope plots
-                     this ring read from 17 % low to 76 % high
+                     voltage implies. Against sixteen published scope
+                     plots this ring read from 24 % low to 76 % high
                      (eng/sim/MEASURED.md): near a limit, measure it.
+                     A run lasts 100 us, then 4 times longer, up to 25.6 ms,
+                     until no net on the path is still climbing and the
+                     entry has passed the source or settled under it.
   hotplug_cap_overvoltage  the same plug-in puts a capacitor on the entry
                      path over its voltage rating (error); rating from
                      parts.json, else the value field
@@ -80,11 +83,17 @@ ground lead (the connector then has no ground pad and is not found).
 Facts: per scenario the peak source current, time above contract, and per
 switch peak power, energy, Tj peak, output peak/final, Vgs peak, the
 10-90 % rise time with firmware on; `hotplug`: per cable L the peak on
-each source-side net and the source current, and the pins judged; its
+each source-side net and the source current, how long it ran (`run_us`),
+the nets a run ended too soon for (`still_climbing`), when the simulator
+gave the run up early (`quit_at_us`) and, on an entry that
+stayed under its source, the clamp, FET or load that holds it there and its
+current (`held_under_source`); the pins judged; its
 `inputs` the connectors plugged (and those skipped, with why), `reversed`
 the reversed runs, `fets` each entry-path FET's peak drain current.
 `known_unknowns` names the FETs on
-generic models or data, assumed dielectrics and the open IC loads.
+generic models or data, assumed dielectrics, the open IC loads, a clamp
+that conducts for as long as the source stays connected, a plug-in run the
+simulator gave up on, and a plug-in peak the longest run did not reach.
 
 CLI:
   sim_inrush.py --workspace boards/<b> [--contract-v 28] [--contract-a 5]
@@ -130,13 +139,28 @@ VTO_RE = re.compile(r"Vto=\s*-?[\d.eE+-]+", re.I)
 HOTPLUG_L = (0.5e-6, 1e-6, 2e-6)
 # How far the plug-in ring has read off published scope plots
 # (eng/sim/MEASURED.md, "the capacitor shrinks as it rings").
-RING_TRUST = ("; against ten published plots this ring read from 17 % low "
-              "to 76 % high, so near the limit measure the real plug-in")
+RING_TRUST = ("; against sixteen published plots this ring read from 24 % "
+              "low to 76 % high, so near the limit measure the real plug-in")
 HOTPLUG_R = 0.08
 FUSE_OHMS = 0.02                       # a cold fuse in the plug-in's path
 HOTPLUG_T0 = 1e-6
 HOTPLUG_RISE = 10e-9
+# A run's length: long enough for a small entry's ring. A big capacitor or a
+# clamp is still moving then, so an entry that has not peaked is run again
+# HOTPLUG_GROW times longer, to HOTPLUG_TMAX at most.
 HOTPLUG_TSTOP = 100e-6
+HOTPLUG_GROW = 4
+HOTPLUG_TMAX = 25.6e-3
+STILL = 0.002       # of the source: a net that moves less has settled
+REACHED = 0.999     # of the source: an entry that got here was not held under
+HOLD_SHARE = 0.2    # of the source's current: a part that holds the entry down
+CLAMP_IDLE_W = 0.1  # a clamp at rest under this only leaks
+HELD_BY = 0.9       # of the source's current that such parts must account for
+# A rectifier's junction capacitance. With none, a net fed only through one
+# has nothing to give the engine a finite step where it turns off: its runs
+# quit early (PCB-0022-A's +5V). 20 pF to 1 nF gives the same peaks to 0.02 V.
+# (.options cshunt, the usual cure, rang these decks up to megavolts.)
+DIODE_CJO = 100e-12
 # a FET extraction's abs-max rows
 IDM_RE = re.compile(r"\bI_?DM\b|\bpulsed? drain|drain current.*puls", re.I)
 BVDSS_RE = re.compile(r"\b(?:BV_?|V_?\(BR\)_?|V_?)DSS?\b|drain.source "
@@ -339,7 +363,11 @@ def build(board, parts, rails, model, switches, entry, vc, table, loads,
                              "why": "family not read: clamps hard at BV "
                                     "(no series resistance)"})
         if e.get("model"):
-            models.append(e["model"])
+            m = e["model"]
+            if swing and e["kind"] == "D" and e.get("type") in (
+                    "schottky", "diode") and "CJO" not in m:
+                m = f"{m.rstrip()[:-1]} CJO={DIODE_CJO:g})"
+            models.append(m)
     for net, ohms in loads.items():
         lines.append(f"RLOAD_{node[net]} {node[net]} 0 {ohms:g}")
     io, od = sim_board.io_nets(board, rails, model)
@@ -639,15 +667,128 @@ def hotplug_src(node: str, vc: float, ind: float,
             f"LHP hp_r {node} {ind:g}"]
 
 
+def climbing(t: list[float], v: list[float], vc: float
+             ) -> tuple[bool, bool]:
+    """(settled, still climbing) of one net's |v| over the last half of its
+    run: settled moves under STILL of the source, still climbing has its
+    largest value in the last 5 % of the run."""
+    half = [(x, abs(y)) for x, y in zip(t, v) if x >= t[-1] / 2]
+    top = max(half, key=lambda p: p[1])
+    settled = top[1] - min(y for _x, y in half) <= STILL * abs(vc)
+    return settled, not settled and top[0] > 0.95 * t[-1]
+
+
+def off_path(b: dict, node: dict, nets: set[str]) -> dict[str, str]:
+    """{current vector: element} of each resistor, diode and transistor from
+    a net the plug-in charges to one it does not: what can hold it down."""
+    on = {node[n] for n in nets}
+    on |= {ln.split()[2] for ln in b["lines"]
+           if ln.startswith("VSW_") and ln.split()[1] in on}
+    out = {}
+    for ln in b["lines"]:
+        name, *t = ln.split()
+        ends = {"R": t[:2], "D": t[:2], "M": t[:3:2], "Q": t[:3:2]}.get(
+            name[0])
+        if ends and len({x in on for x in ends}) == 2:
+            i = {"R": "i", "D": "id", "M": "id", "Q": "ic"}[name[0]]
+            out[f"@{name.lower()}[{i}]"] = name
+    return out
+
+
+def holders(plot: dict, vecs: dict[str, str], model: dict) -> list[dict]:
+    """The parts that carry the source's current once the entry settled; none
+    when they do not account for it (a big capacitor is still charging)."""
+    isrc = abs((plot.get("vhp#branch") or [0.0])[-1])
+    kinds = {e["ref"]: e.get("type") for e in model["elems"]}
+    amps = {name: abs((plot.get(vec) or [0.0])[-1])
+            for vec, name in vecs.items()}
+    if not isrc or sum(amps.values()) < HELD_BY * isrc:
+        return []
+    out = []
+    for name, i in amps.items():
+        if i >= HOLD_SHARE * isrc:
+            ref = name[1:]
+            kind = {"R": "resistor", "M": "FET", "Q": "transistor"}.get(
+                name[0]) or ("TVS" if kinds.get(ref) == "tvs" else "diode")
+            out.append({"ref": ref, "kind": kind, "a": i})
+    return sorted(out, key=lambda h: -h["a"])
+
+
 def hotplug(model, b, entry, vc, dll, timeout, ohms=HOTPLUG_R,
             inds=HOTPLUG_L, nets=(), fets=(), prefix="hotplug") -> list[dict]:
     """The source at vc (negative: plugged in reversed) closed onto the
     entry through each cable L: per run the peak and the peak magnitude on
     every source-side net, the peak source current, each capacitor's peak
-    |V| on `nets` and each of `fets`' peak drain current and |Vds|."""
+    |V| on `nets` and each of `fets`' peak drain current and |Vds|.
+
+    Each cable runs until no net is still climbing and the entry has either
+    passed the source or settled under it; then `held` says at what voltage
+    and by which parts. `climbing` lists the nets a run ended too soon for,
+    `quit_s` is when the engine gave a run up before its end."""
+    out = {ind: None for ind in inds}
+    tstop, since, todo = HOTPLUG_TSTOP, 0.0, list(inds)
+    while todo:
+        for ind, run in zip(todo, _plug_runs(
+                model, b, entry, vc, dll, timeout, ohms, todo, nets, fets,
+                prefix, tstop, since)):
+            out[ind] = _longer(out[ind], run)
+        todo = [ind for ind in todo if _again(out[ind])]
+        if tstop * HOTPLUG_GROW > HOTPLUG_TMAX * 1.001:
+            break
+        since, tstop = tstop, tstop * HOTPLUG_GROW
+    return list(out.values())
+
+
+def _under(run: dict) -> bool:
+    """The entry never reached the source."""
+    vc = abs(run["source_v"])
+    return run["peak_abs_v"].get(run["entry"], vc) < REACHED * vc
+
+
+def _again(run: dict) -> bool:
+    return run["quit_s"] is None and (
+        bool(run["climbing"]) or (_under(run) and run["held"] is None))
+
+
+def _longer(old: dict | None, new: dict) -> dict:
+    """The longer run's facts with the larger of each peak. One that quit
+    adds only that it did."""
+    def top(a, b):
+        if isinstance(a, dict):
+            return {k: top(a.get(k), b.get(k)) for k in {**a, **b}}
+        return max((x for x in (a, b) if x is not None), default=None)
+
+    if old is None:
+        return new
+    if new["quit_s"] is not None:
+        return old | {k: new[k] for k in ("quit_s", "asked_s")}
+    return new | {k: top(old[k], new[k]) for k in (
+        "peak_v", "peak_abs_v", "src_peak_a", "caps", "fets")}
+
+
+def _plug_runs(model, b, entry, vc, dll, timeout, ohms, inds, nets, fets,
+               prefix, tstop, since) -> list[dict]:
+    """hotplug's runs at one length. Peaks count from `since` on: a longer
+    run takes longer steps, so what came before is the shorter run's to
+    say."""
     node = model["node"]
     sc = {"fw": [(0.0, 0)], "pg": [(0.0, 0)]}
-    tran = f".tran 5n {HOTPLUG_TSTOP:g} 0 10n"
+    x = tstop / HOTPLUG_TSTOP
+    tran = f".tran {5e-9 * x:g} {tstop:g} 0 {10e-9 * x:g}"
+    path = b["side"] | set(nets)
+    vecs = off_path(b, node, path) if since else {}
+    if since:
+        # Gear: on trapezoidal steps this long the engine can give up at a
+        # diode's turn-off (PCB-0018-A). It damps a fast ring, which the
+        # first run has already measured.
+        tran = f".options method=gear\n{tran}"
+    seen = set(path) | {n for e in fets for n in e["roles"].values()}
+    seen |= {n for e in model["elems"] if e["kind"] == "C"
+             and set(e["nets"]) & set(nets) for n in e["nets"]}
+    want = sorted({f"v({node[n]})" for n in seen
+                   if n in node and node[n] != "0"})
+    want += ["vhp#branch", *vecs] + [f"vsw_{e['ref']}#branch" for e in fets]
+    tran = f".save {' '.join(want)}\n{tran}"
     names = [f"{prefix}_{ind * 1e6:g}uH" for ind in inds]
     decks = [deck(model, b, entry, dict(sc, name=name),
                   src=hotplug_src(node[entry], vc, ind, ohms), tran=tran)
@@ -655,10 +796,18 @@ def hotplug(model, b, entry, vc, dll, timeout, ohms=HOTPLUG_R,
     plots, _v = sim_board.run_engine(decks, dll, timeout)
     out = []
     for name, ind, plot in zip(names, inds, plots):
+        t = plot["time"]
+        ended = t[-1] >= 0.99 * tstop
+        first = next((i for i, y in enumerate(t) if y >= since), 0) \
+            if ended else 0
+
+        def late(net):
+            v = _series(plot, node[net])
+            return v[first:] if v else v
+
         def across(x, y):
             """Peak |V(x) - V(y)|; a ground is 0 V, a missing net None."""
-            vs = [None if n in model["grounds"] else _series(plot, node[n])
-                  for n in (x, y)]
+            vs = [None if n in model["grounds"] else late(n) for n in (x, y)]
             if any(v is None and n not in model["grounds"]
                    for v, n in zip(vs, (x, y))) or vs == [None, None]:
                 return None
@@ -666,23 +815,33 @@ def hotplug(model, b, entry, vc, dll, timeout, ohms=HOTPLUG_R,
                 return max(abs(p) for v in vs if v for p in v)
             return max(abs(p - q) for p, q in zip(*vs))
 
-        peaks, mags = {}, {}
-        for net in sorted(b["side"] | set(nets)):
-            v = _series(plot, node[net])
+        peaks, mags, rising, settled = {}, {}, [], False
+        for net in sorted(path):
+            v = late(net)
             if v:
                 peaks[net] = max(v)
                 mags[net] = max(abs(x) for x in v)
-        isrc = plot.get("vhp#branch") or [0.0]
+                still, up = climbing(t, _series(plot, node[net]), vc)
+                rising += [net] if up and ended else []
+                if net == entry:
+                    settled = still and ended
+        isrc = (plot.get("vhp#branch") or [0.0])[first:]
+        by = holders(plot, vecs, model) if settled else []
         out.append({
             "scenario": name, "cable_l_h": ind, "entry": entry,
             "source_v": vc, "peak_v": peaks, "peak_abs_v": mags,
+            "run_s": min(t[-1], tstop), "climbing": rising,
+            "held": {"v": abs(_series(plot, node[entry])[-1]), "by": by}
+            if by else None,
+            "quit_s": None if ended else t[-1], "asked_s": tstop,
             "src_peak_a": max(abs(x) for x in isrc),
             "caps": {e["ref"]: v for e in model["elems"]
                      if e["kind"] == "C" and set(e["nets"]) & set(nets)
                      and (v := across(*e["nets"])) is not None},
             "fets": {e["ref"]: {
-                "id_peak_a": max((abs(x) for x in plot.get(
-                    f"vsw_{e['ref']}#branch".lower()) or []), default=None),
+                "id_peak_a": max((abs(x) for x in (plot.get(
+                    f"vsw_{e['ref']}#branch".lower()) or [])[first:]),
+                    default=None),
                 "vds_peak_v": across(e["roles"]["D"], e["roles"]["S"])}
                 for e in fets}})
     return out
@@ -774,6 +933,54 @@ def judge_fets(fwd, rev, fets, rating, vc, vios, unknowns):
                 abs_max_v=bv, ring_energy_j=energy, ear_j=r["ear_j"]))
 
 
+def held_text(run: dict) -> str | None:
+    """One plain line on a run whose entry stayed under its source."""
+    vc = abs(run["source_v"])
+    if not _under(run):
+        return None
+    h = run["held"]
+    if h:
+        by = " and ".join(f"{p['ref']} ({p['kind']}, {p['a']:.3g} A)"
+                          for p in h["by"])
+        return (f"settles at {h['v']:.4g} V, {vc - h['v']:.2g} V under the "
+                f"source: held by {by}")
+    return (f"not settled after {run['run_s'] * 1e3:.3g} ms: its peak is "
+            "not known")
+
+
+def note_holds(runs, unknowns):
+    """What no rating here judges: a clamp that carries current for as long
+    as the source stays connected, and a run that ended too soon."""
+    clamps: dict[tuple, tuple] = {}
+    for run in runs:
+        h = run["held"] or {"v": 0.0, "by": []}
+        for p in h["by"]:
+            k = (p["ref"], run["source_v"] < 0)
+            if p["a"] * h["v"] < CLAMP_IDLE_W:
+                continue
+            if p["kind"] in ("TVS", "diode") and (
+                    k not in clamps or p["a"] > clamps[k][1]["a"]):
+                clamps[k] = (run, p)
+    for (ref, _r), (run, p) in clamps.items():
+        unknowns.append({"ref": ref, "what": "clamp's steady current", "why":
+                         f"{_how(run)}: {ref} carries {p['a']:.3g} A for as "
+                         "long as the source stays connected; a clamp is "
+                         "rated for a pulse, and this is not judged"})
+    for run in runs:
+        if run["quit_s"] is not None:
+            unknowns.append({"ref": None, "what": "plug-in run", "why":
+                             f"{_how(run)}: the simulator gave up at "
+                             f"{run['quit_s'] * 1e6:.3g} us of "
+                             f"{run['asked_s'] * 1e6:g}, so its peaks are "
+                             "not to be relied on"})
+        elif _again(run):
+            nets = ", ".join(run["climbing"]) or run["entry"]
+            unknowns.append({"ref": None, "what": "plug-in peak", "why":
+                             f"{_how(run)}: {nets} still moving after "
+                             f"{run['run_s'] * 1e3:g} ms, so the peak may "
+                             "read low"})
+
+
 def judge_reversed_pins(fwd, rev, rated, vios):
     """IC pins the reversed plug-in takes over their abs max in magnitude
     where the right way round does not (hotplug_overvoltage names those)."""
@@ -824,6 +1031,7 @@ def plug_in(plug, a, ctx, vios, unknowns) -> dict:
     judge_hotplug(fwd, rated, vc, vios)
     judge_reversed_pins(fwd, rev, rated, vios)
     judge_caps(fwd + rev, board, parts, vios, unknowns)
+    note_holds(fwd + rev, unknowns)
     rating = {}
     for e in fets:
         comp = e.get("comp", e["ref"])
@@ -1039,6 +1247,11 @@ def run(a) -> dict:
         return [{"scenario": r["scenario"], "entry": r["entry"],
                  "source_v": r["source_v"], "cable_l_h": r["cable_l_h"],
                  "src_peak_a": rnd(r["src_peak_a"], 4),
+                 "run_us": rnd(r["run_s"] * 1e6, 1),
+                 "still_climbing": r["climbing"],
+                 "quit_at_us": rnd(r["quit_s"] * 1e6, 1)
+                 if r["quit_s"] is not None else None,
+                 "held_under_source": held_text(r),
                  "peak_v": {n: rnd(v, 4) for n, v in r[
                      "peak_v" if r["source_v"] > 0 else "peak_abs_v"].items()}}
                 for r in runs]
