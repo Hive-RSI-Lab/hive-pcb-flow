@@ -704,3 +704,15 @@ def test_a_tall_supply_symbol_keeps_its_name_clear(tmp_path):
     pw["proto"].geo["graphics"].append(tall)
     assert sd._power_reach(pw["proto"]) == pytest.approx((5.21, 4.56))
     assert sd.power_box(pw)[1] == pytest.approx(box[1] - 1.46)
+
+
+@pytest.mark.parametrize("up, near", [(3.81, True), (5.08, False)])
+def test_lint_names_a_wire_along_the_edge_of_a_part_name(tmp_path, up, near):
+    """A name can miss a wire by a hair and still print joined to it: LED D211 on a real board did."""
+    plan = _load(tmp_path)
+    assert plan.lint() == []
+    sec = plan.sections["div"]
+    x0, y0, x1, _y1 = next(pl for pl in sec.parts if pl.sym.ref == "J1").box(pins=False)
+    sec.segs.append(((round(x0 / sd.C), round((y0 - up) / sd.C)), (round(x1 / sd.C) + 4, round((y0 - up) / sd.C))))
+    says = "div: J1 reference 'J1' touches a wire: leave a gap"
+    assert (says in plan.lint()) is near, plan.lint()
