@@ -603,6 +603,14 @@ Consumers per key (script -> phase):
   // analog switches it reaches (#1642).
   "line_inputs": [{"ref": "J4", "vrms": 2.0,
                    "why": "line in from a DJ controller"}],
+  // analog (netlist_audit, #1639): an analog net and what its signal does.
+  // band_hz is the highest frequency in the signal: rc_corner_vs_band warns
+  // when the RC filter before the pin reading it has its corner under 3x
+  // that. temp_min_c and temp_max_c are what a thermistor on the net has to
+  // read (default 0 to 85), for adc_divider_range.
+  "analog": [{"net": "/ISENSE", "band_hz": 10000,
+              "why": "current sense for a 2 kHz control loop"},
+             {"net": "/T_FET", "temp_min_c": -20, "temp_max_c": 120}],
   // input_drive (sim_board resistor_overpower, #1618): what an off-board
   // connector's signal pins are driven with, where the sims leave the
   // connector open: v_high and v_low (default 0) in volts and duty, the

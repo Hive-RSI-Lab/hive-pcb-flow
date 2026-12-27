@@ -177,6 +177,14 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
         "optional": {"vrms": "num", "dbv": "num", "dbu": "num",
                      "pins": "str_list", "why": "str"},
     },
+    # netlist_audit rc_corner_vs_band and adc_divider_range (#1639): an
+    # analog net's highest signal frequency, and the temperatures a
+    # thermistor on it has to read
+    "analog": {
+        "required": {"net": "str"},
+        "optional": {"band_hz": "num", "temp_min_c": "num",
+                     "temp_max_c": "num", "why": "str"},
+    },
     # sim_board (#1618): what an off-board connector's signal pins are
     # driven with, for the power in a resistor on them
     "input_drive": {

@@ -235,6 +235,25 @@ mutants:
     expect:
       kind: mcu_adc_channel
       ref: U91
+  adc-divider-over:
+    board: usbbuck4
+    script: mutations/adc_divider_over.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: a divider puts 6 V on a microcontroller's 3.3 V ADC pin
+    expect:
+      kind: adc_divider_range
+      ref: U91
+  rc-corner-low:
+    board: usbbuck4
+    script: mutations/rc_corner_low.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: the RC before an ADC pin is 3 dB down at 159 Hz and the
+      signal goes to 10 kHz
+    expect:
+      kind: rc_corner_vs_band
+      ref: U91
   periph-split:
     board: usbbuck4
     script: mutations/periph_split.py

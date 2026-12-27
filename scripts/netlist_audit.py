@@ -509,6 +509,13 @@ schematic-level structural problems BEFORE board work starts:
    net on an STM32 pin with no ADC input, one bus spread over two serial
    blocks, or two buses that need the same block. Constraints `pin_modes`
    leaves a pin out. Fact mcu_blocks_checked (lib/periph_pins.py, #1639).
+ - rc_corner_vs_band (warning): the RC filter before an ADC, op-amp or
+   comparator pin is 3 dB down below 3 x the signal's highest frequency,
+   which constraints `analog` states as band_hz. Fact rc_corners_checked;
+   an entry it can't judge is in not_judged (lib/rc_band.py, #1639).
+ - adc_divider_range (warning): a divider or thermistor goes above the ADC
+   pin's reference (case over), or uses under 20% of its range (case small).
+   Fact adc_dividers_checked (lib/adc_range.py, #1639).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
    rail+gnd); value drift cap-vs-netlist is a warning.
@@ -4385,6 +4392,9 @@ def _constraint_nets(constraints: dict) -> dict[str, list[str]]:
         add(ent.get("net"), f"switched_loads[{i}].net")
         for j, n in enumerate(ent.get("nets") or []):
             add(n, f"switched_loads[{i}].nets[{j}]")
+    for i, ent in enumerate(constraints.get("analog", []) or []):
+        if isinstance(ent, dict):
+            add(ent.get("net"), f"analog[{i}].net")
     return where
 
 
@@ -7707,6 +7717,36 @@ def audit(parsed: dict, constraints: dict,
                   periph_pins.message(hit, comps[hit["ref"]].get("value")),
                   at=[f"{hit['ref']}.{p}" for p in pins])
 
+    # 65. an RC filter that cuts into the signal constraints `analog` states
+    # (lib/rc_band.py), and 66. a divider or thermistor that doesn't fit the
+    # ADC pin reading it (lib/adc_range.py)
+    import adc_range  # noqa: PLC0415
+    import rc_band  # noqa: PLC0415
+    analog = [e for e in constraints.get("analog", []) or []
+              if isinstance(e, dict)]
+    an_h = dict(fb_h, henries=lambda r: sized(r, "L"), rails=pl_rails,
+                tops=_rating_rail_volts(constraints, nets, pl_rails)[0])
+    rb_checked = ar_checked = 0
+    for hit in rc_band.findings(nets, comps, comp_pins, analog, an_h):
+        if "checked" in hit:
+            rb_checked = hit["checked"]
+        elif hit["kind"] == "not_judged":
+            not_judged.append(hit["msg"])
+        else:
+            v("warning", "rc_corner_vs_band", hit["net"],
+              [hit["ref"], *hit["res"], *hit["caps"]],
+              rc_band.message(hit, comps), at=[f"{hit['ref']}.{hit['pin']}"],
+              corner_hz=round(hit["corner"], 1))
+    for hit in adc_range.findings(nets, comps, comp_pins, an_h,
+                                  str(symdir) if symdir else None, analog):
+        if "checked" in hit:
+            ar_checked = hit["checked"]
+            continue
+        v("warning", "adc_divider_range", hit["net"],
+          [hit["ref"], *hit["high"], *hit["low"]],
+          adc_range.message(hit, comps), at=[f"{hit['ref']}.{hit['pin']}"],
+          case=hit["case"])
+
     facts = {
         "nets": len(nets),
         "components": len(comps),
@@ -7789,6 +7829,8 @@ def audit(parsed: dict, constraints: dict,
         "debug_access_checked": da_checked,
         "irq_lines_checked": iq_checked,
         "mcu_blocks_checked": pp_mcus,
+        "rc_corners_checked": rb_checked,
+        "adc_dividers_checked": ar_checked,
         "usb_device_ports_checked": vb_ports,
     }
     if swaps_as_stated:

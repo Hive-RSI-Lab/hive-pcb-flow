@@ -222,6 +222,13 @@ page covers how an agent runs it inside the Hive.
   (`mcu_periph_clash`). If firmware makes the bus in software or only reads a
   pin as high or low, state that pin in constraints `pin_modes`. The dielectric
   has to be in the capacitor's value or part number.
+- `netlist_audit` also checks what an ADC pin gets (#1639). `adc_divider_range`
+  warns when a divider or thermistor goes above the ADC's reference at the top
+  voltage's `max` in constraints `voltages`, or uses under 20% of its range. It
+  takes a thermistor as 3950 K from 0 to 85 C where nothing says otherwise, and
+  the warning says so. `rc_corner_vs_band` warns when the RC filter before an
+  ADC, op-amp or comparator pin starts to cut the signal. It needs the signal's
+  highest frequency, so add the net to constraints `analog` with `band_hz`.
 - A board that runs firmware gets `pcb-flow check_fw --board boards/<name>`,
   run at every schematic change, not first at bring-up. It runs hive-fw's
   `fw constraints` (with `fw pins` inside it) for each firmware target whose
