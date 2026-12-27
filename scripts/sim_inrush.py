@@ -165,6 +165,9 @@ DIODE_CJO = 100e-12
 IDM_RE = re.compile(r"\bI_?DM\b|\bpulsed? drain|drain current.*puls", re.I)
 BVDSS_RE = re.compile(r"\b(?:BV_?|V_?\(BR\)_?|V_?)DSS?\b|drain.source "
                       r"(?:breakdown )?voltage", re.I)
+# a gate threshold's row is measured at "VDS = VGS": it names VDS, and its few
+# volts are no drain-source rating (PCB-0008-B's Q1 read as a 3 V FET)
+VGS_TH_RE = re.compile(r"threshold|\bV_?GS_?\(?_?TH\b|\bV_?TH\b", re.I)
 EAR_RE = re.compile(r"\bE_?AR\b|repetitive avalanche energy", re.I)
 ENERGY_UNIT = {"J": 1.0, "MJ": 1e-3, "UJ": 1e-6}
 # TVS families: peak pulse power (10/1000 us) and Vc / Vrwm at Ipp
@@ -516,7 +519,7 @@ def fet_ratings(ref: str, lcsc: str | None, parts_dir: Path | None,
     for r in (ext or {}).get("abs_max") or []:
         name, unit = str(r.get("param") or ""), str(r.get("unit") or "")
         v = _peak_abs(r.get("value"))
-        if not v:
+        if not v or VGS_TH_RE.search(name):
             continue
         for key, rx, scale in (
                 ("idm", IDM_RE, {"A": 1.0, "MA": 1e-3}),
