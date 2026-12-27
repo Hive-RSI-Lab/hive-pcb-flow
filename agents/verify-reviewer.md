@@ -93,8 +93,9 @@ with the repo venv python. Keep output ASCII.
   re-route kills that waiver even on the right net. For a `pour_neckdown`,
   copy the finding's `split`, `neck_mm` and `current_a` instead of `pos`: the
   waiver then follows the neck between those parts, and dies when it gets
-  narrower or has to carry more. Remove the entry or
-  re-approve it against the current finding; don't copy old waivers forward
+  narrower or has to carry more. Remove the entry
+  (`scripts/waiver_prune.py --report <gate result>` takes out every one that is
+  out of date) or re-approve it against the current finding; don't copy old waivers forward
   unchecked. `waivers_not_release_ready` lists entries the release gate would
   refuse for a missing `artifact`, `checker_version` or `expires`:
   `scripts/waiver_bind.py` writes those on signed entries and approves nothing.
