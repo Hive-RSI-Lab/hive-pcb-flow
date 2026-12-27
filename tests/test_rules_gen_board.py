@@ -529,3 +529,63 @@ def test_kicad_fills_a_pour_at_its_own_gap(tmp_path, capsys):
     gaps = [p.poly.distance(fill) for p in bg.pads_of(layer="F.Cu")
             if p.net != "GND"]
     assert gaps and 0.295 <= min(gaps) <= 0.31, gaps
+
+
+def _cut_off_pad(tmp_path, clr=0.3):
+    """A GND pad inside a ring of VBUS track with one 0.6 mm opening: the GND
+    pour reaches it at 0.127 mm (0.35 mm of copper), not at 0.3 mm (none)."""
+    ring = [(4, 20, 8, 20), (4, 20, 4, 24), (4, 24, 8, 24), (8, 20, 8, 21.5),
+            (8, 22.35, 8, 24)]
+    seg = "".join(
+        f'  (segment (start {a} {b}) (end {c} {d}) (width 0.25) '
+        f'(layer "F.Cu") (net "VBUS") (uuid "00000000-0000-0000-0000-{k:012d}"))\n'
+        for k, (a, b, c, d) in enumerate(ring, 1))
+    pad = ('  (footprint "t:R9" (layer "F.Cu") (at 6 22)\n'
+           '    (property "Reference" "R9" (at 0 0 0))\n'
+           '    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") '
+           '(net "GND")))\n')
+    pcb = _board(tmp_path, pad + seg + _zone(3, "GND", "F.Cu", "PLANE", clr), 0.127)
+    # filled as boards were before the pour had a rule: at the fab's floor
+    pcb.with_suffix(".kicad_dru").write_text(
+        '(version 1)\n(rule "aiee_clearance_floor"\n'
+        '\t(constraint clearance (min 0.1270mm))\n)\n', "utf-8")
+    kc.run_drc(env.find_kicad_cli(), pcb, refill=True, save_board=True)
+    return pcb
+
+
+@pytest.mark.skipif(env.find_kicad_cli() is None, reason="needs kicad-cli")
+def test_a_connection_the_wider_pour_loses_is_named(tmp_path, capsys):
+    """PCB-0007-A: the pour's own 0.33 mm became a rule, and the next refill
+    cut 4 ground connections with no word from rules_gen."""
+    pcb = _cut_off_pad(tmp_path)
+    board = pcb.read_bytes()
+    out, _ = _run(pcb, capsys)
+    assert [(r["net"], r["opened"]) for r in out["refill_opens"]] == [("GND", 1)]
+    said = [w for w in out["warnings"] if "a refill with these rules" in w]
+    assert len(said) == 1 and "Cut off: R9.1 at 6.00, 22.00 on F.Cu" in said[0]
+    assert "0.3 mm on F.Cu" in said[0]
+    assert pcb.read_bytes() == board
+
+
+@pytest.mark.skipif(env.find_kicad_cli() is None, reason="needs kicad-cli")
+def test_a_wider_pour_that_loses_nothing_is_quiet(tmp_path, capsys):
+    """0.15 mm still fits through the opening. The board's other nets are
+    not routed: what was open before the refill is not reported."""
+    out, _ = _run(_cut_off_pad(tmp_path, 0.15), capsys)
+    assert out["zone_clearance_rules"] and out["refill_opens"] == []
+    assert not any("refill" in w for w in out["warnings"])
+
+
+def test_a_refill_that_cannot_run_is_said(tmp_path, capsys, monkeypatch):
+    """Without KiCad the report says the question was not asked."""
+    fill = '    (filled_polygon (layer "B.Cu") (pts (xy 1 1) (xy 29 1) (xy 29 29)))\n  )\n'
+    zone = _zone(3, "GND", "B.Cu", "PLANE", 0.3).rstrip()[:-1] + "\n" + fill
+    pcb = _board(tmp_path, zone, 0.127)
+
+    def none():
+        raise RuntimeError("kicad-cli not found")
+    monkeypatch.setattr(kc, "resolve_cli", none)
+    out, _ = _run(pcb, capsys)
+    assert out["refill_opens"] == []
+    assert any("not checked whether a refill" in w and "kicad-cli not found" in w
+               for w in out["warnings"])

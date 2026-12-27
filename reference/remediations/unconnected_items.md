@@ -16,6 +16,8 @@ One violation per missing pad-to-pad link, so one net emits several (lumina-carr
   is pipeline state, not a defect: escalate, do not hand-route.
 - Stale fill: route_edit never refreshes pours (its docstring), and a plane connects only where filled. Re-DRC with `--refill`
   before believing a plane-net residual (line 1445: unrefilled KRT output = 375 failing, only 4 real).
+- Opened by a wider pour gap: `rules_gen.py` warns "a refill with these rules opens N connection(s)" and names the pads cut off
+  (`refill_opens` in its report). Join those pads (ladder 2 or 3), or give that pour a smaller gap if no voltage needs it.
 - Unfixable topology 1: a USB-C's two VBUS pads cannot merge on one layer at a wide VBUS rule - a topology fact, not a placement
   or router defect (line 763). Escalate with that diagnosis.
 - Unfixable topology 2: a KRT-routed 3-pad diff net closes only the FIRST leg; the other leg reports unconnected and needs the
