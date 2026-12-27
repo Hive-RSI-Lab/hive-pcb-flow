@@ -11,8 +11,10 @@ for d in ("scripts", "scripts/lib", "tests", "tests/golden/mutations"):
     sys.path.insert(0, str(ROOT / d))
 
 import netlist_audit as na  # noqa: E402
+import polar_cap_symbol  # noqa: E402
 import reset_cap_missing  # noqa: E402
 import sensor_line_floating  # noqa: E402
+import switch_pairing_unverified  # noqa: E402
 import switch_terminal_pairing  # noqa: E402
 from test_input_common_mode import netlist  # noqa: E402
 
@@ -251,6 +253,8 @@ def test_a_switched_charge_resistor_is_not_guessed(tmp_path):
 
 @pytest.mark.parametrize("mutant, kind, ref", [
     (switch_terminal_pairing, "switch_terminal_pairing", "SW91"),
+    (switch_pairing_unverified, "switch_pairing_unverified", "SW91"),
+    (polar_cap_symbol, "polar_cap_symbol", "C91"),
     (reset_cap_missing, "reset_cap_missing", "U91"),
     (sensor_line_floating, "offboard_input_floating", "U91")])
 def test_the_golden_mutant_and_its_quiet_twin(tmp_path, mutant, kind, ref):
