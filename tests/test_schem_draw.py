@@ -729,7 +729,7 @@ def test_a_diode_pair_is_two_diodes_that_share_an_end(tmp_path, kind, common, fl
     ('ends="1 2", joined="3 4"', "each diode's own pin, then the one pin they share"),
     ('ends="1 2", joined="2"', "2 isn't a free pin of it, or is named twice"),
     ('ends="1 2", joined="3", common="gate"', "use cathode or anode"),
-    ('ends="1 2", joined="3", kind="led"', "use d, schottky, zener"),
+    ('ends="1 2", joined="3", kind="led"', "use d, schottky, zener, tvs"),
 ])
 def test_a_diode_pair_says_what_is_wrong_with_its_pins(tmp_path, call, says):
     with pytest.raises(sd.PlanError, match=says):
@@ -742,6 +742,23 @@ def test_a_diode_pair_goes_by_the_names_of_its_pins(tmp_path):
     assert sd.load(path, _plan(tmp_path, body % "")).sections["x"].parts[0].kind == "pair"
     with pytest.raises(sd.PlanError, match="pin 1 is called A1, so it isn't the cathode"):
         sd.load(path, _plan(tmp_path, body % ", common='anode'"))
+
+
+@pytest.mark.parametrize("flip", (False, True))
+def test_a_surge_pair_is_two_two_way_diodes_whatever_its_pins_are_called(tmp_path, flip):
+    path = _named(tmp_path, "D9", "PESD5V0S2BT", ["K1", "K2", "K"], _PAIR["D9"][2])
+    k = sd.load(path, _plan(tmp_path, f"""def draw(p):
+    s = p.section('x', '1  Pair')
+    s.pair('D9', (0, 0), ends='1 2', joined='3', kind='tvs', flip={flip})
+""")).sections["x"].parts[0]
+    assert (k["1"].x, k["1"].y) == (0, 0) and k["1"].y < k["3"].y < k["2"].y and (k["3"].x < k["1"].x) == flip
+    ties = [g[1] for g in k.shape.graphics if g[0] == "poly" and len(g[1]) == 5]
+    assert sorted(max(y for _, y in t) + min(y for _, y in t) for t in ties) == [-5.08, 5.08]      # one on each pin's row
+    for t in ties:
+        assert {(-x, y) for x, y in t} == set(t)                                                   # the same both ways round
+    for y in (2.54, -2.54):                               # each pin meets its diode's end bar, half way up
+        assert {(-2.54, y - 1.27), (-2.54, y + 1.27)} <= _corners(k)
+    assert {(2.54, 2.54), (2.54, -2.54)} <= _corners(k)   # the bar the two share, which pin 3 meets
 
 
 _COILS = {"T9": ("Connector_Generic:Conn_01x08", "750314727", {"1": "+3V3", "3": "DRV", "4": "GND", "5": "HI", "6": "SNS", "7": "LOW"})}
