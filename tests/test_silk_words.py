@@ -18,6 +18,7 @@ import check_silk as cs  # noqa: E402
 import led_polarity_nowhere  # noqa: E402
 import mutlib  # noqa: E402
 import pin1_dot_under_header  # noqa: E402
+import pin1_mark_under_capacitor  # noqa: E402
 import silk_labels as sl  # noqa: E402
 
 
@@ -118,6 +119,51 @@ def test_the_corner_bracket_kicad_draws_at_pin_1_is_enough(look):
         return (text[:s] + text[s:e].replace(
             "(fp_line", pin1_dot_under_header.DOT + "(fp_line", 1) + text[e:])
     assert not look("blinky2", kind="pin1_cue_hidden", edit=dot)
+
+
+def _c6_at(x, y, change=None):
+    """C6 (0805, pads along x) at a place; U2's triangle is x 108.17 to 108.77,
+    y 102.3 to 102.75."""
+    def edit(text):
+        text = pin1_mark_under_capacitor.surgery(text, (x, y))[0]
+        return change(text) if change else text
+    return edit
+
+
+def test_a_capacitor_on_the_mark_hides_it(look):
+    v, = look("blinky2", kind="pin1_cue_hidden", edit=_c6_at(108.47, 102.0))
+    assert v["refs"] == ["C6", "U2"] and v["ref"] == "U2"
+    assert v["over"] == ["C6"] and v["severity"] == "warning"
+    assert "C6" in v["msg"] and v["hidden_pct"] > 25
+
+
+@pytest.mark.parametrize("y,found", [(102.0, 1), (101.9, 1), (101.5, 0)])
+def test_a_mark_that_mostly_shows_is_enough(look, y, found):
+    """At 101.5 C6's pads stop just short of the triangle."""
+    assert len(look("blinky2", kind="pin1_cue_hidden",
+                    edit=_c6_at(108.47, y))) == found
+
+
+def _dnp(text):
+    s, e = mutlib.footprint_block(text, "C6")
+    return text[:s] + text[s:e].replace("(attr smd", "(attr smd dnp", 1) + text[e:]
+
+
+def _back(text):
+    s, e = mutlib.footprint_block(text, "C6")
+    return text[:s] + text[s:e].replace('"F.', '"B.') + text[e:]
+
+
+@pytest.mark.parametrize("change", [_dnp, _back], ids=["not-fitted", "other-side"])
+def test_a_part_that_is_not_there_hides_nothing(look, change):
+    assert not look("blinky2", kind="pin1_cue_hidden",
+                    edit=_c6_at(108.47, 102.0, change))
+
+
+def test_a_1_in_the_open_makes_up_for_the_hidden_mark(look):
+    """The 1 stands clear of J1, whose body ends at x 106.6."""
+    assert not look("blinky2", ("1", (107.3, 103.7)), kind="pin1_cue_hidden",
+                    edit=_c6_at(108.47, 102.0))
 
 
 # ------------------------------------------------------------ polarity

@@ -839,7 +839,8 @@ aren't printed (`pin_labels_missing`, `led_legend_missing`,
 `board_marking_missing`), and when a reference sits on a neighbouring part
 (`silk_misattributed`). It checks each diode's and LED's mark against the pad it
 stands by (`silk_polarity_wrong`, an error; `silk_polarity_conflict` when two
-marks disagree) and finds a connector's pin 1 mark that the fitted part hides
+marks disagree) and finds a connector's pin 1 mark that the fitted part hides, or
+any part's with a quarter or more of it under the part next to it
 (`pin1_cue_hidden`). Bare metal at 48 V or more needs its volts, HV or DANGER
 within 10 mm (`hazard_marking_missing`; an error above 60 V). `silk.required`
 lists text the brief or a waiver asks for, and `silk.hazard_refs` adds parts to
