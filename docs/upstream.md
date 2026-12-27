@@ -300,6 +300,11 @@ What moved where:
   hand after its last run, and constraints `layout_limits` puts a brief's
   own smallest gap and track in the floor rules, the `.kicad_pro` and
   `--check-dru` (#2358).
+  When the board's pours are already filled, it refills a scratch copy with
+  the new rules and warns of every net that comes apart: how many connections
+  open, and the pads on each piece cut off (`refill_opens` in the report,
+  `tests/test_rules_gen_board.py`). A connection that was open before is not
+  counted, and the board file is not changed.
 - `zrules.layer_geometry` and `routelib.dru_barriers` read each
   `.kicad_dru` rule as its own balanced form. A rule closed inline, as
   KiCad allows, no longer runs on into the rules after it, which used to
