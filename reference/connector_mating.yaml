@@ -187,8 +187,10 @@ families:
   # EasyEDA's names carry the number and no "vertical" (#2000).
   - {family: wire_to_board_top, entry: vertical,
      match: '(^|[^A-Z])BM?\d+B-|JST_.*VERTICAL|MOLEX_.*VERTICAL|(^|[^0-9])(47053-|53398-?\d|53047-?\d)|A2501WV\d'}
+  # A shrouded header, or a Eurorack power header by that name, is a box header
+  # unless its name says it lies down.
   - {family: box_header, entry: vertical,
-     match: 'IDC|BOX|PZ127VS'}
+     match: 'IDC|BOX|PZ127VS|^(?!.*(HORIZONTAL|RIGHT-?_?ANGLE|_RA(_|$))).*((^|[^A-Z])SHROUDED|EURORACK_POWER_\d+X\d)'}
   - {family: pin_header, entry: vertical,
      match: 'HDR-|PIN(HEADER|SOCKET)_|DS1021'}
   # N female 4-hole flange jack, straight (17.5 mm flange): the N plug's

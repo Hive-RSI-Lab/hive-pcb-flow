@@ -123,9 +123,6 @@ DEFAULTS = {
 TP_REF = re.compile(r"^TP\d", re.I)
 TP_FPID = re.compile(r"(^|[:_])TestPoint", re.I)
 TC_FPID = re.compile(r"Tag-?Connect|TC20[357]0", re.I)
-NO_BODY_FPID = re.compile(
-    r"Fiducial|MountingHole|NetTie|Net_Tie|Logo|Symbol:|TestPoint|"
-    r"Tag-?Connect|TC20[357]0|Jumper.*(Bridged|Open)|SolderJumper", re.I)
 POWER_NET = re.compile(
     r"^/?(?:.*/)?(?:[AD]?GND\w*|PGND|GNDA|GNDD|VSS\w*|VCC\w*|VDD\w*|VBUS\w*|"
     r"VBAT\w*|VIN\w*|VSYS\w*|VREF\w*|VMOT\w*|\+.*|-\d.*|"
@@ -286,7 +283,7 @@ def read_board(root, dflt: dict, pcb: Path) -> list[dict]:
                           if f"{s}.Paste" in layers or "*.Paste" in layers},
                 "drill": dn[0] if dn else None})
         body, body_src = None, None
-        has_body = not (is_tp or is_tc or NO_BODY_FPID.search(fpid)
+        has_body = not (is_tp or is_tc or matinglib.NO_BODY_FPID.search(fpid)
                         or "board_only" in attrs or ref.startswith("#"))
         m = metas.get(ref) or {}
         if has_body:

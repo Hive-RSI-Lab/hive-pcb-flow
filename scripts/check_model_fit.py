@@ -131,6 +131,7 @@ import kc  # noqa: E402
 import modelgeom  # noqa: E402
 from geom import (_custom_pad, _kid, _kids, _nums, _strs, _tok,  # noqa: E402
                   fp_field)
+from matinglib import stated_height  # noqa: E402
 
 SCRIPT = "check_model_fit"
 SOURCE = SCRIPT
@@ -160,9 +161,6 @@ LIB_BOARD_MM = 1.6       # a library footprint's board: 1.6 mm thick
 MOUNT_AREA_FRAC = 0.2    # a body underside covers this share of the xy box
 MOUNT_DATUMS = ("body_underside", "lead_protrusion")
 HEIGHT_TOL_MM = 0.3      # mm: model top against the part's stated height
-# LCSC attributes that state the part's height above the board, best first
-# ("Insulation Height" is a header's plastic, "Length" a footprint side)
-HEIGHT_ATTRS = ("height above board", "height - seated (max)", "height")
 CHIP_CASES = ("01005", "0201", "0402", "0603", "0805", "1206", "1210", "1806",
               "1808", "1812", "2010", "2220", "2512")
 METRIC_CASE = {"0402": "01005", "0603": "0201", "1005": "0402", "1608": "0603",
@@ -953,22 +951,6 @@ def find_parts_json(pcb: Path, given: str | None = None) -> Path | None:
               pcb.parent.parent / "parts" / "parts.json"):
         if p.is_file():
             return p
-    return None
-
-
-def stated_height(row: dict) -> tuple[float, str] | None:
-    """(mm, attribute name) of the part's height above the board from its
-    LCSC attributes, the largest figure of a range, or None."""
-    attrs = {str(a.get("name") or "").strip().lower(): str(a.get("value") or "")
-             for a in row.get("attributes") or [] if isinstance(a, dict)}
-    for name in HEIGHT_ATTRS:
-        vals = [float(v) for v in re.findall(
-            r"(\d+(?:\.\d+)?)\s*mm\b", attrs.get(name, ""), re.I)]
-        if vals:
-            return max(vals), next(
-                str(a.get("name")).strip() for a in row["attributes"]
-                if isinstance(a, dict)
-                and str(a.get("name") or "").strip().lower() == name)
     return None
 
 

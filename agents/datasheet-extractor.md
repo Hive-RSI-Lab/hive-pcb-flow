@@ -80,6 +80,8 @@ venv python; JSON out, exit 0/1/2. Keep output ASCII.
   `posts` (count and size of every locating post, peg or boss: each needs
   a hole of its own), `edge.overhang_mm` (where the drawing's PCB-edge line
   falls: how far the body's front stands past it, negative when set back),
+  `height.max_mm` (any part taller than 3 mm: the largest height above the
+  board, its tolerance added; check_mating's finger room reads it),
   and `source` (page and figure). check_connector_fit holds the board's
   footprint to these - a missing post hole or an under-size hole for the
   leads (hifi-receiver-2 DFM-1) fails verify. A field the drawing does not
