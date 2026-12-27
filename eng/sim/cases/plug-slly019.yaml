@@ -13,6 +13,7 @@ spec:
   l: 1.5e-6
   r: 0.042
   c: 1e-6
+  c_nom: 1e-6
 notes:
   - >-
     1.5 uH is the paper's own figure for its 1 m of 18 AWG; 0.042 ohm is two conductors of 21 mohm/m.

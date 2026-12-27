@@ -13,6 +13,7 @@ spec:
   l: 500e-9
   r: 0.12
   c: 0.77e-6
+  c_nom: 1e-6
 notes:
   - >-
     500 nH and 0.12 ohm are the note's own measured figures for supply and cable.

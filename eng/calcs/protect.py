@@ -80,27 +80,36 @@ HOTPLUG_CABLE_L = 0.6e-6
 HOTPLUG_CABLE_R = 0.1
 
 
-def _hotplug_peak(v, c, l, r, esr, cb, rb):
+def _hotplug_peak(v, c, l, r, esr, cb=None, rb=None, vh=None):
     """Peak pin voltage of a step v through L and R into the ceramic C (its
-    own ESR in series) in parallel with a bulk leg Cb + Rb, by RK4."""
+    own ESR in series), with a bulk leg Cb + Rb beside it when given, by RK4.
+    With vh the ceramic is C / (1 + (u / vh)^2) at its own voltage u, C being
+    the value at 0 V."""
     if esr * c < 1e-3 * math.sqrt(l * c):
         esr = 0.0
-    t_end = 6 * 2 * math.pi * math.sqrt(l * (c + cb))
-    taus = [2 * math.pi * math.sqrt(l * c) / 200, rb * c * cb / (c + cb) / 4]
+    t_end = 6 * 2 * math.pi * math.sqrt(l * (c + (cb or 0.0)))
+    # the smallest the ceramic gets: 4 v is past any peak it can reach before
+    # its curve stops being one
+    c_min = c / (1 + (4 * v / vh) ** 2) if vh else c
+    taus = [2 * math.pi * math.sqrt(l * c_min) / 200]
+    if cb:
+        taus.append(rb * c_min * cb / (c_min + cb) / 4)
     if esr:
-        taus.append(esr * c / 4)
+        taus.append(esr * c_min / 4)
     dt = max(min(taus), t_end / 400000)
+    gb = 1 / rb if cb else 0.0
 
     def node(il, vc, vb):
         if esr:
-            return (il + vc / esr + vb / rb) / (1 / esr + 1 / rb)
+            return (il + vc / esr + vb * gb) / (1 / esr + gb)
         return vc
 
     def f(st):
         il, vc, vb = st
         vn = node(il, vc, vb)
-        ib = (vn - vb) / rb
-        return ((v - r * il - vn) / l, (il - ib) / c, ib / cb)
+        ib = (vn - vb) * gb
+        cv = c / (1 + (vc / vh) ** 2) if vh else c
+        return ((v - r * il - vn) / l, (il - ib) / cv, ib / cb if cb else 0.0)
 
     st, peak, t = (0.0, 0.0, 0.0), 0.0, 0.0
     while t < t_end:
@@ -120,11 +129,17 @@ def _hotplug_peak(v, c, l, r, esr, cb, rb):
       "overvoltage transients); Erickson and Maksimovic, Fundamentals of "
       "Power Electronics 10.4.2 (parallel R-Cb damping)")
 def hotplug(v, c, l=HOTPLUG_CABLE_L, r=HOTPLUG_CABLE_R, esr=0.0,
-            v_abs_max=None, zeta_target=0.5, c_bulk=None, esr_bulk=None):
+            v_abs_max=None, zeta_target=0.5, c_bulk=None, esr_bulk=None,
+            c_nom=None):
     """A cable plugged into a live source steps the input ceramic through
     the cable's L and R: zeta = (R/2) sqrt(C/L) with R = cable + ESR; below
     1 the input rings to v (1 + exp(-pi zeta / sqrt(1 - zeta^2))), up to
-    twice the source voltage. c is the ceramic's DC-bias value at v and esr
+    twice the source voltage for a capacitor that keeps its value. An X5R or
+    X7R does not: it shrinks as the ring lifts it, and the ring goes higher
+    (TI SLLY019 measured three times the source). Give c_nom, its value at
+    0 V, beside c: the peak is then solved in time with
+    C(u) = c_nom / (1 + (u / v_half)^2) through both values; zeta and the
+    ring frequency stay those of c. c is the ceramic's DC-bias value at v and esr
     the ceramic's OWN ESR (milliohms); a bulk capacitor beside it is not
     esr: give it as c_bulk with its ESR esr_bulk, and the peak is then
     solved in time for the cable, the ceramic and the bulk leg together.
@@ -142,6 +157,8 @@ def hotplug(v, c, l=HOTPLUG_CABLE_L, r=HOTPLUG_CABLE_R, esr=0.0,
         raise ValueError("c_bulk and esr_bulk go together")
     if c_bulk is not None and (c_bulk <= 0 or esr_bulk <= 0):
         raise ValueError("c_bulk and esr_bulk must be positive")
+    if c_nom is not None and c_nom < c:
+        raise ValueError("c_nom is the value at 0 V: not below c")
     rt = r + esr
     zeta = rt / 2 * math.sqrt(c / l)
     w0 = 1 / math.sqrt(l * c)
@@ -159,10 +176,14 @@ def hotplug(v, c, l=HOTPLUG_CABLE_L, r=HOTPLUG_CABLE_R, esr=0.0,
            "t_peak_s": t_peak,
            "r_damp_ohm": max(0.0, 2 * zeta_target * math.sqrt(l / c) - rt),
            "c_bulk_f": cb, "r_bulk_opt_ohm": r_opt}
-    if c_bulk is not None:
-        peak = _hotplug_peak(v, c, l, r, esr, c_bulk, esr_bulk)
+    vh = v / math.sqrt(c_nom / c - 1) if c_nom and c_nom > c else None
+    if c_bulk is not None or vh:
+        peak = _hotplug_peak(v, c_nom if vh else c, l, r, esr, c_bulk,
+                             esr_bulk, vh)
         out.update({"v_peak_v": peak, "overshoot": peak / v - 1,
-                    "zeta": None, "t_peak_s": None})
+                    "t_peak_s": None})
+        if c_bulk is not None:
+            out["zeta"] = None
     if v_abs_max is not None:
         out["headroom_v"] = v_abs_max - out["v_peak_v"]
     return out

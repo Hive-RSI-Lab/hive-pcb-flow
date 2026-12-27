@@ -25,6 +25,6 @@ noise:        {how: rel, max: 0.20, why: "1.6 dB; op-amp noise is a typical, not
 v_clamp:      {how: rel, max: 0.15, why: "abs-max ratings are kept 15 to 20 % above the clamp"}
 # v_plug was added on 2026-12-26, before any was predicted; some values had
 # been met in the documents' text by then (rows marked `seen`)
-v_plug:       {how: rel, max: 0.10, why: "the ring peaks between 1 and 2 times the supply for a fixed capacitor, so 10 % is already a fifth of that span"}
+v_plug:       {how: rel, max: 0.10, why: "a fixed capacitor rings to between 1 and 2 times the supply, so 10 % is already a fifth of that span"}
 v_esd_peak:   {how: rel, max: 0.40, why: "the first nanosecond is set by millimetres of trace"}
 i_surge:      {how: rel, max: 0.15, why: "the generator's own current is +-10 %"}

@@ -13,6 +13,7 @@ spec:
   l: 1e-6
   r: 0.1
   c: 10.4e-6
+  c_nom: 22e-6
 notes:
   - >-
     The series resistance is not given: 0.1 ohm, the calc's own default.
@@ -26,7 +27,7 @@ notes:
 rows:
   - key: v_10u_1uh
     kind: v_plug
-    with: {c: 6.6e-6}
+    with: {c: 6.6e-6, c_nom: 10e-6}
     metric: v_peak_v
     seen: true
     blind: null

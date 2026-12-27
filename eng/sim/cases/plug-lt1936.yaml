@@ -13,6 +13,7 @@ spec:
   l: 1.1e-6
   r: 0.308
   c: 2.5e-6
+  c_nom: 4.7e-6
 notes:
   - >-
     The inductance is not given: 0.6 uH/m, the calc's own default, over 1.83 m. 0.308 ohm is 3.66 m of 24 AWG at 84.2 mohm/m.
