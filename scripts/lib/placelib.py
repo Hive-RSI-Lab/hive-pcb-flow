@@ -59,6 +59,7 @@ class FpPad:
     # (machine-verified: every rotated 2-pad part carries pad ROT == fp angle),
     # so the parser captures (file_rot - fp_angle); the relative value stays
     # valid when the model later rotates the footprint via place_center.
+    shape: str = ""             # the file's word: circle, oval, rect, custom...
 
 
 @dataclass
@@ -127,6 +128,46 @@ class Footprint:
             boxes.append(box(p.local[0] - hx - m, p.local[1] - hy - m,
                              p.local[0] + hx + m, p.local[1] + hy + m))
         return unary_union(boxes)
+
+    def _pad_true_shape(self, p: FpPad):
+        """One pad grown pad_margin: a round or oval pad as it is drawn, any
+        other as its box."""
+        m = self.pad_margin
+        w, h = p.size
+        if p.shape in ("circle", "oval") and min(w, h) > 0:
+            # an oval is a line along its long side, grown by half the short
+            # one; a circle's line has no length (KiCad reads only its width)
+            if p.shape == "circle":
+                h = w
+            half = abs(w - h) / 2
+            dx, dy = _rot(half if w >= h else 0.0, 0.0 if w >= h else half,
+                          -p.rot)
+            x, y = p.local
+            core = LineString([(x - dx, y - dy), (x + dx, y + dy)]) \
+                if half > 0 else Point(x, y)
+            return core.buffer(min(w, h) / 2 + m, quad_segs=32)
+        return replace(self, pads=[p]).pad_shape_local()
+
+    def outline_shape_local(self):
+        """What the part must keep inside the board outline and out of the
+        keepouts: extents_local with round and oval pads drawn round. A
+        6 mm round screw pad in the rounded corner of a board is inside all
+        the way round, and the corner of a square drawn round it is not. A
+        part of several pads and no courtyard keeps the box round them, the
+        only sign of where its body is."""
+        if not self.pads:
+            return self.extents_local()
+        if self.courtyard_local is None and len(self.pads) > 1:
+            return self.extents_local()
+        field_ = unary_union([self._pad_true_shape(p)
+                              for p in self.pads]).convex_hull
+        cy = self.courtyard_local
+        return field_ if cy is None else cy.union(field_)
+
+    def outline_shape_abs(self):
+        p = affinity.rotate(self.outline_shape_local(), -self.angle,
+                            origin=(0, 0))
+        return affinity.translate(p, self.pos[0], self.pos[1])
 
     def through_extents_abs(self) -> Polygon | None:
         """What this part puts through the board: its through pads and peg
@@ -297,7 +338,7 @@ class Footprint:
         """
         self.side = "back" if self.side == "front" else "front"
         self.pads = [FpPad(p.number, p.net, (p.local[0], -p.local[1]),
-                           p.size, p.through, rot=(-p.rot) % 360.0)
+                           p.size, p.through, rot=(-p.rot) % 360.0, shape=p.shape)
                      for p in self.pads]
         if self.courtyard_local is not None:
             self.courtyard_local = affinity.scale(
@@ -410,7 +451,8 @@ class PlaceModel:
             pad_abs = pn[2] if len(pn) > 2 else 0.0
             pads.append(FpPad(number, net, (pn[0], pn[1]),
                               (sz[0] if sz else 0.0, sz[1] if len(sz) > 1 else 0.0),
-                              through, rot=(pad_abs - angle) % 360.0))
+                              through, rot=(pad_abs - angle) % 360.0,
+                              shape=toks[2] if len(toks) > 2 else ""))
 
         own, far = ("B.CrtYd", "F.CrtYd") if side == "back" else \
             ("F.CrtYd", "B.CrtYd")
@@ -1119,7 +1161,8 @@ def legality_violations(model: PlaceModel, placement: dict | None) -> list[dict]
 
     for f in fps:
         e = ext[f.ref]
-        outside = e.difference(model.outline)
+        drawn = f.outline_shape_abs()   # round pads round
+        outside = drawn.difference(model.outline)
         decl = edges.get(f.ref)
         if decl:
             line = edge_line(model.outline, decl["edge"])
@@ -1155,7 +1198,7 @@ def legality_violations(model: PlaceModel, placement: dict | None) -> list[dict]
 
         if f.is_movable:
             for poly, why in _forbidden(model, placement, f.side):
-                inter = e.intersection(poly)
+                inter = drawn.intersection(poly)
                 if inter.area > EPS_AREA:
                     c = inter.centroid
                     v.append(checklib.violation(
