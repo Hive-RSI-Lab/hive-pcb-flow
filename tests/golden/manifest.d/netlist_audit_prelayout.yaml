@@ -166,3 +166,92 @@ mutants:
     expect:
       kind: enable_held_off
       ref: U91
+  gate-pulldown-missing:
+    board: usbbuck4
+    script: mutations/gate_pulldown_missing.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: a gate driver sets a transistor's gate with no
+      resistor to its source
+    expect:
+      kind: gate_pulldown_missing
+      ref: Q91
+  diff-pins-unpaired:
+    board: usbbuck4
+    script: mutations/diff_pins_unpaired.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: a USB chip's D+ and D- are on nets whose names
+      don't match as a pair
+    expect:
+      kind: diffpair_pins_unpaired
+      ref: U91
+  analog-supply-shared:
+    board: usbbuck4
+    script: mutations/analog_supply_shared.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: an audio converter's AVDD is straight on a
+      microcontroller's 3.3 V
+    expect:
+      kind: analog_supply_unfiltered
+      ref: U91
+  crystal-cap-x7r:
+    board: usbbuck4
+    script: mutations/crystal_cap_x7r.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: a crystal's load capacitor is X7R
+    expect:
+      kind: tuning_cap_dielectric
+      ref: C91
+  debug-access-missing:
+    board: usbbuck4
+    script: mutations/debug_access_missing.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: an STM32's SWDIO and SWCLK reach no connector or
+      test point
+    expect:
+      kind: debug_access_missing
+      ref: U91
+  irq-line-floating:
+    board: usbbuck4
+    script: mutations/irq_line_floating.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: an open-drain ALERT line runs to a microcontroller
+      with no pull-up
+    expect:
+      kind: irq_line_floating
+      ref: U92
+  adc-channel-absent:
+    board: usbbuck4
+    script: mutations/adc_channel_absent.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: a battery divider is on an STM32 pin with no ADC
+      channel
+    expect:
+      kind: mcu_adc_channel
+      ref: U91
+  periph-split:
+    board: usbbuck4
+    script: mutations/periph_split.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: an STM32's I2C clock and data are on pins of two
+      different blocks
+    expect:
+      kind: mcu_periph_split
+      ref: U91
+  periph-clash:
+    board: usbbuck4
+    script: mutations/periph_clash.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: two serial links are on pins that only USART1
+      reaches
+    expect:
+      kind: mcu_periph_clash
+      ref: U91

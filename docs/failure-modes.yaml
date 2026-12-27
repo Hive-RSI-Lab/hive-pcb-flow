@@ -799,15 +799,17 @@ modes:
   shows: FET destroyed
   catch: dead time > turn-off delay; pull-down on each gate
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: netlist_audit
+    rule: gate_pulldown_missing
+    level: L2
   target_level: L2
-  gap: none
+  gap: a gate set by a plain gate-driver chip with no resistor to its source; the driver has to be in the list in lib/gate_hold.py; dead time and shoot-through are not judged
   hit_on:
   - bldc-motor-driver
   sources:
   - '[21]'
+  - '#1639'
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: RATE-18
   category: RATE
   mode: Driver UVLO margin at minimum supply
@@ -1843,13 +1845,15 @@ modes:
   catch: netlist_audit diffpair_naming
   coverage:
     script: check_diffpair
-    rule: diffpair_missing_net; netlist_audit:diffpair_naming
-    level: L1
+    rule: diffpair_missing_net; netlist_audit:diffpair_naming, diffpair_pins_unpaired
+    level: L2
   target_level: L2
-  gap: auto-discovery by name only
+  gap: the nets have to be on pins named as a pair (D+ and D-, TXP and TXN); two nets on plainly numbered pins are still missed
   hit_on: []
   sources:
   - netlist_audit
+  - '#1639'
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: SI-07
   category: SI
   mode: Skew gate blind to pad and via ends
@@ -2040,14 +2044,16 @@ modes:
   shows: jittery codes
   catch: ferrite or RC to VDDA; VREF cap
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: netlist_audit
+    rule: analog_supply_unfiltered
+    level: L2
+  target_level: L2
+  gap: a supply pin shared with a digital chip, or a bead with no capacitor after it; a digital chip that shares the rail from behind a connector is missed, and no ripple is calculated
   hit_on: []
   sources:
   - '[15]'
+  - '#1639'
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: ANA-02
   category: ANA
   mode: Analog and digital returns mixed
@@ -2084,14 +2090,16 @@ modes:
   shows: phase noise
   catch: LC filter, own LDO
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L0
-  gap: rare
+    script: netlist_audit
+    rule: analog_supply_unfiltered
+    level: L2
+  target_level: L2
+  gap: a PLL supply pin named as one, straight on a digital supply; no phase noise is calculated
   hit_on: []
   sources:
   - '[24]'
+  - '#1639'
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: ANA-05
   category: ANA
   mode: Kelvin sense tied on global GND
@@ -3102,14 +3110,16 @@ modes:
   shows: drift
   catch: C0G for RF/timing; 1% for dividers
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: netlist_audit
+    rule: tuning_cap_dielectric
+    level: L2
+  target_level: L2
+  gap: crystal load capacitors and RF matching parts, when the value or part number names the dielectric; resistor tolerance is not judged
   hit_on: []
   sources:
   - '[10]'
+  - '#1639'
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: DFA-23
   category: DFA
   mode: 'Sourcing: single source, no US distributor, price tiers wrong'
@@ -3218,14 +3228,16 @@ modes:
   shows: cannot flash
   catch: header or pads
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: netlist_audit
+    rule: debug_access_missing
+    level: L2
   target_level: L2
-  gap: none
+  gap: serial-wire debug on Arm parts; JTAG and the debug pins of other cores are not judged
   hit_on: []
   sources:
   - '[15]'
+  - '#1639'
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: TEST-03
   category: TEST
   mode: Bootloader entry impossible
@@ -3440,29 +3452,33 @@ modes:
   shows: PWM or ADC unavailable
   catch: pin table check
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: netlist_audit
+    rule: mcu_adc_channel
+    level: L2
   target_level: L2
-  gap: none
+  gap: STM32 parts with a stock KiCad symbol, analog nets only; a timer channel is only judged by mcu_pwm_timer
   hit_on:
   - bldc-motor-driver
   sources:
   - '[15][21]'
+  - '#1639'
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: FW-06
   category: FW
   mode: Peripheral pin clash
   shows: one disables another
   catch: per-peripheral allocation
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: netlist_audit
+    rule: mcu_periph_split, mcu_periph_clash
+    level: L2
   target_level: L2
-  gap: none
+  gap: STM32 parts with a stock KiCad symbol; I2C, SPI and UART buses whose nets are named for their lines
   hit_on: []
   sources:
   - '[15]'
+  - '#1639'
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: FW-07
   category: FW
   mode: USB clock accuracy or HSE failure
@@ -3527,14 +3543,16 @@ modes:
   shows: spurious wake, drain
   catch: pull states, Iq
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
-  target_level: L1
-  gap: none
+    script: netlist_audit
+    rule: irq_line_floating
+    level: L2
+  target_level: L2
+  gap: an open-drain interrupt, alert or fault output with no pull-up; what the pin draws in sleep is not calculated
   hit_on: []
   sources:
   - '[27]'
+  - '#1639'
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: FW-12
   category: FW
   mode: Programmer level mismatch
