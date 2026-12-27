@@ -812,7 +812,10 @@ own courtyard, tall bodies under 0.3 mm apart, a non-connector overhanging the
 edge, and a connector with no readable model. State the room an enclosure, a
 shim or a heatsink leaves in constraints `mechanical.height_limits` (per side,
 or per rect) and a body or pin tail past it fails (`body_over_height`); with no
-limits declared, no height is judged. Parts with no model are listed in
+limits declared, no height is judged. A part with no model is judged by the
+largest closed outline on its footprint's Fab layer, at the board only, for
+`body_clash` and `body_over_hole` (`judged_by_outline`); how tall it is and what
+sticks out higher up stay unknown. A part with neither is listed in
 `not_judged`: a board with few models is hardly judged, so read that list. A
 `.wrl` that isn't there is read from the `.step` or `.stp` of its name
 (`read_from_step`), unless that one stands off the part's pads. The

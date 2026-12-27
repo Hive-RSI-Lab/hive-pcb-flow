@@ -97,7 +97,15 @@ cited heights.
   with through-hole pins, no socket and no stated standoff is judged as drawn
   and listed in standoff_unstated. Report: raised, raised_dips.
 
-A part with no model can't be judged, and the report's not_judged says which.
+A part with no readable model is judged by the body its footprint draws: the
+largest closed outline on its own side's Fab layer, as a slab OUTLINE_SLAB_MM
+thick on the board. Only body_clash and body_over_hole read it, at the board:
+how tall the part is and what sticks out higher up aren't known. Those parts
+are in judged_by_outline (`bodies` counts models only) and a connector among
+them still gets body_unjudged. An outline that doesn't close, or that is under
+OUTLINE_MIN_SHARE of the pads' box, isn't used. Neither is a plug-in module's
+with no stated standoff. A part with no model and no such outline can't be
+judged, and the report's not_judged says which.
 Deliberate nesting (a battery in its holder, a part under a shield) goes in
 constraints `mechanical.allow_body_overlap`: [{refs: [A, B], why: "..."}].
 A library model that is wider than the datasheet body (an overlong ear) adds
@@ -172,6 +180,8 @@ SOCKET_PIN_MM = 0.3        # a module pin this close to a socket pin is in it
 SOCKET_MIN_PINS = 4        # pins in sockets that make it plugged in
 DRAWN_LOW = 0.5            # PCB found below half the standoff: drawn at the board
 MODULE_SLAB_MM = 0.5       # a module with no model: its underside, this thick
+OUTLINE_SLAB_MM = 0.5      # a part with no model: its Fab outline, this thick
+OUTLINE_MIN_SHARE = 0.25   # of the pads' box; less is a pin mark, not a body
 LIFT_MIN_MM = 0.3          # a lift smaller than this is the model's own error
 PITCH_MM = 2.54            # 0.1" pin pitch: a socket body is one pitch past its end pins
 
@@ -213,6 +223,7 @@ class Body:
     org: tuple = (0, 0, 0)
     cells: np.ndarray | None = None
     synthetic: bool = False     # drawn here from a cited height, not a model
+    outline: bool = False       # the footprint's Fab outline, not a model
 
     def height(self, thickness: float) -> float:
         """Standing height from the part's own side."""
@@ -553,6 +564,52 @@ def bodies(pcb: Path, thickness: float, model_dirs=(), local=None):
             t = np.concatenate([p for _, p in parts])
             out.append(_placed(ref, pos, angle, back, t, thickness))
     return out, facts
+
+
+def _slab(poly, z0: float, z1: float) -> np.ndarray:
+    """A closed slab over a polygon with no holes in it."""
+    import shapely
+    flat = [list(t.exterior.coords)[:3]
+            for t in shapely.constrained_delaunay_triangles(poly).geoms]
+    faces = [[(x, y, z) for x, y in t] for t in flat for z in (z0, z1)]
+    ring = list(poly.exterior.coords)
+    faces += [[(*a, z0), (*b, z0), (*b, z1), (*a, z1)]
+              for a, b in zip(ring, ring[1:])]
+    return _triangles(faces)
+
+
+def outline_bodies(pcb: Path, thickness: float, refs, place) -> list[Body]:
+    """A thin Body for each of `refs` whose footprint draws a closed body
+    outline on its own side's Fab layer."""
+    from shapely.geometry import Polygon
+    if not refs:
+        return []
+    out = []
+    tree = sexpdata.loads(pcb.read_text(encoding="utf-8"))
+    for node in _kids(tree, "footprint"):
+        ref = geom.fp_field(node, "Reference")
+        if ref not in refs:
+            continue
+        fp = place.footprints[ref]
+        back = fp.side == "back"
+        # only what closes: a stray line must not grow the body
+        drawn = placelib._courtyard_read(node, "B.Fab" if back else "F.Fab")[1]
+        if drawn is None:
+            continue
+        body = Polygon(max(getattr(drawn, "geoms", [drawn]),
+                           key=lambda g: g.area).exterior)
+        pads = [q for p in fp.pads for q in (
+            (p.local[0] - p.size[0] / 2, p.local[1] - p.size[1] / 2),
+            (p.local[0] + p.size[0] / 2, p.local[1] + p.size[1] / 2))]
+        xs, ys = zip(*pads)
+        if body.area < OUTLINE_MIN_SHARE * (max(xs) - min(xs)) * (
+                max(ys) - min(ys)):
+            continue
+        b = _placed(ref, fp.pos, fp.angle, back,
+                    _slab(body, 0.0, OUTLINE_SLAB_MM), thickness)
+        b.outline = True
+        out.append(b)
+    return out
 
 
 def _standoffs(constraints: dict | None) -> dict[str, tuple[float, str]]:
@@ -1077,6 +1134,14 @@ def check(pcb: Path, constraints: dict | None = None, model_dirs=(),
     parts, facts = bodies(pcb, thickness, model_dirs, local)
     for b in parts:
         b.synthetic = b.ref in synthetic
+    modelled = {b.ref for b in parts}
+    no_model = [r for r, f in sorted(place.footprints.items())
+                if r not in modelled and not SKIP_UNJUDGED.match(r)
+                and "board_only" not in f.attrs and f.pads]
+    outlines = outline_bodies(
+        pcb, thickness, {*no_model} - {*why_not} - place.dup_refs
+        - {*raise_facts["standoff_unstated"]}, place)
+    solids = [*parts, *outlines]
     viols: list[dict] = []
 
     def tall(b: Body) -> bool:
@@ -1085,7 +1150,7 @@ def check(pcb: Path, constraints: dict | None = None, model_dirs=(),
     used_allow = {}
 
     # pairs whose boxes come within reach
-    order = sorted(parts, key=lambda b: b.box[0])
+    order = sorted(solids, key=lambda b: b.box[0])
     pairs = []
     for i, a in enumerate(order):
         for b in order[i + 1:]:
@@ -1095,7 +1160,7 @@ def check(pcb: Path, constraints: dict | None = None, model_dirs=(),
                    and b.box[k] <= a.box[k + 3] + TIGHT_MM for k in (1, 2)) \
                     and frozenset((a.ref, b.ref)) not in exempt:
                 pairs.append((a, b))
-    for b in parts:
+    for b in solids:
         rasterise(b)
     for a, b in pairs:
         if a.vox != b.vox:             # the finer part follows the coarser
@@ -1111,8 +1176,11 @@ def check(pcb: Path, constraints: dict | None = None, model_dirs=(),
     import shapely
     outline = bg.outline
     screw = holes(pcb)
-    for b in parts:
+    for b in solids:
         if b.synthetic:            # drawn from a height, not the part's shape
+            continue
+        _over_holes(b, screw, thickness, viols)
+        if b.outline:              # the courtyard is drawn round it already
             continue
         lo, hi = (b.box[2], -thickness - SEAT_MM) if b.back \
             else (SEAT_MM, b.box[5])
@@ -1160,27 +1228,6 @@ def check(pcb: Path, constraints: dict | None = None, model_dirs=(),
                     f"{dr['overhang_mm']:.2f} mm past the edge",
                     SCRIPT, kind="body_off_board", past_mm=round(d, 2),
                     drawing_overhang_mm=dr["overhang_mm"]))
-        for ref, x, y, drill in screw:
-            if ref == b.ref:
-                continue
-            r = drill * HEAD_RADIUS_X / 2
-            if (x + r < b.box[0] or x - r > b.box[3]
-                    or y + r < b.box[1] or y - r > b.box[4]):
-                continue
-            c0 = silhouette(b, -1e3, 1e3)          # the drill, any height
-            d0 = np.hypot(c0[:, 0] - x, c0[:, 1] - y) if len(c0) else np.empty(0)
-            near = (-thickness - HEAD_HEIGHT_MM, -thickness) if b.back \
-                else (0.0, HEAD_HEIGHT_MM)
-            c1 = silhouette(b, *near)              # the head, up to its height
-            d1 = np.hypot(c1[:, 0] - x, c1[:, 1] - y) if len(c1) else np.empty(0)
-            if (len(d0) and d0.min() < drill / 2) or (len(d1) and d1.min() < r):
-                viols.append(checklib.violation(
-                    SCRIPT, "error", (x, y), "B.Cu" if b.back else "F.Cu",
-                    None, [ref, b.ref],
-                    f"{b.ref}'s 3D body stands in mounting hole {ref}'s screw "
-                    f"column (a {drill:g} mm hole wants {r * 2:.1f} mm clear "
-                    f"up to {HEAD_HEIGHT_MM:g} mm). Fix: move the part or the "
-                    "hole", SCRIPT, kind="body_over_hole"))
 
     stack_viols, stack_rows = stacked(stack, place.footprints, local[0])
     viols += stack_viols
@@ -1188,17 +1235,23 @@ def check(pcb: Path, constraints: dict | None = None, model_dirs=(),
     over, limit_rows = over_height(parts, limits, thickness, raised)
     viols += over
 
-    judged = {b.ref for b in parts}
-    no_model = [r for r, f in sorted(place.footprints.items())
-                if r not in judged and not SKIP_UNJUDGED.match(r)
-                and "board_only" not in f.attrs and f.pads]
     no_model = sorted({*no_model, *why_not})
+    by_outline = {b.ref for b in outlines}
     connectors = [r for r in no_model if CONNECTOR_REFS.match(r)]
     if connectors:
+        flat = [r for r in connectors if r in by_outline]
+        none = [r for r in connectors if r not in by_outline]
+        said = []
+        if none:
+            said.append(f"{' '.join(none)}: these connectors' bodies were "
+                        "checked against nothing.")
+        if flat:
+            said.append(f"{' '.join(flat)}: only the body outline drawn on "
+                        "the board was checked, so a part that sticks out "
+                        "higher up isn't seen.")
         viols.append(checklib.violation(
             SCRIPT, "warning", None, None, None, connectors,
-            f"{' '.join(connectors)}: no readable 3D model, so these connectors'"
-            " bodies were checked against nothing, and a connector is where a "
+            f"No readable 3D model. {' '.join(said)} A connector is where a "
             "body clash costs most. Fix: add the models",
             SCRIPT, kind="body_unjudged"))
     # after the warning above: these models were read, only not their plastic
@@ -1215,7 +1268,8 @@ def check(pcb: Path, constraints: dict | None = None, model_dirs=(),
         "allowed_overlaps": used_allow,
         "tallest_mm": round(max((b.height(thickness) for b in parts),
                                 default=0.0), 2),
-        "not_judged": no_model,
+        "not_judged": [r for r in no_model if r not in by_outline],
+        **({"judged_by_outline": sorted(by_outline)} if by_outline else {}),
         **({"board_stack": stack_rows} if stack else {}),
         **({"height_limits": limit_rows,
             "height_not_judged": sorted({*no_model, *synthetic})}
@@ -1225,6 +1279,35 @@ def check(pcb: Path, constraints: dict | None = None, model_dirs=(),
         **({"drawn_edges": {r: d["overhang_mm"] for r, d in drawn.items()}}
            if parts_dir is not None else {}),
     }
+
+
+def _what(b: Body) -> str:
+    return "drawn outline (it has no 3D model)" if b.outline else "3D body"
+
+
+def _over_holes(b: Body, screw, thickness: float, viols: list) -> None:
+    """body_over_hole for one body against every mounting hole."""
+    for ref, x, y, drill in screw:
+        if ref == b.ref:
+            continue
+        r = drill * HEAD_RADIUS_X / 2
+        if (x + r < b.box[0] or x - r > b.box[3]
+                or y + r < b.box[1] or y - r > b.box[4]):
+            continue
+        c0 = silhouette(b, -1e3, 1e3)          # the drill, any height
+        d0 = np.hypot(c0[:, 0] - x, c0[:, 1] - y) if len(c0) else np.empty(0)
+        near = (-thickness - HEAD_HEIGHT_MM, -thickness) if b.back \
+            else (0.0, HEAD_HEIGHT_MM)
+        c1 = silhouette(b, *near)              # the head, up to its height
+        d1 = np.hypot(c1[:, 0] - x, c1[:, 1] - y) if len(c1) else np.empty(0)
+        if (len(d0) and d0.min() < drill / 2) or (len(d1) and d1.min() < r):
+            viols.append(checklib.violation(
+                SCRIPT, "error", (x, y), "B.Cu" if b.back else "F.Cu",
+                None, [ref, b.ref],
+                f"{b.ref}'s {_what(b)} stands in mounting hole {ref}'s screw "
+                f"column (a {drill:g} mm hole wants {r * 2:.1f} mm clear "
+                f"up to {HEAD_HEIGHT_MM:g} mm). Fix: move the part or the "
+                "hole", SCRIPT, kind="body_over_hole"))
 
 
 def _pair(a, b, thickness, allow, used_allow, tall, viols,
@@ -1270,6 +1353,21 @@ def _pair(a, b, thickness, allow, used_allow, tall, viols,
                         "taller sockets",
                         SCRIPT, kind="body_under_module", depth_mm=depth,
                         overlap=where))
+                    return
+                flat = [r.ref for r in (a, b) if r.outline]
+                if flat:
+                    viols.append(checklib.violation(
+                        SCRIPT, "error", pos, layer, None, [a.ref, b.ref],
+                        f"{a.ref} and {b.ref} stand in the same place: "
+                        f"{depth:.2f} mm of overlap at x {where['x']}, y "
+                        f"{where['y']}. {' and '.join(flat)} "
+                        f"{'has' if len(flat) == 1 else 'have'} no 3D model, "
+                        "so this reads the body outline the footprint draws. "
+                        "Fix: move a part, or correct the outline from the "
+                        "drawing. Deliberate nesting goes in constraints "
+                        "mechanical.allow_body_overlap with a why",
+                        SCRIPT, kind="body_clash", depth_mm=depth,
+                        overlap=where, by_outline=flat))
                     return
                 viols.append(checklib.violation(
                     SCRIPT, "error", pos, layer, None, [a.ref, b.ref],
@@ -1321,7 +1419,8 @@ def run(argv=None):
     viols, facts = check(pcb, cons, args.model_dir,
                          Path(args.parts) if args.parts else None)
     return checklib.report(SCRIPT, pcb, viols, **facts,
-                           nothing_to_judge=None if facts.get("bodies") else
+                           nothing_to_judge=None if facts.get("bodies")
+                           or facts.get("judged_by_outline") else
                            "no 3D model could be read"), args.out
 
 
