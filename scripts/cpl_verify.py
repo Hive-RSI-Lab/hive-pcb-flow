@@ -108,9 +108,10 @@ since the email costs a delay and not a wrong part
 (reference/jlc_bga_cpl.md). Q parts (SOT-23 and the like) are held to the same
 pin-1 rule, but with no mark they pass: their 2+1 land shows the way round.
 Two-pad diodes, LEDs and polarised caps go through `polarity_mark()`: a "+"
-must sit by the board's + pad, else (but for electrolytics, whose hatching and
-chamfers lean either way) the silk must lean toward the K or + pad; leaning
-the other way is `silk_mark_wrong`, centred is `silk_mark_missing` (#800).
+must sit by the board's + pad (an LED's by its A pad), else (but for
+electrolytics, whose hatching and chamfers lean either way) the silk must lean
+toward the K or + pad; leaning the other way is `silk_mark_wrong`, centred is
+`silk_mark_missing` (#800).
 Which pad is K comes from the pads, else from the model's pin names on the
 model's own footprint; a guess from the name alone judges no mark (`silk_note`).
 Battery holders and switches are keyed housings, left alone. Where a part's own
@@ -1162,10 +1163,15 @@ def _stands_on(ring, pad, far) -> bool:
     return max(r) - min(r) <= 0.1 * max(r) and max(r) < math.dist(pad, far)
 
 
+def _is_led(fp: Footprint) -> bool:
+    return "LED" in fp.name.upper() or fp.ref.upper().startswith("LED")
+
+
 def polarity_mark(fp: Footprint, model=None) -> dict:
     """silk_mark for a two-pad diode, LED or polarised cap (#800): whether its
     cathode bar or "+" is at the board's K or + pad. A "+" decides it where
-    there is one; else, but for electrolytics, the silk's length-weighted
+    there is one (an LED's belongs by the A pad; by another diode's A pad it
+    settles nothing); else, but for electrolytics, the silk's length-weighted
     centre along the pad axis must sit toward that pad: the centre of the
     strokes across the axis (a bar, an LED's flat) where there are any, else
     of all of it. A centred outline, or all of it leaning the other way, is
@@ -1212,6 +1218,14 @@ def polarity_mark(fp: Footprint, model=None) -> dict:
                            "mark, and only the model says which pad is K"}
     plus = [(round(x, 3), round(y, 3)) for x, y in _plus_signs(fp, ux, uy)
             if abs(share(x, y)) >= POLAR_MARK_SHARE]
+    if plus and roles[mark] == "K" and _is_led(fp):
+        off = [p for p in plus if share(*p) > 0]    # an LED's + is its anode
+        return {**row, "state": "wrong" if off else "ok", "off": off,
+                "form": "plus",
+                "why": (f"the \"+\" silk at {_pts(off)} sits by pad {mark}, "
+                        f"the board's K pad, not pad {other}, the anode")}
+    if plus and roles[mark] == "K" and any(share(*p) < 0 for p in plus):
+        plus = []       # a rectifier's anode, or a stray: the band decides
     if plus:
         off = [p for p in plus if share(*p) < 0]
         return {**row, "state": "wrong" if off else "ok", "off": off,
