@@ -737,6 +737,68 @@ class Section:
         self._fields(pl, text or ("above" if kind == "spdt" and turn % 180 == 0 else "left" if flip and turn % 180 == 0 else "right"))
         return pl
 
+    def relay(self, ref, at, coil=None, contacts="", pin=None, flip=False, text="above") -> Placed:
+        """A relay as its coil and its contacts, each contact drawn at rest.
+
+        coil="1 8" is the coil's two pins. contacts="3 2 4 / 6 7 5" is one set
+        for each arm: the arm's pin, the contact it rests on, the contact it
+        moves to; "-" for a contact the relay doesn't have ("3 - 4" is a plain
+        make contact). Take them from the datasheet's picture of the relay.
+        The coil is on top, the sets under it, joined by a dashed line. Arms are
+        on the left, flip=True puts them on the right. at is where the first
+        arm's pin lands (the coil's first pin when only the coil is drawn), or
+        the pin named by pin=. Call it again with the same ref for a set, or
+        the coil, that belongs elsewhere on the sheet: that is a second unit."""
+        ends = (coil or "").split()
+        sets = [c.split() for c in contacts.split("/")] if contacts.strip() else []
+        if not ends and not sets:
+            raise PlanError(f"{ref}: relay() needs coil= or contacts=")
+        if ends and len(ends) != 2:
+            raise PlanError(f"{ref}: coil={coil!r} isn't the coil's two pins")
+        for c in sets:
+            if len(c) != 3 or c[0] == "-" or c[1:] == ["-", "-"]:
+                raise PlanError(f"{ref}: contacts= takes three for each arm: its pin, the contact it rests on, "
+                                f"the contact it moves to ('-' for none), not {' '.join(c)!r}")
+        asked = [n for c in [ends, *sets] for n in c if n != "-"]
+        sym, unit = self.plan.unit_with(self._sym(ref), asked)
+        free = {p.num: p for p in sym.pins if (ref, p.num) not in self.plan.used_pins}
+        lost = [n for n in asked if n not in free or asked.count(n) > 1]
+        if lost:
+            raise PlanError(f"{ref}: {', '.join(dict.fromkeys(lost))} isn't a free pin of it, or is named twice. "
+                            f"Free: {', '.join(free) or 'none'}")
+        graphics, pins, links = [], [], []
+        if ends:
+            graphics += [_poly((-3.81, 1.27), (3.81, 1.27), (3.81, -1.27), (-3.81, -1.27), (-3.81, 1.27), w=0.254),
+                         _poly((-1.27, -1.27), (1.27, 1.27), w=T)]
+            pins += [(free[ends[0]], -7.62, 0, 0, 3.81), (free[ends[1]], 7.62, 0, 180, 3.81)]
+            links.append(-1.27)
+        for i, (arm, rest, make) in enumerate(sets):
+            y = -7.62 - 10.16 * i
+            pins.append((free[arm], -7.62, y, 0, 3.81))
+            both = rest != "-" and make != "-"
+            for n, dy in ((rest, 2.54), (make, -2.54)):
+                if n != "-":
+                    dy = dy if both else 0
+                    pins.append((free[n], 7.62, y + dy, 180, 3.81))
+                    graphics.append(_circle(3.302, y + dy, 0.508, w=T))
+            tip = (2.84, 2.32) if both else (2.794, 0) if make == "-" else (2.84, 2.03)
+            graphics += [_circle(-3.302, y, 0.508, w=T), _poly((-2.82, y + 0.17 if tip[1] else y), (tip[0], y + tip[1]), w=T)]
+            links.append(y + tip[1] / 2)
+        top, low = links[0], links[-1]
+        while top - low > 0.3:                 # the dashed line: what the coil moves
+            graphics.append(_poly((0, top), (0, max(low, top - 0.762)), w=T))
+            top -= 1.27
+        sh = Shape(graphics, pins, names=False)
+        mirror = "y" if flip else None
+        probe = Placed(self, sym, unit, sh, (0.0, 0.0), 0, mirror, "relay")
+        on = probe[pin if pin is not None else sets[0][0] if sets else ends[0]]
+        at = pt(at)
+        pl = self._place(sym, unit, sh, ((at.x - on.x) * U, (at.y - on.y) * U), 0, mirror, "relay")
+        pl.start = pl[sets[0][0] if sets else ends[0]]
+        pl.end = pl[next(n for n in sets[0][:0:-1] if n != "-") if sets else ends[1]]
+        self._fields(pl, text)
+        return pl
+
     def ic(self, ref, at, left="", right="", top="", bottom="", unit=None, w=None, h=None, pin=None,
            text=None, pitch=1.0, names=True, says=None) -> Placed:
         """Draw a part as a box with its pins where the plan says.
@@ -882,6 +944,8 @@ class Section:
                "split": ((cx, y0 - 1.05, None), (cx, y1 + 1.05, None))}
         if pl.kind in _THROUGH_KINDS:       # the wire passes at its middle: both lines go above it
             two |= {k: ((two[k][0][0], cy - 3.1, two[k][0][2]), (two[k][1][0], cy - 1.2, two[k][1][2])) for k in ("left", "right")}
+        if pl.kind == "relay":              # clear of the pin numbers, which stand beside its body
+            two |= {k: tuple((x, y + d, j) for x, y, j in two[k]) for k, d in (("above", -1.8), ("below", 1.8))}
         if side not in two:
             raise PlanError(f"text={side!r}: use " + ", ".join(two))
         val = pl.sym.value
