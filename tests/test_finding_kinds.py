@@ -17,7 +17,7 @@ import verify_all  # noqa: E402
 
 # How many kinds had no planted fault when the rule came in. Lower it as they
 # get one; never raise it: a new kind comes with a mutant.
-NO_FAULT_MAX = 410
+NO_FAULT_MAX = 409
 
 
 def _read(tmp_path, src):
