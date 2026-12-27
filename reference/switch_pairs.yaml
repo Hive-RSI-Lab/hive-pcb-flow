@@ -1,0 +1,29 @@
+# Which pads of a 4-pad push switch are one terminal, for netlist_audit.py's
+# switch_terminal_pairing rule (lib/switch_pads.py, #1611). Two of the four
+# pads are joined inside the switch. Wired the wrong way round, the button is
+# pressed for good, or does nothing.
+#
+#   part       the switch
+#   match      a regex searched in the part's value, symbol name and MPN
+#              (case-insensitive)
+#   footprint  a regex searched in the footprint name: the pad numbering is a
+#              footprint's, so a row says nothing about another one
+#   terminals  the pads of each terminal
+#   source     the datasheet and where in it the contact diagram is
+#   doc, sha256  the PDF that was read
+# These datasheets are drawings with no text in them, so there is no quote for
+# part_rows.py --verify to check: verified: true says someone looked at the
+# contact diagram and compared the pad letters with the footprint.
+
+switches:
+- part: XKB TS-1187A (5.1 x 5.1 mm, 4 pads)
+  match: TS-1187A
+  footprint: SW-SMD_4P-L5\.1-W5\.1
+  terminals: [['1', '2'], ['3', '4']]
+  verified: true
+  source: >-
+    XKB drawing TS-1187A-X-X-X Rev A0, contact diagram: A and B are one
+    terminal, C and D the other. The LCSC footprint numbers A, B, C, D as
+    1, 2, 3, 4.
+  doc: ts1187a.pdf
+  sha256: 64b75233cadaceb75ab3f3e33b532af8d04de98821c910ea13eb76c5fd1eed34

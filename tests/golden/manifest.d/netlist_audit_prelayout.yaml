@@ -97,6 +97,55 @@ mutants:
     expect:
       kind: pull_missing
       ref: U92
+  switch-terminal-pairing:
+    board: usbbuck4
+    script: mutations/switch_terminal_pairing.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: a push switch is wired across two pads that are joined
+      inside it
+    expect:
+      kind: switch_terminal_pairing
+      ref: SW91
+  switch-pairing-unverified:
+    board: usbbuck4
+    script: mutations/switch_pairing_unverified.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: a push switch whose joined pads nobody has read from its
+      datasheet
+    expect:
+      kind: switch_pairing_unverified
+      ref: SW91
+  polar-cap-symbol:
+    board: usbbuck4
+    script: mutations/polar_cap_symbol.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: a tantalum capacitor is drawn with the plain capacitor
+      symbol
+    expect:
+      kind: polar_cap_symbol
+      ref: C91
+  reset-cap-missing:
+    board: usbbuck4
+    script: mutations/reset_cap_missing.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: an STM32's reset pin runs to a debug connector with only
+      100 pF to ground
+    expect:
+      kind: reset_cap_missing
+      ref: U91
+  sensor-line-floating:
+    board: usbbuck4
+    script: mutations/sensor_line_floating.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: an encoder line comes in on a connector with no pull-up
+    expect:
+      kind: offboard_input_floating
+      ref: U91
   charge-amp-dielectric:
     board: usbbuck4
     script: mutations/charge_amp_dielectric.py

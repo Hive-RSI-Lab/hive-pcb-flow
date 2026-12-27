@@ -613,7 +613,9 @@ def test_pin_requirements_table_rows_are_well_formed():
     for part in na.load_pin_requirements():
         assert part["mpn"] and part["match"] and part["requires"]
         for r in part["requires"]:
-            assert r["pin"] and r["to"] and r["source"]
+            assert r["pin"] and r["source"]
+            # the far end: another pin, or the top of the feedback divider
+            assert bool(r.get("to")) != (r.get("across") == "top_leg")
             assert set(r["kinds"]) <= {"C", "L", "R"}
             assert r.get("when") in (None, "connected", "undriven")
             assert r.get("own") in (None, True)
