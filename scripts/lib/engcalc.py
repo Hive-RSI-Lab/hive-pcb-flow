@@ -102,13 +102,14 @@ def part_value(text, kind: str | None = None) -> float | None:
     return parse_value(tok)
 
 
-_VOLT = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*V(?![a-zA-Z])")
+_VOLT = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(k?)V(?![a-zA-Z])")
 
 
 def parse_volts(text) -> float | None:
-    """A voltage written in free text ("10uF 25V", "50V") -> 25.0, or None."""
+    """A voltage written in free text ("10uF 25V", "50V", "1kV") -> 25.0, or
+    None."""
     m = _VOLT.search(str(text or ""))
-    return float(m.group(1)) if m else None
+    return float(m.group(1)) * (1e3 if m.group(2) else 1.0) if m else None
 
 
 _WATT = re.compile(r"(?<![\d.])(\d*\.\d+|\d+)\s*(m?)W\b")
