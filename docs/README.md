@@ -237,6 +237,10 @@ page covers how an agent runs it inside the Hive.
   branch and so lifts the branches that draw nothing over their limit. Give
   the limit as `max_v` on the rail's constraints `power` entry; without it the
   first rule takes 1.3 times the rail and the second says it can't judge.
+- The checks that read a netlist take the `.net` beside the board when there is
+  one. `verify_all` warns when that file no longer joins the same pins as the
+  board (`netlist_stale`): export it again with `kicad-cli sch export netlist`.
+  A renamed net doesn't count.
 - A board that runs firmware gets `pcb-flow check_fw --board boards/<name>`,
   run at every schematic change, not first at bring-up. It runs hive-fw's
   `fw constraints` (with `fw pins` inside it) for each firmware target whose

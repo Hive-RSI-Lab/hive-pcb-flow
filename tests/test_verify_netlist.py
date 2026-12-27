@@ -147,3 +147,78 @@ def test_planted_gpio6_pull_found_on_a_schematic_only_board(tmp_path,
     res = verify_all.run_one(straps, {"pcb": str(pcb), "netlist": None}, rep)
     assert "reset_pull_offboard" not in [v.get("kind")
                                          for v in res["violations"]]
+
+
+# ------------------------------------------- a .net older than the board
+
+_NETS = {"VIN": [("R1", "1", ""), ("R2", "1", "")],
+         "OUT": [("R1", "2", ""), ("C1", "1", "")],
+         "GND": [("R2", "2", ""), ("C1", "2", "")]}
+_PADS = {"R1": ("VIN", "OUT"), "R2": ("VIN", "GND"), "C1": ("OUT", "GND")}
+
+
+def _pair(tmp_path, pads=_PADS, nets=_NETS):
+    """s.kicad_pcb with two-pad parts on the given nets, beside s.net."""
+    pcb = _netlist(tmp_path, {r: "1k" for r in ("R1", "R2", "C1")}, nets)
+    fps = ""
+    for i, (ref, on) in enumerate(pads.items()):
+        fps += (f'(footprint "t:R" (layer "F.Cu") (at {10 + 5 * i} 10) '
+                f'(property "Reference" "{ref}" (at 0 0) (layer "F.SilkS"))')
+        for k, net in enumerate(on):
+            fps += (f'(pad "{k + 1}" smd rect (at {2 * k} 0) (size 1 1) '
+                    f'(layers "F.Cu"){f" (net {chr(34)}{net}{chr(34)})" if net else ""})')
+        fps += ")\n"
+    text = pcb.read_text(encoding="utf-8").rstrip()
+    pcb.write_text(text[:-1] + fps + ")\n", encoding="utf-8")
+    return pcb
+
+
+@pytest.mark.parametrize("pads", [
+    _PADS,
+    # renamed nets join the same pins
+    {"R1": ("/in/VIN", "N1"), "R2": ("/in/VIN", "0V"), "C1": ("N1", "0V")},
+    # a part the board doesn't carry, and one with no more than one net
+    {"R1": ("VIN", "OUT"), "R2": ("VIN", "GND"), "TP1": ("GND", "GND")},
+    # nothing on the board has a net yet
+    {r: ("", "") for r in _PADS},
+])
+def test_a_net_that_joins_the_same_pins_is_quiet(tmp_path, pads):
+    assert verify_all.netlist_stale(_pair(tmp_path, pads), None, None) is None
+
+
+@pytest.mark.parametrize("pads, refs, says", [
+    ({**_PADS, "C1": ("OUT", "GND2")}, ["R2"],
+     "R2.2 is on the net of C1.2 in s.net, not on the board"),
+    ({**_PADS, "C1": ("OUT", "")}, ["R2"], "not on the board"),
+    ({**_PADS, "R2": ("OUT", "GND")}, ["R2"],
+     "R2.1 is on the net of C1.1 on the board, not in s.net"),
+    ({**_PADS, "R9": ("OUT", "GND")}, ["R9"],
+     "R9 is on the board, not in s.net"),
+])
+def test_an_old_net_beside_the_board_is_named(tmp_path, pads, refs, says):
+    pcb = _pair(tmp_path, pads)
+    v = verify_all.netlist_stale(pcb, None, None)
+    assert v["kind"] == "netlist_stale" and v["severity"] == "warning"
+    assert set(refs) <= set(v["refs"]) and says in v["msg"]
+    given = verify_all.netlist_stale(pcb, pcb.with_suffix(".net"),
+                                     {"source": "given"})
+    assert given["msg"] == v["msg"]
+
+
+def test_a_netlist_exported_in_this_run_is_not_compared(tmp_path):
+    pcb = _pair(tmp_path, {**_PADS, "R9": ("OUT", "GND")})
+    note = {"source": "exported", "from": "s.kicad_sch"}
+    assert verify_all.netlist_stale(pcb, pcb.with_suffix(".net"), note) is None
+
+
+def test_an_old_net_counts_in_the_summary(tmp_path, monkeypatch):
+    monkeypatch.setattr(verify_all, "CHECKS", [])
+    for pads, n in ((_PADS, 0), ({**_PADS, "R9": ("OUT", "GND")}, 1)):
+        d = tmp_path / str(n)
+        d.mkdir()
+        got, _ = verify_all.run(["--pcb", str(_pair(d, pads)),
+                                 "--reports-dir", str(d / "r")])
+        kinds = [v["kind"] for v in got["violations"]]
+        assert kinds == ["netlist_stale"] * n
+        assert got["status"] == ("violations" if n else "pass")
+        assert got["counts"]["by_check"].get("verify_all", 0) == n
