@@ -825,7 +825,9 @@ edge, and a connector with no readable model. State the room an enclosure, a
 shim or a heatsink leaves in constraints `mechanical.height_limits` (per side,
 or per rect) and a body or pin tail past it fails (`body_over_height`); with no
 limits declared, no height is judged. Parts with no model are listed in
-`not_judged`: a board with few models is hardly judged, so read that list. The
+`not_judged`: a board with few models is hardly judged, so read that list. A
+`.wrl` that isn't there is read from the `.step` or `.stp` of its name
+(`read_from_step`), unless that one stands off the part's pads. The
 visual half is `agents/mech-reviewer.md` with `render.py --views mech`.
 
 `check_mounting` (verify suite, #1088, #1593, #1644) asks how the board is held and

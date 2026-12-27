@@ -94,7 +94,8 @@ output ASCII.
   `LEARNINGS.md` or pricing tables to learn a key; work from the research summaries and the schema.
 - A power entry on a cable (USB, barrel, a harness) gets a `hotplug` calc in
   `design/calcs.yaml`: the source's top voltage, the input ceramic's DC-bias
-  value and the first IC's VIN abs-max as `v_abs_max` (from the scout or
+  value as `c` and its nominal value as `c_nom` (without `c_nom` the peak can
+  read a third low), and the first IC's VIN abs-max as `v_abs_max` (from the scout or
   researcher summary). A negative `headroom_v` is settled HERE, in the lead
   parts: an IC rated above `v_peak_v`, a bulk capacitor of at least
   `c_bulk_f` with ESR near `r_bulk_opt_ohm` beside the ceramic (then rerun the

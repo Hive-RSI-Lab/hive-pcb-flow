@@ -8,7 +8,9 @@ J5's ran 0.4 mm into J4. Every gate passed; the person saw it in a render.
 Courtyards are 2D and only as good as whoever drew them; this reads the bodies.
 
 Each footprint's shown models (VRML first, a STEP's .wrl twin before the STEP:
-lib/modelgeom.py reads a STEP's curved faces only roughly) are placed in board
+lib/modelgeom.py reads a STEP's curved faces only roughly; a .wrl that isn't
+there is read from the .step or .stp of its name, `read_from_step` in the
+report) are placed in board
 coordinates, with z = 0 at the top face and the back side below -thickness, so
 a through-hole part's pin tails meet the parts on the far side. The surfaces
 are rasterised on a shared lattice of VOX_MM (coarser for a very large part,
@@ -441,14 +443,40 @@ def _underside(t: np.ndarray) -> float | None:
     return None
 
 
+def _step_named_like(f: Path, path: str, libs) -> Path | None:
+    """The STEP named like the missing .wrl `f`: beside it, else in `libs`."""
+    for ext in (".step", ".stp"):
+        if f.with_suffix(ext).is_file():
+            return f.with_suffix(ext)
+        hit = kc.model_lib_file(str(Path(path).with_suffix(ext)), libs)
+        if hit:
+            return hit
+    return None
+
+
+def _over_pads(tris: np.ndarray, pads) -> bool:
+    """Whether the model's box meets the pads' box. The offset was set for the
+    .wrl, and an LCSC part's STEP can stand up to 35 mm from it
+    (check_model_fit's model_step_off), so a STEP off its pads isn't used."""
+    if not pads:
+        return True
+    pts = tris.reshape(-1, 3)
+    (x0, y0), (x1, y1) = pts[:, :2].min(0), pts[:, :2].max(0)
+    b = np.array([pl.bounds for _, _, pl in pads])
+    return bool(x0 <= b[:, 2].max() and x1 >= b[:, 0].min()
+                and y0 <= b[:, 3].max() and y1 >= b[:, 1].min())
+
+
 def _models_local(pcb: Path, model_dirs=()):
     """ref -> (pos, angle, back, pads, [(model file name, tris in the
     footprint frame)]), and facts. A path that doesn't resolve is looked up by
     name in the workspace's lib/*.3dshapes, as render does, then in
-    `model_dirs`."""
+    `model_dirs`. A .wrl found nowhere is read from the STEP of its name:
+    KiCad 10's library ships only those, and older boards name the .wrl."""
     resolve = cmf.resolver(pcb)
     libs = [*kc.model_libs(pcb.resolve().parent), *map(Path, model_dirs)]
-    facts = {"models_missing": {}, "unreadable": {}, "hidden_only": []}
+    facts = {"models_missing": {}, "unreadable": {}, "hidden_only": [],
+             "read_from_step": {}}
     out, mesh_tris, seen = {}, {}, {}
     for ref, pos, angle, back, pads, models in cmf.footprints(pcb):
         parts, shown = [], False
@@ -464,6 +492,10 @@ def _models_local(pcb: Path, model_dirs=()):
                 f = kc.model_lib_file(path, libs) or \
                     kc.model_lib_file(str(Path(path).with_suffix(".wrl")), libs) \
                     or f
+            stand_in = None
+            if not f.is_file() and f.suffix.lower() == ".wrl":
+                stand_in = _step_named_like(f, path, libs)
+                f = stand_in or f
             if not f.is_file():
                 facts["models_missing"][ref] = path
                 continue
@@ -477,6 +509,11 @@ def _models_local(pcb: Path, model_dirs=()):
                 mesh_tris[key] = None if mesh is None else _triangles(
                     modelgeom.place(mesh, offset, scale, rotate, back))
             if mesh_tris[key] is not None and len(mesh_tris[key]):
+                if stand_in is not None:
+                    if not _over_pads(mesh_tris[key], pads):
+                        facts["models_missing"][ref] = path
+                        continue
+                    facts["read_from_step"][ref] = stand_in.name
                 parts.append((Path(path).name, mesh_tris[key]))
         if not parts and models and not shown:
             facts["hidden_only"].append(ref)

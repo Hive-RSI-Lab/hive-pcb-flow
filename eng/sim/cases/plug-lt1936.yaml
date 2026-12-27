@@ -1,0 +1,74 @@
+id: plug-lt1936
+calc: hotplug
+title: "Linear: 24 V plugged onto an LT1936 circuit through 6 ft of twisted pair"
+doc: "LT1936 data sheet, rev D"
+url: https://www.analog.com/media/en/technical-documentation/data-sheets/1936fd.pdf
+schematic: "p15 Fig 8"
+plot: "p15 Fig 8a and 8c"
+qualifies: >-
+  Scope pictures of a switch closed onto an energised supply.
+group: hold
+spec:
+  v: 24
+  l: 1.1e-6
+  r: 0.308
+  c: 2.5e-6
+notes:
+  - >-
+    The inductance is not given: 0.6 uH/m, the calc's own default, over 1.83 m. 0.308 ohm is 3.66 m of 24 AWG at 84.2 mohm/m.
+  - >-
+    c is the DC-bias value at the supply voltage from the generic curve of scripts/lib/mlcc.py, as the calc asks: no package or rating is given for the 4.7 uF, taken as 50 V in 1206, 53 % at 24 V.
+  - >-
+    Fig 8b (22 uF electrolytic) is left out: its ESR is not given.
+  - >-
+    Each measurement has two rows: the capacitor held at c, and (`_c_nom`) shrinking from its nominal value as the voltage rises. Both were predicted before the plots were opened.
+rows:
+  - key: v_ceramic
+    kind: v_plug
+    metric: v_peak_v
+    err: -0.29323
+    seen: true
+    blind: null
+    defn: >-
+      Fig 8a, 4.7 uF alone: the highest voltage at the pin, V
+    meas: 50
+    read: "+-1.5, from the text"
+    cause: >-
+      The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher: this peak is above twice the supply, which no fixed capacitor can reach even without loss. The `_c_nom` row has the shrinking. Not blind: the document's text gives the value.
+  - key: v_ceramic_c_nom
+    kind: v_plug
+    with: {c_nom: 4.7e-6}
+    metric: v_peak_v
+    err: -0.17435
+    seen: true
+    blind: null
+    defn: >-
+      The same measurement, with the capacitor shrinking as it rings
+    meas: 50
+    read: "+-1.5, from the text"
+    cause: >-
+      The inductance is a guess: the calc's 0.6 uH/m gives 1.1 uH, and the ring in the same picture (14 us) says about 2 uH with this capacitor, which gives 47 V. Not blind: the document's text gives the value.
+  - key: v_series_r
+    kind: v_plug
+    with: {r: 1.008}
+    metric: v_peak_v
+    err: -0.095201
+    blind: 24.611
+    defn: >-
+      Fig 8c, 0.7 ohm in series with the input: the highest voltage at the pin, V
+    meas: 27.2
+    read: "+-1.5, off the plot at 600 dpi, scaled to its own 24 V"
+    cause: >-
+      The inductance is a guess: with the 2 uH that the ring in Fig 8a says, both ways of counting the capacitor give about 26.8 V.
+  - key: v_series_r_c_nom
+    kind: v_plug
+    with: {r: 1.008, c_nom: 4.7e-6}
+    metric: v_peak_v
+    err: -0.10399
+    blind: 24.372
+    defn: >-
+      The same measurement, with the capacitor shrinking as it rings
+    meas: 27.2
+    read: "+-1.5, off the plot at 600 dpi, scaled to its own 24 V"
+    cause: >-
+      The inductance is a guess: with the 2 uH that the ring in Fig 8a says, both ways of counting the capacitor give about 26.8 V.
