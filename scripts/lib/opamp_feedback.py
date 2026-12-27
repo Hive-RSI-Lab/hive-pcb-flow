@@ -56,7 +56,8 @@ def units(pins):
         for rx, into in ((_INV, inv), (_NON, non), (_OUT, out)):
             if tag(rx, name) is not None:
                 into[num] = tag(rx, name)
-        if kind == "output" and num not in out and name in ("", "~"):
+        if kind in ("output", "open_collector") and num not in out \
+                and name in ("", "~"):
             out[num] = ""
     if len(inv) == len(non) == len(out) == 1:
         return [(*out, *non, *inv)]

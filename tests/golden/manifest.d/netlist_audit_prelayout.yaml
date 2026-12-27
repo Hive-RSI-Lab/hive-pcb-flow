@@ -37,6 +37,16 @@ mutants:
     expect:
       kind: opamp_feedback_to_plus
       ref: U91
+  comparator-feedback-on-sensor:
+    board: usbbuck4
+    script: mutations/comparator_feedback_on_sensor.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: a comparator's feedback resistor lands on the
+      thermistor's net, so the reading steps when the output switches
+    expect:
+      kind: comparator_feedback_on_sensor
+      ref: U91
   coil-no-flyback:
     board: usbbuck4
     script: mutations/coil_no_flyback.py

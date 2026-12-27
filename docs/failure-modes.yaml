@@ -2443,6 +2443,23 @@ modes:
   hit_on: []
   sources:
   - tests/golden/manifest.d/netlist_audit_prelayout.yaml
+- id: ANA-23
+  category: ANA
+  mode: A comparator's feedback resistor lands on its sensor or on the - input
+  shows: the temperature reading steps when the trip fires, or the output chatters
+  catch: a resistor between the sensor and the + input, feedback on the input's side
+  coverage:
+    script: netlist_audit
+    rule: comparator_feedback_on_sensor
+    level: L2
+  target_level: L2
+  gap: >-
+    doesn't judge how much still gets through the resistor in front of the
+    sensor, or a comparator with a resistor value it can't read
+  hit_on:
+  - PCB-0005-A
+  sources:
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: FAB-01
   category: FAB
   mode: Track width or spacing below fab minimum
