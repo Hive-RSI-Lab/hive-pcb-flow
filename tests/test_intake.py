@@ -742,6 +742,10 @@ GOLDEN_WARNINGS = {
                         {"J1", "J2"}),
     # #1644: both 0805 ceramics sit under 5 mm from the board edge
     "check_mounting": ({"mlcc_flex_zone"}, {"C5", "C6"}),
+    # #1599: no pin names at J1 and J2, nothing that says what D1 shows, and a
+    # board name with no revision
+    "check_silk": ({"pin_labels_missing", "led_legend_missing",
+                    "board_marking_missing"}, {"J1", "J2", "D1"}),
     # ANA-10: Y1 is 15.9 mm from the STM32 it clocks, over the 12 mm limit
     "check_crystal": ({"crystal_far"}, {"U1", "Y1"}),
     # #1627: +5V comes in at J1 and meets the AMS1117 with no fuse or limit
