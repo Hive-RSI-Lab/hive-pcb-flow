@@ -1,0 +1,70 @@
+id: plug-adi-aftermarket
+calc: hotplug
+title: "Analog Devices: 24 V switched onto a ceramic through a 10 ft cable"
+doc: "Analog Devices, Addressing Power Supply Challenges for After-Market Electronics and Infrastructure"
+url: https://www.analog.com/en/resources/technical-articles/addressing-power-supply-challenges-for-aftermarket-electronics-and-infrastructure.html
+schematic: "Fig 4"
+plot: "Fig 4, left and right"
+qualifies: >-
+  Scope pictures of a switch closed onto the capacitor alone.
+group: hold
+spec:
+  v: 24
+  l: 1.83e-6
+  r: 0.128
+  c: 0.84e-6
+notes:
+  - >-
+    The inductance is not given: 0.6 uH/m, the calc's own default, over 3.05 m of pair. Neither is the wire: 6.1 m of 18 AWG at 21 mohm/m is a guess.
+  - >-
+    c is the DC-bias value at the supply voltage from the generic curve of scripts/lib/mlcc.py, as the calc asks: no package or rating is given. 1 uF is taken as 50 V in 1206, 84 % at 24 V, and 10 uF as 50 V in 1210, 57 %.
+  - >-
+    Each measurement has two rows: the capacitor held at c, and (`_c_nom`) shrinking from its nominal value as the voltage rises. Both were predicted before the plots were opened.
+rows:
+  - key: v_1u
+    kind: v_plug
+    metric: v_peak_v
+    err: 0.12352
+    blind: 44.941
+    defn: >-
+      Fig 4 right, 1 uF: the highest voltage of the ring at the capacitor, V
+    meas: 40.0
+    read: "+-0.7, the scope's cursor"
+    cause: >-
+      The real circuit loses more: the ring dies at 0.15 of critical damping, and the guessed wire gives 0.04. The inductance is a guess too: the ring's 12.2 us says about 4.5 uH with this capacitor.
+  - key: v_1u_c_nom
+    kind: v_plug
+    with: {c_nom: 1e-6}
+    metric: v_peak_v
+    err: 0.2435
+    blind: 49.74
+    defn: >-
+      The same measurement, with the capacitor shrinking as it rings
+    meas: 40.0
+    read: "+-0.7, the scope's cursor"
+    cause: >-
+      The real circuit loses more: the ring dies at 0.15 of critical damping, and the guessed wire gives 0.04. The inductance is a guess too: the ring's 12.2 us says about 4.5 uH with this capacitor.
+  - key: v_10u
+    kind: v_plug
+    with: {c: 5.7e-6}
+    metric: v_peak_v
+    err: 0.27079
+    blind: 40.792
+    defn: >-
+      Fig 4 left, 10 uF: the highest voltage of the ring at the capacitor, V
+    meas: 32.1
+    read: "+-0.7, off the plot; the cursor's 42.6 V is a spike under 1 us at the closing"
+    cause: >-
+      The real circuit loses far more: the ring dies at 0.4 of critical damping, and the guessed wire gives 0.11. The article gives no wire, inductance or resistance.
+  - key: v_10u_c_nom
+    kind: v_plug
+    with: {c: 5.7e-6, c_nom: 10e-6}
+    metric: v_peak_v
+    err: 0.647
+    blind: 52.869
+    defn: >-
+      The same measurement, with the capacitor shrinking as it rings
+    meas: 32.1
+    read: "+-0.7, off the plot; the cursor's 42.6 V is a spike under 1 us at the closing"
+    cause: >-
+      The real circuit loses far more: the ring dies at 0.4 of critical damping, and the guessed wire gives 0.11. The article gives no wire, inductance or resistance.

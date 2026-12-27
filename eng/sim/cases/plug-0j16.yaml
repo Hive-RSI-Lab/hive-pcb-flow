@@ -1,0 +1,46 @@
+id: plug-0j16
+calc: hotplug
+title: "Pololu: 12 V switched onto a 10 uF ceramic through 36 inch clip leads"
+doc: "Pololu 0J16"
+url: https://www.pololu.com/docs/pdf/0J16/destructive_LC_voltage_spikes.pdf
+schematic: "section 3"
+plot: "p8, the first capture"
+qualifies: >-
+  Scope picture of a slide switch closed onto the capacitor alone.
+group: hold
+spec:
+  v: 12
+  l: 1.83e-6
+  r: 0.061
+  c: 6.0e-6
+notes:
+  - >-
+    The inductance is not given: 1 uH/m over 1.83 m, two separate leads of 0.914 m. The resistance is not given: 1.83 m of 20 AWG at 33.3 mohm/m.
+  - >-
+    c is the DC-bias value at the supply voltage from the generic curve of scripts/lib/mlcc.py, as the calc asks: the note doesn't give the rating of the 10 uF 1206, taken as 25 V X7R, 60 % at 12 V.
+  - >-
+    Each measurement has two rows: the capacitor held at c, and (`_c_nom`) shrinking from its nominal value as the voltage rises. Both were predicted before the plots were opened.
+rows:
+  - key: v_peak
+    kind: v_plug
+    metric: v_peak_v
+    err: -0.44227
+    blind: 22.086
+    defn: >-
+      p8: the highest voltage of the ring at the capacitor, V
+    meas: 39.6
+    read: "+-0.5, the scope's own High"
+    cause: >-
+      The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher: this peak is 3.3 times the supply. The `_c_nom` row has the shrinking.
+  - key: v_peak_c_nom
+    kind: v_plug
+    with: {c_nom: 10e-6}
+    metric: v_peak_v
+    err: -0.2422
+    blind: 30.009
+    defn: >-
+      The same measurement, with the capacitor shrinking as it rings
+    meas: 39.6
+    read: "+-0.5, the scope's own High"
+    cause: >-
+      The capacitor shrinks far more than the generic curve says. The ring's 10.7 us and the assumed 1.83 uH need about 1.6 uF at 12 V, where the curve gives 6. The note gives no rating or dielectric.

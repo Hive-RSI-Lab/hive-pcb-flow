@@ -33,7 +33,9 @@ expressible as a rule becomes a named DRC violation, so the standard DRC gate
        - pours set wider than the fab floor -> one rule per net, name and
          layer, in ascending order with the class rules, so the wider of pour
          and class wins (#2358). KiCad's own 0.5 mm default counts only when
-         constraints planes asks for it
+         constraints planes asks for it. With a filled board, KiCad refills a
+         scratch copy with the new rules, and each connection that opens is a
+         warning and a row in refill_opens
        - layout_limits -> the brief's own smallest gap and track replace the
          fab's in the floor rules, the .kicad_pro and --check-dru (#2358)
      Baseline rules are emitted FIRST and per-net rules LAST: when two rules of the
@@ -81,7 +83,9 @@ import fnmatch
 import json
 import math
 import re
+import shutil
 import sys
+import tempfile
 import traceback
 from pathlib import Path
 
@@ -1654,6 +1658,125 @@ def zone_clearance_rules(zones: list, planes: list[dict], floor: float
     return rules, facts, over
 
 
+def copper_pieces(bg, net: str) -> list[dict]:
+    """The net's copper as joined pieces, most parts first: members (pads,
+    tracks and vias, by their place in the board file, so a refill keeps
+    them), pads ("C202.2"), layers and at (a point on it)."""
+    import shapely
+    items = [(("pad", i), p.poly, set(p.layers), f"{p.ref}.{p.number}")
+             for i, p in enumerate(bg.pads_of(net=net))]
+    items += [(("track", i), k.poly, {k.layer}, None)
+              for i, k in enumerate(bg.tracks_of(net))]
+    items += [(("via", i), v.poly, set(v.layers), None)
+              for i, v in enumerate(bg.vias_of(net))]
+    items += [(None, poly, {ln}, None) for z in bg.zones_of(net)
+              for ln, polys in z.fills.items() for poly in polys]
+    top = list(range(len(items)))
+
+    def find(i: int) -> int:
+        while top[i] != i:
+            top[i] = top[top[i]]
+            i = top[i]
+        return i
+
+    tree = shapely.STRtree([it[1] for it in items])
+    for i, it in enumerate(items):
+        for j in tree.query(it[1], predicate="intersects"):
+            if j > i and it[2] & items[j][2]:
+                top[find(int(j))] = find(i)
+    pieces: dict[int, dict] = {}
+    for i, (member, poly, layers, pad) in enumerate(items):
+        c = pieces.setdefault(find(i), {"members": set(), "pads": [],
+                                        "layers": set(), "at": None})
+        if c["at"] is None:            # its first pad, else track, via, fill
+            pt = poly.representative_point()
+            c["at"] = [round(pt.x, 3), round(pt.y, 3)]
+        c["layers"] |= layers
+        if member:
+            c["members"].add(member)
+        if pad and pad not in c["pads"]:
+            c["pads"].append(pad)
+    return sorted(pieces.values(), key=lambda c: -len(c["members"]))
+
+
+def cut_off(saved, fresh, net: str) -> list[dict]:
+    """Pieces of the net a refill leaves on their own: every piece but the
+    largest that the saved copper joined to more than it holds now."""
+    was = {m: c["members"] for c in copper_pieces(saved, net) for m in c["members"]}
+    return [{"at": c["at"], "layers": sorted(c["layers"]), "pads": c["pads"]}
+            for c in copper_pieces(fresh, net)[1:]
+            if not c["members"]
+            or any(was[m] - c["members"] for m in c["members"])]
+
+
+def refill_opens(pcb: Path, pro: Path | None, dru_text: str) -> list[dict]:
+    """Connections the board's saved copper has and a refill with dru_text
+    loses, one row per net: a wider gap can cut a pour off a pad or split it
+    (PCB-0007-A lost 4 ground connections at 0.33 mm). KiCad fills and counts
+    on a scratch copy; the board is not touched. A connection open before the
+    refill is not counted. Row: net, opened (how many more are open), pieces
+    (cut_off: where the net came apart, with its pads), items (the two ends
+    KiCad names for each)."""
+    import kc
+    counts: list[dict] = []
+    with tempfile.TemporaryDirectory(prefix="rules_gen_refill_") as td:
+        copy = Path(td) / pcb.name
+        shutil.copy2(pcb, copy)
+        if pro is not None and pro.is_file():
+            shutil.copy2(pro, copy.with_suffix(".kicad_pro"))
+        copy.with_suffix(".kicad_dru").write_text(dru_text, encoding="utf-8")
+        cli = kc.resolve_cli()
+        for refill in (False, True):
+            by_net: dict[str, list] = {}
+            for v in kc.run_drc(cli, copy, refill=refill,
+                                save_board=refill)["violations"]:
+                if v.get("source") == "unconnected":
+                    by_net.setdefault(v.get("net") or "", []).append(v)
+            counts.append(by_net)
+        before, after = counts
+        nets = [n for n in sorted(after)
+                if len(after[n]) > len(before.get(n, []))]
+        boards = [board_pads(p) for p in (pcb, copy)] if nets else []
+
+    def ends(v: dict) -> frozenset:
+        return frozenset(i.get("uuid") for i in v.get("items") or [])
+
+    out = []
+    for net in nets:
+        had = {ends(v) for v in before.get(net, [])}
+        out.append({"net": net,
+                    "opened": len(after[net]) - len(before.get(net, [])),
+                    "pieces": cut_off(*boards, net),
+                    "items": [[{"msg": i.get("msg"), "pos": i.get("pos")}
+                               for i in v.get("items") or []]
+                              for v in after[net] if ends(v) not in had]})
+    return out
+
+
+def refill_words(rows: list[dict], zone_facts: list[dict]) -> list[str]:
+    """One warning per net of refill_opens."""
+    words = []
+    for r in rows:
+        ends = [
+            (", ".join(c["pads"][:6])
+             + (f" and {len(c['pads']) - 6} more pads" if len(c["pads"]) > 6 else "")
+             or "copper with no pad")
+            + f" at {c['at'][0]:.2f}, {c['at'][1]:.2f} on {'/'.join(c['layers'])}"
+            for c in r["pieces"]] or [
+            " to ".join(str(i["msg"]) for i in v) for v in r["items"]]
+        gaps = sorted({(f["layer"], f["clearance_mm"]) for f in zone_facts
+                       if f["net"] == r["net"]})
+        words.append(
+            f"{r['net']}: a refill with these rules opens {r['opened']} "
+            "connection(s) the saved copper has. Cut off: " + "; ".join(ends)
+            + (". Its pours now keep "
+               + ", ".join(f"{g:g} mm on {ln}" for ln, g in gaps)
+               if gaps else "")
+            + ". Join them with a track or via, or give the pour a smaller "
+            "gap; kc.py drc --refill shows what is still open")
+    return words
+
+
 def brief_limits(cap: dict, limits: dict | None) -> tuple[dict, list[str]]:
     """The capability row with the brief's own smallest gap and track
     (constraints `layout_limits`) as its floors, and a warning for each one
@@ -2152,6 +2275,18 @@ def main(argv: list[str] | None = None) -> int:
             update_pro(Path(args.pro), report["classes"], report["patterns"], cap,
                        kept_default)
 
+        # a wider gap can cut a pour off a pad: ask KiCad before anyone
+        # refills. Only a board whose pours are filled has copper to lose.
+        opens, opens_note = [], None
+        if (nc_facts or zone_facts) and any(z.filled for z in bg.zones_of()
+                                            if not z.teardrop):
+            try:
+                opens = refill_opens(pcb, Path(args.pro) if args.pro
+                                     else pcb.with_suffix(".kicad_pro"), dru_text)
+            except Exception as exc:  # no kicad-cli, or a refill that fails
+                opens_note = ("not checked whether a refill with these rules "
+                              f"opens a connection: {str(exc)[:300]}")
+
         result = {
             "script": "rules_gen", "status": "pass",
             "capability_class": cls, "stackup": stk_name,
@@ -2174,6 +2309,7 @@ def main(argv: list[str] | None = None) -> int:
             "class_clearance_rules": nc_facts,
             "zone_clearance_rules": zone_facts,
             "zone_clearance_overridden": zones_over,
+            "refill_opens": opens,
             "default_clearance_kept": kept_default,
             "warnings": limit_warnings
             + ([default_warning] if default_warning else [])
@@ -2184,7 +2320,9 @@ def main(argv: list[str] | None = None) -> int:
                 if f.get("plane_fed") and not f.get("plane_declared")]
             + report.get("switch_warnings", [])
             + report.get("pitch_warnings", [])
-            + unmeetable_words(unmeetable),
+            + unmeetable_words(unmeetable)
+            + refill_words(opens, zone_facts)
+            + ([opens_note] if opens_note else []),
             "pcb": str(pcb) if bg is not None else None,
             "classes": [c["name"] for c in report["classes"]],
             "class_clearances": {c["name"]: c["clearance"]
