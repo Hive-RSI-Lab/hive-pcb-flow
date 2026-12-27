@@ -1151,7 +1151,10 @@ Consumers per key (script -> phase):
   // carries signals warns (regulator_output_on_connector), because a host
   // there may drive the pin from its own supply. load_only: the connectors
   // where what plugs in has no supply (a sensor, a display).
-  "backfeed": {"load_only": ["J2"]},
+  // safe_while_off: signals that may be high on a connector whose switched
+  // supply is off (backfeed_unpowered), such as a module's presence pin;
+  // * matches any text.
+  "backfeed": {"load_only": ["J2"], "safe_while_off": ["/PRSNT*"]},
 
   // check_mate_pins (MECH-05): a connector and its mate. ref and one of
   // mate_ref or mate_standard are required; mate_standard: a mate with no

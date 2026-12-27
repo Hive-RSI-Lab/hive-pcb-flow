@@ -67,6 +67,15 @@ Read apart from the domains above, so it runs with a single rail too:
    probe's sense input: listed in the output_pins fact, not judged.
 {"backfeed": {"load_only": ["J2"]}} says what plugs in has no supply.
 
+A module behind a switched supply (#1639): the same currents, into a
+connector whose supply pins all sit on rails the board itself makes and can
+switch off while the source's rail is on. Every signal pin there that a
+pull-up or a push-pull output holds up counts, since the module's own input
+diodes aren't in this netlist. Not judged: a connector that brings power in,
+a USB or RJ45 jack, a programming header, and the nets in
+{"backfeed": {"safe_while_off": ["/PRSNT*"]}} (a presence pin has to be read
+before the module's supply comes on).
+
 Findings (kind backfeed, one per sink pin, its worst source):
   backfeed  error: 100 uA or more, or a dedicated output pin straight into
             the pin with no resistor; warning: 50-100 uA, or a GPIO-type
@@ -74,6 +83,9 @@ Findings (kind backfeed, one per sink pin, its worst source):
             Below 50 uA it is listed in the small_backfeed fact.
   regulator_output_on_connector
             warning, one per output and connector: as above.
+  backfeed_unpowered
+            warning, one per connector, 50 uA or more into any of its pins:
+            as above. Smaller ones are in small_backfeed.
 
 The netlist is the board's own `<board>.net` beside the .kicad_pcb, or
 --netlist; with none, or with no two domains that can be apart, the check
@@ -722,6 +734,42 @@ def _paths(d: Domains, start, start_ohm):
                           seen | {far}))
 
 
+def _drivers(b: Board, d: Domains, rail_of, unread: set):
+    """[(rail group, signal net, ohm, what, kind, ref)]: the push-pull
+    outputs and pull-ups that can hold a signal net up. rail_of is
+    part_rail; a part it can't place adds its reason to UNREAD."""
+    sources = []
+    for ref in sorted(b.pins):
+        if not _IC_RE.match(ref) or ref in d.regs:
+            continue
+        for pnum, i in sorted(b.pins[ref].items()):
+            net = i["net"]
+            if net in d.power or _is_ground(net) or not _live(net):
+                continue
+            if i["type"] not in ("output", "tri_state", "bidirectional"):
+                continue
+            if _OD_NAME.match(i["func"]) or _OD_NAME.match(
+                    net.rsplit("/", 1)[-1].upper()):
+                continue  # open-drain by name, or a pin on an I2C bus
+            g, why = rail_of(ref, i["func"])
+            if g is None:
+                if why:
+                    unread.add(why)
+                continue
+            kind = "gpio" if (i["type"] == "bidirectional"
+                              or _GPIO.match(i["func"])) else "output"
+            sources.append((g, net, 0.0, f"{ref} {i['func'] or pnum}",
+                            kind, ref))
+    for net in sorted(b.nets):
+        if net in d.power or _is_ground(net) or not _live(net):
+            continue
+        for far, ohm, _dr, r, how in _edges(d, net):
+            if how == "R" and far in d.power:
+                sources.append((d.g(far), net, ohm,
+                                f"{r} pull-up", "pull", r))
+    return sources
+
+
 def analyse(nl: dict, volts: dict[str, float], ioff: list[dict],
             b: Board | None = None, d: Domains | None = None):
     """(hits, facts): hits are dicts for violations, facts the rest."""
@@ -747,8 +795,6 @@ def analyse(nl: dict, volts: dict[str, float], ioff: list[dict],
         facts["not_judged"] = not_judged
         return [], facts
 
-    # sources: (group, volts, start net, start ohm, what, kind)
-    sources = []
     rails: dict[tuple, tuple] = {}
     jd_parts: set[str] = set()
 
@@ -759,35 +805,7 @@ def analyse(nl: dict, volts: dict[str, float], ioff: list[dict],
             rails[key] = part_rail(d, ref, func)
         return rails[key]
 
-    for ref in sorted(b.pins):
-        if not _IC_RE.match(ref) or ref in d.regs:
-            continue
-        for pnum, i in sorted(b.pins[ref].items()):
-            net = i["net"]
-            if net in d.power or _is_ground(net) or not _live(net):
-                continue
-            if i["type"] not in ("output", "tri_state", "bidirectional"):
-                continue
-            if _OD_NAME.match(i["func"]) or _OD_NAME.match(
-                    net.rsplit("/", 1)[-1].upper()):
-                continue  # open-drain by name, or a pin on an I2C bus
-            g, why = rail_of(ref, i["func"])
-            if g is None:
-                if why:
-                    jd_parts.add(why)
-                continue
-            kind = "gpio" if (i["type"] == "bidirectional"
-                              or _GPIO.match(i["func"])) else "output"
-            sources.append((g, net, 0.0, f"{ref} {i['func'] or pnum}",
-                            kind, ref))
-    for net in sorted(b.nets):
-        if net in d.power or _is_ground(net) or not _live(net):
-            continue
-        for far, ohm, _dr, r, how in _edges(d, net):
-            if how == "R" and far in d.power:
-                sources.append((d.g(far), net, ohm,
-                                f"{r} pull-up", "pull", r))
-
+    sources = _drivers(b, d, rail_of, jd_parts)
     best: dict[tuple, dict] = {}
     unknown_pairs: dict[str, set] = {}
     checked = 0
@@ -882,6 +900,111 @@ def analyse(nl: dict, volts: dict[str, float], ioff: list[dict],
     not_judged += sorted(jd_parts)
     facts["not_judged"] = not_judged
     return hits, facts
+
+
+def unpowered_modules(b: Board, d: Domains, safe=()):
+    """(hits, facts): signals held up from a live rail on a connector whose
+    own supply the board has switched off (#1639)."""
+    from fnmatch import fnmatchcase  # noqa: PLC0415
+
+    from check_esd import debug_only  # noqa: PLC0415
+    facts = {"judged": [], "small": [], "not_judged": []}
+    hits: list[dict] = []
+    if d.too_many:
+        return hits, facts
+    supplies: dict[str, set] = {}
+    for c in sorted(b.pins):
+        if not _CONN_RE.match(c) or _JACK_RE.search(
+                f"{b.text(c)} {b.comps.get(c, {}).get('footprint') or ''}"):
+            continue
+        rails = {d.g(i["net"]) for i in b.pins[c].values()} - {None}
+        signals = {i["net"] for i in b.pins[c].values()
+                   if _live(i["net"]) and i["net"] not in d.power
+                   and not _is_ground(i["net"])}
+        # a cable that brings the power in, or a connector with none on it,
+        # has no supply this board can switch
+        if not rails or not signals or debug_only(sorted(signals)) or any(
+                a.endswith(" power") or a.startswith("battery ")
+                for g in rails for atoms, _ in d.drivers.get(g, [])
+                for a in atoms):
+            continue
+        unknown = sorted(d.label(g) for g in rails if g in d.unknown)
+        if unknown:
+            facts["not_judged"].append(
+                f"{c}: whether {', '.join(unknown)} can be off is not known")
+            continue
+        supplies[c] = rails
+    if not supplies:
+        return hits, facts
+
+    # {(live rail, connector): the first state with that rail on and all the
+    # connector's own rails off}
+    apart: dict[tuple, dict] = {}
+    for assign, on in d.states:
+        for c, rails in supplies.items():
+            if not rails & on:
+                for g in on:
+                    apart.setdefault((g, c), assign)
+    supplies = {c: r for c, r in supplies.items()
+                if any(c == cc for _, cc in apart)}
+
+    pins: dict[str, list] = {}
+    for c in supplies:
+        for p, i in b.pins[c].items():
+            pins.setdefault(i["net"], []).append((c, p))
+    worst: dict[tuple, dict] = {}
+    for g_a, start, ohm0, what, kind, ref in _drivers(
+            b, d, lambda r, f: part_rail(d, r, f), set()):
+        if g_a in d.unknown or d.volts(g_a) is None:
+            continue
+        for net, ohm, drop, _parts in _paths(d, start, ohm0):
+            if net in d.power or any(fnmatchcase(net, s) for s in safe):
+                continue
+            for c, pin in pins.get(net, []):
+                v = d.volts(g_a) - drop - CLAMP_V
+                assign = apart.get((g_a, c))
+                if assign is None or v <= 0:
+                    continue
+                ua = float("inf") if ohm <= 0 else v / ohm * 1e6
+                old = worst.get((c, pin))
+                if old is None or ua > old["ua"]:
+                    worst[c, pin] = {
+                        "pin": pin, "net": net, "ua": ua, "source": what,
+                        "ref": ref, "from": d.label(g_a),
+                        "witness": d.witness(assign)}
+    for c, rails in supplies.items():
+        facts["judged"].append(c)
+        fed = [h for (cc, _), h in worst.items() if cc == c]
+        facts["small"] += [
+            f"{c} pin {h['pin']} ({h['net']}): {h['ua']:.0f} uA from "
+            f"{h['source']}" for h in fed if h["ua"] < WARN_UA]
+        fed = sorted((h for h in fed if h["ua"] >= WARN_UA),
+                     key=lambda h: (-h["ua"], h["net"]))
+        if fed:
+            hits.append({"conn": c, "pins": fed, "rails": sorted(
+                d.label(g) for g in rails)})
+    return hits, facts
+
+
+def _module_msg(h):
+    def one(p):
+        amt = ("driven straight in" if p["ua"] == float("inf")
+               else f"about {p['ua'] / 1000:.1f} mA" if p["ua"] >= 1000
+               else f"about {p['ua']:.0f} uA")
+        return (f"{p['net']} (pin {p['pin']}) from {p['source']} on "
+                f"{p['from']}, {amt}")
+    more = len(h["pins"]) - 4
+    return (f"{h['conn']}'s supply {', '.join(h['rails'])} can be off while "
+            f"{len(h['pins'])} of its signals are held up "
+            f"({h['pins'][0]['witness']}): "
+            + "; ".join(one(p) for p in h["pins"][:4])
+            + (f"; and {more} more" if more > 0 else "")
+            + ". The current goes through the unpowered module's input "
+            f"protection and can half power it. Move pull-ups to "
+            f"{h['rails'][0]}, and hold driven lines low in firmware or put "
+            "a buffer rated for Ioff in them. A net that may be high while "
+            "the module is off, such as a presence pin, goes in constraints "
+            "backfeed.safe_while_off")
 
 
 def _output_nets(b: Board, ref):
@@ -1023,6 +1146,18 @@ def check(pcb: Path, netlist: Path | None = None,
         ntj = facts.pop("nothing_to_judge", None)
         if ntj:
             facts["not_judged"] = [ntj, *(facts.get("not_judged") or [])]
+    mhits, mfacts = unpowered_modules(
+        b, d, (cons.get("backfeed") or {}).get("safe_while_off") or [])
+    viols += [checklib.violation(
+        SCRIPT, "warning", None, None, h["pins"][0]["net"],
+        [h["conn"], *sorted({p["ref"] for p in h["pins"]})],
+        _module_msg(h), SOURCE, kind="backfeed_unpowered",
+        nets=sorted({p["net"] for p in h["pins"]})) for h in mhits]
+    facts["switched_connectors"] = mfacts["judged"]
+    facts["small_backfeed"] += mfacts["small"]
+    if mfacts["not_judged"]:
+        facts["not_judged"] = [*(facts.get("not_judged") or []),
+                               *mfacts["not_judged"]]
     facts["netlist"] = netlist.name
     return viols, facts
 
