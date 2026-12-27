@@ -257,8 +257,9 @@ cc_sinks:
       nothing to GND (row added 2026-11-13).
 
 # PD sink controllers with a power-path enable output. A sink negotiates
-# above 5 V on its own; whatever sits on the receptacle's VBUS sees that
-# voltage from attach, before the contract, with nothing limiting inrush.
+# above 5 V on its own; whatever sits on the receptacle's VBUS sees 5 V from
+# attach and the contract's volts when the source ramps to them, with nothing
+# limiting inrush.
 # enable: the output pin's name; sense: the pins that sit on the receptacle's
 # VBUS (the raw net; a pin behind a series discharge resistor still counts
 # through the others). check_usb_phy warns (usb_pd_sink_switch_unused) when

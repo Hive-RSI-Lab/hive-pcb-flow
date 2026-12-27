@@ -419,9 +419,11 @@ TOP_OBJECTS: dict[str, dict] = {
     # check_power_path + sim_inrush: the USB PD contract the input carries
     "pd_source": {"required": {}, "optional": {"contract_a": "num",
                                                "contract_v": "num"}},
-    # sim_inrush: the cable a source is hot-plugged through
+    # sim_inrush: the cable a source is hot-plugged through; + check_ratings:
+    # the 2-pin connectors on a USB socket's net that are inputs
     "hotplug": {"required": {}, "optional": {"cable_r_ohm": "num_or_list",
-                                             "cable_l_uh": "num_or_list"}},
+                                             "cable_l_uh": "num_or_list",
+                                             "inputs": "str_list"}},
     # teardroplib DEFAULTS: every key it takes, and no other
     "teardrops": {"required": {}, "optional": {
         "enabled": "bool", "required": "opt_bool", "vias": "bool",

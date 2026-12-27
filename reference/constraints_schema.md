@@ -1117,7 +1117,11 @@ Consumers per key (script -> phase):
   // sim_inrush: the supply lead a source is plugged in through, each a number
   // or a list (default 0.08 ohm; 0.5, 1 and 2 uH). It runs every inductance
   // at the lowest resistance given, which rings and surges the most.
-  "hotplug": {"cable_r_ohm": [0.03, 0.1], "cable_l_uh": [0.5, 1, 2]},
+  // "inputs" (check_ratings too): the 2-pin connectors on a USB socket's
+  // VBUS net that a supply is plugged into. Without it such a connector is
+  // the board's output, unless it is a jack or a battery.
+  "hotplug": {"cable_r_ohm": [0.03, 0.1], "cable_l_uh": [0.5, 1, 2],
+              "inputs": ["J2"]},
   // check_creepage: working voltages per net, read after "voltages", so an
   // entry here wins; an entry with no voltage is skipped.
   "nets": [{"net": "+12V", "voltage": 12}],

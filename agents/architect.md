@@ -93,7 +93,8 @@ output ASCII.
 - Do not download datasheets (P3's datasheet-extractor does) and do not read `scripts/` source,
   `LEARNINGS.md` or pricing tables to learn a key; work from the research summaries and the schema.
 - A power entry on a cable (USB, barrel, a harness) gets a `hotplug` calc in
-  `design/calcs.yaml`: the source's top voltage, the input ceramic's DC-bias
+  `design/calcs.yaml`: the source's top voltage (5 V for a USB-C socket: a
+  charger raises it to the contract after the plug-in), the input ceramic's DC-bias
   value as `c` and its nominal value as `c_nom` (without `c_nom` the peak can
   read a third low), and the first IC's VIN abs-max as `v_abs_max` (from the scout or
   researcher summary). A negative `headroom_v` is settled HERE, in the lead
