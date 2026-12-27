@@ -526,6 +526,12 @@ every board:
   with a host that runs the charger), is a warning. `sense_reset`: a BQ257xx
   charger whose sense resistor isn't the value it assumes from power-on is a
   warning; if firmware writes the bit first, say so in a waiver.
+  `pd_strap_voltage` works out what a USB-PD sink's strap asks a charger for
+  (CH224 CFG1-3 or its set resistor, CH221K CFG, HUSB238 VSET, IP2721 SEL)
+  and is an error when that isn't constraints `pd_source.contract_v`, or the
+  volts in its supply net's name (`VBUS_20V`). With neither stated, the
+  report says what the chip asks for. A set resistor the datasheet doesn't
+  list is a warning.
 - `check_reset_drive` builds beside it with the same resolver: every FET
   gate, BJT base and part enable (EN, ON, SHDN, SDZ...) an MCU pin reaches,
   directly or through one resistor, must sit at its off level at power-on

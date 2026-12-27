@@ -3388,7 +3388,8 @@ modes:
   mode: Boot strap pins floating or wrong
   shows: wrong boot mode
   catch: BOOT0 pull-down; ESP32 strapping valid at
-    reset; a USB-PD controller's ADCIN pair picks a mode this board can use
+    reset; a USB-PD controller's ADCIN pair picks a mode this board can use;
+    a PD sink's straps ask for the voltage the board is designed for
   coverage:
     script: check_straps
     rule: '-'

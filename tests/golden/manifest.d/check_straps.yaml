@@ -53,6 +53,17 @@ mutants:
     expect:
       kind: pd_strap_unlisted
       ref: U9
+  pd-strap-voltage:
+    board: usbbuck4
+    script: mutations/pd_strap_voltage.py
+    check: check_straps
+    defect: >-
+      NETLIST fault: a HUSB238 on the VBUS_12V rail has no resistor on VSET,
+      so it asks a charger for 20 V and the 12 V rail gets it; ERC sees an
+      open analog input
+    expect:
+      kind: pd_strap_voltage
+      ref: U9
   sense-default:
     board: usbbuck4
     script: mutations/sense_default.py

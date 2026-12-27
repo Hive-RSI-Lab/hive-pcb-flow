@@ -1087,7 +1087,9 @@ Consumers per key (script -> phase):
   // A USB-PD input's contract. check_power_path judges the VBUS path at
   // contract_a (else 3 A, flagged, when a PD sink IC is on the board);
   // sim_inrush judges the inrush against contract_v and contract_a (its
-  // --contract-v/--contract-a win; else the highest switch-input rail, 3 A).
+  // --contract-v/--contract-a win; else the highest switch-input rail, 3 A);
+  // check_straps holds contract_v against the voltage a PD sink's CFG, SEL or
+  // VSET strap asks for.
   "pd_source": {"contract_a": 3, "contract_v": 5},
   // sim_inrush: the supply lead a source is plugged in through, each a number
   // or a list (default 0.08 ohm; 0.5, 1 and 2 uH). It runs every inductance
