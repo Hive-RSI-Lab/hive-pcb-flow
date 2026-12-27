@@ -484,6 +484,31 @@ schematic-level structural problems BEFORE board work starts:
  - offboard_input_floating (warning) also covers an encoder, Hall or
    tachometer line from a connector with no resistor to a supply or ground.
    Fact sensor_lines_checked (lib/sensor_lines.py, #1611).
+ - gate_pulldown_missing (warning): a gate-driver chip sets a transistor's
+   gate and no resistor of 100k or less runs from the gate to the source. One
+   finding per driver. Fact driven_gates_checked (lib/gate_hold.py, #1639).
+ - diffpair_pins_unpaired (warning): two nets are on a chip's D+ and D- (or
+   TXP and TXN, ...) and neither their names nor constraints diff_pairs make
+   them a pair. Fact diff_pin_pairs_checked (lib/diff_pins.py, #1639).
+ - analog_supply_unfiltered (warning): an analog, reference or PLL supply pin
+   is straight on a digital chip's supply (case shared), or its bead has no
+   capacitor after it (case bare). Fact analog_supplies_checked
+   (lib/analog_supply.py, #1639).
+ - tuning_cap_dielectric (warning): a crystal's load capacitor or a capacitor
+   in an RF match is X5R, X7R or Y5V. Facts tuning_caps_checked,
+   tuning_caps_unread (the value names no dielectric)
+   (lib/match_caps.py, #1639).
+ - debug_access_missing (warning): an Arm microcontroller's SWDIO or SWCLK
+   reaches no connector, test point or debug pads. Not raised where
+   debug_pin_wrong already names the part. Fact debug_access_checked
+   (lib/debug_access.py, #1639).
+ - irq_line_floating (warning): an open-drain interrupt, alert or fault
+   output runs to another chip with no pull-up. Fact irq_lines_checked
+   (lib/irq_pull.py, #1639).
+ - mcu_adc_channel, mcu_periph_split, mcu_periph_clash (warning): an analog
+   net on an STM32 pin with no ADC input, one bus spread over two serial
+   blocks, or two buses that need the same block. Constraints `pin_modes`
+   leaves a pin out. Fact mcu_blocks_checked (lib/periph_pins.py, #1639).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
    rail+gnd); value drift cap-vs-netlist is a warning.
@@ -7570,6 +7595,118 @@ def audit(parsed: dict, constraints: dict,
           f"pin's pull-up in firmware and say so in the constraints",
           at=[f"{r}.{p}" for r, p, _ in hit["readers"]])
 
+    # 58. a gate only a driver chip sets, with no resistor to its source
+    # (lib/gate_hold.py)
+    import gate_hold  # noqa: PLC0415
+    gh_checked = 0
+    for hit in gate_hold.findings(nets, comps, comp_pins, fb_h):
+        if "checked" in hit:
+            gh_checked = hit["checked"]
+            continue
+        v("warning", "gate_pulldown_missing", hit["net"],
+          [hit["ref"], hit["driver"][0]], gate_hold.message(hit, comps),
+          at=[f"{hit['ref']}.{hit['pin']}"])
+
+    # 59. two nets on a differential pin pair that nothing takes as a pair
+    # (lib/diff_pins.py)
+    import diff_pins  # noqa: PLC0415
+    stated = {frozenset((e.get("p"), e.get("n")))
+              for e in constraints.get("diff_pairs", []) or []}
+
+    def known_pair(a, b):
+        return frozenset((a, b)) in stated or _suffix_partner(a) == b \
+            or _suffix_partner(b) == a or named_pair(a, b)
+
+    def named_pair(a, b):
+        import check_diffpair  # noqa: PLC0415
+        return bool(check_diffpair.discover_pairs([a, b]))
+    dp_checked = 0
+    for hit in diff_pins.findings(nets, comps, comp_pins, fb_h, known_pair):
+        if "checked" in hit:
+            dp_checked = hit["checked"]
+            continue
+        v("warning", "diffpair_pins_unpaired", hit["p"][1], [hit["ref"]],
+          diff_pins.message(hit, comps), other=hit["n"][1],
+          at=[f"{hit['ref']}.{hit[k][0]}" for k in "pn"])
+
+    # 60. an analog, reference or PLL supply pin on a digital supply
+    # (lib/analog_supply.py)
+    import analog_supply  # noqa: PLC0415
+    as_checked = 0
+    for hit in analog_supply.findings(nets, comps, comp_pins, fb_h):
+        if "checked" in hit:
+            as_checked = hit["checked"]
+            continue
+        v("warning", "analog_supply_unfiltered", hit["net"], [hit["ref"]],
+          analog_supply.message(hit, comps), case=hit["case"],
+          at=[f"{hit['ref']}.{hit['pin']}"])
+
+    # 61. an X5R, X7R or Y5V capacitor on a crystal or in an RF match
+    # (lib/match_caps.py)
+    import match_caps  # noqa: PLC0415
+    mc_checked, mc_unread = 0, []
+    for hit in match_caps.findings(nets, comps, comp_pins, fb_h):
+        if "checked" in hit:
+            mc_checked, mc_unread = hit["checked"], hit["unread"]
+            continue
+        v("warning", "tuning_cap_dielectric", hit["net"], [hit["ref"]],
+          match_caps.message(hit, comps), case=hit["case"],
+          dielectric=hit["dielectric"])
+
+    # 62. a microcontroller no debugger can reach (lib/debug_access.py)
+    import debug_access  # noqa: PLC0415
+    dbg_rows = [r for r in (mp_table.get("mcus") or []) if r.get("debug")]
+    da_checked = 0
+
+    def debug_row(comp):
+        return _mcu_row(comp, dbg_rows) or (
+            debug_access.stock_row(comp, str(symdir)) if symdir else None)
+    for hit in debug_access.findings(nets, comps, comp_pins, fb_h, debug_row):
+        if "checked" in hit:
+            da_checked = hit["checked"]
+            continue
+        # a debug pin on the wrong net is already named
+        if any(x["kind"] == "debug_pin_wrong" and hit["ref"] in x["refs"]
+               for x in violations):
+            continue
+        v("warning", "debug_access_missing", hit["open"][0][3], [hit["ref"]],
+          debug_access.message(hit, comps),
+          at=[f"{hit['ref']}.{x[1]}" for x in hit["open"]])
+
+    # 63. an open-drain interrupt or fault line with no pull-up
+    # (lib/irq_pull.py)
+    import irq_pull  # noqa: PLC0415
+    iq_checked = 0
+    for hit in irq_pull.findings(nets, comps, comp_pins, fb_h):
+        if "checked" in hit:
+            iq_checked = hit["checked"]
+            continue
+        # the part's own contract row already names this pin
+        if any(x["kind"] in ("pin_state", "pin_open", "pin_undriven",
+                             "pull_missing") and x["net"] == hit["net"]
+               for x in violations):
+            continue
+        v("warning", "irq_line_floating", hit["net"],
+          [hit["ref"], hit["reader"][0]], irq_pull.message(hit, comps),
+          at=[f"{hit['ref']}.{hit['pin']}",
+              f"{hit['reader'][0]}.{hit['reader'][1]}"])
+
+    # 64. an STM32's analog nets and serial blocks (lib/periph_pins.py)
+    pp_mcus, pp_hits = 0, []
+    if symdir:
+        import periph_pins  # noqa: PLC0415
+        *pp_hits, last = periph_pins.findings(
+            nets, comps, comp_pins, fb_h, str(symdir),
+            constraints.get("pin_modes"))
+        pp_mcus = last["checked"]
+    for kind in ("mcu_adc_channel", "mcu_periph_split", "mcu_periph_clash"):
+        for hit in pp_hits:
+            if hit["kind"] == kind:
+                pins = [r[0] for r in hit.get("rows") or [(hit.get("pin"),)]]
+                v("warning", kind, hit["net"], [hit["ref"]],
+                  periph_pins.message(hit, comps[hit["ref"]].get("value")),
+                  at=[f"{hit['ref']}.{p}" for p in pins])
+
     facts = {
         "nets": len(nets),
         "components": len(comps),
@@ -7644,6 +7781,14 @@ def audit(parsed: dict, constraints: dict,
         "reset_pins_checked": rc_checked,
         "polar_caps_checked": pc_caps,
         "sensor_lines_checked": sl_lines,
+        "driven_gates_checked": gh_checked,
+        "diff_pin_pairs_checked": dp_checked,
+        "analog_supplies_checked": as_checked,
+        "tuning_caps_checked": mc_checked,
+        "tuning_caps_unread": mc_unread,
+        "debug_access_checked": da_checked,
+        "irq_lines_checked": iq_checked,
+        "mcu_blocks_checked": pp_mcus,
         "usb_device_ports_checked": vb_ports,
     }
     if swaps_as_stated:

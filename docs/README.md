@@ -208,6 +208,20 @@ page covers how an agent runs it inside the Hive.
   level, and a 74x245 or 74x3245 whose pin 19 is tied to a supply.
   `idle_pull_asserted` also warns when a chip select or a shared I2C line that
   a chip drives has its only pull to ground.
+- `netlist_audit` also warns about nine wiring faults that ERC passes (#1639).
+  On any board: a transistor's gate that only a gate-driver chip holds
+  (`gate_pulldown_missing`); a chip's D+ and D- on nets that nothing takes as a
+  pair (`diffpair_pins_unpaired`); an analog, reference or PLL supply pin
+  straight on a digital chip's supply (`analog_supply_unfiltered`); an X5R, X7R
+  or Y5V capacitor on a crystal or in an RF match (`tuning_cap_dielectric`); an
+  Arm chip whose SWDIO or SWCLK no probe can reach (`debug_access_missing`);
+  and an open-drain interrupt, alert or fault line with no pull-up
+  (`irq_line_floating`). On an STM32, from KiCad's own symbol: an analog net on
+  a pin with no ADC (`mcu_adc_channel`), a bus spread over two serial blocks
+  (`mcu_periph_split`), and two buses that need the same block
+  (`mcu_periph_clash`). If firmware makes the bus in software or only reads a
+  pin as high or low, state that pin in constraints `pin_modes`. The dielectric
+  has to be in the capacitor's value or part number.
 - A board that runs firmware gets `pcb-flow check_fw --board boards/<name>`,
   run at every schematic change, not first at bring-up. It runs hive-fw's
   `fw constraints` (with `fw pins` inside it) for each firmware target whose
