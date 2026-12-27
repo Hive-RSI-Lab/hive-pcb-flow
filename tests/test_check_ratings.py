@@ -801,6 +801,67 @@ def test_pptc_hold_current_at_ambient_and_vmax(tmp_path):
     assert [v["severity"] for v in w] == ["warning"]
 
 
+def test_a_pptc_is_judged_at_the_heat_its_neighbours_give_it(tmp_path):
+    """The input diode and the resettable fuse share one short copper piece:
+    the fuse holds its current at the room's air but not beside the diode."""
+    from test_boardheat import board
+    text = board(tmp_path).read_text()
+    for ref, lcsc in (("D1", "C8678"), ("F1", "C70069"), ("D2", "C7")):
+        text = text.replace(f'"Reference" "{ref}")',
+                            f'"Reference" "{ref}") (property "LCSC" "{lcsc}")')
+    diode = {"lcsc": "C8678", "mpn": "SS34", "attributes": [
+        {"name": "Forward Voltage (Vf@If)", "value": "550mV@3A"},
+        {"name": "Voltage - DC Reverse (Vr)", "value": "40V"}]}
+    far = {**diode, "lcsc": "C7"}
+
+    def run(sub, text=text, thermal=(), amps=0.9, vf=True, amb=25):
+        ws = tmp_path / sub
+        (ws / "kicad").mkdir(parents=True)
+        (ws / "parts").mkdir()
+        (ws / "kicad" / "board.kicad_pcb").write_text(text)
+        d = diode if vf else {**diode, "attributes": diode["attributes"][1:]}
+        (ws / "parts" / "parts.json").write_text(
+            json.dumps({"parts": [*PPTC_BOM, d, far]}))
+        p = _run(ws, _cons(ws, ambient_c=amb, thermal=list(thermal),
+                           voltages=[{"net": "/IN", "voltage": 12}],
+                           power=[{"net": "/OUT", "current_a": amps}]))
+        return p["fuses"][0], [v for v in p["violations"]
+                               if v["kind"] == "rating_over_current"]
+
+    fact, (w,) = run("a")
+    assert w["severity"] == "warning" and w["refs"] == ["F1"]
+    # 0.55 V x 0.9 A in D1; D2 hangs off the far rail and is not in series
+    assert fact["heat_from"]["D1"]["w"] == pytest.approx(0.495)
+    assert list(fact["heat_from"]) == ["D1"]
+    assert fact["warmed_c"] > 40 and w["ambient_c"] == fact["warmed_c"]
+    assert w["limit_a"] < 1.1 * 0.9 and "D1" in w["msg"]
+    assert "0.5 W" in w["msg"]
+    # less current: less heat and more room, quiet
+    assert run("b", amps=0.4)[1] == []
+    # no forward voltage on the parts row: no heat to work from
+    assert run("c", vf=False)[1] == []
+    # another part on the line between them: its share is not known
+    assert "heat_from" not in run("d", text.replace(
+        '(net 4 "GND")\n', '(net 4 "GND")\n(footprint "x" (layer "F.Cu") '
+        '(at 18 30) (property "Reference" "R9") (pad "1" smd rect (at 0 0) '
+        '(size 1 1) (layers "F.Cu") (net 2 "/MID")))\n', 1))[0]
+    # a thermal entry's watts count wherever the part sits, and win over the
+    # diode's own figure; one with a heatsink or a fan is not the board's
+    fact, found = run("e", thermal=[{"ref": "D1", "power_w": 0.001},
+                                    {"ref": "D2", "power_w": 2.5}])
+    assert fact["heat_from"]["D1"]["w"] == 0.001
+    assert [v["severity"] for v in found] == ["warning"]
+    assert "D2" in found[0]["msg"] and "D1" not in found[0]["msg"]
+    assert "heat_from" not in run("f", vf=False, thermal=[
+        {"ref": "D2", "power_w": 2.5, "airflow_m_s": 2}])[0]
+    # already an error in the room's air: that finding stands alone
+    fact, (e,) = run("g", amps=1.3)
+    assert e["severity"] == "error" and "heat_from" not in fact
+    # no outline: nothing to spread the heat over, and the report says so
+    fact, found = run("h", text.replace('"Edge.Cuts"', '"Dwgs.User"'))
+    assert "outline" in fact["heat_not_judged"] and found == []
+
+
 def test_a_branch_fuse_is_judged_at_its_own_declared_load(tmp_path):
     # a 0.75 A PPTC feeds a 0.5 A heater off a 2.5 A
     # VBUS. Judged at the whole rail it "trips in normal running".

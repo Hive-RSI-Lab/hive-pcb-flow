@@ -10,6 +10,9 @@ Between neighbours the conductance is the series (harmonic) mean of the two
 half-cells, so a copper edge into bare FR4 is resolved, not smeared. This
 is the plane model the closed-form check_thermal screen stands in for: it
 sees where the copper actually goes, and does not need a calibrated curve.
+`LayerStack` is the same grid once per copper layer, joined through the
+laminate and the plated holes: what a part feels when the copper that warms
+it is on another layer (lib/boardheat.py).
 
 The electro-thermal solve (`joule`) puts a DC current through a copper
 region (fixed potential on two electrode sets), turns the per-link I^2 R
@@ -22,6 +25,8 @@ Validation (sim_solve.py validate, tests/test_solvers.py), each against a
 closed form:
   * the 1D fin: theta(L)/theta(0) = 1/cosh(mL), m = sqrt(h/(k t));
   * the 2D point source on a large plate: theta(r) = P/(2 pi k t) K0(m r);
+  * the layered solve against `solve_plane`: with the layers tied tightly
+    together it is the plane whose sheet is their sum (tests/test_boardheat.py);
   * the coupled strip: a uniform strip carrying I settles where
     theta = I^2 R0 / (h A - I^2 R0 alpha), the closed form of
     h A theta = I^2 R0 (1 + alpha theta).
@@ -105,6 +110,54 @@ def solve_plane(ksheet, h, q, dx: float, dy: float | None = None,
         T[free] = spla.spsolve(Aff.tocsc(), rhs)
         return T.reshape(ny, nx)
     return spla.spsolve(A.tocsc(), b).reshape(ny, nx)
+
+
+class LayerStack:
+    """A board as one sheet per copper layer, factored once and solved for
+    any number of heat sources.
+
+    sheets   [(ny, nx) W/K per square], top to bottom; 0 where no board is
+    gaps     W/m^2K from each layer to the next through the laminate (k/t)
+    h        W/m^2K to the air from the top face and from the bottom face
+    barrels  [(layer, row, col, W/K)]: a plated hole from `layer` to the next
+    """
+
+    def __init__(self, sheets, gaps, h: float, dx: float, barrels=()):
+        sheets = [np.asarray(s, float) for s in sheets]
+        self.shape, self.n = sheets[0].shape, sheets[0].size
+        self.on = sheets[0] > 0
+        m, last = len(sheets) * self.n, (len(sheets) - 1) * self.n
+        area = dx * dx
+        A = sp.block_diag([_laplacian(s, dx, dx)[0] for s in sheets])
+        cells = np.flatnonzero(self.on)
+        a, b, g = [], [], []
+        for i, gap in enumerate(gaps):
+            a.append(cells + i * self.n)
+            b.append(cells + (i + 1) * self.n)
+            g.append(np.full(cells.size, gap * area))
+        for layer, row, col, w_k in barrels:
+            j = row * self.shape[1] + col + layer * self.n
+            a.append([j]), b.append([j + self.n]), g.append([w_k])
+        if a:
+            a, b, g = (np.concatenate(x) for x in (a, b, g))
+            A = A + sp.coo_matrix(
+                (np.concatenate([g, g, -g, -g]),
+                 (np.concatenate([a, b, a, b]), np.concatenate([a, b, b, a]))),
+                shape=(m, m))
+        # cells off the board are tied to the air, so the matrix has no hole
+        d = np.zeros(m)
+        d[np.flatnonzero(~np.tile(self.on.ravel(), len(sheets)))] = 1.0
+        d[cells] += h * area
+        d[cells + last] += h * area
+        self._lu = spla.splu((A + sp.diags(d)).tocsc())
+        self._m = m
+
+    def rise(self, cells, watts: float = 1.0) -> np.ndarray:
+        """Rise over the air of every cell, (layers, ny, nx), with `watts`
+        spread evenly over `cells` (flat indices into that array)."""
+        q = np.zeros(self._m)
+        q[np.asarray(cells)] = watts / len(cells)
+        return self._lu.solve(q).reshape(-1, *self.shape)
 
 
 def potential(sigma_sheet, v_fixed, dx: float, dy: float | None = None):
