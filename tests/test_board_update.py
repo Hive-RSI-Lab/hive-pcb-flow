@@ -28,6 +28,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
 import board_update as bu  # noqa: E402
+import fpwaivers  # noqa: E402
 import geom  # noqa: E402
 import placelib  # noqa: E402
 import statelib  # noqa: E402
@@ -739,6 +740,38 @@ def payload_orphans_tracks(before_bg) -> list[tuple]:
     orph = bu.plan_orphans(before_bg, ["C2"])
     return [bu._item_key_track(t) for t in orph["tracks"]] + \
            [bu._item_key_via(v) for v in orph["vias"]]
+
+
+@pytest.mark.smoke
+def test_an_added_socket_brings_its_waiver(tmp_path):
+    """rules_gen writes a footprint waiver (#813) only for a part on its
+    board. A socket added later has its own in the board's rules, and every
+    other rule is as it was. An added capacitor leaves the file alone."""
+    lib = _variant_lib(tmp_path, "USB_C_GCT_USB4105_T", "USB-C-SMD_MC-311D",
+                       "")
+    mine = "aiee_fpwaive_hole_clearance_USB_C_GCT_USB4105"
+    for fp, pads, want in (
+            ("aiee:C0603", {"1": "VBUS", "2": "GND"}, []),
+            ("aiee:USB_C_GCT_USB4105_T", {"A1-B12": "GND"}, [mine])):
+        ref = "J99" if want else "C99"
+        (tmp_path / ref).mkdir()
+        pcb = _stage(tmp_path / ref, PD_PCB)
+        dru = pcb.with_suffix(".kicad_dru")
+        before = dru.read_text(encoding="utf-8")
+        tree = _load_net(PD_NET)
+        _add_comp(tree, ref, "part", fp, pads)
+        pl = tmp_path / ref / "p.json"
+        pl.write_text(json.dumps({ref: {"region": [35.0, 35.0, 55.0, 55.0]}}))
+        payload = _run(pcb, _dump_net(tree, tmp_path / ref / "m.net"),
+                       "--placements", str(pl), "--lib", str(lib))
+        assert payload["applied"]["footprint_waivers"] == want
+        after = dru.read_text(encoding="utf-8")
+        rules = {n: after[a:b] for a, b, n in fpwaivers._blocks(after)}
+        old = {n: before[a:b] for a, b, n in fpwaivers._blocks(before)}
+        assert {n for n in rules if n not in old} == set(want)
+        assert all(rules[n] == old[n] for n in old)
+        if not want:
+            assert after == before
 
 
 @pytest.mark.smoke

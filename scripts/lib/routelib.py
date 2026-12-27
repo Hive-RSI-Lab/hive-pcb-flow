@@ -1108,6 +1108,48 @@ def dru_raise(dru_text: str, gap_mm: float = 1.0,
             "skipped": skipped}
 
 
+def dru_covered(dru_text: str, name: str) -> list[str]:
+    """The later rules that leave rule NAME nothing to decide and hold every
+    item to at least as much: [their names], or [] when that isn't so.
+    KiCad lets the last rule that applies to an item win, so a floor with no
+    condition is never named in a DRC hit once later rules reach everything.
+    It is still met when each later rule on the same constraint has a plain
+    min no smaller and reports as an error: an item is held by the floor or
+    by more. NAME with a condition or a layer gives [] (it may match nothing,
+    which is worth hearing), as does a later rule that asks less, has no min
+    this reader can compare, or has a (severity ...) other than error."""
+    rules = [(rule, dru_tree(form)) for form in dru_forms(dru_text)
+             if (rule := dru_rule_constraints(form))]
+    at = [i for i, (rule, _) in enumerate(rules) if rule[0] == name]
+    if len(at) != 1:
+        return []
+    (_, clauses), tree = rules[at[0]]
+    if not clauses or any(isinstance(n, list) and n
+                          and n[0] in ("condition", "layer") for n in tree[2:]):
+        return []
+
+    def floor(vals, ctype):
+        mins = [v for k, v in vals if k == "min"]
+        return dru_value(mins[-1], ctype)[0] if mins else None
+    by: list[str] = []
+    for ctype, vals in clauses:
+        need = floor(vals, ctype)
+        if need is None or any(k == "max" for k, _ in vals):
+            return []
+        later = [(rule[0], t, floor(v, c))
+                 for rule, t in rules[at[0] + 1:] for c, v in rule[1]
+                 if c == ctype]
+        if not later or any(
+                got is None or got < need
+                or any(isinstance(n, list) and len(n) > 1
+                       and n[0] == "severity" and n[1] != "error"
+                       for n in t[2:])
+                for _, t, got in later):
+            return []
+        by += [n for n, _, _ in later if n not in by]
+    return by
+
+
 def dru_barriers(dru_text: str) -> list[dict]:
     """rules_gen's aiee_iso_<barrier>_* rules as [{a: [globs], b: [globs],
     clearance_mm}], one per pair of domains, at the larger of its outer and

@@ -146,6 +146,39 @@ def test_rules_gen_emits_waiver_after_the_floors():
     assert report["footprint_waivers"][0]["issue"] == 813
 
 
+def test_rules_gen_writes_a_waiver_only_for_a_socket_on_the_board(tmp_path):
+    """A rule for a USB socket the board has not got matches nothing, and
+    check_dru_probe then reports it. With no board to look at, all stay."""
+    import geom
+    import rules_gen
+    cap = yaml.safe_load((REPO / "reference" / "jlc_capabilities.yaml")
+                         .read_text("utf-8"))["design_rules"]["2layer_1oz"]
+    stack = yaml.safe_load((REPO / "reference" / "stackups.yaml")
+                           .read_text("utf-8"))["stackups"]["JLC2313_1.6"]
+
+    def waivers(*libs):
+        # every part under one ref, as on a board nobody annotated: the
+        # first must not be lost behind the last
+        pcb = tmp_path / "b.kicad_pcb"
+        pcb.write_text("(kicad_pcb (version 20240108)\n"
+            '(layers (0 "F.Cu" signal) (2 "B.Cu" signal)'
+            ' (25 "Edge.Cuts" user))\n' + "".join(
+            f'(footprint "{lib}" (layer "F.Cu") (at {10 * i} 10)\n'
+            '  (property "Reference" "REF**"))\n'
+            for i, lib in enumerate(libs)) + ")\n", encoding="utf-8")
+        rules, report = rules_gen.build({}, cap, stack, False,
+                                        bg=geom.BoardGeom.from_file(pcb))
+        names = [r.name for r in rules if r.name.startswith("aiee_fpwaive_")]
+        assert names == [w["name"] for w in report["footprint_waivers"]]
+        return names
+    mc311d = "aiee_fpwaive_hole_clearance_USB_C_SMD_MC_311D"
+    assert waivers("R_0603", "C_0603") == []
+    assert waivers("easyeda2kicad:USB-C-SMD_MC-311D", "R_0603") == [mc311d]
+    no_board, _ = rules_gen.build({}, cap, stack, False)
+    assert len([r for r in no_board if r.name.startswith("aiee_fpwaive_")]) \
+        == len(fpwaivers.load())
+
+
 # ------------------------------------------------------------------ smoke
 
 def _cli():

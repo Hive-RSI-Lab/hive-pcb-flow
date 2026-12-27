@@ -658,6 +658,9 @@ def run_drc_probe(cli: Path, pcb: Path, *, gap_mm: float = 1.0,
     (48 V to its return, 2 mm away) needs more than gap_mm to be reached.
     A rule with no hit then gets a rule_cannot_fire warning: its condition
     matched nothing it tests on this board, or a later rule overrides it.
+    A floor with no condition that later, no looser rules override is not
+    warned about once one of them has fired: nothing gets past it, and its
+    entry in rules names them in covered_by (routelib.dru_covered).
     The board is never touched;
     keep names a folder to leave the scratch copy and raw report in."""
     pcb = Path(pcb)
@@ -737,13 +740,19 @@ def run_drc_probe(cli: Path, pcb: Path, *, gap_mm: float = 1.0,
     for r in rules.values():
         if r["hits"]:
             continue
+        capped = False
         raised_to = ", ".join(f"{c} min {r['to_mm'][c]} mm"
                               for c in r["constraint_kinds"])
         why = ("its condition matches nothing it tests here, or a later "
                "rule overrides it, so a clean DRC says nothing about it")
         if full and r["rule"] in left and len(runs) >= PROBE_MAX_RUNS:
+            capped = True
             why = (f"not proven: KiCad's report limit was still full ("
                    f"{', '.join(full)}) after {len(runs)} runs")
+        by = [] if capped else routelib.dru_covered(text, r["rule"])
+        if any(rules[n]["hits"] for n in by if n in rules):
+            r["covered_by"] = by
+            continue
         rows.append({
             "check": "rule_cannot_fire", "severity": "warning", "pos": None,
             "layer": None, "net": None, "refs": [],

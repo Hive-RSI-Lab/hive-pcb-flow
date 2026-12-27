@@ -153,7 +153,7 @@ families:
   # entry below, read from its 3D model and drawing.
   - {family: screw_terminal_side, entry: horizontal, plug_mm: 7.0,
      grip_mm: 0.0, mouth_tol_mm: 3.0, entry_arrows: true,
-     match: 'KF301-|KF128-|DB128[VL]-|WJ500V-|TERMINALBLOCK_PHOENIX_PT-.*-H_.*HORIZONTAL'}
+     match: 'KF301-|KF128-|DB128[VL]-|WJ500V-|TERMINALBLOCK_PHOENIX_PT-.*-H_.*HORIZONTAL|TERMINALBLOCK_4UCON_.*HORIZONTAL'}
   # Staeubli 24.243 4 mm safety jack lying on the board: the bore is 7.5 mm up, so
   # low parts don't block a plug, but a 4 mm plug and its lead still need a clear
   # run (emc-lab LISN J2/J4 pointed 40 mm across the board at J1/J3).
@@ -271,6 +271,12 @@ mouth:
   # the courtyard reaches 5.5 mm (4.5 on the screw side) - checked on a
   # render of digits-v1 J7.
   'TERMINALBLOCK_PHOENIX_PT-.*-H_': '+y'
+  # 4UCON 19963, 3.5 mm (KiCad library, lying down): drawing 19963 rev B1
+  # (http://www.4uconnector.com/online/object/4udrawing/19963.pdf) has the
+  # pins 3.4 mm from the back face of a body 7.0 mm deep and the 2.0 mm wire
+  # openings on the other face, 3.6 mm from the pins. The footprint's body
+  # runs y -3.4 .. +3.6 and its silk arrows are at +y too.
+  'TERMINALBLOCK_4UCON_.*HORIZONTAL': '+y'
 
 # Copper keep-outs the connector's own standard draws on the host board, read
 # by lib/connkeep.py: keepout_gen draws them, rules_gen writes the rule for

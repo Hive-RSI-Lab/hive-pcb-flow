@@ -9,9 +9,10 @@ that footprint's own items, so nothing else on the board is relaxed:
   A.memberOfFootprint('*:USB-C-SMD_MC-311D') && B.memberOfFootprint(...)
   && (A.Pad_Type == 'NPTH, mechanical' || B.Pad_Type == 'NPTH, mechanical')
 
-rules_gen emits them after its fab floors (rules_gen.build); board_init merges
-the entries for its board's footprints into the .kicad_dru its setup DRC reads
-(merge_dru), replacing only rules named PREFIX*.
+Only the entries for footprints on the board are written: rules_gen emits them
+after its fab floors (rules_gen.build), board_init merges them into the
+.kicad_dru its setup DRC reads (merge_dru), and board_update adds the one a
+new part brings. merge_dru replaces only rules named PREFIX*.
 """
 from __future__ import annotations
 

@@ -1386,7 +1386,11 @@ a rule the board meets. `check_dru_probe` (verify suite, #2003) runs
 board and each DRC hit is credited to the rule it names. A gap rule still
 without a hit gets one more run at +25 mm, since two nets that sit 2 mm apart
 never reach a +1 mm probe. A rule with no hit then is a `rule_cannot_fire`
-warning. Fix its condition, reorder it, or delete it. A rules
+warning. Fix its condition, reorder it, or delete it. One kind of silent rule
+is left alone: a floor with no condition (the fab's minimum clearance) that
+later rules override with as much or more. Nothing gets past it, so its entry
+in the report's `rules` names them in `covered_by`. `rules_gen` writes a
+vendor-footprint rule only for a part that is on the board. A rules
 file DRC would ignore (unit errors) is a `rules_file_ignored` error. With no
 rules file, or no kicad-cli, there is nothing to judge. Planted fault
 `dru-rule-dead`.

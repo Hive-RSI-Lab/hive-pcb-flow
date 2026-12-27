@@ -2000,7 +2000,11 @@ def build(constraints: dict, cap: dict, stackup: dict, baseline_only: bool,
     rules = baseline_rules(cap)
     # a vendor footprint's own pads to its own pegs (#813): after the fab
     # floors, before every design rule, so an HV or class rule still wins
-    waivers = fpwaivers.rules()
+    # only for the parts placed: a rule for a socket the board has not got
+    # matches nothing, and check_dru_probe reports it. Read from placements,
+    # which keeps every part where several share one ref.
+    waivers = fpwaivers.rules(footprints=None if bg is None else
+                              [p["lib"] for p in bg.placements])
     rules += [Rule(w["name"], w["constraint"], w["min_mm"], condition=w["condition"],
                    comment=w["comment"]) for w in waivers]
     report: dict = {"power": [], "diff_pairs": [], "classes": [], "patterns": [],
