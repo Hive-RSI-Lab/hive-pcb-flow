@@ -2063,6 +2063,20 @@ def test_a_models_plus_and_minus_do_not_fail_a_diodes_bar_at_its_cathode():
     assert cv.silk_mark(fp, model)["state"] != "wrong"
 
 
+@pytest.mark.parametrize("ref,sx,state", [
+    ("D5", 1, "ok"), ("D5", -1, "wrong"), ("C5", 1, "wrong"), ("C5", -1, "ok")])
+def test_a_diodes_plus_and_minus_pads_put_the_bar_at_minus(ref, sx, state):
+    """pocket's D5 (C8598): its symbol names the pins "-" and "+", so the
+    board's pads do too, and the right bar failed. A capacitor's "+" still
+    is the end its mark goes on."""
+    fp = _kfp(ref, [("1", -1.6, 0.0), ("2", 1.6, 0.0)],
+              name="Diode_SMD:D_SOD-123" if ref == "D5" else "CP_Tantalum")
+    fp.pads = [cv.replace(p, function="-" if p.number == "1" else "+")
+               for p in fp.pads]
+    fp.own_silk = [[(-2.4 * sx, -0.6), (-2.4 * sx, 0.6)]]
+    assert cv.silk_mark(fp)["state"] == state
+
+
 def test_a_mark_is_not_judged_where_the_cathode_is_only_guessed():
     fp = _kfp("D1", PASSIVES_LED, name="passives:LED0603")
     fp.own_silk = [[(1.6, -0.6), (1.6, 0.6)]]
