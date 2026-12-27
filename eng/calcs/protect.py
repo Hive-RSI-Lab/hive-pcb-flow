@@ -139,9 +139,12 @@ def hotplug(v, c, l=HOTPLUG_CABLE_L, r=HOTPLUG_CABLE_R, esr=0.0,
     (TI SLLY019 measured three times the source). Always give c_nom, its
     value at 0 V, beside c: the peak is then solved in time with
     C(u) = c_nom / (1 + (u / v_half)^2) through both values; zeta and the
-    ring frequency stay those of c. Without c_nom the peak read up to 37 %
-    low on ten published plots, with it 17 % low at worst and often high
-    (eng/sim/MEASURED.md). c is the ceramic's DC-bias value at v and esr the
+    ring frequency stay those of c. Without c_nom the peak read up to 44 %
+    low on sixteen published plots, with it 24 % low at worst and often
+    high (eng/sim/MEASURED.md). Real rings lose about a tenth of critical
+    damping, often several times what the cable's r gives: when a part
+    fails, run again with r = 0.2 sqrt(l / c). A fail there too is real; a
+    pass only there is not a pass, so measure the board. c is the ceramic's DC-bias value at v and esr the
     ceramic's OWN ESR (milliohms); a bulk capacitor beside it is not
     esr: give it as c_bulk with its ESR esr_bulk, and the peak is then
     solved in time for the cable, the ceramic and the bulk leg together.

@@ -24,13 +24,21 @@ rows:
   - key: v_ceramic
     kind: v_plug
     metric: v_peak_v
+    err: 0.031932
     blind: 37.356
     defn: >-
       Fig 6a, 2.2 uF alone: the highest voltage of the ring at the pin, V
+    meas: 36.2
+    read: "+-0.8, off the plot at 300 dpi"
   - key: v_ceramic_c_nom
     kind: v_plug
     with: {c_nom: 2.2e-6}
     metric: v_peak_v
+    err: 0.14877
     blind: 41.586
     defn: >-
       The same measurement, with the capacitor shrinking as it rings
+    meas: 36.2
+    read: "+-0.8, off the plot at 300 dpi"
+    cause: >-
+      The real circuit loses more: the ring dies at 0.23 of critical damping where the wire gives 0.18, and the capacitor is a guess. The LT3493's sheet describes the same circuit and shows 46.1 V, so the two parts' capacitors differ.

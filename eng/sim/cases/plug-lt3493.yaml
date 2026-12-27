@@ -24,13 +24,21 @@ rows:
   - key: v_ceramic
     kind: v_plug
     metric: v_peak_v
+    err: -0.18968
     blind: 37.356
     defn: >-
       Fig 9a, 2.2 uF alone: the highest voltage of the ring at the pin, V
+    meas: 46.1
+    read: "+-1.5, off the plot at 300 dpi. The sheet's text says 35 V, the same words as in the LT3470's"
+    cause: >-
+      The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher. The `_c_nom` row has the shrinking.
   - key: v_ceramic_c_nom
     kind: v_plug
     with: {c_nom: 2.2e-6}
     metric: v_peak_v
+    err: -0.097927
     blind: 41.586
     defn: >-
       The same measurement, with the capacitor shrinking as it rings
+    meas: 46.1
+    read: "+-1.5, off the plot at 300 dpi. The sheet's text says 35 V, the same words as in the LT3470's"

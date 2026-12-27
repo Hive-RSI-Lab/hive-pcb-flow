@@ -24,13 +24,23 @@ rows:
   - key: v_peak
     kind: v_plug
     metric: v_peak_v
+    err: -0.44227
     blind: 22.086
     defn: >-
       p8: the highest voltage of the ring at the capacitor, V
+    meas: 39.6
+    read: "+-0.5, the scope's own High"
+    cause: >-
+      The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher: this peak is 3.3 times the supply. The `_c_nom` row has the shrinking.
   - key: v_peak_c_nom
     kind: v_plug
     with: {c_nom: 10e-6}
     metric: v_peak_v
+    err: -0.2422
     blind: 30.009
     defn: >-
       The same measurement, with the capacitor shrinking as it rings
+    meas: 39.6
+    read: "+-0.5, the scope's own High"
+    cause: >-
+      The capacitor shrinks far more than the generic curve says. The ring's 10.7 us and the assumed 1.83 uH need about 1.6 uF at 12 V, where the curve gives 6. The note gives no rating or dielectric.

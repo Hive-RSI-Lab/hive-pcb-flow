@@ -24,13 +24,23 @@ rows:
   - key: v_peak
     kind: v_plug
     metric: v_peak_v
+    err: -0.19738
     blind: 23.436
     defn: >-
       Fig 11 left: the highest voltage of the ring at the capacitors, V
+    meas: 29.2
+    read: "+-0.5, the scope's own Max"
+    cause: >-
+      The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher: this peak is 2.4 times the supply. The `_c_nom` row has the shrinking.
   - key: v_peak_c_nom
     kind: v_plug
     with: {c_nom: 20e-6}
     metric: v_peak_v
+    err: 0.49003
     blind: 43.509
     defn: >-
       The same measurement, with the capacitor shrinking as it rings
+    meas: 29.2
+    read: "+-0.5, the scope's own Max"
+    cause: >-
+      Too little loss. The ring in the plot dies at a tenth of critical damping, 0.08 ohm at 1.5 uH; the note's 0.0125 ohm is a seventh of that. With 0.08 ohm the peak is 31.3 V.
