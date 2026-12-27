@@ -59,7 +59,8 @@ One concern: silkscreen that will not assemble or read.
    listed in the `polarity_marks` fact as not_judged, with why.
  - WORDS AT THE BENCH (#1599): lib/silk_labels.py asks whether the words are
    there at all: every pin of a hand-wired connector named where the fitted
-   part doesn't cover it, the pin 1 mark in sight, a legend by each LED and
+   part doesn't cover it, which wire is + at a two-wire power connector
+   (#1595), the pin 1 mark in sight, a legend by each LED and
    switch, the board's name and revision, a warning by bare metal at 48 V or
    more, and the texts constraints.json `silk.required` asks for. Its
    docstring lists the kinds. Connectors it leaves alone (a standard plug, a

@@ -936,6 +936,12 @@ A word on the other side of the board, or one that stands by a connector and
 names nothing the LED is wired to, isn't the LED's label. An LED lit from one
 supply with another supply's name nearer it than its own, `+12V` beside the -12 V
 light, gets `led_legend_other_rail`.
+A connector or battery holder with one supply and one ground on it needs a mark
+that says which wire is + (`power_polarity_unmarked`, a warning, #1595): a `+`, a
+`-`, or either net's name, in sight and nearer its own pad than the other. Pole
+numbers aren't one, and a plug with a key is asked too, because its cable can be
+made backwards. A `+` or `-` by the other pole is `silk_polarity_wrong`. USB
+connectors and `mating_pairs` are left out.
 
 `check_mounting` (verify suite, #1088, #1593, #1644) asks how the board is held and
 whether it fits its case. It warns when a board big enough to need screws has no

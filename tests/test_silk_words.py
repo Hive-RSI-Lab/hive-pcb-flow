@@ -197,6 +197,79 @@ def test_no_mark_and_no_datasheet(look, sheet, found):
     assert len(got) == found
 
 
+# ------------------------------------------------------------ which wire is +
+
+# J1 on blinky2: +5V at (102.8, 103.5), GND at (105.34, 103.5); its body ends
+# at y 104.77. "1" and "2" clear pin_labels_missing.
+NUMBERS = [("1", (102.8, 107.6)), ("2", (105.34, 107.6))]
+
+
+def _unmarked(look, *ink, **kw):
+    return look("blinky2", *NUMBERS, *ink, kind="power_polarity_unmarked", **kw)
+
+
+def _j1(old, new):
+    return lambda text: mutlib.edit_footprint(text, "J1", old, new, old)
+
+
+def test_pole_numbers_do_not_say_which_wire_is_plus(look):
+    v, = _unmarked(look)
+    assert (v["ref"], v["severity"], v["plus_pads"]) == ("J1", "warning", ["1"])
+    assert (v["plus_net"], v["minus_net"]) == ("+5V", "GND")
+
+
+@pytest.mark.parametrize("word,at,marked", [
+    ("+", (102.8, 106.0), True), ("5V", (102.4, 106.0), True),
+    ("-", (105.34, 106.0), True), ("GND", (106.0, 106.0), True),
+    ("+ 5V -", (104.07, 106.0), True), ("CENTRE +", (104.07, 106.0), True),
+    ("5V OUT", (104.07, 106.0), False),     # a title, by neither pad
+    ("+", (102.8, 103.5), False),           # under the fitted part
+    ("+", (102.8, 112.0), False)])          # too far off to be J1's
+def test_what_counts_as_a_mark(look, word, at, marked):
+    assert (not _unmarked(look, (word, at))) is marked
+
+
+@pytest.mark.parametrize("y,marked", [(0, True), (2.54, False)])
+def test_a_plus_drawn_in_the_footprint(look, y, marked):
+    """Local x -2.5 is 2.5 mm below the pads; local y runs from +5V to GND."""
+    ink = "".join(f'(fp_line (start {a}) (end {b}) (stroke (width 0.15) (type '
+                  'solid)) (layer "F.SilkS"))\n'
+                  for a, b in ((f"-3 {y}", f"-2 {y}"),
+                               (f"-2.5 {y - 0.5}", f"-2.5 {y + 0.5}")))
+    got = _unmarked(look, edit=_j1('(descr "Through', ink + '(descr "Through'))
+    assert (not got) is marked
+
+
+def test_a_mark_on_the_back_counts_where_the_pins_come_through(look):
+    """As for pin names: J1's wires are soldered and probed from there."""
+    assert not _unmarked(look, ("+", (102.8, 106.0), "B.SilkS"))
+
+
+def test_a_signal_connector_and_a_usb_plug_are_left_out(look):
+    assert not _unmarked(look, edit=_j1('(net "+5V")', '(net "/SENSE")'))
+    assert not _unmarked(look, edit=_j1("Connector_PinHeader_2.54mm:",
+                                        "Connector_USB:USB_"))
+
+
+def test_a_mating_pair_is_left_out(look):
+    assert not _unmarked(look, cons={"mating_pairs": [{"ref": "J1"}]})
+
+
+def test_a_connector_with_no_words_gets_one_finding_not_two(look):
+    assert not look("blinky2", kind="power_polarity_unmarked")
+    assert [v for v in look("blinky2", kind="pin_labels_missing")
+            if v["ref"] == "J1"]
+
+
+@pytest.mark.parametrize("word,x,wrong", [
+    ("+", 105.34, True), ("+", 102.8, False),
+    ("-", 102.8, True), ("-", 105.34, False)])
+def test_a_sign_by_the_other_pole_is_an_error(look, word, x, wrong):
+    got = look("blinky2", *NUMBERS, (word, (x, 106.0)), kind="silk_polarity_wrong")
+    assert [(v["ref"], v["severity"]) for v in got] == [("J1", "error")] * wrong
+    assert not _unmarked(look, (word, (x, 106.0)))
+
+
 # ------------------------------------------------------------ legends
 
 @pytest.mark.parametrize("ink,found", [

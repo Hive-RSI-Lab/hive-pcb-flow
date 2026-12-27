@@ -144,3 +144,22 @@ mutants:
       kind: silk_misattributed
       ref: C14
       pos: [124.6, 116.6]   # where the reference went
+
+  power-plus-unmarked:
+    board: blinky2
+    script: mutations/power_plus_unmarked.py
+    check: check_silk
+    defect: >-
+      J1, the +5V input, has "1" and "2" by its pads and nothing says which is +
+    expect:
+      kind: power_polarity_unmarked
+      ref: J1
+
+  power-plus-wrong-pole:
+    board: blinky2
+    script: mutations/power_plus_wrong_pole.py
+    check: check_silk
+    defect: '"+" is printed beside J1''s ground pad and "-" beside its +5V pad'
+    expect:
+      kind: silk_polarity_wrong
+      ref: J1
