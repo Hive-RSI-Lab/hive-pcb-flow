@@ -1845,7 +1845,7 @@ modes:
   catch: netlist_audit diffpair_naming
   coverage:
     script: check_diffpair
-    rule: diffpair_missing_net; netlist_audit:diffpair_naming, diffpair_pins_unpaired
+    rule: diffpair_missing_net; netlist_audit:diffpair_naming; netlist_audit:diffpair_pins_unpaired
     level: L2
   target_level: L2
   gap: the nets have to be on pins named as a pair (D+ and D-, TXP and TXN); two nets on plainly numbered pins are still missed
