@@ -59,6 +59,65 @@ def test_a_rail_with_no_stated_low_end_is_not_judged_at_one(tmp_path):
     assert _lows(p) == [] and p["supply_minimums"] == []
 
 
+def _skipped(p):
+    """The pins named as skipped, and not_judged's lines about them."""
+    return ([(s["ref"], s["pin"], s["net"], s["need_v"])
+             for s in p["supply_minimums_skipped"]],
+            [x for x in p.get("not_judged", [])
+             if "at the rail's lowest" in x])
+
+
+def test_a_pin_skipped_for_want_of_a_low_end_is_named(tmp_path):
+    """The list of pins judged was empty on a board where none was, and
+    nothing said so."""
+    p = _low(tmp_path, _load(40.0, "16 to 36"),
+             cons={"voltages": [{"net": "+15V", "voltage": 20}]})
+    pins, (line,) = _skipped(p)
+    assert pins == [("U5", "1", "+15V", 16.0)]
+    assert line.startswith("+15V: no lowest voltage stated")
+    assert "U5.1 needs 16 V" in line
+
+
+def test_a_run_without_constraints_says_that_is_why(tmp_path):
+    ws = _ws(tmp_path, [("U5", "C7", {"1": "+15V", "2": "GND"})],
+             {"C7": _load(40.0, "8 to 36")})
+    pins, (line,) = _skipped(_run(ws))
+    assert pins == [("U5", "1", "+15V", 8.0)]
+    assert line.startswith("+15V: run without a constraints file")
+
+
+@pytest.mark.parametrize("load,rail", [
+    (_load(40.0, "16 to 36"), {}),                  # judged, and too low
+    (_load(40.0, "8 to 36"), {}),                   # judged, and passes
+    (_load(40.0), {"min": None}),                   # it asks for no minimum
+    (_load(40.0, "16 to 36", ptype="input"), {"min": None}),
+    (_load(40.0, "0 to 36"), {"min": None}),        # nothing is below 0 V
+], ids=["under", "above", "no-row", "input", "zero"])
+def test_no_pin_is_named_when_nothing_was_skipped(tmp_path, load, rail):
+    assert _skipped(_low(tmp_path, load, **rail)) == ([], [])
+
+
+@pytest.mark.parametrize("net,want", [
+    ("+15V", ["1", "3"]),   # both supply pins of one part on one rail
+    ("GND", ["1"]),         # a negative supply tied to ground
+])
+def test_every_supply_pin_skipped_is_named_but_a_grounded_one(tmp_path, net,
+                                                              want):
+    load = _load(40.0, "16 to 36")
+    load["pinout"].append({"pin": "3", "name": "VDD", "type": "power_in"})
+    ws = _ws(tmp_path, [("U5", "C7", {"1": "+15V", "2": "GND", "3": net})],
+             {"C7": load})
+    c = _cons(tmp_path, voltages=[{"net": "+15V", "voltage": 20}])
+    assert [x[1] for x in _skipped(_run(ws, c))[0]] == want
+
+
+def test_a_rail_with_no_volts_at_all_gets_one_line_not_two(tmp_path):
+    p = _low(tmp_path, _load(40.0, "16 to 36"), at="VMYSTERY")
+    pins, lines = _skipped(p)
+    assert pins == [("U5", "1", "VMYSTERY", 16.0)] and lines == []
+    assert len([x for x in p["not_judged"] if x.startswith("VMYSTERY:")]) == 1
+
+
 def test_a_low_supply_the_stated_volts_already_break_is_told_once(tmp_path):
     p = _low(tmp_path, _load(40.0, "24 to 36"))
     assert [v["pin"] for v in p["violations"] if v["kind"] == OUTSIDE] == \
