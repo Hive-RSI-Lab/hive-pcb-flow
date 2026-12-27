@@ -555,6 +555,9 @@ Consumers per key (script -> phase):
   // maximum is less than 5 % of the rail above it (#1748).
   // `min` is also the low end netlist_audit judges a linear regulator's
   // input at (ldo_dropout): state it for a battery rail (#2236).
+  // check_ratings holds each supply pin's recommended minimum to `min` too
+  // (rating_outside_recommended, scenario "supply at its lowest"): state it
+  // for an input with a range, 15 to 20 V, where `voltage` says 20.
   "voltages": [{"net": "HV_BUS", "voltage": 48, "max": 54},
                {"net": "VBUS", "voltage": 21, "min": 9,
                 "breakdown_v": 26.9, "clamp_v": 35.5}],
