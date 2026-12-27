@@ -25,7 +25,8 @@ board holds kicad/ and state.json) gets one exported once per run from <stem>.ki
 <reports dir>/netlist/ (never beside the board) and passed as --netlist;
 --netlist names one outright. With no kicad-cli, or an export that fails,
 the checks see no netlist and say so (no_netlist), and the summary's
-`netlist` entry says why.
+`netlist` entry says why. A .net that joins other pins than the board does is
+a netlist_stale warning (lib/netlist_age.py).
 
 --strict (U2, codex C7 - release contexts): every APPLICABLE check must run;
 a missing input is a `skipped_error` coverage failure and the summary status
@@ -499,6 +500,28 @@ def constraints_drift(constraints_path: str | None) -> dict | None:
     }
 
 
+def netlist_stale(pcb: Path, netlist: Path | None, note: dict | None
+                  ) -> dict | None:
+    """A warning when the .net the checks read (one beside the board, or a
+    given one) joins other pins than the board does (lib/netlist_age.py). One
+    exported in this run is new, so it isn't compared."""
+    from check_straps import find_netlist  # noqa: PLC0415
+    from lib import geom, netlist_age  # noqa: PLC0415
+    from netlist_audit import parse_netlist  # noqa: PLC0415
+    if note is not None and note.get("source") != "given" \
+            and pcb.with_suffix(".net").name != note.get("from"):
+        return None
+    path = netlist or find_netlist(pcb)
+    if path is None:
+        return None
+    try:
+        parsed = parse_netlist(path)
+    except checklib.CheckError:
+        return None  # the netlist checks report an unreadable file
+    return netlist_age.finding(Path(path), parsed,
+                               geom.load_board(pcb).pads_of())
+
+
 def coverage_matrix(results: list[dict], na: dict, strict: bool) -> dict:
     """The C7 coverage matrix: which checks were required, which actually
     ran, and where the holes are. Skips land in skipped_error in BOTH modes
@@ -694,12 +717,14 @@ def run(argv=None):
     drift = constraints_drift(args.constraints)
     if drift is not None and drift["severity"] == "info":
         summary["constraints_frame_shift"] = drift
-    elif drift is not None:
-        summary["violations"].append(drift)
+        drift = None
+    own = [v for v in (drift, netlist_stale(pcb, netlist, netlist_note)) if v]
+    if own:
+        summary["violations"] += own
         counts = checklib.summarize(summary["violations"])
         prior = summary["counts"]["by_check"]
-        counts["by_check"] = {**prior,
-                              "verify_all": prior.get("verify_all", 0) + 1}
+        counts["by_check"] = {
+            **prior, "verify_all": prior.get("verify_all", 0) + len(own)}
         summary["counts"] = counts
         if summary["status"] == "pass":
             summary["status"] = "violations"
