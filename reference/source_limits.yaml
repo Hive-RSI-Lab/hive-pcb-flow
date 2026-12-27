@@ -39,6 +39,11 @@
 #              drops below it)
 #   ilim_min   A: the switch current limit's minimum
 #   hiccup_cycles  cycles of current limiting that start hiccup mode
+# chargers: a linear battery charger, whose supply current is the charge
+#   current a resistor sets.
+#   supply     regex on the supply pin function
+#   prog       regex on the pin the resistor to ground is on
+#   prog_v     V: charge current = prog_v / that resistor
 # usb: what a USB port gives with no power-delivery negotiation (USB 2.0
 #   section 7.2.1 and USB 3.2 section 11.4.1: one unit load after
 #   configuration is 100 mA for USB 2, 150 mA for USB 3; a high-power port
@@ -247,6 +252,17 @@ loads:
   source: Sensirion SHT4x datasheet Version 7.3 (June 2026), Electrical Specifications, supply current with the 200 mW heater on (max 100 mA). It draws this only while firmware runs the heater; measuring it takes 500 uA max.
   cite:
   - {doc: sht4x.pdf, sha256: 8db4a43f17149b76811cfb504caaeca4ef844ddc710cb9b45905c51c7ddfe3c2, page: 9, table: '', quote: 'Nomin. heater “200 mW” - 60 100 mA', fields: [i_supply]}
+
+chargers:
+- mpn: MCP73831
+  match: ^MCP7383[12]
+  verified: true
+  supply: ^VDD$
+  prog: ^PROG$
+  prog_v: 1000
+  source: Microchip DS20001984H (MCP73831/2), 5.1.2 Current Regulation Set, IREG = 1000 V / RPROG
+  cite:
+  - {doc: mcp73831.pdf, sha256: 75297f2a5235599368381adfb63df2652cc22d757f171f388147b2ab3d32776f, page: 15, table: '', quote: 'IREG 1000V RPROG', fields: [prog_v]}
 
 gpio:
 - mpn: RP2040

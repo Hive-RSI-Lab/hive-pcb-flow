@@ -187,6 +187,18 @@ page covers how an agent runs it inside the Hive.
   high-permittivity ceramic on its input (`charge_amp_dielectric`). These are
   piezoelectric, so vibration reads as signal. Write the dielectric in the
   capacitor's value or part number, or the check can't see it.
+- `netlist_audit` checks which pads of a 4-pad push switch are joined inside
+  it (`switch_terminal_pairing`). The pairs are in
+  `reference/switch_pairs.yaml`. A switch that isn't there gets the warning
+  `switch_pairing_unverified`: look at the contact diagram in its datasheet
+  and add a row.
+- `netlist_audit` also warns when a microcontroller's reset pin has no
+  capacitor (`reset_cap_missing`), when a tantalum or electrolytic capacitor
+  has the plain symbol (`polar_cap_symbol`), and when an encoder or Hall line
+  from a connector has no pull-up (`offboard_input_floating`).
+- A linear charger with a row under `chargers` in
+  `reference/source_limits.yaml` adds the charge current its resistor sets to
+  the USB port's load (`vbus_over`).
 - `netlist_audit` also warns when an enable pin's only pull holds the part off
   and nothing else drives the line (`enable_held_off`), such as an ESP32's EN
   pulled to ground. The same fault on a reset pin is the error

@@ -470,6 +470,20 @@ schematic-level structural problems BEFORE board work starts:
    Y5P, ...) is on a charge amplifier's input. It is piezoelectric, so
    vibration reads as signal. Fact charge_amps_checked
    (lib/charge_amp.py, #2099).
+ - switch_terminal_pairing (error): a 4-pad push switch is wired across two
+   pads that are joined inside it, or has both terminals on one net. The
+   pairs come from reference/switch_pairs.yaml. A switch with no row there
+   gives switch_pairing_unverified (warning). Fact push_switches_checked
+   (lib/switch_pads.py, #1611).
+ - reset_cap_missing (warning): an STM32's, SAM's or similar chip's reset pin
+   has no capacitor of about 100 nF to ground. Names the connector the line
+   reaches. Fact reset_pins_checked (lib/reset_cap.py, #1611).
+ - polar_cap_symbol (warning): a tantalum, polymer or electrolytic capacitor
+   is drawn with the plain capacitor symbol. Fact polar_caps_checked
+   (lib/polar_symbol.py, #1611).
+ - offboard_input_floating (warning) also covers an encoder, Hall or
+   tachometer line from a connector with no resistor to a supply or ground.
+   Fact sensor_lines_checked (lib/sensor_lines.py, #1611).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
    rail+gnd); value drift cap-vs-netlist is a warning.
@@ -1076,6 +1090,27 @@ def _rail_regulator(names: set[str], ref: str, nets: dict, comps: dict,
     return None
 
 
+def _divider_top(pin_nets: set[str], nets: dict, comps: dict,
+                 comp_pins: dict[str, dict[str, str]]) -> set[str] | None:
+    """The net a feedback pin's divider hangs from: the far end of the fitted
+    resistor on the pin that isn't the one to ground. None when the pin has
+    no such pair (a fixed-output part, or a divider drawn another way)."""
+    top, low = set(), False
+    for net in pin_nets:
+        for m in nets.get(net, []):
+            pins = comp_pins.get(m["ref"], {})
+            if _part_kind(m["ref"]) != "R" or len(pins) != 2 or \
+                    not m["ref"].startswith("R") or \
+                    comps[m["ref"]].get("dnp"):
+                continue
+            far = next(n for p, n in pins.items() if p != m["pin"])
+            if _is_ground_name(far):
+                low = True
+            elif far != net:
+                top.add(far)
+    return top if low and len(top) == 1 else None
+
+
 def _pin_requirements(nets: dict, comps: dict,
                       comp_pins: dict[str, dict[str, str]],
                       specs: list[dict]):
@@ -1100,7 +1135,11 @@ def _pin_requirements(nets: dict, comps: dict,
                         by_pin.setdefault(aliases.get(pn, pn), set()).add(name)
             for req in spec.get("requires") or []:
                 a = by_pin.get(req["pin"].upper())
-                b = by_pin.get(req["to"].upper())
+                if req.get("across") == "top_leg":
+                    b = _divider_top(a or set(), nets, comps, comp_pins)
+                    req = {**req, "to": "the top of its divider"}
+                else:
+                    b = by_pin.get(req["to"].upper())
                 if a is None or b is None:
                     continue  # this symbol has no such pin
                 a = {n for n in a if not n.startswith("unconnected-")}
@@ -4680,6 +4719,7 @@ def load_source_limits(path: Path = SOURCE_LIMITS) -> dict:
             "loads": doc.get("loads") or [],
             "gpio": doc.get("gpio") or [],
             "converters": doc.get("converters") or [],
+            "chargers": doc.get("chargers") or [],
             "usb": doc.get("usb") or {"usb2_a": 0.5, "usb3_a": 0.9}}
 
 
@@ -4739,6 +4779,29 @@ def _sl_led_chains(net: str, nets: dict, comps: dict,
     return out
 
 
+def _sl_charge_current(ref: str, row: dict, nets: dict, comps: dict,
+                       comp_pins: dict[str, dict[str, str]]) -> float | None:
+    """The charge current a linear charger is set to: the row's volts over the
+    one resistor from its program pin to ground. None when that can't be
+    read (a switched resistor, a pin left open)."""
+    ohms = []
+    for pin, net in comp_pins.get(ref, {}).items():
+        if not re.search(row["prog"], _norm_pin(
+                _pin_func(nets, ref, pin, net)), re.I):
+            continue
+        for m in nets.get(net, []):
+            pins = comp_pins.get(m["ref"], {})
+            if m["ref"] == ref or comps.get(m["ref"], {}).get("dnp"):
+                continue
+            if _part_kind(m["ref"]) != "R" or len(pins) != 2 or \
+                    not any(_is_ground_name(n) for n in pins.values()):
+                return None
+            ohms.append(engcalc.parse_value(comps[m["ref"]].get("value")))
+    if len(ohms) != 1 or not ohms[0]:
+        return None
+    return float(row["prog_v"]) / float(ohms[0])
+
+
 def _sl_rail_load(net: str, nets: dict, comps: dict,
                   comp_pins: dict[str, dict[str, str]], table: dict,
                   rails: dict, skip: set[str], _depth: int = 0,
@@ -4792,6 +4855,20 @@ def _sl_rail_load(net: str, nets: dict, comps: dict,
                     res["known"].append(
                         f"{ref} ({comp.get('value')}) passing on "
                         f"{sub['peak']:.3g} A")
+                continue
+            chg = _sl_row(table.get("chargers") or [], comp)
+            if chg and re.search(chg["supply"], func, re.I):
+                seen.add(ref)
+                i = _sl_charge_current(ref, chg, nets, comps, comp_pins)
+                if i is None:
+                    res["unknown"].append(f"{ref} ({comp.get('value')})")
+                    continue
+                res["peak"] += i
+                res["cont"] += i
+                res["rows"].append(chg)
+                res["refs"].append(ref)
+                res["known"].append(f"{ref} ({comp.get('value')}) charging "
+                                    f"at {i * 1000:.3g} mA")
                 continue
             load = _sl_row(table["loads"], comp)
             if load and re.search(load["supply"], func, re.I):
@@ -7432,6 +7509,67 @@ def audit(parsed: dict, constraints: dict,
           f"signal. Use C0G or a film capacitor",
           at=[f"{hit['amp']}.{hit['pin']}"], dielectric=hit["dielectric"])
 
+    # 54. the pads of a 4-pad push switch (lib/switch_pads.py)
+    import switch_pads  # noqa: PLC0415
+    sp_checked = 0
+    for hit in switch_pads.findings(nets, comps, comp_pins,
+                                    switch_pads.load()):
+        if "checked" in hit:
+            sp_checked = hit["checked"]
+        elif hit["kind"] == "unverified":
+            v("warning", "switch_pairing_unverified", hit["net"], hit["refs"],
+              switch_pads.message(hit, comps), part=hit["part"])
+        else:
+            vt(bool(hit["row"].get("verified")), "error",
+               "switch_terminal_pairing", hit["net"], [hit["ref"]],
+               switch_pads.message(hit, comps), case=hit["kind"],
+               at=[f"{hit['ref']}.{p}" for p in hit["pins"]])
+
+    # 55. a microcontroller reset pin with no capacitor (lib/reset_cap.py)
+    import reset_cap  # noqa: PLC0415
+    rc_checked = 0
+    for hit in reset_cap.findings(nets, comps, comp_pins, fb_h):
+        if "checked" in hit:
+            rc_checked = hit["checked"]
+            continue
+        v("warning", "reset_cap_missing", hit["net"], [hit["ref"]],
+          reset_cap.message(hit, comps), at=[f"{hit['ref']}.{hit['pin']}"],
+          connectors=hit["conns"])
+
+    # 56. a polarized capacitor drawn as a plain one (lib/polar_symbol.py)
+    import polar_symbol  # noqa: PLC0415
+    pc_caps = 0
+    for hit in polar_symbol.findings(nets, comps, comp_pins, fb_h):
+        if "checked" in hit:
+            pc_caps = hit["checked"]
+            continue
+        ref = hit["ref"]
+        v("warning", "polar_cap_symbol", sorted(comp_pins[ref].values())[0],
+          [ref],
+          f"{ref} ({comps[ref].get('value')}) is a polarized capacitor "
+          f"('{hit['why']}'), drawn with the plain symbol "
+          f"'{hit['symbol']}'. The drawing shows no + end, so nobody can see "
+          f"it is fitted backwards. Use C_Polarized", why=hit["why"])
+
+    # 57. an encoder, Hall or tachometer line with nothing to hold it
+    # (lib/sensor_lines.py)
+    import sensor_lines  # noqa: PLC0415
+    sl_lines = 0
+    for hit in sensor_lines.findings(nets, comps, comp_pins, fb_h):
+        if "checked" in hit:
+            sl_lines = hit["checked"]
+            continue
+        ref, pin, name = hit["readers"][0]
+        v("warning", "offboard_input_floating", hit["net"],
+          sorted({r[0] for r in hit["readers"]}),
+          f"'{hit['net']}'{hit['as']} comes in on {', '.join(hit['conns'])} and goes to "
+          f"{ref} ({comps[ref].get('value')}) pin {pin} ({name}) with no "
+          f"resistor to a supply or ground. With the cable off, or an "
+          f"open-collector sensor on it, the line floats and is read as "
+          f"motion. Fit a pull-up to {ref}'s own supply, or turn on the "
+          f"pin's pull-up in firmware and say so in the constraints",
+          at=[f"{r}.{p}" for r, p, _ in hit["readers"]])
+
     facts = {
         "nets": len(nets),
         "components": len(comps),
@@ -7502,6 +7640,10 @@ def audit(parsed: dict, constraints: dict,
         "serial_bus_lines_checked": bl_checked,
         "pull_lines_checked": mp_checked,
         "charge_amps_checked": ca_checked,
+        "push_switches_checked": sp_checked,
+        "reset_pins_checked": rc_checked,
+        "polar_caps_checked": pc_caps,
+        "sensor_lines_checked": sl_lines,
         "usb_device_ports_checked": vb_ports,
     }
     if swaps_as_stated:

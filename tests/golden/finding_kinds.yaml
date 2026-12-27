@@ -547,7 +547,6 @@ netlist_audit:
     - missing_ref
     - netlist_diff
     - offboard_input_clamp
-    - offboard_input_floating
     - offboard_input_over
     - offboard_input_rail_absent
     - offboard_input_unprotected
