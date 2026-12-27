@@ -767,11 +767,13 @@ modes:
   shows: 0.975 ohm vs 2 ohm floor
   catch: network total R vs datasheet
   coverage:
-    script: '-'
-    rule: '-'
-    level: L0
+    script: check_ratings
+    rule: gate_r_below_floor
+    level: L2
   target_level: L2
-  gap: T#254 open
+  gap: a driver whose extraction has no `gate_r_min`, and a gate reached
+    through a diode, are listed in not_judged, not judged; nominal
+    resistance, no tolerance (T#1595)
   hit_on:
   - rf-de-20m
   sources:

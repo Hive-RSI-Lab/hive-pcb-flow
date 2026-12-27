@@ -727,6 +727,20 @@ divider's top one: what lies before that point, the inductor included, costs
 the load nothing, and only the copper beyond it does. The ground's drop is not
 counted.
 
+## A least value, for a gate resistor and for any part
+
+A gate driver can ask for a least series resistance at its output. The
+extraction carries it as `gate_r_min` ({pins, min_ohm, optional, source}), and
+`check_ratings` (#1595) raises `gate_r_below_floor`, an error, when the
+resistors between one output and the gates it drives come to less, taken
+together. Two 3.3 ohm resistors to two FETs are 1.65 ohm at the driver. A driver
+with no `gate_r_min` is named in `not_judged`.
+
+A parts.json line can carry `value_min`, the least value the circuit needs there
+("1uF", "4k7"). `value_below_minimum`, an error, is a part whose value less its
+tolerance is under it. The loss of a capacitor under DC voltage is not in that
+figure; `check_decoupling` and `check_ldo_esr` have it.
+
 ## A part that holds itself in reset
 
 A supervisor or a brown-out reset lets go once its rail passes a threshold, and

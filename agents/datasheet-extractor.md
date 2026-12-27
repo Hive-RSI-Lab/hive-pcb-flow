@@ -123,6 +123,14 @@ venv python; JSON out, exit 0/1/2. Keep output ASCII.
   pin it is measured from when that is not ground (HB's lockout: ref HS).
   check_ratings holds the driver's lowest supply against it. No max in the
   table: leave it out and say so in OPEN.
+- gate_r_min (gate drivers): the least series gate resistance the datasheet
+  asks for, {pins, min_ohm, optional, source}, one entry per figure; pins are
+  the driver's outputs. It is often in the application section or a pin's
+  description ("at least a 2-ohm resistor at each OUTH and OUTL"), not in a
+  table. optional: true when the resistor may be left out but has this minimum
+  if fitted. A value from an example circuit is not a minimum. The datasheet
+  states none: write an empty list. check_ratings holds the board's gate
+  resistors, in parallel, against it.
 - lane_rating (connectors that carry a serial link: SFP, QSFP, OSFP, PCIe,
   USB-C, board-to-board, backplane): {rated_gbps_per_lane, rated_gbd,
   modulation nrz|pam4, source page}. One lane's rate, never the port's total

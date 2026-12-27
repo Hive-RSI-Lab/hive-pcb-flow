@@ -1,0 +1,23 @@
+# Seeded faults for check_ratings' gate-resistor and part-minimum rules (#1595).
+mutants:
+  gate-r-below-floor:
+    board: blinky2
+    script: mutations/gate_r_below_floor.py
+    check: check_ratings
+    defect: >-
+      SIDECAR fault + board edit: two 3.3 ohm resistors in parallel from one
+      gate-driver output to a FET's gate, where the driver asks for at least
+      2 ohm. Each clears it alone; together they are 1.65 ohm
+    expect:
+      kind: gate_r_below_floor
+      ref: U1
+  value-below-minimum:
+    board: blinky2
+    script: mutations/value_below_minimum.py
+    check: check_ratings
+    defect: >-
+      SIDECAR fault: C6 is 10 uF at 10 percent and its parts.json line needs
+      at least 9.5 uF, so a part at the low end is 9 uF
+    expect:
+      kind: value_below_minimum
+      ref: C6

@@ -103,7 +103,10 @@ Each line is the parts_search row you picked, copied WHOLE, plus your keys:
 "type": "Extended", "price": 0.48}], "role": "one line"}]}`
 Never drop `attributes`: check_ratings (P8) reads a passive's or a
 connector's voltage rating from them, and a line without them leaves the
-part unrated. One entry per DISTINCT part, not per refdes. Refdes don't
+part unrated. Where a datasheet states a least value for the part (a
+regulator's "at least 1 uF"), add `"value_min": "1uF"` and name the source in
+`role`: check_ratings holds the value less its tolerance to it, so pick one
+that clears it. One entry per DISTINCT part, not per refdes. Refdes don't
 exist yet at P3 and you don't write them: the library pull puts each
 part's `LCSC Part` field on its symbol and footprint, and bom_cpl maps
 refs to parts from the board.

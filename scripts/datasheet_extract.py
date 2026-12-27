@@ -456,6 +456,25 @@ DATASHEET_SCHEMA: dict = {
                 },
             },
         },
+        # check_ratings gate_r_below_floor: the least series resistance the
+        # datasheet asks for between a gate driver's output and the gates on
+        # it. optional: the resistor may be left out, and has this minimum
+        # when one is fitted. An empty list: read, and it states none.
+        "gate_r_min": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["pins", "min_ohm"],
+                "additionalProperties": False,
+                "properties": {
+                    "pins": {"type": "array", "items": {"type": "string"},
+                             "minItems": 1},
+                    "min_ohm": {"type": "number", "exclusiveMinimum": 0},
+                    "optional": {"type": "boolean"},
+                    "source": {"type": "string"},
+                },
+            },
+        },
         # check_ratings connector_rate_low: what a connector is rated to carry
         # on ONE lane, never the port's total (a 400G port of 8 lanes is 50).
         # rated_gbd: the symbol rate; a "56G" PAM4 part is 28 GBd.
@@ -1534,8 +1553,10 @@ def do_implications(args) -> tuple[dict, int]:
 # number after the row ("'CL05B104KO5NNN' 100nF, Rated Voltage column 16"),
 # while the page and revision in front can't stand in for the number.
 _QUOTE_FROM = re.compile(r"(?<!\w)['\"\u2018\u201c](?=\S).*", re.S)
-_LIMIT_FIELDS = {"pin_ratings": ("min", "max"), "uvlo": ("rising_max_v",)}
+_LIMIT_FIELDS = {"pin_ratings": ("min", "max"), "uvlo": ("rising_max_v",),
+                 "gate_r_min": ("min_ohm",)}
 _LIMIT_UNITS = {"voltage": "V", "current": "A", "power": "W"}
+_TABLE_UNITS = {"gate_r_min": "(?:\u03a9|[Oo]hms?)"}
 
 
 def _limit_number(v) -> float | None:
@@ -1569,7 +1590,8 @@ def unquoted_limits(data: dict) -> tuple[list[dict], list[str]]:
     errors, silent = [], []
     for table, fields in _LIMIT_FIELDS.items():
         for i, row in enumerate(data.get(table) or []):
-            unit = _LIMIT_UNITS.get(row.get("kind") or "voltage", "V")
+            unit = _TABLE_UNITS.get(table) or \
+                _LIMIT_UNITS.get(row.get("kind") or "voltage", "V")
             line = _QUOTE_FROM.search(row.get("source") or "")
             for f in fields:
                 num = _limit_number(row[f]) if f in row else None
