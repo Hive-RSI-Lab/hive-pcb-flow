@@ -107,8 +107,14 @@ HAZARD = re.compile(
 VOLTS = re.compile(r"(?<![\w.])(\d{2,5}(?:\.\d+)?)\s?V(?:AC|DC|PK)?(?![A-Z0-9])",
                    re.I)
 HAZARD_FP = re.compile(r"HIGH_?VOLTAGE|HAZARD|DANGER|WARNING", re.I)
-REVISION = re.compile(r"(?<![A-Z])(?:REV(?:ISION)?|VER(?:SION)?|V|R)[ .:_-]{0,2}"
-                      r"(?:\d+(?:\.\d+)*[A-Z]?|[A-Z])(?![A-Z0-9])"
+# REV or VER takes a figure or a letter. A bare V or R takes a figure only: "RX"
+# is a pin. Straight after a figure it is volts or ohms: "3V3", "50R 250W". After
+# a figure and a space it needs its own straight behind it: "PCB-0022 V1.2" is a
+# revision, "+12V 1A" and "5 V 3A" are not.
+REVISION = re.compile(r"(?<![A-Z])(?:"
+                      r"(?:REV(?:ISION)?|VER(?:SION)?)[ .:_-]{0,2}(?:\d|[A-Z](?![A-Z0-9]))"
+                      r"|(?:(?<!\d)(?<!\d )[VR][ .:_-]{0,2}|(?<=\d )[VR])\d"
+                      r")(?:(?<=\d)\d*(?:\.\d+)*[A-Z]?)?(?![A-Z0-9])"
                       r"|\$\{REVISION\}", re.I)
 BOARD_ID = re.compile(r"PCB-?\d{3,}(?:-[A-Z0-9]+)?|\$\{(?:TITLE|PROJECTNAME)\}",
                       re.I)

@@ -334,6 +334,13 @@ def test_another_supplys_name_nearer_an_led(look, d1, words, found):
 @pytest.mark.parametrize("ink,edit,missing", [
     ((), None, ["its revision"]),
     ((("rev A", (120, 137)),), None, []),
+    ((("+12V 1A", (120, 137)),), None, ["its revision"]),
+    ((("3V3", (120, 137)),), None, ["its revision"]),
+    ((("5 V 3A", (120, 137)),), None, ["its revision"]),
+    ((("50R 250W", (120, 137)),), None, ["its revision"]),
+    ((("RX", (120, 137)),), None, ["its revision"]),
+    ((("PCB-0022 V1.2", (120, 137)),), None, []),
+    ((("PCB-0022 rev B", (120, 137)),), None, []),
     ((), lambda t: t.replace('"rf4"\n\t\t(at', '"hello"\n\t\t(at'),
      ["its name", "its revision"]),
     ((("PCB-0042-B", (120, 103)), ("v1.2", (120, 105))),
