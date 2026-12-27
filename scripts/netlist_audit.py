@@ -516,6 +516,12 @@ schematic-level structural problems BEFORE board work starts:
  - adc_divider_range (warning): a divider or thermistor goes above the ADC
    pin's reference (case over), or uses under 20% of its range (case small).
    Fact adc_dividers_checked (lib/adc_range.py, #1639).
+ - rail_no_ov_cutoff (warning): a buck with an external feedback divider
+   feeds a connector or a microcontroller, its input is above what they take,
+   and nothing on the way cuts or clamps the voltage. Fact ov_cutoffs_checked.
+ - sense_idle_branch_high (warning): a regulator that senses at the far end
+   of one branch lifts its other rails over the most they take, constraints
+   `power` max_v. Fact remote_senses_checked (both lib/rail_faults.py, #1639).
  - metadata_mismatch (error): a decoupling association that contradicts the
    netlist (cap/ic missing, IC pin not on the stated rail, cap not spanning
    rail+gnd); value drift cap-vs-netlist is a warning.
@@ -7747,6 +7753,26 @@ def audit(parsed: dict, constraints: dict,
           adc_range.message(hit, comps), at=[f"{hit['ref']}.{hit['pin']}"],
           case=hit["case"])
 
+    # 67. a buck's rail with nothing to cut it off when its feedback fails,
+    # and 68. rails lifted by remote sense on another branch
+    # (lib/rail_faults.py)
+    import check_ratings  # noqa: PLC0415
+    import rail_faults  # noqa: PLC0415
+    rf_walk = rail_faults.Rails(parsed, pl_rails, an_h["tops"])
+    ov_hits, ov_facts = rail_faults.no_cutoff(rf_walk, constraints)
+    for hit in ov_hits:
+        v("warning", "rail_no_ov_cutoff", hit["net"],
+          [hit["ref"], *dict.fromkeys(x["ref"] for x in hit["loads"])],
+          rail_faults.no_cutoff_msg(hit), vin=hit["vin"])
+    rs_hits, rs_facts = rail_faults.idle_branch(
+        rf_walk, constraints, check_ratings.load_vrefs(),
+        check_ratings.find_vref)
+    for hit in rs_hits:
+        v("warning", "sense_idle_branch_high", hit["net"],
+          [hit["ref"], *hit["loads"]], rail_faults.idle_branch_msg(hit),
+          left_mv=round(hit["left"] * 1000, 1))
+    not_judged += ov_facts["not_judged"] + rs_facts["not_judged"]
+
     facts = {
         "nets": len(nets),
         "components": len(comps),
@@ -7831,6 +7857,8 @@ def audit(parsed: dict, constraints: dict,
         "mcu_blocks_checked": pp_mcus,
         "rc_corners_checked": rb_checked,
         "adc_dividers_checked": ar_checked,
+        "ov_cutoffs_checked": ov_facts["checked"],
+        "remote_senses_checked": rs_facts["checked"],
         "usb_device_ports_checked": vb_ports,
     }
     if swaps_as_stated:

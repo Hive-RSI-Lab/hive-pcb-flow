@@ -87,6 +87,9 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
                      # check_irdrop
                      "source_ref": "str", "sinks": "sinks", "cell_mm": "num",
                      "irdrop_mv_max": "num", "jmax_a_per_mm": "num",
+                     # netlist_audit (#1639): the most volts the rail's
+                     # loads take
+                     "max_v": "num",
                      # check_pdn_z (pdnlib)
                      "voltage": "num", "pdn_target_mohm": "num",
                      "transient_a": "num", "ripple_pct": "num",

@@ -274,3 +274,23 @@ mutants:
     expect:
       kind: mcu_periph_clash
       ref: U91
+  rail-no-ov-cutoff:
+    board: usbbuck4
+    script: mutations/rail_no_ov_cutoff.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: a 12 V buck feeds a 3.3 V module directly, so one
+      failed feedback resistor puts 12 V on it
+    expect:
+      kind: rail_no_ov_cutoff
+      ref: U91
+  sense-idle-branch:
+    board: usbbuck4
+    script: mutations/sense_idle_branch.py
+    check: netlist_audit
+    defect: >-
+      NETLIST fault: a regulator senses at one module, and the other one,
+      idle, can get 3.57 V where it takes 3.465 V
+    expect:
+      kind: sense_idle_branch_high
+      ref: U91

@@ -229,6 +229,14 @@ page covers how an agent runs it inside the Hive.
   the warning says so. `rc_corner_vs_band` warns when the RC filter before an
   ADC, op-amp or comparator pin starts to cut the signal. It needs the signal's
   highest frequency, so add the net to constraints `analog` with `band_hz`.
+- `netlist_audit` also looks at what a buck can put on the parts it feeds
+  (#1639). `rail_no_ov_cutoff` warns when one failed feedback resistor would
+  put the buck's input on a connector or a microcontroller, and no eFuse with
+  its overvoltage pin set, clamp or crowbar is in the way.
+  `sense_idle_branch_high` warns when a regulator senses at the end of one
+  branch and so lifts the branches that draw nothing over their limit. Give
+  the limit as `max_v` on the rail's constraints `power` entry; without it the
+  first rule takes 1.3 times the rail and the second says it can't judge.
 - A board that runs firmware gets `pcb-flow check_fw --board boards/<name>`,
   run at every schematic change, not first at bring-up. It runs hive-fw's
   `fw constraints` (with `fw pins` inside it) for each firmware target whose
@@ -811,7 +819,10 @@ rating holds the strike's charge (12 V on 100 nF, 1.2 kV on 1 nF); with no
 rating given the line is listed under `not_judged`. The pin beside
 those signals that is a regulator's bare output is `check_backfeed`'s
 (`regulator_output_on_connector`: a host may drive it from its own supply;
-`backfeed.load_only` clears it). `constraints.json` `esd.internal`, `esd.exempt_nets`,
+`backfeed.load_only` clears it). `check_backfeed` also warns when a pull-up
+or an output that stays on feeds a connector whose own supply is switched off
+(`backfeed_unpowered`; list a presence pin in `backfeed.safe_while_off`).
+`constraints.json` `esd.internal`, `esd.exempt_nets`,
 `esd.clamps` and `esd.level_kv` tune the rest. Each clamp is also rated
 from its datasheet row in `reference/esd_clamps.yaml`: its capacitance
 against the interface's per-line budget (USB full and high speed,

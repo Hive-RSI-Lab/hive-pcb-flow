@@ -101,7 +101,11 @@ Consumers per key (script -> phase):
     // check_power_path judges the branch to a listed part at its load too.
     // netlist_audit (ldo_dropout) picks a linear regulator's dropout row by
     // the sum of its output rail's loads.
-    "loads": {"U402": 0.12}
+    "loads": {"U402": 0.12},
+    // max_v (netlist_audit rail_no_ov_cutoff and sense_idle_branch_high,
+    // #1639): the most volts the parts on this rail take, from their
+    // datasheets or the module's specification.
+    "max_v": 3.465
   }, {
     // A buck's switch node (#924, #923 point 6). "min_width_mm" is a width
     // floor for any power entry: rules_gen lays max(IPC width, min_width_mm),

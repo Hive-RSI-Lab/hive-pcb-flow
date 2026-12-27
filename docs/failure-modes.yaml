@@ -1350,6 +1350,20 @@ modes:
   sources:
   - '#2236'
   - tests/golden/manifest.d/netlist_audit_prelayout.yaml
+- id: PI-25
+  category: PI
+  mode: Remote sense on one branch lifts the idle branches
+  shows: an idle module sits above its supply limit
+  catch: hold the set point's top corner plus the drop to each branch's limit
+  coverage:
+    script: netlist_audit
+    rule: sense_idle_branch_high
+    level: L2
+  target_level: L2
+  gap: warns only, and only where constraints power states max_v; sense lines on the rail's own net are not seen
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
 - id: PROT-01
   category: PROT
   mode: No ESD protection on a user-touch connector
@@ -1547,6 +1561,34 @@ modes:
   sources:
   - '#2236'
   - tests/golden/manifest.d/netlist_audit_prelayout.yaml
+- id: PROT-14
+  category: PROT
+  mode: A buck's failed feedback puts its input on the loads
+  shows: every module or the microcontroller on the rail is destroyed
+  catch: an eFuse with its overvoltage pin set, a clamp or a crowbar
+  coverage:
+    script: netlist_audit
+    rule: rail_no_ov_cutoff
+    level: L2
+  target_level: L2
+  gap: warns only; a regulator whose input has no known volts is not judged
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/netlist_audit_prelayout.yaml
+- id: PROT-15
+  category: PROT
+  mode: A module that is off is fed through its signal pins
+  shows: the module half powers up or its inputs wear out
+  catch: pull-ups on the module's own rail, buffers rated for Ioff
+  coverage:
+    script: check_backfeed
+    rule: backfeed_unpowered
+    level: L2
+  target_level: L2
+  gap: warns only; what the module does with the current isn't in the netlist
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/check_backfeed.yaml
 - id: EMC-01
   category: EMC
   mode: Signal crosses a plane gap or loses its return corridor
