@@ -108,6 +108,15 @@ venv python; JSON out, exit 0/1/2. Keep output ASCII.
   page and the row copied in quotes ("p.5 Absolute Maximum Ratings: 'VIN
   -0.3 30 V'"): --validate fails a min or max its own quoted row does not
   print.
+- Every supply pin (type power_in) gets a `pin_ratings` row, kind voltage,
+  level recommended, with the min and max of the Recommended Operating
+  Conditions table; no such table, then the supply range the electrical
+  characteristics hold for. check_ratings holds the rail's lowest volts to
+  that min, and says nothing about a pin without one. Two ranges: take the
+  one for how the board uses the pin, and say which in `source`. --validate
+  lists the pins still without a row under `not_judged`
+  (supply_has_a_range); a pin the datasheet gives no range (a bootstrap pin)
+  stays there, named in OPEN.
 - uvlo (gate drivers): one entry per undervoltage lockout, {pins,
   rising_max_v, ref, source}. rising_max_v is the rising (turn-on)
   threshold's max column, never the typical or the falling one; ref is the
