@@ -330,7 +330,9 @@ whose source was inferred is not judged by the first five:
     worst. Not judged on a rail that derives its width from loads.
   pour_neck_pad: the pour neck test again with the carrying pads as
     attachment points beside the vias: a pour that is wide between its vias
-    can still neck down on its way to the inductor or FET it feeds.
+    can still neck down on its way to the inductor or FET it feeds. With
+    source_ref and sinks it is judged at the solved current, like the rest
+    (Solved necks): a load before the neck draws nothing through it.
   stale_override: an overrides[] disc that holds none of the net's tracks,
     vias, pads or fill: the copper it was written for has moved, and the
     override no longer narrows anything.
@@ -3046,6 +3048,31 @@ def solved_pour_necks(bg: geom.BoardGeom, entry: dict, budget: float,
                  "strips": solved["strips"]}
 
 
+def judge_necks_solved(bg: geom.BoardGeom, entry: dict, budget: float,
+                       necks: list, solved: dict | None = None):
+    """(findings, solved_necks facts) for a net's failing `necks`: the solve's
+    findings in their place when it can judge them, else the necks as they
+    are, each saying what the entry lacks when it names no source and sinks.
+    `solved` is the facts of a solve the net already had. A solve judges the
+    whole net, so its findings are out already and these necks just go."""
+    found = []
+    if solved is None:
+        found, solved = solved_pour_necks(bg, entry, budget,
+                                          min(v["neck_mm"] for v in necks))
+    if solved is None:
+        for v in necks:
+            v["msg"] += (f"; if only part of the current crosses it, give the "
+                         f"entry source_ref and sinks that add up to "
+                         f"{budget:g} A to judge it at that part")
+        return necks, None
+    if "why_not" in solved:
+        return necks, solved
+    replaced = solved.get("replaced", []) + [
+        {"layer": v["layer"], "pos": v["pos"], "neck_mm": v["neck_mm"]}
+        for v in necks]
+    return found, dict(solved, replaced=replaced)
+
+
 def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
               plating_mm: float | None = None):
     _tick()
@@ -3421,20 +3448,8 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
                     required_mm=checklib.rnd(req), current_a=amps, **extras))
     solved_necks = None
     if len(violations) > necks_at and not derived:
-        necks = violations[necks_at:]
-        found, solved_necks = solved_pour_necks(
-            bg, entry, budget, min(v["neck_mm"] for v in necks))
-        if solved_necks is None and not entry.get("pulse"):
-            for v in necks:
-                v["msg"] += (f"; if parallel copper shares it, give the entry "
-                             f"source_ref and sinks that add up to "
-                             f"{budget:g} A to judge it at the current that "
-                             f"crosses it")
-        if found is not None:
-            solved_necks["replaced"] = [
-                {"layer": v["layer"], "pos": v["pos"],
-                 "neck_mm": v["neck_mm"]} for v in violations[necks_at:]]
-            violations[necks_at:] = found
+        violations[necks_at:], solved_necks = judge_necks_solved(
+            bg, entry, budget, violations[necks_at:])
 
     # ---- transition via count (per-cluster override via centroid);
     # all-stitch clusters are judged per pour pair instead (docstring)
@@ -3694,8 +3709,12 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
             violations += etch_derated_tracks(
                 bg, net, entry, budget, dt_c, {id(x[0]) for x in thin},
                 plane_fed)
-        violations += pour_pad_necks(bg, net, entry, budget, dt_c, clean,
-                                     others_at, carrying)
+        necks = pour_pad_necks(bg, net, entry, budget, dt_c, clean,
+                               others_at, carrying)
+        if necks and not derived:
+            necks, solved_necks = judge_necks_solved(
+                bg, entry, budget, necks, solved_necks)
+        violations += necks
         violations += stale_overrides(bg, net, entry)
         if not derived:
             violations += entry_wire_undersized(bg, net, entry, budget)
