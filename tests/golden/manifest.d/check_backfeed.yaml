@@ -27,3 +27,15 @@ mutants:
     expect:
       kind: regulator_output_on_connector
       ref: J97
+
+  # A hot-plug module's signal held up while its supply is off (#1639).
+  backfeed-unpowered:
+    board: usbbuck4
+    script: mutations/backfeed_unpowered.py
+    check: check_backfeed
+    defect: >-
+      NETLIST fault: a load switch feeds +3V3_MOD to a module on J99, and the
+      module's reset is pulled up by 4.7 k to the always-on +3V3
+    expect:
+      kind: backfeed_unpowered
+      ref: J99

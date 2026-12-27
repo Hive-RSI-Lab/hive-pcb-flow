@@ -87,6 +87,9 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
                      # check_irdrop
                      "source_ref": "str", "sinks": "sinks", "cell_mm": "num",
                      "irdrop_mv_max": "num", "jmax_a_per_mm": "num",
+                     # netlist_audit (#1639): the most volts the rail's
+                     # loads take
+                     "max_v": "num",
                      # check_pdn_z (pdnlib)
                      "voltage": "num", "pdn_target_mohm": "num",
                      "transient_a": "num", "ripple_pct": "num",
@@ -411,7 +414,8 @@ TOP_OBJECTS: dict[str, dict] = {
         "victim_abs_max_v": "num_or_map", "interfaces": "str_map",
         "line_v": "num_or_map", "bipolar_v": "num_or_map"}},
     # check_backfeed: connectors whose far end has no supply of its own
-    "backfeed": {"required": {}, "optional": {"load_only": "str_list"}},
+    "backfeed": {"required": {}, "optional": {"load_only": "str_list",
+                                              "safe_while_off": "str_list"}},
     # check_power_path + sim_inrush: the USB PD contract the input carries
     "pd_source": {"required": {}, "optional": {"contract_a": "num",
                                                "contract_v": "num"}},

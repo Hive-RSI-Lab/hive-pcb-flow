@@ -501,5 +501,105 @@ def test_output_mutant_fires_and_its_diode_twin_is_quiet(tmp_path):
             [("J97", "+3V3_AUX")] if fault else []), fault
 
 
+# ------------------------------------------ a module whose supply is off (#1639)
+
+def _cage(tmp_path, comps=None, nets=(), cons=None, value="Conn_01x06"):
+    """_base's switched +3V3_SENS on J5, a module connector."""
+    import netlist_audit as na
+    c, n = _base()
+    c.update({"J5": value, **(comps or {})})
+    _add(n, "/+3V3_SENS", ("J5", "1", "VCC", "passive"))
+    _add(n, "GND", ("J5", "6", "GND", "passive"))
+    for net, *nodes in nets:
+        _add(n, net, *nodes)
+    nl = _nl(c, n)
+    b = check_backfeed.Board(nl, na._rail_volts({}, nl["nets"]))
+    return check_backfeed.unpowered_modules(
+        b, check_backfeed.Domains(b), cons or ())
+
+
+def _pull(rail, net="/MOD_RST", r="R9", pin="2"):
+    return [(net, ("J5", pin, "", "passive"), (r, "1", "", "passive")),
+            (rail, (r, "2", "", "passive"))]
+
+
+def test_a_pull_up_to_the_live_rail_feeds_a_module_that_is_off(tmp_path):
+    (h,), facts = _cage(tmp_path, {"R9": "10k"}, _pull("/+3V3"))
+    assert h["conn"] == "J5" and h["rails"] == ["/+3V3_SENS"]
+    assert [p["net"] for p in h["pins"]] == ["/MOD_RST"]
+    assert h["pins"][0]["ua"] == pytest.approx(280)      # (3.3 - 0.5) / 10k
+    assert "U3 PA5" in h["pins"][0]["witness"]
+    assert "about 280 uA" in check_backfeed._module_msg(h)
+    assert facts["judged"] == ["J5"]
+
+
+@pytest.mark.parametrize("comps, nets, safe", [
+    ({"R9": "10k"}, _pull("/+3V3_SENS"), ()),            # on its own rail
+    ({"R9": "10k"}, _pull("/+3V3", "/PRSNT_N"), ("/PRSNT*",)),
+])
+def test_the_modules_own_rail_and_a_listed_net_are_quiet(
+        tmp_path, comps, nets, safe):
+    hits, facts = _cage(tmp_path, comps, nets, safe)
+    assert not hits and facts["judged"] == ["J5"] and not facts["small"]
+
+
+def test_a_large_pull_up_is_a_fact(tmp_path):
+    hits, facts = _cage(tmp_path, {"R9": "100k"}, _pull("/+3V3"))
+    assert not hits and facts["small"] == [
+        "J5 pin 2 (/MOD_RST): 28 uA from R9 pull-up"]
+
+
+def test_a_driven_line_is_followed_through_its_series_resistor(tmp_path):
+    (h,), _ = _cage(tmp_path, {"R9": "1k"}, [
+        ("/CS", ("U3", "12", "PA4", "bidirectional"),
+         ("R9", "1", "", "passive")),
+        ("/CS_J", ("R9", "2", "", "passive"), ("J5", "3", "", "passive")),
+        ("/CLK", ("U3", "13", "PA6", "output"), ("J5", "4", "", "passive"))])
+    assert [(p["net"], p["ua"]) for p in h["pins"]] == [
+        ("/CLK", float("inf")), ("/CS_J", pytest.approx(2800))]
+    msg = check_backfeed._module_msg(h)
+    assert "driven straight in" in msg and "about 2.8 mA" in msg
+
+
+def test_a_supply_that_is_never_off_alone_is_not_a_switched_one(tmp_path):
+    """J6 sits on +3V3 itself: nothing on the board is on without it."""
+    hits, facts = _cage(tmp_path, {"R9": "10k", "J6": "Conn_01x03"}, [
+        ("/+3V3", ("J6", "1", "", "passive"), ("R9", "2", "", "passive")),
+        ("/X", ("J6", "2", "", "passive"), ("R9", "1", "", "passive"))])
+    assert not hits and "J6" not in facts["judged"]
+
+
+def test_a_second_supply_that_stays_on_keeps_the_module_powered(tmp_path):
+    hits, facts = _cage(tmp_path, {"R9": "10k"}, [
+        *_pull("/+3V3"), ("/+3V3", ("J5", "5", "", "passive"))])
+    assert not hits and not facts["judged"]
+
+
+def test_a_usb_jack_and_a_programming_header_are_left_out(tmp_path):
+    assert not _cage(tmp_path, {"R9": "1.5k"}, _pull("/+3V3", "/USB_DP"),
+                     value="USB_A")[0]
+    assert not _cage(tmp_path, {"R9": "10k"}, _pull("/+3V3", "/SWDIO"))[0]
+
+
+def test_the_module_finding_reaches_the_report(tmp_path):
+    """check() end to end, with the exception stated in constraints."""
+    import importlib
+    sys.path.insert(0, str(REPO / "tests" / "golden" / "mutations"))
+    mod = importlib.import_module("backfeed_unpowered")
+    net, cons = tmp_path / "b.net", tmp_path / "constraints.json"
+    kind = "backfeed_unpowered"
+    for fault, safe, want in ((True, [], 1), (False, [], 0),
+                              (True, ["/MOD_RST"], 0)):
+        net.write_text(mod.netlist(fault), encoding="utf-8")
+        cons.write_text(json.dumps({"backfeed": {"safe_while_off": safe}}),
+                        encoding="utf-8")
+        viols, facts = check_backfeed.check(tmp_path / "b.kicad_pcb", net,
+                                            cons)
+        hits = [v for v in viols if v["kind"] == kind]
+        assert [(v["severity"], v["refs"]) for v in hits] == [
+            ("warning", ["J99", "R98"])] * want
+        assert facts["switched_connectors"] == ["J99"]
+
+
 def test_registered_in_verify_all():
     assert "check_backfeed" in {c["name"] for c in verify_all.load_checks()}
