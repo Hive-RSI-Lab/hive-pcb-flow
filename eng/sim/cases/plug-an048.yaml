@@ -1,0 +1,36 @@
+id: plug-an048
+calc: hotplug
+title: "Richtek: 12 V switched onto two 10 uF ceramics through 1.2 m of lead"
+doc: "Richtek AN048"
+url: https://www.richtek.com/Design%20Support/Technical%20Document/AN048?sc_lang=en
+schematic: "section 5, Figs 8 and 10"
+plot: "Fig 11, left"
+qualifies: >-
+  Scope picture of a low resistance MOSFET switching a live supply onto the capacitors alone.
+group: hold
+spec:
+  v: 12
+  l: 1.5e-6
+  r: 0.0125
+  c: 9e-6
+notes:
+  - >-
+    1.5 uH and 0.01 ohm are the note's own estimates for both leads and the connectors; 2.5 mohm is its 5 mohm ESR for each of two capacitors in parallel. The MOSFET and the supply are not in it.
+  - >-
+    c is the note's own 9 uF at 12 V for two GRM31CR61E106KA12, 10 uF 25 V X5R in 1206.
+  - >-
+    Each measurement has two rows: the capacitor held at c, and (`_c_nom`) shrinking from its nominal value as the voltage rises. Both were predicted before the plots were opened.
+rows:
+  - key: v_peak
+    kind: v_plug
+    metric: v_peak_v
+    blind: 23.436
+    defn: >-
+      Fig 11 left: the highest voltage of the ring at the capacitors, V
+  - key: v_peak_c_nom
+    kind: v_plug
+    with: {c_nom: 20e-6}
+    metric: v_peak_v
+    blind: 43.509
+    defn: >-
+      The same measurement, with the capacitor shrinking as it rings

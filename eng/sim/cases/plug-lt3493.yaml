@@ -1,0 +1,36 @@
+id: plug-lt3493
+calc: hotplug
+title: "Linear: 24 V plugged onto an LT3493 circuit through 6 ft of twisted pair"
+doc: "LT3493 data sheet"
+url: https://www.analog.com/media/en/technical-documentation/data-sheets/3493fb.pdf
+schematic: "p15 Fig 9"
+plot: "p15 Fig 9a"
+qualifies: >-
+  Scope picture of a switch closed onto an energised supply.
+group: hold
+spec:
+  v: 24
+  l: 1.1e-6
+  r: 0.308
+  c: 1.56e-6
+notes:
+  - >-
+    The inductance is not given: 0.6 uH/m, the calc's own default, over 1.83 m. 0.308 ohm is 3.66 m of 24 AWG at 84.2 mohm/m. The same as plug-lt1936.
+  - >-
+    c is the DC-bias value at the supply voltage from the generic curve of scripts/lib/mlcc.py, as the calc asks: no package or rating is given for the 2.2 uF, taken as 50 V in 1206, 71 % at 24 V.
+  - >-
+    Each measurement has two rows: the capacitor held at c, and (`_c_nom`) shrinking from its nominal value as the voltage rises. Both were predicted before the plots were opened.
+rows:
+  - key: v_ceramic
+    kind: v_plug
+    metric: v_peak_v
+    blind: 37.356
+    defn: >-
+      Fig 9a, 2.2 uF alone: the highest voltage of the ring at the pin, V
+  - key: v_ceramic_c_nom
+    kind: v_plug
+    with: {c_nom: 2.2e-6}
+    metric: v_peak_v
+    blind: 41.586
+    defn: >-
+      The same measurement, with the capacitor shrinking as it rings
