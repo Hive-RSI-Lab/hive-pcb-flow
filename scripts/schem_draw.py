@@ -266,6 +266,22 @@ THREE_PIN = {
     "npn": (_BJT + [_poly((1.27, -2.54), (0.2, -2.25), (0.75, -1.55), (1.27, -2.54), fill="outline")], ("B", "C", "E")),
     "pnp": (_BJT + [_poly((-1.0, -0.84), (0.05, -1.15), (-0.5, -1.85), (-1.0, -0.84), fill="outline")], ("B", "C", "E")),
 }
+# an opto-isolator: the LED on the left, what its light switches on the right, a box round both
+_OPTO_PINS = [(-7.62, 2.54, 0, 2.54), (-7.62, -2.54, 0, 2.54), (7.62, 2.54, 180, 2.54), (7.62, -2.54, 180, 2.54)]
+_OPTO = [_poly((-5.08, 3.81), (5.08, 3.81), (5.08, -3.81), (-5.08, -3.81), (-5.08, 3.81), w=0.254),
+         _poly((-5.08, 2.54), (-3.048, 2.54), (-3.048, 1.016), w=T), _poly((-3.048, -1.016), (-3.048, -2.54), (-5.08, -2.54), w=T),
+         _poly((-4.191, 1.016), (-1.905, 1.016), (-3.048, -1.016), (-4.191, 1.016), w=T),
+         _poly((-4.191, -1.016), (-1.905, -1.016), w=T),
+         *(_poly(*q, w=T) for y in (0.762, -0.508)
+           for q in (((-1.27, y), (0.254, y)), ((-0.254, y + 0.381), (0.254, y), (-0.254, y - 0.381))))]
+_LIT = {
+    "npn": [_poly((1.27, 1.651), (1.27, -1.651), w=0.4), _poly((1.27, 0.635), (3.048, 2.54), (5.08, 2.54), w=T),
+            _poly((1.27, -0.635), (3.048, -2.54), (5.08, -2.54), w=T),
+            _poly((3.048, -2.54), (2.05, -2.05), (2.65, -1.49), (3.048, -2.54), fill="outline")],
+    "switch": [_circle(3.302, 1.27, 0.381, w=T), _circle(3.302, -1.27, 0.381, w=T),
+               _poly((3.302, 1.651), (3.302, 2.54), (5.08, 2.54), w=T), _poly((3.302, -1.651), (3.302, -2.54), (5.08, -2.54), w=T),
+               _poly((3.13, -0.93), (1.778, 1.397), w=T)],
+}
 _PIN_ALIASES = {"G": ("G", "GATE"), "D": ("D", "DRAIN"), "S": ("S", "SOURCE"),
                 "B": ("B", "BASE"), "C": ("C", "COLLECTOR"), "E": ("E", "EMITTER")}
 _ANODE = ("A", "+", "ANODE", "P", "POS")
@@ -799,6 +815,42 @@ class Section:
         self._fields(pl, text)
         return pl
 
+    def opto(self, ref, at, led, out, kind="npn", pin=None, flip=False, text="above") -> Placed:
+        """An opto-isolator as its LED and what the LED's light switches on.
+
+        led="1 2" is the LED's anode and cathode. out="4 3" is the other side,
+        top pin first: a transistor's collector and emitter, or with
+        kind="switch" the two contacts of a light-driven relay (photo-MOS),
+        drawn open. Read them from the datasheet. The LED is on the left,
+        flip=True puts it on the right. at is where the anode lands, or the pin
+        named by pin=. For a chip with several channels call it again with the
+        same ref: each channel is a unit of its own. .start and .end are the
+        anode and the cathode."""
+        ends, far = led.split(), out.split()
+        if kind not in _LIT:
+            raise PlanError(f"{ref}: kind={kind!r}: use " + " or ".join(_LIT))
+        if len(ends) != 2:
+            raise PlanError(f"{ref}: led={led!r} isn't the LED's anode and cathode")
+        if len(far) != 2:
+            raise PlanError(f"{ref}: out={out!r} isn't two pins: "
+                            + ("the collector and the emitter" if kind == "npn" else "the switch's two contacts"))
+        asked = [*ends, *far]
+        sym, unit = self.plan.unit_with(self._sym(ref), asked)
+        free = {p.num: p for p in sym.pins if (ref, p.num) not in self.plan.used_pins}
+        lost = [n for n in asked if n not in free or asked.count(n) > 1]
+        if lost:
+            raise PlanError(f"{ref}: {', '.join(dict.fromkeys(lost))} isn't a free pin of it, or is named twice. "
+                            f"Free: {', '.join(free) or 'none'}")
+        pins = [(free[n], *base) for n, base in zip(asked, _OPTO_PINS)]
+        sh = Shape(_OPTO + _LIT[kind], pins, names=False)
+        mirror = "y" if flip else None
+        on = Placed(self, sym, unit, sh, (0.0, 0.0), 0, mirror, "opto")[pin if pin is not None else ends[0]]
+        at = pt(at)
+        pl = self._place(sym, unit, sh, ((at.x - on.x) * U, (at.y - on.y) * U), 0, mirror, "opto")
+        pl.start, pl.end = pl[ends[0]], pl[ends[1]]
+        self._fields(pl, text)
+        return pl
+
     def ic(self, ref, at, left="", right="", top="", bottom="", unit=None, w=None, h=None, pin=None,
            text=None, pitch=1.0, names=True, says=None) -> Placed:
         """Draw a part as a box with its pins where the plan says.
@@ -946,6 +998,8 @@ class Section:
             two |= {k: ((two[k][0][0], cy - 3.1, two[k][0][2]), (two[k][1][0], cy - 1.2, two[k][1][2])) for k in ("left", "right")}
         if pl.kind == "relay":              # clear of the pin numbers, which stand beside its body
             two |= {k: tuple((x, y + d, j) for x, y, j in two[k]) for k, d in (("above", -1.8), ("below", 1.8))}
+        if pl.kind == "opto":               # a long part name reaches past the box, over the pin numbers
+            two["above"] = tuple((x, y - 0.8, j) for x, y, j in two["above"])
         if side not in two:
             raise PlanError(f"text={side!r}: use " + ", ".join(two))
         val = pl.sym.value
