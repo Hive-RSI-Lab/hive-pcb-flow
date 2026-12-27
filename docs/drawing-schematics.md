@@ -21,9 +21,9 @@ geometry, not circuits, so use a plan for every board somebody will read.
    (`power.py` for `power.kicad_sch`).
 4. **Draw it elsewhere and look**: `--plan kicad/gen/drawing.py --out-dir OUT --png`
    writes a picture of each page and each section. Open every one. The lint finds
-   words on words, names on no wire, and wires through parts, pins and supply
-   symbols; only looking finds an odd shape, a
-   lonely part or a box that is mostly empty. `--only SHEET` draws one sheet.
+   words on words, names on no wire, wires through parts, pins and supply
+   symbols, and a wire so close along a word that the two print as one; only
+   looking finds an odd shape, a lonely part or a box that is mostly empty. `--only SHEET` draws one sheet.
 5. **Draw it in place**: the same command without `--out-dir`. It writes only when
    the netlist is identical and ERC is no worse. When it doesn't write, the report's
    `refused` and the terminal say what changed. Add `--png` and the pictures go to a

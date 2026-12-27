@@ -73,6 +73,7 @@ STRETCH = 12.0           # mm a box in a stack may grow to end level with its ne
 FLAG_ROW = 28            # grid units of power flags in a row, beside the title block
 WIDEN, DEEPEN = 0.85, 0.7   # a box grows to the edge of its row only when it nearly reaches it anyway
 PAD = 3.81               # inside a section box
+NEAR = 0.15              # a word closer than this to a wire's middle line prints joined to it
 TITLE_BLOCK = (111.76, 40.64)   # what KiCad's title block takes, bottom right
 PAGE = "@page of {}@"      # stands for a sheet's page number until every sheet is placed
 DIRS = {"left": (-1, 0), "right": (1, 0), "up": (0, -1), "down": (0, 1)}
@@ -2015,6 +2016,12 @@ class Plan:
 
         def hit(a, b, m=0.0):
             return min(a[2], b[2]) - max(a[0], b[0]) > m and min(a[3], b[3]) - max(a[1], b[1]) > m
+
+        def beside(b, w):
+            """The line w along the edge of the word b, so near that the two print as one."""
+            i = 0 if w[0] == w[2] else 1         # across the line, then along it
+            return (b[i] - NEAR < w[i] < b[i + 2] + NEAR
+                    and min(b[3 - i], w[3 - i]) - max(b[1 - i], w[1 - i]) > 0.09)
         for s in self.all_sections():
             touch = s._touch()
             for lb in s.labels:
@@ -2044,11 +2051,17 @@ class Plan:
                     if hit(b, (wb[0] - 0.05, wb[1] - 0.05, wb[2] + 0.05, wb[3] + 0.05), 0.09):
                         out.append(f"{s.key}: a wire runs through {w}")
                         break
+                    if beside(b, wb) and not (k == "name" and min(abs(wb[0] - b[0]), abs(wb[0] - b[2])) < 0.01):
+                        out.append(f"{s.key}: {w} touches a wire: leave a gap")
+                        break
                 for w2, b2 in leads:
                     if k == "name" and b2[0] == b2[2] and abs(b2[0] - b[0]) < 0.6:
                         continue                 # the upright pin this name starts on
                     if hit(b, (b2[0] - 0.05, b2[1] - 0.05, b2[2] + 0.05, b2[3] + 0.05), 0.09):
                         out.append(f"{s.key}: {w} is on {w2}")
+                        break
+                    if beside(b, b2):
+                        out.append(f"{s.key}: {w} touches {w2}: leave a gap")
                         break
             for k, w, b in words + [t for t in solid if t[0] == "power"]:
                 out += [f"{s.key}: {w} is on {w2}" for w2, b2 in nums if hit(b, b2, 0.25)]
