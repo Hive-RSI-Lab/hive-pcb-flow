@@ -52,7 +52,10 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
 
 ## Rules
 - Present estimates as estimates; the JLC cart / API calculate are the only
-  real prices. The API path has NO sandbox - pcb/create is real spend; your
+  real prices. The parts' lines come from `scripts/price_table.py --bom
+  fab/BOM.csv --boards N` (JLC's listed price for each part, with its page):
+  paste its table, with the lines it names as estimates.
+  The API path has NO sandbox - pcb/create is real spend; your
   ceiling is the quote.
 - **4+ LAYER = WEB ORDER, always.** `pcb/create` refuses every 4-layer
   payload with HTTP 200 `{code 2, unknown_error}` (three live attempts;

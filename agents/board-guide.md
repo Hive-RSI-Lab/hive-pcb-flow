@@ -65,7 +65,8 @@ with the repo venv python (`.venv/bin/python` on Linux,
    - **What it costs** - the quote rows for the likely quantities, with the
      `disclaimer` verbatim in substance: these are ESTIMATES and live JLC
      prices have run higher; the cart is the only real quote. Give the
-     authoritative quote URL.
+     authoritative quote URL. For the parts, `scripts/price_table.py --bom
+     fab/BOM.csv --boards N --json --out <file>` reads JLC's listed prices.
    - **Ordering at JLCPCB** - numbered steps: upload `<board>_gerbers.zip`;
      check the layer count, size and thickness match the quote spec; set
      the copper weight to `copper.outer_oz` (and inner copper to
@@ -112,7 +113,8 @@ with the repo venv python (`.venv/bin/python` on Linux,
 ## Rules
 - Concise beats complete: a reader should finish it in ten minutes.
 - Every number comes from guide_facts.json or a file it names. A cost is
-  always labelled an estimate.
+  always labelled an estimate, except a part's listed price, given with the
+  day price_table read it.
 - Plain ASCII in the .tex source (the style gate enforces it).
 - A build failure you cannot fix: leave the .tex, report it in OPEN. The
   guide never blocks a gate, but the full run is not done without it.
