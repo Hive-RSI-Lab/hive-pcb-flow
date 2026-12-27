@@ -191,6 +191,10 @@ _TRI = _poly((-1.27, 1.27), (1.27, 1.27), (0, -1.27), (-1.27, 1.27), w=T)     # 
 _RAYS = [_poly((1.6, 0.6), (2.9, -0.4), w=0), _poly((2.4, -0.35), (2.9, -0.4), (2.75, 0.1), w=0),
          _poly((1.6, -0.5), (2.9, -1.5), w=0), _poly((2.4, -1.45), (2.9, -1.5), (2.75, -1.0), w=0)]
 
+_LIGHT_IN = [_poly(*((x, y + d) for x, y in q), w=0) for d in (0, -1.143)
+             for q in (((-3.429, 1.397), (-1.905, 0.508)), ((-2.413, 0.508), (-1.905, 0.508), (-2.159, 0.948)))]
+# a small "-t" at a thermistor's side: its resistance falls as it warms
+
 
 def _bar(*extra):
     return [_TRI, _poly((-1.27, -1.27), (1.27, -1.27), w=T), *extra]
@@ -208,6 +212,9 @@ TWO_PIN = {
               _poly((0, 2.54), (0, -2.54))], 2.54),
     "varistor": ([_poly((-0.762, 2.54), (0.762, 2.54), (0.762, -2.54), (-0.762, -2.54), (-0.762, 2.54), w=T),
                   _poly((-1.778, 2.54), (-1.778, 1.778), (1.778, -1.778), w=T)], 2.54),
+    "ntc": ([_zigzag(), _poly((-2.032, -2.54), (-2.032, -1.778), (2.032, 1.778), w=T)], 2.54),
+    "photo": ([_poly((-1.27, 1.905), (-1.27, -1.905), w=0.4), _poly((-1.27, 0.635), (0, 2.54), w=T), _poly((-1.27, -0.635), (0, -2.54), w=T),
+               _poly((0, -2.54), (-0.873, -1.864), (-0.249, -1.448), (0, -2.54), fill="outline"), *_LIGHT_IN], 2.54),
     "d": (_bar(), 1.27),
     "led": (_bar(*_RAYS), 1.27),
     "zener": (_bar(_poly((-1.27, -1.27), (-1.27, -0.762), w=T), _poly((1.27, -1.27), (1.27, -1.778), w=T)), 1.27),
@@ -307,6 +314,15 @@ def _pair(kind, common):
     ends = _PAIR[:2] if kind == "tvs" else _PAIR       # a tvs reaches both its pins, so it needs no leads
     return ends + [g for y0 in (2.54, -2.54) for g in _moved(TWO_PIN[kind][0], lambda x, y, y0=y0: (-turn * y, y0 + x))]
 
+
+# a bridge rectifier: two legs of two diodes, every arrow up to the + rail. The top AC pin
+# meets the left leg, the lower one passes it (no dot) and meets the right leg
+_BRIDGE_PINS = [(-7.62, 2.54, 0, 2.54), (-7.62, -2.54, 0, 2.54), (7.62, 7.62, 180, 2.54), (7.62, -7.62, 180, 2.54)]
+_BRIDGE = [_poly((-2.54, 7.62), (5.08, 7.62), w=T), _poly((-2.54, -7.62), (5.08, -7.62), w=T),
+           _poly((-5.08, 2.54), (-2.54, 2.54), w=T), _poly((-5.08, -2.54), (2.54, -2.54), w=T),
+           *(_circle(x, y, 0.254, w=T, fill="outline") for x, y in ((-2.54, 2.54), (2.54, -2.54), (2.54, 7.62), (2.54, -7.62))),
+           *(_poly((x, a), (x, b), w=T) for x in (-2.54, 2.54) for a, b in ((7.62, 6.35), (3.81, -3.81), (-6.35, -7.62))),
+           *(g for x in (-2.54, 2.54) for y in (5.08, -5.08) for g in _moved(_bar(), lambda a, b, x=x, y=y: (x + a, y - b)))]
 
 _CORE = 0.381            # a transformer's core: two lines, this far either side of its middle
 
@@ -610,6 +626,8 @@ class Section:
         kind="clamp" is a dual diode between two rails, kind="shunt" an adjustable
         shunt reference: pins="3 2 1" gives the middle (or REF), the top cathode,
         the bottom anode. A wire can pass straight through a clamp's middle.
+        kind="photo" is a light sensor with two pins, a transistor that light
+        turns on: collector first. kind="ntc" is a thermistor.
         kind="spdt" is a changeover switch, slider on the left (flip=True: right):
         pins="2 1 3" gives the slider, the contact it is drawn on, the other one.
         Pins of its metal case come out at the bottom.
@@ -695,7 +713,7 @@ class Section:
         elif at.net is not None:
             raise PlanError(f"{sym.ref} isn't on {at.net.name()}: it joins "
                             f"{' and '.join(n.name() if n else 'nothing' for n in nets)}")
-        elif kind in ("r", "c", "l", "fb", "fuse", "sw", "jumper", "cp", "varistor") and all(nets):
+        elif kind in ("r", "c", "l", "fb", "fuse", "sw", "jumper", "cp", "varistor", "ntc") and all(nets):
             down = dir in ("down", "right")
             low = [n.low for n in nets]
             rail = [n.rail and not n.low for n in nets]
@@ -908,6 +926,24 @@ class Section:
         pins = [(free[n], *base) for n, base in zip([*own, *one], _PAIR_PINS)]
         return self._put_own(ref, at, Shape(_pair(kind, common), pins, names=False), sym, unit, pin or own[0], flip,
                              text, "pair", (own[0], one[0]))
+
+    def bridge(self, ref, at, ac, dc, pin=None, flip=False, text="above") -> Placed:
+        """A bridge rectifier in one case, as its four diodes.
+
+        ac="1 2" is the two AC pins, top one first; dc="3 4" is the plus and
+        then the minus. Read them from the datasheet. The AC pins are on the
+        left, 2 apart, and the DC pins on the right, 6 apart; flip=True swaps
+        the sides. at is where the first AC pin lands, or the pin named by
+        pin=. .start and .end are the plus and the minus."""
+        inn, out = ac.split(), dc.split()
+        if len(inn) != 2 or len(out) != 2:
+            raise PlanError(f"{ref}: ac={ac!r}, dc={dc!r}: give the two AC pins, then the plus and the minus")
+        sym, unit, free = self._take(ref, [*inn, *out])
+        for n, wrong, role in ((out[0], "-", "plus"), (out[1], "+", "minus")):
+            if plain(free[n].name) == wrong:
+                raise PlanError(f"{ref} pin {n} is called {plain(free[n].name)}, so it isn't the {role}")
+        pins = [(free[n], *base) for n, base in zip([*inn, *out], _BRIDGE_PINS)]
+        return self._put_own(ref, at, Shape(_BRIDGE, pins, names=False), sym, unit, pin or inn[0], flip, text, "bridge", out)
 
     def coils(self, ref, at, left="", right="", across="", dots="", free="", core=True, pitch=2, pin=None,
               flip=False, text="above") -> Placed:
@@ -1142,7 +1178,7 @@ class Section:
             two |= {k: ((two[k][0][0], cy - 3.1, two[k][0][2]), (two[k][1][0], cy - 1.2, two[k][1][2])) for k in ("left", "right")}
         if pl.kind == "relay":              # clear of the pin numbers, which stand beside its body
             two |= {k: tuple((x, y + d, j) for x, y, j in two[k]) for k, d in (("above", -1.8), ("below", 1.8))}
-        if pl.kind == "coils":              # its top line is a pin's, with the number standing on it
+        if pl.kind in ("coils", "bridge"):              # its top line is a pin's, with the number standing on it
             two["above"] = tuple((x, y - 1.8, j) for x, y, j in two["above"])
         if pl.kind in ("opto", "pair"):     # a long part name reaches past the box, over the pin numbers
             two["above"] = tuple((x, y - 0.8, j) for x, y, j in two["above"])
@@ -1749,6 +1785,13 @@ def two_ends(sym, kind, anode=None):
         if a is None or k is None:
             raise PlanError(f"{sym.ref} has no pin {anode} for anode=: it has {', '.join(p.num for p in ps)}")
         return a, k
+    if kind == "photo":
+        by = {plain(p.name).upper(): p for p in ps}
+        c, e = (next((by[n] for n in _PIN_ALIASES[k] if n in by), None) for k in "CE")
+        if c is None or e is None:
+            raise PlanError(f"{sym.ref}: can't tell its collector from its emitter ({', '.join(by)}): read which it is "
+                            "in the datasheet and give the collector's number as anode=")
+        return c, e
     if kind in ("d", "led", "zener", "schottky", "tvs", "cp"):
         up = [plain(p.name).upper() for p in ps]
         a = next((p for p, n in zip(ps, up) if n in _ANODE), None)
@@ -1780,6 +1823,10 @@ def guess_kind(sym, n=None) -> str:
         table = {"R": "r", "C": "c", "L": "l", "FB": "fb", "F": "fuse", "D": "d", "LED": "led", "Y": "xtal", "X": "xtal",
                  "SW": "sw", "S": "sw", "JP": "jumper", "RT": "r", "RV": "varistor", "RS": "r", "TVS": "tvs", "Z": "zener"}
         k = table.get(pre, "ic")
+        if pre in ("Q", "T") and names in ({"C", "E"}, {"COLLECTOR", "EMITTER"}):      # no base: light turns it on
+            return "photo"
+        if pre == "TH" and "PTC" not in words:
+            return "ntc"
         if pre == "RV" and re.search(r"POT|TRIM", words):       # a trimmer wired as a resistor
             return "r"
         if k == "d":
@@ -1876,12 +1923,14 @@ class Plan:
         return None
 
     def symbol_for(self, sym) -> str:
-        """How to draw a diode, switch or transistor that ic() made a plain box."""
+        """How to draw a diode, switch, transistor or thermistor that ic() made a plain box."""
         if self.crystal_ends(sym):
             return "draw it with put()"
-        if not re.match(r"(Q|D|SW|S|LED)\d", sym.ref.upper()):
-            return ""
         names = [plain(p.name).upper().rstrip("0123456789") for p in sym.pins]
+        if len(names) == 4 and {"+", "-"} < set(names) and set(names) <= {"+", "-", "~", "AC"}:
+            return "draw it with bridge()"
+        if not re.match(r"(Q|D|SW|S|LED|TH)\d", sym.ref.upper()):
+            return ""
         kind = guess_kind(sym, len(sym.pins) - self.spare(sym))
         for trio in ("GDS", "BCE"):
             if len(names) == 6 and all(names.count(c) == 2 for c in trio):

@@ -761,6 +761,68 @@ def test_a_surge_pair_is_two_two_way_diodes_whatever_its_pins_are_called(tmp_pat
     assert {(2.54, 2.54), (2.54, -2.54)} <= _corners(k)   # the bar the two share, which pin 3 meets
 
 
+_BRIDGE = {"BR9": ("Connector_Generic:Conn_01x04", "DF10S", {"1": "+3V3", "2": "GND", "3": "HI", "4": "LOW"})}
+
+
+@pytest.mark.parametrize("flip", (False, True))
+def test_a_bridge_is_four_diodes_that_point_at_the_plus_rail(tmp_path, flip):
+    plan = _spares(tmp_path, f"""    b = s.bridge("BR9", (0, 0), ac="3 4", dc="1 2", flip={flip})
+    s.label(b["3"], "{'right' if flip else 'left'}")
+    s.label(b["4"], "{'right' if flip else 'left'}")
+""", **_BRIDGE)
+    b = plan.sections["x"].parts[0]
+    assert (b["3"].x, b["3"].y) == (0, 0) and (b.start, b.end) == (b["1"], b["2"])
+    assert b["1"].y < b["3"].y < b["4"].y < b["2"].y and (b["1"].x < b["3"].x) == flip
+    arrows = [g[1] for g in b.shape.graphics if g[0] == "poly" and len(g[1]) == 4 and g[1][0] == g[1][-1]]
+    tips = [next(q for q in a[:3] if sum(abs(q[1] - r[1]) < 0.01 for r in a[:3]) == 1) for a in arrows]
+    assert len(tips) == 4 and all(t[1] == max(q[1] for q in a) for t, a in zip(tips, arrows))      # library y runs up
+    assert {(-5.08, 2.54), (-5.08, -2.54), (5.08, 7.62), (5.08, -7.62)} <= _corners(b)             # every pin meets a line
+    dots = {g[1] for g in b.shape.graphics if g[0] == "circle"}
+    assert (-2.54, 2.54) in dots and (2.54, -2.54) in dots and (-2.54, -2.54) not in dots          # the lower AC pin only passes the left leg
+    assert not [m for m in plan.lint() if "BR9" in m]
+
+
+@pytest.mark.parametrize("call, says", [
+    ('ac="3", dc="1 2"', "give the two AC pins, then the plus and the minus"),
+    ('ac="3 4", dc="1"', "give the two AC pins, then the plus and the minus"),
+    ('ac="3 4", dc="1 4"', "4 isn't a free pin of it, or is named twice"),
+])
+def test_a_bridge_says_what_is_wrong_with_its_pins(tmp_path, call, says):
+    with pytest.raises(sd.PlanError, match=says):
+        _spares(tmp_path, f'    s.bridge("BR9", (0, 0), {call})\n', **_BRIDGE)
+
+
+def test_a_bridge_goes_by_the_names_of_its_pins(tmp_path):
+    path = _named(tmp_path, "BR9", "DF10S", ["+", "-", "AC", "AC"], _BRIDGE["BR9"][2])
+    body = "def draw(p):\n    s = p.section('x', '1  Bridge')\n    s.%s\n"
+    with pytest.raises(sd.PlanError, match="pin 2 is called -, so it isn't the plus"):
+        sd.load(path, _plan(tmp_path, body % "bridge('BR9', (0, 0), ac='3 4', dc='2 1')"))
+    boxed = sd.load(path, _plan(tmp_path, body % "ic('BR9', (0, 0), left='3 4', right='1 2')"))
+    assert any("BR9 is a plain box: draw it with bridge()" in m for m in boxed.lint())
+
+
+def test_a_light_sensor_is_a_transistor_without_a_base(tmp_path):
+    nets = {"1": "+3V3", "2": "SNS"}
+    path = _named(tmp_path, "Q9", "ALS-PT19", ["C", "E"], nets)
+    body = "def draw(p):\n    s = p.section('x', '1  Light')\n    s.%s\n"
+    k = sd.load(path, _plan(tmp_path, body % "put('Q9', (0, 0))")).sections["x"].parts[0]
+    assert k.kind == "photo" and k.start is k["1"] and k["1"].y < k["2"].y
+    assert {(0, 2.54), (0, -2.54)} <= _corners(k)
+    boxed = sd.load(path, _plan(tmp_path, body % "ic('Q9', (0, 0), top='1', bottom='2')"))
+    assert any("Q9 is a plain box: draw it with put()" in m for m in boxed.lint())
+    bare = {"Q9": ("Device:R", "ALS", nets)}
+    with pytest.raises(sd.PlanError, match="can't tell its collector from its emitter"):
+        _spares(tmp_path, '    s.put("Q9", (0, 0), kind="photo")\n', **bare)
+    k = _spares(tmp_path, '    s.put("Q9", (0, 0), kind="photo", anode="2")\n', **bare).sections["x"].parts[0]
+    assert k.start is k["2"]
+
+
+def test_a_thermistor_has_a_symbol_of_its_own(tmp_path):
+    k = _spares(tmp_path, '    s.put("TH9", (0, 0), "right")\n',
+                TH9=("Device:R", "5D-11", {"1": "HI", "2": "SNS"})).sections["x"].parts[0]
+    assert k.kind == "ntc" and k.start is k["1"]
+
+
 _COILS = {"T9": ("Connector_Generic:Conn_01x08", "750314727", {"1": "+3V3", "3": "DRV", "4": "GND", "5": "HI", "6": "SNS", "7": "LOW"})}
 
 
