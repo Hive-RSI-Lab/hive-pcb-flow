@@ -299,12 +299,13 @@ def _moved(graphics, to):
 _PAIR_PINS = [(-5.08, 2.54, 0, 2.54), (-5.08, -2.54, 0, 2.54), (5.08, 0, 180, 2.54)]
 _PAIR = [_poly((2.54, 2.54), (2.54, -2.54), w=T), _circle(2.54, 0, 0.254, w=T, fill="outline"),
          *(_poly((a, y), (b, y), w=T) for y in (2.54, -2.54) for a, b in ((-2.54, -1.27), (1.27, 2.54)))]
-_PAIR_KINDS = ("d", "schottky", "zener")
+_PAIR_KINDS = ("d", "schottky", "zener", "tvs")      # tvs: two-way surge diodes, which have no cathode
 
 
 def _pair(kind, common):
     turn = 1 if common == "cathode" else -1       # which way the arrows point
-    return _PAIR + [g for y0 in (2.54, -2.54) for g in _moved(TWO_PIN[kind][0], lambda x, y, y0=y0: (-turn * y, y0 + x))]
+    ends = _PAIR[:2] if kind == "tvs" else _PAIR       # a tvs reaches both its pins, so it needs no leads
+    return ends + [g for y0 in (2.54, -2.54) for g in _moved(TWO_PIN[kind][0], lambda x, y, y0=y0: (-turn * y, y0 + x))]
 
 
 _CORE = 0.381            # a transformer's core: two lines, this far either side of its middle
@@ -886,6 +887,8 @@ class Section:
         ends="1 2" is each diode's own pin, top one first; joined="3" is the
         pin they share, which common= says is the cathode or the anode. Read
         them from the datasheet. kind="schottky" or "zener" draws that sort.
+        kind="tvs" is two two-way surge diodes, like a PESD5V0S2BT: those have
+        no cathode, so common= says nothing.
         The shared pin is on the right, flip=True puts it on the left. at is
         where the first of ends lands, or the pin named by pin=. .start is the
         first of ends and .end the shared pin. Two diodes in a row between two
@@ -898,7 +901,7 @@ class Section:
         if kind not in _PAIR_KINDS:
             raise PlanError(f"{ref}: kind={kind!r}: use " + ", ".join(_PAIR_KINDS))
         sym, unit, free = self._take(ref, [*own, *one])
-        for n, role in [(own[0], common == "anode"), (own[1], common == "anode"), (one[0], common == "cathode")]:
+        for n, role in [] if kind == "tvs" else [(own[0], common == "anode"), (own[1], common == "anode"), (one[0], common == "cathode")]:
             name = plain(free[n].name).upper().rstrip("0123456789")
             if name in (_ANODE if role else _CATHODE):       # role: this pin is a cathode
                 raise PlanError(f"{ref} pin {n} is called {plain(free[n].name)}, so it isn't the {'cathode' if role else 'anode'}")
