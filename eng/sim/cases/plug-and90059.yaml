@@ -13,7 +13,6 @@ spec:
   l: 500e-9
   r: 0.12
   c: 0.77e-6
-  c_nom: 1e-6
 notes:
   - >-
     500 nH and 0.12 ohm are the note's own measured figures for supply and cable.
@@ -21,10 +20,27 @@ notes:
     c is the DC-bias value at the supply voltage from the generic curve of scripts/lib/mlcc.py, as the calc asks: FK20X7R1H105K, a leaded 1 uF 50 V X7R taken as a 1206 body, 77 % at 30 V.
   - >-
     The note's text says the lab matched its own sum, and gives that sum's 54 V for 0.1 ohm and a full 1 uF; the lab figure itself was not in the text.
+  - >-
+    Each measurement has two rows: the capacitor held at c, and (`_c_nom`) shrinking from its nominal value as the voltage rises. Both were predicted before the plots were opened.
 rows:
   - key: v_peak
     kind: v_plug
     metric: v_peak_v
+    err: -0.0050486
     blind: 53.727
     defn: >-
       Fig 8: the highest voltage across the capacitor, V
+    meas: 54.0
+    read: "+-0.5, the scope's own Max"
+  - key: v_peak_c_nom
+    kind: v_plug
+    with: {c_nom: 1e-6}
+    metric: v_peak_v
+    err: 0.13921
+    blind: 61.517
+    defn: >-
+      The same measurement, with the capacitor shrinking as it rings
+    meas: 54.0
+    read: "+-0.5, the scope's own Max"
+    cause: >-
+      With the capacitor shrinking as it rings the peak reads high: the real circuit loses more energy each cycle than the resistance given here takes. The source, the switch or contact and the ceramic itself are not in the document's figures, and nothing was fitted to them.

@@ -257,6 +257,31 @@ def test_hotplug_bulk_leg_is_parallel_not_series():
     assert r["v_peak_v"] == approx(7.597, rel=2e-3)
 
 
+def test_hotplug_ceramic_that_shrinks_rings_past_twice_the_supply():
+    # TI SLLY019 Fig 3: 18 V through 1.5 uH onto a 1 uF 50 V part, 56.3 V
+    base = dict(v=18.0, c=0.545e-6, l=1.5e-6, r=0.042)
+    held = calcs.run("hotplug", dict(base, v_abs_max=50))
+    real = calcs.run("hotplug", dict(base, v_abs_max=50, c_nom=1e-6))
+    assert held["v_peak_v"] < 36 and held["headroom_v"] > 0
+    assert real["v_peak_v"] == approx(56.3, rel=0.03)
+    assert real["headroom_v"] < 0
+    # the small-signal ring is that of c either way
+    assert real["f_ring_hz"] == held["f_ring_hz"]
+    # without loss the energy fixes the peak: with C = c0 / (1 + (u/h)^2),
+    # (h^2 / 2) ln(1 + (p/h)^2) = v h atan(p/h)
+    h = 18 / math.sqrt(1 / 0.545 - 1)
+    p = calcs.run("hotplug", dict(base, r=0.0, c_nom=1e-6))["v_peak_v"]
+    assert h * h / 2 * math.log(1 + (p / h) ** 2) == approx(
+        18 * h * math.atan(p / h), rel=1e-4)
+    # a capacitor that keeps its value gives the closed form's answer
+    same = calcs.run("hotplug", dict(base, c_nom=0.545e-6))
+    assert same["v_peak_v"] == held["v_peak_v"]
+    near = calcs.run("hotplug", dict(base, c_nom=0.545001e-6))
+    assert near["v_peak_v"] == approx(held["v_peak_v"], rel=1e-3)
+    with pytest.raises(ValueError):
+        calcs.run("hotplug", dict(base, c_nom=0.5e-6))
+
+
 def test_hotplug_bulk_inputs_go_together():
     with pytest.raises(ValueError):
         calcs.run("hotplug", dict(v=5.0, c=10e-6, c_bulk=100e-6))

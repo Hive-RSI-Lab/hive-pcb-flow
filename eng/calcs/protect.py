@@ -136,11 +136,13 @@ def hotplug(v, c, l=HOTPLUG_CABLE_L, r=HOTPLUG_CABLE_R, esr=0.0,
     1 the input rings to v (1 + exp(-pi zeta / sqrt(1 - zeta^2))), up to
     twice the source voltage for a capacitor that keeps its value. An X5R or
     X7R does not: it shrinks as the ring lifts it, and the ring goes higher
-    (TI SLLY019 measured three times the source). Give c_nom, its value at
-    0 V, beside c: the peak is then solved in time with
+    (TI SLLY019 measured three times the source). Always give c_nom, its
+    value at 0 V, beside c: the peak is then solved in time with
     C(u) = c_nom / (1 + (u / v_half)^2) through both values; zeta and the
-    ring frequency stay those of c. c is the ceramic's DC-bias value at v and esr
-    the ceramic's OWN ESR (milliohms); a bulk capacitor beside it is not
+    ring frequency stay those of c. Without c_nom the peak read up to 37 %
+    low on ten published plots, with it 17 % low at worst and often high
+    (eng/sim/MEASURED.md). c is the ceramic's DC-bias value at v and esr the
+    ceramic's OWN ESR (milliohms); a bulk capacitor beside it is not
     esr: give it as c_bulk with its ESR esr_bulk, and the peak is then
     solved in time for the cable, the ceramic and the bulk leg together.
     headroom_v >= 0 against the pin's abs-max is a pass. r_damp_ohm is a

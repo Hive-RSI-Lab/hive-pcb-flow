@@ -13,7 +13,6 @@ spec:
   l: 1e-6
   r: 0.1
   c: 10.4e-6
-  c_nom: 22e-6
 notes:
   - >-
     The series resistance is not given: 0.1 ohm, the calc's own default.
@@ -24,43 +23,135 @@ notes:
   - >-
     The agent that made the case knew the note's 57 V from memory, so that row is
     marked seen as well.
+  - >-
+    Each measurement has two rows: the capacitor held at c, and (`_c_nom`) shrinking from its nominal value as the voltage rises. Both were predicted before the plots were opened.
 rows:
   - key: v_10u_1uh
     kind: v_plug
-    with: {c: 6.6e-6, c_nom: 10e-6}
+    with: {c: 6.6e-6}
     metric: v_peak_v
+    err: -0.3011
     seen: true
     blind: null
     defn: >-
       Table 1, 10 uF and 1 uH: VIN peak, V
+    meas: 57.2
+    read: "+-0.5, the note's table"
+    cause: >-
+      The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher: this peak is above twice the supply, which no fixed capacitor can reach even without loss. The `_c_nom` row has the shrinking. Not blind: the agent knew the value.
+  - key: v_10u_1uh_c_nom
+    kind: v_plug
+    with: {c: 6.6e-6, c_nom: 10e-6}
+    metric: v_peak_v
+    err: -0.16933
+    seen: true
+    blind: null
+    defn: >-
+      The same measurement, with the capacitor shrinking as it rings
+    meas: 57.2
+    read: "+-0.5, the note's table"
+    cause: >-
+      Package, rating and resistance are not given: the capacitor may shrink faster than the generic curve taken here, and the resistance may be under 0.1 ohm. Not blind: the agent knew the value.
   - key: v_22u_1uh
     kind: v_plug
     metric: v_peak_v
+    err: -0.064277
     seen: true
     blind: null
     defn: >-
       Table 1, 22 uF and 1 uH: VIN peak, V
+    meas: 41
+    read: "+-0.5, the note's table"
+    cause: >-
+      Not blind: the document's text gives the value.
+  - key: v_22u_1uh_c_nom
+    kind: v_plug
+    with: {c_nom: 22e-6}
+    metric: v_peak_v
+    err: 0.23637
+    seen: true
+    blind: null
+    defn: >-
+      The same measurement, with the capacitor shrinking as it rings
+    meas: 41
+    read: "+-0.5, the note's table"
+    cause: >-
+      With the capacitor shrinking as it rings the peak reads high: the real circuit loses more energy each cycle than the resistance given here takes. The source, the switch or contact and the ceramic itself are not in the document's figures, and nothing was fitted to them. Not blind: the document's text gives the value.
   - key: v_22u_10uh
     kind: v_plug
     with: {l: 10e-6}
     metric: v_peak_v
+    err: 0.083983
     seen: true
     blind: null
     defn: >-
       Table 1, 22 uF and 10 uH: VIN peak, V
+    meas: 41
+    read: "+-0.5, the note's table"
+    cause: >-
+      Not blind: the document's text gives the value.
+  - key: v_22u_10uh_c_nom
+    kind: v_plug
+    with: {l: 10e-6, c_nom: 22e-6}
+    metric: v_peak_v
+    err: 0.76102
+    seen: true
+    blind: null
+    defn: >-
+      The same measurement, with the capacitor shrinking as it rings
+    meas: 41
+    read: "+-0.5, the note's table"
+    cause: >-
+      Far too high. The note says a MOSFET in this converter broke down and cut the peak at 50 V in the trace beside it, and that an inductor may saturate; it doesn't say which happened here. Not blind: the document's text gives the value.
   - key: v_rc_leg
     kind: v_plug
     with: {c_bulk: 10.4e-6, esr_bulk: 0.5}
     metric: v_peak_v
+    err: 0.035398
     seen: true
     blind: null
     defn: >-
       Table 3, a second 22 uF with 0.5 ohm in series beside it: VIN peak, V
+    meas: 30
+    read: "+-0.5, the note's table"
+    cause: >-
+      Not blind: the document's text gives the value.
+  - key: v_rc_leg_c_nom
+    kind: v_plug
+    with: {c_bulk: 10.4e-6, esr_bulk: 0.5, c_nom: 22e-6}
+    metric: v_peak_v
+    err: 0.16148
+    seen: true
+    blind: null
+    defn: >-
+      The same measurement, with the capacitor shrinking as it rings
+    meas: 30
+    read: "+-0.5, the note's table"
+    cause: >-
+      With the capacitor shrinking as it rings the peak reads high: the real circuit loses more energy each cycle than the resistance given here takes. The source, the switch or contact and the ceramic itself are not in the document's figures, and nothing was fitted to them. Not blind: the document's text gives the value.
   - key: v_electrolytic
     kind: v_plug
     with: {c_bulk: 47e-6, esr_bulk: 0.44}
     metric: v_peak_v
+    err: 0.022468
     seen: true
     blind: null
     defn: >-
       Table 3, a 47 uF electrolytic of 0.44 ohm beside it: VIN peak, V
+    meas: 25
+    read: "+-0.5, the note's table"
+    cause: >-
+      Not blind: the document's text gives the value.
+  - key: v_electrolytic_c_nom
+    kind: v_plug
+    with: {c_bulk: 47e-6, esr_bulk: 0.44, c_nom: 22e-6}
+    metric: v_peak_v
+    err: 0.1237
+    seen: true
+    blind: null
+    defn: >-
+      The same measurement, with the capacitor shrinking as it rings
+    meas: 25
+    read: "+-0.5, the note's table"
+    cause: >-
+      With the capacitor shrinking as it rings the peak reads high: the real circuit loses more energy each cycle than the resistance given here takes. The source, the switch or contact and the ceramic itself are not in the document's figures, and nothing was fitted to them. Not blind: the document's text gives the value.

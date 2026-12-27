@@ -13,25 +13,59 @@ spec:
   l: 1.5e-6
   r: 0.042
   c: 1e-6
-  c_nom: 1e-6
 notes:
   - >-
     1.5 uH is the paper's own figure for its 1 m of 18 AWG; 0.042 ohm is two conductors of 21 mohm/m.
   - >-
     c is the DC-bias value at the supply voltage from the generic curve of scripts/lib/mlcc.py, as the calc asks: the paper says the first part falls to nearly 10 % while it rings, which is a 1 uF 50 V part in 0603 on that curve (54 % at 18 V); the second keeps about 80 % at its peak, 95 % at 18 V.
+  - >-
+    Each measurement has two rows: the capacitor held at c, and (`_c_nom`) shrinking from its nominal value as the voltage rises. Both were predicted before the plots were opened.
 rows:
   - key: v_50v_part
     kind: v_plug
     with: {c: 0.545e-6}
     metric: v_peak_v
+    err: -0.37315
     seen: true
     blind: null
     defn: >-
       Fig 3, the 50 V part: the highest voltage across the capacitor, V
+    meas: 56.31
+    read: "+-0.1, the scope's own Max"
+    cause: >-
+      The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher: this peak is above twice the supply, which no fixed capacitor can reach even without loss. The `_c_nom` row has the shrinking. Not blind: the document's text gives the value.
+  - key: v_50v_part_c_nom
+    kind: v_plug
+    with: {c: 0.545e-6, c_nom: 1e-6}
+    metric: v_peak_v
+    err: -0.013846
+    seen: true
+    blind: null
+    defn: >-
+      The same measurement, with the capacitor shrinking as it rings
+    meas: 56.31
+    read: "+-0.1, the scope's own Max"
+    cause: >-
+      Not blind: the document's text gives the value.
   - key: v_better_part
     kind: v_plug
     with: {c: 0.947e-6}
     metric: v_peak_v
+    err: 0.073787
     blind: 35.081
     defn: >-
       Fig 4, the part that keeps its capacitance: the same, V
+    meas: 32.67
+    read: "+-0.1, the scope's own Max"
+  - key: v_better_part_c_nom
+    kind: v_plug
+    with: {c: 0.947e-6, c_nom: 1e-6}
+    metric: v_peak_v
+    err: 0.11134
+    blind: 36.307
+    defn: >-
+      The same measurement, with the capacitor shrinking as it rings
+    meas: 32.67
+    read: "+-0.1, the scope's own Max"
+    cause: >-
+      With the capacitor shrinking as it rings the peak reads high: the real circuit loses more energy each cycle than the resistance given here takes. The source, the switch or contact and the ceramic itself are not in the document's figures, and nothing was fitted to them.
