@@ -8,8 +8,9 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts" / "lib")]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts" / "lib"), str(ROOT / "tests")]
 
+import _stopped_fill  # noqa: E402
 import order_quote  # noqa: E402
 
 PRICING = yaml.safe_load((ROOT / "reference" / "jlc_pricing.yaml").read_text("utf-8"))
@@ -118,6 +119,47 @@ def test_pofv_price_by_layer_count():
     with pytest.raises(ValueError):
         order_quote.pcb_cost(PRICING, 2, 5, 50, 50, "ENIG", "green", via_fill="epoxy")
     assert order_quote.pcb_cost(PRICING, 4, 5, 50, 50, "ENIG", "green", via_fill="epoxy")["via_fill"] == 17.33
+
+
+def four_layers(tmp_path):
+    f = board(tmp_path)
+    t = f.read_text()
+    assert t.count('(31 "B.Cu" signal)') == 1
+    f.write_text(t.replace('(31 "B.Cu" signal)', '(1 "In1.Cu" signal) (2 "In2.Cu" signal) (31 "B.Cu" signal)'))
+    return f
+
+
+def test_stopped_fill_names_the_day_and_the_pages_own_words():
+    t = _stopped_fill.table((2, 4))
+    msg = order_quote.via_fill_stopped(t, 4)
+    assert "4-layer" in msg and "2026-12-27" in msg and _stopped_fill.SAYS in msg
+    # a layer count still sold, another material, and a table with no stop
+    assert order_quote.via_fill_stopped(t, 6) is None
+    assert order_quote.via_fill_stopped(t, 4, "flex") is None
+    assert order_quote.via_fill_stopped(_stopped_fill.table(()), 4) is None
+
+
+@pytest.mark.parametrize("fills,layers,want", [
+    (["epoxy"], (2, 4), ["via_fill_stopped"]),
+    (["none", "epoxy"], (2, 4), ["via_fill_stopped"]),
+    (["none"], (2, 4), []),         # nobody asked for filling
+    (["epoxy"], (2,), [])])         # still sold on this board's 4 layers
+def test_a_stopped_fill_is_priced_and_warned_about(tmp_path, monkeypatch, fills, layers, want):
+    _stopped_fill.plant(monkeypatch, tmp_path, layers)
+    rep = q(tmp_path, pcb=four_layers(tmp_path), via_fills=fills)
+    got = [f for f in rep.get("findings") or [] if f["kind"] == "via_fill_stopped"]
+    assert [f["kind"] for f in got] == want
+    assert all(f["severity"] == "warning" and f["layers"] == 4 for f in got)
+    # the price last measured still stands: the option may be back
+    assert [r["pcb"].get("via_fill") for r in rep["matrix"]] == [17.33 if f == "epoxy" else None for f in fills]
+
+
+def test_two_layers_refused_with_the_reason_when_the_fab_stopped():
+    with pytest.raises(ValueError, match="no POFV price for 2-layer boards.*temporarily unavailable"):
+        order_quote.pcb_cost(_stopped_fill.table((2, 4)), 2, 5, 50, 50, "ENIG", "green", via_fill="epoxy")
+    with pytest.raises(ValueError) as e:
+        order_quote.pcb_cost(_stopped_fill.table(()), 2, 5, 50, 50, "ENIG", "green", via_fill="epoxy")
+    assert str(e.value) == "no POFV price for 2-layer boards"
 
 
 def test_measured_pcb_replaces_the_table_and_pofv_stays_on_top():

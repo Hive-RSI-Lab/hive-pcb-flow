@@ -53,7 +53,8 @@ rules as routing constraints; cite the record id when you apply one.
    and the planes. It fans each field out with KRT bga_fanout (dog-bone
    when the pitch budget allows, else between balls) at the fab floors,
    writes the courtyard clearance rule (`aiee_bga_escape_<ref>`, which
-   rules_gen also writes), strips via-in-pad (a paid fab option;
+   rules_gen also writes), strips via-in-pad (a paid fab option, and one JLC
+   can stop selling on a layer count, which the reason then says;
    `--allow-via-in-pad` keeps it), nudges decouplers off the vias, grades
    by kicad-cli DRC and rips any escape that broke a rule. `--plan` shows
    the geometry and budget without routing. Balls it leaves

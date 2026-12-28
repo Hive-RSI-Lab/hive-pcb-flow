@@ -255,7 +255,8 @@ def via_in_pad_nets(bg, bga: bgalib.Bga, new_uuids: set[str]) -> dict[str, int]:
 
 
 def via_in_pad_choice(n_copper: int, allow: bool, forbid: bool,
-                      free: set[int]) -> tuple[bool, str]:
+                      free: set[int], stopped: str | None = None
+                      ) -> tuple[bool, str]:
     """Keep KRT's in-pad vias in a ball field? The fab decides (#325).
     JLCPCB fills and caps vias (POFV) free on 6+ layer boards and charges
     for it below (jlc_pricing.yaml options.via_fill_epoxy, `free` = the
@@ -263,14 +264,17 @@ def via_in_pad_choice(n_copper: int, allow: bool, forbid: bool,
     its BGA guide calls a 0.5 mm pitch dog-bone not manufacturable: 0.25 mm
     pads with filled via-in-pad (jlcpcb.com/help/article/BGA-Design-
     Guidelines---PCB-Layout-Recommendations-for-BGA-packages). So: kept
-    when the option is free on this stack, stripped when it would cost,
+    when the option is free on this stack, stripped when it would cost or
+    the fab has stopped it (`stopped`, order_quote.via_fill_stopped's words),
     and --allow-via-in-pad / --no-via-in-pad override either way."""
     if allow and forbid:
         raise CheckError("--allow-via-in-pad and --no-via-in-pad conflict")
     if allow:
-        return True, "--allow-via-in-pad"
+        return True, "--allow-via-in-pad" + (f". {stopped}" if stopped else "")
     if forbid:
         return False, "--no-via-in-pad"
+    if stopped:
+        return False, stopped
     if n_copper in free:
         return True, (f"filled, capped vias are free on {n_copper} layers "
                       "(jlc_pricing via_fill_epoxy)")
@@ -1643,7 +1647,7 @@ def run(argv: list[str] | None = None):
     spans = hdilib.spans_of(entry, bg0.copper_layers, caps=hdi_caps) if build else []
     keep_vip, vip_why = via_in_pad_choice(
         len(bg0.copper_layers), args.allow_via_in_pad, args.no_via_in_pad,
-        free_filled_via_layers())
+        free_filled_via_layers(), filled_vias_stopped(pcb))
     fine_cap = fine_cap_row(len(bg0.copper_layers)) \
         if keep_vip and not build else None
     plans = []
@@ -2039,6 +2043,13 @@ def free_filled_via_layers() -> set[int]:
     return bgalib.free_fill_layers(order_quote.load_pricing(order_quote.PRICING))
 
 
+def filled_vias_stopped(pcb: Path) -> str | None:
+    """The warning to give when the fab has stopped selling filled, capped
+    vias on this board's layer count, else None."""
+    import order_quote
+    return order_quote.board_via_fill_stopped(pcb)
+
+
 def plane_ball_specs(bg, refs: list[str], nets: list[str]) -> list[str]:
     """REF.PAD for every pad of `refs` on `nets`, in pad order; a ref with
     no pads, or a net on none of their pads, is a typo and stops the run."""
@@ -2123,9 +2134,11 @@ def pad_fanout(args):
         kind="pad_fanout_incomplete", nets=[r["net"]] if r["net"] else [])
         for r in rows if r["result"] in ("no spot", "no net",
                                          "no copper layer")]
+    stopped = filled_vias_stopped(pcb) if fill else None
     payload = checklib.report(SCRIPT, str(pcb), violations, facts={
         "pads": rows, "ops": len(ops), "board_updated": applied,
-        "via_in_pad": len(fill)})
+        "via_in_pad": len(fill),
+        **({"via_fill_stopped": stopped} if stopped else {})})
     return payload, args.out_report
 
 
