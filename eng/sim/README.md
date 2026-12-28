@@ -58,6 +58,11 @@ corner that set it, not a veto. Every default a block fills in is listed in
 - **Single supply.** A vendor op-amp needs its input at mid-rail.
   `stage.py` biases the source there, or the output sits at a rail and the
   gain reads wrong.
+- **TPS54424 phase margin.** A margin below the floor still fails. Above
+  it the bench asks for a measurement. The schematic model reads 14 deg
+  high on TI's evaluation board. `python -m eng.sim.lag` also estimates
+  the loop from the area of a separate load transient. That estimate is
+  outside the schematic score.
 
 **How far off it is:** [MEASURED.md](MEASURED.md) compares it with
 published, measured circuits and says how much margin to keep. The cases are

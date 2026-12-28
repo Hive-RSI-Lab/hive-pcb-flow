@@ -79,6 +79,23 @@ def test_a_boosts_phase_margin_is_never_a_pass():
 
 
 @needs_ngspice
+def test_tps54424_cannot_pass_a_floor_the_real_board_misses():
+    spec = measured.load_case("tps54424-evm")["spec"]
+
+    def margin(floor):
+        p = {**spec, "mpn": "TPS54424RNVR", "pm_min": floor,
+             "temps": [25], "tolerance": {"analysis": None}}
+        r = bench.run_bench(blocks.bench("regulator", p), workers=2)
+        return next(c for c in r["checks"] + r.get("reported_checks", [])
+                    if c["measure"] == "loop_pm_deg")
+
+    c = margin(55)
+    assert c["nom"] > 55 and c["ok"] is None and c["reported"]
+    assert "49.5" in c["note"] and "SLVUB56A" in c["note"]
+    assert margin(70)["ok"] is False
+
+
+@needs_ngspice
 def test_a_boosts_load_step_near_its_limit_is_a_thin_pass():
     """The real one was up to 1.52 times the block's (tps55340-pmp10486)."""
     spec = {**measured.load_case("tps55340-pmp10486")["spec"], "i_lo": 0.25}

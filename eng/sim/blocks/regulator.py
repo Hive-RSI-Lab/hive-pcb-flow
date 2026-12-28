@@ -759,6 +759,12 @@ def bench(p: dict) -> dict:
                             "the part's data sheet, and measure the step")
         elif top == "buck" and b["measure"] == "loop_pm_deg":
             b["want"] = {"min": WANT_BUCK_PM}
+            if _chip(p) == "TPS54424":
+                # MEASURED.md, "The TPS54424 load step". The gain from
+                # one board's transient cannot be assumed on another.
+                b["no_pass"] = ("the TPS54424 model gave 63.6 deg on the "
+                                "evaluation board where TI measured 49.5 "
+                                "deg (SLVUB56A Fig 2-7). Measure the loop")
         elif top == "boost" and b["measure"] == "loop_pm_deg":
             b["no_pass"] = ("the model's boost loop is not proven (27 to 49 "
                             "deg too low and 1.4 to 7.8 times too fast on "

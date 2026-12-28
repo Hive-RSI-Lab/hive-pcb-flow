@@ -53,3 +53,38 @@ def test_the_block_phase_is_the_phase_margin_at_its_crossover():
     got = measured.predict(case)
     (phase,) = lag.block_phase([spec], [np.array([got["fc"]])])
     assert phase[0] == pytest.approx(got["pm"], abs=0.5)
+
+
+def test_step_gain_is_charge_balance_with_both_compensation_caps():
+    # beta = 1/4, 10 nF in total. 1 V us delivers gm * 0.25 uV s.
+    spec = dict(topology="buck", rtop=3e3, rbot=1e3, rc=2e3, cc=9e-9,
+                chf=900e-12, c_ea=100e-12)
+    assert lag.step_gain(spec, 2, 1e-6) == pytest.approx(0.08)
+    for bad in ({"topology": "boost"}, {"control": "D-CAP2"},
+                {"cff": 1e-12}, {"chf": None}):
+        with pytest.raises(ValueError):
+            lag.step_gain({**spec, **bad}, 2, 1e-6)
+    for bad in (0, -1, np.inf, np.nan):
+        with pytest.raises(ValueError):
+            lag.step_gain(spec, 2, bad)
+
+
+@needs_ngspice
+def test_tps54424_step_estimate_is_separate_from_nominal():
+    cid = "tps54424-evm"
+    spec = lag.spec_of(cid)
+    before = spec.copy()
+    got = lag.step_loop(spec, **lag.boards()[cid]["step"])
+    assert spec == before
+    assert spec["esr"] == pytest.approx(0.002)
+    assert spec["gm"] == pytest.approx(0.0011)
+    assert got["mean"]["gain"] == pytest.approx(0.02729, rel=0.001)
+    # Both edges on their own, as well as the mean, must reproduce all
+    # three readings of the separate loop plot to the original limits.
+    rules = measured.allowed()
+    for row in measured.load_case(cid)["rows"]:
+        if row["key"] in ("fc", "pm", "gm"):
+            for result in got.values():
+                error = measured.error(row["kind"], result[row["key"]],
+                                       row["meas"], rules)
+                assert abs(error) <= rules[row["kind"]]["max"]
