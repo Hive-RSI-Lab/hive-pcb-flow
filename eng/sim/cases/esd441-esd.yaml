@@ -31,17 +31,37 @@ notes:
     Spec and reading rule were committed first, the predictions second and
     the readings third. The plot was read by someone who had not been told
     the predictions.
+  - >-
+    The figure prints "Voltage at 30 ns = 9 V". The reader saw that before
+    measuring the trace, and the trace agrees. The prediction was committed
+    before either was seen.
 rows:
   - key: v_peak
     kind: v_esd_peak
     metric: esd_vline_max
+    err: -0.61229
     blind: 68.238
+    cause: >-
+      Not known. The plot fits a loop of 2.6 nH where the block takes 1,
+      and it stays at 33 to 62 V until 12 ns, long after the block's
+      spike is over. Either the test board or a slow turn-on of the part
+      would do that, and the sheet doesn't describe the board.
+    meas: 176
+    read: 1
     defn: >-
       the highest voltage of the trace's first spike, from the 0 V baseline, V
   - key: v_30ns
     kind: v_clamp
     metric: esd_vline_30
+    err: -0.22393
     blind: 6.9846
+    cause: >-
+      Model, in part: the part snaps back, so its 7.6 V at 16 A is under
+      its breakdown maximum, and the block falls back to the 7 V
+      breakdown with no resistance. The rest is not known: the plot is
+      1.4 V above the sheet's own 7.6 V at that current.
+    meas: 9.0
+    read: 1
     defn: >-
       the trace's voltage 30 ns after its first edge passes a tenth of the
       first spike, taken through the middle of any ringing, V

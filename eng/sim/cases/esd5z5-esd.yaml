@@ -33,17 +33,37 @@ notes:
     Spec and reading rule were committed first, the predictions second and
     the readings third. The plot was read by someone who had not been told
     the predictions.
+  - >-
+    The plot is a scope screen at 1.25 GS/s, 40 ns a division: its time
+    axis is good to about 0.8 ns.
 rows:
   - key: v_peak
     kind: v_esd_peak
     metric: esd_vline_max
+    err: 0.60879
     blind: 60.49
+    cause: >-
+      Not known. The block's spike is its 1 nH loop times the current's
+      rise, and 0.28 nH would give the plot's. But the scope took a
+      sample every 0.8 ns, about as long as the spike's edge, so the
+      real peak can be higher than the one drawn.
+    meas: 37.6
+    read: 0.4
     defn: >-
       the highest voltage of the trace's first spike, from the 0 V baseline, V
   - key: v_30ns
     kind: v_clamp
     metric: esd_vline_30
+    err: 0.31799
     blind: 22.274
+    cause: >-
+      Most likely the clamp pair. The sheet's typical voltage stops at 5
+      A, for an 8/20 us pulse, and the block carries that line on to the
+      16 A of a strike at 30 ns, where the part has less resistance: the
+      plot fits about 0.6 ohm where the pair gives 1.0. Not proven, as
+      the sheet has no curve at 16 A.
+    meas: 16.9
+    read: 0.6
     defn: >-
       the trace's voltage 30 ns after its first edge passes a tenth of the
       first spike, taken through the middle of any ringing, V
