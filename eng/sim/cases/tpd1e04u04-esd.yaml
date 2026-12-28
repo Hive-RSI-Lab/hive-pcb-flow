@@ -1,0 +1,55 @@
+id: tpd1e04u04-esd
+block: protect
+title: "TPD1E04U04 clamping an 8 kV contact strike"
+doc: "TI SLVSDG4B"
+url: https://www.ti.com/lit/ds/symlink/tpd1e04u04.pdf
+schematic: "none printed; the part alone on a test board"
+plot: "p6 Fig 3"
+qualifies: >-
+  Data sheet: an oscilloscope capture of the voltage across the part under an
+  IEC 61000-4-2 contact discharge of +8 kV.
+group: hold
+spec:
+  line: line
+  protected: {node: line, vmax: 100}
+  clamps:
+    - {ref: D1, nodes: [line, gnd], vbr: 6.2, vbr_min: 4.5, vbr_max: 7.5, it: 1e-3, vc: 8.9, ipp: 16, cj: 0.5e-12, vrwm: 3.6}
+  esd: {kv: 8}
+  surge: null
+  v_work: 3.3
+  temps: [25]
+notes:
+  - >-
+    The clamp pair is the 100 ns TLP one, 8.9 V at 16 A. The part snaps
+    back, which the block does not model.
+  - >-
+    Every number in the spec is the sheet's typical column at the highest
+    current it gives one for. The loop inductance (1 nH) and the pin (5 pF)
+    are the block's defaults: the sheet gives neither.
+  - >-
+    Spec and reading rule were committed first, the predictions second and
+    the readings third. The plot was read by someone who had not been told
+    the predictions.
+rows:
+  - key: v_peak
+    kind: v_esd_peak
+    metric: esd_vline_max
+    err: 0.46249
+    blind: 66.982
+    cause: >-
+      Input: the loop inductance. The block's default is 1 nH and the
+      plot fits 0.67. The sheet doesn't describe the test board.
+    meas: 45.8
+    read: 0.3
+    defn: >-
+      the highest voltage of the trace's first spike, from the 0 V baseline, V
+  - key: v_30ns
+    kind: v_clamp
+    metric: esd_vline_30
+    err: 0.022779
+    blind: 7.5686
+    meas: 7.4
+    read: 0.2
+    defn: >-
+      the trace's voltage 30 ns after its first edge passes a tenth of the
+      first spike, taken through the middle of any ringing, V
