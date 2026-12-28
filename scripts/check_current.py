@@ -4,7 +4,8 @@ Per net in constraints.json["power"] with a budgeted current:
  - every track segment's width is compared against the IPC-2152 minimum for
    the full budget at dT (worst case: no per-branch current attribution -
    the whole rail may flow through any segment; override per region below);
- - pour neckdowns: each zone fill is eroded by required_width/2 - if the
+ - pour neckdowns: each pour (the zones of the net whose
+   fills meet count as one, joined_fills) is eroded by required_width/2 - if the
    net's via attachment points then fall in separate components, the pour
    necks below the requirement between them (polygon-erosion equivalent of
    the spec's medial-axis min-width). An entry that names who feeds the net
@@ -1018,6 +1019,60 @@ def _neck_graph_build(bg: geom.BoardGeom, net: str, layer: str, fill,
                     parent[find(i)] = find(hit[0])
         return nodes, find, len(own)
     return vias, components
+
+
+def joined_fills(bg: geom.BoardGeom, net: str,
+                 carrying: dict | None = None) -> list[tuple]:
+    """[(layer, fill)] to judge for necks: each zone's fill, with the zones
+    of the net whose fills meet on that layer taken as one pour (#2416).
+    Copper crosses the line between them, and a zone with no via of its own
+    can be the thin part. Fills that only touch at a point, or that a gap
+    parts, stay apart. A zone that meets no other keeps its own fill.
+
+    A zone's separate islands are judged together, as in a zone on its own,
+    with one exception: an island where this zone meets another and holds no
+    attachment itself (a via, or a pad of a `carrying` part) belongs to the
+    other zone's pour, not to this zone's far islands."""
+    out = []
+    zones = bg.zones_of(net)
+    for layer in dict.fromkeys(l for z in zones for l in z.fills):
+        fills = [f for f in (z.fill_on(layer) for z in zones)
+                 if not f.is_empty]
+        parts = _polygons(bg.zone_fill(net, layer))
+        inside = [prep(p) for p in parts]
+        points = [Point(v.at) for v in bg.vias_of(net, layer)]
+        points += [Point(p.copper_center) for ref in sorted(carrying or {})
+                   for p in bg.pads_of(net, layer, ref)]
+        points = [p.buffer(0.01) for p in points]
+        own = []                         # per zone: {part index: its copper}
+        for fill in fills:
+            held: dict[int, list] = {}
+            for g in _polygons(fill):
+                at = g.representative_point()
+                for k in (k for k, p in enumerate(inside) if p.contains(at)):
+                    held.setdefault(k, []).append(g)
+            own.append(held)
+        zones_in = [sum(k in held for held in own) for k in range(len(parts))]
+        root = list(range(len(parts)))
+        for held in own:
+            tied = [k for k, gs in held.items()
+                    if zones_in[k] == 1
+                    or any(g.intersects(p) for g in gs for p in points)]
+            for k in tied[1:]:
+                old, new = root[k], root[tied[0]]
+                root = [new if r == old else r for r in root]
+        for r in dict.fromkeys(root):
+            group = {k for k, x in enumerate(root) if x == r}
+            whole = [f for f, held in zip(fills, own) if group == set(held)]
+            alone = all(zones_in[k] == 1 for k in group)
+            if len(group) == len(parts):
+                fill = bg.zone_fill(net, layer)
+            elif alone and whole:
+                fill = whole[0]
+            else:
+                fill = geom._union([parts[k] for k in sorted(group)])
+            out.append((layer, fill))
+    return out
 
 
 def pour_neck(bg: geom.BoardGeom, net: str, layer: str, fill,
@@ -3355,97 +3410,95 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
 
     necks_at = len(violations)
     clean: list = []                 # fills the via-to-via test passed
-    for z in bg.zones_of(net):
-        for layer in z.fills:
-            fill = z.fill_on(layer)
-            if fill.is_empty:
-                continue
-            amps = budget
-            ov = None
-            rip = None
-            req = required_width_mm(budget, dt_c, cu[layer])
+    # the pads the pour_neck_pad test takes as attachments
+    carrying = {} if entry.get("inferred") else carrying_refs(bg, net, sources)
+    for layer, fill in joined_fills(bg, net, carrying):
+        amps = budget
+        ov = None
+        rip = None
+        req = required_width_mm(budget, dt_c, cu[layer])
+        neck = pour_neck(bg, net, layer, fill, req,
+                         others_at(budget, layer))
+        if neck is None:
+            clean.append((layer, fill))
+        if neck is not None:
+            ov = region_current(entry, neck[1])
+            if ov is not None:
+                # failing neck sits in an override region: re-test the
+                # fill at the override requirement; passing drops it
+                amps = ov
+                req = required_width_mm(ov, dt_c, cu[layer])
+                neck = pour_neck(bg, net, layer, fill, req,
+                                 others_at(ov, layer))
+        leaf = neck_leaf_bound(bg, net, layer, fill, req,
+                               others_at(amps, layer)) \
+            if neck is not None else None
+        if leaf is not None and leaf[0] < amps:
+            # far side feeds only bounded loads: judge it at their sum
+            at = neck[1]
+            amps, refs = leaf
+            req = required_width_mm(amps, dt_c, cu[layer])
             neck = pour_neck(bg, net, layer, fill, req,
-                             others_at(budget, layer))
+                             others_at(amps, layer)) if amps > 0 else None
             if neck is None:
-                clean.append((layer, fill))
-            if neck is not None:
-                ov = region_current(entry, neck[1])
-                if ov is not None:
-                    # failing neck sits in an override region: re-test the
-                    # fill at the override requirement; passing drops it
-                    amps = ov
-                    req = required_width_mm(ov, dt_c, cu[layer])
-                    neck = pour_neck(bg, net, layer, fill, req,
-                                     others_at(ov, layer))
-            leaf = neck_leaf_bound(bg, net, layer, fill, req,
-                                   others_at(amps, layer)) \
-                if neck is not None else None
-            if leaf is not None and leaf[0] < amps:
-                # far side feeds only bounded loads: judge it at their sum
-                at = neck[1]
-                amps, refs = leaf
+                leaf_branches.append({
+                    "kind": "pour_neckdown", "layer": layer,
+                    "pos": [checklib.rnd(at[0]), checklib.rnd(at[1])],
+                    "current_a": checklib.rnd(amps), "loads": refs})
+        else:
+            leaf = None
+            far = neck_branch(bg, net, layer, fill, req,
+                              others_at(amps, layer), sources) if (
+                neck is not None and ov is None and sources) else None
+            rip = cap_ripple(bg, net, far, cons) if far else None
+            pos_at = [checklib.rnd(neck[1][0]),
+                      checklib.rnd(neck[1][1])] if far else None
+            if rip and "amps" in rip:
+                amps = rip["amps"]
                 req = required_width_mm(amps, dt_c, cu[layer])
                 neck = pour_neck(bg, net, layer, fill, req,
-                                 others_at(amps, layer)) if amps > 0 else None
+                                 others_at(amps, layer))
                 if neck is None:
-                    leaf_branches.append({
+                    ripple_caps.append({
                         "kind": "pour_neckdown", "layer": layer,
-                        "pos": [checklib.rnd(at[0]), checklib.rnd(at[1])],
-                        "current_a": checklib.rnd(amps), "loads": refs})
-            else:
-                leaf = None
-                far = neck_branch(bg, net, layer, fill, req,
-                                  others_at(amps, layer), sources) if (
-                    neck is not None and ov is None and sources) else None
-                rip = cap_ripple(bg, net, far, cons) if far else None
-                pos_at = [checklib.rnd(neck[1][0]),
-                          checklib.rnd(neck[1][1])] if far else None
-                if rip and "amps" in rip:
-                    amps = rip["amps"]
-                    req = required_width_mm(amps, dt_c, cu[layer])
-                    neck = pour_neck(bg, net, layer, fill, req,
-                                     others_at(amps, layer))
-                    if neck is None:
-                        ripple_caps.append({
-                            "kind": "pour_neckdown", "layer": layer,
-                            "pos": pos_at, "refs": far,
-                            "amps": checklib.rnd(amps), "terms": rip["terms"]})
-                elif far:
-                    item = {"kind": "pour_neckdown", "layer": layer,
-                            "pos": pos_at, "refs": far}
-                    if rip:
-                        item["why"] = rip["why"]
-                    unjudged.append(item)
-                    neck = None
-            if neck is not None:
-                width, pos = neck
-                msg = (f"{net} pour on {layer} necks to ~{width:.2f} mm "
-                       f"between via attachments; IPC-2152 needs {req:.3f} mm "
-                       f"for {amps:.2f} A at dT={dt_c:.0f}C")
-                extras = {}
-                if leaf is not None:
-                    msg += (f"; leaf branch: {', '.join(leaf[1])} draw at "
-                            f"most {amps:.3f} A")
-                    extras["leaf_loads"] = leaf[1]
-                elif rip and "amps" in rip:
-                    msg += f"; {ripple_text(rip)}"
-                    extras["ripple"] = rip
-                if derived:
-                    # derived return entry: the budget itself is a heuristic
-                    # (max declared rail), so the neck is a labeled screen,
-                    # not an error - see module docstring (T6).
-                    msg += ("; advisory: derived return-net coverage "
-                            "(no declared entry; budget = max declared rail)")
-                    extras["advisory"] = True
-                split = neck_split(bg, net, layer, fill, req,
-                                   others_at(amps, layer))
-                if split:
-                    extras["split"] = split
-                violations.append(violation(
-                    SCRIPT, "warning" if derived else "error", pos, layer,
-                    net, [], msg, SCRIPT,
-                    kind="pour_neckdown", neck_mm=checklib.rnd(width),
-                    required_mm=checklib.rnd(req), current_a=amps, **extras))
+                        "pos": pos_at, "refs": far,
+                        "amps": checklib.rnd(amps), "terms": rip["terms"]})
+            elif far:
+                item = {"kind": "pour_neckdown", "layer": layer,
+                        "pos": pos_at, "refs": far}
+                if rip:
+                    item["why"] = rip["why"]
+                unjudged.append(item)
+                neck = None
+        if neck is not None:
+            width, pos = neck
+            msg = (f"{net} pour on {layer} necks to ~{width:.2f} mm "
+                   f"between via attachments; IPC-2152 needs {req:.3f} mm "
+                   f"for {amps:.2f} A at dT={dt_c:.0f}C")
+            extras = {}
+            if leaf is not None:
+                msg += (f"; leaf branch: {', '.join(leaf[1])} draw at "
+                        f"most {amps:.3f} A")
+                extras["leaf_loads"] = leaf[1]
+            elif rip and "amps" in rip:
+                msg += f"; {ripple_text(rip)}"
+                extras["ripple"] = rip
+            if derived:
+                # derived return entry: the budget itself is a heuristic
+                # (max declared rail), so the neck is a labeled screen,
+                # not an error - see module docstring (T6).
+                msg += ("; advisory: derived return-net coverage "
+                        "(no declared entry; budget = max declared rail)")
+                extras["advisory"] = True
+            split = neck_split(bg, net, layer, fill, req,
+                               others_at(amps, layer))
+            if split:
+                extras["split"] = split
+            violations.append(violation(
+                SCRIPT, "warning" if derived else "error", pos, layer,
+                net, [], msg, SCRIPT,
+                kind="pour_neckdown", neck_mm=checklib.rnd(width),
+                required_mm=checklib.rnd(req), current_a=amps, **extras))
     solved_necks = None
     if len(violations) > necks_at and not derived:
         violations[necks_at:], solved_necks = judge_necks_solved(
@@ -3701,7 +3754,6 @@ def check_net(bg: geom.BoardGeom, entry: dict, cons: dict | None = None,
     if not entry.get("inferred"):
         # relief spokes, etch tolerance, pad-attached necks, stale
         # overrides, the off-board entry wire (#1586)
-        carrying = carrying_refs(bg, net, sources)
         if budget >= RELIEF_MIN_A:
             violations += relief_on_power_pads(bg, net, entry, budget, dt_c,
                                                carrying)

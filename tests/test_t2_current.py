@@ -4809,3 +4809,89 @@ def test_supply_with_tracks_only_is_not_named(tmp_path_factory):
                 '  (segment (start 1 1) (end 9 1) (width 1) (layer "F.Cu") '
                 '(net "+12V"))\n')
     assert "supply_pours_no_current" not in _run_cli(bg, [])
+
+
+# ---- a pour drawn as two touching zones is judged as one (#2416) ------------
+
+def _zones_board(tmp_path_factory, name, zones, vias=((2, 5), (18, 5))):
+    """One PWR zone on B.Cu per entry; an entry is a list of rectangles
+    (x0, y0, x1, y1), each one island of that zone's fill."""
+    def pts(r):
+        x0, y0, x1, y1 = r
+        return (f"(pts (xy {x0} {y0}) (xy {x1} {y0}) (xy {x1} {y1}) "
+                f"(xy {x0} {y1}))")
+    body = "".join(
+        f'  (zone (net "PWR") (layer "B.Cu") (polygon {pts((0, 0, 20, 10))})'
+        + "".join(f'\n    (filled_polygon (layer "B.Cu") {pts(r)})'
+                  for r in rects) + ")\n" for rects in zones)
+    body += "".join(
+        f'  (via (at {x} {y}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") '
+        f'(net "PWR"))\n' for x, y in vias)
+    return _board(tmp_path_factory, name, body)
+
+
+def _zone_necks(bg):
+    vs, _ = check_current.check_net(bg, {"net": "PWR", "current_a": 3.0})
+    return [v["neck_mm"] for v in _kinds(vs, "pour_neckdown")]
+
+
+def test_a_zone_that_bridges_another_zones_islands_carries(tmp_path_factory):
+    """The main zone is two islands with a via in each; a second zone fills
+    the space between them edge to edge. It used to read 0.00 mm."""
+    islands = [(0, 0, 8, 10), (12, 0, 20, 10)]
+    assert _zone_necks(_zones_board(
+        tmp_path_factory, "bridged", [islands, [(8, 0, 12, 10)]])) == []
+    [neck] = _zone_necks(_zones_board(
+        tmp_path_factory, "thinbridge", [islands, [(8, 4.8, 12, 5.2)]]))
+    assert neck == pytest.approx(0.4, abs=0.02)
+
+
+def test_a_bridge_that_stops_short_still_fails(tmp_path_factory):
+    [neck] = _zone_necks(_zones_board(
+        tmp_path_factory, "short",
+        [[(0, 0, 8, 10), (12, 0, 20, 10)], [(8, 0, 11.8, 10)]]))
+    assert neck == pytest.approx(0.0, abs=0.01)
+
+
+def test_a_thin_join_between_two_zones_is_judged(tmp_path_factory):
+    """One via in each zone, and only a 0.4 mm strip where they meet: each
+    zone alone has nothing to judge, so this used to pass."""
+    [neck] = _zone_necks(_zones_board(
+        tmp_path_factory, "thinjoin",
+        [[(0, 0, 9, 10), (9, 4.8, 10, 5.2)], [(10, 0, 20, 10)]]))
+    assert neck == pytest.approx(0.4, abs=0.02)
+
+
+@pytest.mark.parametrize("second", [(10, 0, 20, 5), (10.2, 0, 20, 10)])
+def test_zones_that_do_not_meet_stay_apart(tmp_path_factory, second):
+    """A corner touch or a gap joins nothing here: other copper has to
+    carry the current between the two, and it is judged on its own."""
+    bg = _zones_board(tmp_path_factory, "apart",
+                      [[(0, 5, 10, 10)], [second]], ((2, 7), (18, 2)))
+    assert len(check_current.joined_fills(bg, "PWR")) == 2
+    assert _zone_necks(bg) == []
+
+
+def test_an_island_another_zone_feeds_is_not_tied_to_the_far_one(
+        tmp_path_factory):
+    """The first zone has a via in its left island only. Its right island
+    meets a second zone that has the via there: that is the second zone's
+    pour, and the two sides are as separate as two zones."""
+    zones = [[(0, 0, 8, 10), (12, 0, 14, 10)], [(14, 0, 20, 10)]]
+    bg = _zones_board(tmp_path_factory, "island", zones, ((2, 5), (18, 5)))
+    assert _zone_necks(bg) == []
+    # its own via in both islands: one zone cut in two, as before
+    bg = _zones_board(tmp_path_factory, "cut", zones,
+                      ((2, 5), (13, 5), (18, 5)))
+    assert _zone_necks(bg) == [pytest.approx(0.0, abs=0.01)]
+
+
+def test_a_bridge_fed_only_by_a_pad_is_not_tied_to_a_far_via(
+        tmp_path_factory):
+    """PCB-0015-A's +3V3: the first zone's only via is in a small island of
+    its own, tracks join it to the rest, and the connector pad stands in a
+    second zone. No via or carrying pad of the first zone is on the shared
+    part, so the pad has nothing here to neck against."""
+    zones = [[(0, 0, 2, 10), (4, 0, 10, 10)], [(10, 0, 20, 10)]]
+    bg = _zones_board(tmp_path_factory, "padfed", zones, ((1, 5),))
+    assert len(check_current.joined_fills(bg, "PWR")) == 2
