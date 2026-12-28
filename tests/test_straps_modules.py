@@ -602,3 +602,41 @@ def test_planted_ch32v003_reset_on_its_pullup_alone_is_found(tmp_path):
     p = _ch32v003(tmp_path)
     assert list(_kinds(p)) == ["reset_unreachable"], p["violations"]
     assert _kinds(p)["reset_unreachable"][0]["pin"] == "1"
+
+
+def _stm32g030(tmp_path, reset_to=(), value="STM32G030F6P6TR", swclk_to=()):
+    """An STM32G030 in TSSOP-20 on 3.3 V as PCB-0015-A draws it: NRST on
+    100n, SWDIO on PA13 and SWCLK on the pin that also bonds PA15 and BOOT0,
+    both on a header, no resistor on either."""
+    return _board(tmp_path, {"U2": value, "C1": "100n", "R9": "10k",
+                             "J3": "Conn_01x04"},
+                  {"+3V3": [("U2", "4", "VDD/VDDA_4"), ("J3", "1", "1_1"),
+                            ("R9", "1", "1_1")],
+                   "GND": [("U2", "5", "VSS/VSSA_5"), ("C1", "2", "2_2"),
+                           ("J3", "4", "4_4")],
+                   "/NRST": [("U2", "6", "NRST_6"), ("C1", "1", "1_1"),
+                             *reset_to],
+                   "/SWDIO": [("U2", "18", "PA13_18"), ("J3", "2", "2_2")],
+                   "/SWCLK": [("U2", "19", "PA15/PA14-BOOT0_19"),
+                              ("J3", "3", "3_3"), *swclk_to]})
+
+
+def test_stm32g030_is_judged_and_its_shared_boot0_is_no_strap(tmp_path):
+    """The factory option bits (nBOOT_SEL = 1) make the chip ignore BOOT0,
+    so even SWCLK pulled up doesn't change what it boots."""
+    for swclk_to in ((), [("R9", "2", "2_2")]):
+        p = _stm32g030(tmp_path, [("TP1", "1", "1_1")], swclk_to=swclk_to)
+        assert p["violations"] == [], p["violations"]
+        seen = p["checked"][0]
+        assert seen["mcus"] == ["U2"] and seen["mcus_unknown"] == []
+
+
+def test_planted_stm32g030_reset_on_its_capacitor_alone_is_found(tmp_path):
+    p = _stm32g030(tmp_path)
+    assert list(_kinds(p)) == ["reset_unreachable"], p["violations"]
+    assert _kinds(p)["reset_unreachable"][0]["pin"] == "6"
+
+
+def test_stm32g0_parts_with_other_manuals_stay_unknown(tmp_path):
+    p = _stm32g030(tmp_path, [("TP1", "1", "1_1")], value="STM32G071F8P6")
+    assert p["checked"][0]["mcus_unknown"] == ["U2"]
