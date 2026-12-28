@@ -34,11 +34,13 @@ rows:
   - key: v_peak
     kind: v_esd_peak
     metric: esd_vline_max
+    blind: 66.982
     defn: >-
       the highest voltage of the trace's first spike, from the 0 V baseline, V
   - key: v_30ns
     kind: v_clamp
     metric: esd_vline_30
+    blind: 7.5686
     defn: >-
       the trace's voltage 30 ns after its first edge passes a tenth of the
       first spike, taken through the middle of any ringing, V
