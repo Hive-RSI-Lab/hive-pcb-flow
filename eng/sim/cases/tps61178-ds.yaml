@@ -45,11 +45,26 @@ notes:
     has charged before the ramp starts.
   - >-
     The block has no current limit, no coil and no light-load mode.
+  - >-
+    Read afterwards by a second agent that had not seen the prediction. The first
+    charge-up is one hump of 3.7 A, 0.27 ms wide, while the output goes from 0 to
+    about 8 V in 0.3 ms. The output then waits at 8 V and ramps to 16 V in 1.6 ms,
+    half the time the sheet gives. The current at the top of that ramp is 1.39 A
+    (+-0.07); the block has 1.26 A for it. It settles at 1.06 A, where 16 V into 32
+    ohm needs at least 1.11 A from 7.2 V. The band is 2.4 A high there and its
+    bottom is near zero, so its middle can be that far from the average.
 rows:
   - key: inrush
     kind: i_inrush
     metric: iin_pk
+    err: -0.65954
     blind: 1.2597
+    meas: 3.7
+    read: 0.1
+    cause: >-
+      Model: the chip first charges the output to 1.1 times the input through a
+      switch that is not a voltage ramp, and that surge is 2.7 times the highest
+      current of the ramp after it. The block has only the ramp.
     defn: >-
       highest inductor current while the output rises, averaged over the
       switching cycle, load included, A

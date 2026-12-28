@@ -43,11 +43,20 @@ notes:
     has charged before the ramp starts.
   - >-
     The block has no current limit, no coil and no light-load mode.
+  - >-
+    Read afterwards by a second agent that had not seen the prediction. The peak is
+    at the end of the ramp, which takes 2.0 ms. It settles at 5.13 A; 13 V into 10
+    ohm at the sheet's 94.7 % would be 4.96 A. The zero is the channel's marker. The
+    trace lies 0.33 A above it before the chip starts, which is the load's share:
+    the output is already at about 3 V into 10 ohm.
 rows:
   - key: inrush
     kind: i_inrush
     metric: iin_pk
+    err: -0.0050177
     blind: 5.3431
+    meas: 5.37
+    read: 0.1
     defn: >-
       highest inductor current while the output rises, averaged over the
       switching cycle, load included, A

@@ -42,11 +42,25 @@ notes:
     has charged before the ramp starts.
   - >-
     The block has no current limit, no coil and no light-load mode.
+  - >-
+    Read afterwards by a second agent that had not seen the prediction, and looked
+    at again by the first. The peak is at the end of the ramp, which takes 0.88 ms.
+    The scale is printed twice, 1 A a division, and the output does reach 12 V. It
+    settles at 1.55 A. That is 6.2 W from 4 V, and 12 V into the 12.5 ohm of the
+    caption is 11.5 W, so the caption can't be right for this capture. A load of
+    about 25 ohm would fit. The number stays in, as the rule says.
 rows:
   - key: inrush
     kind: i_inrush
     metric: iin_pk
+    err: 0.84647
     blind: 3.2129
+    meas: 1.74
+    read: 0.05
+    cause: >-
+      Input: the load. The capture's own settled current is about half of what the
+      printed 12.5 ohm would draw, so the block was given a load the board didn't
+      have.
     defn: >-
       highest inductor current while the output rises, averaged over the
       switching cycle, load included, A
