@@ -17,6 +17,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 sys.path.insert(0, str(REPO / "scripts" / "lib"))
 sys.path.insert(0, str(REPO / "tests"))
 
+import _stopped_fill  # noqa: E402
 import check_wicking as cw  # noqa: E402
 import order_submit  # noqa: E402
 import sexpdata  # noqa: E402
@@ -229,6 +230,29 @@ def test_create_refuses_a_quote_made_before_the_via_change(
     assert code == 2
     assert "create_order" not in fake.names()
     assert "viaCovering" in capsys.readouterr().out
+
+
+# ---- the fab has stopped selling the filling
+
+
+@pytest.mark.parametrize("layers, warned", [((2, 4), True), ((), False)])
+def test_the_step_warns_when_the_fab_stopped_filling(tmp_path, monkeypatch,
+                                                     layers, warned):
+    """The package is still made (the option may be back), and its VIA-FILL
+    step says first that the page didn't sell it, on which day."""
+    _stopped_fill.plant(monkeypatch, tmp_path, layers)
+    pcb, fab, qj = tj.make_fab(tmp_path)
+    _filled(pcb)
+    _quote_fill(qj, "epoxy")
+    man = order_submit.run(pcb, fab, quote=qj, qty=5)
+    step, = _steps(man, "VIA-FILL:")
+    assert (_stopped_fill.SAYS in step) is warned
+    assert "Epoxy Filled & Capped' on the quote page" in step
+    if warned:
+        assert step.index("2026-12-27") < step.index("select 'Via Covering")
+        assert "If the page sells it again, select" in step
+    else:
+        assert "via(s) - select 'Via Covering" in step
 
 
 # ---- where the facts come from

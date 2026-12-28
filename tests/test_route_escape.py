@@ -22,6 +22,7 @@ REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
+import _stopped_fill  # noqa: E402
 import bgalib  # noqa: E402
 import cluster_violations  # noqa: E402
 import env  # noqa: E402
@@ -1141,6 +1142,24 @@ def test_free_filled_via_layers_reads_the_price_table():
 def test_via_in_pad_choice(n, allow, forbid, keep):
     got, why = re_.via_in_pad_choice(n, allow, forbid, {6, 8})
     assert got is keep and why
+
+
+@pytest.mark.parametrize("n,allow,forbid,keep,says", [
+    (6, False, False, False, True),    # free, but not sold right now: stripped
+    (4, False, False, False, True),    # the reason isn't the price any more
+    (4, True, False, True, True),      # the user's word stands, with a warning
+    (6, False, True, False, False),    # refused on purpose: nothing to add
+])
+def test_via_in_pad_choice_when_the_fab_stopped_filling(n, allow, forbid, keep,
+                                                        says):
+    got, why = re_.via_in_pad_choice(n, allow, forbid, {6, 8}, "OFF TODAY")
+    assert got is keep and ("OFF TODAY" in why) is says
+
+
+def test_a_stopped_layer_count_is_not_a_free_one():
+    assert 6 in bgalib.free_fill_layers(_stopped_fill.table(()))
+    free = bgalib.free_fill_layers(_stopped_fill.table((4, 6)))
+    assert 6 not in free and 8 in free
 
 
 def test_via_in_pad_choice_flags_conflict():

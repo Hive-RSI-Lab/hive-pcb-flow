@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 
+import _stopped_fill  # noqa: E402
 import check_paste  # noqa: E402
 import check_wicking  # noqa: E402
 from _boards import stock_footprints  # noqa: E402
@@ -321,6 +322,33 @@ def test_via_fill_note_lists_every_pad_wicking_flags(tmp_path):
     assert fab_export.count_vias(f["in_pad"]) == 2
     out, facts = fab_export.write_via_fill_note(pcb, tmp_path)
     assert facts["in_pad"] == 2 and "(via-in-pad): 2" in out.read_text()
+
+
+@pytest.mark.parametrize("layers, warned", [((2, 4), True), ((4,), False)])
+def test_a_via_in_pad_says_when_the_fab_stopped_filling(tmp_path, monkeypatch,
+                                                        layers, warned):
+    """"Order it filled and capped" is no way out while the fab doesn't sell
+    it on this 2-layer board: the finding and VIA-FILL.md both say so."""
+    import fab_export
+    _stopped_fill.plant(monkeypatch, tmp_path, layers)
+    pcb = _board(tmp_path, _setup(), _r0603(), _via(10.775, 10.0))
+    rep, _ = check_wicking.run(["--pcb", str(pcb)])
+    v, = [v for v in rep["violations"] if v["kind"] == "wick_via_in_pad"]
+    assert ("(via_fill_stopped)" in v["msg"]) is warned
+    assert v["items"][0]["msg"] == v["msg"]
+    said = rep["checked"][0].get("via_fill_stopped") or ""
+    assert (_stopped_fill.SAYS in said) is warned
+    note = fab_export.write_via_fill_note(pcb, tmp_path)[0].read_text()
+    assert (_stopped_fill.SAYS in note) is warned
+    assert ("Read this first" in note) is warned
+    assert "Order option: select **via fill" in note
+
+
+def test_no_word_on_filling_for_a_board_with_no_via_in_a_pad(tmp_path,
+                                                             monkeypatch):
+    _stopped_fill.plant(monkeypatch, tmp_path)
+    pcb = _board(tmp_path, _setup(), _r0603(), _via(15.0, 15.0))
+    assert "via_fill_stopped" not in str(check_wicking.run(["--pcb", str(pcb)]))
 
 
 # --- via_under_body (#1088) ---------------------------------------------

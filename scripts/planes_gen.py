@@ -907,7 +907,8 @@ def thermal_via_ops(bg: geom.BoardGeom, plane_nets: set[str], *,
             notes.append(f"not an exposed pad, gridded because "
                          f"constraints.thermal min_vias is {want}: open vias "
                          "here wick the joint (check_wicking); order them "
-                         "filled and capped or tented")
+                         "filled and capped, where the fab sells that "
+                         "(order_quote --via-fill epoxy says), or tented")
         if clash:
             notes.append(f"{dropped} grid point(s) dropped where a via "
                          "would short another net's pad on another layer ("

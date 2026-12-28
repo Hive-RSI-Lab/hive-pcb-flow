@@ -281,6 +281,20 @@ def test_via_in_pad_plan_writes_the_fill_after(tmp_path):
     assert payload["violations"] == []
 
 
+def test_via_in_pad_says_when_the_fab_stopped_filling(tmp_path, monkeypatch):
+    """The via still goes in the pad (it was asked for); the report says the
+    fab doesn't sell the filling it needs."""
+    import _stopped_fill
+    pcb = _vip_board(tmp_path)
+    n = len(geom.BoardGeom.from_file(pcb).copper_layers)
+    argv = ["--pcb", str(pcb), "--pads", "U2.1", "--via-in-pad", "--plan"]
+    for layers, warned in (((n,), True), ((), False)):
+        _stopped_fill.plant(monkeypatch, tmp_path, layers)
+        facts = route_escape.run(argv)[0]["facts"]
+        assert facts["via_in_pad"] == 1
+        assert (_stopped_fill.SAYS in facts.get("via_fill_stopped", "")) is warned
+
+
 def test_live_via_in_pad_filled_and_drc_clean(kicad, tmp_path):
     import fab_export
     pcb = _vip_board(tmp_path)
