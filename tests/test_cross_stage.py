@@ -61,6 +61,9 @@ def test_so8ep_via_capacity_known_answer():
 def test_db128l_wire_entry_rotations():
     assert li.wire_entry("DB128L-5.08-2P-GN-S", None) == "-Y"
     assert li.wire_entry("KF128-2.54-3P", None) == "+Y"
+    # one family name, drawn both ways round
+    assert li.wire_entry("DB301V-5.0-4P-BU-S", None) == "+Y"
+    assert li.wire_entry("DB301V-5.0-2P-BU-P", None) == "-Y"
     assert li.wire_entry("AP64350SP-13", None) is None
     assert li.edge_rotations("+Y") == {"left": 270, "right": 90,
                                        "top": 180, "bottom": 0}

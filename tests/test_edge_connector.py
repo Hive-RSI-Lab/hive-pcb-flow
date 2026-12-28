@@ -192,7 +192,8 @@ def test_rows_know_the_pinned_boards_edge_connectors():
                  "CONN-TH_4P-P5.08_DIBO_DB128V-5.08",
                  "CONN-TH_2P-P5.00_WJ500V-5.08-2P",
                  "TerminalBlock_Phoenix_PT-1,5-2-5.0-H_1x02_P5.00mm_Horizontal",
-                 "TerminalBlock_4UCON_1x02_P3.50mm_Horizontal"):
+                 "TerminalBlock_4UCON_1x02_P3.50mm_Horizontal",
+                 "CONN-TH_4P-P5.00_DB301V-5.0-4P-BU-S"):
         assert fam(name) == "screw_terminal_side", name
     # the upright one takes its wire from above
     assert fam("TerminalBlock_4UCON_1x02_P3.50mm_Vertical") is None

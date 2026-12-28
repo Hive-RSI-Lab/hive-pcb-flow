@@ -1010,11 +1010,90 @@ def test_4ucon_horizontal_terminal_takes_its_wire_at_plus_y(tmp_path):
     assert (facts[0]["mouth_from"], facts[0]["mouth"]) == ("override", "-y")
 
 
+# Dorabo DB301V, 2026-12-27: the side a 0.6 mm wire gets in at, measured at
+# every pin of each vendor model as its own footprint places it
+DB301V_SIDE = {
+    "CONN-TH_DB301V-3.5-2P-GN": "+y",               # C695629
+    "CONN-TH_DB301V-3.5-3P-GN": "+y",               # C695630
+    "CONN-TH_3P-P3.96_DB301V-3.96-3P-GN-S": "+y",   # C5176034
+    "CONN-TH_2P-P5.00_DB301V-5.0-2P-GN-S": "+y",    # C5155539, C5143709
+    "CONN-TH_3P-P5.00_DB301V-5.0-3P-GN-S": "+y",    # C5155540
+    "CONN-TH_3P-P5.00_DB301V-5.0-3P-BK-S": "+y",    # C5143710
+    "CONN-TH_4P-P5.00_DB301V-5.0-4P-BU-S": "+y",    # C3034542
+    "CONN-TH_5P-P5.00_DB301V-5.0-5P-BU-S": "+y",    # C3034543
+    "CONN-TH_DB301V-5.0-3P": "+y",                  # C395881
+    "CONN-TH_DB301V-5.0-3P_C395881": "+y",          # as lib_pull splits it
+    "CONN-TH_DB301V-3.81-2P-GN": "-y",              # C2826458
+    "CONN-TH_DB301V-3.81-3P-GN": "-y",              # C2826459
+    "CONN-TH_2P-P5.00_DB301V-5.0-2P-BU-P": "-y",    # C430621
+    "CONN-TH_3P-P5.00_DB301V-5.0-3P-BU-P": "-y",    # C430620
+}
+
+
+def test_db301v_is_known_size_by_size_and_a_new_size_is_not_guessed():
+    table = matinglib.load_table()
+
+    def sides(name):
+        return [d for rx, d in table["mouth"] if rx.search(name)]
+    for name, side in DB301V_SIDE.items():
+        fam = matinglib.family_of("aiee:" + name, table)
+        assert fam and fam["family"] == "screw_terminal_side", name
+        assert sides(name) == [side], name
+    # no 3D model to measure (C5176033), and a size that was never looked at:
+    # no family, so check_mating names them as unjudged
+    for name in ("CONN-TH_2P-P3.96_DB301V-3.96-2P-GN-S",
+                 "CONN-TH_4P-P5.00_DB301V-5.0-4P-GN-P"):
+        assert matinglib.family_of("aiee:" + name, table) is None, name
+        assert sides(name) == [], name
+
+
+def _db301v(name, angle, cy, **props):
+    pads = "".join(_pad(n, x, 0, 2.0, 2.0, "thru_hole circle", '"*.Cu" "*.Mask"')
+                   for n, x in (("1", -2.5), ("2", 2.5)))
+    return _fp("J1", name, 15, 4.4, angle, pads, cy, extra=_props(**props))
+
+
+def test_two_db301v_sizes_at_one_spot_get_opposite_answers(tmp_path):
+    """The green 2-pole opens at +y and the blue P type at -y, so the same
+    place and angle is right for one and backwards for the other."""
+    green = ("CONN-TH_2P-P5.00_DB301V-5.0-2P-GN-S", (-5, -4.2, 5, 3.5))
+    blue = ("CONN-TH_2P-P5.00_DB301V-5.0-2P-BU-P", (-5, -3.53, 5, 4.33))
+    # board top edge at y 0: rot 0 turns local -y to it, rot 180 local +y
+    for i, ((name, cy), angle, ok) in enumerate((
+            (green, 0, False), (green, 180, True),
+            (blue, 0, True), (blue, 180, False))):
+        d = tmp_path / str(i)
+        d.mkdir()
+        out, facts = _run(_board(d, _db301v(name, angle, cy)))
+        assert facts[0]["mouth_from"] == "override", (name, angle)
+        assert facts[0]["mouth"] == ("-y" if ok else "+y"), (name, angle)
+        assert ("mating_faces_inward" in {v["kind"] for v in out}) is not ok, \
+            (name, angle)
+        assert not (ok and out), (name, angle, out)
+
+
+def test_db301v_under_a_name_with_only_its_size_is_known_by_its_value(tmp_path):
+    """C395882's footprint is CONN-TH_2P-P5.00_L7.6-W10.0."""
+    out, facts = _run(_board(tmp_path, _db301v(
+        "CONN-TH_2P-P5.00_L7.6-W10.0", 0, (-5, -4.0, 5, 3.5),
+        Value="DB301V-5.0-2P")))
+    assert "mating_faces_inward" in {v["kind"] for v in out}
+    assert (facts[0]["family"], facts[0]["matched_on"], facts[0]["mouth_from"],
+            facts[0]["mouth"]) == ("screw_terminal_side", "value", "override",
+                                   "+y")
+
+
 def test_a_terminal_the_layout_table_turns_is_judged_here_too():
     """layoutimpl.WIRE_ENTRY_FAMILIES has known KF128 opens to +Y since July;
     this table did not, and a board went by on it."""
     import layoutimpl
-    for mpn in ("KF128-5.08-3P", "DB128L-5.08-2P"):
+    for mpn in ("KF128-5.08-3P", "DB128L-5.08-2P", "DB301V-3.5-2P-GN",
+                "DB301V-3.5-3P-GN", "DB301V-3.81-2P-GN", "DB301V-3.81-3P-GN",
+                "DB301V-3.96-3P-GN-S", "DB301V-5.0-2P", "DB301V-5.0-3P",
+                "DB301V-5.0-2P-GN-S", "DB301V-5.0-2P-BK-S",
+                "DB301V-5.0-3P-GN-S", "DB301V-5.0-3P-BK-S",
+                "DB301V-5.0-4P-BU-S", "DB301V-5.0-5P-BU-S",
+                "DB301V-5.0-2P-BU-P", "DB301V-5.0-3P-BU-P"):
         said = layoutimpl.wire_entry(mpn, None)
         fam = matinglib.family_of(f"aiee:CONN-TH_P5.08_{mpn}")
         assert fam and fam["entry"] == "horizontal", mpn
@@ -1026,7 +1105,9 @@ def test_a_terminal_the_layout_table_turns_is_judged_here_too():
         == ["-Y", None]
     assert [d for rx, d in matinglib.load_table()["mouth"]
             if rx.search("DB128V-5.08-2P")] == ["+y"]
-    assert len(layoutimpl.WIRE_ENTRY_FAMILIES) == 2, "add the new one above"
+    # neither table guesses at the DB301V that has no 3D model
+    assert layoutimpl.wire_entry("DB301V-3.96-2P-GN-S", None) is None
+    assert len(layoutimpl.WIRE_ENTRY_FAMILIES) == 4, "add the new one above"
 
 
 def test_molex_39_30_part_number_is_a_side_entry_header():

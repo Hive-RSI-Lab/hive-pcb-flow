@@ -476,6 +476,10 @@ What moved where:
   Pro Micro RP2040 could pass the release gate only on waivers. A row with
   plain holes beside its half-holes still needs its drawing for the fit
   check (`tests/test_connector_gate.py`, `tests/test_edge_render.py`).
+- `reference/connector_mating.yaml` and `layoutimpl.WIRE_ENTRY_FAMILIES` know
+  Dorabo's DB301V screw terminal size by size, since its footprints are drawn
+  both ways round. A size nobody measured has no row, so `check_mating` lists
+  it as not judged (`tests/test_mating.py`).
 
 `requirements.lock`, `LICENSE` and `NOTICE` came from upstream's repo root,
 and so did `docs/failure-modes.yaml` (`bench --scorecard-corpus` maps

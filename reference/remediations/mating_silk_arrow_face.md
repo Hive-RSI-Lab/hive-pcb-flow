@@ -17,8 +17,9 @@ severity: it does not fail a gate.
 
 ## Is it real?
 - Check the mouth first. Both faces can have openings, so measure how far
-  a wire gets in at the pin, in the 3D model or on a section in the vendor
-  drawing: 6 mm or more from the entry face, under 1 mm from the back. If
+  a thin wire (0.6 mm) gets in at the pin, in the 3D model or on a section
+  in the vendor drawing: 3 mm or more from the entry face, under 1 mm from
+  the back. A 1.2 mm wire stops after 1 mm at the true entry of some. If
   the mouth is wrong (the yaml `mouth` override or the pad rule), fix that
   and the warning may go. This has happened: the WJ500V-5.08 row said +y
   for a while and the arrows, on -y, were right (#2044).
