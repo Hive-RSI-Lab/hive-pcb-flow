@@ -38,7 +38,8 @@ The model:
     real board, renormalise it to as_built's `z_ref` first;
   - a derivative-of-Gaussian pulse (no DC; emsolve.Csx.dgauss) and MUR
     absorbing walls (PML_8 grew without bound on vna-verify's deck); the
-    floor is a PEC wall at the bottom layer unless a port is on it.
+    floor is a PEC wall at the bottom layer unless a port, or copper of a
+    port's net, is on it: a metal floor would short that copper.
 
 Building blocks for 3D studies (#479 via/launch, #481 antenna): `Stack`,
 `extract`, `mesh_axis` and `deck(..., extra=fn)`, where fn(csx, ctx) adds
@@ -691,14 +692,19 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
             ctx.pinned["xy"[1 - p.axis]] += [p.lo, p.hi]
         ctx.zones["xy"[1 - p.axis]] += _zones([p.lo, p.hi], 2.5 * fine)
 
+    # A port's net that goes on along the other outer layer (through a via) is
+    # the same line: that layer is meshed and left open like the port's own.
+    outer = {stack.layers[0], stack.layers[-1]}
+    sig_cu = {(l, p.net) for p in ports for l, d in cu.items()
+              if p.net in d and (l == p.layer or l in outer)}
+    sig_layers = {l for l, _ in sig_cu}
+
     # mesh: copper edges near the signal nets, fine around them
-    sig = unary_union([g for l, d in cu.items() for n, g in d.items()
-                       if any(n == p.net and l == p.layer for p in ports)])
+    sig = unary_union([cu[l][n] for l, n in sorted(sig_cu)])
     near = sig.buffer(max(1.0, 4 * h_sig))
-    sig_layers = {p.layer for p in ports}
     for layer, nets in cu.items():
         for net, g in nets.items():
-            is_sig = any(net == p.net and layer == p.layer for p in ports)
+            is_sig = (layer, net) in sig_cu
             gg = g if is_sig else g.boundary.intersection(near)
             if gg.is_empty:
                 continue
@@ -742,13 +748,12 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
         ctx.zones["xy"[ax]] += [(lp["lo"] - fine, lp["hi"] + fine)]
 
     # z: every copper plane pinned; cells per slab; air above (and below)
-    port_layers = {p.layer for p in ports}
-    floor = floor or ("open" if stack.layers[-1] in port_layers else "pec")
+    floor = floor or ("open" if stack.layers[-1] in sig_layers else "pec")
     zs = sorted(stack.z.values())
     zl = list(zs)
     for z0, z1, er in stack.slabs:
         h = z1 - z0
-        touches = any(abs(stack.z[l] - z0) < 1e-9 or abs(stack.z[l] - z1) < 1e-9 for l in port_layers)
+        touches = any(abs(stack.z[l] - z0) < 1e-9 or abs(stack.z[l] - z1) < 1e-9 for l in sig_layers)
         n = zcells if touches else max(2, min(math.ceil(5 * refine), math.ceil(h / (2 * fine))))
         zl += [z0 + h * i / n for i in range(n + 1)]
     air = air or max(lam_min / 6, 10 * h_sig)

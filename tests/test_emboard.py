@@ -502,6 +502,43 @@ def _stubdeck(tmp_path, **kw):
     return eb.deck(geo, ["0,10,-x", "10,10,+x"], 5e9, **kw), geo
 
 
+def _dip(tmp_path):
+    """A 50 ohm line that starts and ends on F.Cu and runs 10 mm on B.Cu between two vias."""
+    s = CPWG4.replace('(segment (start 0 5) (end 20 5) (width 0.4) (layer "F.Cu") (net 1))',
+                      '(segment (start 0 5) (end 5 5) (width 0.4) (layer "F.Cu") (net 1))'
+                      '(zone (net 1) (net_name "RF") (layer "B.Cu") (filled_polygon (layer "B.Cu") '
+                      '(pts (xy 4.7 4.6) (xy 15.3 4.6) (xy 15.3 5.4) (xy 4.7 5.4))))'
+                      '(segment (start 15 5) (end 20 5) (width 0.4) (layer "F.Cu") (net 1))'
+                      '(via (at 5 5) (size 0.45) (drill 0.2) (layers "F.Cu" "B.Cu") (net 1))'
+                      '(via (at 15 5) (size 0.45) (drill 0.2) (layers "F.Cu" "B.Cu") (net 1))')
+    head, z = s.rsplit('(filled_polygon (layer "B.Cu")', 1)
+    s = (head + '(filled_polygon (layer "B.Cu") (pts (xy 0 0) (xy 20 0) (xy 20 4) (xy 0 4)))'
+         '(filled_polygon (layer "B.Cu")' + z.replace("(xy 0 0) (xy 20 0)", "(xy 0 6) (xy 20 6)"))
+    # the inner ground clears both vias
+    hole = "(xy 0 0) (xy 20 0) (xy 20 10) (xy 0 10)"
+    cut = ("(xy 0 0) (xy 20 0) (xy 20 10) (xy 15.5 10) (xy 15.5 4.2) (xy 14.5 4.2) (xy 14.5 10) "
+           "(xy 5.5 10) (xy 5.5 4.2) (xy 4.5 4.2) (xy 4.5 10) (xy 0 10)")
+    i = s.index('(filled_polygon (layer "In1.Cu")')
+    p = tmp_path / "dip.kicad_pcb"
+    p.write_text(s[:i] + s[i:].replace(hole, cut, 1))
+    return eb.extract(p, [0, 0, 20, 10])
+
+
+def test_a_net_that_dips_to_the_back_is_not_shorted_by_the_floor(tmp_path):
+    """Both ports on F.Cu, the line on B.Cu between two vias: the metal floor lay on the
+    trace, and its edges had no thirds cells (optics-rig QSFP-DD loop 6)."""
+    csx, w = eb.deck(_dip(tmp_path), ["0,5,-x", "20,5,+x"], 6e9)
+    assert w["floor"] == "open" and csx.bc[4] == "MUR" and min(csx.lines["z"]) < 0
+    ys = sorted(csx.lines["y"])
+    for edge, s_in in ((4.6, 1), (5.4, -1)):        # the B.Cu trace, 0.8 mm wide: a third of its cell on the metal
+        i = next(i for i, v in enumerate(ys) if v > edge)
+        a, b = ys[i - 1], ys[i]
+        on = (b - edge if s_in > 0 else edge - a) / (b - a)
+        assert on == pytest.approx(1 / 3, abs=0.02), (edge, a, b)
+    # a floor asked for by name still wins
+    assert eb.deck(_dip(tmp_path), ["0,5,-x", "20,5,+x"], 6e9, floor="pec")[1]["floor"] == "pec"
+
+
 def test_no_line_inside_a_thirds_cell(tmp_path):
     """#616: a line inside the cell around a conductor's edge widens the sheet
     (rf-kit's F5 notch read 2.319 GHz for 2.49)."""
