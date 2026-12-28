@@ -233,7 +233,8 @@ def _ipc(m: re.Match, out: dict) -> dict:
 def describe(name: str | None) -> dict:
     """What the package name says (see the module doc)."""
     out = {"mount": None, "family": None, "pins": None, "pitch": None,
-           "width": None, "body": None, "chip": None, "pins_default": False}
+           "width": None, "body": None, "chip": None, "pins_default": False,
+           "bare_bga": False}
     raw = str(name or "").strip()
     if not raw:
         return out
@@ -261,6 +262,8 @@ def describe(name: str | None) -> dict:
         if fam == "MELF" and re.search(r"0204(?![0-9])", n):
             fam = "MINIMELF"  # MELF 0204 is the MiniMELF (SOD-80) body
         out["family"], out["mount"] = fam, mount
+        # "BGA-6" with no F/T/V letter: the name says balls, not a substrate
+        out["bare_bga"] = fam == "BGA" and m.group(0).startswith("BGA")
         if fam == "PPAK1212":
             out.update(family="NOLEAD", mount=mount, pins=pins, pitch=0.65,
                        body=(3.3, 3.3))
@@ -407,7 +410,8 @@ _RF = re.compile(r"CONN|COAX|JACK|PLUG|BWSMA|WIRELESS|EDGE|RF|"
 def _same_land(part: dict, fp: dict) -> bool:
     """Two families with one land pattern: SOD-123 leads and SOD-123F's
     flat ones span the same pads, and SO-8FL (PowerPAK, LFPAK, 5x6 power
-    SON) is the 5x6 DFN-5 land by another name."""
+    SON) is the 5x6 DFN-5 land by another name. EasyEDA names wafer-level
+    bumps a bare BGA too (see _bumps_as_bga)."""
     fams = {part["family"], fp["family"]}
     if fams == {"SOD-123", "SOD-123F"}:
         return True
@@ -417,7 +421,30 @@ def _same_land(part: dict, fp: dict) -> bool:
             "body"] else None
         return body is None or (abs(body[0] - 5.0) <= 0.4
                                 and abs(body[1] - 6.0) <= 0.4)
+    if fams == {"WLCSP", "BGA"}:
+        return _bumps_as_bga(part, fp)
     return False
+
+
+def _bumps_as_bga(part: dict, fp: dict) -> bool:
+    """EasyEDA has no wafer-level family: it names a DSBGA-6 land
+    `BGA-6_L1.3-W0.8-P0.40`. That bare BGA is the same land only when the
+    names say so in full: equal ball counts, both bodies within 0.15 mm a
+    side, a ball-grid pitch of 0.5 mm or less, and no other pitch on the
+    wafer-level side. A TFBGA or VFBGA names its substrate and never
+    passes."""
+    csp, bga = (part, fp) if part["family"] == "WLCSP" else (fp, part)
+    if not bga["bare_bga"] or not csp["pins"] or csp["pins"] != bga["pins"]:
+        return False
+    if not csp["body"] or not bga["body"] \
+            or None in csp["body"] or None in bga["body"]:
+        return False
+    if any(abs(a - b) > 0.15 + 1e-9
+           for a, b in zip(sorted(csp["body"]), sorted(bga["body"]))):
+        return False
+    if not bga["pitch"] or bga["pitch"] > 0.5:
+        return False
+    return not csp["pitch"] or abs(csp["pitch"] - bga["pitch"]) <= 0.03
 
 
 def _mount(m: str) -> str:

@@ -139,6 +139,18 @@ def test_pkgname_compare(part, fp, hit):
     ("HLGA-10(2.5x2.5)", "x:LGA-10_2.5x2.5mm_P0.5mm", "HLGA"),
     ("DSBGA-10", "x:TFBGA-10_1.36x1.86mm_P0.5mm", "WLCSP"),
     ("WLCSP-100", "x:VFBGA-100_4.4x4.4mm_P0.4mm", "WLCSP"),
+    # EasyEDA names a wafer-level land a bare BGA (LMG1020YFFR on the
+    # PTMAG3001A2YBGR's six bumps): the same land when count, body and
+    # pitch are all stated and agree; one that differs or is missing refuses
+    ("DSBGA-6 (0.8x1.2mm WCSP)", "aiee:BGA-6_L1.3-W0.8-P0.40-TL", None),
+    ("WLCSP-6_0.8x1.2mm_P0.4mm", "aiee:BGA-6_L1.3-W0.8-P0.40-TL", None),
+    ("DSBGA-6", "aiee:BGA-6_L1.3-W0.8-P0.40-TL", "WLCSP"),
+    ("DSBGA-5(0.8x1.2)", "aiee:BGA-6_L1.3-W0.8-P0.40-TL", "WLCSP"),
+    ("DSBGA-6(0.8x1.2)", "aiee:BGA-6_L1.5-W1.0-P0.50-TL", "WLCSP"),
+    ("DSBGA-6(0.8x1.2)", "aiee:BGA-6_L1.3-W0.8-TL", "WLCSP"),
+    ("DSBGA-6(0.8x1.2)", "x:BGA-6_0.8x1.2mm_P0.65mm", "WLCSP"),
+    ("WLCSP-6_0.8x1.2mm_P0.35mm", "x:BGA-6_0.8x1.2mm_P0.4mm", "WLCSP"),
+    ("DSBGA-6(0.8x1.2)", "x:TFBGA-6_0.8x1.2mm_P0.4mm", "WLCSP"),
     ("TFBGA-100(8x8)", "Package_BGA:TFBGA-100_8x8mm_Layout10x10_P0.8mm",
      None),
     # gaps 316: the gull-wing SMDIP is its own surface-mount land, never
