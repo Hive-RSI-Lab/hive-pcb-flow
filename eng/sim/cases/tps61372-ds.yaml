@@ -1,0 +1,51 @@
+id: tps61372-ds
+block: sequence
+title: "TPS61372 boost, 4 V to 12 V into 12.5 ohm, its own inrush at soft start"
+doc: "TI SLVSEE7B (TPS61372 data sheet)"
+url: https://www.ti.com/lit/ds/symlink/tps61372.pdf
+schematic: "section 8.2, typical application"
+plot: "Fig 8-5, Start-Up by EN, Load = 12.5 ohm, inductor current"
+qualifies: >-
+  An oscilloscope capture of a working circuit in the maker's data sheet, with
+  the voltages, the load and the coil current's channel printed on it.
+group: hold
+spec:
+  vin: 4
+  input: vin
+  rsrc: 0.001
+  cin: 10e-6
+  rails:
+    - {name: vout, vout: 12, input: vin, boost: sync, tss: 0.9e-3, cout: 3.21e-6, iout: 0.96, eff: 0.9, en: {node: vin, th: 3.5, delay: 2.0e-3}}
+notes:
+  - >-
+    THE RULE for this case, tps61178-ds and tps61288-ds, written before any of the three plots
+    was opened. The number is the highest inductor current, averaged over the
+    switching, from the output's first rise until it has settled. In a boost the
+    coil sits in the input, so that average is the input current without the
+    input capacitor's share. What a fuse sees, so the load's part stays in. If
+    the trace is a band of ripple, its middle is read. A spike shorter than five
+    switching periods is noted, not read. The settled current is read too and
+    noted, to show the trace's zero is right; it isn't scored. A trace without a
+    zero or a scale that can be found is not scored. All three count, whichever
+    way they come out.
+  - >-
+    tss is the sheet's typical 0.9 ms at 4 to 12 V, taken as the time from 0 to the
+    target. The sheet doesn't say where it starts counting.
+  - >-
+    cout is the 3 x 10 uF 0603 the sheet names, at 12 V by the repo's generic
+    curve: 3.2 uF of 30.
+  - >-
+    eff is the block's default; the sheet's text gives none at these voltages.
+  - >-
+    rsrc is 1 mohm because the sheet prints the voltage at the board, not at a
+    supply behind a cable. The 2 ms delay only makes sure the input capacitor
+    has charged before the ramp starts.
+  - >-
+    The block has no current limit, no coil and no light-load mode.
+rows:
+  - key: inrush
+    kind: i_inrush
+    metric: iin_pk
+    defn: >-
+      highest inductor current while the output rises, averaged over the
+      switching cycle, load included, A
