@@ -579,6 +579,25 @@ def test_rule_area_forbidding_footprints_is_a_keepout(tmp_path_factory):
                for x in v)
 
 
+@pytest.mark.parametrize("parts,hit", [("allowed", False),
+                                       ("not_allowed", True), (None, True)])
+def test_keepout_that_lets_parts_in(tmp_path_factory, parts, hit):
+    """A copper-only keepout (a USB pair's return path under its own
+    connector) isn't a placement fault; the default still is one."""
+    m = _model(tmp_path_factory, "keep_parts", _fp("A1", 10, 10))
+    k = {"rect": [9, 9, 11, 11], "layers": ["B.Cu"],
+         "copper": {"tracks": True, "vias": True}}
+    if parts:
+        k["parts"] = parts
+    v = placelib.legality_violations(m, {"keepouts": [k]})
+    assert any(x["kind"] == "keepout_violation" for x in v) is hit
+    # another keepout over the same spot still counts
+    v = placelib.legality_violations(
+        m, {"keepouts": [k, {"rect": [9, 9, 11, 11], "reason": "antenna"}]})
+    assert any(x["kind"] == "keepout_violation" and "antenna" in x["msg"]
+               for x in v)
+
+
 def test_keepout_and_missing_courtyard(tmp_path_factory):
     body = _fp("A1", 10, 10) + _fp("N1", 25, 10, courtyard=None,
                                    pads=_pad("1", 0, 0, "X"))

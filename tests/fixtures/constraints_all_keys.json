@@ -207,7 +207,7 @@
     "keepouts": [
       {"rect": [0, 0, 5, 5], "side": "front", "reason": "mounting hole",
        "copper": {"tracks": true, "vias": true, "pours": false},
-       "name": "hole", "layers": ["F.Cu"]},
+       "name": "hole", "layers": ["F.Cu"], "parts": "allowed"},
       {"poly": [[10, 0], [15, 0], [15, 5]], "copper": true}
     ],
     "separation": [{"a": ["U1"], "b": ["L1"], "min_mm": 5,

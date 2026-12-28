@@ -299,7 +299,9 @@ PLACEMENT: dict[str, dict[str, dict[str, str]]] = {
                               "side": "str", "reason": "str",
                               # keepout_gen: a copper rule area too
                               "copper": "bool_or_map", "name": "str",
-                              "layers": "str_list"}},
+                              "layers": "str_list",
+                              # placelib: "allowed" = copper only
+                              "parts": "str"}},
     "separation": {"required": {"a": "str_list", "b": "str_list",
                                 "min_mm": "num"},
                    "optional": {"reason": "str"}},
@@ -783,10 +785,31 @@ class _FileLint:
                             and "rect" not in e and "poly" not in e):
                         self.add("error", "missing_key",
                                  f"{p}: keepout needs 'rect' or 'poly'", p)
+                    if key == "keepouts" and isinstance(e, dict):
+                        self.keepout_parts(e, p)
             else:
                 self._unknown_key(key, set(PLACEMENT) | set(PLACEMENT_SCALARS)
                                   | {"judge"},
                                   f"{json_path}.{key}")
+
+    def keepout_parts(self, e: dict, p: str) -> None:
+        """"parts": "allowed" makes an entry a copper keepout only. Any other
+        word would be read as the default, and an entry that keeps out neither
+        parts nor copper does nothing."""
+        parts = e.get("parts")
+        if parts is None:
+            return
+        if parts not in ("allowed", "not_allowed"):
+            self.add("error", "bad_enum",
+                     f"{p}.parts: {parts!r} is not 'allowed' or "
+                     "'not_allowed' (the default)", f"{p}.parts")
+            return
+        cu = e.get("copper")
+        keeps = any(cu.values()) if isinstance(cu, dict) else bool(cu)
+        if parts == "allowed" and not keeps:
+            self.add("error", "bad_value",
+                     f"{p}: parts are allowed and 'copper' keeps nothing out, "
+                     "so this keepout does nothing", p)
 
     def top(self, data) -> list[str]:
         """Lint one parsed document; returns its non-underscore top keys."""
