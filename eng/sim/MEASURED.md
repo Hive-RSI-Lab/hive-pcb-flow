@@ -1,18 +1,19 @@
 # How far the simulator is from a real circuit
 
-Fifty-eight circuits that TI, Renesas, Diodes, Silergy, onsemi, Linear Technology, Analog Devices, Richtek and Pololu measured and published, predicted by
+Sixty-one circuits that TI, Renesas, Diodes, Silergy, onsemi, Linear Technology, Analog Devices, Richtek and Pololu measured and published, predicted by
 this engine from the schematic alone. (Three more cases have no plot that counts: the guides of the
 TPS54623 and the TPS54318 print another chip's, and the AP63203's doesn't fit its own caption.)
 We have not measured any of them ourselves.
 The allowed errors (`cases/allowed.yaml`) were committed first, then the
 predictions, and only then did someone who had not seen them read the plots.
-(On the AP63356, the five small LDOs, the last four bucks, the last boost and the first four plug-in papers one agent did both, in separate commits. For the last five plug-in papers a second agent read the plots first and kept the peaks sealed. Fourteen of the 32 plug-in rows aren't blind at all: their value was in the document's text or known. They are marked `seen`, and the blind count leaves them out.)
+(On the AP63356, the five small LDOs, the last four bucks, the last boost and the first four plug-in papers one agent did both, in separate commits. For the TPS7H1111 and TPS7H1121 and the last five plug-in papers a second agent did the reading; on the papers it read the plots first and kept the peaks sealed. Fourteen of the 32 plug-in rows aren't blind at all: their value was in the document's text or known. They are marked `seen`, and the blind count leaves them out.)
 The engine was then fixed where it was wrong, so read the two error columns
 differently: "blind" is what it did on circuits it had never seen, "now" is
 after the fixes. Cases marked hold were not used to make a fix, but some of them
 decided one: nine, whether to keep a factor on the output capacitors ("The 77 %"
 below), one, whether a buck takes its chip's own slope ramp ("Buck phase margin"), five,
-whether an LDO takes a loop speed read off its sheet ("LDO load step on five small parts"), and two,
+whether an LDO takes a loop speed read off its sheet ("LDO load step on five small parts"), two more,
+whether it takes one from its sheet's loop plot ("LDO loop speed from the sheet's own loop plot"), and two,
 whether a fast buck does ("Two fast bucks").
 
 ## How much margin to keep
@@ -27,7 +28,7 @@ whether a fast buck does ("Two fast bucks").
 | Buck load-step dip without any of these, as in a `sim_blocks.py` report on every other buck | on four chips of ours: 34 % too deep on one, less than half the real dip on one, 3 to 9 times too deep on two (next section). On a sister of one of them the dip was right and the overshoot a third too small, and a second board with another had no dip at all where the block gives 259 mV ("Two fast bucks") | don't use it: measure the step. A report lists it as undecided, and gives no number at all for a chip it knows isn't peak current mode. For the SY8089A1 and the TPS563201 it says what their own sheets measured |
 | Boost loop | right on two boards of five: phase margin within 2 deg, gain margin within 3 dB, crossover 9 and 16 % low, and 44 % high once at a low input. The other three all carry the TPS55340: crossover 1.4 to 2.2 times too high on two and 3.6 and 7.8 times on the third, and phase margin 27 to 49 deg too low (see the boost section) | measure the loop. A report never passes a boost's phase margin; one under the floor is still a finding, but on a TPS55340 the real margin is likely higher |
 | Boost load-step dip | within 12 % on three boards and about 4 times too deep on the fourth. On the fifth, a TPS55340, the real dip was 1.4 to 1.5 times the block's and the overshoot 1.3 times | keep the limit 1.6 times over the predicted step; a report lists a pass with less under `thin`. Don't size from it |
-| LDO load step | no better than a guess. On nine parts the real number was anywhere from a fifteenth of the block's to 21 times it. With 1 to 10 uF of ceramic on four small parts the block at its assumed 300 kHz is mostly too deep, 2 to 15 times. On the LP2985 it is 3 to 8 times too shallow, and on four bigger parts too shallow as well: 1.1 to 3.7 times on the three a fix was made from, and 5 and 21 times on the fourth (see the two LDO sections) | don't size from it, and don't act on a finding from it before looking at the sheet: use the load-step plot in the part's own data sheet with the nearest output capacitor, step, edge and starting load, then measure the step. A report never passes an LDO's step. A `ugf` read off a sheet's plot didn't make it good enough |
+| LDO load step | no better than a guess. On eleven parts the real number was anywhere from a fifteenth of the block's to 21 times it. With 1 to 10 uF of ceramic on four small parts the block at its assumed 300 kHz is mostly too deep, 2 to 15 times. On the LP2985 it is 3 to 8 times too shallow, and on four bigger parts mostly too shallow as well: 0.8 to 2.3 times on the three a fix was made from, with the loop speed two of their sheets plot, and 5 and 21 times on the fourth. Two more big parts with tantalums came out anywhere from 3.5 times too deep to 2.3 times too shallow, with the sheet's speed as well (see the three LDO sections) | don't size from it, and don't act on a finding from it before looking at the sheet: use the load-step plot in the part's own data sheet with the nearest output capacitor, step, edge and starting load, then measure the step. A report never passes an LDO's step. A `ugf` read off a sheet's load-step or loop plot didn't make it good enough |
 | Output ripple, without the switching spikes | with the generic DC-bias curve the real one was higher on all seven plots: 1.1 to 1.4 times on three, 1.6 to 2.2 times on three, 5.9 times on the seventh. The makers' curves bring three of them, 1.7, 2.2 and 5.9, to 1.2, 1.5 and 4.8 (see the ripple section). On five chips of ours it was 0.9, 1.0, 1.4, 1.6 and 3.3 times (next section), 1.5 and 2.3 times on the two last bucks, and 1.9 and 2.0 times on the two plots of a second TPS55340 board | keep the limit 2.5 times over the predicted ripple, which covers fourteen of the sixteen, and measure it. The spikes are not in the number: they made the plots 1.0 to 7 times taller |
 | Soft-start time | within 22 % on nine converters of ten when the chip's own time is entered (`tss`), and 35 % long on the tenth, which starts faster than its sheet's typical time. On an eleventh board the input came up slower than the chip starts, and the output followed the input. `sim_blocks.py` takes it from `reference/converter_control.yaml`, which has the bucks on our own boards; a chip that isn't there gets 1 ms, and the report says so. On five eFuse starts: within 11 % on three, 17 % short on one, 30 % long on one whose slew rate came from a table row at another input voltage | 30 %, and take the slew rate at your own input voltage |
 | Inrush into the output capacitors (eFuse, load switch) | five starts on four boards, 0.3 to 55 A, all predicted blind: within 10 % on four, 28 % too low on the fifth, for the same slew rate (see the inrush section) | 40 %. The block has no current limit and does not see the short spike when a live supply is plugged in (next row) |
@@ -41,7 +42,7 @@ whether a fast buck does ("Two fast bucks").
 
 Never checked against a measurement: ESD peaks, a boost's own inrush, anything over temperature.
 
-These are few circuits, twenty-two bucks, nine LDOs, six boosts and one to five of each other kind, all from the chip
+These are few circuits, twenty-two bucks, eleven LDOs, six boosts and one to five of each other kind, all from the chip
 makers' own papers. Treat the margins as the best we have, not as limits.
 
 ## The buck chips on our own boards
@@ -883,7 +884,7 @@ step can fail a board and never pass one.
 
 ## LDO load step on five small parts: a speed read off the sheet does not carry over
 
-A report assumes a loop speed (`ugf`) of 300 kHz for every LDO, because sheets rarely print one. Can
+A report assumes a loop speed (`ugf`) of 300 kHz for every LDO: few sheets print a loop plot (the next section tries those that do). Can
 it be read off a load-step plot in the sheet instead? The rule was written first, in
 `cases/tps7a20-ds.yaml`: read one plot per chip, set the speed from it, predict the chip's other
 plots, and use such a speed in a report only if two thirds of the numbers come within 30 %, more do
@@ -933,6 +934,55 @@ A `sim_blocks.py` report now does the first half of that. For eight LDOs, from
 shows, with the load, edge and capacitor. The words change no number and no verdict. The worst
 can be far from the first: the TLV767 (3.3 V, 1 uF) dips 150 mV for 0 to 100 mA and about 375 mV for 1 mA to
 1 A at 0.5 A/us. For edges faster than that its sheet asks for 2.2 uF or more.
+
+## LDO loop speed from the sheet's own loop plot: that fails too
+
+Five of the regulators here have a sheet that draws gain against frequency. Does the frequency where
+that gain crosses 0 dB give the load step? The rule was committed first (03214571, in
+`cases/tps7h1111-ds.yaml`): take the plot with the nearest output capacitor, then the nearest output
+voltage and load, and use the speed as read. A report could take such a speed if, of eight new numbers,
+two thirds came within 30 %, more than at 300 kHz, and none was predicted at under 60 % of the real one.
+The predictions were committed (34ea4497) before the load-step plots were opened. A second agent, who had not seen
+the rule or the predictions, then read the plots.
+
+Both new parts have tantalum output capacitors: two of 100 uF, 45 mohm on the TPS7H1111, and one of 47 uF,
+65 mohm on the TPS7H1121. In mV:
+
+| Chip, load step | Edge, A/us | Measured | Sheet's speed | At 300 kHz |
+|---|---|---|---|---|
+| TPS7H1111 (530 kHz), 1 mA to 1.5 A | 10.1 | 63 | 27.1 | 29.9 |
+| back | 13.1 | 54.5 | 28.4 | 30.7 |
+| 1 mA to 1.5 A | 0.9 | 6.9 | 7.6 | 12.9 |
+| back | 1.0 | 4.0 | 8.3 | 13.8 |
+| 0.5 to 1.5 A | 8.5 | 37 | 18.9 | 20.4 |
+| back | 8.1 | 35.5 | 18.7 | 20.3 |
+| TPS7H1121 (230 kHz), 0 to 2 A | 1 | 32.5 to 50 | 61.4 | 49.3 |
+| back | 1 | 16 to 36 | 56.4 | 46.4 |
+
+| | within 30 % | under 60 % of the real one |
+|---|---|---|
+| sheet's speed | 1 of 8 | 4 |
+| at 300 kHz | 0 of 8 | 4 |
+
+The rule fails, so a report keeps 300 kHz and says it is assumed. The TPS7H1121's output was still moving at the
+plot's right edge. The table of numbers takes the low end; at the high end its dip would be inside, and
+2 of 8 is no pass either.
+
+Two things other than the loop decide these steps:
+
+- Fast edges, 8 to 13 A/us: a needle under 0.1 us wide. Its height over the drawn edge is 4.4 to 5.7 nH on all
+  four, so it is most likely the inductance of the capacitors, the board and the probe. The block has none.
+  That was worked out after reading, and no fix has been made from it.
+- Slow edges, 1 A/us: the block is too deep on all four, on one by only 11 %, most likely because the ESR given is the capacitor's limit
+  and not its real value. With 30 mohm in place of 65 the TPS7H1121 comes to 38 and 30 mV. On the TPS7H1111 10
+  mohm in place of 22.5 brings the overshoot to 4.6 mV but takes the dip to 4.3, so it isn't the whole story.
+
+The ISL75051A and ISL75052 now take their sheets' speeds as well (186 kHz, and 102 and 195 kHz). Their load
+steps were known by then, so that is no test. It brought three more of their eight numbers inside, and one that was
+10 % under is now 22 % over. The ISL75055 already had its own speed and misses by 5 and 21 times.
+
+For a design with a tantalum or polymer capacitor and a load that steps in under a microsecond: allow for the ESR
+times the step, plus about 5 mV for each A/us of the load's edge (the figure from this one board), then measure it.
 
 ## Two fast bucks: a speed read off the sheet doesn't carry over there either
 
@@ -997,7 +1047,7 @@ change `blind` or widen `allowed.yaml`. The plots were read by eye; each
 number's reading error is in its case file, with the link to the source.
 
 <!-- table -->
-118 of 228 numbers are inside their allowed error now; 92 of the 214 predicted blind were then.
+122 of 236 numbers are inside their allowed error now; 93 of the 222 predicted blind were then.
 
 | case | number | measured | blind | error | now | error | allowed | |
 |---|---|---|---|---|---|---|---|---|
@@ -1009,14 +1059,14 @@ number's reading error is in its case file, with the link to the source.
 | ap63356-ds | ovs | 0.165 | 0.1094 | -34 % | 0.1798 | +9 % | ±30 % | ok |
 | ap63356-ds | ripple | 0.0125 | 0.007647 | -39 % | 0.007647 | -39 % | ±30 % | MISS |
 | ap63356-ds | t_ss | 0.00345 | 0.003602 | +4 % | 0.003619 | +5 % | ±25 % | ok |
-| isl75051a-evm | dip_220u | 0.067 | 0.005647 | -92 % | 0.0183 | -73 % | ±30 % | MISS |
-| isl75051a-evm | ovs_220u | 0.045 | 0.00565 | -87 % | 0.0183 | -59 % | ±30 % | MISS |
-| isl75051a-evm | dip_47u | 0.087 | 0.02558 | -71 % | 0.04252 | -51 % | ±30 % | MISS |
-| isl75051a-evm | ovs_47u | 0.065 | 0.02459 | -62 % | 0.04045 | -38 % | ±30 % | MISS |
-| isl75052-evm | dip_10v | 0.053 | 0.00386 | -93 % | 0.01791 | -66 % | ±30 % | MISS |
-| isl75052-evm | ovs_10v | 0.045 | 0.00387 | -91 % | 0.01791 | -60 % | ±30 % | MISS |
-| isl75052-evm | dip_4v | 0.0193 | 0.003572 | -81 % | 0.01733 | -10 % | ±30 % | ok |
-| isl75052-evm | ovs_4v | 0.0262 | 0.003558 | -86 % | 0.01733 | -34 % | ±30 % | MISS |
+| isl75051a-evm | dip_220u | 0.067 | 0.005647 | -92 % | 0.02866 | -57 % | ±30 % | MISS |
+| isl75051a-evm | ovs_220u | 0.045 | 0.00565 | -87 % | 0.02653 | -41 % | ±30 % | MISS |
+| isl75051a-evm | dip_47u | 0.087 | 0.02558 | -71 % | 0.06594 | -24 % | ±30 % | ok |
+| isl75051a-evm | ovs_47u | 0.065 | 0.02459 | -62 % | 0.06045 | -7 % | ±30 % | ok |
+| isl75052-evm | dip_10v | 0.053 | 0.00386 | -93 % | 0.03179 | -40 % | ±30 % | MISS |
+| isl75052-evm | ovs_10v | 0.045 | 0.00387 | -91 % | 0.02623 | -42 % | ±30 % | MISS |
+| isl75052-evm | dip_4v | 0.0193 | 0.003572 | -81 % | 0.02349 | +22 % | ±30 % | ok |
+| isl75052-evm | ovs_4v | 0.0262 | 0.003558 | -86 % | 0.02349 | -10 % | ±30 % | ok |
 | isl75055-evm | dip | 0.06 | 0.01149 | -81 % | 0.01149 | -81 % | ±30 % | MISS |
 | isl75055-evm | ovs | 0.15 | 0.007186 | -95 % | 0.007186 | -95 % | ±30 % | MISS |
 | lm3478-boost | dip | 0.085 | 0.3329 | +292 % | 0.3461 | +307 % | ±30 % | MISS |
@@ -1229,6 +1279,14 @@ number's reading error is in its case file, with the link to the source.
 | tps7a94-ds | ovs_5v2_500m | 0.0068 | 0.02973 | +337 % | 0.02961 | +335 % | ±30 % | MISS |
 | tps7a94-ds | dip_5v2_1a | 0.0159 | 0.06589 | +314 % | 0.06564 | +313 % | ±30 % | MISS |
 | tps7a94-ds | ovs_5v2_1a | 0.0131 | 0.06589 | +403 % | 0.06564 | +401 % | ±30 % | MISS |
+| tps7h1111-ds | dip_fast | 0.063 | 0.0271 | -57 % | 0.0271 | -57 % | ±30 % | MISS |
+| tps7h1111-ds | ovs_fast | 0.0545 | 0.02839 | -48 % | 0.02839 | -48 % | ±30 % | MISS |
+| tps7h1111-ds | dip_slow | 0.0069 | 0.007641 | +11 % | 0.007641 | +11 % | ±30 % | ok |
+| tps7h1111-ds | ovs_slow | 0.004 | 0.008294 | +107 % | 0.008294 | +107 % | ±30 % | MISS |
+| tps7h1111-ds | dip_half | 0.037 | 0.01885 | -49 % | 0.01885 | -49 % | ±30 % | MISS |
+| tps7h1111-ds | ovs_half | 0.0355 | 0.0187 | -47 % | 0.0187 | -47 % | ±30 % | MISS |
+| tps7h1121-ds | dip | 0.0325 | 0.06144 | +89 % | 0.06144 | +89 % | ±30 % | MISS |
+| tps7h1121-ds | ovs | 0.016 | 0.05636 | +252 % | 0.05636 | +252 % | ±30 % | MISS |
 
 | kind of number | cases | typical error blind | worst blind | typical now | worst now |
 |---|---|---|---|---|---|
@@ -1241,7 +1299,7 @@ number's reading error is in its case file, with the link to the source.
 | noise | 1 | 69 % | -69 % | 8 % | -8 % |
 | peaking | 1 | 0.1 dB | -0.1 dB | 0.1 dB | -0.1 dB |
 | ripple | 16 | 38 % | -83 % | 33 % | -79 % |
-| step_dv | 75 | 72 % | +1430 % | 55 % | +1419 % |
+| step_dv | 83 | 71 % | +1430 % | 48 % | +1419 % |
 | t_gap | 3 | 14 % | -60 % | 14 % | -60 % |
 | t_start | 16 | 12 % | -77 % | 12 % | -77 % |
 | v_clamp | 2 | 16 % | +20 % | 10 % | +13 % |
@@ -1253,8 +1311,8 @@ number's reading error is in its case file, with the link to the source.
 - **ap63356-ds** dip: The sheet's loop is slower than the chip's, or its gm is higher than the 0.3 mS printed for an outside network: with 0.42 mS the block gives this dip. Not known which. The step is too deep on this plot, so a report errs on the safe side. blind, the bench's own network, was inside on this row and outside on the overshoot.
 - **ap63356-ds** ovs: What blind missed by, 34 %: the network the bench designs is faster than this chip's loop. With the sheet's loop it is inside.
 - **ap63356-ds** ripple: Not known. The sheet names no size or rating for its output capacitors. 25 V 1206 parts were taken, with 0.799 left at 5 V. As 10 V 0805 parts they would keep 0.49: the block then gives 0.0123 V here, and the dip hardly moves (0.183 V). The AP63200, with the same assumption, is 30 % low as well.
-- **isl75051a-evm** dip_220u, ovs_220u, dip_47u, ovs_47u: Model: with a tantalum output capacitor the LDO's loop gain went flat above the capacitor's ESR zero and never crossed one at ugf, so the loop hid most of the ESR's own drop. The amp's pole now sits on that zero. What remains is input: the block took 300 kHz and 1 A/us. The data sheet's loop plot (p13 Fig 23, 1.8 V out) crosses at 186 kHz; with that the block gives 0.029, 0.027, 0.066 and 0.060 V, and with a 10 A/us edge as well 0.064, 0.063, 0.094 and 0.092 V. The guide does not state the edge.
-- **isl75052-evm** dip_10v, ovs_10v, dip_4v, ovs_4v: Model: with a tantalum output capacitor the LDO's loop gain went flat above the capacitor's ESR zero and never crossed one at ugf, so the loop hid most of the ESR's own drop. The amp's pole now sits on that zero. What remains is input: the block took 300 kHz and 1 A/us. The data sheet's loop plots cross at 102 kHz (p13 Fig 20, 10 V out) and 195 kHz (Fig 19, 2.5 V out); with those the block gives 0.032, 0.026, 0.024 and 0.024 V. A 10 A/us edge brings the 10 V rows to 0.039 and 0.038 V but the 4 V rows to 0.040 V, twice the plot, so no one edge fits both. The guide does not state it.
+- **isl75051a-evm** dip_220u, ovs_220u, dip_47u, ovs_47u: Model: with a tantalum output capacitor the LDO's loop gain went flat above the capacitor's ESR zero and never crossed one at ugf, so the loop hid most of the ESR's own drop. The amp's pole now sits on that zero. Input: the loop speed was 300 kHz and is now the data sheet's 186 kHz. What remains is the load's edge, which the guide does not state: the block takes 1 A/us, and with 10 A/us it gives 0.064, 0.063, 0.094 and 0.092 V.
+- **isl75052-evm** dip_10v, ovs_10v, dip_4v, ovs_4v: Model: with a tantalum output capacitor the LDO's loop gain went flat above the capacitor's ESR zero and never crossed one at ugf, so the loop hid most of the ESR's own drop. The amp's pole now sits on that zero. Input: the loop speed was 300 kHz and is now the data sheet's, 102 kHz at 10 V out and 195 kHz at 2.5 V. What remains may be the load's edge, which the guide does not state: 10 A/us in place of 1 brings the 10 V rows to 0.039 and 0.038 V but the 4 V rows to 0.040 V, twice the plot, so no one edge fits both. The sheet's speed took dip_4v from 10 % under to 22 % over; it stays, because the rule takes the sheet's speed for every row.
 - **isl75055-evm** dip: Not explained. The step takes 7 us to rise (0.33 A/us), slower than the 1 A/us taken, and with that edge the block gives 0.007 V. The capacitors' ESR times the whole step is 0.0225 V, so no bandwidth or edge brings the block to 0.060 V. The needle is about 5 us long. The block has no inductance in the capacitor or the board, and the picture cannot show whether the needle is the rail or probe pickup.
 - **isl75055-evm** ovs: Not explained, same as the dip: 0.150 V is seven times the ESR's whole drop, for under 3 us. With the edge read off the plot the block gives 0.003 V.
 - **lm3478-boost** dip, ovs: Not the averaging: the same circuit stepped cycle by cycle gives nearly the same step (0.332 V dip, 0.346 V overshoot; the block 0.346, 0.352). The error amp's gm spread (365 to 1265 uS) is too small to explain it. A current sense gain four times higher from COMP would take out most of it (0.15 V, or 0.11 with the slope ramp left out of the change), but the sheet does not state that gain, so this is a guess. The guide states no load edge either, and the plotted spike is 1 to 3 pixels wide.
@@ -1341,3 +1399,7 @@ number's reading error is in its case file, with the link to the source.
 - **tps7a20-ds** dip_200n, ovs_200n, ovs_0a_200n: Model: a report takes 300 kHz as the loop speed of any LDO, and this chip is faster on a 1 uF output: the plot read first has a 39 mV dip and the block gives 152. No single speed describes it either. Its dip grows from 39 mV (from 1 mA, 1 us edge) to 79 (from 1 mA, 200 ns edge) and 169 (from no load), and its overshoot stays at 20 mV or less. The block's loop is linear and gives about the same for all of them.
 - **tps7a47-evm** dip, ovs: Model: the LDO's error amp had a flat gain, so the rail sagged and stayed there, and no dip was left. It now has an integrator. What remains is the generic 300 kHz loop bandwidth, as the sheet gives none, and the plot does not state its input voltage or output capacitor.
 - **tps7a94-ds** dip_1v2_1a, ovs_1v2_1a, dip_3v3_500m, ovs_3v3_500m, dip_3v3_1a, ovs_3v3_1a, dip_5v2_500m, ovs_5v2_500m, dip_5v2_1a, ovs_5v2_1a: Model: a report takes 300 kHz as the loop speed of any LDO, and this chip is faster: the block's dips are 2.7 to 4.1 times the real ones and its overshoots 3.2 to 5. The real step is also about the same at 1.2, 3.3 and 5.2 V out (14, 16 and 16 mV for 0.1 to 1 A), while the block's grows from 44 to 66 mV as it takes the output capacitor to lose more of its value at a higher voltage.
+- **tps7h1111-ds** dip_fast, ovs_fast, dip_half, ovs_half: Not in the block: inductance. The plot is a needle under 0.1 us wide that is gone before a 530 kHz loop could act. On the four fast steps its height over the drawn edge is the same 4.4 to 5.7 nH (capacitors, board and probe together), and the block has none. The block's own number is the ESR's drop.
+- **tps7h1111-ds** ovs_slow: Input, most likely the ESR: 22.5 mohm comes from the capacitor's part number, which is probably its limit. With 10 mohm the block gives 0.0046 V.
+- **tps7h1121-ds** dip: Input, most likely the ESR: 65 mohm is the sheet's figure for the capacitor, probably its limit. With 30 mohm the block gives 0.038 and 0.030 V, with 15 mohm 0.028 and 0.019 V. The output had not settled at the plot's edge, so the real dip is 0.033 to 0.050 V; against 0.050 this row would be inside.
+- **tps7h1121-ds** ovs: Input, most likely the ESR: 65 mohm is the sheet's figure for the capacitor, probably its limit. With 30 mohm the block gives 0.038 and 0.030 V, with 15 mohm 0.028 and 0.019 V. The output had not settled at the plot's edge, so the real overshoot is 0.016 to 0.036 V: a miss either way.
