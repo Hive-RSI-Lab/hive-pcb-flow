@@ -2760,9 +2760,9 @@ def test_the_row_attributes_tell_the_sign(tmp_path, attr, rail, errs):
 
 
 def test_a_floating_positive_part_is_not_called_wrong(tmp_path):
-    """No pad on ground: its own ground is at another rail, so a positive part
-    can sit on a net below board ground on purpose."""
-    pads = {"1": "-12V", "2": "-5V", "3": "+12V"}
+    """Its own ground pin is on another rail, so a positive 5 V part can sit on
+    a net below board ground on purpose."""
+    pads = {"1": "-10V", "2": "-5V", "3": "+12V"}
     ws = _ws(tmp_path, [("U4", "C9", pads)], {"C9": AMS5})
     assert _out_errs(_run(ws)) == []
 

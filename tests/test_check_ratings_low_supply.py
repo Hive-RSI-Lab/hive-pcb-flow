@@ -133,9 +133,14 @@ def test_the_lowest_supply_reaches_a_part_past_a_bead_or_fuse(tmp_path, ref,
     assert _lows(p) == [("warning", "U5.1", 15, 16)]
 
 
-def test_a_part_with_a_lifted_ground_is_not_judged_at_the_low_end(tmp_path):
-    p = _low(tmp_path, _load(40.0, "16 to 36"), gnd="-12V")
-    assert _lows(p) == [] and p["supply_minimums"] == []
+@pytest.mark.parametrize("gnd,supply", [("-12V", [27]), ("+3V3", []),
+                                        ("VMYSTERY", [])])
+def test_a_part_with_a_lifted_ground_is_judged_over_it_or_left_out(
+        tmp_path, gnd, supply):
+    """15 V over -12V is 27 V; over a positive or unstated net, not judged."""
+    p = _low(tmp_path, _load(40.0, "16 to 36"), gnd=gnd)
+    assert _lows(p) == []
+    assert [r["supply_v"] for r in p["supply_minimums"]] == supply
 
 
 def test_a_rail_budget_sources_lowest_output_is_a_low_end_too(tmp_path):
