@@ -60,13 +60,20 @@ notes:
     The loop these constants give is up to about 5 dB off the plots, worst with
     the 5.2 uF ceramic (crossover 101 kHz, plot 172 kHz) and the 47 uF (171 kHz,
     plot 127 kHz). So the 5.2 uF dip is more likely to come out too deep.
+  - >-
+    Read on 2026-12-28 off the PDF's own pictures by a second agent that was not
+    told the predictions, which were committed and on GitHub before (4fde2c26).
+    Its scale agrees with the note's Table 4 (peak to peak with the ripple) to a
+    pixel. Table 4 gives no dip and no overshoot by itself.
 rows:
   - key: dip_c4u7
     kind: step_dv
     with: {cout: 4.7e-06, esr: 1.9}
     metric: step_dip
+    err: 0.0091727
     blind: 0.11101
-    meas: null
+    meas: 0.11
+    read: 0.012
     scale: 5
     defn: >-
       load rises: how far the ripple-averaged output falls below its 3 A level, V
@@ -75,8 +82,10 @@ rows:
     kind: step_dv
     with: {cout: 4.7e-06, esr: 1.9}
     metric: step_ovs
+    err: 0.65685
     blind: 0.11101
-    meas: null
+    meas: 0.067
+    read: 0.01
     scale: 5
     defn: >-
       load falls: how far the ripple-averaged output rises above its 1 A level, V
@@ -85,8 +94,10 @@ rows:
     kind: step_dv
     with: {cout: 5.2e-06, esr: 0.002}
     metric: step_dip
+    err: 0.96569
     blind: 0.12777
-    meas: null
+    meas: 0.065
+    read: 0.006
     scale: 5
     defn: >-
       load rises: how far the ripple-averaged output falls below its 3 A level, V
@@ -95,8 +106,10 @@ rows:
     kind: step_dv
     with: {cout: 5.2e-06, esr: 0.002}
     metric: step_ovs
+    err: 2.1163
     blind: 0.12777
-    meas: null
+    meas: 0.041
+    read: 0.006
     scale: 5
     defn: >-
       load falls: how far the ripple-averaged output rises above its 1 A level, V
@@ -105,8 +118,10 @@ rows:
     kind: step_dv
     with: {cout: 3.8e-05, esr: 0.001}
     metric: step_dip
+    err: 0.52688
     blind: 0.12673
-    meas: null
+    meas: 0.083
+    read: 0.004
     scale: 5
     defn: >-
       load rises: how far the ripple-averaged output falls below its 3 A level, V
@@ -115,8 +130,10 @@ rows:
     kind: step_dv
     with: {cout: 3.8e-05, esr: 0.001}
     metric: step_ovs
+    err: 1.8162
     blind: 0.12673
-    meas: null
+    meas: 0.045
+    read: 0.003
     scale: 5
     defn: >-
       load falls: how far the ripple-averaged output rises above its 1 A level, V
@@ -125,8 +142,10 @@ rows:
     kind: step_dv
     with: {cout: 4.7e-05, esr: 0.9}
     metric: step_dip
+    err: 0.43462
     blind: 0.10903
-    meas: null
+    meas: 0.076
+    read: 0.007
     scale: 5
     defn: >-
       load rises: how far the ripple-averaged output falls below its 3 A level, V
@@ -135,8 +154,10 @@ rows:
     kind: step_dv
     with: {cout: 4.7e-05, esr: 0.9}
     metric: step_ovs
+    err: 1.6593
     blind: 0.10903
-    meas: null
+    meas: 0.041
+    read: 0.006
     scale: 5
     defn: >-
       load falls: how far the ripple-averaged output rises above its 1 A level, V
@@ -145,8 +166,10 @@ rows:
     kind: step_dv
     with: {cout: 0.0001, esr: 0.025}
     metric: step_dip
+    err: 0.48205
     blind: 0.082995
-    meas: null
+    meas: 0.056
+    read: 0.004
     scale: 5
     defn: >-
       load rises: how far the ripple-averaged output falls below its 3 A level, V
@@ -155,8 +178,10 @@ rows:
     kind: step_dv
     with: {cout: 0.0001, esr: 0.025}
     metric: step_ovs
+    err: 1.7665
     blind: 0.082995
-    meas: null
+    meas: 0.03
+    read: 0.003
     scale: 5
     defn: >-
       load falls: how far the ripple-averaged output rises above its 1 A level, V
@@ -165,8 +190,10 @@ rows:
     kind: step_dv
     with: {cout: 0.0001, esr: 0.22}
     metric: step_dip
+    err: 0.45681
     blind: 0.10198
-    meas: null
+    meas: 0.07
+    read: 0.008
     scale: 5
     defn: >-
       load rises: how far the ripple-averaged output falls below its 3 A level, V
@@ -175,8 +202,10 @@ rows:
     kind: step_dv
     with: {cout: 0.0001, esr: 0.22}
     metric: step_ovs
+    err: 1.3177
     blind: 0.10198
-    meas: null
+    meas: 0.044
+    read: 0.007
     scale: 5
     defn: >-
       load falls: how far the ripple-averaged output rises above its 1 A level, V
