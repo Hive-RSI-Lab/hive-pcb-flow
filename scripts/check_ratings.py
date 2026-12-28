@@ -784,7 +784,7 @@ _NEG_REG_RE = re.compile(
     r"MIC527[01]|MAX1735")
 _POS_REG_RE = re.compile(
     r"(?:L|LM|MC|UA|KA|NCV|CJ)?78L?M?\d\d|[A-Z]{0,4}1117|AP2112|LP5907|"
-    r"LP2985|MIC5219")
+    r"LP2985|MIC5219|P78E\d\d")
 _POLARITY_ATTR_RE = re.compile(r"polarity|output config|topology", re.I)
 
 
@@ -1818,13 +1818,10 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
         gnd_all = {pads[q["pin"]] for q in ext.get("pinout") or []
                    if q["type"] == "ground" and q["pin"] in pads}
         # a rating that names no reference is measured from the part's own
-        # ground: 0 V, unless all its ground pins sit on one negative rail
-        # (#1006); a part with a 0 V ground too keeps 0 V
-        gnd_nets = sorted(gnd_all) if gnd_all and all(
-            volts.get(n, 0.0) < -EPS for n in gnd_all) and len(
-            {volts[n] for n in gnd_all}) == 1 else []
-        gnd_v = volts[gnd_nets[0]] if gnd_nets else 0.0
-        gnd_rel = f" vs its ground {gnd_nets[0]}" if gnd_nets else ""
+        # ground
+        own = own_negative_ground(gnd_all, volts)
+        gnd_v = own[1] if own else 0.0
+        gnd_rel = f" vs its ground {own[0]}" if own else ""
 
         def resolve(bound):
             if bound is None or isinstance(bound, float):
@@ -2848,6 +2845,9 @@ def regulator_findings(b: dict, bom: dict | None, volts: dict, vsrc: dict,
              dict(netfns.get(ref) or {}, **b.get("fns") or {}).items()
              if p in pads}
     part = f"{ref} ({bom.get('mpn') or b['lcsc']})"
+    gnd_pins = [p for p, n in names.items() if GND_PAD_RE.match(n)]
+    own = own_negative_ground({pads[p] for p in gnd_pins}, known)
+    gnd_v = own[1] if own else 0.0
     found = False
     rating = reg_vin_rating(bom)
     if rating:
@@ -2861,12 +2861,14 @@ def regulator_findings(b: dict, bom: dict | None, volts: dict, vsrc: dict,
             how = "; no pad names, so its highest-voltage net is taken as " \
                   "its input"
         for net in sorted({pads[p] for p in stressed}):
-            if known.get(net, 0.0) <= vin + EPS:
+            if net not in known or known[net] - gnd_v <= vin + EPS:
                 continue
             on = sorted(p for p in stressed if pads[p] == net)
+            over = f" ({_fmt(known[net] - gnd_v)} V over its ground pin on " \
+                f"{own[0]})" if own else ""
             who = "/".join(sorted({stressed[p] for p in on})) or "its input"
             emit("rating_over_voltage", "error", ref, net,
-                 f"{part} {who} sits on {net} = {_fmt(known[net])} V, over "
+                 f"{part} {who} sits on {net} = {_fmt(known[net])} V{over}, over "
                  f"its {_fmt(vin)} V input rating [{src}{how}]",
                  pin=f"{ref}.{on[0]}", net_v=known[net], limit_v=vin,
                  rating=src)
@@ -2883,12 +2885,12 @@ def regulator_findings(b: dict, bom: dict | None, volts: dict, vsrc: dict,
             # only a rail the board states: the MPN's own volts have no sign
             found |= _output_finding(
                 ref, part, net, known.get(net), pads, made, emit,
-                sign if vsrc.get(net) in RAIL_SOURCES else None)
+                sign if vsrc.get(net) in RAIL_SOURCES else None,
+                gnd_pins=gnd_pins, volts=known)
     judged, hit = divider_findings(b, part, [b.get("value") or "", mpn],
                                    fb_pins_unextracted(b, names, mpn), fb_ctx,
                                    emit, fixed=made is not None,
-                                   gnd_pins=[p for p, n in names.items()
-                                             if GND_PAD_RE.match(n)])
+                                   gnd_pins=gnd_pins)
     if judged:
         return found or hit
     if not made and not NOT_REG_RE.search(" ".join(str(bom.get(k) or "")
@@ -2903,30 +2905,57 @@ def regulator_findings(b: dict, bom: dict | None, volts: dict, vsrc: dict,
     return found
 
 
+def own_negative_ground(nets, volts: dict) -> tuple[str, float] | None:
+    """(net, volts) a part measures from when all its ground pins sit on one
+    negative voltage (#1006), else None: it measures from 0 V, and so does a
+    part with one ground pin at 0 V."""
+    nets = set(nets)
+    if not nets or any(volts.get(n, 0.0) >= -EPS for n in nets) or \
+            len({volts[n] for n in nets}) != 1:
+        return None
+    return min(nets), volts[min(nets)]
+
+
 def _output_finding(ref: str, part: str, net: str, v: float | None,
                     pads: dict, made: tuple, emit,
-                    sign: tuple[int, str] | None = None) -> bool:
-    """A rail outside what the part makes. Neither an MPN nor attr_volts
-    carries a sign, so the magnitude is compared and -5 V is what a -5.0 part
-    makes. sign (reg_sign) then adds what the part can't do whatever its
-    magnitude (#744), given a pad on ground: with none its own ground is at
-    another rail, and a positive part may sit below board ground on purpose."""
+                    sign: tuple[int, str] | None = None, *,
+                    gnd_pins: list[str], volts: dict) -> bool:
+    """A rail outside what the part makes, from its output pin to its own
+    ground pins (gnd_pins): a plus 12 V converter makes -12 V with its ground
+    pin on -12V and its output on GND. Neither an MPN nor attr_volts carries a
+    sign, so the magnitude is compared and -5 V is what a -5.0 part makes. sign
+    (reg_sign) then adds what the part can't do whatever its magnitude (#744),
+    given its own ground's volts or a pad on ground: with neither its ground is
+    at another rail, and a positive part may sit below board ground on
+    purpose."""
     lo, hi, src = made
     if v is None:
         return False
     on = sorted(p for p, n in pads.items() if n == net)
-    if lo - EPS <= abs(v) <= hi + EPS:
-        if not sign or sign[0] * v >= 0 or \
-                not any(is_ground(n) for n in pads.values()):
+    gnds = {pads[p] for p in gnd_pins if p in pads}
+    own = own_negative_ground(gnds, volts)
+    across = v - own[1] if own else v
+    at = f"{net} = {_fmt(v)} V"
+    if own:
+        at += (f", {_fmt(abs(across))} V {'above' if across >= 0 else 'below'}"
+               f" its ground pin on {own[0]}")
+    elif is_ground(net) and gnds and not any(is_ground(n) for n in gnds) and (
+            unstated := sorted(n for n in gnds if n not in volts)):
+        src += (f"; its ground pin is on {', '.join(unstated)}, which nothing "
+                "gives a voltage: if it is wired to make a negative rail, "
+                "state that rail in constraints voltages")
+    if lo - EPS <= abs(across) <= hi + EPS:
+        if not sign or sign[0] * across >= 0 or not (
+                own or any(is_ground(n) for n in pads.values())):
             return False
         emit("rating_regulator_output", "error", ref, net,
-             f"{part} output sits on {net} = {_fmt(v)} V, but it is a "
+             f"{part} output sits on {at}, but it is a "
              f"{'positive' if sign[0] > 0 else 'negative'} regulator "
              f"[{sign[1]}; {src}]",
              pin=f"{ref}.{on[0]}", net_v=v, limit_v=hi, rating=src)
         return True
     emit("rating_regulator_output", "error", ref, net,
-         f"{part} output sits on {net} = {_fmt(v)} V, which it can't make "
+         f"{part} output sits on {at}, which it can't make "
          f"[{src}]", pin=f"{ref}.{on[0]}", net_v=v, limit_v=hi, rating=src)
     return True
 
@@ -3643,17 +3672,18 @@ def extracted_output_findings(b: dict, ext: dict, bom: dict | None,
     part = f"{b['ref']} ({known_mpn or b['lcsc']})"
     nets = sorted({b["pads"][p] for p in reg_out_pins(b, ext) +
                    fixed_fb_pins(b, ext, known_mpn)})
+    gnd_pins = [p["pin"] for p in ext.get("pinout") or []
+                if p["type"] == "ground"]
     if made:
         sign = reg_sign(known_mpn, bom, desc)
         for net in nets:
             if vsrc.get(net) in RAIL_SOURCES:
                 _output_finding(b["ref"], part, net, volts[net], b["pads"],
-                                made, emit, sign)
+                                made, emit, sign, gnd_pins=gnd_pins,
+                                volts=volts)
     if divider_findings(b, part, [b.get("value") or "", known_mpn],
                         fb_pins_extracted(b, ext, known_mpn), fb_ctx,
-                        emit, fixed=made is not None,
-                        gnd_pins=[p["pin"] for p in ext.get("pinout") or []
-                                  if p["type"] == "ground"])[0]:
+                        emit, fixed=made is not None, gnd_pins=gnd_pins)[0]:
         return
     if not made and nets and not NOT_REG_RE.search(" ".join(
             [desc] + [str(bom.get(k) or "") for k in REG_ROW_TEXT])):
@@ -4215,8 +4245,10 @@ def low_supply_findings(board: list[dict], exts: dict, volts: dict,
     that needs 16 V. Only a stated low end counts (_supply_minimum), on the
     net itself, else a bead or a fuse away. One finding per part and net, at
     its highest minimum, and none where the stated volts or a regulator's
-    window already gave one (`out`). Left out, as in window_consumers: a bound
-    relative to another pin, and a part whose ground is not at 0 V. Returns
+    window already gave one (`out`). A part whose ground pins sit on one
+    negative rail is held to the volts above it, at that rail's stated figure.
+    Left out, as in window_consumers: a bound relative to another pin, and any
+    other part whose ground is not at 0 V. Returns
     (every pin judged, every pin skipped for want of a stated low end)."""
     told = [(v.get("pin"), v["net"], v["net_v"]) for v in out
             if v["kind"] == "rating_outside_recommended"]
@@ -4227,10 +4259,12 @@ def low_supply_findings(board: list[dict], exts: dict, volts: dict,
         if ext is None:
             continue
         pinout = ext.get("pinout") or []
-        if any(volts.get(n, 0.0 if is_ground(n) else None) != 0.0 for n in
-               (b["pads"][p["pin"]] for p in pinout
-                if p["type"] == "ground" and p["pin"] in b["pads"])):
-            continue    # its volts are not measured from 0 V
+        gnds = {b["pads"][p["pin"]] for p in pinout
+                if p["type"] == "ground" and p["pin"] in b["pads"]}
+        own = own_negative_ground(gnds, volts)
+        if not own and any(volts.get(n, 0.0 if is_ground(n) else None) != 0.0
+                           for n in gnds):
+            continue    # nothing says what its volts are measured from
         ratings = part_ratings(ext)
         need: dict[str, tuple] = {}     # net -> (highest minimum, src, pin)
         asks: dict[str, dict] = {}      # net -> {pin: its highest minimum}
@@ -4260,18 +4294,22 @@ def low_supply_findings(board: list[dict], exts: dict, volts: dict,
                             for pin, v in asks[net].items()
                             if v > 0 and not is_ground(net)]
                 continue
-            v, pin = got[0], f"{b['ref']}.{p['pin']}"
+            gnd_v = own[1] if own else 0.0
+            v, pin = got[0] - gnd_v, f"{b['ref']}.{p['pin']}"
             ok = not 0 < v < lo - EPS
             facts.append({"ref": b["ref"], "pin": p["pin"], "net": net,
                           "supply_v": v, "supply_from": got[1],
                           "need_v": lo, "ok": ok})
-            if ok or any(t[:2] == (pin, net) and t[2] < lo for t in told):
+            if ok or any(t[:2] == (pin, net) and t[2] - gnd_v < lo
+                         for t in told):
                 continue
             at = net if n == net else f"{n}, which feeds {net},"
+            over = f", {_fmt(v)} V over its ground pin on {own[0]}" if own \
+                else ""
             emit("rating_outside_recommended", "warning", b["ref"], net,
-                 f"{pin} ({p['name']}): {at} can be as low as {_fmt(v)} V "
-                 f"({got[1]}); its recommended minimum is {_fmt(lo)} V [{src}]",
-                 pin=pin, scenario="supply at its lowest", net_v=v,
+                 f"{pin} ({p['name']}): {at} can be as low as {_fmt(got[0])} V "
+                 f"({got[1]}){over}; its recommended minimum is {_fmt(lo)} V [{src}]",
+                 pin=pin, scenario="supply at its lowest", net_v=got[0],
                  limit_v=lo, rating=src)
     return facts, skipped
 
