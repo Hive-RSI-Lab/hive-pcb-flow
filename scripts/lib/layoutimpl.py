@@ -43,12 +43,17 @@ import fabfloors
 import lanerate
 
 # Terminal-block families and the local side (KiCad y down) the wire goes in
-# at: KF128 (LEARNINGS 2026-07-28) and DB128L (measured in the vendor's model,
-# 2026-12-26; the 2026-08-09 lesson read the back windows as the entry). Match
-# on the MPN; an extraction's land_pattern.wire_entry_local outranks this table.
+# at: KF128 (LEARNINGS 2026-07-28), DB128L (measured in the vendor's model,
+# 2026-12-26; the 2026-08-09 lesson read the back windows as the entry) and
+# DB301V (2026-12-27: its sizes are drawn both ways round, so only measured
+# ones are here). Match on the MPN; an extraction's
+# land_pattern.wire_entry_local outranks this table.
 WIRE_ENTRY_FAMILIES = [
     (re.compile(r"^KF128", re.I), "+Y"),
     (re.compile(r"^DB128L[-_]", re.I), "-Y"),
+    (re.compile(r"^DB301V-(3\.5-[23]P-GN|3\.96-3P-GN-S|"
+                r"5\.0-([23]P(-(BK|GN)-S)?$|[45]P-BU-S))", re.I), "+Y"),
+    (re.compile(r"^DB301V-(3\.81-[23]P-GN|5\.0-[23]P-BU-P)", re.I), "-Y"),
 ]
 # Rotation (KiCad degrees, CCW on screen) that turns a local direction to
 # face OFF each board edge. Local +Y at rot 90 faces +x (right) and at rot

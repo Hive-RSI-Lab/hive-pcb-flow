@@ -151,9 +151,12 @@ families:
   # from the RCA jack J4 beside it, and is still wired by hand). The pads
   # are all one size, so the pad rule reads little: each name has a `mouth`
   # entry below, read from its 3D model and drawing.
+  # DB301V- lists only the sizes with a `mouth` row. The pad rule reads 8 of those
+  # 14 footprints backwards and the other 6 not at all, so a size nobody has
+  # measured is better left unjudged.
   - {family: screw_terminal_side, entry: horizontal, plug_mm: 7.0,
      grip_mm: 0.0, mouth_tol_mm: 3.0, entry_arrows: true,
-     match: 'KF301-|KF128-|DB128[VL]-|WJ500V-|TERMINALBLOCK_PHOENIX_PT-.*-H_.*HORIZONTAL|TERMINALBLOCK_4UCON_.*HORIZONTAL'}
+     match: 'KF301-|KF128-|DB128[VL]-|WJ500V-|TERMINALBLOCK_PHOENIX_PT-.*-H_.*HORIZONTAL|TERMINALBLOCK_4UCON_.*HORIZONTAL|DB301V-(3\.5-[23]P-GN|3\.81-[23]P-GN|3\.96-3P-GN-S|5\.0-([23]P(-(BK|GN)-S|-BU-P|(_C\d+)?$)|[45]P-BU-S))'}
   # Staeubli 24.243 4 mm safety jack lying on the board: the bore is 7.5 mm up, so
   # low parts don't block a plug, but a 4 mm plug and its lead still need a clear
   # run (emc-lab LISN J2/J4 pointed 40 mm across the board at J1/J3).
@@ -258,6 +261,17 @@ mouth:
   # windows onto the back of the clamp, and were read as the entry until
   # 2026-12-26.
   'DB128L-': '-y'
+  # Dorabo DB301V: one family name, drawn both ways round, so each size was
+  # measured on its own (2026-12-27: a 0.6 mm wire at every pin, in the model
+  # as its footprint places it). It runs 4.0 to 6.8 mm in from local +y on the
+  # first two rows, 3.0 mm (3.81 pitch) and 6.7 mm (BU-P) in from -y on the
+  # third, and under 1 mm in from the other side on all of them. Two parts by
+  # footprint: DB301V-5.0-2P (C395882) has a name with the size only, and
+  # 2P-BK-S (C5143709) uses the 2P-GN-S one. DB301V-3.96-2P-GN-S (C5176033)
+  # has no 3D model to measure, so it has no row.
+  'DB301V-(3\.5-[23]P-GN|3\.96-3P-GN-S|5\.0-([23]P(-(BK|GN)-S|(_C\d+)?$)|[45]P-BU-S))': '+y'
+  '^CONN-TH_2P-P5\.00_L7\.6-W10\.0(_C\d+)?$': '+y'
+  'DB301V-(3\.81-[23]P-GN|5\.0-[23]P-BU-P)': '-y'
   # WJ500V-5.08: the wire funnels are on the face 5.5 mm from the pad row
   # (courtyard -5.5 .. +4.5), local -y, where the library's silk arrows are.
   # In the vendor's 3D model a line at wire height, on the pin, runs 8.4 mm
