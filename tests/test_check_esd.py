@@ -383,6 +383,51 @@ def test_a_capacitor_that_does_not_hold_the_pin_gets_no_credit(
     assert "capacitor to ground right at its pin" in v["msg"]
 
 
+def _named_pin(fp: str, name: str) -> str:
+    """`fp` with its first pad's pin function set."""
+    return fp.replace('(net "EN"))', f'(net "EN") (pinfunction "{name}"))', 1)
+
+
+@pytest.mark.parametrize("ref, pin, judged", [
+    ("SW1", "", False),      # a push-button to ground
+    ("SW1", "1", False),
+    ("BTN2", "A", False),
+    ("SW1", "VIN", True),    # a load switch given an SW ref is a chip
+])
+def test_a_button_on_the_line_is_no_victim_pin(tmp_path, ref, pin, judged):
+    """A reset line's button, 10 mm from its capacitor: contacts can't be
+    hurt, so C6 at the chip's pin still clears the corridor (PCB-0015-B)."""
+    sw = _fp(ref, "Tactile", "12.4 20", [("1", 0, 0, "EN"), ("2", 2, 0, "GND")])
+    v, nb = _en(tmp_path, extra=_named_pin(sw, pin) if pin else sw)
+    assert (v is not None) is judged
+    assert (nb["terminated"] is None) is judged
+
+
+@pytest.mark.parametrize("far, judged", [
+    ("EN_S", True),          # on to a chip: a slide switch in the line
+    ("NC_S", False),         # on to nothing
+    ("+3V3", False),         # a button that pulls the line high
+])
+def test_a_closed_switch_is_walked_to_the_chip_behind_it(tmp_path, far, judged):
+    sw = _fp("SW1", "Slide", "12.4 20", [("1", 0, 0, "EN"), ("2", 2, 0, far)])
+    ic = _fp("U7", "MCU", "20 20", [("1", 0, 0, "EN_S"), ("2", 0, 3, "+3V3")])
+    v, nb = _en(tmp_path, extra=sw + ic)
+    assert (v is not None) is judged and (nb["terminated"] is None) is judged
+
+
+def test_a_switch_between_two_lines_reaches_the_chip(tmp_path):
+    sw = _fp("SW1", "Slide", "20 20", [("1", 0, 0, "A"), ("2", 2, 0, "B")])
+    ic = _fp("U7", "MCU", "30 20", [("1", 0, 0, "B")])
+    bg = check_esd.geom.load_board(_pcb(tmp_path, sw + ic))
+    assert check_esd.reaches_ic(bg, "A") is True
+
+
+def test_a_line_with_only_a_button_on_it_reaches_no_chip(tmp_path):
+    sw = _fp("SW1", "Tactile", "20 20", [("1", 0, 0, "KEY"), ("2", 2, 0, "GND")])
+    bg = check_esd.geom.load_board(_pcb(tmp_path, sw))
+    assert check_esd.reaches_ic(bg, "KEY") is False
+
+
 def test_a_capacitor_too_small_still_warns_with_both_figures(tmp_path):
     v, nb = _en(tmp_path, value="10pF")
     assert v is not None and v["terminated"]["ref"] == "C6"
@@ -2134,3 +2179,20 @@ def test_a_header_with_nothing_straight_on_an_ic_is_quiet(tmp_path):
     (["/EN", "/NRST", "/SDA"], False)])
 def test_debug_only_needs_a_debug_line_and_nothing_else(nets, debug):
     assert check_esd.debug_only(nets) is debug
+
+
+@pytest.mark.parametrize("value, behind", [
+    ("10k", False), ("1k", False), ("1", True), ("0", True), ("", True)])
+def test_a_rails_pull_up_does_not_lead_to_the_signals_clamp(
+        tmp_path, value, behind):
+    """A connector's +3V3 pin with a pull-up to SDA, whose clamp is D1: the
+    strike on the rail doesn't cross 10 k to a clamp, so the rail has none
+    (PCB-0015-B's J3). A small series resistor does lead to it."""
+    j = _fp("J1", "USB-C", "5 10", [("1", 0, 0, "+3V3"), ("2", 0, 2, "GND")])
+    u = _fp("U1", "MCU", "30 10", [("1", 0, 0, "+3V3"), ("2", 0, 4, "SDA")])
+    r = _fp("R1", value, "8 10", [("1", 0, 0, "+3V3"), ("2", 0, 4, "SDA")])
+    d = _fp("D1", "PESD5V0S1BL", "12 14", [("1", 0, 0, "SDA"),
+                                          ("2", 0, 2, "GND")])
+    _, kinds = _run(_pcb(tmp_path, j + u + r + d))
+    assert ("esd_behind_series" in kinds) is behind, kinds
+    assert ("esd_unclamped" in kinds) is not behind, kinds

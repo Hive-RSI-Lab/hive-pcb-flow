@@ -770,3 +770,25 @@ parts:
           inference: a warning
         cite:
           - {doc: tps61023.pdf, sha256: a8c0a51b17502e4cb39dbe55852c27ec4579047c76676704ddcb9b4c5da7dd9a, page: 3, table: 'Pin Functions', quote: 'Enable logic input. Logic high voltage enables the device.', fields: []}
+
+  - mpn: LM66100
+    match: '^LM66100'
+    verified: true   # TI SLVSEZ8A (June 2019) read 2026-12-28
+    pins:
+      # Not rail_pin: VOUT: with two of them ORing two supplies (9.2.1), each
+      # CE sits on the other's input, a rail that isn't its own VOUT. CE on
+      # the part's own VIN is not caught (a miss, never a false hit).
+      - pin: CE
+        forbid: [open]
+        why: >-
+          CE is a comparator input measured against VIN: on VOUT it blocks
+          reverse current, on ground the part is always on, and left open the
+          switch's state is undefined
+        source: >-
+          SLVSEZ8A Pin Functions CE: "Active-low chip enable. Can be connected
+          to VOUT for reverse current protection. Do not leave floating."
+          8.3.1: tied to GND it is always on. 9.2.1.2 (dual ORing): "ties the
+          CE of each device to the opposite power source."
+        cite:
+          - {doc: lm66100.pdf, sha256: a2900bf8275613ce2f1962c611d3750a9a97aa8568f6677b1c72152d34cfe188, page: 3, table: 'Pin Functions', quote: 'Active-low chip enable. Can be connected to VOUT for reverse current protection.', fields: []}
+          - {doc: lm66100.pdf, sha256: a2900bf8275613ce2f1962c611d3750a9a97aa8568f6677b1c72152d34cfe188, page: 10, table: '', quote: 'This circuit ties the CE of each device to the opposite power source.', fields: []}

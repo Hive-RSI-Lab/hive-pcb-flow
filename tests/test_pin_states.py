@@ -635,3 +635,29 @@ def test_a_pin_that_may_let_go_does_not_override_the_pull(ptype):
     hits, _ = _audit(*_ad8226(outa_type=ptype, extra_comps={"R9": "100k"},
                               extra_nets=_STRAY_PULL))
     assert [(h["pin"], h["net"]) for h in hits] == [("REF", "/VREF")]
+
+
+def _lm66100(ce):
+    """An LM66100 U4 from +3V3 to +3V3_OUT, its CE on net `ce`."""
+    comps = {"U4": "LM66100DCKR", "U1": "AMS1117-3.3", "C1": "1u", "J2": "Conn"}
+    nets = {"GND": [_m("U4", "2", "GND", "power_in"), _m("C1", "2"),
+                    _m("U1", "1", "GND", "power_in"), _m("J2", "1")],
+            "+3V3": [_m("U1", "2", "VOUT", "power_out"), _m("C1", "1"),
+                     _m("U4", "1", "VIN", "power_in")],
+            "+3V3_OUT": [_m("U4", "6", "VOUT", "power_out"), _m("J2", "2")]}
+    nets.setdefault(ce, []).append(_m("U4", "3", "CE", "input"))
+    parsed = {"components": {r: {"value": v, "libsource": ("", "")}
+                             for r, v in comps.items()}, "nets": nets}
+    viol, _ = netlist_audit.audit(parsed, {}, None, pin_requirements=[])
+    return [(v["kind"], v["severity"]) for v in viol if v.get("pin") == "CE"]
+
+
+def test_lm66100_ce_left_open_is_the_planted_fault():
+    assert ("pin_state", "error") in _lm66100("unconnected-(U4-CE-Pad3)")
+
+
+@pytest.mark.parametrize("ce", ["+3V3_OUT", "GND"])
+def test_lm66100_ce_on_its_output_or_ground_is_quiet(ce):
+    """SLVSEZ8A p.3 allows CE on VOUT. By its name alone the pin reads as an
+    active-low enable held high (pin_level), as PCB-0015-B's did."""
+    assert _lm66100(ce) == []
