@@ -576,6 +576,17 @@ def run(argv=None):
     if not pcb.is_file():
         raise checklib.CheckError(f"board not found: {pcb}")
     vios, seen = check(pcb, _gerber_dir(pcb, args.gerbers), args.dam_mm)
+    in_pad = [v for v in vios if v["kind"] == "wick_via_in_pad"]
+    if in_pad:
+        import order_quote  # noqa: PLC0415 - only a board with such vias asks
+        stopped = order_quote.board_via_fill_stopped(pcb)
+        if stopped:
+            # "order it filled and capped" is no way out while the fab won't
+            seen["via_fill_stopped"] = stopped
+            for v in in_pad:
+                v["msg"] += (". JLC doesn't sell that filling on this board's "
+                             "layer count right now (via_fill_stopped)")
+                v["items"] = [{"msg": v["msg"], "pos": v["pos"]}]
     return checklib.report(
         SCRIPT, pcb, vios, checked=[seen], not_judged=[TENTING_ASSUMED]
         if seen.get("tenting_assumed") and seen.get("vias") else None,

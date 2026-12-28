@@ -3075,7 +3075,8 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
             job["reason"] = (
                 "routes only with a via in "
                 + ", ".join(job["via_in_pad"])
-                + "; to allow it (filled and capped), pass "
+                + "; to allow it (filled and capped, where the fab sells "
+                "that: order_quote --via-fill epoxy says), pass "
                 f"--via-in-pad-refs {','.join(refs)}")
     for j in jobs:
         for k in ("side_a", "side_b"):

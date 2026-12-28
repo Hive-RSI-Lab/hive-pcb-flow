@@ -215,10 +215,14 @@ def write_via_fill_note(pcb: Path, out_dir: Path) -> tuple[Path, dict] | None:
         return None
     lines = [f"# Via process for {pcb.stem}", "",
              f"- Vias with filling/capping requested: {f['filled_vias']}",
-             f"- Vias inside SMD pads (via-in-pad): {count_vias(f['in_pad'])}", "",
-             "Order option: select **via fill / plugged vias (epoxy filled, "
-             "capped)** on the quote page. Standard tented vias drain paste "
-             "from these joints.", ""]
+             f"- Vias inside SMD pads (via-in-pad): {count_vias(f['in_pad'])}", ""]
+    import order_quote  # noqa: PLC0415 - only a board with such vias needs it
+    stopped = order_quote.board_via_fill_stopped(pcb)
+    if stopped:
+        lines += [f"**Read this first.** {stopped}", ""]
+    lines += ["Order option: select **via fill / plugged vias (epoxy filled, "
+              "capped)** on the quote page. Standard tented vias drain paste "
+              "from these joints.", ""]
     if f["in_pad"]:
         lines += ["| Ref | Pad | x (mm) | y (mm) | Filled in board |", "|---|---|---|---|---|"]
         lines += [f"| {e['ref']} | {e['pad']} | {e['at'][0]} | {e['at'][1]} | "

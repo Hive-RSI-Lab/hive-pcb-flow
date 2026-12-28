@@ -102,6 +102,10 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
   package `not_order_ready` (VIA-FILL MISMATCH) - re-quote with
   `order_quote --via-fill`. A filled board has its step on the quote page: the
   API refuses until the POFV code is known (POFV-enum TODO in order_submit.py).
+  JLC can stop selling the filling on some layer counts (2 and 4 layers since
+  December 2026). The quote, `fab/VIA-FILL.md`, `check_wicking` and the order
+  step then carry a dated `via_fill_stopped` warning. Look at the page before
+  you act on it, and move the vias out of the pads if it is still off.
   Unfilled via-in-pad goes out tented, named in the order remark.
 - Castellation comes from the BOARD's pads too. A quote that disagrees makes
   the package `not_order_ready` (CASTELLATED MISMATCH) - re-quote.

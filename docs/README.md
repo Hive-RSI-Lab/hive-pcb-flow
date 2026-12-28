@@ -1496,7 +1496,8 @@ to its own copper close by, or is reported as a `pad_fanout_incomplete`
 warning. `--via-in-pad` puts that pad's via at its centre instead, when the
 pad holds the whole via, and sets it filled and capped so `fab_export`'s
 `VIA-FILL.md` asks the fab for it; it stops on a board whose layer count the
-fab doesn't fill vias on. `--plan` only reports, `--out-ops` writes the
+fab doesn't fill vias on, and says so (`via_fill_stopped`) on one JLC has
+stopped selling the filling for. `--plan` only reports, `--out-ops` writes the
 `route_edit` ops.
 
 ## Boards from other EDA tools, and back

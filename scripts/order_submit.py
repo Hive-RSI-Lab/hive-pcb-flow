@@ -1888,9 +1888,14 @@ def run(pcb: Path, fab_dir: Path, quote: Path | None = None,
             "check the summary names it before paying. No impedance control "
             "is sold on it: leave that option off. See fab/ORDER-NOTES.md."))
     if vias and vias["filled_vias"]:
+        import order_quote  # noqa: PLC0415 - same reason
+        stopped = order_quote.via_fill_stopped(
+            order_quote.load_pricing(order_quote.PRICING),
+            manifest["spec_snapshot"].get("layers"), board_mat)
         manifest["human_steps"].insert(-1, (
             f"VIA-FILL: the board has {vias['filled_vias']} filled/capped "
-            "via(s) - select 'Via Covering: Epoxy Filled & Capped' on the quote "
+            f"via(s) - {f'{stopped} If the page sells it again, ' if stopped else ''}"
+            "select 'Via Covering: Epoxy Filled & Capped' on the quote "
             "page and confirm the surcharge. The API leg refuses until the "
             "POFV code is known, so order this one on the page. See "
             "fab/VIA-FILL.md."))

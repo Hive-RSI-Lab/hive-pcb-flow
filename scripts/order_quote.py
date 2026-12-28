@@ -28,7 +28,9 @@ have placed (dnp, hand_install) leaves the board one-sided.
 
 Vias under JLC's free size add the via-size option the order will need
 (`pcb.via_tier`, `spec.via_tier`). --via-fill none,epoxy prices POFV as a
-separate row. --measured-pcb replaces the table's PCB line with a figure read
+separate row; on a layer count the fab has stopped selling it on, the price
+comes with a `via_fill_stopped` warning in `findings`. --measured-pcb
+replaces the table's PCB line with a figure read
 from the cart, labelled as such (`pcb.measured`). With --assembly and --parts,
 `components` is the parts at parts.json's price breaks, respecting each part's
 minimum order, and it is in `total` and `unit_cost`; a line with no refdes is
@@ -80,6 +82,36 @@ def load_pricing(path: Path) -> dict:
     if not isinstance(data, dict) or "pcb" not in data:
         raise ValueError(f"{path} is not a pricing table")
     return data
+
+
+def via_fill_stopped(pricing: dict, layers: int,
+                     material: str = fabmaterial.FR4) -> str | None:
+    """What to tell whoever wants epoxy-filled, capped vias (POFV) on a board
+    of this many layers while the fab has stopped selling them (options.
+    via_fill_epoxy_stopped: layers, seen, says), else None. A stop is a dated
+    sighting of the order page, so callers warn with it and never refuse."""
+    stop = (pricing.get("options") or {}).get("via_fill_epoxy_stopped") or {}
+    if material != fabmaterial.FR4 \
+            or layers not in {int(n) for n in stop.get("layers") or []}:
+        return None
+    return (f"JLC doesn't sell epoxy-filled vias on {layers}-layer boards "
+            f"right now. Its order page said on {stop['seen']}: "
+            f"\"{stop['says']}\" Look at the page again before you act on this. "
+            "While it is off, move the vias out of the pads (check_wicking "
+            "lists them), or price 'Copper paste Filled & Capped' on the page, "
+            "which costs far more.")
+
+
+def board_via_fill_stopped(pcb: Path) -> str | None:
+    """via_fill_stopped for a board file, by JLC's own table; None for a board
+    another fab builds (gate.dfm_vendor: the one `vendor choose` recorded,
+    else its stackup's)."""
+    import gate  # noqa: PLC0415 - gate is big, and only this asks it
+    if gate.dfm_vendor(Path(pcb).resolve())[0]:
+        return None
+    return via_fill_stopped(load_pricing(PRICING),
+                            len(geom.load_board(pcb).stackup.copper_layers),
+                            fabmaterial.board_family(pcb))
 
 
 def board_size(pcb: Path) -> tuple[float, float, float]:
@@ -200,7 +232,9 @@ def pcb_cost(pricing: dict, layers: int, qty: int, w: float, h: float,
         table = opts.get("via_fill_epoxy") or {}
         got = table.get(layers, table.get(str(layers)))
         if got is None:
-            raise ValueError(f"no POFV price for {layers}-layer boards")
+            stopped = via_fill_stopped(pricing, layers, material)
+            raise ValueError(f"no POFV price for {layers}-layer boards"
+                             + (f". {stopped}" if stopped else ""))
         fill = float(got)
     total = base + oversize + adders + cast + tier_usd + fill
     out = {"base": round(base, 2), "base_at_qty": at_qty,
@@ -760,6 +794,12 @@ def run(pcb: Path, qtys: list[int], finishes: list[str], colors: list[str],
     if target is not None:
         payload["cost_target"], payload["findings"] = judge_target(
             matrix, target, payload["currency"])
+    stopped = (via_fill_stopped(pricing, layers, material)
+               if "epoxy" in via_fills else None)
+    if stopped:
+        payload.setdefault("findings", []).append(
+            {"kind": "via_fill_stopped", "severity": "warning",
+             "layers": layers, "msg": stopped})
     if calibration is not None:
         payload["calibration"] = calibration
     if meta_v:

@@ -281,9 +281,13 @@ def smallest_filled_via(n_copper: int, cap: dict | None,
 
 def free_fill_layers(pricing: dict) -> set[int]:
     """Layer counts whose filled, capped vias the fab charges nothing for
-    (pricing: order_quote.load_pricing(); options.via_fill_epoxy priced 0)."""
-    table = (pricing.get("options") or {}).get("via_fill_epoxy") or {}
-    return {int(k) for k, v in table.items() if float(v or 0) == 0}
+    (pricing: order_quote.load_pricing(); options.via_fill_epoxy priced 0),
+    less those it has stopped selling them on (via_fill_epoxy_stopped)."""
+    opts = pricing.get("options") or {}
+    table = opts.get("via_fill_epoxy") or {}
+    off = (opts.get("via_fill_epoxy_stopped") or {}).get("layers") or []
+    return {int(k) for k, v in table.items() if float(v or 0) == 0} \
+        - {int(n) for n in off}
 
 
 def fine_rule_name(ref: str) -> str:

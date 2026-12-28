@@ -105,6 +105,18 @@ options:
   # the same way: 17.33 on 5 x 91 x 70 mm, 17.57 on 5 x 91 x 91 mm. It's free
   # from 6 layers. Copper paste, 336+ on the same boards, isn't offered here.
   via_fill_epoxy: {4: 17.33, 6: 0.0, 8: 0.0}
+  # The layer counts JLC doesn't sell that option on right now: its order page
+  # greys it out. `says` is the page's own notice and `seen` the last day it
+  # was read there. order_quote.via_fill_stopped turns this into the warning
+  # the quote, the router, the fab note and the order step give; none of them
+  # refuses, because the option may be back. When the page sells it again,
+  # delete this block; the price above is still the one last measured.
+  via_fill_epoxy_stopped:
+    layers: [2, 4]
+    seen: "2026-12-27"
+    says: >-
+      Due to current capacity constraints, Epoxy Filled & Capped is temporarily
+      unavailable for 2- and 4-layer FR4 PCBs until further notice.
   # "Castellated Holes: Yes" adder, per order, when the board has any
   # castellated pad (lib/castellation.py counts them). JLC publishes NO fixed
   # price for it - it is computed per quote - so this is ONE reported quote
