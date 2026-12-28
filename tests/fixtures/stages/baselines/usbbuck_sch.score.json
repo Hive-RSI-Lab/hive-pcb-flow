@@ -4,13 +4,13 @@
  "fixture": "usbbuck_sch",
  "board": "usb-buck",
  "metrics": {
-  "symbols": 38,
+  "symbols": 97,
   "wires": 106,
   "wire_crossings": 0,
-  "label_collisions": 6,
-  "refdes_overlaps": 51,
+  "label_collisions": 4,
+  "refdes_overlaps": 46,
   "sheets": 4,
-  "sheet_balance": 2.2105,
+  "sheet_balance": 2.3505,
   "per_sheet": [
    {
     "sheet": "usb-buck.kicad_sch",
@@ -22,27 +22,27 @@
    },
    {
     "sheet": "mcu.kicad_sch",
-    "symbols": 21,
+    "symbols": 57,
     "wires": 63,
     "wire_crossings": 0,
     "label_collisions": 2,
-    "refdes_overlaps": 32
+    "refdes_overlaps": 28
    },
    {
     "sheet": "power.kicad_sch",
-    "symbols": 13,
+    "symbols": 26,
     "wires": 21,
     "wire_crossings": 0,
     "label_collisions": 0,
-    "refdes_overlaps": 10
+    "refdes_overlaps": 7
    },
    {
     "sheet": "usb.kicad_sch",
-    "symbols": 4,
+    "symbols": 14,
     "wires": 18,
     "wire_crossings": 0,
-    "label_collisions": 4,
-    "refdes_overlaps": 9
+    "label_collisions": 2,
+    "refdes_overlaps": 11
    }
   ]
  },
@@ -55,19 +55,19 @@
  },
  "penalties": {
   "wire_crossings": 0.0,
-  "label_collisions": 6.0,
-  "refdes_overlaps": 51.0,
-  "sheet_balance_excess": 0.2105,
+  "label_collisions": 4.0,
+  "refdes_overlaps": 46.0,
+  "sheet_balance_excess": 0.3505,
   "erc_errors": 0.0,
   "erc_warnings": 0.0,
   "netlist_diffs": 0.0
  },
- "composite": 41.95,
+ "composite": 48.25,
  "composite_inputs": "full",
  "known_answer": null,
  "e2e": null,
  "_baseline": {
-  "created": "2026-12-24",
+  "created": "2026-12-28",
   "kicad_version": "10.0.6"
  }
 }

@@ -70,11 +70,14 @@ fixtures:
       source: boards/pd-trigger/kicad
       method: copy
       captured: '2026-08-06'
-      note: shipped single-sheet schematic; golden_net = its own exported netlist
+      note: 'shipped single-sheet schematic; golden_net = its own exported netlist;
+        2026-12-28 (#2382) its GND and VBUS labels became power symbols, as schlib
+        draws rails since #1861, so KiCad 10.0.8 has no same_local_global_label
+        warning; the netlist is the same'
     files:
       sch:
         path: tests/fixtures/stages/pd_trigger/sch/pd-trigger.kicad_sch
-        sha256: f0a6892097db60a9c925fc67d0cb4057fee3980007fe798a837f7d56f77a7dde
+        sha256: 32c080b6fac93bea7569252421d5dafdbacd35264ef52e199d300cedb07aed0b
       pro:
         path: tests/fixtures/stages/pd_trigger/sch/pd-trigger.kicad_pro
         sha256: 3b9c6ea6b1ab97a7b2c27f29ba33ba8b775fee82b3beba08e241a84ae2b0b01f
@@ -88,11 +91,13 @@ fixtures:
       source: tests/s7_regen/blinky2
       method: reference
       captured: '2026-08-06'
-      note: S7 regen corpus, already frozen; golden.net is the S7 oracle
+      note: 'S7 regen corpus, already frozen; golden.net is the S7 oracle; 2026-12-28
+        (#2382) its rail labels became power symbols for KiCad 10.0.8, as in
+        pd_trigger_sch; the netlist is the same'
     files:
       sch:
         path: tests/s7_regen/blinky2/kicad/blinky2.kicad_sch
-        sha256: 6d29c73dd8c0ee5fe2f927ec03961b44ec5926671cf0c211176e7c20454c0c62
+        sha256: 94956f3eaf08ec968d6ecad61424b58246e44336c2922da35f2ea9d37338667e
       pro:
         path: tests/s7_regen/blinky2/kicad/blinky2.kicad_pro
         sha256: bf312e1ba0b7777ffe29ce71be50afc2f05c31c241091d25ba8f88cf3b2ca96a
@@ -111,20 +116,22 @@ fixtures:
         workspace (child Sheetfile refs resolve inside the fixture dir); golden_net
         re-exported from the frozen root copy on kicad-cli 10.0.6, LF-normalized, source
         path made repo-relative (#795): adds 30 one-pin unconnected-(...) nets and classes
-        +3V3 and VBUS as Power, as the .kicad_pro says; no real net or its pins moved'
+        +3V3 and VBUS as Power, as the .kicad_pro says; no real net or its pins moved;
+        2026-12-28 (#2382) the rail labels on the three child sheets became power
+        symbols for KiCad 10.0.8, as in pd_trigger_sch; the netlist is the same'
     files:
       sch:
         path: tests/fixtures/stages/usb_buck/sch/usb-buck.kicad_sch
         sha256: 31115c1204ce42380a5f6ece0449a2d7f09d434c5b5c2d4c08206ecd1423ff02
       sch_mcu:
         path: tests/fixtures/stages/usb_buck/sch/mcu.kicad_sch
-        sha256: 6e4e5d6fd665ef8c61d72f334bd927e8fb7f2f1ae5bebbdf91eece66b1c45d9a
+        sha256: fcce5198b5277338b3fa43b2c1ccd23fcf31183f8f34cd94326aa192036a66b1
       sch_power:
         path: tests/fixtures/stages/usb_buck/sch/power.kicad_sch
-        sha256: 161fb54a60ca8177b9f5f75515a223fa7c4d0ce6a786c5d1680c5ea2ceb16864
+        sha256: dda09db80061ed154927706fb5aa9bbf713b0abb17288b0d9b3a6719c8c2b764
       sch_usb:
         path: tests/fixtures/stages/usb_buck/sch/usb.kicad_sch
-        sha256: a0def027e6b45eefd83ea316a97eedf4057ea7696816597ced05abdaa0b685c9
+        sha256: 9dbd440ff7dc862578b951b7762315c9559cf7030d7045ffb776b67e4110e976
       pro:
         path: tests/fixtures/stages/usb_buck/sch/usb-buck.kicad_pro
         sha256: c6ffbe93d5297bc9ed07be65b4022d8befb5e692287095d67ca65de7e50270b0

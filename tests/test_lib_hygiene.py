@@ -402,9 +402,9 @@ def test_audit_finds_the_overlaps_the_generator_leaves():
 def test_placement_clears_every_field_and_is_stable(sheets):
     payload, _ = sr.run(["--sch"] + [str(p) for p in sheets])
     # What stays is labels on parts: the audit reports them, a field placer
-    # can't move them, and these frozen sheets have 19 of them.
+    # can't move them, and these frozen sheets have 13 of them.
     assert payload["status"] == "residue"
-    assert payload["counts"]["residue"] == 19
+    assert payload["counts"]["residue"] == 13
     for row in payload["sheets"]:
         assert row["overlaps_before"], f"{row['sheet']} had nothing to fix"
         assert row["residue"] == []
@@ -414,7 +414,7 @@ def test_placement_clears_every_field_and_is_stable(sheets):
     # re-running must be a no-op: same inputs, same candidate ladder
     again, _ = sr.run(["--sch"] + [str(p) for p in sheets])
     assert again["counts"]["moved"] == 0
-    assert again["counts"]["residue"] == 19
+    assert again["counts"]["residue"] == 13
 
 
 def test_offsets_are_consistent_within_a_class(sheets):
