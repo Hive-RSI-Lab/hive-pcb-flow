@@ -8,10 +8,11 @@ exposed pad voids and the other side grows a solder ball. Valor NPI and
 CAM350 flag it; Eurocircuits asks for a mask dam between any via within
 0.25 mm of a pad; NXP AN-HVQFN and TI SLUA271 ask for exposed-pad thermal
 vias to be plugged/tented from the far side, kept out of the paste
-(window-pane) or filled (VIPPO). An exposed pad's own vias, and its
-footprint's own plated via pads inside it (a stock `*_ThermalVias` belly),
-are check_ep_paste's (paste_on_via); here they are only counted
-(`ep_vias_skipped`). Findings (all warnings):
+(window-pane) or filled (VIPPO). An exposed pad's own vias (each exposed
+pad's, when a part has several), and its footprint's own plated via pads
+inside it (a stock `*_ThermalVias` belly), are check_ep_paste's
+(paste_on_via); here they are only counted (`ep_vias_skipped`). Findings
+(all warnings):
 
   wick_via_in_pad   a via's drill reaches 0.05 mm or more (past the mask's
                     registration) into an SMD pad's mask opening
@@ -417,13 +418,14 @@ def check(pcb: Path, gerbers: Path | None = None, dam_mm: float = DAM_MM
     vias = read_vias(root, dflt, cu)
     fps = read_pads(root, dflt)
     dam = max(dam_mm, dflt["mask_min_width"])
-    eps = {ref: check_paste.exposed_pad(p) for ref, p in fps.items()}
+    eps = {ref: check_paste.exposed_pads(p) for ref, p in fps.items()}
     # a footprint's own plated via pads in its exposed pad (a stock
     # *_ThermalVias belly) are its vias too: counted, as board vias are
     # (#1198)
-    fp_vias = sum(1 for ref, ep in eps.items() if ep is not None
+    fp_vias = sum(1 for ref, bellies in eps.items() if bellies
                   for p in fps[ref] if p["kind"] == "thru_hole"
-                  and ep["copper"].contains(Point(p["center"])))
+                  and any(ep["copper"].contains(Point(p["center"]))
+                          for ep in bellies))
     gm = {}
     if gerbers is not None and gerbers.is_dir():
         import gerblib
@@ -460,7 +462,7 @@ def check(pcb: Path, gerbers: Path | None = None, dam_mm: float = DAM_MM
             if inside:
                 p = inside[0]
                 handled.add((vi, s))
-                if eps.get(p["ref"]) is p:
+                if any(ep is p for ep in eps[p["ref"]]):
                     seen["ep_vias_skipped"] += 1
                     continue
                 pad_hits.setdefault((p["ref"], p["number"], s), []).append(v)
