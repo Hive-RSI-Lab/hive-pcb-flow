@@ -46,6 +46,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -551,6 +552,43 @@ def test_bracket_content_never_breaks_latex(tmp_path, capsys):
     assert "\\item [" not in text
 
 
+# ------------------------------------------------------- table rows and pages
+
+def test_long_cell_goes_on_in_the_next_row():
+    """A longtable row can't break over a page, so a cell taller than one ran
+    off its foot (lumina-carrier's 2,816-character reason lost its end)."""
+    why = " ".join(f"Finding {n} costs 5% on U{n}: see [ref_{n}]." for n in range(120))
+    cap = int(7.2 * report_gen.ROW_CHARS_PER_CM)
+    tex = report_gen.longtable("lp{5.2cm}p{7.2cm}", ["a", "b", "c"], [
+        ["P1", "short", "short too"],
+        ["P8", "what", report_gen.latex_escape(why)]])
+    rows = [r.removesuffix(r" \\").split(" & ") for r in tex.splitlines()
+            if r.startswith(("P1 & ", "P8 & ", " & "))]
+    assert rows[0] == ["P1", "short", "short too"]
+    assert rows[1][:2] == ["P8", "what"] and len(rows) > 4
+    assert all(r[:2] == ["", ""] for r in rows[2:])
+    assert all(len(r[2]) <= cap and r[2].endswith(".") for r in rows[1:])
+    assert " ".join(r[2] for r in rows[1:]) == report_gen.latex_escape(why)
+
+
+@pytest.mark.parametrize("cell, cap, pieces", [
+    ("fits as it is", 20, ["fits as it is"]),
+    ("", 20, [""]),
+    ("one two. three four five", 14, ["one two.", "three four", "five"]),
+    ("one two: three. four five", 16, ["one two: three.", "four five"]),
+    ("one two; three four", 14, ["one two;", "three four"]),
+    # a full stop in the first half would leave a stub: the later space wins
+    ("a. bcdef ghijkl mnopq rst", 20, ["a. bcdef ghijkl", "mnopq rst"]),
+    # never inside a group; an escaped brace doesn't open one
+    (r"see \texttt{a b c d e f} now", 12, ["see", r"\texttt{a b c d e f}", "now"]),
+    (r"x \{ y z \} w v u t", 10, [r"x \{ y z", r"\} w v u t"]),
+    # no space to cut at: left whole rather than broken
+    ("C1,C2,C3,C4,C5,C6,C7", 8, ["C1,C2,C3,C4,C5,C6,C7"]),
+])
+def test_cell_pieces(cell, cap, pieces):
+    assert report_gen.cell_pieces(cell, cap) == pieces
+
+
 def test_requirements_fallback_architecture(tmp_path, capsys):
     """T6 reportgen-fallback: an off-root requirements.md (the shipped
     carrier escape) is included via the architecture/ fallback with a
@@ -785,6 +823,25 @@ def assert_real_run(r: subprocess.CompletedProcess, ws: Path) -> dict:
     for sec in ("schematic", "layout", "verification", "dfm_fab"):
         assert by_name[sec]["status"] == "included", by_name[sec]
     return payload
+
+
+@pytest.mark.smoke
+@pytest.mark.skipif(shutil.which("pdftotext") is None, reason="no pdftotext")
+def test_smoke_a_decision_longer_than_a_page_is_printed_whole(pdflatex_bin, tmp_path):
+    """The last words of a 9,000-character reason are in the PDF."""
+    ws = make_workspace(tmp_path, schematic=False)      # its schematic PDF is a stub
+    state = json.loads((ws / "state.json").read_text(encoding="utf-8"))
+    # a mark such as q17 is never hyphenated, so each one can be looked for
+    why = " ".join(f"Finding q{n} was read, checked and kept." for n in range(190))
+    state["decisions"] = [{"phase": "P8", "what": "Triage", "why": why + " Zanzibar."}]
+    (ws / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    payload = json.loads(run_cli(ws).stdout)
+    assert payload["compile"]["rc"] == 0, payload
+    # pdftotext leaves out what runs off the page; pypdf reads that too
+    text = subprocess.run(["pdftotext", str(ws / payload["pdf"]), "-"], capture_output=True,
+                          text=True, encoding="utf-8", timeout=60, check=True).stdout
+    seen = {int(n) for n in re.findall(r"\bq(\d+)\b", text)}
+    assert sorted(set(range(190)) - seen) == [] and "Zanzibar" in text
 
 
 @pytest.mark.smoke
