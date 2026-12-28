@@ -170,6 +170,26 @@ def test_exposed_pad_vias_are_left_to_check_ep_paste(tmp_path):
     assert kinds == [] and seen["ep_vias_skipped"] == 4
 
 
+def test_vias_in_a_parts_second_exposed_pad_are_counted_too(tmp_path):
+    # an eFuse with two bellies: the smaller one's thermal vias read as open
+    # vias in an ordinary pad ("move the via"); a lead's via still does
+    big = f'(pad "17" smd rect (at 0 0) (size 2.6 2.6) {SMD} (net "GND"))'
+    two = (f'(pad "17" smd rect (at 0 -0.7) (size 2.6 1.2) {SMD} '
+           f'(net "GND"))\n (pad "18" smd rect (at 0 0.7) (size 2 1) {SMD} '
+           f'(net "GND"))')
+    assert big in _qfn()
+    fp = _qfn().replace(big, two)
+    pcb = _board(tmp_path, _setup(), fp, _ep_vias())
+    kinds, _, seen = _kinds(pcb)
+    assert kinds == [] and seen["ep_vias_skipped"] == 4
+    pcb = _board(tmp_path, _setup(), fp, _ep_vias(), _via(22, 20.25),
+                 name="c")
+    kinds, vios, seen = _kinds(pcb)
+    assert set(kinds) == {"wick_via_in_pad"}
+    assert not {v["pad"] for v in vios} & {"17", "18"}
+    assert seen["ep_vias_skipped"] == 4
+
+
 def _stock_flipped(lib, name, x=20, y=20):
     """A stock KiCad footprint at (x, y), front and flipped to the back
     (every F. layer to B. and back; the geometry needn't mirror)."""
@@ -204,7 +224,8 @@ def test_stock_thermal_via_exposed_pad_is_found_on_either_side(
         assert kinds == [], side
         assert seen["ep_vias_skipped"] == own + 1, side
         pads = check_paste.read_pads(pcb)[0]["U1"]
-        assert check_paste.exposed_pad(pads)["number"] == ep, side
+        assert [e["number"] for e in check_paste.exposed_pads(pads)] \
+            == [ep], side
 
 
 def test_a_via_in_an_ordinary_pad_of_a_flipped_part_still_warns(tmp_path):

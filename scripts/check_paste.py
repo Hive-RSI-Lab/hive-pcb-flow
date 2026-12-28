@@ -29,13 +29,13 @@ and cited in reference/ingest/dfm-assembly.md:
                      IC's aperture itself unless the order asks for 1:1;
                      the board's paste layer is what the check reads.
 
-An exposed pad is a footprint's largest SMD pad with copper on the
-footprint's own side (all of its SMD pads when none is there, so a stock
-`*_ThermalVias` belly's bottom copy is not it) when the footprint has three
-or more other pads on the same side, it is at least four times their median
-area, and its centre sits inside the hull of their centres (QFN, DFN,
-HTSSOP, SO-8EP and modules' ground pads; not a SOT-223 tab or a 2-pad
-inductor).
+An exposed pad is an SMD pad with copper on the footprint's own side (any
+side when none is there, so a stock `*_ThermalVias` belly's bottom copy is
+not one) when the footprint has three or more other pads on the same side,
+it is at least four times their median area, and its centre sits inside the
+hull of their centres (QFN, DFN, HTSSOP, SO-8EP and modules' ground pads;
+not a SOT-223 tab or a 2-pad inductor). A part can have several (a gate
+driver's or a converter's two bellies), and each is judged.
 
 An aperture is the pad's shape grown by KiCad's paste margin: the pad's own
 `solder_paste_margin` / `solder_paste_margin_ratio`, else the footprint's,
@@ -43,8 +43,9 @@ else the board setup's `pad_to_paste_clearance(_ratio)`; per axis,
 size + 2 * (margin + ratio * size). Paste-only pads (a window-pane
 footprint's paste squares) are apertures of their own, at their own size:
 KiCad gives a pad with no copper no margin. Both rules are checked against
-KiCad's own plot by reference/ingest/dfm-assembly/paste_margin_vs_kicad.py. Custom-shape pads
-are counted as unchecked, not guessed. The thickness is `--stencil-mm`,
+KiCad's own plot by reference/ingest/dfm-assembly/paste_margin_vs_kicad.py. A custom-shape
+pad's copper is its real shape, but its own aperture is counted as
+unchecked, not guessed (check_ep_paste judges a custom exposed pad's). The thickness is `--stencil-mm`,
 else constraints.json's `stencil_mm`, else 0.12 mm (JLCPCB's usual foil for
 boards without 0.4 mm-pitch parts; say so in constraints.json when the
 order asks for 0.10).
@@ -62,6 +63,7 @@ import sys
 from pathlib import Path
 
 import sexpdata
+from shapely import affinity
 from shapely.geometry import MultiPoint, Point
 from shapely.ops import unary_union
 
@@ -142,6 +144,7 @@ def read_pads(pcb: Path) -> tuple[dict, dict]:
     of what could not be modelled."""
     root = sexpdata.loads(pcb.read_text(encoding="utf-8"))
     b_m, b_r = _board_margin(root)
+    legacy = geom.legacy_fill(root)
     out: dict[str, list[dict]] = {}
     skipped = {"custom_pads": 0}
     for fp in _kids(root, "footprint"):
@@ -179,7 +182,15 @@ def read_pads(pcb: Path) -> tuple[dict, dict]:
                 m = r = 0.0     # KiCad plots a paste-only pad at its size
             center = (fx + dx, fy + dy)
             psh = "rect" if shape == "custom" else shape
-            copper = geom._pad_polygon(psh, w, h, rratio, center, angle)
+            cg = geom._custom_pad(pad, w, h, legacy) if shape == "custom" \
+                else None
+            if cg is not None:
+                # the anchor alone is a dot: four such corner pads pulled the
+                # median down until a load switch's VIN read as exposed
+                copper = affinity.translate(
+                    affinity.rotate(cg, -angle, origin=(0, 0)), *center)
+            else:
+                copper = geom._pad_polygon(psh, w, h, rratio, center, angle)
             ap = None
             pside = _paste_side(layers)
             if pside is not None:
@@ -205,25 +216,28 @@ def fp_side(fp) -> str | None:
         str(_tok(fl[1])) if fl is not None and len(fl) > 1 else "")
 
 
-def exposed_pad(pads: list[dict]) -> dict | None:
-    """The footprint's exposed pad, or None (rule in the module docstring)."""
+def exposed_pads(pads: list[dict]) -> list[dict]:
+    """The footprint's exposed pads, biggest first on each side (rule in the
+    module docstring)."""
     smd = [p for p in pads if p["kind"] == "smd" and p["cu_side"]]
     # the part's own side; all of them when none is there (#1197)
     smd = [p for p in smd if p.get("fp_side") in (None, p["cu_side"])] or smd
-    if len(smd) < EP_MIN_OTHERS + 1:
-        return None
-    big = max(smd, key=lambda p: p["copper"].area)
-    others = [p for p in smd if p is not big and p["cu_side"] == big["cu_side"]]
-    if len(others) < EP_MIN_OTHERS:
-        return None
-    med = statistics.median(p["copper"].area for p in others)
-    if big["copper"].area < EP_AREA_FACTOR * med:
-        return None
-    hull = MultiPoint([p["center"] for p in others]).convex_hull
-    if hull.geom_type != "Polygon" \
-            or not hull.contains(Point(big["copper"].centroid)):
-        return None
-    return big
+    out = []
+    for side in ("F", "B"):
+        ps = sorted((p for p in smd if p["cu_side"] == side),
+                    key=lambda p: -p["copper"].area)
+        if len(ps) < EP_MIN_OTHERS + 1:
+            continue
+        for i, p in enumerate(ps):
+            others = ps[:i] + ps[i + 1:]
+            med = statistics.median(q["copper"].area for q in others)
+            if p["copper"].area < EP_AREA_FACTOR * med:
+                break       # a smaller pad's others are no smaller
+            hull = MultiPoint([q["center"] for q in others]).convex_hull
+            if hull.geom_type == "Polygon" \
+                    and hull.contains(Point(p["copper"].centroid)):
+                out.append(p)
+    return out
 
 
 def check(pcb: Path, stencil_mm: float) -> tuple[list[dict], dict]:
@@ -256,34 +270,34 @@ def check(pcb: Path, stencil_mm: float) -> tuple[list[dict], dict]:
                 area_ratio=checklib.rnd(worst[1]), pads=sorted(
                     {p["number"] for p, _ in low}),
                 stencil_mm=stencil_mm))
-        ep = exposed_pad(pads)
-        if ep is None:
-            continue
-        seen["exposed_pads"] += 1
-        side = ep["cu_side"]
-        aps = [p["aperture"] for p in pads if p["aperture"] is not None
-               and p["paste_side"] == side
-               and p["aperture"].intersects(ep["copper"])]
-        cover = (unary_union(aps).intersection(ep["copper"]).area
-                 / ep["copper"].area) if aps else 0.0
-        c = ep["center"]
-        if cover == 0.0:
-            vios.append(checklib.violation(
-                SCRIPT, "error", c, f"{side}.Paste", None, [ref],
-                f"{ref}: exposed pad {ep['number']} has no solder paste; "
-                f"it will not be soldered (no thermal or ground joint)",
-                SOURCE, kind="paste_ep_missing", pad=ep["number"]))
-        elif ep["leadless"] and (cover > EP_COVER_MAX
-                                 or cover < EP_COVER_MIN):
-            vios.append(checklib.violation(
-                SCRIPT, "warning", c, f"{side}.Paste", None, [ref],
-                f"{ref}: exposed pad {ep['number']} paste covers "
-                f"{cover:.0%} of it; QFN guidance is 50-80 % in a "
-                f"window-pane array ({'too much: the part floats, leads '
-                'bridge and the pad voids' if cover > EP_COVER_MAX else
-                'too little: voids and a weak thermal joint'})",
-                SOURCE, kind="paste_ep_coverage", pad=ep["number"],
-                coverage=checklib.rnd(cover)))
+        for ep in exposed_pads(pads):
+            seen["exposed_pads"] += 1
+            if ep["shape"] == "custom" and ep["paste_side"]:
+                continue        # its own aperture is unchecked, above
+            side = ep["cu_side"]
+            aps = [p["aperture"] for p in pads if p["aperture"] is not None
+                   and p["paste_side"] == side
+                   and p["aperture"].intersects(ep["copper"])]
+            cover = (unary_union(aps).intersection(ep["copper"]).area
+                     / ep["copper"].area) if aps else 0.0
+            c = ep["center"]
+            if cover == 0.0:
+                vios.append(checklib.violation(
+                    SCRIPT, "error", c, f"{side}.Paste", None, [ref],
+                    f"{ref}: exposed pad {ep['number']} has no solder paste; "
+                    f"it will not be soldered (no thermal or ground joint)",
+                    SOURCE, kind="paste_ep_missing", pad=ep["number"]))
+            elif ep["leadless"] and (cover > EP_COVER_MAX
+                                     or cover < EP_COVER_MIN):
+                vios.append(checklib.violation(
+                    SCRIPT, "warning", c, f"{side}.Paste", None, [ref],
+                    f"{ref}: exposed pad {ep['number']} paste covers "
+                    f"{cover:.0%} of it; QFN guidance is 50-80 % in a "
+                    f"window-pane array ({'too much: the part floats, leads '
+                    'bridge and the pad voids' if cover > EP_COVER_MAX else
+                    'too little: voids and a weak thermal joint'})",
+                    SOURCE, kind="paste_ep_coverage", pad=ep["number"],
+                    coverage=checklib.rnd(cover)))
     return vios, seen
 
 
