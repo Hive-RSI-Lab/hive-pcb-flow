@@ -33,6 +33,7 @@ spec:
   topology: buck
   mpn: TPS563201
   control: D-CAP2
+  dcap2: true
   vin: 12
   vout: 5
   iout: 3
@@ -83,6 +84,11 @@ rows:
     with: {cout: 4.7e-06, esr: 1.9}
     metric: step_ovs
     err: 0.65685
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current falls at about 0.073 A/us. With that the block gives 0.036
+      V, then 46 % too small. Found after the reading, so it is not a
+      prediction.
     blind: 0.11101
     meas: 0.067
     read: 0.01
@@ -95,6 +101,10 @@ rows:
     with: {cout: 5.2e-06, esr: 0.002}
     metric: step_dip
     err: 0.96569
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current rises at about 0.145 A/us. With that the block gives 0.074
+      V, inside. Found after the reading, so it is not a prediction.
     blind: 0.12777
     meas: 0.065
     read: 0.006
@@ -107,6 +117,10 @@ rows:
     with: {cout: 5.2e-06, esr: 0.002}
     metric: step_ovs
     err: 2.1163
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current falls at about 0.073 A/us. With that the block gives 0.038
+      V, inside. Found after the reading, so it is not a prediction.
     blind: 0.12777
     meas: 0.041
     read: 0.006
@@ -119,6 +133,10 @@ rows:
     with: {cout: 3.8e-05, esr: 0.001}
     metric: step_dip
     err: 0.52688
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current rises at about 0.145 A/us. With that the block gives 0.095
+      V, inside. Found after the reading, so it is not a prediction.
     blind: 0.12673
     meas: 0.083
     read: 0.004
@@ -131,6 +149,10 @@ rows:
     with: {cout: 3.8e-05, esr: 0.001}
     metric: step_ovs
     err: 1.8162
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current falls at about 0.073 A/us. With that the block gives 0.048
+      V, inside. Found after the reading, so it is not a prediction.
     blind: 0.12673
     meas: 0.045
     read: 0.003
@@ -143,6 +165,10 @@ rows:
     with: {cout: 4.7e-05, esr: 0.9}
     metric: step_dip
     err: 0.43462
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current rises at about 0.145 A/us. With that the block gives 0.067
+      V, inside. Found after the reading, so it is not a prediction.
     blind: 0.10903
     meas: 0.076
     read: 0.007
@@ -155,6 +181,10 @@ rows:
     with: {cout: 4.7e-05, esr: 0.9}
     metric: step_ovs
     err: 1.6593
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current falls at about 0.073 A/us. With that the block gives 0.036
+      V, inside. Found after the reading, so it is not a prediction.
     blind: 0.10903
     meas: 0.041
     read: 0.006
@@ -167,6 +197,11 @@ rows:
     with: {cout: 0.0001, esr: 0.025}
     metric: step_dip
     err: 0.48205
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current rises at about 0.145 A/us. With that the block gives 0.075
+      V, still 34 % too deep. Found after the reading, so it is not a
+      prediction.
     blind: 0.082995
     meas: 0.056
     read: 0.004
@@ -179,6 +214,11 @@ rows:
     with: {cout: 0.0001, esr: 0.025}
     metric: step_ovs
     err: 1.7665
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current falls at about 0.073 A/us. With that the block gives 0.046
+      V, still 54 % too high. Found after the reading, so it is not a
+      prediction.
     blind: 0.082995
     meas: 0.03
     read: 0.003
@@ -191,6 +231,10 @@ rows:
     with: {cout: 0.0001, esr: 0.22}
     metric: step_dip
     err: 0.45681
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current rises at about 0.145 A/us. With that the block gives 0.068
+      V, inside. Found after the reading, so it is not a prediction.
     blind: 0.10198
     meas: 0.07
     read: 0.008
@@ -203,6 +247,10 @@ rows:
     with: {cout: 0.0001, esr: 0.22}
     metric: step_ovs
     err: 1.3177
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current falls at about 0.073 A/us. With that the block gives 0.037
+      V, inside. Found after the reading, so it is not a prediction.
     blind: 0.10198
     meas: 0.044
     read: 0.007

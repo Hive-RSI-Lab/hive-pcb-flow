@@ -9,11 +9,12 @@ regulators use the averaged peak-current-mode model (Ridley 1991): the
 inductor current follows the control voltage through the sampling double
 pole at fsw/2, so the model is exact below about fsw/3 and says nothing about
 subharmonics. A buck in D-CAP2 mode (a fixed on-time, no clock, no error amp)
-has a loop of its own, `DCAP2` below. A buck's current loop has its output resistance, pi * Q * l * fsw,
-behind the inductor's own; a boost's is left out. The output ripple is worked
-out beside the model, from the inductor current and the output capacitors. The LDO is an output-pole-compensated error amp and
-pass element. Both run in milliseconds per point, so the bench can sweep
-tolerances.
+has a trial loop of its own, `DCAP2` below, only when asked for. A buck's
+current loop has its output resistance, pi * Q * l * fsw, behind the inductor's
+own; a boost's is left out. The output ripple is worked out beside the model,
+from the inductor current and the output capacitors. The LDO is an output-pole-
+compensated error amp and pass element. Both run in milliseconds per point, so
+the bench can sweep tolerances.
 
 p keys (SI units; * = required):
     topology*   "buck" | "boost" | "ldo"
@@ -58,17 +59,19 @@ p keys (SI units; * = required):
     q_sample    Ridley's sampling Q. Without it a buck whose mpn is in RAMP_A
                 gets its chip's own slope ramp, any other switcher Q_SAMPLE
     control     switchers: how the chip's loop works ("peak current", what
-                this block models, taken when absent). "D-CAP2" is modelled for
-                a buck whose mpn is in DCAP2, or with acp, t_zero and f_int
-                given. Any other name ("constant on-time"), and "D-CAP2"
-                without those, gets start-up, steady volts and ripple from a
-                stand-in loop, and its load step, loop and start-up overshoot
-                are left out and listed in "not_checked".
+                this block models, taken when absent). Any other name
+                ("D-CAP2", "constant on-time") gets start-up, steady volts and
+                ripple from a stand-in loop, and its load step, loop and
+                start-up overshoot are left out and listed in "not_checked".
                 "PFM" (no clock, pulses of one peak current) gets start-up and
                 the steady volts at light load alone
-    acp, t_zero, f_int   D-CAP2: the loop's gain from the feedback pin to the
-                switch node, its zero (s) and its integrator's corner (Hz);
-                toff_min its shortest off time (s), which sets dmax
+    dcap2       true: run a "D-CAP2" buck on that mode's own loop, with the
+                constants DCAP2 has for its mpn. A trial: it failed its blind
+                test (MEASURED.md, "A D-CAP2 buck"), so no report sets it
+    acp, t_zero, f_int   the same with constants of your own: the loop's gain
+                from the feedback pin to the switch node, its zero (s) and its
+                integrator's corner (Hz); toff_min its shortest off time (s),
+                which sets dmax
     tss, uvlo, vin_ramp, en_delay   start-up timing
     isat        inductor saturation current: bounds the start-up peak
     pm_min (45), step_dv (0.05), overshoot (0.05), settle_band (0.01)
@@ -148,8 +151,10 @@ PEAK = "peak current"
 # and the one it has for the chips below: gain from the feedback pin to the
 # switch node, the zero in s, the integrator's corner in Hz, the shortest off
 # time in s. Fitted to six loop plots TI measured on one board (SLVAE93, 12 V
-# to 5 V, 2.2 uH, 4.7 to 100 uF), no load step used: MEASURED.md, "A D-CAP2
-# buck". Add a chip only with its own loop plots in hand.
+# to 5 V, 2.2 uH, 4.7 to 100 uF), no load step used. Predicted blind, 1 of 12
+# load-step numbers on that board came within 30 % and the rule asked for 9, so
+# it runs only when a spec says `dcap2: true`, and no report does: MEASURED.md,
+# "A D-CAP2 buck". Add a chip only with its own loop plots in hand.
 DCAP2_MODE = "D-CAP2"
 DCAP2 = {
     "TPS563201": (27.7, 2.61e-6, 6.72e3, 220e-9),
@@ -258,11 +263,12 @@ def _settle_tau(rc, cc, gm, ri, beta, cout, share=1.0) -> float:
 
 
 def _dcap2(p: dict):
-    """(acp, t_zero, f_int, toff_min) of a buck in D-CAP2 mode, or None when
-    its chip's are not known."""
+    """(acp, t_zero, f_int, toff_min) of a buck to run on the trial D-CAP2
+    loop, or None: the spec has to ask for it, or bring the constants."""
     if p["topology"] != "buck" or p.get("control") != DCAP2_MODE:
         return None
-    row = DCAP2.get(_chip(p), (None, None, None, 0.0))
+    none = (None, None, None, 0.0)
+    row = DCAP2.get(_chip(p), none) if p.get("dcap2") else none
     got = tuple(p.get(k) or v for k, v in zip(
         ("acp", "t_zero", "f_int", "toff_min"), row))
     return None if None in got else got
