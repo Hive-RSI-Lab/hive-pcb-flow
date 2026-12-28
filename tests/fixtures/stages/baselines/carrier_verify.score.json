@@ -4,11 +4,11 @@
  "fixture": "carrier_verify",
  "board": "lumina-carrier",
  "metrics": {
-  "errors": 270,
+  "errors": 269,
   "warnings": 193,
   "by_check": {
    "check_return_path": 5,
-   "check_current": 30,
+   "check_current": 29,
    "check_decoupling": 14,
    "check_diffpair": 3,
    "check_creepage": 42,
@@ -101,7 +101,7 @@
    "path_capacity": 1,
    "pin_cap_far": 1,
    "pin_labels_missing": 2,
-   "pour_neckdown": 2,
+   "pour_neckdown": 1,
    "power_loop_no_plane": 1,
    "route_style": 118,
    "rule_cannot_fire": 2,
@@ -123,7 +123,7 @@
  },
  "metrics_live": null,
  "penalties": {
-  "errors": 270.0,
+  "errors": 269.0,
   "warnings": 193.0,
   "known_answer_missed": 0.0,
   "forbidden_errors": 0.0
@@ -138,7 +138,7 @@
  },
  "e2e": null,
  "_baseline": {
-  "created": "2026-12-26",
+  "created": "2026-12-28",
   "kicad_version": null
  }
 }
