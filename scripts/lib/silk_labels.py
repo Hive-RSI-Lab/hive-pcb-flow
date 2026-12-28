@@ -638,6 +638,7 @@ def _bracketed(b: Board, ref, pad, others) -> bool:
 def check_refdes_over(b: Board, done: set[str]) -> list[dict]:
     out = []
     boxes = b.h.pad_extent_boxes(b.bg)
+    others = {side: b.h.pad_extent_boxes(b.bg, side) for side in ("F", "B")}
     for ref, s in b.h.refdes_texts(b.root):
         own = boxes.get(ref)
         if ref in done or own is None or ref not in b.parts:
@@ -645,7 +646,7 @@ def check_refdes_over(b: Board, done: set[str]) -> list[dict]:
         c = s.geom.centroid
         if own.distance(c) < 0.05:
             continue
-        for other, ob in boxes.items():
+        for other, ob in others[s.side].items():
             part = b.parts.get(other)
             if other == ref or part is None or part.side != s.side \
                     or not ob.contains(c) or ob.intersects(own) \

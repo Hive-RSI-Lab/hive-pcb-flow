@@ -268,12 +268,14 @@ def test_rule_verdict_rejects_label_over_a_pad(tmp_path_factory):
     bg = geom.load_board(pcb)
     pads = [p for p in bg.pads_of() if "F" in check_silk.pad_side(p)]
     side = (pads, silk_place.STRtree([p.poly for p in pads]))
+    boxes = check_silk.pad_extent_boxes(bg)
+    others = check_silk.pad_extent_boxes(bg, "F")
     info = {"size": 1.0, "size_y": 1.0, "thickness": 0.15}
     fail, _, _ = silk_place.rule_verdict(
-        "R1", info, 10.77, 10.0, 0.0, side, check_silk.pad_extent_boxes(bg))
+        "R1", info, 10.77, 10.0, 0.0, side, boxes, others)
     assert fail is not None and "silk_over_pad" in fail
     ok, _, att = silk_place.rule_verdict(
-        "R1", info, 10.0, 8.6, 0.0, side, check_silk.pad_extent_boxes(bg))
+        "R1", info, 10.0, 8.6, 0.0, side, boxes, others)
     assert ok is None and att is not None and not att[3]
 
 
