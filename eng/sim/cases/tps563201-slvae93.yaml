@@ -65,6 +65,7 @@ rows:
     kind: step_dv
     with: {cout: 4.7e-06, esr: 1.9}
     metric: step_dip
+    blind: 0.11101
     meas: null
     scale: 5
     defn: >-
@@ -74,6 +75,7 @@ rows:
     kind: step_dv
     with: {cout: 4.7e-06, esr: 1.9}
     metric: step_ovs
+    blind: 0.11101
     meas: null
     scale: 5
     defn: >-
@@ -83,6 +85,7 @@ rows:
     kind: step_dv
     with: {cout: 5.2e-06, esr: 0.002}
     metric: step_dip
+    blind: 0.12777
     meas: null
     scale: 5
     defn: >-
@@ -92,6 +95,7 @@ rows:
     kind: step_dv
     with: {cout: 5.2e-06, esr: 0.002}
     metric: step_ovs
+    blind: 0.12777
     meas: null
     scale: 5
     defn: >-
@@ -101,6 +105,7 @@ rows:
     kind: step_dv
     with: {cout: 3.8e-05, esr: 0.001}
     metric: step_dip
+    blind: 0.12673
     meas: null
     scale: 5
     defn: >-
@@ -110,6 +115,7 @@ rows:
     kind: step_dv
     with: {cout: 3.8e-05, esr: 0.001}
     metric: step_ovs
+    blind: 0.12673
     meas: null
     scale: 5
     defn: >-
@@ -119,6 +125,7 @@ rows:
     kind: step_dv
     with: {cout: 4.7e-05, esr: 0.9}
     metric: step_dip
+    blind: 0.10903
     meas: null
     scale: 5
     defn: >-
@@ -128,6 +135,7 @@ rows:
     kind: step_dv
     with: {cout: 4.7e-05, esr: 0.9}
     metric: step_ovs
+    blind: 0.10903
     meas: null
     scale: 5
     defn: >-
@@ -137,6 +145,7 @@ rows:
     kind: step_dv
     with: {cout: 0.0001, esr: 0.025}
     metric: step_dip
+    blind: 0.082995
     meas: null
     scale: 5
     defn: >-
@@ -146,6 +155,7 @@ rows:
     kind: step_dv
     with: {cout: 0.0001, esr: 0.025}
     metric: step_ovs
+    blind: 0.082995
     meas: null
     scale: 5
     defn: >-
@@ -155,6 +165,7 @@ rows:
     kind: step_dv
     with: {cout: 0.0001, esr: 0.22}
     metric: step_dip
+    blind: 0.10198
     meas: null
     scale: 5
     defn: >-
@@ -164,6 +175,7 @@ rows:
     kind: step_dv
     with: {cout: 0.0001, esr: 0.22}
     metric: step_ovs
+    blind: 0.10198
     meas: null
     scale: 5
     defn: >-
