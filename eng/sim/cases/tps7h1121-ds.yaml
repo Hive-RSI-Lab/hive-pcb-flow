@@ -1,0 +1,58 @@
+id: tps7h1121-ds
+block: regulator
+title: "TPS7H1121 LDO, 5 V to 3.3 V, 2 A"
+doc: "TI TPS7H1121-SP data sheet"
+url: https://www.ti.com/lit/ds/symlink/tps7h1121-sp.pdf
+schematic: "conditions above the plots, p13; capacitor's ESR in the table of tested capacitors"
+plot: "p13 Fig 6-23 and 6-24 (load steps)"
+qualifies: >-
+  Plots of the load step in the maker's data sheet, with the volts, the output
+  capacitor, both loads and the edge stated. The reader confirms they are
+  scope captures or the case is dropped.
+group: hold
+# The rule this case tests is written in tps7h1111-ds.yaml.
+spec:
+  topology: ldo
+  vin: 5.0
+  vout: 3.3
+  iout: 2.0
+  i_lo: 0
+  slew: 1.0e6
+  cout: 47e-6
+  esr: 0.065
+  vdo: 0.57
+notes:
+  - >-
+    cout and esr: one AVX TBME476K025LBLC, 47 uF, which the sheet's table of
+    capacitors lists at 65 mohm. Tantalum: no DC-bias loss.
+  - >-
+    Fig 6-24's caption says VOUT = 5V, Fig 6-23's VIN = 5V. Taken as a slip:
+    the conditions above the plots are VIN 5 V and VOUT 3.3 V, and both scales
+    are labelled around 3.3 V.
+  - >-
+    vdo is the sheet's typical value at 2 A. The current limit is set by a
+    resistor the page does not state, so ilim, vref and every other key not
+    given here are the block's own defaults: what a designer gets.
+rows:
+  - key: dip
+    kind: step_dv
+    with: {i_lo: 0}
+    metric: step_dip
+    blind: null
+    meas: null
+    read: null
+    err: null
+    scale: 3.3
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (Fig 6-23, 0 to 2 A)
+  - key: ovs
+    kind: step_dv
+    with: {i_lo: 0}
+    metric: step_ovs
+    blind: null
+    meas: null
+    read: null
+    err: null
+    scale: 3.3
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (Fig 6-24, 2 A to 0)
