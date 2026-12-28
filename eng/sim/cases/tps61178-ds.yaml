@@ -49,6 +49,7 @@ rows:
   - key: inrush
     kind: i_inrush
     metric: iin_pk
+    blind: 1.2597
     defn: >-
       highest inductor current while the output rises, averaged over the
       switching cycle, load included, A
