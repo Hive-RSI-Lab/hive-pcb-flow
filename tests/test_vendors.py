@@ -15,6 +15,7 @@ REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
+import _stopped_fill  # noqa: E402
 import dfm_check  # noqa: E402
 import fabmaterial  # noqa: E402
 import ledgerlib  # noqa: E402
@@ -338,6 +339,24 @@ def test_gate_dfm_vendor_of_an_unreadable_board_is_the_default(tmp_path):
     pcb.parent.mkdir(parents=True)
     pcb.write_text("(kicad_pcb (version", encoding="utf-8")
     assert gate.dfm_vendor(pcb) == (None, "default")
+
+
+@pytest.mark.parametrize("stackup,choice,warned", [
+    ("JLC04161H-7628G", None, True),            # JLC's own build
+    (None, None, True),                         # no stack block: JLC, 2 layers
+    ("OSHPARK-4L-1.6-FR408HR", "jlcpcb", True),  # JLC chosen
+    ("OSHPARK-4L-1.6-FR408HR", None, False),    # another fab's stackup
+    ("JLC04161H-7628G", "aisler", False),       # another fab chosen
+])
+def test_only_a_board_jlc_builds_hears_that_jlc_stopped_via_filling(
+        tmp_path, monkeypatch, stackup, choice, warned):
+    """The stop is a line of JLC's price table; it says nothing about what
+    the fab this board goes to sells."""
+    _stopped_fill.plant(monkeypatch, tmp_path)
+    said = order_quote.board_via_fill_stopped(
+        _ws_board(tmp_path, stackup, choice=choice)) or ""
+    assert (_stopped_fill.SAYS in said) is warned
+    assert bool(said) is warned
 
 
 def test_gate_run_dfm_passes_the_vendor_and_says_where_from(tmp_path,
