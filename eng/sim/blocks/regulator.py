@@ -8,11 +8,13 @@ loop gain and driven by large steps for its transient. The switching
 regulators use the averaged peak-current-mode model (Ridley 1991): the
 inductor current follows the control voltage through the sampling double
 pole at fsw/2, so the model is exact below about fsw/3 and says nothing about
-subharmonics. A buck's current loop has its output resistance, pi * Q * l * fsw,
-behind the inductor's own; a boost's is left out. The output ripple is worked
-out beside the model, from the inductor current and the output capacitors. The LDO is an output-pole-compensated error amp and
-pass element. Both run in milliseconds per point, so the bench can sweep
-tolerances.
+subharmonics. A buck in D-CAP2 mode (a fixed on-time, no clock, no error amp)
+has a trial loop of its own, `DCAP2` below, only when asked for. A buck's
+current loop has its output resistance, pi * Q * l * fsw, behind the inductor's
+own; a boost's is left out. The output ripple is worked out beside the model,
+from the inductor current and the output capacitors. The LDO is an output-pole-
+compensated error amp and pass element. Both run in milliseconds per point, so
+the bench can sweep tolerances.
 
 p keys (SI units; * = required):
     topology*   "buck" | "boost" | "ldo"
@@ -63,6 +65,13 @@ p keys (SI units; * = required):
                 start-up overshoot are left out and listed in "not_checked".
                 "PFM" (no clock, pulses of one peak current) gets start-up and
                 the steady volts at light load alone
+    dcap2       true: run a "D-CAP2" buck on that mode's own loop, with the
+                constants DCAP2 has for its mpn. A trial: it failed its blind
+                test (MEASURED.md, "A D-CAP2 buck"), so no report sets it
+    acp, t_zero, f_int   the same with constants of your own: the loop's gain
+                from the feedback pin to the switch node, its zero (s) and its
+                integrator's corner (Hz); toff_min its shortest off time (s),
+                which sets dmax
     tss, uvlo, vin_ramp, en_delay   start-up timing
     isat        inductor saturation current: bounds the start-up peak
     pm_min (45), step_dv (0.05), overshoot (0.05), settle_band (0.01)
@@ -139,6 +148,17 @@ _SHEET_LOOP = ("the loop is the one the chip's data sheet draws, and no "
                "measure the loop")
 # the control mode the switcher model has
 PEAK = "peak current"
+# and the one it has for the chips below: gain from the feedback pin to the
+# switch node, the zero in s, the integrator's corner in Hz, the shortest off
+# time in s. Fitted to six loop plots TI measured on one board (SLVAE93, 12 V
+# to 5 V, 2.2 uH, 4.7 to 100 uF), no load step used. Predicted blind, 1 of 12
+# load-step numbers on that board came within 30 % and the rule asked for 9, so
+# it runs only when a spec says `dcap2: true`, and no report does: MEASURED.md,
+# "A D-CAP2 buck". Add a chip only with its own loop plots in hand.
+DCAP2_MODE = "D-CAP2"
+DCAP2 = {
+    "TPS563201": (27.7, 2.61e-6, 6.72e3, 220e-9),
+}
 # no clock: a pulse whenever the output sags, each up to one peak current
 # (TPS61040). The averaged block needs a switching frequency, so all that
 # hangs on one is left out for such a chip.
@@ -242,6 +262,48 @@ def _settle_tau(rc, cc, gm, ri, beta, cout, share=1.0) -> float:
     return max(rc * cc, 2 * cout * ri / (gm * rc * beta * share))
 
 
+def _dcap2(p: dict):
+    """(acp, t_zero, f_int, toff_min) of a buck to run on the trial D-CAP2
+    loop, or None: the spec has to ask for it, or bring the constants."""
+    if p["topology"] != "buck" or p.get("control") != DCAP2_MODE:
+        return None
+    none = (None, None, None, 0.0)
+    row = DCAP2.get(_chip(p), none) if p.get("dcap2") else none
+    got = tuple(p.get(k) or v for k, v in zip(
+        ("acp", "t_zero", "f_int", "toff_min"), row))
+    return None if None in got else got
+
+
+def _dcap2_law(acp, tz, fi, t_on):
+    """The duty law's numbers: (k, r, ti, tz). The chip compares the feedback
+    pin with its reference and with a ramp it makes from its own switch node:
+    the node through a fast RC (tz) less the same through a slow one (ti). Then
+      sw = x_slow + k * (ref - fb) - r * (x_fast - x_slow)
+    is, solved for sw, exactly
+      sw = acp (1 + s tz)(1 + 1/(s ti)) / (1 + s t_on/2) * (ref - fb):
+    TI's loop, with its delay of half an on-time as a pole. Both RCs follow the
+    node as it really is, so nothing winds up at the duty or current limit."""
+    ti, tp = 1 / (2 * math.pi * fi), t_on / 2
+    if not tp < tz < ti:
+        raise ValueError(f"D-CAP2: the zero ({tz:.3g} s) has to lie between "
+                         f"half the on-time ({tp:.3g} s) and the integrator "
+                         f"({ti:.3g} s)")
+    return acp * tz / tp, (tz / tp - 1) / (1 - tz / ti), ti, tz
+
+
+def _dcap2_fc(acp, tz, beta, l, cout, esr, cfast, esr_fast):
+    """About where that loop crosses unity, Hz: the last crossing."""
+    fc = 1e3
+    for i in range(400):
+        w = 2 * math.pi * 1e3 * 10 ** (i / 100)
+        y = 1 / (esr + 1 / (1j * w * cout))
+        if cfast:
+            y += 1 / (esr_fast + 1 / (1j * w * cfast))
+        if beta * acp * abs((1 + 1j * w * tz) / (1 + 1j * w * l * y)) >= 1:
+            fc = w / (2 * math.pi)
+    return fc
+
+
 def _design_comp(top, d, vin, vout, vref, iout, l, cout, fsw, gm, ri, esr,
                  cfast=0.0, esr_fast=0.0):
     """Type II values that put crossover at fsw/10 (and below a quarter of
@@ -291,6 +353,24 @@ Rf icr icn {rf}
 Lf icn icf {lf}
 Cf icf 0 {cf}
 Bd d 0 V=max(0, min({dmax}, {kp}*(V(icf)-I(VL))))
+Bil ilm 0 V=I(VL)
+Biin iin 0 V=-I(Vsrc)
+Cout out ce {cout}
+Resr ce 0 {esr}
+"""
+
+# the controller of a D-CAP2 buck, in place of the error amp and current loop.
+# The current limit holds the inductor current as the peak one does.
+_DCAP2_LOOP = """
+Rsrc vs vin {rsrc}
+Cin vin 0 {cin}
+Rtop fbt fb {rtop}
+Rbot fb 0 {rbot}
+Bd d 0 V=max(0, min({dmax}, min({kp}*({ilim}-I(VL)), (V(xs)+{k_fb}*(V(ref)-V(fb))-{k_rp}*(V(xf)-V(xs)))/max(1, V(vin)))))
+Rxf sw xf 1e3
+Cxf xf 0 {tz*1e-3}
+Rxs sw xs 1e3
+Cxs xs 0 {ti*1e-3}
 Bil ilm 0 V=I(VL)
 Biin iin 0 V=-I(Vsrc)
 Cout out ce {cout}
@@ -439,12 +519,16 @@ def bench(p: dict) -> dict:
     # a control mode the block does not have, else None
     other = p.get("control") if top != "ldo" else None
     other = None if other == PEAK else other
+    dcap2 = _dcap2(p)
+    if dcap2:
+        other = None
     no_clock = other == PFM
     models = [{"ref": p.get("ref", ""), "mpn": p.get("mpn", ""),
                "source": "generic",
                "model": "output-pole LDO" if top == "ldo"
                else f"start-up and steady state only: no {other} model"
-               if other else "averaged peak current mode"}]
+               if other else "averaged D-CAP2" if dcap2
+               else "averaged peak current mode"}]
     if top == "ldo":
         ugf = d.get("ugf", 300e3, "LDO loop unity gain, generic: the dip "
                                  "goes as 1/ugf, enter the part's")
@@ -468,6 +552,26 @@ def bench(p: dict) -> dict:
                       rdo=d.get("vdo", 0.3, "dropout at full load") / iout)
         fc_est = ugf
         body_dut = _LDO
+    elif dcap2:
+        fsw, l = float(p["fsw"]), float(p["l"])
+        own_loop = False
+        acp, tz, fi, toff = dcap2
+        t_on = vout / vin / fsw
+        k_fb, k_rp, ti, tz = _dcap2_law(acp, tz, fi, t_on)
+        fc_est = _dcap2_fc(acp, tz, vref / vout, l, cout, esr, cfast, esr_fast)
+        if p.get("acp") is None:
+            d.assumed.append(
+                f"D-CAP2 loop of the {_chip(p)}: gain {acp:g}, zero "
+                f"{tz * 1e6:.3g} us, integrator to {fi / 1e3:.3g} kHz, fitted "
+                "to loop plots TI measured at 12 V to 5 V")
+        params.update(fsw=fsw, l=l,
+                      dcr=d.get("dcr", 0.03, "inductor DCR"),
+                      # the on-time is fixed: more duty is a shorter off time
+                      dmax=p.get("dmax") or t_on / (t_on + toff),
+                      kp=2 * math.pi * 4 * fsw * l / vin,
+                      k_fb=k_fb, k_rp=k_rp, tz=tz, ti=ti)
+        body_dut = _DCAP2_LOOP + _BUCK
+        models[0]["duty_nom"] = round(vout / vin, 4)
     else:
         fsw, l = float(p["fsw"]), float(p["l"])
         own_loop = bool(other) or not (p.get("rc") and p.get("cc"))
@@ -509,20 +613,20 @@ def bench(p: dict) -> dict:
                       # peak grow with V(lx), the output plus the DCR's drop
                       k_out=1 / (math.pi * q * fsw) if top == "buck" else 0)
         body_dut = _SW_COMMON + (_BUCK if top == "buck" else _BOOST)
-        if p.get("cff"):
-            params["cff"] = float(p["cff"])
-            net = [float(p.get(k) or 0) for k in ("rff", "cbot", "rser")]
-            if any(net):
-                # a value left out is one too small to matter
-                params.update(zip(("rff", "cbot", "rser"), (
-                    max(v, tiny) for v, tiny in zip(net, (1e-3, 1e-18, 1e-3)))))
-                body_dut = body_dut.replace("Rtop fbt fb", "Rtop fbd fb")
-                body_dut += _FF_NET
-            else:
-                body_dut += _FF
-        elif any(p.get(k) for k in ("rff", "cbot", "rser")):
-            raise ValueError("rff, cbot and rser go with cff: give cff")
         models[0]["duty_nom"] = round(duty, 4)
+    if top != "ldo" and p.get("cff"):
+        params["cff"] = float(p["cff"])
+        net = [float(p.get(k) or 0) for k in ("rff", "cbot", "rser")]
+        if any(net):
+            # a value left out is one too small to matter
+            params.update(zip(("rff", "cbot", "rser"), (
+                max(v, tiny) for v, tiny in zip(net, (1e-3, 1e-18, 1e-3)))))
+            body_dut = body_dut.replace("Rtop fbt fb", "Rtop fbd fb")
+            body_dut += _FF_NET
+        else:
+            body_dut += _FF
+    elif top != "ldo" and any(p.get(k) for k in ("rff", "cbot", "rser")):
+        raise ValueError("rff, cbot and rser go with cff: give cff")
     if cfast:
         body_dut += _FAST
     ten = params["vin_ramp"] * min(1, params["uvlo"] / vin) + \
@@ -548,7 +652,7 @@ def bench(p: dict) -> dict:
                    "by this dip",
             "effects": dict.fromkeys(("step_dip", "step_ovs", "loop_pm_deg"),
                                      "either")})
-    if top != "ldo" and not own_loop and p.get("gm") is None:
+    if top != "ldo" and not (own_loop or dcap2) and p.get("gm") is None:
         missing.append({
             "input": "gm", "taken": f"{gm * 1e6:.4g} uA/V", "inverse": gm,
             "say": "the error amplifier's gm, A/V; the dip goes as about "
@@ -573,7 +677,10 @@ def bench(p: dict) -> dict:
             "effects": dict.fromkeys(("step_dip", "step_ovs"), "either")})
     thold = max(40 / fc_est, 20 * params["tr"])
     params["tmax"] = thold / 400
-    if top != "ldo":
+    if dcap2:
+        # the integrator's tail, slower where the loop gain is low
+        thold = max(thold, 12 * ti * (1 + vout / (vref * acp)))
+    elif top != "ldo":
         # a chip's own network can be far slower than one for fsw/10: read the
         # rail once it has settled (the last quarter of the hold is averaged)
         thold = max(thold, 12 * _settle_tau(
@@ -592,7 +699,8 @@ def bench(p: dict) -> dict:
     # load's already turn T by up to 180 deg, and post.py cannot tell that
     # from positive feedback: the margins came back empty.
     # The LDO's amp pole is at ugf/1000 by construction (100 rea and ci).
-    params["fmin"] = fc_est / 2e4 if top == "ldo" else min(
+    params["fmin"] = fc_est / 2e4 if top == "ldo" else fi / 100 \
+        if dcap2 else min(
         fc_est / 1e3, 1 / (60 * math.pi * params["ro_ea"] * (cc + chf)))
     params["fmax"] = p.get("fsw", 30 * fc_est) / 2 if top != "ldo" \
         else 30 * fc_est

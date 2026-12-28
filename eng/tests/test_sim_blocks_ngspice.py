@@ -13,7 +13,7 @@ import pytest
 from eng import sim
 from eng.sim import blocks
 from eng.sim.bench import run_bench
-from eng.sim.blocks import protect
+from eng.sim.blocks import protect, regulator
 
 try:
     SOLVER = sim.get("ngspice")
@@ -73,6 +73,38 @@ def test_a_buck_in_another_mode_reads_its_steady_state_alone():
     assert {c["measure"] for c in cot["checks"]} == {
         "vout_ss", "vout_hi", "t_start", "il_pk"}
     assert cot["status"] == "reported" and len(cot["not_checked"]) == 3
+
+
+DCAP2 = {"topology": "buck", "mpn": "TPS563201", "control": "D-CAP2",
+         "vin": 12, "vout": 5, "iout": 3, "i_lo": 1, "slew": 0.25e6,
+         "vref": 0.768, "l": 2.2e-6, "dcr": 0.099, "cout": 38e-6,
+         "esr": 0.001, "fsw": 580e3, "ilim": 4.2, "tss": 1e-3}
+
+
+def test_the_dcap2_loop_runs_only_when_a_spec_asks_for_it():
+    """The loop failed its blind test (MEASURED.md, "A D-CAP2 buck"), so the
+    chip's name and mode alone must not bring its load step into a report."""
+    off = run("regulator", DCAP2)
+    assert not {"step_dip", "step_ovs", "loop_fc_hz"} & set(off["nominal"])
+    assert "load step" in [x["what"] for x in off["not_checked"]]
+    # asked for on a chip with no constants: still nothing
+    other = run("regulator", {**DCAP2, "mpn": "TPS562200", "dcap2": True})
+    assert not {"step_dip", "step_ovs", "loop_fc_hz"} & set(other["nominal"])
+
+
+def test_the_dcap2_loop_is_the_one_that_was_fitted():
+    """Crossover against the formula the constants were fitted with, and a
+    start-up that settles with no overshoot from the integrator."""
+    n = run("regulator", {**DCAP2, "dcap2": True})["nominal"]
+    acp, tz, _, _ = regulator.DCAP2["TPS563201"]
+    fc = regulator._dcap2_fc(acp, tz, 0.768 / 5, 2.2e-6, 38e-6, 0.001, 0, 0)
+    assert n["loop_fc_hz"] == pytest.approx(fc, rel=0.1)
+    assert n["loop_pm_deg"] > 20
+    assert n["vout_ss"] == pytest.approx(5, rel=0.01)
+    assert n["vout_su_max"] < 5 * 1.01
+    # the block's peak current loop gives far more on this chip
+    peak = run("regulator", {**DCAP2, "control": "peak current"})["nominal"]
+    assert 0 < n["step_dip"] < peak["step_dip"]
 
 
 def test_a_chip_without_a_clock_gets_its_output_voltage_alone():

@@ -39,6 +39,8 @@ sheet:
 spec:
   topology: buck
   mpn: TPS563201
+  control: D-CAP2
+  dcap2: true
   vin: 12
   vout: 4.984
   iout: 1.055
@@ -60,8 +62,10 @@ notes:
     U6, 1.45 uF; C38, 0.1 uF. C2 and C39, 10 uF each, sit behind the load switch
     U8 and are left out: the report does not say if it was on.
   - >-
-    rc, cc and gm are left out, as a report on one of our boards leaves them
-    out: the bench then designs its own network for a crossover at fsw/10.
+    rc, cc and gm are left out: the chip has none. `blind` and the rule's tables
+    above come from the peak current loop the bench designed here, for a
+    crossover at fsw/10. Since 2026-12-28 the case runs the block's trial D-CAP2
+    loop (tps563201-slvae93), which no report uses.
   - >-
     fsw, current limit, soft start and reference are the data sheet's typical
     values. The report's efficiency table gives 5.062 V at no load and 4.973 V
@@ -87,10 +91,11 @@ rows:
     with: {iout: 1.055, i_lo: 0.001}
     metric: step_dip
     cause: >-
-      Not scored: the output falls to its full-load level and nothing
-      goes below that by more than the trace's own width, so the dip is
-      under 10 mV and can't be told from zero. The block gives 259 mV at
-      1 A/us, and 76 mV with the plot's own edge, about 0.015 A/us.
+      Not scored: the output falls to its full-load level and nothing goes
+      below that by more than the trace's own width, so the dip is under 10 mV
+      and can't be told from zero. The D-CAP2 loop gives 157 mV at 1 A/us, and
+      12 mV with the plot's own edge, about 0.015 A/us. The peak current loop
+      gave 259 and 76 mV.
     meas: null
     read: 0.01
     blind: 0.25594
@@ -102,15 +107,16 @@ rows:
     kind: step_dv
     with: {iout: 1.055, i_lo: 0.001}
     metric: step_ovs
-    err: 2.0022
+    err: 0.79657
     cause: >-
-      The step starts from no load, where the chip skips pulses and
-      holds its output about 87 mV higher. On the release the output
-      climbs to that level and stays: it is a shift, not a peak. The
-      block has no such state and lets the current run backwards, so its
-      261 mV is a real peak of a loop at fsw/10. With the plot's own
-      edge, about 0.015 A/us, it gives 76 mV. That is near the 87 by
-      luck, and the row keeps the 1 A/us it was predicted with.
+      The step starts from no load, where the chip skips pulses and holds its
+      output about 87 mV higher. On the release the output climbs to that
+      level and stays: it is a shift, not a peak. The block has no such state
+      and lets the current run backwards, so its 156 mV is a real peak, at 1
+      A/us. With the plot's own edge, about 0.015 A/us, the D-CAP2 loop gives
+      12 mV: the transient is that small and the rest is the shift. The peak
+      current loop gave 261 mV, and 76 mV with that edge, near the 87 by luck.
+      The row keeps the 1 A/us it was predicted with.
     meas: 0.087
     read: 0.006
     blind: 0.25759
@@ -138,7 +144,7 @@ rows:
   - key: t_ss
     kind: t_start
     metric: t_start
-    err: -0.77444
+    err: -0.77363
     cause: >-
       The plot is not of the chip's soft start. The 12 V input takes
       about 30 ms to come up. The chip starts when it is near 4 V,

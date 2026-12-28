@@ -1,0 +1,260 @@
+id: tps563201-slvae93
+block: regulator
+title: "TPS563201 buck (D-CAP2), 12 V to 5 V, six output capacitors on TI's EVM"
+doc: "TI SLVAE93 (December 2019), The Stability of a D-CAP2 Converter with Different Kinds of Capacitors"
+url: https://www.ti.com/lit/pdf/slvae93
+schematic: "Fig 7 (the EVM); capacitors in Table 2"
+plot: "Figs 14 to 19 (load steps) and the table that goes with them"
+qualifies: >-
+  Oscilloscope plots of the maker's evaluation board, one per output capacitor,
+  in an application note that says what was fitted.
+group: hold
+# THE RULE, written before Figs 14 to 19 or their table were opened.
+# Does the averaged D-CAP2 mode (regulator.py, `control: D-CAP2`) give the load
+# step of a chip in that mode?
+#   1. The mode's four constants (gain 27.7, zero 2.61 us, integrator 6.72 kHz,
+#      off time 220 ns) come from the note's six loop plots (Figs 8 to 13) and the
+#      data sheet. No load-step plot was used and none may change them.
+#   2. cfast and dcr below come out of the same loop fit and stay as they are.
+#   3. All six capacitors count, dip and overshoot each: 12 numbers, 30 %
+#      each (allowed.yaml).
+#   4. A report may give a TPS563201's load step if at least 9 of the 12 are
+#      within 30 % and none is predicted at under 60 % of the real one.
+#      Otherwise a report goes on saying "not checked", and so does this mode's
+#      line in MEASURED.md.
+#   5. If the note gives one peak-to-peak figure per capacitor, that is held
+#      against dip + overshoot, and rows are read off the figures.
+# This is the board the loop was fitted on, but a different test of it: a step of
+# 2 A, not a small signal. It says nothing about another chip or output voltage.
+# The gain is taken as the same at every output voltage. TI's note on the
+# TPS54325 (SLVA546) has it rise from 65 at 1.05 V to 114 at 5 V, so at a low
+# output this mode may answer too fast.
+spec:
+  topology: buck
+  mpn: TPS563201
+  control: D-CAP2
+  dcap2: true
+  vin: 12
+  vout: 5
+  iout: 3
+  i_lo: 1
+  slew: 0.25e6
+  vref: 0.768
+  l: 2.2e-6
+  dcr: 0.099
+  cout: 38e-6
+  esr: 0.001
+  cfast: 4.89e-6
+  esr_fast: 0.002
+  fsw: 580e3
+  ilim: 4.2
+  tss: 1.0e-3
+notes:
+  - >-
+    cout and esr are Table 2's, at 5 V. cfast is what the loop plots need beside
+    them: with the big electrolytics the gain falls as if about 5 uF of ceramic
+    stood on the board. The note does not name such a part.
+  - >-
+    dcr is the loop fit's series resistance, the inductor's and the switch's
+    together. The load step, 1 to 3 A at 0.25 A/us, is in the note's text.
+  - >-
+    The loop these constants give is up to about 5 dB off the plots, worst with
+    the 5.2 uF ceramic (crossover 101 kHz, plot 172 kHz) and the 47 uF (171 kHz,
+    plot 127 kHz). So the 5.2 uF dip is more likely to come out too deep.
+  - >-
+    Read on 2026-12-28 off the PDF's own pictures by a second agent that was not
+    told the predictions, which were committed and on GitHub before (4fde2c26).
+    Its scale agrees with the note's Table 4 (peak to peak with the ripple) to a
+    pixel. Table 4 gives no dip and no overshoot by itself.
+rows:
+  - key: dip_c4u7
+    kind: step_dv
+    with: {cout: 4.7e-06, esr: 1.9}
+    metric: step_dip
+    err: 0.0091727
+    blind: 0.11101
+    meas: 0.11
+    read: 0.012
+    scale: 5
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its 3 A level, V
+      (4.7 uF 1.9 ohm, Fig 14, 1 to 3 A at 0.25 A/us)
+  - key: ovs_c4u7
+    kind: step_dv
+    with: {cout: 4.7e-06, esr: 1.9}
+    metric: step_ovs
+    err: 0.65685
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current falls at about 0.073 A/us. With that the block gives 0.036
+      V, then 46 % too small. Found after the reading, so it is not a
+      prediction.
+    blind: 0.11101
+    meas: 0.067
+    read: 0.01
+    scale: 5
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its 1 A level, V
+      (4.7 uF 1.9 ohm, Fig 14, 1 to 3 A at 0.25 A/us)
+  - key: dip_c5u2
+    kind: step_dv
+    with: {cout: 5.2e-06, esr: 0.002}
+    metric: step_dip
+    err: 0.96569
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current rises at about 0.145 A/us. With that the block gives 0.074
+      V, inside. Found after the reading, so it is not a prediction.
+    blind: 0.12777
+    meas: 0.065
+    read: 0.006
+    scale: 5
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its 3 A level, V
+      (10 uF (5.2 uF at 5 V) 2 mohm, Fig 15, 1 to 3 A at 0.25 A/us)
+  - key: ovs_c5u2
+    kind: step_dv
+    with: {cout: 5.2e-06, esr: 0.002}
+    metric: step_ovs
+    err: 2.1163
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current falls at about 0.073 A/us. With that the block gives 0.038
+      V, inside. Found after the reading, so it is not a prediction.
+    blind: 0.12777
+    meas: 0.041
+    read: 0.006
+    scale: 5
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its 1 A level, V
+      (10 uF (5.2 uF at 5 V) 2 mohm, Fig 15, 1 to 3 A at 0.25 A/us)
+  - key: dip_c38u
+    kind: step_dv
+    with: {cout: 3.8e-05, esr: 0.001}
+    metric: step_dip
+    err: 0.52688
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current rises at about 0.145 A/us. With that the block gives 0.095
+      V, inside. Found after the reading, so it is not a prediction.
+    blind: 0.12673
+    meas: 0.083
+    read: 0.004
+    scale: 5
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its 3 A level, V
+      (2 x 22 uF (38 uF at 5 V) 1 mohm, Fig 16, 1 to 3 A at 0.25 A/us)
+  - key: ovs_c38u
+    kind: step_dv
+    with: {cout: 3.8e-05, esr: 0.001}
+    metric: step_ovs
+    err: 1.8162
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current falls at about 0.073 A/us. With that the block gives 0.048
+      V, inside. Found after the reading, so it is not a prediction.
+    blind: 0.12673
+    meas: 0.045
+    read: 0.003
+    scale: 5
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its 1 A level, V
+      (2 x 22 uF (38 uF at 5 V) 1 mohm, Fig 16, 1 to 3 A at 0.25 A/us)
+  - key: dip_c47u
+    kind: step_dv
+    with: {cout: 4.7e-05, esr: 0.9}
+    metric: step_dip
+    err: 0.43462
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current rises at about 0.145 A/us. With that the block gives 0.067
+      V, inside. Found after the reading, so it is not a prediction.
+    blind: 0.10903
+    meas: 0.076
+    read: 0.007
+    scale: 5
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its 3 A level, V
+      (47 uF 900 mohm, Fig 17, 1 to 3 A at 0.25 A/us)
+  - key: ovs_c47u
+    kind: step_dv
+    with: {cout: 4.7e-05, esr: 0.9}
+    metric: step_ovs
+    err: 1.6593
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current falls at about 0.073 A/us. With that the block gives 0.036
+      V, inside. Found after the reading, so it is not a prediction.
+    blind: 0.10903
+    meas: 0.041
+    read: 0.006
+    scale: 5
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its 1 A level, V
+      (47 uF 900 mohm, Fig 17, 1 to 3 A at 0.25 A/us)
+  - key: dip_c100u_25
+    kind: step_dv
+    with: {cout: 0.0001, esr: 0.025}
+    metric: step_dip
+    err: 0.48205
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current rises at about 0.145 A/us. With that the block gives 0.075
+      V, still 34 % too deep. Found after the reading, so it is not a
+      prediction.
+    blind: 0.082995
+    meas: 0.056
+    read: 0.004
+    scale: 5
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its 3 A level, V
+      (100 uF 25 mohm, Fig 18, 1 to 3 A at 0.25 A/us)
+  - key: ovs_c100u_25
+    kind: step_dv
+    with: {cout: 0.0001, esr: 0.025}
+    metric: step_ovs
+    err: 1.7665
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current falls at about 0.073 A/us. With that the block gives 0.046
+      V, still 54 % too high. Found after the reading, so it is not a
+      prediction.
+    blind: 0.082995
+    meas: 0.03
+    read: 0.003
+    scale: 5
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its 1 A level, V
+      (100 uF 25 mohm, Fig 18, 1 to 3 A at 0.25 A/us)
+  - key: dip_c100u_220
+    kind: step_dv
+    with: {cout: 0.0001, esr: 0.22}
+    metric: step_dip
+    err: 0.45681
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current rises at about 0.145 A/us. With that the block gives 0.068
+      V, inside. Found after the reading, so it is not a prediction.
+    blind: 0.10198
+    meas: 0.07
+    read: 0.008
+    scale: 5
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its 3 A level, V
+      (100 uF 220 mohm, Fig 19, 1 to 3 A at 0.25 A/us)
+  - key: ovs_c100u_220
+    kind: step_dv
+    with: {cout: 0.0001, esr: 0.22}
+    metric: step_ovs
+    err: 1.3177
+    cause: >-
+      Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's
+      own current falls at about 0.073 A/us. With that the block gives 0.037
+      V, inside. Found after the reading, so it is not a prediction.
+    blind: 0.10198
+    meas: 0.044
+    read: 0.007
+    scale: 5
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its 1 A level, V
+      (100 uF 220 mohm, Fig 19, 1 to 3 A at 0.25 A/us)

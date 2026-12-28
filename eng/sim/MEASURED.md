@@ -1,6 +1,6 @@
 # How far the simulator is from a real circuit
 
-Sixty-eight circuits that TI, Renesas, Diodes, Silergy, onsemi, Linear Technology, Analog Devices, Richtek and Pololu measured and published, predicted by
+Sixty-nine circuits that TI, Renesas, Diodes, Silergy, onsemi, Linear Technology, Analog Devices, Richtek and Pololu measured and published, predicted by
 this engine from the schematic alone. (Three more cases have no plot that counts: the guides of the
 TPS54623 and the TPS54318 print another chip's, and the AP63203's doesn't fit its own caption.)
 We have not measured any of them ourselves.
@@ -13,8 +13,9 @@ after the fixes. Cases marked hold were not used to make a fix, but some of them
 decided one: nine, whether to keep a factor on the output capacitors ("The 77 %"
 below), one, whether a buck takes its chip's own slope ramp ("Buck phase margin"), five,
 whether an LDO takes a loop speed read off its sheet ("LDO load step on five small parts"), two more,
-whether it takes one from its sheet's loop plot ("LDO loop speed from the sheet's own loop plot"), and two,
-whether a fast buck does ("Two fast bucks").
+whether it takes one from its sheet's loop plot ("LDO loop speed from the sheet's own loop plot"), two,
+whether a fast buck does ("Two fast bucks"), and one, whether a report uses the block's D-CAP2 loop
+("A D-CAP2 buck").
 
 ## How much margin to keep
 
@@ -25,7 +26,7 @@ whether a fast buck does ("Two fast bucks").
 | Buck gain margin | within 4 dB on seven of twelve boards, 6 to 12 dB too high on four, 4 too low on one. The boards have more lag than the model (see the gain margin section) | don't rely on it |
 | Buck load-step dip, with the board's own `rc`, `cc` and `gm` | 22 to 27 % too deep on three of four when the load edge is known, and the overshoot 10 to 32 %; twice too deep on the fourth, whose real step was slower than its text says | 35 %, and enter the real edge (`slew`; the report warns when it is left out) |
 | Buck load-step dip with the loop drawn in the chip's data sheet, as a `sim_blocks.py` report has it for the AP6320x and AP6335x | two chips of one maker: the dip 9 and 36 % too deep, the overshoot 7 % too small and 9 % too deep (next section) | 40 %, and measure the step. It is still a guess for another maker's chip. Where the sheet prints no `gm` the report says 200 uA/V was taken, and the dip goes as about 1/`gm` |
-| Buck load-step dip without any of these, as in a `sim_blocks.py` report on every other buck | on four chips of ours: 34 % too deep on one, less than half the real dip on one, 3 to 9 times too deep on two (next section). On a sister of one of them the dip was right and the overshoot a third too small, and a second board with another had no dip at all where the block gives 259 mV ("Two fast bucks") | don't use it: measure the step. A report lists it as undecided, and gives no number at all for a chip it knows isn't peak current mode. For the SY8089A1 and the TPS563201 it says what their own sheets measured |
+| Buck load-step dip without any of these, as in a `sim_blocks.py` report on every other buck | on four chips of ours: 34 % too deep on one, less than half the real dip on one, 3 to 9 times too deep on two (next section). On a sister of one of them the dip was right and the overshoot a third too small, and a second board with another had no dip at all where the block gives 259 mV ("Two fast bucks") | don't use it: measure the step. A report lists it as undecided, and gives no number at all for a chip it knows isn't peak current mode. The block has a trial loop for D-CAP2, but it failed its blind test ("A D-CAP2 buck"). For the SY8089A1 and the TPS563201 it says what their own sheets measured |
 | Boost loop | right on two boards of five: phase margin within 2 deg, gain margin within 3 dB, crossover 9 and 16 % low, and 44 % high once at a low input. The other three all carry the TPS55340: crossover 1.4 to 2.2 times too high on two and 3.6 and 7.8 times on the third, and phase margin 27 to 49 deg too low (see the boost section) | measure the loop. A report never passes a boost's phase margin; one under the floor is still a finding, but on a TPS55340 the real margin is likely higher |
 | Boost load-step dip | within 12 % on three boards and about 4 times too deep on the fourth. On the fifth, a TPS55340, the real dip was 1.4 to 1.5 times the block's and the overshoot 1.3 times | keep the limit 1.6 times over the predicted step; a report lists a pass with less under `thin`. Don't size from it |
 | LDO load step | no better than a guess. On eleven parts the real number was anywhere from a fifteenth of the block's to 21 times it. With 1 to 10 uF of ceramic on four small parts the block at its assumed 300 kHz is mostly too deep, 2 to 15 times. On the LP2985 it is 3 to 8 times too shallow, and on four bigger parts mostly too shallow as well: 0.8 to 2.3 times on the three a fix was made from, with the loop speed two of their sheets plot, and 5 and 21 times on the fourth. Two more big parts with tantalums came out anywhere from 3.5 times too deep to 2.3 times too shallow, with the sheet's speed as well (see the three LDO sections) | don't size from it, and don't act on a finding from it before looking at the sheet: use the load-step plot in the part's own data sheet with the nearest output capacitor, step, edge and starting load, then measure the step. A report never passes an LDO's step. A `ugf` read off a sheet's load-step or loop plot didn't make it good enough |
@@ -115,15 +116,15 @@ does show that the feed-forward capacitor (`cff`) counts: without it the sheet's
 A report reads that capacitor off the board when it uses a sheet's loop.
 
 **The TPS563201 isn't a peak-current chip.** It is D-CAP2: no error amplifier, no clock, and a
-new pulse as soon as the output sags. The block has no such mode, so a report on one of our boards
+new pulse as soon as the output sags. The block's own loop for that mode failed its blind test
+("A D-CAP2 buck"), so a report on one of our boards doesn't use it. The report
 checks its start-up, steady volts and ripple, and lists its load step, loop and start-up overshoot
 under `not_checked`. The SCT2A25 and the LM5164 are constant on-time and get the same. The case here
-still runs it through the peak current block, to score what that costs. The load edge doesn't
-explain the miss: at the plot's own, about 0.12 A/us, the block still gives 81 mV. In place of a
+was predicted with the peak current block, and scored what that costs: 102 mV for a dip of 11. Since
+2026-12-28 it runs the D-CAP2 loop, which gives 36. In place of a
 number the report says what the sheet's own plots show ("Two fast bucks").
 
-**The SY8089A1 answers faster than the bench's network too**, and its note doesn't say how its
-loop works. The plot's load edge isn't shown. With 0.2 A/us and the 22 pF feed-forward capacitor
+**The SY8089A1 answers faster than the bench's network too**, and its maker gives no loop values. The plot's load edge isn't shown. With 0.2 A/us and the 22 pF feed-forward capacitor
 the block is still 1.6 to 2.9 times too deep. A report says the sheet's own dip beside the bench's.
 
 **The AP63203's own plot isn't counted.** Its guide says 12 V to 3.3 V, 2 A. The switch node on it is
@@ -1074,6 +1075,76 @@ inductor. For the SY8089A1 it stands beside the bench's number. For the TPS56320
 number, it stands under `not_checked`: 11 mV for 0.75 to 2.25 A at 0.13 A/us, 1.05 V out. That is a
 slow edge and a low voltage, so measure the step on a board that has neither.
 
+## A D-CAP2 buck: its loop fits, its load step does not pass
+
+A D-CAP2 chip has no error amplifier and no clock. It compares the feedback pin with a ramp it makes
+from its own switch node, and fires a fixed on-time. `blocks/regulator.py` has an averaged loop for that,
+for the TPS563201 alone. **It is a trial: it runs only when a spec says `dcap2: true`, and no report does.**
+
+TI's note SLVAE93 measured one TPS563201 board, 12 V to 5 V, with six different output capacitors: first
+the loop, then a load step of 1 to 3 A. The four constants (gain 27.7, zero 2.61 us, integrator
+6.72 kHz, off time 220 ns) come from the six loop plots and the data sheet. The rule was written before
+a load-step figure was opened: a report may use the loop if 9 of the 12 dips and overshoots are within
+30 % and none is predicted at under 60 % of the real one. The predictions were committed (4fde2c26)
+before the readings (c17ee4f5), and a second agent that wasn't told them read the figures.
+
+| Output capacitor | Dip: predicted, measured | Overshoot: predicted, measured |
+|---|---|---|
+| 4.7 uF, 1.9 ohm | 111, 110 mV | 111, 67 mV |
+| 5.2 uF ceramic | 128, 65 mV | 128, 41 mV |
+| 38 uF ceramic | 127, 83 mV | 127, 45 mV |
+| 47 uF, 0.9 ohm | 109, 76 mV | 109, 41 mV |
+| 100 uF, 25 mohm | 83, 56 mV | 83, 30 mV |
+| 100 uF, 220 mohm | 102, 70 mV | 102, 44 mV |
+
+**1 of 12 is inside, so the rule says no.** All twelve err on the deep side.
+
+What we found afterwards, which changes no score:
+
+- **The load's edge is most of it.** The note says 0.25 A/us. On its own figures the current rises at
+  about 0.145 A/us and falls at about 0.073. With those edges 8 of the 12 are inside, still one short of
+  the rule. The one hit goes: at 4.7 uF the dip comes out 39 % too shallow and the overshoot 46 %. That
+  is the unsafe side, and the overshoot is under the 60 % line.
+- **The board also droops.** It settles about 40 mV lower at 3 A than at 1 A. The loop's integrator takes
+  that out, so the block has none of it. Counted from the level before the step in place of the one it
+  settles at, 9 of the 12 would be inside. That doesn't count as a pass: the rows were defined before the
+  reading, and this way a load edge that is too fast hides a droop that is missing.
+- The loop itself is up to about 5 dB off its own six plots, worst on the 5.2 uF ceramic, where the
+  crossover comes out near 100 kHz and the plot has 172.
+
+The peak current block, on the same six, gives dips from 4 % to 650 % too deep.
+
+The two older TPS563201 cases now run the D-CAP2 loop, and their blind values stay as they were:
+
+| Load step | Measured | Peak current block | D-CAP2 loop | the same, with the plot's own edge |
+|---|---|---|---|---|
+| data sheet, 1.05 V, dip | 11 mV | 105 | 36 | 12 |
+| data sheet, 1.05 V, overshoot | 14 mV | 105 | 43 | 12 |
+| PMP21065, 5 V from no load, overshoot | 87 mV | 261 | 156 | 12 |
+
+The PMP21065's 87 mV is the shift out of pulse skipping ("Two fast bucks"), which this loop doesn't have
+either.
+
+The SY8089A1 stays on the peak current block, because it isn't a D-CAP2 chip. Silergy's
+[product page](https://www.silergy.com/productsview/SY20149A1AAC) (the page names both numbers) gives its
+control mode as "COT OFF+Ipeak". We read that as peak current with a constant off time. As a what-if,
+run before we had opened that page, we gave it the TPS563201's constants, scaled by the switching frequency:
+
+| SY8089A1 | Measured | Peak current block, now | D-CAP2 loop, as a what-if |
+|---|---|---|---|
+| 0.2 to 2 A, dip | 64 mV | 203 | 88 |
+| 0.2 to 2 A, overshoot | 73 mV | 203 | 88 |
+| 0 to 1 A, dip | 24 mV | 116 | 54 |
+| 0 to 1 A, overshoot | 26 mV | 120 | 55 |
+
+Closer on all four, but it is the wrong kind of loop with another chip's constants, so it says only that
+the real loop is faster than fsw/10.
+
+Not covered: pulse skipping at light load, and any other chip or board. The gain is taken as the same at
+every output voltage, while TI's note on the TPS54325 (SLVA546) has it rise from 65 at 1.05 V to 114 at
+5 V. What would make it usable: the droop put in, the edge read off the plot, and then another blind
+board.
+
 ## Checking a change
 
 `python -m eng.sim.measured table` reruns every case and prints the tables
@@ -1092,7 +1163,7 @@ change `blind` or widen `allowed.yaml`. The plots were read by eye; each
 number's reading error is in its case file, with the link to the source.
 
 <!-- table -->
-126 of 247 numbers are inside their allowed error now; 97 of the 233 predicted blind were then.
+127 of 259 numbers are inside their allowed error now; 98 of the 245 predicted blind were then.
 
 | case | number | measured | blind | error | now | error | allowed | |
 |---|---|---|---|---|---|---|---|---|
@@ -1301,13 +1372,25 @@ number's reading error is in its case file, with the link to the source.
 | tps55340-pmp11228 | pm_100ma | 129 | 84.61 | -44.4 | 84.61 | -44.4 | ±10.0 | MISS |
 | tps55340-pmp11228 | fc_50ma | 380 | 2976 | +683 % | 2976 | +683 % | ±25 % | MISS |
 | tps55340-pmp11228 | pm_50ma | 125.5 | 84.6 | -40.9 | 84.6 | -40.9 | ±10.0 | MISS |
-| tps563201-ds | dip | 0.0112 | 0.1017 | +808 % | 0.1047 | +835 % | ±30 % | MISS |
-| tps563201-ds | ovs | 0.014 | 0.1012 | +622 % | 0.1045 | +646 % | ±30 % | MISS |
+| tps563201-ds | dip | 0.0112 | 0.1017 | +808 % | 0.03565 | +218 % | ±30 % | MISS |
+| tps563201-ds | ovs | 0.014 | 0.1012 | +622 % | 0.04278 | +206 % | ±30 % | MISS |
 | tps563201-ds | ripple | 0.0128 | 0.003877 | -70 % | 0.003876 | -70 % | ±30 % | MISS |
-| tps563201-ds | t_ss | 0.00104 | 0.000901 | -13 % | 0.000901 | -13 % | ±25 % | ok |
-| tps563201-pmp21065 | ovs | 0.087 | 0.2576 | +196 % | 0.2612 | +200 % | ±30 % | MISS |
+| tps563201-ds | t_ss | 0.00104 | 0.000901 | -13 % | 0.0009012 | -13 % | ±25 % | ok |
+| tps563201-pmp21065 | ovs | 0.087 | 0.2576 | +196 % | 0.1563 | +80 % | ±30 % | MISS |
 | tps563201-pmp21065 | ripple | 0.0414 | 0.02721 | -34 % | 0.02723 | -34 % | ±30 % | MISS |
-| tps563201-pmp21065 | t_ss | 0.004 | 0.0009022 | -77 % | 0.0009022 | -77 % | ±25 % | MISS |
+| tps563201-pmp21065 | t_ss | 0.004 | 0.0009022 | -77 % | 0.0009055 | -77 % | ±25 % | MISS |
+| tps563201-slvae93 | dip_c4u7 | 0.11 | 0.111 | +1 % | 0.111 | +1 % | ±30 % | ok |
+| tps563201-slvae93 | ovs_c4u7 | 0.067 | 0.111 | +66 % | 0.111 | +66 % | ±30 % | MISS |
+| tps563201-slvae93 | dip_c5u2 | 0.065 | 0.1278 | +97 % | 0.1278 | +97 % | ±30 % | MISS |
+| tps563201-slvae93 | ovs_c5u2 | 0.041 | 0.1278 | +212 % | 0.1278 | +212 % | ±30 % | MISS |
+| tps563201-slvae93 | dip_c38u | 0.083 | 0.1267 | +53 % | 0.1267 | +53 % | ±30 % | MISS |
+| tps563201-slvae93 | ovs_c38u | 0.045 | 0.1267 | +182 % | 0.1267 | +182 % | ±30 % | MISS |
+| tps563201-slvae93 | dip_c47u | 0.076 | 0.109 | +43 % | 0.109 | +43 % | ±30 % | MISS |
+| tps563201-slvae93 | ovs_c47u | 0.041 | 0.109 | +166 % | 0.109 | +166 % | ±30 % | MISS |
+| tps563201-slvae93 | dip_c100u_25 | 0.056 | 0.08299 | +48 % | 0.083 | +48 % | ±30 % | MISS |
+| tps563201-slvae93 | ovs_c100u_25 | 0.03 | 0.08299 | +177 % | 0.083 | +177 % | ±30 % | MISS |
+| tps563201-slvae93 | dip_c100u_220 | 0.07 | 0.102 | +46 % | 0.102 | +46 % | ±30 % | MISS |
+| tps563201-slvae93 | ovs_c100u_220 | 0.044 | 0.102 | +132 % | 0.102 | +132 % | ±30 % | MISS |
 | tps57114-evm | fc | 8.81e+04 | 1.419e+05 | +61 % | 8.555e+04 | -3 % | ±25 % | ok |
 | tps57114-evm | pm | 42.7 | 80.75 | +38.1 | 47.52 | +4.8 | ±10.0 | ok |
 | tps57114-evm | gm | 10.5 |  | no value | 22.27 | +11.8 | ±4.0 | MISS |
@@ -1355,7 +1438,7 @@ number's reading error is in its case file, with the link to the source.
 | noise | 1 | 69 % | -69 % | 8 % | -8 % |
 | peaking | 1 | 0.1 dB | -0.1 dB | 0.1 dB | -0.1 dB |
 | ripple | 16 | 38 % | -83 % | 33 % | -79 % |
-| step_dv | 83 | 71 % | +1430 % | 48 % | +1419 % |
+| step_dv | 95 | 71 % | +1430 % | 51 % | +1419 % |
 | t_gap | 3 | 14 % | -60 % | 14 % | -60 % |
 | t_start | 16 | 12 % | -77 % | 12 % | -77 % |
 | v_clamp | 6 | 16 % | +32 % | 12 % | +32 % |
@@ -1406,7 +1489,7 @@ number's reading error is in its case file, with the link to the source.
 - **sy20149-ds** ovs: Just inside since the ceramics' own ESR went in (2 mOhm, not the default 5). Part of what is left is likely the output capacitance: the ripple on the same sheet fits one 22 uF capacitor, not the two of Fig 1. With one the block gives 0.158 V at 1 A/us and 0.116 V at 0.2. It then misses the dip, 0.154 and 0.116 V against 0.078. The plot shows no load edge.
 - **sy20149-ds** ripple: Input, most likely the output capacitance: with one 22 uF capacitor, as in the sheet's electrical table, the block gives 0.0037 V, inside. Fig 1 draws two. The sheet doesn't say which circuit the plots are of.
 - **sy20149-ds** t_ss: The chip's soft start is shorter than the typical 1.2 ms its sheet prints: 0.8 ms to 90 % fits about 0.9 ms in all.
-- **sy8089a1-ds** dip, ovs, dip_1a, ovs_1a: The chip answers faster than the network the bench designs for it. Its note does not say how the loop works, and its figure shows no load edge. At 0.2 A/us, about as fast as the plot's inductor current moves, and with the 22 pF put back, the block gives 0.116 V from 0.2 A and 0.070 V from 0 A, still 1.6 to 2.9 times too deep. The rest is not explained.
+- **sy8089a1-ds** dip, ovs, dip_1a, ovs_1a: The chip answers faster than the network the bench designs for it. The maker gives no loop values, and its figure shows no load edge. At 0.2 A/us, about as fast as the plot's inductor current moves, and with the 22 pF put back, the block gives 0.116 V from 0.2 A and 0.070 V from 0 A, still 1.6 to 2.9 times too deep. The rest is not explained.
 - **tlv755p-ds** dip, ovs: Model: a report takes 300 kHz as the loop speed of any LDO, and this chip is faster on a 1 uF output: the block's dip is 8.5 times the real one and its overshoot 3.7 times. The real overshoot is also 2.3 times the real dip, and the block gives both the same.
 - **tpd1e04u04-esd** v_peak: Input: the loop inductance. The block's default is 1 nH and the plot fits 0.67. The sheet doesn't describe the test board.
 - **tps25210-evm** rise: Input: the slew rate. The rule took the data sheet's table, 0.5 V/ms, stated at 2.7 V in. The board rose at about 0.64 V/ms, close to the 0.61 that the sheet's equation gives; with that the rise is 6 % long and the current 12 % low. The prediction stays as frozen.
@@ -1450,11 +1533,23 @@ number's reading error is in its case file, with the link to the source.
 - **tps55340-pmp10486** dip_0a5, dip_0a25: Just inside since the error amplifier's own capacitance went in; it was just outside. The rest is the chip. The first TPS55340 board (tps55340-evm) misses its loop plot the same way, and here the load steps agree with the loop plot: the real loop has less gain than the data sheet's numbers give. The parts' resistances, which the block leaves out, explain about 2 of the 5 dB. A current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15 loop and step numbers here inside. It was picked after the plots were read and nobody knows why it would be so, so nothing was changed.
 - **tps55340-pmp10486** ripple_4v5, ripple_5v5: Input, most likely the Oscon capacitor's inductance, which the block does not have: the plot shows a hump in each cycle, as the ceramic and the Oscon would ring. Not checked.
 - **tps55340-pmp11228** fc_100ma, pm_100ma, fc_50ma, pm_50ma: The chip, a third time: the plot has the block's shape and less gain. Near the crossover the block is about 7.5 dB too high at 100 mA and 10 at 50 mA, and the curve is so flat there (7 to 9 dB a decade) that this moves the crossover a long way. 27.5 mOhm takes off about 5 dB: 1334 Hz and 109.9 deg at 100 mA, 1356 Hz and 109.6 deg at 50 mA, all four still outside, so it was dropped by the rule above. No one current sense gain fits both loads: the board's gain falls 2.4 dB from 100 to 50 mA and the block's stays put. Why is not known.
-- **tps563201-ds** dip, ovs: D-CAP2. The chip fires pulses as soon as its output sags; the block's peak current loop, at fsw/10, waits for its error amplifier. The plot's load edge is slower than the block's, about 0.12 A/us, and with it the block still gives 0.081 V.
+- **tps563201-ds** dip: Input: the load's edge. The sheet's text gives none, so the row takes the block's 1 A/us, and the plot's is about 0.12. With that the D-CAP2 loop gives 0.0125 V, 11 % over the plot. Until 2026-12-28 the row ran the peak current loop, which gave 0.105 V, and 0.081 V with the plot's edge.
+- **tps563201-ds** ovs: Input: the load's edge. The sheet's text gives none, so the row takes the block's 1 A/us, and the plot's is about 0.12. With that the D-CAP2 loop gives 0.0125 V, 11 % under it. Until 2026-12-28 the row ran the peak current loop, which gave 0.105 V, and 0.081 V with the plot's edge.
 - **tps563201-ds** ripple: Not known. The inductor's ripple makes 12.8 mV in about 13 uF, and 43 uF is what the generic curve leaves of the capacitors fitted.
-- **tps563201-pmp21065** ovs: The step starts from no load, where the chip skips pulses and holds its output about 87 mV higher. On the release the output climbs to that level and stays: it is a shift, not a peak. The block has no such state and lets the current run backwards, so its 261 mV is a real peak of a loop at fsw/10. With the plot's own edge, about 0.015 A/us, it gives 76 mV. That is near the 87 by luck, and the row keeps the 1 A/us it was predicted with.
+- **tps563201-pmp21065** ovs: The step starts from no load, where the chip skips pulses and holds its output about 87 mV higher. On the release the output climbs to that level and stays: it is a shift, not a peak. The block has no such state and lets the current run backwards, so its 156 mV is a real peak, at 1 A/us. With the plot's own edge, about 0.015 A/us, the D-CAP2 loop gives 12 mV: the transient is that small and the rest is the shift. The peak current loop gave 261 mV, and 76 mV with that edge, near the 87 by luck. The row keeps the 1 A/us it was predicted with.
 - **tps563201-pmp21065** ripple: Input, most likely the output capacitance. The plot's period is 1.86 us, 539 kHz where the sheet's typical value is 580. With that the ripple fits 9.2 uF, and the generic curve leaves 12.1 of the capacitors fitted. The other TPS563201 case misses the same way.
 - **tps563201-pmp21065** t_ss: The plot is not of the chip's soft start. The 12 V input takes about 30 ms to come up. The chip starts when it is near 4 V, brings the output to 3.6 V in about 1 ms, which is its soft start, and then the output follows the input up, about half a volt below it. The block takes an input that is already there.
+- **tps563201-slvae93** ovs_c4u7: Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's own current falls at about 0.073 A/us. With that the block gives 0.036 V, then 46 % too small. Found after the reading, so it is not a prediction.
+- **tps563201-slvae93** dip_c5u2: Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's own current rises at about 0.145 A/us. With that the block gives 0.074 V, inside. Found after the reading, so it is not a prediction.
+- **tps563201-slvae93** ovs_c5u2: Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's own current falls at about 0.073 A/us. With that the block gives 0.038 V, inside. Found after the reading, so it is not a prediction.
+- **tps563201-slvae93** dip_c38u: Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's own current rises at about 0.145 A/us. With that the block gives 0.095 V, inside. Found after the reading, so it is not a prediction.
+- **tps563201-slvae93** ovs_c38u: Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's own current falls at about 0.073 A/us. With that the block gives 0.048 V, inside. Found after the reading, so it is not a prediction.
+- **tps563201-slvae93** dip_c47u: Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's own current rises at about 0.145 A/us. With that the block gives 0.067 V, inside. Found after the reading, so it is not a prediction.
+- **tps563201-slvae93** ovs_c47u: Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's own current falls at about 0.073 A/us. With that the block gives 0.036 V, inside. Found after the reading, so it is not a prediction.
+- **tps563201-slvae93** dip_c100u_25: Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's own current rises at about 0.145 A/us. With that the block gives 0.075 V, still 34 % too deep. Found after the reading, so it is not a prediction.
+- **tps563201-slvae93** ovs_c100u_25: Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's own current falls at about 0.073 A/us. With that the block gives 0.046 V, still 54 % too high. Found after the reading, so it is not a prediction.
+- **tps563201-slvae93** dip_c100u_220: Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's own current rises at about 0.145 A/us. With that the block gives 0.068 V, inside. Found after the reading, so it is not a prediction.
+- **tps563201-slvae93** ovs_c100u_220: Input, mostly: the load's edge. The note says 0.25 A/us, and the plot's own current falls at about 0.073 A/us. With that the block gives 0.037 V, inside. Found after the reading, so it is not a prediction.
 - **tps57114-evm** fc: the 0.77 assumed for the capacitors' small-ripple loss, since taken out, and the assumed slope ramp. With the DC-bias loss alone the block gave 111 kHz; with the ramp in TI's average model of the TPS54388-Q1 too it gives 87.9 (MEASURED.md, the slope ramp).
 - **tps57114-evm** pm: Inside since the slope ramp and the ESR are the chip's and the capacitors' own. The ramp of TI's average model of the TPS54388-Q1 took the error from 44 to 18 deg (MEASURED.md, the slope ramp), and the ESR of five ceramics side by side, 0.8 mOhm in place of the default 5, from 18 to 5.
 - **tps57114-evm** gm: The block gives a gain margin since the output ceramics' own ESR went in (0.8 mOhm, not the default 5); before, its phase never reached zero. It is too high: above the crossover the board lags more than the block (MEASURED.md, the missing lag).
