@@ -987,6 +987,10 @@ Consumers per key (script -> phase):
     //        default) every copper layer; "layers": ["In1.Cu"] names them.
     //        With "copper" left out, an entry whose words say antenna or
     //        no copper is judged as true; false = parts only.
+    //        "parts": "allowed" makes it copper only: the placer and the place
+    //        gate let parts sit in it (the USB connector over its own pair's
+    //        return path, a sensor on its pour-free island). It needs
+    //        "copper"; "not_allowed" is the default.
     //        A rect that names a mounting hole (H1) or is centred on it also
     //        says how wide its screw head or washer is: check_mounting's
     //        copper_under_washer takes half its short side (#1593).

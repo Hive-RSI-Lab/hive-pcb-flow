@@ -152,6 +152,21 @@ def test_placement_edge_enum_and_keepout_shape(tmp_path):
     assert kinds == ["bad_type", "missing_key"]  # edge enum + rect-or-poly
 
 
+def test_keepout_parts_flag(tmp_path):
+    def lint(**k):
+        vs, _ = lint_doc(tmp_path, {"placement": {"keepouts": [
+            {"rect": [0, 0, 5, 5], **k}]}})
+        assert not warnings(vs)
+        return [e["kind"] for e in errors(vs)]
+    assert lint(parts="allowed", copper={"tracks": True}) == []
+    assert lint(parts="allowed", copper=True) == []
+    assert lint(parts="not_allowed") == []
+    assert lint(parts="allow", copper=True) == ["bad_enum"]
+    # keeps out neither parts nor copper
+    assert lint(parts="allowed") == ["bad_value"]
+    assert lint(parts="allowed", copper={"tracks": False}) == ["bad_value"]
+
+
 def test_placement_mates_shape(tmp_path):
     ok = {"ref": "J2", "mate": "onboard_flex",
           "corridor": [[0, 0, 5, 5], [5, 0, 9, 9]], "mate_refs": ["DS1"],

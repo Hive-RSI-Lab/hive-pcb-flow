@@ -995,9 +995,13 @@ def _forbidden(model: PlaceModel, placement: dict | None, side: str):
     """Keepout polygons for footprints on side: constraints keepouts + board
     rule areas that forbid footprints and whose layers include that side's
     copper (conservative). A rule area whose footprints flag is "allowed"
-    only scopes a rule (e.g. a track width) and is not a placement keepout."""
+    only scopes a rule (e.g. a track width) and is not a placement keepout,
+    and neither is a constraints keepout that says "parts": "allowed": it keeps
+    copper out (keepout_gen, check_keepout) and lets parts sit over it."""
     polys = []
     for k in (placement or {}).get("keepouts", []):
+        if k.get("parts") == "allowed":
+            continue
         ks = k.get("side", "both")
         if ks not in ("both", side):
             continue
