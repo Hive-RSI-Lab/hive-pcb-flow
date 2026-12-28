@@ -1409,6 +1409,36 @@ def test_silk_misattributed_far_but_unambiguous_clean(tmp_path_factory):
                 if v["kind"] == "silk_misattributed"]
 
 
+# R1 with its label to the right, and HS1 with one large land.
+_LAND_BODY = """  (footprint "t:R" (at 5 5) (layer "F.Cu")
+    (property "Reference" "R1" (at LABEL_X 0 0) (layer "F.SilkS")
+      (effects (font (size 1 1) (thickness 0.15))))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "A")))
+  (footprint "t:HS" (at 10 5) (layer "F.Cu")
+    (property "Reference" "HS1" (at 0 -8 0) (layer "F.SilkS") (hide yes)
+      (effects (font (size 1 1) (thickness 0.15))))
+    (pad "1" smd rect (at LAND_X 0) (size LAND_W 12) (layers "LAND.Cu") (net "GND")))
+"""
+
+
+@pytest.mark.parametrize("side, fires", [("F", True), ("B", False)])
+@pytest.mark.parametrize("form, label_x, x, w", [
+    (None, 3, 0, 6),            # by the pad distances (attribution)
+    ("over", 1.8, 1, 10.6)])    # printed on it (check_refdes_over)
+def test_a_land_on_the_back_owns_no_front_label(tmp_path_factory, side, fires,
+                                                form, label_x, x, w):
+    """PCB-0007-A: HS1 is a heatsink land with copper on B only. Nine front
+    labels read as "HS1's label", though nothing of HS1 is on the front."""
+    body = (_LAND_BODY.replace("LABEL_X", str(label_x))
+            .replace("LAND_X", str(x)).replace("LAND_W", str(w))
+            .replace("LAND.Cu", f"{side}.Cu"))
+    bg = _board(tmp_path_factory, f"land_{form}_{side}", body)
+    payload, _ = check_silk.run(["--pcb", str(bg.path)])
+    vs = [v for v in payload["violations"] if v["kind"] == "silk_misattributed"]
+    assert [(v["nearest_ref"], v.get("form")) for v in vs] == (
+        [("HS1", form)] if fires else [])
+
+
 def test_silk_misattributed_hidden_ref_skipped(tmp_path_factory):
     body = _MISATTR_BODY.replace(
         '(property "Reference" "R1" (at 7 0 0) (layer "F.SilkS")',

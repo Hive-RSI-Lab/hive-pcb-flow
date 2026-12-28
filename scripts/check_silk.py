@@ -463,11 +463,16 @@ def text_geom(text: str, x: float, y: float, angle: float, size_x: float,
     return _text_box(x, y, angle, text, size_x, size_y, thickness)
 
 
-def pad_extent_boxes(bg: geom.BoardGeom) -> dict[str, Polygon]:
+def pad_extent_boxes(bg: geom.BoardGeom,
+                     side: str | None = None) -> dict[str, Polygon]:
     """{ref: bbox of that footprint's pad extent} - the 'own pads' and
-    'other part' shapes of the attribution rule."""
+    'other part' shapes of the attribution rule. side "F" or "B": only the
+    pads with copper on that side, so a heatsink land on the back is no
+    neighbor to the labels on the front."""
     extent: dict[str, list[float]] = {}
     for p in bg.pads_of():
+        if side is not None and side not in pad_side(p):
+            continue
         b = p.poly.bounds
         e = extent.get(p.ref)
         if e is None:
@@ -478,10 +483,12 @@ def pad_extent_boxes(bg: geom.BoardGeom) -> dict[str, Polygon]:
     return {r: box(*b) for r, b in extent.items()}
 
 
-def attribution(ref: str, g, boxes: dict[str, Polygon]):
+def attribution(ref: str, g, boxes: dict[str, Polygon],
+                others: dict[str, Polygon]):
     """The ONE misattribution rule: check_attribution here, and candidate
     acceptance in silk_place. -> (own_off, nearest_ref, nearest_d, flagged),
-    or None for a padless footprint (logo, graphic).
+    or None for a padless footprint (logo, graphic). boxes: every pad of each
+    part, for the label's own; others: the pads on the label's side.
 
     nearest_* is the closest OTHER part's pad extent no farther than own_off
     (None when no other part is that close); a part farther away than the
@@ -494,7 +501,7 @@ def attribution(ref: str, g, boxes: dict[str, Polygon]):
     own_off = g.distance(own)
     gx0, gy0, gx1, gy1 = g.bounds
     nearest_ref, nearest_d = None, None
-    for other, ob in boxes.items():
+    for other, ob in others.items():
         if other == ref:
             continue
         ox0, oy0, ox1, oy1 = ob.bounds
@@ -513,9 +520,10 @@ def check_attribution(bg: geom.BoardGeom, root) -> list[dict]:
     """silk_misattributed: refdes text that reads against a neighbor (see
     module docstring). Distances are text-bbox to pad-extent bbox per ref."""
     boxes = pad_extent_boxes(bg)
+    others = {side: pad_extent_boxes(bg, side) for side in ("F", "B")}
     violations: list[dict] = []
     for ref, s in refdes_texts(root):
-        a = attribution(ref, s.geom, boxes)
+        a = attribution(ref, s.geom, boxes, others[s.side])
         if a is None or not a[3]:
             continue
         own_off, nearest_ref, nearest_d, _ = a
