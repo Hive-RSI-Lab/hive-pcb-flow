@@ -118,9 +118,11 @@ p keys (SI units; * = required):
     tolerance   eng.sim.bench "tolerance" (default {"analysis": "wca"})
 
 Measures (s = esd or surge): s_vpin_max and s_vpin_min (the protected node, +
-and - pulse), s_vline_max, s_<clamp>_ipk (the larger of either polarity's
-peak), s_iic_pk (the protected pin's diodes; under ESD, up to TLP_FROM: the
-first peak) and esd_iic_tlp (their largest current from TLP_FROM to the run's
+and - pulse), s_vline_max, esd_vline_30 (the line under the + strike 30 ns
+after its current passes a tenth of its first peak, where the standard gives
+its 30 ns current), s_<clamp>_ipk (the larger of either polarity's peak),
+s_iic_pk (the protected pin's diodes; under ESD, up to TLP_FROM: the first
+peak) and esd_iic_tlp (their largest current from TLP_FROM to the run's
 end), esd_iic_t100 (the current of a TLP_WIDTH rectangle with their I2t over
 that window), esd_iic_tend (their current at the run's end over their largest,
 either polarity's larger), s_<array>_iz (the array's central clamp, + pulse),
@@ -162,6 +164,9 @@ _SURGE = dict(t1=3.911e-6, t2=3.913e-6)
 # current waveform, 146 nC (near the generator's 150 pF at 1 kV, 150 nC;
 # tests/test_sim_blocks.py integrates _esd_expr to check it)
 ESD_Q_PER_KV = 1.4619e-7
+# when that current passes a tenth of its first peak: the standard counts its
+# 30 ns and 60 ns from here
+ESD_T10 = 0.171e-9
 # the pin's ESD current is read for its 100 ns TLP bound from TLP_FROM to
 # the run's end (ESD_END): the strike's second peak (2 A/kV at 30 ns),
 # after the first (3.73 A/kV at 1.46 ns in this model, decaying with 2 ns)
@@ -632,6 +637,9 @@ def bench(p: dict) -> dict:
             m.append(f".meas tran {s}_vpin_{pol} {agg} v({n_pin})")
             if sign > 0:
                 m.append(f".meas tran {s}_vline_max MAX v({n_line})")
+                if s == "esd":
+                    m.append(f".meas tran esd_vline_30 FIND v({n_line}) "
+                             f"AT={ESD_T10 + 30e-9:.6g}")
             for _, info in infos:
                 r = info["r"]
                 m.append(f".meas tran {s}_{r}_i{pol} {agg} i(vs{r})")

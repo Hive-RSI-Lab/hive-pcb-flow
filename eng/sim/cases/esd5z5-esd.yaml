@@ -1,0 +1,47 @@
+id: esd5z5-esd
+block: protect
+title: "ESD5Z5.0T1G clamping an 8 kV contact strike"
+doc: "onsemi ESD5Z2.5T1/D Rev 16"
+url: https://www.onsemi.com/download/data-sheet/pdf/esd5z2.5t1-d.pdf
+schematic: "p4 Fig 4, the ESD test setup (gun, 50 ohm cable, scope with a 50 ohm input)"
+plot: "p3 Fig 1 (note 4: the part shown is the ESD5Z5.0T1G)"
+qualifies: >-
+  Data sheet: an oscilloscope capture of the voltage across the part under an
+  IEC 61000-4-2 contact discharge of +8 kV.
+group: hold
+spec:
+  line: line
+  protected: {node: line, vmax: 100}
+  clamps:
+    - {ref: D1, nodes: [line, gnd], vbr_min: 6.2, it: 1e-3, vc: 11.6, ipp: 5.0, ipp_wave: "8/20", cj: 80e-12, vrwm: 5.0}
+  parts:
+    - {ref: RSCOPE, kind: R, nodes: [line, gnd], value: 50}
+  esd: {kv: 8}
+  surge: null
+  v_work: 5.0
+  temps: [25]
+notes:
+  - >-
+    The typical clamp voltage on the sheet, 11.6 V, is given at 5.0 A. Its
+    other pair, 18.6 V at 9.4 A, is a maximum. No breakdown maximum is
+    given, so the block takes 1.05 times the minimum.
+  - >-
+    Every number in the spec is the sheet's typical column at the highest
+    current it gives one for. The loop inductance (1 nH) and the pin (5 pF)
+    are the block's defaults: the sheet gives neither.
+  - >-
+    Spec and reading rule were committed first, the predictions second and
+    the readings third. The plot was read by someone who had not been told
+    the predictions.
+rows:
+  - key: v_peak
+    kind: v_esd_peak
+    metric: esd_vline_max
+    defn: >-
+      the highest voltage of the trace's first spike, from the 0 V baseline, V
+  - key: v_30ns
+    kind: v_clamp
+    metric: esd_vline_30
+    defn: >-
+      the trace's voltage 30 ns after its first edge passes a tenth of the
+      first spike, taken through the middle of any ringing, V
