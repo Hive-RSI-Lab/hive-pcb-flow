@@ -128,6 +128,22 @@ def test_tvs_overstressed_is_a_finding():
     assert {"surge_d1_ipk", "surge_vpin_p"} <= bad
 
 
+def test_the_line_is_read_30_ns_into_a_strike():
+    """An 8 kV strike is 16 A at 30 ns, falling about 0.3 A per ns: the
+    line is then the clamp's own 16 A voltage, 0.5 V of diode knee on top
+    and the inductance's share gone. At the first peak that share is most
+    of it."""
+    out = run("protect", {
+        "line": "L", "temps": [25],
+        "protected": {"node": "L", "rail": None, "vmax": 100},
+        "clamps": [{"ref": "D1", "nodes": ["L", "GND"], "vbr": 6.0,
+                    "vc": 10.0, "ipp": 16, "cj": 1e-12, "vrwm": 5.0}],
+        "v_work": 5.0, "esd": {"kv": 8}, "surge": None})
+    n = out["nominal"]
+    assert 9.7 < n["esd_vline_30"] < 10.7
+    assert n["esd_vline_max"] > 1.5 * n["esd_vline_30"]
+
+
 def test_sequence_follows_power_good():
     out = run("sequence", {"vin": 5.0, "rails": [
         {"name": "+3V3", "vout": 3.3, "tss": 1e-3, "pg_delay": 0.2e-3},
