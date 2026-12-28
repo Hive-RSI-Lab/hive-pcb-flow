@@ -90,7 +90,9 @@ regulators:
     source: >-
       Silergy AN_SY8089A1 Rev. 0.0 p. 4, Electrical Characteristics,
       "Soft-start Time tSS 1 ms". No control: the note says only that the part
-      "integrates the compensation" (p. 7). URL
+      "integrates the compensation" (p. 7). Silergy's product page
+      (https://www.silergy.com/productsview/SY20149A1AAC, opened 2026-12-28)
+      lists "Control mode: COT OFF+Ipeak", so peak current, not D-CAP2. URL
       https://datasheet.lcsc.com/datasheet/pdf/0ca32da5d5c125881791fee9f2de17c1.pdf?productCode=C479074
       sha256 8587214d50cc945ae8bfa57439a47c50f9fb38f83f52eb1b8088e94c84e6d171
     verified: true

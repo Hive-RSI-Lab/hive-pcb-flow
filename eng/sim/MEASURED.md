@@ -124,8 +124,7 @@ was predicted with the peak current block, and scored what that costs: 102 mV fo
 2026-12-28 it runs the D-CAP2 loop, which gives 36. In place of a
 number the report says what the sheet's own plots show ("Two fast bucks").
 
-**The SY8089A1 answers faster than the bench's network too**, and its note doesn't say how its
-loop works. The plot's load edge isn't shown. With 0.2 A/us and the 22 pF feed-forward capacitor
+**The SY8089A1 answers faster than the bench's network too**, and its maker gives no loop values. The plot's load edge isn't shown. With 0.2 A/us and the 22 pF feed-forward capacitor
 the block is still 1.6 to 2.9 times too deep. A report says the sheet's own dip beside the bench's.
 
 **The AP63203's own plot isn't counted.** Its guide says 12 V to 3.3 V, 2 A. The switch node on it is
@@ -1126,8 +1125,10 @@ The two older TPS563201 cases now run the D-CAP2 loop, and their blind values st
 The PMP21065's 87 mV is the shift out of pulse skipping ("Two fast bucks"), which this loop doesn't have
 either.
 
-The SY8089A1 stays on the peak current block, because its note doesn't say how its loop works. As a
-what-if we gave it the TPS563201's constants, scaled by the switching frequency:
+The SY8089A1 stays on the peak current block, because it isn't a D-CAP2 chip. Silergy's
+[product page](https://www.silergy.com/productsview/SY20149A1AAC) (the page names both numbers) gives its
+control mode as "COT OFF+Ipeak". We read that as peak current with a constant off time. As a what-if,
+run before we had opened that page, we gave it the TPS563201's constants, scaled by the switching frequency:
 
 | SY8089A1 | Measured | Peak current block, now | D-CAP2 loop, as a what-if |
 |---|---|---|---|
@@ -1136,7 +1137,8 @@ what-if we gave it the TPS563201's constants, scaled by the switching frequency:
 | 0 to 1 A, dip | 24 mV | 116 | 54 |
 | 0 to 1 A, overshoot | 26 mV | 120 | 55 |
 
-Closer on all four and inside on one, the first overshoot. Those constants are a guess for that chip.
+Closer on all four, but it is the wrong kind of loop with another chip's constants, so it says only that
+the real loop is faster than fsw/10.
 
 Not covered: pulse skipping at light load, and any other chip or board. The gain is taken as the same at
 every output voltage, while TI's note on the TPS54325 (SLVA546) has it rise from 65 at 1.05 V to 114 at
@@ -1487,7 +1489,7 @@ number's reading error is in its case file, with the link to the source.
 - **sy20149-ds** ovs: Just inside since the ceramics' own ESR went in (2 mOhm, not the default 5). Part of what is left is likely the output capacitance: the ripple on the same sheet fits one 22 uF capacitor, not the two of Fig 1. With one the block gives 0.158 V at 1 A/us and 0.116 V at 0.2. It then misses the dip, 0.154 and 0.116 V against 0.078. The plot shows no load edge.
 - **sy20149-ds** ripple: Input, most likely the output capacitance: with one 22 uF capacitor, as in the sheet's electrical table, the block gives 0.0037 V, inside. Fig 1 draws two. The sheet doesn't say which circuit the plots are of.
 - **sy20149-ds** t_ss: The chip's soft start is shorter than the typical 1.2 ms its sheet prints: 0.8 ms to 90 % fits about 0.9 ms in all.
-- **sy8089a1-ds** dip, ovs, dip_1a, ovs_1a: The chip answers faster than the network the bench designs for it. Its note does not say how the loop works, and its figure shows no load edge. At 0.2 A/us, about as fast as the plot's inductor current moves, and with the 22 pF put back, the block gives 0.116 V from 0.2 A and 0.070 V from 0 A, still 1.6 to 2.9 times too deep. The rest is not explained.
+- **sy8089a1-ds** dip, ovs, dip_1a, ovs_1a: The chip answers faster than the network the bench designs for it. The maker gives no loop values, and its figure shows no load edge. At 0.2 A/us, about as fast as the plot's inductor current moves, and with the 22 pF put back, the block gives 0.116 V from 0.2 A and 0.070 V from 0 A, still 1.6 to 2.9 times too deep. The rest is not explained.
 - **tlv755p-ds** dip, ovs: Model: a report takes 300 kHz as the loop speed of any LDO, and this chip is faster on a 1 uF output: the block's dip is 8.5 times the real one and its overshoot 3.7 times. The real overshoot is also 2.3 times the real dip, and the block gives both the same.
 - **tpd1e04u04-esd** v_peak: Input: the loop inductance. The block's default is 1 nH and the plot fits 0.67. The sheet doesn't describe the test board.
 - **tps25210-evm** rise: Input: the slew rate. The rule took the data sheet's table, 0.5 V/ms, stated at 2.7 V in. The board rose at about 0.64 V/ms, close to the 0.61 that the sheet's equation gives; with that the rise is 6 % long and the current 12 % low. The prediction stays as frozen.

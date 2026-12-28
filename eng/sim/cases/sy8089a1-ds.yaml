@@ -35,7 +35,10 @@ notes:
   - >-
     fsw, current limit, soft start and reference are the note's typical values.
     It says the compensation is inside the chip and gives no value, and it does
-    not say how the loop works. The 22 pF across the upper resistor is left
+    not say how the loop works. Silergy's product page does: "Control mode: COT
+    OFF+Ipeak" (https://www.silergy.com/productsview/SY20149A1AAC, opened
+    2026-12-28), read here as peak current with a constant off time. The block
+    is peak current with a fixed clock. The 22 pF across the upper resistor is left
     out, as a report leaves it out. dcr and slew are not given and are the
     block's defaults.
   - >-
@@ -62,9 +65,8 @@ rows:
     metric: step_dip
     err: 2.167
     cause: >-
-      The chip answers faster than the network the bench designs for it. Its
-      note does not say how the loop works, and its figure shows no load edge.
-      At 0.2 A/us, about as fast as the plot's inductor current moves, and with
+      The chip answers faster than the network the bench designs for it. The
+      maker gives no loop values, and its figure shows no load edge. At 0.2 A/us, about as fast as the plot's inductor current moves, and with
       the 22 pF put back, the block gives 0.116 V from 0.2 A and 0.070 V from
       0 A, still 1.6 to 2.9 times too deep. The rest is not explained.
     meas: 0.064
@@ -80,9 +82,8 @@ rows:
     metric: step_ovs
     err: 1.7739
     cause: >-
-      The chip answers faster than the network the bench designs for it. Its
-      note does not say how the loop works, and its figure shows no load edge.
-      At 0.2 A/us, about as fast as the plot's inductor current moves, and with
+      The chip answers faster than the network the bench designs for it. The
+      maker gives no loop values, and its figure shows no load edge. At 0.2 A/us, about as fast as the plot's inductor current moves, and with
       the 22 pF put back, the block gives 0.116 V from 0.2 A and 0.070 V from
       0 A, still 1.6 to 2.9 times too deep. The rest is not explained.
     meas: 0.073
@@ -98,9 +99,8 @@ rows:
     metric: step_dip
     err: 3.8313
     cause: >-
-      The chip answers faster than the network the bench designs for it. Its
-      note does not say how the loop works, and its figure shows no load edge.
-      At 0.2 A/us, about as fast as the plot's inductor current moves, and with
+      The chip answers faster than the network the bench designs for it. The
+      maker gives no loop values, and its figure shows no load edge. At 0.2 A/us, about as fast as the plot's inductor current moves, and with
       the 22 pF put back, the block gives 0.116 V from 0.2 A and 0.070 V from
       0 A, still 1.6 to 2.9 times too deep. The rest is not explained.
     meas: 0.024
@@ -116,9 +116,8 @@ rows:
     metric: step_ovs
     err: 3.6053
     cause: >-
-      The chip answers faster than the network the bench designs for it. Its
-      note does not say how the loop works, and its figure shows no load edge.
-      At 0.2 A/us, about as fast as the plot's inductor current moves, and with
+      The chip answers faster than the network the bench designs for it. The
+      maker gives no loop values, and its figure shows no load edge. At 0.2 A/us, about as fast as the plot's inductor current moves, and with
       the 22 pF put back, the block gives 0.116 V from 0.2 A and 0.070 V from
       0 A, still 1.6 to 2.9 times too deep. The rest is not explained.
     meas: 0.026
