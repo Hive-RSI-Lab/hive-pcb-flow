@@ -22,7 +22,7 @@ spec:
   l: 1.8e-6
   dcr: 0.021
   cout: 62.5e-6
-  esr: 0.004
+  esr: 0.002
   fsw: 701e3
   gm: 1100e-6
   ro_ea: 9.09e6
@@ -57,22 +57,22 @@ notes:
     rounded summary-table figure, not the plot; nothing was changed after
     that.
   - >-
-    esr: no document states it. One ceramic at 4 mOhm, the repo's value for a
-    ceramic over 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC, makers' curves), as
-    eng/sim/MEASURED.md says to enter it. Until 2026-12-26 this case took the
-    block's 5 mOhm.
+    ESR from TI SLVSDV8 section 8.2.2.4 for the same 12 V to 1.8 V
+    design, one 100 uF 6.3 V 1210 X5R. Its final compensation matches this
+    board (p28). This is a design value, not a measurement of C9. Keep
+    the part-specific capacitance above. Replacing the generic 4 mOhm
+    with 2 mOhm improves both margins but makes the crossover slightly
+    lower, both excursions larger and the ripple 24 % low (was 5 % high).
+    https://www.ti.com/lit/ds/symlink/tps54424.pdf
 rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
-    err: -0.32935
+    err: -0.33029
     cause: >-
-      The maker's curves took the error from -52 to -33 %, nearly all of it by
-      the loss at small AC, as 1.8 V of bias costs this part little. The rest
-      is not explained. The dip is 23 % too deep as well, which would fit a
-      mid-band gain about a quarter higher than the sheet's typical values
-      give; that would not cover all of it. No factor was added: one made from
-      these boards would be a fit.
+      The part's curves cut the miss from -52 to -33 %. The load-step
+      area independently suggests higher effective gain. With it the
+      crossover is within 10 %. See MEASURED.md, "The TPS54424 load step".
     meas: 79000
     read: 1500
     blind: 39092
@@ -81,12 +81,12 @@ rows:
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
-    err: 16.472
+    err: 14.102
     cause: >-
-      Model: the block took a sampling Q of 1.0. The default is now 0.45, made
-      from the three find bucks. The rest is read at two thirds of the board's
-      crossover, where less lag has built up. The chip's own slope ramp was not
-      tried: no sheet or model we could read gives it.
+      The original sampling Q was 1.0. With Q 0.45 the error was +16.5
+      deg. TI's ESR removes 2.4 deg. The remaining error includes reading
+      phase at too low a crossover. The separate load-step estimate puts
+      the margin within 7 deg. The schematic-only score uses no trace.
     meas: 49.5
     read: 1.5
     blind: 77.677
@@ -95,14 +95,11 @@ rows:
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
-    err: 7.0142
+    err: 4.43
     cause: >-
-      Not the averaging: the same circuit stepped cycle by cycle
-      (eng.sim.switched) has no gain margin below fsw/2, even with its gain
-      raised to the board's crossover. The board has more phase lag than
-      either circuit, about that of a 190 ns delay, and its loop gain is 1.5
-      times higher. The 21 dB the block gives comes from the averaging: the
-      stepped circuit has none.
+      TI's ESR cuts the miss from +7 to +4.4 dB. Using the gain from
+      the load step as well brings it within 2 dB in the averaged model.
+      The chip's slope ramp is still unknown.
     meas: 14.15
     read: 0.5
     blind: null
@@ -112,7 +109,7 @@ rows:
     kind: step_dv
     with: {iout: 3, i_lo: 1, slew: 1e6}
     metric: step_dip
-    err: 0.23445
+    err: 0.26763
     meas: 0.0695
     read: 0.003
     blind: 0.075415
@@ -124,11 +121,10 @@ rows:
     kind: step_dv
     with: {iout: 3, i_lo: 1, slew: 1e6}
     metric: step_ovs
-    err: 0.30165
+    err: 0.33458
     cause: >-
-      Just outside the allowed error since the ceramic's own ESR went in (4
-      mOhm, not the default 5), just inside before. Too deep, as the dip is:
-      see fc.
+      The lower ESR raises this from 30 to 33 % too deep. The dip
+      is also too deep, consistent with low loop gain (see fc).
     meas: 0.066
     read: 0.003
     blind: 0.075386
@@ -149,7 +145,7 @@ rows:
     kind: ripple
     with: {iout: 4}
     metric: ripple
-    err: 0.047509
+    err: -0.23555
     meas: 0.0056
     read: 0.0007
     blind: 0.0051998

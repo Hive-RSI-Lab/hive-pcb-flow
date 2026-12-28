@@ -6,7 +6,8 @@ Domains: power
     python -m eng.sim.lag      per board and frequency: measured phase, the
                                averaged block's, the lag missing from it,
                                the switched circuit's; then which one-number
-                               shape fits it (about 10 s)
+                               shape fits it (about 10 s), plus a
+                               separate estimate from any load-step areas
 
 loop_phase.yaml holds the phase read off each published plot. The rule for
 where it was read and what counts as a fit is in MEASURED.md, "The missing
@@ -20,7 +21,7 @@ import numpy as np
 import yaml
 
 from eng.sim import switched
-from eng.sim.blocks.regulator import sampling_q
+from eng.sim.blocks.regulator import PEAK, comp_cap, sampling_q
 
 READ = Path(__file__).with_name("loop_phase.yaml")
 FIT = 3.0        # deg: a shape fits when no point is further off than this
@@ -40,6 +41,45 @@ def spec_of(cid: str) -> dict:
     s = {**c["spec"], **row.get("with", {})}
     s = {"ro_ea": 10e6, **s}
     return {**s, "q_sample": s.get("q_sample") or sampling_q(s)[0]}
+
+
+def step_gain(s: dict, delta_a: float, area_vs: float) -> float:
+    """Estimate the product gm/ri from one settled load step on a buck.
+
+    The error amp delivers gm * divider * area_vs of charge to both
+    compensation capacitors. The change in COMP voltage is about ri times
+    the load change. This neglects finite output resistance, DCR and DC
+    regulation error. Only the product is identifiable. See MEASURED.md.
+    """
+    if (s["topology"] != "buck" or s.get("control", PEAK) != PEAK
+            or s.get("cff") or not all(s.get(k) for k in
+                                        ("rtop", "rbot", "cc", "rc", "chf"))):
+        raise ValueError("need a peak-current buck with a resistive divider "
+                         "and known type II compensation")
+    if not all(np.isfinite(x) and x > 0 for x in (delta_a, area_vs)):
+        raise ValueError("need positive finite step and area magnitudes")
+    beta = s["rbot"] / (s["rtop"] + s["rbot"])
+    return delta_a * (s["cc"] + comp_cap(s)) / (beta * area_vs)
+
+
+def step_loop(spec: dict, delta_a: float, dip_vs: float, release_vs: float):
+    """Run only the loop comparison, with each edge and their mean area.
+
+    Neither the loop plot nor the nominal score enters this calculation.
+    Keep ri fixed and represent the whole effective gain change in gm.
+    """
+    from eng.sim import measured
+    rows = [{"key": k, "metric": "loop_" + m} for k, m in
+            (("fc", "fc_hz"), ("pm", "pm_deg"), ("gm", "gm_db"))]
+    results = {}
+    for name, area in (("dip", dip_vs), ("release", release_vs),
+                       ("mean", (dip_vs + release_vs) / 2)):
+        gain = step_gain(spec, delta_a, area)
+        trial = {**spec, "gm": gain * spec["ri"]}
+        got = measured.predict({"block": "regulator", "spec": trial,
+                                "rows": rows, "id": "step estimate"})
+        results[name] = {"gain": gain, **got}
+    return results
 
 
 def _above_180(t) -> np.ndarray:
@@ -136,6 +176,14 @@ def main() -> int:
           "somewhere: " + ", ".join(
               f"{n} fits {sum(n in v for v in need)}"
               for n in ("delay", "pole", "ramp")))
+    for cid, b in boards().items():
+        if "step" in b:
+            spec = spec_of(cid)
+            print(f"{cid} from load-step area (outside the score), "
+                  f"nominal gm/ri {spec['gm'] / spec['ri']:.4g}")
+            for edge, result in step_loop(spec, **b["step"]).items():
+                print(f"  {edge:8}", {k: None if v is None else round(v, 5)
+                                      for k, v in result.items()})
     return 0
 
 
