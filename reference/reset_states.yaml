@@ -411,6 +411,32 @@ mcus:
     source: WCH CH32V003 datasheet V1.8 (I/O static characteristics, VIL, VIH, RPU/RPD 35-55 k; Table 3-19 NRST pin; §1.4.18 SWIO on after power-up or reset); CH32V003 reference manual V1.9 (GPIO chapter, "Just after reset" the I/O ports are floating inputs; user option bytes START_MODE and RST_MODE, PD7 as the reset pin)
     verified: true         # 2026-12-25, read against both PDFs
 
+  # STM32G030: BOOT0 shares PA14 with SWCLK, and the chip ignores it as it
+  # ships: the option bits nBOOT_SEL = 1 and nBOOT0 = 1 start the main flash
+  # whatever the pin reads. So there is no strap and way_in has no boot pin;
+  # a blank chip is loaded over SWD. Firmware that clears nBOOT_SEL brings
+  # the pin back, which a netlist can't show.
+  - family: STM32G030
+    match: '^STM32G030'
+    way_in: {reset: [NRST], debug: [PA13, PA14]}
+    vdd: 3.3
+    vil: 0.3               # VIL 0.3 VDDIO1, the limit tested in production
+    vih: 0.7               # VIH 0.7 VDDIO1, the limit tested in production
+    pull_ohm: 40000        # RPU, RPD 25-55 k
+    enable: [NRST]
+    aliases: {SWDIO: PA13, SWCLK: PA14, PA14-BOOT0: PA14}
+    straps: {}
+    reset_pulls:
+      # Every other GPIO is in analog mode from reset.
+      PA13: {pull: up, offboard: false, why: "SWDIO's pull-up is on from reset"}
+      PA14: {pull: down, offboard: false, why: "SWCLK's pull-down is on from reset"}
+    cite:
+      - {doc: stm32g030f6.pdf, sha256: b86b1fa79171e8ed521745305bff03d43d75f07729c077e0c4e7badc896711d3, page: 61, table: 'Table 48. I/O static characteristics', quote: 'Weak pull-up', fields: [pull_ohm, vil, vih]}
+      - {doc: rm0454-stm32g0x0-advanced-armbased-32bit-mcus-stmicroelectronics.pdf, sha256: 0f1ca3462a5691109dc13e6e23217811792b3da369bf8e25dacd74ae2df863e0, page: 66, table: 'Table 14. Organization of option bytes', quote: 'Factory value', fields: []}
+      - {doc: rm0454-stm32g0x0-advanced-armbased-32bit-mcus-stmicroelectronics.pdf, sha256: 0f1ca3462a5691109dc13e6e23217811792b3da369bf8e25dacd74ae2df863e0, page: 179, table: '', quote: 'The debug pins are in AF pull-up/pull-down after reset', fields: []}
+    source: ST DS12991 Rev 6 Table 48 (VIL, VIH, RPU/RPD 25-55 k), pin table note 5 (PA13 pull-up, PA14 pull-down on reset); RM0454 Rev 6 §2.5 Table 8 Boot modes (nBOOT_SEL = 1 takes the boot area from nBOOT0, not the pin), Table 14 factory option values (nBOOT_SEL, nBOOT0, nBOOT1 all 1), §6.3.1 (GPIOs in analog mode after reset, PA13 pull-up, PA14 pull-down)
+    verified: true         # 2026-12-27, read against both PDFs
+
   - family: RP2040
     match: '^RP2040'
     way_in: {boot: QSPI_SS, reset: [RUN], debug: [SWD, SWCLK]}
