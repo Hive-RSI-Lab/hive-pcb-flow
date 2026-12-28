@@ -67,12 +67,25 @@ notes:
   - >-
     Pulling the captions out as text also showed the volts scale's printed
     labels. No waveform had been seen when the rule and the inputs were set.
+  - >-
+    Read by a second agent who had not seen the rule, the predictions or this
+    repository, from the traces' own points in the PDF. All six are scope
+    captures. Drawn edges, 10 to 90 %: 11.1, 12.3, 0.98, 1.04, 8.3 and 7.9
+    A/us in the rows' order; the captions' were predicted with.
 rows:
   - key: dip_fast
     kind: step_dv
     with: {slew: 10.1e6}
     metric: step_dip
+    err: -0.5699
+    cause: >-
+      Not in the block: inductance. The plot is a needle under 0.1 us wide that is gone
+      before a 530 kHz loop could act. On the four fast steps its height over the
+      drawn edge is the same 4.4 to 5.7 nH (capacitors, board and probe
+      together), and the block has none. The block's own number is the ESR's drop.
     blind: 0.027096
+    meas: 0.063
+    read: 0.003
     scale: 1.8
     defn: >-
       load rises: how far the output falls below its full-load level, V (p22 Fig 6-56, 1 mA to 1.5 A)
@@ -80,7 +93,15 @@ rows:
     kind: step_dv
     with: {slew: 13.1e6}
     metric: step_ovs
+    err: -0.47912
+    cause: >-
+      Not in the block: inductance. The plot is a needle under 0.1 us wide that is gone
+      before a 530 kHz loop could act. On the four fast steps its height over the
+      drawn edge is the same 4.4 to 5.7 nH (capacitors, board and probe
+      together), and the block has none. The block's own number is the ESR's drop.
     blind: 0.028388
+    meas: 0.0545
+    read: 0.003
     scale: 1.8
     defn: >-
       load falls: how far the output rises above its light-load level, V (p22 Fig 6-57, 1.5 A to 1 mA)
@@ -88,7 +109,10 @@ rows:
     kind: step_dv
     with: {slew: 0.9e6}
     metric: step_dip
+    err: 0.10739
     blind: 0.007641
+    meas: 0.0069
+    read: 0.0003
     scale: 1.8
     defn: >-
       load rises: how far the output falls below its full-load level, V (p22 Fig 6-58, 1 mA to 1.5 A)
@@ -96,7 +120,13 @@ rows:
     kind: step_dv
     with: {slew: 1.0e6}
     metric: step_ovs
+    err: 1.0735
+    cause: >-
+      Input, most likely the ESR: 22.5 mohm comes from the capacitor's part number,
+      which is probably its limit. With 10 mohm the block gives 0.0046 V.
     blind: 0.008294
+    meas: 0.004
+    read: 0.0003
     scale: 1.8
     defn: >-
       load falls: how far the output rises above its light-load level, V (p22 Fig 6-59, 1.5 A to 1 mA)
@@ -104,7 +134,15 @@ rows:
     kind: step_dv
     with: {i_lo: 0.5, slew: 8.5e6}
     metric: step_dip
+    err: -0.49054
+    cause: >-
+      Not in the block: inductance. The plot is a needle under 0.1 us wide that is gone
+      before a 530 kHz loop could act. On the four fast steps its height over the
+      drawn edge is the same 4.4 to 5.7 nH (capacitors, board and probe
+      together), and the block has none. The block's own number is the ESR's drop.
     blind: 0.01885
+    meas: 0.037
+    read: 0.003
     scale: 1.8
     defn: >-
       load rises: how far the output falls below its full-load level, V (p23 Fig 6-60, 0.5 to 1.5 A)
@@ -112,7 +150,15 @@ rows:
     kind: step_dv
     with: {i_lo: 0.5, slew: 8.1e6}
     metric: step_ovs
+    err: -0.47335
+    cause: >-
+      Not in the block: inductance. The plot is a needle under 0.1 us wide that is gone
+      before a 530 kHz loop could act. On the four fast steps its height over the
+      drawn edge is the same 4.4 to 5.7 nH (capacitors, board and probe
+      together), and the block has none. The block's own number is the ESR's drop.
     blind: 0.018696
+    meas: 0.0355
+    read: 0.003
     scale: 1.8
     defn: >-
       load falls: how far the output rises above its light-load level, V (p23 Fig 6-61, 1.5 to 0.5 A)

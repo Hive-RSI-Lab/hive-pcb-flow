@@ -44,12 +44,27 @@ notes:
     vdo is the sheet's typical value at 2 A. The current limit is set by a
     resistor the page does not state, so ilim, vref and every other key not
     given here are the block's own defaults: what a designer gets.
+  - >-
+    Read by a second agent who had not seen the rule, the predictions or this
+    repository, from the traces' own points in the PDF. Both are scope captures.
+    Neither had settled at the right edge, so meas is taken from the mean of
+    the last tenth of the plot. From the level before the step it is 0.0495 V
+    down and 0.0355 V up. Drawn edges 1.17 and 1.18 A/us.
 rows:
   - key: dip
     kind: step_dv
     with: {i_lo: 0}
     metric: step_dip
+    err: 0.89034
+    cause: >-
+      Input, most likely the ESR: 65 mohm is the sheet's figure for the capacitor,
+      probably its limit. With 30 mohm the block gives 0.038 and 0.030 V, with 15
+      mohm 0.028 and 0.019 V. The output had not settled at the plot's
+      edge, so the real dip is 0.033 to 0.050 V; against 0.050 this row would be
+      inside.
     blind: 0.061436
+    meas: 0.0325
+    read: 0.003
     scale: 3.3
     defn: >-
       load rises: how far the output falls below its full-load level, V (Fig 6-23, 0 to 2 A)
@@ -57,7 +72,15 @@ rows:
     kind: step_dv
     with: {i_lo: 0}
     metric: step_ovs
+    err: 2.5223
+    cause: >-
+      Input, most likely the ESR: 65 mohm is the sheet's figure for the capacitor,
+      probably its limit. With 30 mohm the block gives 0.038 and 0.030 V, with 15
+      mohm 0.028 and 0.019 V. The output had not settled at the plot's
+      edge, so the real overshoot is 0.016 to 0.036 V: a miss either way.
     blind: 0.056356
+    meas: 0.016
+    read: 0.003
     scale: 3.3
     defn: >-
       load falls: how far the output rises above its light-load level, V (Fig 6-24, 2 A to 0)
