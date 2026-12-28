@@ -1,0 +1,62 @@
+id: tps61288-ds
+block: sequence
+title: "TPS61288 boost, 3.6 V to 13 V into 10 ohm, its own inrush at soft start"
+doc: "TI SLVSFP3C (TPS61288 data sheet)"
+url: https://www.ti.com/lit/ds/symlink/tps61288.pdf
+schematic: "Fig 9-1, typical application"
+plot: "Fig 9-5, Start-up Waveforms, IL (2 A/div)"
+qualifies: >-
+  An oscilloscope capture of a working circuit in the maker's data sheet, with
+  the voltages, the load and the coil current's channel printed on it.
+group: hold
+spec:
+  vin: 3.6
+  input: vin
+  rsrc: 0.001
+  cin: 10e-6
+  rails:
+    - {name: vout, vout: 13, input: vin, boost: diode, tss: 3.0e-3, cout: 35.8e-6, iout: 1.3, eff: 0.947, en: {node: vin, th: 3.2, delay: 2.0e-3}}
+notes:
+  - >-
+    THE RULE for this case, tps61178-ds and tps61372-ds, written before any of the three plots
+    was opened. The number is the highest inductor current, averaged over the
+    switching, from the output's first rise until it has settled. In a boost the
+    coil sits in the input, so that average is the input current without the
+    input capacitor's share. What a fuse sees, so the load's part stays in. If
+    the trace is a band of ripple, its middle is read. A spike shorter than five
+    switching periods is noted, not read. The settled current is read too and
+    noted, to show the trace's zero is right; it isn't scored. A trace without a
+    zero or a scale that can be found is not scored. All three count, whichever
+    way they come out.
+  - >-
+    tss is the sheet's typical 3 ms, in which the reference goes from 0 to its full
+    value. Nothing cuts the output off from the input, so it starts near 3.6 V.
+  - >-
+    cout is the 6 x 22 uF of the circuit at 13 V by the repo's generic curve, taken
+    as 1206 parts because the sheet names no size: 36 uF of 132. With 1210 parts it
+    would be 63 uF and the peak about 8 % higher.
+  - >-
+    eff is the sheet's headline for 3.6 to 13 V, not a value at this load.
+  - >-
+    rsrc is 1 mohm because the sheet prints the voltage at the board, not at a
+    supply behind a cable. The 2 ms delay only makes sure the input capacitor
+    has charged before the ramp starts.
+  - >-
+    The block has no current limit, no coil and no light-load mode.
+  - >-
+    Read afterwards by a second agent that had not seen the prediction. The peak is
+    at the end of the ramp, which takes 2.0 ms. It settles at 5.13 A; 13 V into 10
+    ohm at the sheet's 94.7 % would be 4.96 A. The zero is the channel's marker. The
+    trace lies 0.33 A above it before the chip starts, which is the load's share:
+    the output is already at about 3 V into 10 ohm.
+rows:
+  - key: inrush
+    kind: i_inrush
+    metric: iin_pk
+    err: -0.0050177
+    blind: 5.3431
+    meas: 5.37
+    read: 0.1
+    defn: >-
+      highest inductor current while the output rises, averaged over the
+      switching cycle, load included, A

@@ -1,0 +1,70 @@
+id: tps61178-ds
+block: sequence
+title: "TPS61178 boost, 7.2 V to 16 V into 32 ohm, its own inrush at soft start"
+doc: "TI SLVSDA7E (TPS61178, TPS611781 data sheet)"
+url: https://www.ti.com/lit/ds/symlink/tps61178.pdf
+schematic: "section 9.2, typical application; section 9.2.5 for the parts used in the captures"
+plot: "Fig 28, Startup by EN, CH4 IL (1 A/div)"
+qualifies: >-
+  An oscilloscope capture of a working circuit in the maker's data sheet, with
+  the voltages, the load and the coil current's channel printed on it.
+group: hold
+spec:
+  vin: 7.2
+  input: vin
+  rsrc: 0.001
+  cin: 22e-6
+  rails:
+    - {name: vout, vout: 16, input: vin, boost: sync, tss: 6.34e-3, cout: 26.0e-6, iout: 0.5, eff: 0.96, en: {node: vin, th: 6.5, delay: 2.0e-3}}
+notes:
+  - >-
+    THE RULE for this case, tps61288-ds and tps61372-ds, written before any of the three plots
+    was opened. The number is the highest inductor current, averaged over the
+    switching, from the output's first rise until it has settled. In a boost the
+    coil sits in the input, so that average is the input current without the
+    input capacitor's share. What a fuse sees, so the load's part stays in. If
+    the trace is a band of ripple, its middle is read. A spike shorter than five
+    switching periods is noted, not read. The settled current is read too and
+    noted, to show the trace's zero is right; it isn't scored. A trace without a
+    zero or a scale that can be found is not scored. All three count, whichever
+    way they come out.
+  - >-
+    tss: the sheet says the chip first charges the output to 1.1 times the input
+    (2.6 ms), then takes 3.2 ms from there to the target. The block ramps from 0,
+    so tss is stretched to give the second part its slope: 3.2 ms x 16 / (16 -
+    7.92) = 6.34 ms. The first part is not modelled.
+  - >-
+    cout is 3 x 22 uF 1210 and 2 x 10 uF 0603, the parts the sheet names, at 16 V
+    by the repo's generic curve: 26 uF of 86.
+  - >-
+    eff is the sheet's headline for 7.2 to 16 V. It is given at 2 A, not at the
+    0.5 A of the capture.
+  - >-
+    rsrc is 1 mohm because the sheet prints the voltage at the board, not at a
+    supply behind a cable. The 2 ms delay only makes sure the input capacitor
+    has charged before the ramp starts.
+  - >-
+    The block has no current limit, no coil and no light-load mode.
+  - >-
+    Read afterwards by a second agent that had not seen the prediction. The first
+    charge-up is one hump of 3.7 A, 0.27 ms wide, while the output goes from 0 to
+    about 8 V in 0.3 ms. The output then waits at 8 V and ramps to 16 V in 1.6 ms,
+    half the time the sheet gives. The current at the top of that ramp is 1.39 A
+    (+-0.07); the block has 1.26 A for it. It settles at 1.06 A, where 16 V into 32
+    ohm needs at least 1.11 A from 7.2 V. The band is 2.4 A high there and its
+    bottom is near zero, so its middle can be that far from the average.
+rows:
+  - key: inrush
+    kind: i_inrush
+    metric: iin_pk
+    err: -0.65954
+    blind: 1.2597
+    meas: 3.7
+    read: 0.1
+    cause: >-
+      Model: the chip first charges the output to 1.1 times the input through a
+      switch that is not a voltage ramp, and that surge is 2.7 times the highest
+      current of the ramp after it. The block has only the ramp.
+    defn: >-
+      highest inductor current while the output rises, averaged over the
+      switching cycle, load included, A

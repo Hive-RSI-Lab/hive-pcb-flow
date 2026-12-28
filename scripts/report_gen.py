@@ -411,8 +411,42 @@ def md_to_latex(text: str) -> str:
 
 # ---------------------------------------------------------------- tex helpers
 
+# A longtable row never breaks over a page: a cell taller than the page runs off
+# its foot and the end is lost. 125 characters per cm of column is about a third
+# of a page in the tables' small type.
+ROW_CHARS_PER_CM = 125
+
+
+def cell_pieces(cell: str, cap: int) -> list[str]:
+    """Split a LaTeX-ready cell into pieces of at most `cap` characters: in the
+    second half after a full stop, else after a colon or semicolon, else at the
+    last space. Never inside braces, so every piece still compiles."""
+    pieces = []
+    while len(cell) > cap:
+        cuts = {}       # the last place of each kind: "." a sentence, ":" a clause
+        depth = i = 0
+        while i < len(cell) and (i <= cap or not cuts):
+            ch = cell[i]
+            if ch == "\\":
+                i += 1      # an escaped brace is a character, not a group
+            elif ch in "{}":
+                depth += 1 if ch == "{" else -1
+            elif ch.isspace() and not depth and i:
+                cuts[" "] = i
+                if i >= cap // 2 and cell[i - 1] in ".!?:;":
+                    cuts["." if cell[i - 1] in ".!?" else ":"] = i
+            i += 1
+        cut = cuts.get(".") or cuts.get(":") or cuts.get(" ")
+        if not cut:
+            break
+        pieces.append(cell[:cut].rstrip())
+        cell = cell[cut:].lstrip()
+    return pieces + [cell]
+
+
 def longtable(colspec: str, header: list[str], rows: list[list[str]]) -> str:
-    """Cells must already be LaTeX-ready (escaped by the caller)."""
+    """Cells must already be LaTeX-ready (escaped by the caller). A cell too long
+    for its p{..cm} column goes on in the next row, under empty cells."""
     if not rows:
         return r"\emph{(no entries)}"
     # House-style data table: an ink rule over small-caps heads, grey rules
@@ -420,8 +454,12 @@ def longtable(colspec: str, header: list[str], rows: list[list[str]]) -> str:
     head = [h.replace(r"\textbf{", r"\hshead{") for h in header]
     out = ["{\\small", r"\begin{longtable}{" + colspec + "}", r"\hstoprule",
            " & ".join(head) + r" \\", r"\hline", r"\endhead"]
+    caps = [int(float(w) * ROW_CHARS_PER_CM) if w else None
+            for w in re.findall(r"p\{([\d.]+)cm\}|[lcr]", colspec)]
     for r in rows:
-        out.append(" & ".join(r) + r" \\")
+        cells = [cell_pieces(c, cap) if cap else [c] for c, cap in zip(r, caps, strict=True)]
+        for k in range(max(map(len, cells))):
+            out.append(" & ".join(c[k] if k < len(c) else "" for c in cells) + r" \\")
     out += [r"\hline", r"\end{longtable}", "}"]
     return "\n".join(out)
 

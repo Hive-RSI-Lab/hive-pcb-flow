@@ -17,8 +17,10 @@ and a resistive load; its input draws the output power over the efficiency or, f
 part (an LDO, a load switch, an eFuse), the output current itself, so the
 input ramp and its source resistance see every rail's inrush. Power-good is the
 output above pg_th vout for pg_delay. Not modelled: power-down order, the
-regulator's own loop (the regulator block covers start-up overshoot), and
-enable hysteresis.
+regulator's own loop (the regulator block covers start-up overshoot),
+enable hysteresis, and the first charge-up of a boost that cuts its output off:
+the chip brings the output to about the input level before its ramp, and that
+surge can be the larger one (TPS61178: 3.7 A against 1.4 A on the ramp).
 
 p keys (SI units; * = required):
     vin*        input volts; input (net name, "VIN"), vin_ramp (1 ms, 0 to

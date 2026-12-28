@@ -932,6 +932,406 @@
 			)
 		)
 	)
+	(symbol
+		(lib_id "power:VBUS")
+		(at 64.77 121.92 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "439a0d3c-3202-4a02-8a49-261a303dc3aa")
+		(property "Reference" "#PWR302"
+			(at 64.77 118.11 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "VBUS"
+			(at 64.77 116.84 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "0987ded3-b397-47db-a927-6152052c6782")
+		)
+		(instances
+			(project "usb"
+				(path "/2ec5f53f-3a65-4992-aff2-c924f550d2dd"
+					(reference "#PWR302")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:GND")
+		(at 64.77 132.08 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "9aea5f5a-00d4-4f7c-b6a8-87e6b1d1889f")
+		(property "Reference" "#PWR303"
+			(at 64.77 125.73 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "GND"
+			(at 64.77 137.16 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "03802ae1-00f1-4228-ba80-bf82d1eb3b47")
+		)
+		(instances
+			(project "usb"
+				(path "/2ec5f53f-3a65-4992-aff2-c924f550d2dd"
+					(reference "#PWR303")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:GND")
+		(at 80.01 142.24 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "f658ed16-9b78-48f2-b371-cfe30fa34b68")
+		(property "Reference" "#PWR304"
+			(at 80.01 135.89 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "GND"
+			(at 80.01 147.32 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "11507aca-22e6-4ada-8320-d33e427ccad9")
+		)
+		(instances
+			(project "usb"
+				(path "/2ec5f53f-3a65-4992-aff2-c924f550d2dd"
+					(reference "#PWR304")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:GND")
+		(at 82.55 142.24 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "9265a649-0296-4540-b8bb-7e32867e8579")
+		(property "Reference" "#PWR305"
+			(at 82.55 135.89 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "GND"
+			(at 82.55 147.32 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "4839b53d-7ada-4e72-bc1a-d2c3fae1fc73")
+		)
+		(instances
+			(project "usb"
+				(path "/2ec5f53f-3a65-4992-aff2-c924f550d2dd"
+					(reference "#PWR305")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:GND")
+		(at 82.55 111.76 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "d183fb9e-34ca-4644-8c46-11d4178209f4")
+		(property "Reference" "#PWR306"
+			(at 82.55 105.41 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "GND"
+			(at 82.55 116.84 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "6a869c5a-efd8-4c0d-bb96-b05754b66721")
+		)
+		(instances
+			(project "usb"
+				(path "/2ec5f53f-3a65-4992-aff2-c924f550d2dd"
+					(reference "#PWR306")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:GND")
+		(at 80.01 111.76 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "56be8fd6-965b-4f6c-97cf-65bcc877fc56")
+		(property "Reference" "#PWR307"
+			(at 80.01 105.41 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "GND"
+			(at 80.01 116.84 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "db98be40-c47a-434e-aeb2-aef88d0daac1")
+		)
+		(instances
+			(project "usb"
+				(path "/2ec5f53f-3a65-4992-aff2-c924f550d2dd"
+					(reference "#PWR307")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:GND")
+		(at 138.43 127 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "264006a5-c0ce-478d-9f02-144ece1683bb")
+		(property "Reference" "#PWR308"
+			(at 138.43 120.65 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "GND"
+			(at 138.43 132.08 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "19fea0e4-a8e0-4556-8cd6-72a5ce443b50")
+		)
+		(instances
+			(project "usb"
+				(path "/2ec5f53f-3a65-4992-aff2-c924f550d2dd"
+					(reference "#PWR308")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:VBUS")
+		(at 166.37 127 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "3dbe1d5f-e2e7-473b-ab2e-517e3ac19a26")
+		(property "Reference" "#PWR309"
+			(at 166.37 123.19 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "VBUS"
+			(at 166.37 121.92 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "eaa76c9a-9b54-4f98-956e-cb2d199a232d")
+		)
+		(instances
+			(project "usb"
+				(path "/2ec5f53f-3a65-4992-aff2-c924f550d2dd"
+					(reference "#PWR309")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:VBUS")
+		(at 78.74 177.8 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "49f53b44-0236-4816-a105-f01e4f5bb511")
+		(property "Reference" "#PWR310"
+			(at 78.74 173.99 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "VBUS"
+			(at 78.74 172.72 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "5138cfa5-b107-4083-84e9-d277e4f780b6")
+		)
+		(instances
+			(project "usb"
+				(path "/2ec5f53f-3a65-4992-aff2-c924f550d2dd"
+					(reference "#PWR310")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:GND")
+		(at 78.74 190.5 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "4fd52d5e-0087-48db-b1ec-e87bb7866771")
+		(property "Reference" "#PWR311"
+			(at 78.74 184.15 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "GND"
+			(at 78.74 195.58 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "b3bb61aa-7c5d-46ed-82c8-763904de180b")
+		)
+		(instances
+			(project "usb"
+				(path "/2ec5f53f-3a65-4992-aff2-c924f550d2dd"
+					(reference "#PWR311")
+					(unit 1)
+				)
+			)
+		)
+	)
 	(wire
 		(pts
 			(xy 67.31 121.92) (xy 64.77 121.92)
@@ -1112,16 +1512,6 @@
 		)
 		(uuid "e4499e45-dfa6-4490-b393-4227cea1c91f")
 	)
-	(label "VBUS"
-		(at 64.77 121.92 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "5c74b26e-8f4e-4fb6-9f9b-79df09c79c09")
-	)
 	(label "USB_DM"
 		(at 64.77 124.46 0)
 		(effects
@@ -1142,56 +1532,6 @@
 		)
 		(uuid "eec606a5-a05b-468b-aa02-6941100677b6")
 	)
-	(label "GND"
-		(at 64.77 132.08 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "252d07e5-4a0a-457e-af69-bed08a2fb4ed")
-	)
-	(label "GND"
-		(at 80.01 142.24 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "cf64b3ab-5829-4897-a823-370bd0032941")
-	)
-	(label "GND"
-		(at 82.55 142.24 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "df7a0d0c-9d0b-4a37-9d62-c38647274f11")
-	)
-	(label "GND"
-		(at 82.55 111.76 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "4bec4785-ce0b-4b81-bde6-ae85eb005afa")
-	)
-	(label "GND"
-		(at 80.01 111.76 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "80ff7498-fa57-410b-986b-82062bcf7294")
-	)
 	(label "USB_DM"
 		(at 138.43 124.46 0)
 		(effects
@@ -1201,16 +1541,6 @@
 			(justify left bottom)
 		)
 		(uuid "6f0b8af3-fc9c-46aa-83b5-1edfe4327f2c")
-	)
-	(label "GND"
-		(at 138.43 127 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "1107c27e-be80-45f3-9955-98b6a4b8b4fa")
 	)
 	(label "USB_DP"
 		(at 138.43 129.54 0)
@@ -1232,16 +1562,6 @@
 		)
 		(uuid "49a42150-1f52-46ec-ab7d-bf8ef44f668c")
 	)
-	(label "VBUS"
-		(at 166.37 127 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "87de5d1e-c7e5-4829-8701-fe262c8a8025")
-	)
 	(label "USB_DM"
 		(at 166.37 124.46 0)
 		(effects
@@ -1251,26 +1571,6 @@
 			(justify left bottom)
 		)
 		(uuid "fe2c6be5-60f0-4808-9a90-27cea0e43298")
-	)
-	(label "VBUS"
-		(at 78.74 177.8 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "3b1f91da-21e9-4a70-9552-70f4ef619675")
-	)
-	(label "GND"
-		(at 78.74 190.5 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "6c55f5a5-3ff5-4f57-a3d3-7b7b80bb7c7c")
 	)
 	(label "USB_DP"
 		(at 203.2 121.92 0)
