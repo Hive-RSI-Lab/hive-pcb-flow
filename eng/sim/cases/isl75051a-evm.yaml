@@ -24,6 +24,7 @@ spec:
   cin: 220e-6
   vdo: 0.225
   ilim: 6.4
+  ugf: 186e3
 notes:
   - >-
     Supply, output and output capacitor (220 uF, 25 mohm; 47 uF, 35 mohm) are
@@ -34,9 +35,10 @@ notes:
     plots' current scale by the agent that picked the board, who passed on no
     voltage reading.
   - >-
-    Neither the manual nor the pages of the data sheet read for this case give
-    a loop bandwidth, so the block's default (ugf 300 kHz) is tested. Slew not
-    stated.
+    The prediction (`blind`) took the block's default loop speed, 300 kHz,
+    because the pages read for it gave none. ugf is now the 186 kHz where the
+    data sheet's own loop plot crosses (p13 Fig 23, 1.8 V out). It was put in
+    after these load steps had been read. Slew not stated.
   - >-
     vdo at 3 A from the data sheet; ilim from its equation 5 at 511 ohm.
   - >-
@@ -50,16 +52,15 @@ rows:
   - key: dip_220u
     kind: step_dv
     metric: step_dip
-    err: -0.72684
+    err: -0.5723
     cause: >-
       Model: with a tantalum output capacitor the LDO's loop gain went
       flat above the capacitor's ESR zero and never crossed one at
       ugf, so the loop hid most of the ESR's own drop. The amp's pole
-      now sits on that zero. What remains is input: the block took 300
-      kHz and 1 A/us. The data sheet's loop plot (p13 Fig 23, 1.8 V
-      out) crosses at 186 kHz; with that the block gives 0.029, 0.027,
-      0.066 and 0.060 V, and with a 10 A/us edge as well 0.064, 0.063,
-      0.094 and 0.092 V. The guide does not state the edge.
+      now sits on that zero. Input: the loop speed was 300 kHz and is
+      now the data sheet's 186 kHz. What remains is the load's edge,
+      which the guide does not state: the block takes 1 A/us, and with
+      10 A/us it gives 0.064, 0.063, 0.094 and 0.092 V.
     blind: 0.005647
     meas: 0.067
     read: 0.004
@@ -70,16 +71,15 @@ rows:
   - key: ovs_220u
     kind: step_dv
     metric: step_ovs
-    err: -0.59329
+    err: -0.41051
     cause: >-
       Model: with a tantalum output capacitor the LDO's loop gain went
       flat above the capacitor's ESR zero and never crossed one at
       ugf, so the loop hid most of the ESR's own drop. The amp's pole
-      now sits on that zero. What remains is input: the block took 300
-      kHz and 1 A/us. The data sheet's loop plot (p13 Fig 23, 1.8 V
-      out) crosses at 186 kHz; with that the block gives 0.029, 0.027,
-      0.066 and 0.060 V, and with a 10 A/us edge as well 0.064, 0.063,
-      0.094 and 0.092 V. The guide does not state the edge.
+      now sits on that zero. Input: the loop speed was 300 kHz and is
+      now the data sheet's 186 kHz. What remains is the load's edge,
+      which the guide does not state: the block takes 1 A/us, and with
+      10 A/us it gives 0.064, 0.063, 0.094 and 0.092 V.
     blind: 0.00565
     meas: 0.045
     read: 0.004
@@ -91,16 +91,15 @@ rows:
     kind: step_dv
     with: {cout: 47e-6, esr: 0.035}
     metric: step_dip
-    err: -0.51129
+    err: -0.24205
     cause: >-
       Model: with a tantalum output capacitor the LDO's loop gain went
       flat above the capacitor's ESR zero and never crossed one at
       ugf, so the loop hid most of the ESR's own drop. The amp's pole
-      now sits on that zero. What remains is input: the block took 300
-      kHz and 1 A/us. The data sheet's loop plot (p13 Fig 23, 1.8 V
-      out) crosses at 186 kHz; with that the block gives 0.029, 0.027,
-      0.066 and 0.060 V, and with a 10 A/us edge as well 0.064, 0.063,
-      0.094 and 0.092 V. The guide does not state the edge.
+      now sits on that zero. Input: the loop speed was 300 kHz and is
+      now the data sheet's 186 kHz. What remains is the load's edge,
+      which the guide does not state: the block takes 1 A/us, and with
+      10 A/us it gives 0.064, 0.063, 0.094 and 0.092 V.
     blind: 0.025576
     meas: 0.087
     read: 0.004
@@ -112,16 +111,15 @@ rows:
     kind: step_dv
     with: {cout: 47e-6, esr: 0.035}
     metric: step_ovs
-    err: -0.37765
+    err: -0.070077
     cause: >-
       Model: with a tantalum output capacitor the LDO's loop gain went
       flat above the capacitor's ESR zero and never crossed one at
       ugf, so the loop hid most of the ESR's own drop. The amp's pole
-      now sits on that zero. What remains is input: the block took 300
-      kHz and 1 A/us. The data sheet's loop plot (p13 Fig 23, 1.8 V
-      out) crosses at 186 kHz; with that the block gives 0.029, 0.027,
-      0.066 and 0.060 V, and with a 10 A/us edge as well 0.064, 0.063,
-      0.094 and 0.092 V. The guide does not state the edge.
+      now sits on that zero. Input: the loop speed was 300 kHz and is
+      now the data sheet's 186 kHz. What remains is the load's edge,
+      which the guide does not state: the block takes 1 A/us, and with
+      10 A/us it gives 0.064, 0.063, 0.094 and 0.092 V.
     blind: 0.024594
     meas: 0.065
     read: 0.004
