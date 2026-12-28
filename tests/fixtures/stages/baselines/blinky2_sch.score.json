@@ -4,21 +4,21 @@
  "fixture": "blinky2_sch",
  "board": "blinky2",
  "metrics": {
-  "symbols": 22,
+  "symbols": 56,
   "wires": 55,
   "wire_crossings": 0,
-  "label_collisions": 11,
-  "refdes_overlaps": 41,
+  "label_collisions": 0,
+  "refdes_overlaps": 49,
   "sheets": 1,
   "sheet_balance": 1.0,
   "per_sheet": [
    {
     "sheet": "blinky2.kicad_sch",
-    "symbols": 22,
+    "symbols": 56,
     "wires": 55,
     "wire_crossings": 0,
-    "label_collisions": 11,
-    "refdes_overlaps": 41
+    "label_collisions": 0,
+    "refdes_overlaps": 49
    }
   ]
  },
@@ -31,19 +31,19 @@
  },
  "penalties": {
   "wire_crossings": 0.0,
-  "label_collisions": 11.0,
-  "refdes_overlaps": 41.0,
+  "label_collisions": 0.0,
+  "refdes_overlaps": 49.0,
   "sheet_balance_excess": 0.0,
   "erc_errors": 0.0,
   "erc_warnings": 0.0,
   "netlist_diffs": 0.0
  },
- "composite": 48.0,
+ "composite": 51.0,
  "composite_inputs": "full",
  "known_answer": null,
  "e2e": null,
  "_baseline": {
-  "created": "2026-12-24",
+  "created": "2026-12-28",
   "kicad_version": "10.0.6"
  }
 }

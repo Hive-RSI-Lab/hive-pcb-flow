@@ -2008,6 +2008,526 @@
 			)
 		)
 	)
+	(symbol
+		(lib_id "power:+3V3")
+		(at 140.97 124.46 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "6529d095-3f91-4f49-bf9b-ac90f316c375")
+		(property "Reference" "#PWR103"
+			(at 140.97 120.65 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "+3V3"
+			(at 140.97 119.38 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "0e2a33db-57d3-4b58-8700-02ba96583a94")
+		)
+		(instances
+			(project "power"
+				(path "/6299d69a-fcc4-4968-940c-3d41685e40e0"
+					(reference "#PWR103")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:VBUS")
+		(at 140.97 127 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "860b139c-4b6f-47f8-91f0-68c34ec4f18b")
+		(property "Reference" "#PWR104"
+			(at 140.97 123.19 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "VBUS"
+			(at 140.97 121.92 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "e5d7cdd8-e1ef-4813-a0ca-0109b4fc8116")
+		)
+		(instances
+			(project "power"
+				(path "/6299d69a-fcc4-4968-940c-3d41685e40e0"
+					(reference "#PWR104")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:VBUS")
+		(at 140.97 129.54 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "4a677d17-c702-4572-9dd8-2be050bbc39d")
+		(property "Reference" "#PWR105"
+			(at 140.97 125.73 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "VBUS"
+			(at 140.97 124.46 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "b8bab36e-402b-4d7f-9d0d-5ab172b4739a")
+		)
+		(instances
+			(project "power"
+				(path "/6299d69a-fcc4-4968-940c-3d41685e40e0"
+					(reference "#PWR105")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:GND")
+		(at 163.83 129.54 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "600f4a3c-4dec-4b46-b1b0-9dbaf2d5a02c")
+		(property "Reference" "#PWR106"
+			(at 163.83 123.19 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "GND"
+			(at 163.83 134.62 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "ac921b8b-1cc1-4f52-b6de-a53ed9d50c5c")
+		)
+		(instances
+			(project "power"
+				(path "/6299d69a-fcc4-4968-940c-3d41685e40e0"
+					(reference "#PWR106")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:VBUS")
+		(at 106.68 190.5 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "299b6b19-e04d-4b8c-9364-4676dc7222e7")
+		(property "Reference" "#PWR107"
+			(at 106.68 186.69 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "VBUS"
+			(at 106.68 185.42 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "d82b0902-7e62-4fef-b2a0-46dc464cbcf3")
+		)
+		(instances
+			(project "power"
+				(path "/6299d69a-fcc4-4968-940c-3d41685e40e0"
+					(reference "#PWR107")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:GND")
+		(at 121.92 190.5 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "d98801cc-b7b2-4155-82af-c3ae09c5253c")
+		(property "Reference" "#PWR108"
+			(at 121.92 184.15 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "GND"
+			(at 121.92 195.58 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "a075414a-a6eb-47fd-baa4-0bd2220a0ced")
+		)
+		(instances
+			(project "power"
+				(path "/6299d69a-fcc4-4968-940c-3d41685e40e0"
+					(reference "#PWR108")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:VBUS")
+		(at 137.16 190.5 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "b09acd9d-7d21-43e7-8b12-d539869c7172")
+		(property "Reference" "#PWR109"
+			(at 137.16 186.69 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "VBUS"
+			(at 137.16 185.42 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "0cadad5e-c3fc-4780-bc62-dc047717ac13")
+		)
+		(instances
+			(project "power"
+				(path "/6299d69a-fcc4-4968-940c-3d41685e40e0"
+					(reference "#PWR109")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:GND")
+		(at 152.4 190.5 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "c2af59ba-4864-42b0-ad44-6402741f654c")
+		(property "Reference" "#PWR110"
+			(at 152.4 184.15 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "GND"
+			(at 152.4 195.58 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "2c124239-65f4-4c31-b1d6-d7584d94af6a")
+		)
+		(instances
+			(project "power"
+				(path "/6299d69a-fcc4-4968-940c-3d41685e40e0"
+					(reference "#PWR110")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:+3V3")
+		(at 198.12 127 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "2131a55d-ffd7-4b4e-aa6d-dfcc3a657306")
+		(property "Reference" "#PWR111"
+			(at 198.12 123.19 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "+3V3"
+			(at 198.12 121.92 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "2305773e-1b36-437e-85ae-4a138503fc2b")
+		)
+		(instances
+			(project "power"
+				(path "/6299d69a-fcc4-4968-940c-3d41685e40e0"
+					(reference "#PWR111")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:+3V3")
+		(at 220.98 152.4 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "72e9e4ee-e780-4b29-91ba-f69ca9155702")
+		(property "Reference" "#PWR112"
+			(at 220.98 148.59 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "+3V3"
+			(at 220.98 147.32 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "bca964f4-41d2-4fb6-9cda-4256dd0f2071")
+		)
+		(instances
+			(project "power"
+				(path "/6299d69a-fcc4-4968-940c-3d41685e40e0"
+					(reference "#PWR112")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:GND")
+		(at 236.22 152.4 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "5699f791-2ec3-4efc-9f33-f3798cef5d58")
+		(property "Reference" "#PWR113"
+			(at 236.22 146.05 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "GND"
+			(at 236.22 157.48 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "19109a4c-3f2f-4af3-aaa6-4315efc9c9cc")
+		)
+		(instances
+			(project "power"
+				(path "/6299d69a-fcc4-4968-940c-3d41685e40e0"
+					(reference "#PWR113")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:+3V3")
+		(at 220.98 165.1 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "e3637b33-96fc-4eb1-b33d-78353f244888")
+		(property "Reference" "#PWR114"
+			(at 220.98 161.29 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "+3V3"
+			(at 220.98 160.02 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "607e7674-1d98-41f8-a97c-07c9e7928909")
+		)
+		(instances
+			(project "power"
+				(path "/6299d69a-fcc4-4968-940c-3d41685e40e0"
+					(reference "#PWR114")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:GND")
+		(at 236.22 165.1 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced no)
+		(uuid "a83b6fec-508d-477f-8da4-acb9376ce713")
+		(property "Reference" "#PWR115"
+			(at 236.22 158.75 0.0000)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+				(hide yes)
+			)
+		)
+		(property "Value" "GND"
+			(at 236.22 170.18 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "e91d15d9-ab4e-40c0-9b5f-19bf613ea3bb")
+		)
+		(instances
+			(project "power"
+				(path "/6299d69a-fcc4-4968-940c-3d41685e40e0"
+					(reference "#PWR115")
+					(unit 1)
+				)
+			)
+		)
+	)
 	(wire
 		(pts
 			(xy 143.51 124.46) (xy 140.97 124.46)
@@ -2218,46 +2738,6 @@
 		)
 		(uuid "29be2499-3880-4531-af4f-76b91aca8224")
 	)
-	(label "+3V3"
-		(at 140.97 124.46 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "5d9b7148-18ec-41d1-a70a-ca748aeb13c3")
-	)
-	(label "VBUS"
-		(at 140.97 127 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "9730f127-d232-43a1-9302-2666bad11dca")
-	)
-	(label "VBUS"
-		(at 140.97 129.54 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "7f1e0c1f-b11e-476a-a1c9-1ddb8a618789")
-	)
-	(label "GND"
-		(at 163.83 129.54 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "8738375a-da85-4692-9e78-459cfea07ba2")
-	)
 	(label "SW"
 		(at 163.83 127 0)
 		(effects
@@ -2277,46 +2757,6 @@
 			(justify left bottom)
 		)
 		(uuid "ce70b5b8-57e9-4b2a-bb1a-2caba7fbbde7")
-	)
-	(label "VBUS"
-		(at 106.68 190.5 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "b79593e1-7d8e-4b74-a13d-9a2b9cc0cfcf")
-	)
-	(label "GND"
-		(at 121.92 190.5 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "8cd174c2-a1c1-4fec-b36d-73ae8b704293")
-	)
-	(label "VBUS"
-		(at 137.16 190.5 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "4a5e9262-1b03-4f4a-9f75-ff9ee4cdc33e")
-	)
-	(label "GND"
-		(at 152.4 190.5 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "7916b31b-18a1-4ab5-be62-52b4d7e53b79")
 	)
 	(label "BST"
 		(at 182.88 101.6 0)
@@ -2347,86 +2787,6 @@
 			(justify left bottom)
 		)
 		(uuid "bc9f53de-14c4-4073-9d07-39d1ad495129")
-	)
-	(label "+3V3"
-		(at 198.12 127 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "3fffe1c3-b747-47a3-ae6e-54e513a49605")
-	)
-	(label "+3V3"
-		(at 220.98 152.4 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "d56b580c-5dab-432e-9c78-106a677a3056")
-	)
-	(label "GND"
-		(at 236.22 152.4 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "a7b74c90-8eea-4728-9e3a-6aa267eaef5f")
-	)
-	(label "+3V3"
-		(at 220.98 165.1 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "8968f2b6-fec0-40ce-ae48-fb0c3c960b10")
-	)
-	(label "GND"
-		(at 236.22 165.1 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "0c92fd9f-aea1-480c-a4c5-f2e63f8c38e6")
-	)
-	(label "VBUS"
-		(at 104.14 215.9 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "922e1914-9465-4723-8526-3529c4a7e30b")
-	)
-	(label "+3V3"
-		(at 104.14 228.6 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "46b0fdcb-1521-44a0-81f5-27a94df9d45a")
-	)
-	(label "GND"
-		(at 104.14 241.3 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "52fa38ac-8928-4e17-9d97-d641b34f176d")
 	)
 	(sheet_instances
 		(path "/"
