@@ -11,6 +11,12 @@ qualifies: >-
   scope captures or the case is dropped.
 group: hold
 # The rule this case tests is written in tps7h1111-ds.yaml.
+# What the rule gives, and the block at its assumed 300 kHz beside it.
+sheet:
+  ugf: 2.3e+05
+  at_300k:
+    dip: 0.0493
+    ovs: 0.04644
 spec:
   topology: ldo
   vin: 5.0
@@ -21,7 +27,12 @@ spec:
   cout: 47e-6
   esr: 0.065
   vdo: 0.57
+  ugf: 2.3e+05
 notes:
+  - >-
+    ugf from the sheet's loop plot, p12 Fig 6-15, 47 uF with 1 uF and 0.1 uF beside it, the 2 A curve: 230 kHz
+    +-5. Fig 6-17 has 47 uF alone but stops at 1 A; both count as the same
+    capacitance, so the load decides.
   - >-
     cout and esr: one AVX TBME476K025LBLC, 47 uF, which the sheet's table of
     capacitors lists at 65 mohm. Tantalum: no DC-bias loss.
@@ -38,10 +49,7 @@ rows:
     kind: step_dv
     with: {i_lo: 0}
     metric: step_dip
-    blind: null
-    meas: null
-    read: null
-    err: null
+    blind: 0.061436
     scale: 3.3
     defn: >-
       load rises: how far the output falls below its full-load level, V (Fig 6-23, 0 to 2 A)
@@ -49,10 +57,7 @@ rows:
     kind: step_dv
     with: {i_lo: 0}
     metric: step_ovs
-    blind: null
-    meas: null
-    read: null
-    err: null
+    blind: 0.056356
     scale: 3.3
     defn: >-
       load falls: how far the output rises above its light-load level, V (Fig 6-24, 2 A to 0)

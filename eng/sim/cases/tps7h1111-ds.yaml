@@ -30,6 +30,16 @@ group: hold
 #   4. A report may lean on such a speed if, of the eight new numbers in
 #      tps7h1111-ds and tps7h1121-ds, two thirds come within 30 %, more do than
 #      at 300 kHz, and none is predicted at under 60 % of the real one.
+# What the rule gives, and the block at its assumed 300 kHz beside it.
+sheet:
+  ugf: 5.3e+05
+  at_300k:
+    dip_fast: 0.02989
+    ovs_fast: 0.03068
+    dip_slow: 0.01289
+    ovs_slow: 0.01377
+    dip_half: 0.02042
+    ovs_half: 0.02032
 spec:
   topology: ldo
   vin: 2.5
@@ -40,7 +50,11 @@ spec:
   esr: 0.0225
   vdo: 0.215
   ilim: 1.85
+  ugf: 5.3e+05
 notes:
+  - >-
+    ugf from the sheet's loop plot, p15 Fig 6-20, 2 x 100 uF, the 1.5 A curve: +2.0 dB at 402 kHz and -2.0 dB at
+    744 kHz are the ends of the dashes either side of 0 dB, so 530 kHz +-20.
   - >-
     cout and esr: two AVX TBME107K020LBLC9045 side by side (Table 9-4), 100 uF
     and 45 mohm each by the part number. Tantalum: no DC-bias loss.
@@ -58,10 +72,7 @@ rows:
     kind: step_dv
     with: {slew: 10.1e6}
     metric: step_dip
-    blind: null
-    meas: null
-    read: null
-    err: null
+    blind: 0.027096
     scale: 1.8
     defn: >-
       load rises: how far the output falls below its full-load level, V (p22 Fig 6-56, 1 mA to 1.5 A)
@@ -69,10 +80,7 @@ rows:
     kind: step_dv
     with: {slew: 13.1e6}
     metric: step_ovs
-    blind: null
-    meas: null
-    read: null
-    err: null
+    blind: 0.028388
     scale: 1.8
     defn: >-
       load falls: how far the output rises above its light-load level, V (p22 Fig 6-57, 1.5 A to 1 mA)
@@ -80,10 +88,7 @@ rows:
     kind: step_dv
     with: {slew: 0.9e6}
     metric: step_dip
-    blind: null
-    meas: null
-    read: null
-    err: null
+    blind: 0.007641
     scale: 1.8
     defn: >-
       load rises: how far the output falls below its full-load level, V (p22 Fig 6-58, 1 mA to 1.5 A)
@@ -91,10 +96,7 @@ rows:
     kind: step_dv
     with: {slew: 1.0e6}
     metric: step_ovs
-    blind: null
-    meas: null
-    read: null
-    err: null
+    blind: 0.008294
     scale: 1.8
     defn: >-
       load falls: how far the output rises above its light-load level, V (p22 Fig 6-59, 1.5 A to 1 mA)
@@ -102,10 +104,7 @@ rows:
     kind: step_dv
     with: {i_lo: 0.5, slew: 8.5e6}
     metric: step_dip
-    blind: null
-    meas: null
-    read: null
-    err: null
+    blind: 0.01885
     scale: 1.8
     defn: >-
       load rises: how far the output falls below its full-load level, V (p23 Fig 6-60, 0.5 to 1.5 A)
@@ -113,10 +112,7 @@ rows:
     kind: step_dv
     with: {i_lo: 0.5, slew: 8.1e6}
     metric: step_ovs
-    blind: null
-    meas: null
-    read: null
-    err: null
+    blind: 0.018696
     scale: 1.8
     defn: >-
       load falls: how far the output rises above its light-load level, V (p23 Fig 6-61, 1.5 to 0.5 A)
