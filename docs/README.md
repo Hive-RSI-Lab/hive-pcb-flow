@@ -888,7 +888,8 @@ couples in (M·dI/dt, Grover's partial mutual, by images over a ground plane)
 against the victim pins' abs max (`--parts`, `esd.victim_abs_max_v`). A
 capacitor to ground right at each of the victim's pins is counted
 (`terminated`): the pin is held to the most a lossless L-C can ring to, so
-a line it keeps under its limit is not reported. The
+a line it keeps under its limit is not reported. A button's contacts are no
+such pin. The
 corridor's width is a judgement derived from those volts (`esd.corridor_mm`,
 `esd.corridor_v`). A pin header or small JST counts as internal by its
 footprint, but one of up to 10 pins with signal pins straight on an IC and

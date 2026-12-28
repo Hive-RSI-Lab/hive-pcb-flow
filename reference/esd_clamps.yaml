@@ -82,6 +82,16 @@ parts:
     source: Littelfuse PESD0402-140 datasheet, capacitance 0.25 pF typ, 14 VDC max, farnell.com/datasheets/3672977.pdf
     polarity: bi     # features: "Bi-directional protection"
     verified: true
+  - match: 'PESD5V0U2BT'
+    lcsc: C2905622
+    maker: TECH PUBLIC
+    cap_pf_typ: 2.5
+    cap_io_io_pf_max: 1.5
+    vrwm: 5.0
+    vrwm_kind: vrwm
+    source: TECH PUBLIC PESD5V0U2BT datasheet (LCSC C2905622) p.2, CJ 2.5 pF typ pin 1 or 2 to pin 3, 1.5 pF max pin 1 to pin 2 (0 V, 1 MHz), VRWM 5 V, VBR 6-9 V at 1 mA
+    polarity: bi     # p.1: "2-Line Bi-directional TVS Diode"; each line is two diodes back to back
+    verified: true
   - match: 'SRV05-4'
     lcsc: C85364
     maker: ProTek

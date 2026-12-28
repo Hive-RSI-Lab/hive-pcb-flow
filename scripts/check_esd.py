@@ -51,7 +51,8 @@ shunt C of 100 pF or more to ground within 10 mm it warns
 Per connector line, the clamp is the clamp pad on the connector's net, or one
 two-pin series part (resistor, bead, inductor, fuse) away; a resistor from
 a signal line to a rail is a pull-up, not the line going on, so a clamp pin
-on that rail does not count. A rail's TVS
+on that rail does not count. Nor does the clamp on a signal hold the rail its
+pull-up (PULL_MIN_OHM or more) comes from. A rail's TVS
 behind its input fuse / PPTC (an F ref) is the usual order and passes. A
 clamp behind a series blocking diode (a D whose anode faces the connector:
 pin named A, else KiCad's pad 2), alone or after a fuse, is found too and
@@ -774,15 +775,40 @@ def no_victim(bg, net: str, ref: str, not_victims: set) -> bool:
 
 
 # Parts on a neighbour net that cannot be hurt by the volts coupled into it:
-# connectors, test points, jumpers and two-pin passives (#1581 item 2).
+# connectors, test points, jumpers, buttons and two-pin passives (#1581 item 2).
 PASSIVE_REF_RE = re.compile(r"^(R|C|L|FB|F|TP)\d", re.I)
+
+
+# A button, slide or DIP switch by its ref. A load switch given such a ref is
+# still a chip: a pin of it is named VIN, VDD, ON...
+SWITCH_REF_RE = re.compile(r"^(SW|S|BTN|PB|KEY|DIP)\d", re.I)
+SWITCH_IC_PIN_RE = re.compile(
+    r"^(V(IN|OUT|CC|DD|S|BIAS)|IN|OUT|EN|ON|CT)\d*$", re.I)
+
+
+def mechanical_switch(bg, ref: str) -> bool:
+    """Whether `ref` is only contacts: a switch by its ref, and no pin of it
+    named as a chip's supply or control."""
+    return bool(SWITCH_REF_RE.match(ref)) and not any(
+        SWITCH_IC_PIN_RE.match((p.pinfunction or "").strip())
+        for p in bg.pads_of(ref=ref))
+
+
+def past_switch(bg, ref: str, net: str) -> list[str]:
+    """The nets a closed mechanical switch joins `net` to, ground and rails
+    (a button that pulls a line low or high) left out; [] for any other part."""
+    if not mechanical_switch(bg, ref):
+        return []
+    return sorted({q.net for q in bg.pads_of(ref=ref)
+                   if q.net and q.net != net and not is_ground(q.net)
+                   and not is_power(q.net)})
 
 
 def _is_victim(bg, ref: str) -> bool:
     """Whether a part's pin could be hurt by coupled volts: not a connector,
-    test point, jumper, passive or LED."""
+    test point, jumper, button, passive or LED."""
     if (CONNECTOR_RE.match(ref) or JUMPER_RE.search(ref)
-            or PASSIVE_REF_RE.match(ref)):
+            or PASSIVE_REF_RE.match(ref) or mechanical_switch(bg, ref)):
         return False
     return not (ref.upper().startswith("D")
                 and LED_RE.search(fp_text(bg.footprints.get(ref) or {})))
@@ -791,11 +817,11 @@ def _is_victim(bg, ref: str) -> bool:
 def reaches_ic(bg, net: str, skip: tuple = ()) -> bool | None:
     """Whether neighbour `net` reaches a part the coupled volts could hurt
     (an IC, a transistor, a diode that is no LED). The net is walked across
-    two-pin series parts (R, FB, L, F) onto other nets, never into ground;
-    connectors, test points, jumpers, passives and LEDs are not victims. A
-    USB-C CC line that reaches only its 5.1k pull-down and the connector
-    reaches none. None when the net has no pads (a bare track: judged).
-    `skip`: nets the walk stays out of."""
+    two-pin series parts (R, FB, L, F) and closed switches onto other nets,
+    never into ground; connectors, test points, jumpers, switches, passives
+    and LEDs are not victims. A USB-C CC line that reaches only its 5.1k
+    pull-down and the connector reaches none. None when the net has no pads
+    (a bare track: judged). `skip`: nets the walk stays out of."""
     seen, todo, pads = {net, *skip}, [net], False
     while todo:
         n = todo.pop()
@@ -805,6 +831,10 @@ def reaches_ic(bg, net: str, skip: tuple = ()) -> bool | None:
                 return True
             if CONNECTOR_RE.match(p.ref) or JUMPER_RE.search(p.ref):
                 continue
+            for far in past_switch(bg, p.ref, n):
+                if far not in seen:
+                    seen.add(far)
+                    todo.append(far)
             two = bg.pads_of(ref=p.ref)
             if SERIES_REF_RE.match(p.ref) and len(two) == 2:
                 for q in two:
@@ -826,6 +856,21 @@ def _far_pad(bg, sp, net: str):
             or is_ground(other.net)):
         return None
     return other
+
+
+# The least a pull-up is. A resistor that feeds something from a rail (an RC
+# supply filter, a sense resistor, an inrush limiter) is far below it.
+PULL_MIN_OHM = 1000.0
+
+
+def pull_resistor(bg, ref: str) -> bool:
+    """Whether `ref` is a resistor whose value reads as PULL_MIN_OHM or more.
+    One with no value that reads is not."""
+    from check_current import parse_ohms  # noqa: PLC0415
+    if not RES_REF_RE.match(ref):
+        return False
+    ohm = parse_ohms((bg.footprints.get(ref) or {}).get("value") or "")
+    return ohm is not None and ohm >= PULL_MIN_OHM
 
 
 def blocking_diode(bg, sp, net: str):
@@ -1116,10 +1161,13 @@ def victim_limit(cfg: dict, net: str, rated: dict) -> tuple[float, str]:
 
 def victim_pads(bg, net: str) -> list:
     """The pads on `net` that stand for a part the coupled volts could hurt:
-    the part's own pin, or the near pad of a series part that leads to one."""
+    the part's own pin, or the near pad of a series part or a switch that
+    leads to one."""
     out = []
     for p in bg.pads_of(net):
-        if _is_victim(bg, p.ref):
+        if _is_victim(bg, p.ref) or any(
+                reaches_ic(bg, far, (net,))
+                for far in past_switch(bg, p.ref, net)):
             out.append(p)
         elif SERIES_REF_RE.match(p.ref) and not CONNECTOR_RE.match(p.ref) \
                 and not JUMPER_RE.search(p.ref):
@@ -2031,6 +2079,11 @@ def check(pcb: Path, constraints: dict | None = None,
                         # a pull-up to a rail is not the line going on: a
                         # clamp pin on the rail (a BAV99's rail leg, the
                         # rail's own TVS) leaves the line itself open
+                        continue
+                    if (is_power(net) and not is_power(other.net)
+                            and pull_resistor(bg, sp.ref)):
+                        # the same pull-up from the rail's side: the
+                        # signal's clamp holds the signal
                         continue
                     far = [p for p in bg.pads_of(other.net)
                            if p.ref in clamps]
