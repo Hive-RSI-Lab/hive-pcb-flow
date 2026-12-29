@@ -29,6 +29,8 @@ import cpl_render  # noqa: E402
 import cpl_verify as cv  # noqa: E402
 import dfm_check  # noqa: E402
 import easyeda  # noqa: E402
+from test_check_inductor_polarity import (  # noqa: E402
+    END, board as coil_board, chip as coil_chip, coil, dot)
 
 FIX = Path(__file__).resolve().parent / "fixtures" / "easyeda"
 
@@ -2697,3 +2699,172 @@ def test_an_unclear_silk_is_not_missing_where_only_the_model_names_the_cathode()
     model = SimpleNamespace(package="SMC", pin_names={"1": "A", "2": "K"})
     mark = cv.polarity_mark(fp, model)
     assert mark["state"] is None and "not judged" in mark["note"]
+
+
+# ------------------------------------------- coils that work one way round
+
+COIL_LCSC = {"L1": "C900002"}
+
+
+def _coil_model(cache, mark=None):
+    """LCSC's drawing of a coil, pad 1 on the left like the board's: a dot past
+    `mark`'s pad, or no mark at all."""
+    dots = {None: [], 1: ["CIRCLE~3993.9~3000~0.4~1~3~g3~0"],
+            2: ["CIRCLE~4006.1~3000~0.4~1~3~g3~0"]}
+    sides = [f"TRACK~0.6~3~~3994.9 {y} 4005.1 {y}~g{y}~0" for y in (2996, 3004)]
+    (cache / "C900002.json").write_text(json.dumps({
+        "lcsc": "C900002", "title": "TEST-COIL", "package": "IND0806",
+        "origin": [4000, 3000], "pins": [], "silk": sides + dots[mark],
+        "pads": ["PAD~RECT~3996.85~3000~3.2~3.2~1~~1~0~~0~a",
+                 "PAD~RECT~4003.15~3000~3.2~3.2~1~~2~0~~0~b"]}))
+
+
+@pytest.fixture
+def coil_ws(tmp_path):
+    """An RP2350's coil: pad 1 on the switching pin, so its mark belongs at
+    pad 2. -> (board from the coil's own keywords, model cache)."""
+    cache = tmp_path / "models"
+    cache.mkdir()
+
+    def make(silk="", chip_kw=None, **kw):
+        return coil_board(tmp_path, coil_chip(**(chip_kw or {})), coil(silk, **kw))
+    return make, cache
+
+
+def _coil_row(pcb, cache, rot, layer="Top"):
+    rep = cv.verify(pcb, {"L1": {"x": 20.0, "y": 10.0, "rot": float(rot),
+                                 "layer": layer}}, COIL_LCSC, cache, fetch=False)
+    return next(p for p in rep["parts"] if p["ref"] == "L1"), rep
+
+
+@pytest.mark.parametrize("mark,right", [(2, 0), (1, 180)])
+@pytest.mark.parametrize("silk", ["", dot(END), dot(-END)])
+def test_a_one_way_coil_passes_only_with_its_mark_at_the_marked_end(
+        coil_ws, silk, mark, right):
+    """The datasheet says which end, so the board's own silk (none, right or
+    back to front) doesn't change which turn is right."""
+    make, cache = coil_ws
+    _coil_model(cache, mark)
+    pcb = make(silk)
+    row, rep = _coil_row(pcb, cache, right)
+    assert row["verdict"] == "ok" and row["expected_rot"] == [right]
+    assert rep["failed"] == [] and rep["coil_unchecked"] is None
+    row, rep = _coil_row(pcb, cache, right + 180)
+    assert row["verdict"] == "wrong_polarity" and rep["failed"] == ["L1"]
+    assert "back to front" in row["why"] and f"needs {right}" in row["why"]
+    assert "pad 2" in row["why"]
+    assert _coil_row(pcb, cache, right + 90)[0]["verdict"] == "wrong_rotation"
+
+
+@pytest.mark.parametrize("mark,right", [(2, 180), (1, 0)])
+def test_a_one_way_coil_on_the_bottom(coil_ws, mark, right):
+    """Below, the turn is 180 - the board's. The preview shows it or not, so
+    even a right one is a part to look at; an ordinary coil isn't."""
+    make, cache = coil_ws
+    _coil_model(cache, mark)
+    pcb = make(side="B.Cu")
+    row, rep = _coil_row(pcb, cache, right, "Bottom")
+    assert row["verdict"] == "ok", row
+    assert rep["bottom_preview"]["refs"] == ["L1"]
+    assert _coil_row(pcb, cache, right + 180, "Bottom")[0]["verdict"] == "wrong_polarity"
+    _coil_model(cache)          # nothing says which end: still one to look at
+    assert _coil_row(pcb, cache, 0, "Bottom")[1]["bottom_preview"]["refs"] == ["L1"]
+    pcb = make(side="B.Cu", chip_kw={"value": "TPS62130"})
+    assert _coil_row(pcb, cache, 0, "Bottom")[1]["bottom_preview"] is None
+
+
+@pytest.mark.parametrize("model", ["no model", "no mark"])
+@pytest.mark.parametrize("rot,verdict", [(0, "ok"), (180, "ok"), (90, "wrong_rotation")])
+def test_a_one_way_coil_nobody_can_check_is_listed(coil_ws, model, rot, verdict):
+    make, cache = coil_ws
+    if model == "no mark":
+        _coil_model(cache)
+    else:                       # LCSC was asked and draws none
+        (cache / "C900002.none").write_text('{"lcsc": "C900002", "none": "x"}')
+    row, rep = _coil_row(make(dot(END)), cache, rot)
+    assert row["verdict"] == verdict and row["coil_unchecked"] is True
+    assert ("belongs on pad 2" in row["why"]) == (verdict == "ok")
+    assert rep["coil_unchecked"]["refs"] == ["L1"]
+    assert "preview" in rep["coil_unchecked"]["note"]
+
+
+@pytest.mark.parametrize("mark", [None, 1, 2])
+@pytest.mark.parametrize("chip_kw", [
+    {"value": "TPS62130"},                              # works with any coil
+    {"attr": "smd dnp"},                                # the chip isn't fitted
+    {"pads": [("48", "VREG_LX", "/ELSEWHERE")]}])       # not on the switching pin
+def test_an_ordinary_coil_goes_in_either_way_round(coil_ws, chip_kw, mark):
+    make, cache = coil_ws
+    _coil_model(cache, mark)
+    pcb = make(dot(END), chip_kw)
+    for rot in (0, 180):
+        row, rep = _coil_row(pcb, cache, rot)
+        assert row["verdict"] == "ok" and not row.get("coil_unchecked")
+        assert rep["coil_unchecked"] is None and rep["failed"] == []
+
+
+@pytest.mark.parametrize("silk,chip_kw,mark,first", [
+    ("", {}, 1, 180), ("", {}, 2, 0),           # one way: the datasheet's end
+    (dot(-END), {}, 2, 0),                      # ... whatever the silk shows
+    ("", {}, None, 0),                          # nothing says: pin 1 on pad 1
+    (dot(END), {"value": "X"}, 1, 180),         # ordinary: mark on mark
+    (dot(-END), {"value": "X"}, 1, 0),
+    ("", {"value": "X"}, 1, 0)])
+def test_the_order_file_turns_a_coil_to_its_mark(coil_ws, silk, chip_kw, mark, first):
+    make, cache = coil_ws
+    _coil_model(cache, mark)
+    derive = bom_cpl.model_deriver(make(silk, chip_kw), {"L1": {"lcsc": "C900002"}},
+                                   cache, fetch=False)
+    _, audit = bom_cpl.build_cpl(
+        [{"ref": "L1", "package": "x", "x": 20.0, "y": -10.0, "rot": 0.0,
+          "side": "top"}], [], derive)
+    assert (audit[0]["source"], audit[0]["final_rot"]) == ("lcsc_model", first)
+
+
+def test_dfm_fails_a_coil_in_back_to_front_and_warns_of_one_it_cannot_check(
+        coil_ws, tmp_path):
+    make, cache = coil_ws
+    pcb, cpl = make(dot(END)), tmp_path / "CPL.csv"
+    pj = tmp_path / "parts.json"
+    pj.write_text(json.dumps({"L1": {"lcsc": "C900002"}}))
+
+    def found(rot):
+        _cpl_csv(cpl, [("L1", 20, rot)])
+        vios: list = []
+        dfm_check.check_placement(pcb, cpl, pj, None, cache, False, vios)
+        return [(v["kind"], v["severity"], v["refs"])
+                for v in _no_mark_warning_aside(vios)]
+    _coil_model(cache, 2)
+    assert found(0) == []
+    assert found(180) == [("cpl_rotation", "error", ["L1"])]
+    _coil_model(cache)
+    assert found(0) == found(180) == [("cpl_coil_unchecked", "warning", ["L1"])]
+
+
+@pytest.mark.parametrize("silk,chip_kw,mark,judge,says", [
+    ("", {}, 1, "dot", "judge the coil's dot, not pin 1"),
+    ("", {}, 2, None, ""),
+    ("", {}, None, "nothing", "the part's dot isn't drawn"),
+    (dot(END), {"value": "X"}, 1, "dot", "judge the coil's dot, not pin 1"),
+    ("", {"value": "X"}, 1, None, "")])
+def test_the_picture_says_what_to_judge_a_coil_by(coil_ws, tmp_path, monkeypatch,
+                                                  silk, chip_kw, mark, judge, says):
+    import matplotlib
+    matplotlib.use("Agg")
+    from matplotlib.axes import Axes
+    make, cache = coil_ws
+    _coil_model(cache, mark)
+    titles, words = [], []
+    set_title, annotate = Axes.set_title, Axes.annotate
+    monkeypatch.setattr(Axes, "set_title", lambda self, t, *a, **k: (
+        titles.append(t), set_title(self, t, *a, **k))[1])
+    monkeypatch.setattr(Axes, "annotate", lambda self, t, *a, **k: (
+        words.append(t), annotate(self, t, *a, **k))[1])
+    idx = cpl_render.render(
+        make(silk, chip_kw), {"L1": {"x": 20.0, "y": 10.0, "rot": 0.0, "layer": "Top"}},
+        COIL_LCSC, cache, tmp_path / "r", fetch=False)
+    assert idx["parts"]["L1"].get("judge_by") == judge
+    title, = [t for t in titles if "L1" in t]
+    assert title.endswith(says) and ("judge" in title) == (judge == "dot")
+    # "dot" on both, or on neither: one label alone says nothing
+    assert words.count("dot") == (2 if mark and (silk or not chip_kw) else 0)

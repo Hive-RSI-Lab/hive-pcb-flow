@@ -4,7 +4,9 @@
 One page per side that has parts, the bottom as it looks when the board is
 turned over. Each part shows its body, its pads and its refdes. A dot sits on
 pin 1, a K or a + on the polar pad of a diode, LED or polarised capacitor
-("?" where the footprint doesn't say which pad that is). How a part is fitted
+("?" where the footprint doesn't say which pad that is). On a coil that works
+one way round only (cpl_verify.one_way_coils) the dot sits on the pad where the
+coil's own mark goes. How a part is fitted
 (bom_cpl's assembly class) sets how it is drawn:
 
   machine-fitted (smt_placed, tht)   plain outline
@@ -135,13 +137,16 @@ def _two_pad_mark(fp, model, first: str) -> dict[str, str]:
 
 
 def _marks(fp, body_free: bool, model=None) -> dict[str, str]:
-    """pad number -> the mark it gets: "1", "K", "+" or "?". The LCSC model
-    names the pads of a footprint whose own pins have no names."""
+    """pad number -> the mark it gets: "1", "K", "+" or "?", or "dot" at the
+    marked end of a one-way coil. The LCSC model names the pads of a footprint
+    whose own pins have no names."""
     import cpl_render
     import cpl_verify as cv
     numbers = {p.number for p in fp.pads if p.number}
     if len(numbers) < 2 or body_free:
         return {}
+    if fp.mark_pad:
+        return {fp.mark_pad: "dot"}
     if cv.is_polar(fp, model):
         roles = cv.board_roles(fp, model)
         num, mark = cpl_render.polar_label(roles, fp)
@@ -397,7 +402,7 @@ def draw_side(parts: list[dict], outline, side: str, title: str):
             c = pg.xy(g.centroid.x, g.centroid.y)
             gx0, gy0, gx1, gy1 = g.bounds
             small = min(gx1 - gx0, gy1 - gy0) * pg.scale
-            if mark == "1":
+            if mark in ("1", "dot"):
                 ax.plot(*c, "o", color="#1558b0", mec="none", zorder=5,
                         ms=max(1.6, min(3.6, 0.7 * small * MM)))
             else:
@@ -425,7 +430,7 @@ def _legend(ax, x: float, y: float):
              ("box", {"fc": "#f6c56b", "ec": "black"}, "fitted by hand"),
              ("off", {"fc": "none", "ec": "#b3261e", "ls": (0, (3, 2))},
               "leave off (DNP)"),
-             ("dot", None, "pin 1"), ("K", None, "cathode"),
+             ("dot", None, "pin 1, or the coil's dot"), ("K", None, "cathode"),
              ("+", None, "positive"),
              ("?", None, "polarity not in the footprint")]
     for kind, style, text in items:

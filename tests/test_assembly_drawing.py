@@ -18,6 +18,8 @@ import bom_cpl  # noqa: E402
 import releaselib  # noqa: E402
 import state as state_mod  # noqa: E402
 from test_attest import BOARD, green_ws  # noqa: E402
+from test_check_inductor_polarity import (  # noqa: E402
+    END, board as coil_board, chip, coil, dot)
 
 
 def _smd(ref, x, y, pads, side="F", name="part", extra=""):
@@ -87,6 +89,16 @@ def test_a_diode_named_plus_and_minus_is_marked_at_its_band(tmp_path):
                                    for r in ("D3", "C3")})
     assert {p["ref"]: p["marks"] for p in parts} == {
         "D3": {"1": "K"}, "C3": {"2": "+"}}
+
+
+@pytest.mark.parametrize("value,want", [("RP2354A", {"2": "dot"}), ("TPS62130", {})])
+@pytest.mark.parametrize("silk", ["", dot(END), dot(-END)])
+def test_a_coil_that_works_one_way_round_is_marked_at_its_dot(tmp_path, silk, value, want):
+    """At the end the datasheet names, whatever the board's silk shows. A coil
+    that goes in either way round gets no mark."""
+    pcb = coil_board(tmp_path, chip(value=value), coil(silk))
+    parts, _ = ad.read_parts(pcb, {"L1": {"cls": "smt_placed"}})
+    assert {p["ref"]: p["marks"] for p in parts}["L1"] == want
 
 
 def test_the_drawing_has_both_sides_and_the_table(tmp_path):

@@ -1244,6 +1244,38 @@ A guard ring and signals under the crystal aren't checked. Planted fault
 `crystal-far`: blinky2 gains a watch crystal 13.9 mm from its pins, which
 KiCad's own rule check passes.
 
+## A coil that goes one way round
+
+Most power coils work either way round. The one on an RP2350's own regulator
+doesn't. The chip is laid out for the field of a coil wound one way, so its
+datasheet asks for a coil with a mark, and puts the mark at the output end,
+away from VREG_LX. `reference/polarized_inductors.yaml` lists such chips, each
+row copied from a datasheet with its page. Only the RP2350 family is in it so
+far.
+
+Three tools read that table. Each takes the two-pad L part on the chip's
+switching pin as the coil.
+
+- `check_inductor_polarity` (verify suite) reads the silkscreen round the coil.
+  A mark at the wrong end is the error `inductor_reversed`. Nothing there that
+  tells the two ends apart is the error `inductor_unmarked`; an outline that is
+  the same at both ends doesn't count as a mark.
+- `dfm_check` reads the placement file. A coil that JLC would fit back to front
+  is the error `cpl_rotation`. Where LCSC has no drawing that shows the part's
+  mark, or the maker isn't JLC, the run gets one warning, `cpl_coil_unchecked`,
+  which says what to do before the order goes out.
+- The assembly drawing puts its dot at the end where the coil's mark goes.
+
+A chip whose coil can't be found, such as a module that carries its own, is
+listed in `not_judged` with the reason. Whether the coil you picked has a mark
+on its body isn't checked: the datasheet names Abracon's
+AOTA-B201610S3R3-101-T, which has one. A chip that isn't in the table isn't
+judged either, so when a datasheet asks for a marked coil, add its row.
+
+Planted faults `coil-reversed` and `coil-unmarked`: blinky2 gains an RP2354A
+whose coil has its dot printed at the wrong end, or has no dot. KiCad's own rule
+check passes both.
+
 ## A USB device's PHY
 
 `check_usb_phy` (verify suite) reads the board's netlist from each connector

@@ -446,6 +446,12 @@ What moved where:
 - `scripts/check_crystal.py` and the place gate's `crystal` family
   (`scripts/lib/crystallib.py`): a crystal over 12 mm from the chip it clocks
   (`tests/test_check_crystal.py`).
+- `scripts/check_inductor_polarity.py` and `reference/polarized_inductors.yaml`:
+  a coil that works one way round (an RP2350's), with its mark printed at the
+  wrong end or no mark at all (`tests/test_check_inductor_polarity.py`).
+  `scripts/cpl_verify.py`, `dfm_check.py`, `cpl_render.py` and
+  `assembly_drawing.py` read the same table (`tests/test_cpl_verify.py`,
+  `tests/test_assembly_drawing.py`).
 - `scripts/check_route_style.py`: a bend drawn as short straight pieces and
   rounded corners that touch pass, and a piece wholly inside a pad or via is
   not judged. `scripts/route_cleanup.py` leaves such a bend alone
