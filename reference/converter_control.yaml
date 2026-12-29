@@ -106,6 +106,38 @@ regulators:
       https://www.ti.com/lit/ds/symlink/tps563201.pdf sha256
       bfa2e8426e41600dadc18d5f6c69ff5cac31a23afa9433ca8010d7911c7afdbf
     verified: true
+  - match: '^TPS563208(?!\d)'
+    tss_s: 0.001
+    control: D-CAP2
+    source: >-
+      The TPS563201's sheet covers it too: TI SLVSD90B p. 6, "Tss Soft-start
+      time Internal soft-start time 1.0 ms"; p. 10, "The main control loop of
+      the TPS563201 and TPS563208 is adaptive on-time pulse width modulation
+      (PWM) controller that supports a proprietary D-CAP2 control scheme". URL
+      https://www.ti.com/lit/ds/symlink/tps563201.pdf sha256
+      7bbfca599ac0e0fca14e046b16e5ece0e0900dbd7dfd749255c4e947ea9469c4
+    verified: true
+  - match: '^TPS56[23]200(?!\d)'
+    tss_s: 0.001
+    control: D-CAP2
+    source: >-
+      TI SLVSCB0E (revised May 2023), one sheet for both parts: p. 7, "tss
+      Soft-start time Internal soft-start time, TA = 25°C 0.7 1 1.3 ms"; p. 13,
+      "adaptive on-time pulse width modulation (PWM) controller that supports a
+      proprietary D-CAP2 control scheme". URL
+      https://www.ti.com/lit/ds/symlink/tps563200.pdf sha256
+      ec98a636c386d233ed2dfa01cc84cb6c73cd3cc25b0cadd27a2f1c6ca4a45df2
+    verified: true
+  - match: '^TPS564201(?!\d)'
+    tss_s: 0.001
+    control: D-CAP2
+    source: >-
+      TI SLVSDJ7B (revised August 2017) p. 5, "tSS Soft-start time Internal
+      soft-start time 1.0 ms"; p. 10, "adaptive on-time pulse width modulation
+      (PWM) controller that supports a proprietary D-CAP2 mode control". URL
+      https://www.ti.com/lit/ds/symlink/tps564201.pdf sha256
+      f8025b51235a976048c094a74f0692d8f2cbd2c74597463a28febec54db5ae44
+    verified: true
   - match: '^SY8303(?!\d)'
     tss_s: 0.001
     control: peak current

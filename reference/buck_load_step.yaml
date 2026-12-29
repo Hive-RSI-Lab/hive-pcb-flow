@@ -53,3 +53,23 @@ regulators:
       URL https://www.ti.com/lit/ds/symlink/tps563201.pdf sha256
       bfa2e8426e41600dadc18d5f6c69ff5cac31a23afa9433ca8010d7911c7afdbf
     verified: true
+  - match: '^TPS564201(?!\d)'
+    mpn: TPS564201
+    doc: TI SLVSDJ7B
+    plots:
+      - {from_a: 0.1, to_a: 2, slew_a_us: 0.09, vout: 1.05, cout_uf: 44,
+         l_uh: 2.2, dip_v: 0.0093, ovs_v: 0.0035, where: 'p. 17 Fig 23'}
+      - {from_a: 1, to_a: 3, slew_a_us: 0.09, vout: 1.05, cout_uf: 44,
+         l_uh: 2.2, dip_v: 0.0025, ovs_v: 0.0028, where: 'p. 17 Fig 24'}
+      - {from_a: 2, to_a: 4, slew_a_us: 0.09, vout: 1.05, cout_uf: 44,
+         l_uh: 2.2, dip_v: 0.0053, ovs_v: 0.0071, where: 'p. 17 Fig 25'}
+    source: >-
+      TI SLVSDJ7B p. 17, Figures 23 to 25, VOUT = 1.05 V, with the parts of its
+      reference design (2.2 uH, 2 x 22 uF). The edges are read off the load
+      trace, the ripple is averaged out, and the droop with load is not in the
+      dip. Fig 23's overshoot is over the level before the step. Fig 24's
+      printed 10 mV/div may be 20, so its two numbers may be half the real ones
+      (eng/sim/cases/tps564201-ds.yaml).
+      URL https://www.ti.com/lit/ds/symlink/tps564201.pdf sha256
+      f8025b51235a976048c094a74f0692d8f2cbd2c74597463a28febec54db5ae44
+    verified: true
