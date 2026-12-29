@@ -107,6 +107,22 @@ def test_the_dcap2_loop_is_the_one_that_was_fitted():
     assert 0 < n["step_dip"] < peak["step_dip"]
 
 
+def test_the_dcap2_droop_moves_the_level_and_not_the_loop():
+    """20 mV/A off the sheet's load regulation: the output settles 40 mV
+    lower at 3 A than at 1 A, and the dip, counted from the settled level,
+    gets smaller by no more than that. The loop plots stay as fitted."""
+    flat = run("regulator", {**DCAP2, "dcap2": True})["nominal"]
+    n = run("regulator", {**DCAP2, "dcap2": True, "droop": 0.02})["nominal"]
+    for level, amps in (("vout_ss", 1), ("vout_hi", 3)):
+        assert flat[level] - n[level] == pytest.approx(0.02 * amps, abs=0.002)
+    assert n["loop_fc_hz"] == pytest.approx(flat["loop_fc_hz"], rel=0.01)
+    assert n["loop_pm_deg"] == pytest.approx(flat["loop_pm_deg"], abs=0.5)
+    lost = 5 * (flat["step_dip"] - n["step_dip"])
+    assert 0 < lost < 0.04
+    with pytest.raises(ValueError, match="droop"):
+        blocks.bench("regulator", {**DCAP2, "droop": 0.02})
+
+
 def test_a_chip_without_a_clock_gets_its_output_voltage_alone():
     """PFM: ripple, inductor peak and the load it can carry come from the
     chip's own pulses. The averaged model has none, so it gives no number."""
