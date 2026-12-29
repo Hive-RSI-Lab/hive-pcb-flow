@@ -257,7 +257,7 @@ def test_led_board_live(tmp_path, capsys):
     assert code == 0, rep["violations"]
     assert rep["netlist"]["source"] == "exported"
     assert rep["checks"]["erc"]["status"] in ("pass", "violations")
-    # KiCad 10.0.8 adds this rule, and the aarch64 job has it; the pin is 10.0.6
+    # KiCad 10.0.8 adds this rule
     assert {v["check"] for v in rep["violations"] if v["source"] == "erc"} <= {
         "same_local_global_label"}
     ran = {n for n, r in rep["checks"].items()

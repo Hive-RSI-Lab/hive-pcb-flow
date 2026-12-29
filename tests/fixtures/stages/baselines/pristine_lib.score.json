@@ -26,7 +26,7 @@
    "hole_clearance": 4
   },
   "missing_footprints": [],
-  "kicad_version": "10.0.6"
+  "kicad_version": "10.0.9"
  },
  "penalties": {
   "after_violations": 4.0,
@@ -39,7 +39,7 @@
  "known_answer": null,
  "e2e": null,
  "_baseline": {
-  "created": "2026-11-05",
-  "kicad_version": "10.0.6"
+  "created": "2026-12-28",
+  "kicad_version": "10.0.9"
  }
 }

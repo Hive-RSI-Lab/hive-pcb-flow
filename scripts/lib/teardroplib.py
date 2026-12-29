@@ -3,46 +3,46 @@ breakout rule they relieve (#480). venv side, pure (sexpdata + shapely).
 
 KiCad 8+ keeps teardrops as a per-item setting: a via or pad carries
 `(teardrops ... (enabled yes))`, and every zone refill (pcbnew, and
-`kicad-cli pcb drc --refill-zones` - checked on 10.0.6) regenerates one
+`kicad-cli pcb drc --refill-zones` - checked on 10.0.9) regenerates one
 teardrop zone per track joining that item, `(zone ... (attr (teardrop (type
 padvia))))`, on the track's layer. So the board stores the INTENT on the item
 and the copper as zones; scripts/route_teardrops.py sets the intent (SWIG,
 lib/teardrop_swig.py) and refills.
 
-Model: KiCad 10.0.6, the pipeline's kicad-cli and pcbnew. Each rule below
-was read from that tag's source and probed on it. The 10.0 branch after
-the tag (ae47c29e, 20cbfb7a) makes drops otherwise in three ways not
-modelled here: max_width 0 means no limit (10.0.6 makes no drop); a track
-through a via gets two drops, one each side (10.0.6 makes up to three,
-and this counts one join); and a drop beside another net's copper is
-fitted round it or left out (10.0.6 makes it whole). A pipeline moved to
-a newer KiCad needs those three ported.
+Model: KiCad 10.0.9, the pipeline's kicad-cli and pcbnew. Each rule below
+was read from that tag's source and probed on it, or probed on 10.0.6 where
+it says so and the source is the same. KiCad changed three of them after
+10.0.6 (ae47c29e in 10.0.7, 20cbfb7a in 10.0.8), so a board filled by
+10.0.6 can read otherwise here: max_width 0 is no limit (10.0.6 made no
+drop); a track through an item gets two drops, one each side (10.0.6 made
+three); and a drop is fitted clear of other nets' copper (10.0.6 made it
+whole, over their clearance).
 
 Terms:
   item   a via, or a pad with a drill and copper (thru_hole); SMD pads only
          when the scope asks (off by default; never under a fine-pitch part)
-  join   a track KiCad 10.0.6 makes a drop for (TEARDROP_MANAGER::
+  join   a place KiCad makes a drop for a track (TEARDROP_MANAGER::
          UpdateTeardrops, read from its source and probed): one end in the
          item's copper on that layer, where the track's centreline, run on,
          crosses at least the track's width of copper (a shorter chord is a
          graze: no drop), or neither end in it and the track over the
-         item's centre (a track through it). A stub wholly inside gets
+         item's centre: a track through it is two joins, one each side of
+         the centre, each with a drop of its own. A stub wholly inside gets
          none. A track crossing the copper off the centre with no end in
          it gets only a sliver of a drop, on one side inside the copper or
          just out to the track's edge (probed on a 0.6 mm via: 0.15 and
          0.25 mm tracks 0.15-0.27 mm off its centre, either way): no
          fillet, so it is no join and no track into the item. read()
          keeps the grazes and those crossings apart (Item.grazes), so the
-         ring rule can name them. A track through a via got three drops
-         in 10.0.6 (both ways, one twice); it counts as one join. The
-         track must be narrower than max_width_mm, width_ratio x and
-         filter_ratio x the item's smaller copper size, from the item's
-         own teardrop settings when it has them on, else from the
-         constraints (10.0.6, a 0.6 mm via at filter_ratio 0.9: 0.54 mm
+         ring rule can name them. The track must be narrower than
+         max_width_mm (0 sets no limit), width_ratio x and filter_ratio x
+         the item's smaller copper size, from the item's own teardrop
+         settings when it has them on, else from the constraints (10.0.6, a 0.6 mm via at filter_ratio 0.9: 0.54 mm
          got none, 0.53 mm one; max_width 0.3 and width_ratio 0.5 stopped
          a 0.35 mm track). Not modelled: KiCad
-         skips a pad (not a via) sharing a pour with the track when its
-         teardrops say no drops on pads in zones
+         skips a pad (not a via) when one filled island of a pour touches
+         both it and the track and its teardrops say no drops on pads in
+         zones
   held   a join on a layer where same-net zone fill already touches the
          item: the pour holds the ring, so the ring rule and
          route_teardrops leave it be. KiCad 10.0.6 makes the drop there
@@ -50,6 +50,13 @@ Terms:
          pour, prefer_zone_connections yes or no), so a check that a drop
          stays (part_repair, #1138) counts those layers too:
          missing(in_pours=True)
+  fitted a drop too near another net's copper is narrowed until it clears
+         it, down to the track's width, and left out when that does not
+         clear either (probed: a 0.15 mm track into a 0.6 mm via, a
+         foreign pad edge 0.35 mm off its centreline: 0.49 mm wide of
+         0.55; 0.21 mm off: 0.15; 0.20 mm off: none). A drop left out is
+         missing like any other: the other net has to move. A narrowed one
+         still answers its join; how wide it came out is not judged
   drop   a teardrop zone of type padvia (or none: older files), same net
          and layer, touching the item (a track-end drop, type track_end,
          is not the item's); it answers one join, the one whose track, or
@@ -57,10 +64,11 @@ Terms:
          drop run onto it), runs within its width / 2 + BAND_MM of the
          drop's tip (the drop's farthest corner outside the item's copper).
          A join no drop answers is missing, so a track's lost drop shows
-         even when a track through the item left extra ones.
-         Item.answered counts the tracks drops answer at any width,
-         Item.into the tracks into the item (joins at any width and
-         grazes, not crossings) and Item.unanswered names the rest
+         even when an older KiCad left a track through the item extra ones.
+         Item.answered counts the joins drops answer at any width,
+         Item.into the ways into the item (joins at any width and
+         grazes, not crossings; a track through it is two) and
+         Item.unanswered names the rest
 
 Ring breakout (dfm_check family `teardrop`): the fab drills within
 +/- drill_wander_mm of the pad centre (JLC 0.075). A ring under
@@ -423,7 +431,8 @@ _LIMITS = ("max_width_mm", "width_ratio", "filter_ratio")
 def _limits(p: dict) -> tuple[float, float, float]:
     """max_width_mm, width_ratio, filter_ratio from p (params_of or a
     config); a value missing, negative or not a number reads as
-    ITEM_PARAMS. Zero stands: KiCad makes no drop under it."""
+    ITEM_PARAMS. Zero stands: a ratio of 0 makes no drop, max_width_mm 0
+    sets no limit (too_wide)."""
     out = []
     for k in _LIMITS:
         v = p.get(k)
@@ -535,13 +544,13 @@ def grazes_on(width: float, chord: float) -> bool:
     return chord < width + 1e-4
 
 
-def _join_band(t, at, cu, chord_shape, ends) -> tuple:
-    """(band, None): the band a drop for track t on this item lies in (see
-    drop in the module docstring); or (None, why) when KiCad 10.0.6 makes
-    it none, or no fillet: "inside" (t wholly in the copper), "crosses"
-    (its centreline crosses the copper off the centre, no end in it: a
-    sliver of a drop), "grazes" (it enters on a chord shorter than its
-    width), None (its centreline never meets the copper: not into the
+def _join_bands(t, at, cu, chord_shape, ends) -> tuple:
+    """(bands, None): the band each drop for track t on this item lies in
+    (see drop in the module docstring), one, or two for a track through
+    it; or (None, why) when KiCad makes it none, or no fillet: "inside"
+    (t wholly in the copper), "crosses" (its centreline crosses the copper
+    off the centre, no end in it: a sliver of a drop), "grazes" (it enters
+    on a chord shorter than its width), None (its centreline never meets the copper: not into the
     item). ends: (x, y) -> the tracks of t's net and layer with an end
     there, keyed by _end_key."""
     a, b = t.shape.coords[0][:2], t.shape.coords[-1][:2]
@@ -551,19 +560,18 @@ def _join_band(t, at, cu, chord_shape, ends) -> tuple:
     if not ins[0] and not ins[1]:
         if t.shape.distance(Point(at)) > t.width / 2.0:
             return None, ("crosses" if t.shape.intersects(cu) else None)
-        outer = (a, b)
+        # KiCad drops on a straight stub to each end, an arc's too
+        mid = t.shape.interpolate(t.shape.project(Point(at))).coords[0][:2]
+        sides = [(LineString([mid, e]), e) for e in (a, b)]
     else:
         inside = a if ins[0] else b
         if grazes_on(t.width, _chord(list(t.shape.coords), chord_shape,
                                      inside)):
             return None, "grazes"
-        outer = (b if ins[0] else a,)
-    band = [(t.shape, t.width / 2.0 + BAND_MM)]
-    for e in outer:
-        for u in _near_ends(ends, e):
-            if u is not t:
-                band.append((u.shape, u.width / 2.0 + BAND_MM))
-    return tuple(band), None
+        sides = [(t.shape, b if ins[0] else a)]
+    return [((shape, t.width / 2.0 + BAND_MM),
+             *_bands(u for u in _near_ends(ends, e) if u is not t))
+            for shape, e in sides], None
 
 
 def _end_key(p) -> tuple[int, int]:
@@ -592,13 +600,13 @@ def _near_ends(ends: dict, p) -> list:
 
 def too_wide(width: float, size: float, limits) -> bool:
     """True when KiCad makes no drop for a track this wide on an item of
-    this smaller copper size: at or over max_width_mm, or width_ratio x or
-    filter_ratio x the size (limits: _limits). See join in the module
-    docstring for the 10.0.6 probe."""
+    this smaller copper size: at or over max_width_mm (0 sets no limit),
+    or width_ratio x or filter_ratio x the size (limits: _limits). See
+    join in the module docstring for the probe."""
     max_w, wr, fr = limits
     eps = 1e-6
-    return width >= max_w - eps or width >= wr * size - eps \
-        or width >= fr * size - eps
+    return (max_w > 0 and width >= max_w - eps) \
+        or width >= wr * size - eps or width >= fr * size - eps
 
 
 def takes_drop(width: float, size: float, p: dict) -> bool:
@@ -723,9 +731,9 @@ def read(pcb, cfg: dict | None = None, area=None) -> Board:
                 if tb[2] < box[0] or tb[0] > box[2] or tb[3] < box[1] \
                         or tb[1] > box[3]:
                     continue
-                band, why = _join_band(t, it.at, cu, chord_shape, ends)
-                if band is not None:
-                    cands.append((t.width, band))
+                bands, why = _join_bands(t, it.at, cu, chord_shape, ends)
+                if bands is not None:
+                    cands.extend((t.width, band) for band in bands)
                 elif why in ("grazes", "crosses"):
                     grazes.append((t.width, why))
             if cands:
@@ -954,8 +962,8 @@ def grow_size(size: float, p: dict, floor: float) -> float | None:
     """#1320: the smallest via size, a whole number of GROW_STEP over size
     and at most GROW_MAX x it, at which a track at the net's floor takes a
     drop with teardrop settings p (takes_drop); None when there is none
-    (max_width_mm at or under the floor, or the ratios want more than
-    GROW_MAX). For a via whose net's floor forbids every width its drop
+    (max_width_mm over 0 and at or under the floor, or the ratios want
+    more than GROW_MAX). For a via whose net's floor forbids every width its drop
     takes (neck_widths empty): a larger via keeps the drop."""
     _, wr, fr = _limits(p)
     k = min(wr, fr)

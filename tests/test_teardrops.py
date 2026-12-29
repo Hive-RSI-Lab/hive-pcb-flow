@@ -195,16 +195,16 @@ def _add_track(s, e, w, net="GND", layer="F.Cu"):
     return fn
 
 
-def test_a_track_through_a_via_is_one_join_and_wants_its_own_drop(tmp_path):
+def test_a_track_through_a_via_is_two_joins_and_wants_two_drops(tmp_path):
     """Via B has one F.Cu track and its drop. A track through it, over its
-    centre with no end in it, is a join of its own (KiCad 10.0.6 drops on
-    it, three times, checked live): the old drop's tip lies on the old
-    track, so the new one lacks a drop."""
+    centre with no end in it, is two joins, one each side (KiCad 10.0.9
+    makes it two drops, test_live_through_max_width_0_and_fit): the old
+    drop's tip lies on the old track, so the new one lacks both."""
     pcb = _edit(_copy(tmp_path, DROPPED),
                 _add_track((11.2, 21.74), (15.2, 21.74), 0.25))
     by = {it.name: it for it in tdl.read(pcb).items}
-    assert by[VIA_B].joins == {"F.Cu": 2} and by[VIA_B].drops == {"F.Cu": 1}
-    assert by[VIA_B].deficit("F.Cu") == 1 and by[VIA_B].missing() == ["F.Cu"]
+    assert by[VIA_B].joins == {"F.Cu": 3} and by[VIA_B].drops == {"F.Cu": 1}
+    assert by[VIA_B].deficit("F.Cu") == 2 and by[VIA_B].missing() == ["F.Cu"]
     # crossing the copper off the centre, no end in it: no join and not
     # into the via (KiCad 10.0.6 made only a sliver of a drop on such a
     # track, probed live), but the ring rule names it: run it into the
@@ -218,6 +218,29 @@ def test_a_track_through_a_via_is_one_join_and_wants_its_own_drop(tmp_path):
     assert b.grazes == {"F.Cu": [(0.25, "crosses")]}
     assert b.into("F.Cu") == 1 and b.unanswered("F.Cu") == []
     assert b.undropped() == ["F.Cu"]
+
+
+def test_a_through_tracks_two_drops_answer_one_side_each():
+    """Each side of a through track has a band of its own: two drops on one
+    side answer one join, a drop on each side both. An arc's band is the
+    straight stub KiCad lays the drop on, not the arc."""
+    from types import SimpleNamespace
+    from shapely.geometry import LineString
+    cu = Point(0, 0).buffer(0.3)
+
+    def bands(*pts):
+        t = SimpleNamespace(shape=LineString(pts), width=0.2)
+        got, why = tdl._join_bands(t, (0, 0), cu, cu, {})
+        assert why is None
+        return got
+    two = bands((-2, 0.05), (2, 0.05))
+    assert len(two) == 2
+    assert tdl._matched(two, [Point(-0.6, 0), Point(-0.7, 0.1)]) == 1
+    assert tdl._matched(two, [Point(-0.6, 0), Point(0.6, 0)]) == 2
+    arc = bands((-1, 1), (-0.4, 0.2), (0, 0), (0.4, 0.2), (1, 1))
+    assert len(arc) == 2 and tdl._in_band(Point(0.5, 0.5), arc[1])
+    # a track with an end in the copper keeps its one band
+    assert len(bands((0, 0), (2, 0))) == 1
 
 
 def test_a_track_grazing_a_via_is_no_join(tmp_path):
@@ -337,13 +360,13 @@ def test_join_band_runs_on_from_the_outer_end():
         return SimpleNamespace(shape=LineString([a, b]), width=w)
 
     def jb(t):
-        return tdl._join_band(t, at, cu, circ, tdl._end_index([t]))
+        return tdl._join_bands(t, at, cu, circ, tdl._end_index([t]))
     at = (0.0, 0.0)
     cu = Point(at).buffer(0.3 + tdl.TOL)
     circ = tdl._kicad_circle(at, 0.3)
     into, on, far = trk((0, 0), (0, 1)), trk((0, 1), (1, 1)), trk((5, 5), (6, 5))
     ends = tdl._end_index([into, on, far])
-    band, why = tdl._join_band(into, at, cu, circ, ends)
+    (band,), why = tdl._join_bands(into, at, cu, circ, ends)
     assert why is None
     assert [(ln, h) for ln, h in band] == [(into.shape, 0.1 + tdl.BAND_MM),
                                           (on.shape, 0.1 + tdl.BAND_MM)]
@@ -354,10 +377,10 @@ def test_join_band_runs_on_from_the_outer_end():
     assert jb(trk((-1, 0.5), (1, 0.5))) == (None, None)
     # an end in the copper 0.285 off the centre: a 0.171 mm chord
     assert jb(trk((0.05, 0.285), (2, 0.285), 0.25)) == (None, "grazes")
-    band, why = jb(trk((0.05, 0.285), (2, 0.285), 0.15))
-    assert band is not None and why is None
-    band, why = jb(trk((-1, 0.05), (1, 0.05)))
-    assert band is not None and why is None
+    bands, why = jb(trk((0.05, 0.285), (2, 0.285), 0.15))
+    assert len(bands) == 1 and why is None
+    bands, why = jb(trk((-1, 0.05), (1, 0.05)))     # through: one a side
+    assert len(bands) == 2 and why is None
 
 
 def test_matched_pairs_each_drop_with_one_join():
@@ -400,10 +423,11 @@ def test_tracks_into_an_item_answered_or_named_per_layer():
                           "B.Cu": [(0.25, "grazes")]},
                   tips={"F.Cu": [Point(0, -1), Point(0.6, -1)]})
     # 0.55 mm is too wide on a 0.6 mm via (filter_ratio 0.9: 0.54), 0.5
-    # is not; under max_width 0 every track is (10.0.6 makes no drop)
+    # is not; max_width 0 sets no limit
     assert it.too_wide(0.55) and not it.too_wide(0.5)
     assert tdl.too_wide(0.5, 0.5, lim)
-    assert tdl.too_wide(0.1, 0.6, (0.0, 1.0, 0.9))
+    assert not tdl.too_wide(0.5, 0.6, (0.0, 1.0, 0.9))
+    assert tdl.too_wide(0.55, 0.6, (0.0, 1.0, 0.9))
     # F.Cu: the too-wide track and one join have a drop each; the
     # crossing is not into it
     assert (it.answered("F.Cu"), it.into("F.Cu")) == (2, 3)
@@ -441,7 +465,9 @@ def test_limits_keep_a_zero_and_read_the_rest_as_the_defaults():
                         "filter_ratio": "0.5"}) == (0.0, 1.0, 0.9)
     assert tdl._limits({"max_width_mm": True, "width_ratio": float("nan"),
                         "filter_ratio": 0.0}) == (2.0, 1.0, 0.0)
-    assert tdl.too_wide(0.01, 0.6, (0.0, 1.0, 0.9))
+    assert not tdl.too_wide(0.53, 0.6, (0.0, 1.0, 0.9))
+    assert tdl.too_wide(0.01, 0.6, (2.0, 0.0, 0.9))
+    assert tdl.too_wide(0.01, 0.6, (2.0, 1.0, 0.0))
     assert not tdl.too_wide(0.53, 0.6, (2.0, 1.0, 0.9))
     assert tdl.too_wide(0.54, 0.6, (2.0, 1.0, 0.9))
 
@@ -630,6 +656,72 @@ def test_live_teardrops_led_count_drc_idempotent(tmp_path):
     assert r2["drops_after"] == 3 and _sha(pcb) == sha
     shrunk = _edit(pcb, _shrink_via_b)
     assert tdl.ring_findings(tdl.read(shrunk), req=True) == []
+
+
+def _foreign_pad(gap: float):
+    """A 0.2 x 0.1 mm +5V pad beside the track into via B, its near edge
+    gap mm off the track's centreline (y 21.74)."""
+    y = round(21.74 + gap + 0.05, 4)
+
+    def fn(text):
+        i = text.rstrip().rindex(")")
+        return text[:i] + (
+            f"\t(footprint \"probe:P\" (layer \"F.Cu\") (uuid \"a3169000-"
+            f"0000-4000-8000-0000000000f1\") (at 12.85 {y}) (attr smd) (pad "
+            f"\"1\" smd rect (at 0 0) (size 0.2 0.1) (layers \"F.Cu\") (net "
+            f"\"+5V\") (uuid \"a3169000-0000-4000-8000-0000000000f2\")))\n"
+        ) + text[i:]
+    return fn
+
+
+def _via_b_max_width_0(text: str) -> str:
+    a = text.rindex("(via", 0, text.index(UUID_B))
+    i = text.index("(max_width", a)
+    assert "(via" not in text[a + 4:i]
+    return text[:i] + re.sub(r"\(max_width [\d.]+\)", "(max_width 0)",
+                             text[i:], count=1)
+
+
+INTO = _add_track((11.2, 21.74), (13.2, 21.74), 0.15)   # ends on via B
+
+
+@pytest.mark.kicad_recorded
+@pytest.mark.parametrize("edits, drops, joins, high", [
+    # a track through the centre: two drops, one each side (10.0.6: three)
+    ([_add_track((11.2, 21.74), (15.2, 21.74), 0.25)], 3, 3, None),
+    # max_width 0 is no limit (10.0.6: no drop)
+    ([_via_b_max_width_0], 1, 1, None),
+    # beside another net's pad: whole, narrowed, left out (10.0.6: whole)
+    ([INTO, _foreign_pad(0.45)], 2, 2, 0.554),
+    ([INTO, _foreign_pad(0.35)], 2, 2, 0.488),
+    ([INTO, _foreign_pad(0.20)], 1, 2, None),
+], ids=["through", "max_width_0", "fit_whole", "fit_narrowed", "fit_none"])
+def test_live_through_max_width_0_and_fit(tmp_path, edits, drops, joins,
+                                          high):
+    """What changed in KiCad after 10.0.6 (ae47c29e, 20cbfb7a), refilled
+    live: via B's drops against the joins read() counts, and the height of
+    the drop on the track in from the left."""
+    import env
+    import kc
+    cli = env.find_kicad_cli()
+    if cli is None:
+        pytest.skip("kicad-cli not found")
+    pcb = _copy(tmp_path, DROPPED, "led.kicad_pcb")
+    for ext in (".kicad_pro", ".kicad_dru"):
+        shutil.copy2(FIX / f"led{ext}", tmp_path / f"led{ext}")
+    for e in edits:
+        _edit(pcb, e)
+    kc.run_drc(cli, pcb, refill=True, save_board=True)
+    b = tdl.read(pcb)
+    it = {i.name: i for i in b.items}[VIA_B]
+    assert it.drops == {"F.Cu": drops} and it.joins == {"F.Cu": joins}
+    assert it.deficit("F.Cu") == joins - drops
+    if high:
+        left = [p for _, _, p in b.drop_zones
+                if p.distance(Point(*it.at)) < 0.01 and p.bounds[0] < 12.7]
+        assert len(left) == 1
+        assert left[0].bounds[3] - left[0].bounds[1] \
+            == pytest.approx(high, abs=0.01)
 
 
 def test_live_add_via_merges_teardrops_onto_a_via_already_there(tmp_path):

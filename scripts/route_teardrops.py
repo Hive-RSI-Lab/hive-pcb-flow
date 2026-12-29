@@ -169,7 +169,7 @@ def run(argv: list[str] | None = None):
             vios.append(checklib.violation(
                 SCRIPT, "warning", None, None, None, [],
                 f"{s['item']}: KiCad made no teardrop on {s['layers']} "
-                "(track too wide for the pad, or no room)", SCRIPT,
+                "(track too wide for the pad, or another net's copper too close)", SCRIPT,
                 kind="teardrop_not_made", item=s["item"]))
     finally:
         shutil.rmtree(stage, ignore_errors=True)

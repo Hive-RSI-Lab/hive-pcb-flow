@@ -5,8 +5,7 @@ route_escape, with a connector to reach. The answers are what the maze does on
 it with the escape left in place (--no-rip-board): completion, DRC errors and
 warnings, and what is still unrouted. They are measured, not goals.
 
-Warning counts move with KiCad (conftest's RECORDED_KICAD is older than the
-10.0.6 these were measured on), so they are compared only on RECORDED; the
+Warning counts move with KiCad, so they are compared only on RECORDED; the
 unconnected and error counts hold on any version. holes_co_located is left out
 everywhere: on the same copper KiCad counts it by the order of the vias in the
 file, and route_finish does not keep that order from run to run. Shuffling one
@@ -30,7 +29,7 @@ import env  # noqa: E402
 import route_finish as rf  # noqa: E402
 
 FIXTURES = REPO / "tests" / "fixtures" / "hdi_maze"
-RECORDED = "10.0.6"
+RECORDED = "10.0.9"
 
 
 def _need_tools():

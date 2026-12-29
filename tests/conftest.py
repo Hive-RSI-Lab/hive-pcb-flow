@@ -17,7 +17,7 @@ import pytest
 
 import _shard
 
-RECORDED_KICAD = (10, 0, 6)
+RECORDED_KICAD = (10, 0, 9)
 # the LCSC models the boards under tests/ use (#1254; _easyeda_offline)
 EASYEDA_PINNED = Path(__file__).resolve().parent / "fixtures" / "easyeda_pinned"
 _STRANDED = pytest.StashKey[tuple]()

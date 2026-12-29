@@ -9,8 +9,8 @@ runs:
     - name: the versions
       shell: bash
       run: |
-        echo "KICAD_VERSION=10.0.6" >> "$GITHUB_ENV"
-        echo "KICAD_SHA256=c05fa6760be64aaf55ff476911ce81272b4efb6241f4d7e2b9fdcdc7efbf5808" >> "$GITHUB_ENV"
+        echo "KICAD_VERSION=10.0.9" >> "$GITHUB_ENV"
+        echo "KICAD_SHA256=3afa0791db860485b4baa4e914d4d0ae335771369d9cc7b234ad3957d0c5fa2b" >> "$GITHUB_ENV"
         echo "FREEROUTING_VERSION=2.2.4" >> "$GITHUB_ENV"
         echo "FREEROUTING_SHA256=f5ed374182900ccc78e473518bbb9f6b869f4a07159495f663a76f52bb10523b" >> "$GITHUB_ENV"
     - uses: astral-sh/setup-uv@v6
