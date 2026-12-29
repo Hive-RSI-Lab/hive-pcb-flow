@@ -975,6 +975,107 @@ def test_eagle_pads_a_c_are_anode_cathode():
     assert cv.board_roles(fp, model) == {"A": "A", "C": "K"}
 
 
+def _quad(reach, pitch, start=0):
+    """32 pads, 8 a side, `reach` mm out, counter-clockwise as seen on screen
+    from the top of the left side, or (start=1) the left of the bottom one."""
+    pads = []
+    for i in range(32):
+        along = ((i % 8) - 3.5) * pitch
+        x, y = [(-reach, along), (along, reach), (reach, -along),
+                (-along, -reach)][(i // 8 + start) % 4]
+        pads.append((str(i + 1), x, y))
+    return pads
+
+
+def _quad_board(reach, pitch, side="top", rot=0.0, long=1.27, wide=0.6):
+    """_quad as KiCad stores it: a pad's angle includes the footprint's turn,
+    and a bottom footprint's pads are mirrored in y."""
+    flip = 1 if side == "top" else -1
+    return cv.Footprint("U1", "SanaUSBasp:My_32A_M", 10.0, 10.0, rot, side, [
+        cv.KPad(n, x, flip * y, wide, long,
+                angle=rot + (90.0 if (int(n) - 1) // 8 % 2 == 0 else 0.0))
+        for n, x, y in _quad(reach, pitch)])
+
+
+@pytest.mark.parametrize("side", ["top", "bottom"])
+@pytest.mark.parametrize("rot", [0.0, 90.0, 180.0])
+def test_a_quad_with_shorter_toes_than_its_model_fits_at_one_turn(side, rot):
+    """eda-crossover-altium U1: a TQFP-32 whose pads sit 0.45 mm inside the
+    model's, more than half its 0.8 mm pitch and less than half their length.
+    It said no_fit, and the package table then turned the part 90 deg wrong."""
+    a = cv.analyse(_quad_board(3.93, 0.8, side, rot), _model(_quad(4.38, 0.8, 1)))
+    assert a["tol_mm"] == 0.4
+    assert (a["verdict"], a.get("corrections")) == ("ok", [270.0])
+
+
+@pytest.mark.parametrize("board", [
+    _quad_board(3.7, 0.8),              # 0.68 mm in: off the end of its pads
+    _quad_board(3.93, 0.65),            # another pitch: the end pins miss
+    _quad_board(3.93, 0.8, wide=1.27, long=0.6),    # pads lying crosswise
+], ids=["reach", "pitch", "crosswise"])
+def test_a_quad_that_misses_its_copper_still_has_no_fit(board):
+    assert cv.analyse(board, _model(_quad(4.38, 0.8, 1)))["verdict"] == "no_fit"
+
+
+def test_a_number_two_pads_share_is_not_landed_by_its_copper():
+    """Their mean is no pad's centre."""
+    fp = _quad_board(3.93, 0.8)
+    fp.pads.append(cv.KPad("1", -3.93, 9.0, 0.6, 1.27, angle=90.0))
+    assert cv.analyse(fp, _model(_quad(4.38, 0.8, 1)))["verdict"] == "no_fit"
+
+
+# eda-crossover-altium D1: the board's pad 1 is the anode, and the model's pad 1
+# is the pin LCSC names C (C545380, BZV55B3V6, SOD-80).
+AC_PADS, AC_MODEL = [("1", -1.45, 0), ("2", 1.45, 0)], [("1", -1.765, 0), ("2", 1.765, 0)]
+
+
+def _named(pads, names, **kw):
+    fp = _kfp("D1", pads, name="SanaUSBasp:RESC3216X70N", **kw)
+    for pad, name in zip(fp.pads, names):
+        pad.function = name
+    return fp
+
+
+def test_a_diode_model_with_pins_a_and_c_lands_c_on_the_boards_k():
+    """The number fit put it on backwards with verdict ok."""
+    model = _model(AC_MODEL, {"2": "A", "1": "C"}, "SOD-80_L3.5-W1.5-RD")
+    assert cv.model_roles(model) == {"1": "K", "2": "A"}
+    fp = _named(AC_PADS, ("A", "K"))
+    a = cv.analyse(fp, model)
+    assert a["verdict"] == "ok" and a["basis"] == "pin role (K/A, +/-)"
+    assert (a["corrections"], a["number_corrections"]) == ([180.0], [0.0])
+    fp.side = "bottom"
+    bad = cv.check_part(fp, model, {"x": 10.0, "y": 10.0, "rot": 180.0})
+    assert bad["verdict"] == "wrong_polarity" and bad["expected_rot"] == [0.0]
+    assert cv.check_part(fp, model, {"x": 10.0, "y": 10.0, "rot": 0.0})["verdict"] == "ok"
+
+
+def test_a_diode_symbol_with_pins_a_and_c_reads_the_same_way():
+    """The other side: a symbol made from an EasyEDA part names its pins A, C."""
+    model = _model(AC_MODEL, {"1": "K", "2": "A"}, "SOD-80_L3.5-W1.5-RD")
+    a = cv.analyse(_named(AC_PADS, ("A", "C")), model)
+    assert a["corrections"] == [180.0] and a["basis"].startswith("pin role")
+    assert cv.analyse(_named(AC_PADS, ("C", "A")), model)["corrections"] == [0.0]
+
+
+@pytest.mark.parametrize("names", [
+    {"1": "B", "2": "C", "3": "E"},        # a transistor's collector
+    {"1": "A", "2": "B", "3": "C"},        # a changeover switch
+    {"1": "A", "2": "NC", "3": "C"},       # three named pins: the numbers decide
+    {"1": "C", "2": "C"},
+])
+def test_a_c_beside_anything_but_one_a_is_no_cathode(names):
+    assert "K" not in cv.pin_roles(names).values()
+
+
+def test_a_polar_part_matched_by_number_says_so():
+    """One end named on both sides can't say which way round."""
+    model = _model(AC_MODEL, {"1": "1", "2": "A"}, "SOD-80_L3.5-W1.5-RD")
+    a = cv.analyse(_named(AC_PADS, ("K", "A")), model)
+    assert a["corrections"] == [0.0]
+    assert a["basis"] == "pad number (no K/A or +/- names on both sides)"
+
+
 def test_eagle_p1_pads_match_model_numbers():
     pads = [("1", -0.85, 0.7), ("2", 0.85, 0.7), ("3", 0.85, -0.7), ("4", -0.85, -0.7)]
     fp = _kfp("Y1", [("P" + n, x, y) for n, x, y in pads])
