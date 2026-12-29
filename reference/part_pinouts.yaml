@@ -25,6 +25,9 @@
 # verified: true means the cites passed --verify and a reader checked the
 # package column. A row not verified only records its parts as not judged.
 #
+# check_current and check_converter read the verified rows too: a part whose
+# pads carry no pin names in the board file gets its names from its row here.
+#
 # Seeded from the parts on the 26 boards and the corpus that have no stock
 # symbol in their package (#1135).
 
@@ -485,6 +488,24 @@ parts:
         FSPIWP, MTDI IO6 20 I/O/T GPIO6, FSPICLK, MTCK IO7 21 I/O/T GPIO7, FSPID,
         MTDO IO8 22 I/O/T GPIO8 IO9 23 I/O/T GPIO9 IO18 26 I/O/T GPIO18, USB_D- IO19
         27 I/O/T GPIO19, USB_D+ RXD0 30 I/O/T GPIO20, U0RXD TXD0 31'
+      fields: [pins]
+    verified: true
+  - part: TPS61023 (6-pin SOT-563, DRL)
+    match: TPS61023(?!\d)
+    footprint: SOT-?563|DRL
+    pins: {'1': FB, '2': EN, '3': VIN, '4': GND, '5': SW, '6': VOUT}
+    source: TI TPS61023 datasheet SLVSF14B, Pin Functions, DRL package
+    cite:
+    - doc: tps61023.pdf
+      sha256: d0c75598927adf6191d5ba400cc44f96ff6e7b51aa7be79d0170ea8381609f7a
+      page: 3
+      table: Pin Functions
+      quote: "1 FB I Voltage feedback of adjustable output voltage\n2 EN I Enable logic\
+        \ input. Logic high voltage enables the device. Logic low voltage disables the\n\
+        device and turns it into shutdown mode.\n3 VIN I IC power supply input\n4 GND\
+        \ PWR Ground pin of the IC\n5 SW PWR The switch pin of the converter. It is connected\
+        \ to the drain of the internal low-side power\nMOSFET and the source of the internal\
+        \ high-side power MOSFET.\n6 VOUT PWR Boost converter output"
       fields: [pins]
     verified: true
   - {part: Raspberry Pi Pico (module), match: Pico$|RaspberryPi_Pico, footprint: Pico,

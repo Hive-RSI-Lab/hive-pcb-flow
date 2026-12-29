@@ -37,7 +37,14 @@ judged, with both readings. An IC whose ground pins (GND, AGND, PGND) are all
 on a net that isn't board ground is an inverter: its FB is referred to its
 negative output, so its divider sets no rail voltage and its nets get none
 (#1458). A converter whose input has none of the three is not judged and
-names the input pin's net. Then:
+names the input pin's net.
+
+Which way a converter runs is read from the board: a diode from the switch
+node, or the IC's output pin, on a rail above the inductor's makes it a boost;
+else it is a buck. An IC whose pads carry no pin names in the board file takes
+them from its verified reference/part_pinouts.yaml row for that footprint.
+With no row either, and a boost block at the higher rail but no buck block at
+the lower one, it is not judged (check_current._maybe_boost). Then:
 
   buck   dI = (Vin - Vout) * Vout / (Vin * fsw * L)        TI SLVA477C eq. 1, 2
          Ipeak = Iout + dI / 2                             SLVA477C eq. 4
@@ -851,6 +858,11 @@ def judge(bg: geom.BoardGeom, cons: dict | None, rows: list[dict],
                         f"the load {_fmt(iout)} is over the {_fmt(cap)} its "
                         f"switch limit allows ({why}; {cite})",
                         iout_a=iout, iout_max_a=checklib.rnd(cap, 4))
+            else:
+                missing.append(f"{row['mpn']}'s row in reference/converter_"
+                               f"limits.yaml has no minimum current limit, so "
+                               f"the load can't be judged against what the "
+                               f"switch allows")
             floor = row.get("isat_floor") or {}
             lim = (vl if floor.get("limit") == "valley" else pk)
             lim_a = lim.get("min") if floor else pk.get("typ")

@@ -409,6 +409,74 @@ def test_subscript_pin_names_read_a_synchronous_boost(tmp_path_factory, fns):
     assert viols == [] and nj == [] and recs[0]["topology"] == "boost"
 
 
+def _unnamed_boost(tmp_path_factory, name, footprint, value="TPS61023DRLR"):
+    """PCB-0021-A's U2: TPS61023 pads 1 FB, 2 EN, 3 VIN, 4 GND, 5 SW, 6 VOUT
+    with no pin names in the board file, 1 uH from IN to /SW."""
+    ic = _rpart("U2", 10, [("/FB", ""), ("/EN", ""), ("IN", ""), ("GND", ""),
+                           ("/SW", ""), ("OUT", "")], value)
+    return _board(tmp_path_factory, name,
+                  ic.replace('"t:U"', f'"{footprint}"')
+                  + _rpart("L1", 30, [("IN", ""), ("/SW", "")], "1uH"))
+
+
+def test_unnamed_pads_read_a_boost_from_the_datasheet_pin_table(
+        tmp_path_factory):
+    # PCB-0021-A was judged as a buck from 5.25 V to 4.4 V. As a boost:
+    # D = 1 - 4.4 / 5.25 = 0.1619, dI = 4.4 * 0.1619 / (1 uH * 1 MHz) =
+    # 0.7124 A, ceiling (2.7 + 0.3562) * 4.4 / 5.25 = 2.5614 A.
+    bg = _unnamed_boost(tmp_path_factory, "nonames",
+                        "aiee:SOT-563_L1.6-W1.2-P0.50-LS1.6-BR")
+    cons = _cons(vin=4.4, vout=5.25, iout=1.3, topology="boost",
+                 fsw_khz=1000, inductor_isat_a=5.0)
+    viols, recs, nj = cv.judge(bg, cons, TABLE)
+    assert viols == [] and nj == []
+    assert recs[0]["topology"] == "boost" and recs[0]["ic"] == "U2"
+    assert recs[0]["ripple_a"] == pytest.approx(0.7124, abs=1e-4)
+    assert recs[0]["iout_max_a"] == pytest.approx(2.5614, abs=1e-4)
+    # Planted: 3 A is over that ceiling.
+    cons["power"][0]["current_a"] = 3.0
+    viols, recs, nj = cv.judge(bg, cons, TABLE)
+    assert [v["kind"] for v in viols] == ["converter_overload"]
+
+
+@pytest.mark.parametrize("footprint, value", [
+    ("t:WSON-8", "TPS61023DRLR"),          # another package: not its table
+    ("aiee:SOT-563_L1.6", "XYZ1234"),      # a part with no row
+])
+def test_unnamed_boost_with_no_pin_table_is_not_called_a_buck(
+        tmp_path_factory, footprint, value):
+    bg = _unnamed_boost(tmp_path_factory, "notable", footprint, value)
+    cons = _cons(vin=4.4, vout=5.25, topology="boost", fsw_khz=1000)
+    viols, recs, nj = cv.judge(bg, cons, TABLE)
+    assert viols == [] and recs == []
+    assert any("can't tell a boost from 4.4 V from a buck" in n for n in nj)
+    # Quiet twin: a buck block at the lower rail says which way it runs.
+    cons["blocks"] = [{"topology": "buck", "operating_point": {
+        "vin_v": 5.25, "vout_v": 4.4, "fsw_khz": 1000}}] + cons["blocks"]
+    _, recs, nj = cv.judge(bg, cons, TABLE)
+    assert [r["topology"] for r in recs] == ["buck"], nj
+
+
+def test_limits_row_with_no_minimum_says_the_load_is_not_judged(
+        tmp_path_factory):
+    # The LMR16006's sheet gives its peak limit as 1.2 A typical, 1.7 A max.
+    bg = _board(tmp_path_factory, "lmr16006",
+                _rpart("U1", 10, [("IN", "VIN"), ("/SW", "SW"), ("GND", "GND")],
+                       "LMR16006XDDCR")
+                + _rpart("L1", 20, [("/SW", ""), ("OUT", "")], "47uH"))
+    cons = _cons(vin=26, vout=4.94, iout=0.1, vin_max_v=28, fsw_khz=700,
+                 inductor_isat_a=1.4)
+    viols, recs, nj = cv.judge(bg, cons, TABLE)
+    assert viols == [] and "iout_max_a" not in recs[0]
+    assert recs[0]["ton_min_s"] == pytest.approx(80e-9)
+    assert any("LMR16006's row in reference/converter_limits.yaml has no "
+               "minimum current limit" in n for n in nj)
+    # Planted: a 1.0 A inductor is under the 1.2 A typical limit.
+    cons["blocks"][0]["operating_point"]["inductor_isat_a"] = 1.0
+    viols, _, _ = cv.judge(bg, cons, TABLE)
+    assert [v["kind"] for v in viols] == ["converter_isat_below_limit"]
+
+
 def test_unmarked_drops_nested_markup_and_keeps_plain_names():
     un = cv.cc.unmarked
     assert un("~{V_{OUT}}") == "VOUT" and un("V_{IN}") == "VIN"
