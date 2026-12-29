@@ -224,7 +224,8 @@ def test_golden_quiet_twin():
 
 NEW_ROWS = ("TLV62569DBV/TLV62569PDDC", "TLV62569DRL/TLV62569PDRL", "TPS629203",
             "TPS62A01/TPS62A01A", "SY7208C", "LM5158", "LM51581", "LMR54406",
-            "TLV61070A", "LMR38010", "SY8301", "SY7200A")
+            "TLV61070A", "LMR38010", "SY8301", "SY7200A", "SCT2A25",
+            "TPS563201", "LM5164", "TPS61040")
 
 
 def test_new_rows_are_verified_and_cite_a_hashed_datasheet():
@@ -232,7 +233,117 @@ def test_new_rows_are_verified_and_cite_a_hashed_datasheet():
     for mpn in NEW_ROWS:
         r = by[mpn]
         assert r["verified"] is True and "sha256" in r["source"], mpn
-        assert r.get("peak_limit_a") or r.get("valley_limit_a"), mpn
+        assert r.get("peak_limit_a") or r.get("valley_limit_a") \
+            or r.get("load_limit_a"), mpn
+
+
+def test_a_load_limit_states_the_circuit_it_was_measured_in():
+    rows = [r for r in TABLE if r.get("load_limit_a")]
+    assert rows
+    for r in rows:
+        assert set(r["load_limit_at"]) == {"vin_v", "vout_v", "L_h", "fsw_hz"}
+        assert not r.get("peak_limit_a") and not r.get("valley_limit_a")
+
+
+def test_tps563201_dc_limit_moves_with_the_ripple(tmp_path_factory):
+    # SLVSD90B p. 6 states 3.3 A min of load at 12 V to 1.05 V, 1.5 uH, 580
+    # kHz: dI = 10.95 * 1.05 / (12 * 580e3 * 1.5e-6) = 1.1013 A. Here 12 V to
+    # 3.3 V, 4.7 uH: dI = 8.7 * 3.3 / (12 * 580e3 * 4.7e-6) = 0.8777 A.
+    # 3.3 - 1.1013/2 + 0.8777/2 = 3.1882 A.
+    bg = _buck(tmp_path_factory, "tps563201", ic="TPS563201DDCR")
+    over = _cons(vin=12, iout=3.25, inductor_isat_a=6.0, vin_max_v=12)
+    viols, recs, nj = cv.judge(bg, over, TABLE)
+    hit, = _kinds(viols, "converter_overload")
+    assert hit["iout_max_a"] == pytest.approx(3.1882, abs=1e-3)
+    assert "DC limit 3.3 A min" in hit["msg"]
+    assert recs[0]["limits_row"] == "TPS563201"
+    quiet = _cons(vin=12, iout=3.1, inductor_isat_a=6.0, vin_max_v=12)
+    viols, recs, nj = cv.judge(bg, quiet, TABLE)
+    assert _kinds(viols, "converter_overload") == [] and nj == []
+
+
+def test_sct2a25_isat_under_its_typical_limit_and_quiet_twin(tmp_path_factory):
+    bg = _buck(tmp_path_factory, "sct2a25", ic="SCT2A25STER", henries="68uH")
+    kw = dict(vin=57, vout=12, iout=2.0, fsw_khz=300, vin_max_v=57)
+    viols, recs, nj = cv.judge(bg, _cons(inductor_isat_a=3.6, **kw), TABLE)
+    hit, = viols
+    assert hit["kind"] == "converter_isat_below_limit" and hit["limit_a"] == 4.0
+    # dI = 45 * 12 / (57 * 300e3 * 68e-6) = 0.4644 A; 3.3 - 0.2322 = 3.0678 A
+    assert recs[0]["iout_max_a"] == pytest.approx(3.0678, abs=1e-3)
+    viols, recs, nj = cv.judge(bg, _cons(inductor_isat_a=4.5, **kw), TABLE)
+    assert viols == [] and nj == []
+
+
+def _lm5164(tmp_path_factory, name, cap_to="/SW", extra=""):
+    """U1 bucks IN to OUT with its bootstrap pin on /BST and C9 from /BST to
+    `cap_to`. The pads carry no pin names."""
+    return _board(tmp_path_factory, name,
+                  _rpart("U1", 10, [("IN", ""), ("/SW", ""), ("GND", ""),
+                                    ("/BST", "")], "LM5164")
+                  + _rpart("L1", 20, [("/SW", ""), ("OUT", "")], "22uH")
+                  + _rpart("C9", 30, [("/BST", ""), (cap_to, "")], "2.2nF")
+                  + extra)
+
+
+def _lm5164_cons(iout=0.65):
+    c = _cons(vin=45, vout=5, iout=iout, fsw_khz=400, inductor_isat_a=2.0,
+              vin_max_v=45)
+    c["voltages"].append({"net": "/BST", "voltage": 50})
+    return c
+
+
+@pytest.mark.parametrize("cinj", [True, False])
+def test_unnamed_lm5164_finds_its_fb_pad_in_the_pin_table(
+        tmp_path_factory, cinj):
+    # PCB-0018-A's U201: 31.6k over 10k on pad 5, no pin names on the board.
+    # C5 from /FB to an RC on the switch node is recorded as an injection.
+    # Without it dI 0.5051 A in 2 x 10 uF ceramics leaves far under 20 mV.
+    body = (_chip("U1", 10, ["GND", "IN", "IN", "/RON", "/FB", "/PG", "/BST",
+                             "/SW"], "LM5164", "aiee:SO-8_L4.9-W3.9")
+            + _rpart("L1", 20, [("/SW", ""), ("OUT", "")], "22uH")
+            + _chip("C9", 25, ["/BST", "/SW"], "2.2nF", C0603)
+            + _chip("R1", 30, ["OUT", "/FB"], "31.6k", R0603)
+            + _chip("R2", 35, ["/FB", "GND"], "10k", R0603)
+            + "".join(_chip(r, 40 + 5 * i, n, v, f)
+                      for i, (r, n, v, f) in enumerate(CER))
+            + (_chip("C5", 55, ["/INJ", "/FB"], "100nF", C0603) if cinj else ""))
+    viols, recs, nj = cv.judge(_board(tmp_path_factory, "lm5164fb", body),
+                               _lm5164_cons(), TABLE)
+    fb = recs[0]["fb_ripple"]
+    assert fb["fb"] == "/FB" and nj == []
+    assert fb.get("injection") == (["C5"] if cinj else None)
+    assert [v["kind"] for v in viols] == (
+        [] if cinj else ["converter_fb_ripple_low"])
+
+
+def test_a_declared_bootstrap_net_is_no_input_rail(tmp_path_factory):
+    # dI = 40 * 5 / (45 * 400e3 * 22e-6) = 0.5051 A; 1.25 - 0.2525 = 0.9975 A
+    bg = _lm5164(tmp_path_factory, "bst")
+    viols, recs, nj = cv.judge(bg, _lm5164_cons(), TABLE)
+    assert viols == [] and recs[0]["vin_net"] == "IN"
+    assert recs[0]["iout_max_a"] == pytest.approx(0.9975, abs=1e-3)
+    line, = nj
+    assert "no pin names" in line
+    viols, recs, nj = cv.judge(bg, _lm5164_cons(iout=1.0), TABLE)
+    assert [v["kind"] for v in viols] == ["converter_overload"]
+
+
+@pytest.mark.parametrize("name, kw", [
+    ("bst_gnd", {"cap_to": "GND"}),
+    ("bst_fed", {"extra": _rpart("R9", 40, [("/BST", ""), ("X", "")], "1k")})])
+def test_a_second_rail_that_is_no_bootstrap_still_stops_the_read(
+        tmp_path_factory, name, kw):
+    # Its capacitor goes to ground, or something else feeds it.
+    viols, recs, nj = cv.judge(_lm5164(tmp_path_factory, name, **kw),
+                               _lm5164_cons(), TABLE)
+    assert recs == [] and "2 declared rails above OUT" in nj[0]
+
+
+def test_tps61040_ceiling(tmp_path_factory):
+    row, = [r for r in TABLE if re.search(r["match"], "TPS61040DBVR")]
+    cap, why, _ = cv._ceiling(row, "boost", 0.1326, 1 - 5 / 12, "x")
+    # (0.35 - 0.0663) * 5/12 = 0.1182 A
+    assert cap == pytest.approx(0.1182, abs=1e-3) and "(1 - D)" in why
 
 
 def test_tps629203_overload_and_quiet_twin(tmp_path_factory):

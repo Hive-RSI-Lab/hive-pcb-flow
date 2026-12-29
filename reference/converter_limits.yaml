@@ -7,6 +7,10 @@
 #   (case-insensitive).
 # peak_limit_a: the high-side (switch) peak current limit, {min, typ, max}.
 # valley_limit_a: the low-side valley current limit, {min, typ, max}.
+# load_limit_a: the DC output current a valley-limited buck folds back at,
+#   {min, typ, max}, when the datasheet states that and no valley current.
+#   load_limit_at is the condition it is stated at, {vin_v, vout_v, L_h,
+#   fsw_hz}: half the ripple there comes off, half the board's goes on.
 # isat_floor: the current the datasheet says the inductor's saturation
 #   rating must not be below, {limit: peak|valley, quote}. With no
 #   isat_floor, check_converter still warns below the peak limit's typical,
@@ -300,6 +304,75 @@ regulators:
       current", KIND being "relative to the maximum output current"; "Using a
       rating near 1.6 A will enable the LMR16006 to current limit without
       saturating the inductor".
+    verified: true
+  - match: '^SCT2A25(?!\d)'
+    mpn: SCT2A25
+    peak_limit_a: {min: 3.3, typ: 4.0, max: 4.7}
+    iout_rated_a: 2.0
+    ripple_band: {lo: 0.20, hi: 0.40, of: rated}
+    source: >-
+      SCT (Silicon Content Technology) SCT2A25 datasheet Rev. 1.0 (sha256
+      872dbb03254ed9436a789be07c4d313a130fbb8962a55f799e0fd162595a657e; the
+      copy LCSC serves for C5124114). p. 4: "ILIM HS MOSFET current limit
+      TJ=-40C~125C 3.3 4 4.7 A". p. 1: "2A Continuous Output Current". p. 10:
+      "the inductor peak-to-peak ripple current to be approximately 20%~40%
+      of the maximum output current". p. 11: "The most conservative approach
+      is to choose an inductor with a saturation current rating greater than
+      4A", so advice and no isat_floor. It states a minimum off-time only, so
+      no ton_min_s. Constant on-time with "integrated loop compensation" (p.
+      1) and no ripple asked for at FB, so no control: cot.
+    verified: true
+  - match: '^TPS563201(?!\d)'
+    mpn: TPS563201
+    load_limit_a: {min: 3.3, typ: 4.2, max: 5.1}
+    load_limit_at: {vin_v: 12.0, vout_v: 1.05, L_h: 1.5e-6, fsw_hz: 580.0e+3}
+    iout_rated_a: 3.0
+    source: >-
+      TI TPS563201/TPS563208 datasheet SLVSD90B, revised September 2024
+      (sha256 b418d7ec38920182856d88dd992220ff5cfdf05a86349915a0774c8c05c9ce80,
+      https://www.ti.com/lit/ds/symlink/tps563201.pdf). p. 6 (VIN = 12 V):
+      "Iocl Current limit DC current, VOUT = 1.05 V, L1 = 1.5 uH 3.3 4.2 5.1
+      A", "Fsw Switching frequency 580 kHz" (typ). p. 11: "a cycle-by-cycle
+      valley detect control circuit" and "The load current is higher than the
+      over-current threshold by one half of the peak-to-peak inductor ripple
+      current". It states no peak limit and a minimum off-time only, so no
+      peak_limit_a and no ton_min_s. p. 10: D-CAP2 is "stable even with
+      virtually no ripple at the output", so no control: cot.
+    verified: true
+  - match: '^LM5164(?!\d)'
+    mpn: LM5164
+    peak_limit_a: {min: 1.25, typ: 1.5, max: 1.75}
+    valley_limit_a: {min: 0.95, typ: 1.2, max: 1.4}
+    ton_min_s: {value: 50.0e-9, kind: max}
+    iout_rated_a: 1.0
+    ripple_band: {lo: 0.30, hi: 0.50, of: rated}
+    control: cot
+    fb_ripple_min_mv: 20
+    source: >-
+      TI LM5164 datasheet SNVSAU4D, revised February 2026 (sha256
+      cce03619fbe13951eea47458cd45e140361637d8fef32ae143b82b16d597e32d,
+      https://www.ti.com/lit/ds/symlink/lm5164.pdf). p. 6: "IPEAK1 Peak
+      current limit threshold (HS) 1.25 1.5 1.75 A", "IVALLEY Valley current
+      limit threshold 0.95 1.2 1.4 A". p. 12: "Select RRON for a minimum
+      on-time (at maximum VIN) greater than 50ns for proper operation". p. 1:
+      "delivers up to 1A of output current". p. 18: "the inductor ripple
+      current, dIL, is between 30% and 50% of the rated load current at
+      nominal input voltage" and "make sure the saturation current of the inductor is
+      well above the current limit setting": the typical limit is judged, so
+      no isat_floor. p. 10: "The minimum recommended ripple voltage is 20mV"
+      at FB. fsw is set by RON (converter_fsw.yaml's rt row).
+    verified: true
+  - match: '^TPS61040(?!\d)'
+    mpn: TPS61040
+    peak_limit_a: {min: 0.35, typ: 0.4, max: 0.45}
+    source: >-
+      TI TPS61040/TPS61041 datasheet SLVS413L, revised August 2026 (sha256
+      279330d35424cc3bba166755f52de918d296eec19b290ad0f1e19e9161d3b11e,
+      https://www.ti.com/lit/ds/symlink/tps61040.pdf). p. 5: "ILIM MOSFET
+      current limit TPS61040 350 400 450 mA" (TA = -40C to 85C). p. 12: "the
+      selected inductor must have a saturation current that meets the maximum
+      peak current of the converter". A boost that runs each pulse to this
+      limit (PFM, p. 11), so its load ceiling is read at the block's fsw.
     verified: true
 # No row: DRV8662 (TI SLOS709C, sha256 c47fbf59...). Its boost current limit
 # is set by the REXT resistor, so a row would need REXT read off the board.

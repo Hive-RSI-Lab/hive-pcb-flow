@@ -508,6 +508,43 @@ parts:
         \ high-side power MOSFET.\n6 VOUT PWR Boost converter output"
       fields: [pins]
     verified: true
+  - part: LM5164 (8-pin SO PowerPAD, DDA)
+    match: LM5164(?!\d)
+    footprint: SO-?8|SOIC-?8|DDA
+    pins:
+      '1': GND
+      '2': VIN
+      '3': EN/UVLO
+      '4': RON
+      '5': FB
+      '6': PGOOD
+      '7': BST
+      '8': SW
+    source: TI LM5164 datasheet SNVSAU4D (February 2026), Table 4-1 Pin Functions, DDA package;
+      the exposed pad (9 on the boards) has no number there
+    cite:
+    - doc: lm5164.pdf
+      sha256: cce03619fbe13951eea47458cd45e140361637d8fef32ae143b82b16d597e32d
+      page: 3
+      table: Table 4-1
+      quote: "1 GND G Ground connection for internal circuits\n2 VIN P/I Regulator supply\
+        \ input pin to high-side power MOSFET and internal bias regulator. Connect directly\
+        \ \nto the input supply of the buck converter with short, low impedance paths.\n\
+        3 EN/UVLO I\nPrecision enable and undervoltage lockout (UVLO) programming pin. If\
+        \ the EN/UVLO voltage is \nbelow 1.1V, the converter is in shutdown mode with all\
+        \ functions disabled. If the UVLO voltage is \ngreater than 1.1V and below 1.5V,\
+        \ the converter is in standby mode with the internal VCC regulator \noperational\
+        \ and no switching. If the EN/UVLO voltage is above 1.5V, the start-up sequence\
+        \ begins.\n4 RON I On-time programming pin. A resistor between this pin and GND\
+        \ sets the buck switch on-time.\n5 FB I Feedback input of voltage regulation comparator\n\
+        6 PGOOD O Power good indicator. This pin is an open-drain output pin. Connect to\
+        \ a source voltage through an \nexternal pullup resistor between 10kΩ to 100kΩ.\n\
+        7 BST P/I Bootstrap gate-drive supply. Required to connect a high-quality 2.2nF\
+        \ 50V X7R ceramic capacitor \nbetween BST and SW to bias the internal high-side\
+        \ gate driver.\n8 SW P"
+      fields:
+      - pins
+    verified: true
   - {part: Raspberry Pi Pico (module), match: Pico$|RaspberryPi_Pico, footprint: Pico,
     stock: 'MCU_Module:RaspberryPi_Pico', source: 'KiCad stock symbol MCU_Module:RaspberryPi_Pico
       (Pico datasheet section 2.1 pinout)', verified: true}
