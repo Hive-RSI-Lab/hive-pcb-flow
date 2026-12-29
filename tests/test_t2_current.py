@@ -3856,20 +3856,24 @@ def test_boost_input_cap_reads_the_inductor_triangle(tmp_path_factory, sync):
     assert term["inputs"]["fsw_source"] == "boost block fsw_khz"
 
 
-@pytest.mark.parametrize("mpn,pin,ohms,fsw,eqn", [
+@pytest.mark.parametrize("mpn,pin,ohms,end,fsw,eqn", [
     # SLVSDP8 eq. 8, the sheet's own pair is 242 kohm for 400 kHz (eq. 27)
-    ("TPS54560BDDAR", "RT/CLK", "242k", 401.2e3, "8.6846e+10 / (R + 0)^0.991"),
+    ("TPS54560BDDAR", "RT/CLK", "242k", "GND", 401.2e3, "8.6846e+10 / (R + 0)^0.991"),
     # SNVSAU4D eq. 1: 5 V * 2500 / 50 kohm = 250 kHz
-    ("LM5164DDAR", "RON", "50k", 250e3, "2.5e+09 * Vout / (R + 0)")])
+    ("LM5164DDAR", "RON", "50k", "GND", 250e3, "2.5e+09 * Vout / (R + 0)"),
+    # SNVS783K eq. 1, the resistor to VIN: 5 V / (9e-11 * 100 kohm)
+    ("LM5017MRX/NOPB", "RON", "100k", "IN", 555.6e3,
+     "1.1111e+10 * Vout / (R + 0)")])
 def test_a_buck_whose_resistor_equation_has_a_power_or_vout(
-        tmp_path_factory, mpn, pin, ohms, fsw, eqn):
+        tmp_path_factory, mpn, pin, ohms, end, fsw, eqn):
     """The TPS54560B's equation raises the resistor to 0.991, and the LM5164
-    is constant on-time: its frequency goes with the output voltage too."""
-    bg = _board(tmp_path_factory, f"rt{mpn}", _cap_tap("22uF")
+    and LM5017 are constant on-time: their frequency goes with the output
+    voltage too."""
+    bg = _board(tmp_path_factory, f"rt{mpn[:6]}", _cap_tap("22uF")
                 + _rpart("U9", 30, [("IN", "VIN"), ("/SW", "SW"), ("/RT", pin),
                                     ("GND", "GND")], mpn)
                 + _rpart("L9", 36, [("PWR", ""), ("/SW", "")], "10uH")
-                + _rpart("R9", 40, [("/RT", ""), ("GND", "")], ohms))
+                + _rpart("R9", 40, [("/RT", ""), (end, "")], ohms))
     rip = check_current.cap_ripple(bg, "PWR", ["C2"], {
         "voltages": [{"net": "IN", "voltage": 24}, {"net": "PWR", "voltage": 5},
                      {"net": "GND", "voltage": 0}]})
@@ -3878,6 +3882,36 @@ def test_a_buck_whose_resistor_equation_has_a_power_or_vout(
     assert f"fsw = {eqn} (TI S" in term["inputs"]["fsw_source"]
     assert rip["amps"] == pytest.approx(
         5 * (1 - 5 / 24) / (10e-6 * fsw) / 12 ** 0.5, rel=1e-3)
+
+
+@pytest.mark.parametrize("name,khz,want", [
+    ("", 600, (600e3, "buck block fsw_khz")),
+    ("", None, "its pads have no names in the board file"),
+    ("RT", 600, "isn't one fitted resistor to ground")])
+def test_a_resistor_row_on_a_chip_with_no_pin_names(
+        tmp_path_factory, name, khz, want):
+    """PCB-0022-A's TPS54360 has no pin names in its board file, so its row
+    can't find the RT resistor: the declared 600 kHz still counts. With names,
+    a missing resistor is a gap whatever is declared."""
+    bg = _board(tmp_path_factory, f"noname{name}{khz}", _cap_tap("22uF")
+                + _rpart("U9", 30, [("IN", ""), ("/SW", ""), ("/RT", name),
+                                    ("GND", "")], "TPS54360DDAR"))
+    op = {"vout_v": 5.3, **({"fsw_khz": khz} if khz else {})}
+    got = check_current._known_fsw(
+        bg, "U9", 5.3, [{"topology": "buck", "operating_point": op}], "buck")
+    assert want in got if isinstance(want, str) else got == want
+
+
+def test_an_on_time_resistor_on_the_wrong_net_gives_no_frequency(
+        tmp_path_factory):
+    """The LM5017's resistor goes to VIN: one to ground sets nothing."""
+    bg = _board(tmp_path_factory, "ronGND", _cap_tap("22uF")
+                + _rpart("U9", 30, [("IN", "VIN"), ("/SW", "SW"),
+                                    ("/RT", "RON"), ("GND", "RTN")], "LM5017MR")
+                + _rpart("R9", 40, [("/RT", ""), ("GND", "")], "100k"))
+    row = check_current._fsw_row(bg, "U9", check_current.fsw_rows())
+    got = check_current.row_fsw(bg, "U9", row, 5.0)
+    assert "isn't one fitted resistor to VIN (parts on it: R9)" in got
 
 
 @pytest.mark.parametrize("sync", [False, True])

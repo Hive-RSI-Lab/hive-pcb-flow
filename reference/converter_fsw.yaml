@@ -11,8 +11,9 @@
 # used only inside its range_hz (check_current.row_fsw). `exp` is the power on
 # (R + offset_ohm) where the sheet prints one, else 1. `times_vout: true` is a
 # constant on-time part, whose frequency is also proportional to its output
-# voltage. A part synchronised to an outside clock runs at that clock instead,
-# which no row knows.
+# voltage. `to: VIN` is a part whose resistor goes to the net of that pin of
+# the IC and not to ground. A part synchronised to an outside clock runs at
+# that clock instead, which no row knows.
 regulators:
   - match: '^SCT2A25(?!\d)'
     fsw_hz: 300000
@@ -170,4 +171,53 @@ regulators:
       150 173 kHz"; p. 1, "150-kHz fixed-frequency internal oscillator". URL
       https://www.ti.com/lit/ds/symlink/lm2596.pdf sha256
       2eec90879908cf711b84d4f0c5d534c3cd12c576d25254b7019247435af4ab0f
+    verified: true
+  - match: '^AP64350(?!\d)'
+    rt: {pin: RT, k: 1.0e+11, offset_ohm: 0, range_hz: [100000, 2200000]}
+    source: >-
+      Diodes DS41976 Rev. 5-2 p. 13, Eq. 7, "RT[kohm] = 100000 / fsw[kHz]", "a
+      resistor is placed between the RT/CLK pin to ground and sets the switching
+      frequency over a wide range from 100kHz to 2.2MHz"; p. 5, "RT = 200kohm
+      (+/-1%) 450 500 550 kHz". URL
+      https://www.diodes.com/assets/Datasheets/AP64350.pdf sha256
+      bb9aa134375fc5b87433141e477aff20aee1a8766d922c6d9b9ace1f56539f48
+    verified: true
+  - match: '^LM5017(?!\d)'
+    rt: {pin: RON, to: VIN, k: 1.1111e+10, offset_ohm: 0, times_vout: true, range_hz: [0, 1000000]}
+    source: >-
+      TI SNVS783K (revised August 2021) p. 10, Equation 1, "fsw = VOUT / (K x
+      RON)", "K = 9 x 10^-11", so 1 / K = 1.1111e10; p. 3, RON, "A resistor
+      between this pin and VIN sets the buck switch on-time"; p. 1, "Frequency
+      adjustable to 1 MHz"; no minimum is printed. Its own example runs faster
+      than the equation: p. 21, 148 kohm for 750 kHz, 130 kohm fitted "to allow
+      for second-order effects at high switching frequency". URL
+      https://www.ti.com/lit/ds/symlink/lm5017.pdf sha256
+      96c85987a80fe6bcc15f6a55ccb6be3e7f9f2cf2f4180f0079bf70ee2d61f9bf
+    verified: true
+  - match: '^LMR16006X'        # the Y is the 2.1 MHz part
+    fsw_hz: 700000
+    source: >-
+      TI SNVSA24 (October 2014) p. 5, "fSW Switching frequency LMR16006X 595 700
+      805 kHz". URL https://www.ti.com/lit/ds/symlink/lmr16006.pdf sha256
+      6a7945205357cafb3ee494b0de099cc32ce1cb1fcd270d8b5c2e44490c098a2c
+    verified: true
+  - match: '^TPS54360(?![\dB])'
+    rt: {pin: RT, k: 8.6846e+10, offset_ohm: 0, exp: 0.991, range_hz: [100000, 2500000]}
+    source: >-
+      TI SLVSBB4G (revised June 2018) p. 16, 7.3.9 Equation 8, "fsw (kHz) =
+      92417 / RT (kohm)^0.991", in Hz and ohm 92417e3 * 1000^0.991 = 8.6846e10;
+      p. 7, "Switching frequency range using RT mode 100 2500 kHz" and "RT = 200
+      kohm 450 500 550 kHz" (the equation gives 485). URL
+      https://www.ti.com/lit/ds/symlink/tps54360.pdf sha256
+      c2743e51e9f180e3efd7afb2ce1ac792906576207f4e318f9b6075f3ab5c56a8
+    verified: true
+  - match: '^TPS61023(?!\d)'
+    fsw_hz: 1000000
+    source: >-
+      TI SLVSF14B (revised August 2020) p. 5, "fSW Switching frequency VIN = 3.6
+      V, VOUT = 5.0 V, PWM mode 1.0 MHz" (typical only); p. 8, "The switching
+      frequency is 1 MHz when the input voltage is above 1.5 V", and falls to
+      0.5 MHz at 1 V in, which this row does not know. URL
+      https://www.ti.com/lit/ds/symlink/tps61023.pdf sha256
+      d0c75598927adf6191d5ba400cc44f96ff6e7b51aa7be79d0170ea8381609f7a
     verified: true

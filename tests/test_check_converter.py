@@ -923,11 +923,14 @@ def test_cout_rows_are_verified_and_cite_a_hashed_datasheet():
 # Vout/Vfb 9.87, 9.69 at the 1 % band's low end.
 def _cot_buck(tmp_path_factory, name, parts, ic="LM5017MRX"):
     """U1 bucks IN to OUT through L1, R1/R2 from OUT to /FB to GND; `parts`
-    are (ref, [nets], value, lib) chips added to it."""
+    are (ref, [nets], value, lib) chips added to it. R9 from RON to IN sets
+    the LM5017's 500 kHz: 12 V / (9e-11 x 267 kohm), SNVS783K eq. 1."""
     return _board(tmp_path_factory, name,
                   _rpart("U1", 10, [("IN", "VIN"), ("/SW", "SW"),
-                                    ("GND", "GND"), ("/FB", "FB")], ic)
+                                    ("GND", "GND"), ("/FB", "FB"),
+                                    ("/RON", "RON")], ic)
                   + _rpart("L1", 15, [("/SW", ""), ("OUT", "")], "47uH")
+                  + _chip("R9", 18, ["/RON", "IN"], "267k", R0603)
                   + _chip("R1", 20, ["OUT", "/FB"], "88.7k", R0603)
                   + _chip("R2", 24, ["/FB", "GND"], "10k", R0603)
                   + "".join(_chip(ref, 30 + 5 * i, nets, val, lib)
