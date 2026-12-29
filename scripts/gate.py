@@ -589,6 +589,46 @@ def unmatched_waiver(i: int, w: dict, violations: list[dict]) -> dict | None:
             "problem": f"waiver {i} [{label}] matches no finding; {hint}"}
 
 
+_PAD_NET = re.compile(r"\bpad (\S+) \[(.*)\] of (\S+)", re.I)
+_NET_WANTED = re.compile(r"Pad missing net given by schematic \((.*)\)")
+
+
+def open_pin_name(v: dict, kicad_version: str | None = None) -> bool:
+    """True for a parity row that is only about the made-up net name of a pin
+    the schematic leaves open (#2086). The netlist calls such a pin's net
+    `unconnected-(REF-PIN-PadN)`. For a schematic with sheets KiCad 10.0.6
+    refuses that name on the pad and 10.0.8 on asks for it, so a board built
+    under one fails under the other on every open pin, though the pad joins
+    nothing either way. The name has to be the pad's own: a pad on any other
+    net, and an open pin with no pad, stay findings. So does a refused name
+    after 10.0.6, where it says the schematic has no such pin."""
+    if v.get("source") != "parity" or v.get("check") != "net_conflict":
+        return False
+    items = v.get("items") or []
+    pad = _PAD_NET.search(items[0].get("msg") or "") if len(items) == 1 else None
+    if not pad:
+        return False
+    num, net, ref = pad.groups()
+    msg = v.get("msg") or ""
+    wanted = _NET_WANTED.fullmatch(msg)
+    if wanted and net == "<no net>":
+        name = wanted[1]
+    elif (msg == "No corresponding pin found in schematic"
+          and _version(kicad_version) <= (10, 0, 6)):
+        name = net
+    else:
+        return False
+    # a part drawn in several units has the unit after REF: U1A
+    return bool(re.fullmatch(rf"unconnected-\({re.escape(ref)}(?!\d).*-Pad"
+                             rf"{re.escape(num)}\)", name))
+
+
+def _version(text: str | None) -> tuple[int, ...]:
+    """'10.0.6' -> (10, 0, 6); a version nobody wrote down counts as new."""
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)", text or "")
+    return tuple(map(int, m.groups())) if m else (999,)
+
+
 def evaluate(gate_name: str, gate: dict, report: dict,
              waivers: list[dict] | None = None) -> dict:
     fail_sev = set(gate.get("fail_severities") or ["error"])
@@ -604,6 +644,10 @@ def evaluate(gate_name: str, gate: dict, report: dict,
     ignored = [v for v in violations if v.get("source") in skip]
     if skip:
         violations = [v for v in violations if v.get("source") not in skip]
+    kicad = report.get("kicad_version")
+    names = [v for v in violations if open_pin_name(v, kicad)]
+    if names:
+        violations = [v for v in violations if not open_pin_name(v, kicad)]
     failing = [v for v in violations if v.get("severity") in fail_sev]
     waived = []
     invalid_waivers = []
@@ -674,11 +718,13 @@ def evaluate(gate_name: str, gate: dict, report: dict,
     # doesn't swamp the result; warnings_count is always the full number.
     below = [v for v in violations if v.get("severity") not in fail_sev]
     result["warnings_count"] = len(below)
-    if skip:
+    if skip or names:
         by_src: dict = {}
         for v in ignored:
             by_src[v.get("source")] = by_src.get(v.get("source"), 0) + 1
-        result["ignored_count"] = len(ignored)
+        if names:
+            by_src["open pin names"] = len(names)
+        result["ignored_count"] = len(ignored) + len(names)
         result["ignored"] = by_src
     result["warnings"] = below[:WARNINGS_CAP]
     if len(below) > WARNINGS_CAP:

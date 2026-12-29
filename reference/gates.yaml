@@ -101,6 +101,9 @@ gates:
   drc_routed:
     phase: P7
     tool: drc
+    # A pin the schematic leaves open gets a made-up net name, and KiCad versions
+    # disagree on whether its pad has to carry it. Those parity rows aren't graded,
+    # only counted (gate.open_pin_name, #2086).
     drc_options: {parity: true, all_track_errors: true, require_fresh_fills: true}
     fail_severities: [error, warning]
     max_count: 0
