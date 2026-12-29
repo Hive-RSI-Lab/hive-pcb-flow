@@ -1,0 +1,14 @@
+# Seeded fault for check_diffpair's diffpair_pour_beside (#2166; found on
+# boards/optics-lite's 100G PAM4 loops, 2026-12-24).
+mutants:
+  diffpair-pour-beside:
+    board: usbbuck4
+    script: mutations/diffpair_pour_beside.py
+    check: check_diffpair
+    defect: >-
+      ROUTING fault: the USB pair is declared at 10 Gb/s and a GND pour on
+      F.Cu runs 20 mm along it, 0.2 mm from the wire; the pour keeps its
+      clearance and DRC passes
+    expect:
+      kind: diffpair_pour_beside
+      pair: [/USB_DP, /USB_DM]

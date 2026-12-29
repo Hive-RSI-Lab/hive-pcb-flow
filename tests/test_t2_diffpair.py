@@ -593,6 +593,62 @@ def test_diffpair_uncut_lead_is_quiet(tmp_path_factory):
         assert not found and "uncut_leads" not in lay, name
 
 
+# ---- a pour beside a fast pair (#2166). In1 is 0.1 mm down: limit 0.3 mm
+
+def _poured_pair(tmp_path_factory, name, gap, x0=0, x1=20, wires=PAIR,
+                 layer="F.Cu", **spec):
+    """The pour findings and facts of PAIR with a GND pour `gap` mm from
+    /D_N's edge, from x0 to x1."""
+    pours = _pour("In1.Cu", 0, 0, 20, 10) + _pour(layer, x0, 5.75 + gap, x1, 10)
+    vs, facts = _four_layer_check(tmp_path_factory, name, wires + pours,
+                                  **{"data_rate_mbps": 10000, **spec})
+    return ([v for v in vs if v["kind"] == "diffpair_pour_beside"],
+            facts.get("pour_beside"))
+
+
+def test_diffpair_flags_a_pour_beside_a_fast_pair(tmp_path_factory):
+    (v,), (row,) = _poured_pair(tmp_path_factory, "hug", 0.1)
+    assert v["severity"] == "warning" and v["layer"] == "F.Cu"
+    assert v["pour_net"] == "GND"
+    assert v["pour_gap_mm"] == pytest.approx(0.1, abs=1e-3)
+    assert v["limit_mm"] == pytest.approx(0.3, abs=1e-3)
+    assert v["beside_mm"] == pytest.approx(16.0, abs=0.01)
+    assert row["beside_mm"] == v["beside_mm"]
+
+
+@pytest.mark.parametrize("name,gap,kw", [
+    ("far", 0.35, {}),                              # past three heights
+    ("slow", 0.1, {"data_rate_mbps": 480}),
+    ("norate", 0.1, {"data_rate_mbps": None}),
+    ("meant", 0.1, {"coplanar": True}),
+    ("below", 0.1, {"layer": "B.Cu"}),              # not the pair's layer
+    ("told", 0.2, {"pour_gap_mm": 0.15})])
+def test_diffpair_pour_is_quiet(tmp_path_factory, name, gap, kw):
+    assert _poured_pair(tmp_path_factory, name, gap, **kw) == ([], None)
+
+
+def test_diffpair_pour_gap_can_ask_for_more(tmp_path_factory):
+    (v,), _ = _poured_pair(tmp_path_factory, "more", 0.8, pour_gap_mm=1.0)
+    assert v["limit_mm"] == 1.0
+
+
+def test_diffpair_short_pour_is_only_a_fact(tmp_path_factory):
+    found, (row,) = _poured_pair(tmp_path_factory, "stub", 0.2, x0=9.9, x1=10.1)
+    assert not found and 0.5 <= row["beside_mm"] < 1.0
+
+
+def test_diffpair_pour_at_the_pads_is_the_parts(tmp_path_factory):
+    """Ground poured round the pair's own pads is not beside its run."""
+    pads = "".join(
+        f'  (footprint "x:p" (layer "F.Cu") (at {x} {y}) (property "Reference"'
+        f' "J{x}{i}") (pad "1" smd rect (at 0 0) (size 2 0.3) (layers "F.Cu")'
+        f' (net "{net}")))\n'
+        for x in (3, 17) for i, (y, net) in
+        enumerate(((5, "/D_P"), (5.6, "/D_N"))))
+    assert _poured_pair(tmp_path_factory, "pads", 0.1, x0=2, x1=4.1,
+                        wires=PAIR + pads) == ([], None)
+
+
 # ---- DC Kelvin / low-frequency sense pairs (raised-hwde-model-gaps-pcb0026 c)
 
 def _skewed_pair(tmp_path_factory, name, extra=""):

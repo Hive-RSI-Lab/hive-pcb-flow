@@ -2136,6 +2136,23 @@ modes:
   hit_on: []
   sources:
   - tests/test_pair_escape.py
+- id: SI-19
+  category: SI
+  mode: Ground pour filled right beside a fast microstrip pair
+  shows: part of the signal turns into common mode; the pair passed when solved
+    without the pour
+  catch: keep pours off the pair, or solve the pair with the filled pours in it
+  coverage:
+    script: check_diffpair
+    rule: diffpair_pour_beside
+    level: L2
+  target_level: L2
+  gap: three plane heights is a rule of thumb; a strip of pour further off can
+    still resonate, and only a field solve shows it
+  hit_on:
+  - optics-lite
+  sources:
+  - tests/golden/manifest.d/check_diffpair_pour_beside.yaml
 - id: ANA-01
   category: ANA
   mode: ADC reference or analog supply noisy

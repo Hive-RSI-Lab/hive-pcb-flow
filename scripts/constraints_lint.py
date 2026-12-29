@@ -120,6 +120,7 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
                      "max_sense_uncoupled_mm": "num", "max_via_asym": "num",
                      "impedance_tol_pct": "num",
                      "max_width_imbalance_pct": "num",
+                     "pour_gap_mm": "num", "coplanar": "bool",
                      # route_critical: the layers the pair may use
                      "layers": "str_list"},
     },

@@ -253,6 +253,10 @@ Consumers per key (script -> phase):
     // refs the lane goes through, so `datasheet_extract --screen` can judge
     // them at P3, before there is a netlist
     "data_rate_mbps": 480, "modulation": "nrz", "connectors": ["J1"]
+    // from 10000 up, check_diffpair also holds other nets' pours on the
+    // pair's own layer clear of it (diffpair_pour_beside, #2166), by three
+    // heights to the nearer plane or by pour_gap_mm. "coplanar": true says
+    // the ground beside the pair is meant and its solve had it
   }, {
     // DC Kelvin / low-frequency shunt-sense pair: "kind" sense|kelvin|
     // dc_sense|low_frequency drops the skew, uncoupled-length and impedance
