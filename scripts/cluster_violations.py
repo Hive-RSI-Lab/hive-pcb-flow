@@ -58,6 +58,7 @@ FIXER_HINTS = {
     "diffpair_via_asymmetry": "router", "diffpair_missing_net": "schematic",
     "diffpair_open_trunk": "router", "diffpair_width_imbalance": "router",
     "diffpair_uncut_lead": "router",
+    "diffpair_pour_beside": "router",
     "creepage": "placement", "plane_missing": "plane",
     "debug_vtref_open": "schematic", "debug_vtref_rail": "schematic",
     # a voltage_pairs entry below its own nets' declared voltage: the fix is

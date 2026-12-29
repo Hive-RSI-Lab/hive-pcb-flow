@@ -69,6 +69,7 @@
     {"p": "/SNS_P", "n": "/SNS_N", "kind": "sense", "coupling_factor": 0.8,
      "max_sense_uncoupled_mm": 3, "max_via_asym": 0,
      "impedance_tol_pct": 10, "max_width_imbalance_pct": 10,
+     "pour_gap_mm": 0.8, "coplanar": false,
      "t_rise_ns": 2,
      "operating_point": {"vin_v": 12, "vout_v": 5, "fsw_khz": 400,
                          "iout_a": 2, "duty": 0.42, "bus_net": "+12V"}}

@@ -41,6 +41,11 @@ Per pair (from constraints.json["diff_pairs"], else auto-discovered by name):
    reported as zdiff_ohm; when the spec carries impedance_ohm, a miss beyond
    impedance_tol_pct (default 10, JLC's standard tolerance) warns and beyond
    twice that is an error.
+ - POUR BESIDE A FAST PAIR (#2166): a pair declared at data_rate_mbps of
+   10000 or more is held POUR_HEIGHTS dielectric heights (or pour_gap_mm)
+   clear of any other net's pour on its own layer, away from its own pads.
+   Inside that for POUR_BESIDE_MM of one wire is a diffpair_pour_beside
+   warning. `coplanar: true` says the ground beside it is meant and solved.
  - ZONE PAIRS (#890): a pair drawn as two zones and no tracks (hw-lab
    zcoupon) is sampled along the edge P shows N: the ray across the gap
    gives the edge gap and, carried on, each strip's width at the same spot.
@@ -770,6 +775,21 @@ def check_pair(bg: geom.BoardGeom, spec: dict):
                                **{k: v for k, v in ld.items()
                                   if k not in ("net", "at")}}))
 
+    beside = [] if sense else pour_beside(bg, spec, p, n)
+    for row in beside:
+        if row["beside_mm"] < POUR_BESIDE_MM:
+            continue
+        violations.append(violation(
+            SCRIPT, "warning", row["at"], row["layer"], p, [],
+            f"diff pair {p}/{n}: a {row['pour_net'] or 'no-net'} pour on "
+            f"{row['layer']} comes within {row['pour_gap_mm']} mm of it and "
+            f"stays inside {row['limit_mm']} mm for {row['beside_mm']} mm; keep "
+            "pours off this pair with a keepout, or set coplanar once a field "
+            "solve has the pour in it",
+            SCRIPT, **{**common, "kind": "diffpair_pour_beside",
+                       **{k: v for k, v in row.items()
+                          if k not in ("layer", "at")}}))
+
     facts = {"pair": [p, n], "kind": "sense" if sense else "diff", "length_p_mm": checklib.rnd(lp),
              "length_n_mm": checklib.rnd(ln), "skew_mm": checklib.rnd(skew),
              "skew_ps": checklib.rnd(skew_ps), "branch_free": branch_free,
@@ -777,7 +797,8 @@ def check_pair(bg: geom.BoardGeom, spec: dict):
              "uncoupled_n_mm": checklib.rnd(unc_n),
              "coupling_max_mm": checklib.rnd(coupling_max),
              "vias_p": vp, "vias_n": vn, **stats, "impedance": zinfo,
-             **({"phase": phase} if phase is not None else {})}
+             **({"phase": phase} if phase is not None else {}),
+             **({"pour_beside": beside} if beside else {})}
     not_judged = []
     if zone_why and not sense:
         facts.pop("skew_mm")
@@ -854,6 +875,71 @@ def outer_reference(bg, layer: str, tracks) -> tuple[str | None, float]:
 
 
 UNCUT_LEAD_MM = 0.5  # this much of one wire over a plane its run has cut away
+
+POUR_RATE_MBPS = 10000.0      # a pair at least this fast is held clear of pours
+POUR_HEIGHTS = 3.0            # by this many heights to the nearer plane
+POUR_BESIDE_MM = 1.0          # over at least this much of one wire
+POUR_PAD_MM = 0.5             # copper this close to the pair's own pads is the
+                              # connector's or the part's, not the run's
+
+
+def pour_beside(bg, spec: dict, p: str, n: str) -> list[dict]:
+    """One row per layer where another net's pour runs beside a fast pair:
+    the layer, the net of the closest pour, the closest gap from a wire's
+    edge, the limit, how much of the worse wire is inside it and where (#2166).
+    The clearance rule only stops copper from touching: a ground pour 0.10 mm
+    from a pair 0.24 mm over its plane meets it, and turns part of the signal
+    into common mode at its resonances.
+
+    Judged at data_rate_mbps >= POUR_RATE_MBPS. `pour_gap_mm` in the spec sets
+    the limit; `coplanar` says the ground beside the pair is meant."""
+    if float(spec.get("data_rate_mbps") or 0) < POUR_RATE_MBPS \
+            or spec.get("coplanar"):
+        return []
+    pads = unary_union([pad.poly for net in (p, n) for pad in bg.pads_of(net)]
+                       ).buffer(POUR_PAD_MM)
+    order = list(bg.copper_layers)
+    out = []
+    for lay in sorted({t.layer for net in (p, n) for t in bg.tracks_of(net)}):
+        i = order.index(lay)
+        sides = [order[j] for j in (i - 1, i + 1) if 0 <= j < len(order)]
+        if not sides:
+            continue
+        limit = float(spec.get("pour_gap_mm") or POUR_HEIGHTS * min(
+            bg.stackup.height_between(lay, s) for s in sides))
+        pours = [(z.net, f) for z in bg.zones_of(layer=lay)
+                 if z.net not in (p, n) and not z.teardrop
+                 and not (f := z.fill_on(lay)).is_empty]
+        if not pours:
+            continue
+        inside = {}
+        for net in (p, n):
+            for t in bg.tracks_of(net):
+                if t.layer != lay or t.length <= 0:
+                    continue
+                near = [(z, f) for z, f in pours
+                        if f.distance(t.shape) - t.width / 2 < limit]
+                if not near:
+                    continue
+                k = max(1, round(t.length / SAMPLE_MM))
+                for m in range(k):
+                    q = t.shape.interpolate((m + 0.5) / k, normalized=True)
+                    if pads.intersects(q):
+                        continue
+                    gap, znet = min((f.distance(q) - t.width / 2, z)
+                                    for z, f in near)
+                    if gap < limit:
+                        inside.setdefault(net, []).append(
+                            (gap, znet, (q.x, q.y), t.length / k))
+        if not inside:
+            continue
+        length = max(sum(r[3] for r in rows) for rows in inside.values())
+        gap, znet, at, _ = min(r for rows in inside.values() for r in rows)
+        out.append({"layer": lay, "pour_net": znet,
+                    "pour_gap_mm": checklib.rnd(max(gap, 0.0)),
+                    "limit_mm": checklib.rnd(limit),
+                    "beside_mm": checklib.rnd(length), "at": at})
+    return out
 
 
 def uncut_leads(bg, p, n, layer: str, ref: str | None, z_min: float) -> list[dict]:
