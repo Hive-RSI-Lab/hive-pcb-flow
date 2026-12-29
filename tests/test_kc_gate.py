@@ -1237,6 +1237,77 @@ def test_interim_drc_still_fails_real_errors_and_parity():
     assert res["ignored"] == {"unconnected": 1}
 
 
+# ------------------------------- #2086: the made-up net name of an open pin
+
+def _parity(msg, item):
+    return {"type": "net_conflict", "severity": "warning", "description": msg,
+            "items": [{"description": item, "pos": {"x": 1.0, "y": 2.0}, "uuid": "p"}]}
+
+
+def _wants(net, pad):
+    return _parity(f"Pad missing net given by schematic ({net})", pad)
+
+
+REFUSED = "No corresponding pin found in schematic"
+
+
+def _routed_gate(kicad, *rows):
+    data = {"coordinate_units": "mm", "violations": [], "unconnected_items": [],
+            "schematic_parity": list(rows)}
+    report = {**_report(kc.parse_drc_data(data)), "kicad_version": kicad}
+    return gate.evaluate("drc_routed", _real_gates()["drc_routed"], report)
+
+
+@pytest.mark.parametrize("net, pad", [
+    ("unconnected-(J1-DP1-PadA6)", "Pad A6 [<no net>] of J1 on F.Cu"),
+    ("unconnected-(J2-Pad5)", "Pad 5 [<no net>] of J2 on F.Cu"),      # a pin with no name
+    ("unconnected-(U2-PB3/PB4/PB5/PB6-Pad20)", "Pad 20 [<no net>] of U2 on F.Cu"),
+    ("unconnected-(U1A-PC14-OSC32_IN-Pad3)", "Pad 3 [<no net>] of U1 on F.Cu"),  # unit A of U1
+    ("unconnected-(K1-NO(2)-Pad4)", "PTH pad 4 [<no net>] of K1"),
+])
+def test_a_bare_pad_on_an_open_pin_is_no_finding(net, pad):
+    """KiCad 10.0.8 on asks for the open pin's own made-up name on the pad;
+    10.0.6 refuses it. One board has to pass both."""
+    res = _routed_gate("10.0.9", _wants(net, pad))
+    assert res["status"] == "pass", res["failing"]
+    assert res["ignored"] == {"open pin names": 1} and res["ignored_count"] == 1
+    named = _routed_gate("10.0.6", _parity(REFUSED, pad.replace("<no net>", net)))
+    assert named["status"] == "pass", named["failing"]
+
+
+@pytest.mark.parametrize("kicad, row", [
+    # the schematic joins the pin to something and the pad has nothing
+    ("10.0.9", _wants("/SDA", "Pad 5 [<no net>] of J2 on F.Cu")),
+    ("10.0.9", _wants("Net-(J2-Pad5)", "Pad 5 [<no net>] of J2 on F.Cu")),
+    # the schematic leaves the pin open and the pad is wired
+    ("10.0.9", _wants("unconnected-(J2-Pad5)", "Pad 5 [GND] of J2 on F.Cu")),
+    ("10.0.6", _parity(REFUSED, "Pad 5 [GND] of J2 on F.Cu")),
+    # another pin's name, or another part's
+    ("10.0.9", _wants("unconnected-(J2-Pad6)", "Pad 5 [<no net>] of J2 on F.Cu")),
+    ("10.0.9", _wants("unconnected-(J2-Pad15)", "Pad 5 [<no net>] of J2 on F.Cu")),
+    ("10.0.9", _wants("unconnected-(J21-Pad5)", "Pad 5 [<no net>] of J2 on F.Cu")),
+    ("10.0.6", _parity(REFUSED, "Pad 5 [unconnected-(J3-Pad5)] of J2 on F.Cu")),
+    # after 10.0.6 a refused name says the schematic has no such pin
+    ("10.0.9", _parity(REFUSED, "Pad 5 [unconnected-(J2-Pad5)] of J2 on F.Cu")),
+    (None, _parity(REFUSED, "Pad 5 [unconnected-(J2-Pad5)] of J2 on F.Cu")),
+    # an open pin with no pad at all (PCB-0015-A's U3)
+    ("10.0.9", _parity("No pad found for pin 5 in schematic", "Footprint U3")),
+])
+def test_every_other_parity_row_still_fails(kicad, row):
+    open_pin = _wants("unconnected-(J1-DP1-PadA6)", "Pad A6 [<no net>] of J1 on F.Cu")
+    res = _routed_gate(kicad, open_pin, row)
+    assert res["status"] == "fail"
+    assert [v["msg"] for v in res["failing"]] == [row["description"]]
+    assert res["ignored"] == {"open pin names": 1}
+
+
+def test_open_pin_names_shown_in_summary():
+    res = _routed_gate("10.0.9", _wants("unconnected-(J2-Pad5)",
+                                        "Pad 5 [<no net>] of J2 on F.Cu"))
+    text = "\n".join(gate.summary_lines(res, None, ""))
+    assert "1 open pin names not graded by this gate" in text
+
+
 def test_ignored_sources_shown_in_summary():
     gates = _real_gates()
     report = _report(kc.parse_drc_data(RAW_PLACED_UNROUTED))
