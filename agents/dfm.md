@@ -107,7 +107,11 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
    the board's pad 1, and a diode/LED/polarised cap's K/+ on the board's.
    A crop titled "judge K/+, not pin 1" is a polar part whose model numbers its
    pins the other way from the board: judge the K or + labels, and mark `pin1`
-   as `match` when they agree, since the red dot sits on the other pad.
+   as `match` when they agree, since the red dot sits on the other pad. A crop
+   titled "judge the coil's dot, not pin 1" works the same way: mark `pin1` as
+   `match` when the red and the cyan `dot` are on the same pad. On one titled
+   "the part's dot isn't drawn", judge pin 1 as on any part; the picture can't
+   say which way round that coil goes.
    Bottom parts are fitted mirrored and read from below, and the images draw
    them that way (title "BOTTOM, from below"). That rule isn't JLC's own
    (`reference/jlc_bottom_cpl.md`), so `cpl_bottom_preview` stays as a warning:
@@ -120,6 +124,11 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
    An LED whose K pad is only assumed from its footprint's name is the warning
    `cpl_polarity_assumed`: check those refs' pads against the netlist by hand,
    or give the symbol A and K pin names.
+   A coil that works one way round only (an RP2350's, listed in
+   `reference/polarized_inductors.yaml`) is `cpl_rotation` when the CPL puts it
+   in back to front. Where LCSC's drawing shows no mark, or the maker isn't JLC,
+   it is the warning `cpl_coil_unchecked`: report it, and do what it says before
+   the order goes out.
    JLC places by the silkscreen when it disagrees with the CPL. On ball grids
    and U/IC parts, a pin-1 dot or chamfer off pin 1's corner is the error
    `cpl_silk_mark`: fix the footprint's mark, not the CPL. No mark at all is the

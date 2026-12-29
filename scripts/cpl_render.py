@@ -20,7 +20,12 @@ from below". That view is the exporters' rule, not JLC's own preview, so a match
 here doesn't replace the check in JLC's preview. Where a polar part's model
 numbers its pins the other way from the board (C2286's K is its pin 2), the red
 dot rightly sits off pad 1: its title says "judge K/+, not pin 1" and the index
-has "judge_by": "role". Parts go several to an image (--per-image, default 9),
+has "judge_by": "role". A coil whose mark is known on both sides gets it labelled
+"dot" on both; where the two number their pads the other way round the title
+says "judge the coil's dot, not pin 1" ("judge_by": "dot"). A coil that works one
+way round, on a chip in reference/polarized_inductors.yaml, whose LCSC drawing
+shows no mark says "the part's dot isn't drawn" ("judge_by": "nothing"): the
+image can't settle it. Parts go several to an image (--per-image, default 9),
 one titled crop each. A part with no model is drawn with the board only and a
 "NO LCSC MODEL" title, so the image pass sees it as unverifiable. A part whose
 model fetch failed (an EasyEDA 403/429 or a network error) is a separate case:
@@ -216,9 +221,22 @@ def render(pcb: Path, cpl: dict[str, dict], lcsc: dict[str, str],
                         "basis": "footprint", "pin": a1["pin"], "at": list(at)}
             else:
                 m = model_shapes(model, c, fp.side)
-                if cv.analyse(fp, model).get("number_corrections"):
-                    title += "  judge K/+, not pin 1"
-                    index["parts"][ref]["judge_by"] = "role"
+                on_board, on_part = cv.coil_marks(fp, model)
+                if fp.mark_pad and not on_part:
+                    title += "  the part's dot isn't drawn"
+                    index["parts"][ref]["judge_by"] = "nothing"
+                elif cv.analyse(fp, model).get("number_corrections"):
+                    title += ("  judge the coil's dot, not pin 1" if on_part
+                              else "  judge K/+, not pin 1")
+                    index["parts"][ref]["judge_by"] = "dot" if on_part else "role"
+                for pads, pad, color in ((b["pads"], on_board, "cyan"),
+                                         (m["pads"], on_part, "red")):
+                    for p in pads if on_board and on_part else ():
+                        if cv._pin_number(p["number"]) == cv._pin_number(pad):
+                            ax.annotate("dot", p["center"], color=color,
+                                        fontsize=10, ha="center",
+                                        va="top" if color == "cyan" else "bottom",
+                                        zorder=7, fontweight="bold")
                 ax.add_patch(Polygon(m["body"], closed=True, fc="#80808040",
                                      ec="#b0b0b0", lw=1.0, zorder=4))
                 for p in m["pads"]:

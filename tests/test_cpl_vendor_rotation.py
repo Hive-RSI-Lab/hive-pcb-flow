@@ -27,6 +27,7 @@ import cpl_verify as cv  # noqa: E402
 import dfm_check  # noqa: E402
 import vendor as vendor_py  # noqa: E402
 import vendors  # noqa: E402
+from test_check_inductor_polarity import board as coil_board, chip, coil  # noqa: E402
 
 SOIC8 = [(str(i + 1), -2.7, -1.905 + 1.27 * i) for i in range(4)] + \
         [(str(8 - i), 2.7, -1.905 + 1.27 * i) for i in range(4)]
@@ -204,6 +205,29 @@ def test_moved_or_wrong_side_rows_fail(board, tmp_path):
     facts, vios = _dfm(pcb, cpl, "pcbway")
     assert sorted((v["kind"], v["refs"][0]) for v in vios) == [
         ("cpl_position", "D2"), ("cpl_position", "U1")]
+
+
+@pytest.mark.parametrize("value,turn,verdict,kinds", [
+    ("RP2354A", 0, "ok", [("cpl_coil_unchecked", "warning", ["L1"])]),
+    ("RP2354A", 180, "wrong_rotation", [("cpl_rotation", "error", ["L1"])]),
+    ("TPS62130", 0, "ok", []), ("TPS62130", 180, "ok", [])])
+def test_a_coil_that_works_one_way_round_has_one_turn(
+        tmp_path, value, turn, verdict, kinds):
+    """An RP2350's coil turned 180 fails. The right turn puts its pad 1 on the
+    board's and says nothing of its mark, so that goes in the order notes. A
+    coil on a chip that takes any goes in either way round."""
+    pcb = coil_board(tmp_path, chip(value=value), coil())
+    cpl = _write_pos(tmp_path / "pos.csv", [
+        {"Ref": "L1", "Val": "3.3uH", "Package": "L", "PosX": "20", "PosY": "-10",
+         "Rot": turn, "Side": "top"}])
+    rep = cv.verify_vendor(pcb, cv.read_vendor_cpl(cpl), cv.convention("pcbway"))
+    row, = rep["parts"]
+    assert row["verdict"] == verdict
+    assert ("belongs on pad 2" in row.get("why", "")) == (value == "RP2354A")
+    _, vios = _dfm(pcb, cpl, "pcbway")
+    assert [(v["kind"], v["severity"], v["refs"]) for v in vios] == kinds
+    if verdict == "ok" and kinds:
+        assert "order notes" in vios[0]["msg"]
 
 
 # ------------------------------------------- IEC zero and no assembly

@@ -108,7 +108,11 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
            publish, so confirm it in the preview (reference/jlc_bga_cpl.md).
            An LED whose cathode pad is only assumed from its footprint's name
            (no pin function or A/K pad names) raises one warning for the run,
-           cpl_polarity_assumed: check it by hand.
+           cpl_polarity_assumed: check it by hand. A coil that works one way
+           round only (reference/polarized_inductors.yaml) and goes in back to
+           front is an ERROR (cpl_rotation); one whose mark LCSC doesn't draw
+           raises one warning for the run, cpl_coil_unchecked: look at it in
+           the preview.
            JLC places by the silkscreen when it disagrees with the CPL, so on
            ball grids and U/IC/Q parts a pin-1 dot or chamfer off pin 1's
            corner, and on two-pad diodes, LEDs and polarised caps a cathode
@@ -2026,6 +2030,13 @@ def check_placement(pcb: Path, cpl: Path, parts: Path | None,
             f"{len(refs)} LED(s) ({', '.join(refs)}): "
             f"{rep['polarity_assumed']['note']}",
             SOURCE, kind="cpl_polarity_assumed"))
+    if rep.get("coil_unchecked"):
+        refs = rep["coil_unchecked"]["refs"]
+        vios.append(checklib.violation(
+            CHECK, "warning", None, None, None, refs,
+            f"{len(refs)} coil(s) ({', '.join(refs)}): "
+            f"{rep['coil_unchecked']['note']}",
+            SOURCE, kind="cpl_coil_unchecked"))
     if rep.get("silk_mark_missing"):
         refs = rep["silk_mark_missing"]["refs"]
         vios.append(checklib.violation(
@@ -2427,7 +2438,7 @@ DFM_FAMILIES = {
     "polarity": ("cpl_polarity",),
     "placement": ("cpl_rotation", "cpl_no_model", "cpl_fetch_failed",
                   "cpl_offset", "cpl_bottom_preview", "cpl_footprint_basis",
-                  "cpl_silk_mark", "cpl_no_silk_mark",
+                  "cpl_coil_unchecked", "cpl_silk_mark", "cpl_no_silk_mark",
                   "both_sides_needs_panel"),
     "placement_visual": ("cpl_visual_disagree",),
     "bom": ("dfm_bom_incomplete", "dfm_assembly_unplaced_smt",

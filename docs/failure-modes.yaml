@@ -3385,6 +3385,24 @@ modes:
   - rf-de-20m
   sources:
   - B:PCB-0007-A
+- id: DFA-30
+  category: DFA
+  mode: A power coil that works one way round goes in back to front
+  shows: the chip's own regulator may not work properly; the netlist is the same
+    either way, so ERC and DRC pass
+  catch: the coil's mark printed at the end the chip's datasheet names, and a
+    placement file that lands the part's mark there
+  coverage:
+    script: check_inductor_polarity
+    rule: inductor_reversed, inductor_unmarked; dfm_check:cpl_coil_unchecked
+    level: L2
+  target_level: L2
+  gap: only the chips in reference/polarized_inductors.yaml (the RP2350 family);
+    whether the coil picked has a mark on its body is not judged
+  hit_on: []
+  sources:
+  - RP2350 datasheet 6.3.8.2, 6.3.8.3
+  - tests/golden/manifest.d/check_inductor_polarity.yaml
 - id: TEST-01
   category: TEST
   mode: No test points on rails

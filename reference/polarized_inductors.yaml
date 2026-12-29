@@ -1,0 +1,33 @@
+# Chips whose datasheet says which way round their power coil goes, read by
+# check_inductor_polarity. Most coils work either way. These don't: the chip
+# is laid out for the field of a coil wound one way, so the coil carries a
+# mark at one end and the board has to show which end that is. Every line is
+# copied from the datasheet named in `source`, with its page and the words
+# quoted in `cite`. Add a row only from a datasheet in hand, never from memory.
+#
+# match: a regex tried against the chip's Value and part number
+#   (case-insensitive).
+# mpn: the parts the row was read for.
+# pin: the switching pin the coil hangs on, by the symbol's pin name.
+# pins: the same pin by number, for a board that stores no pin names: package
+#   size (its pins without the exposed pad) to pin number.
+# mark_end: the end the coil's mark goes at. `output` is the end away from the
+#   switching pin, `switch` the end on it.
+# part: the coil the datasheet names, for the message.
+# verified: true means the datasheet was re-read for this row.
+inductors:
+  - match: '^RP235[04]'
+    mpn: RP2350A, RP2350B, RP2354A, RP2354B
+    pin: VREG_LX
+    pins: {60: 48, 80: 63}
+    mark_end: output
+    part: Abracon AOTA-B201610S3R3-101-T
+    source: Raspberry Pi RP2350 datasheet, build 2026-11-19
+    cite: >-
+      6.3.8.2 p. 412: "The inductor must be marked for polarity (see Figure 28)
+      and placed on the layout as indicated in Figure 26"; 6.3.8.3 p. 413: "the
+      inductor has to be the right way around to make sure the regulator
+      operates properly". Figures 26 (p. 411) and 28 (p. 413) draw the dot at
+      the output end, where the current leaves the coil. Table 1679 p. 1334:
+      VREG_LX is pin 48 of the QFN-60 and pin 63 of the QFN-80
+    verified: true

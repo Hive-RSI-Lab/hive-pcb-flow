@@ -92,6 +92,7 @@ parents:   # stem -> general parent (law, method or engine), for tools that do n
   check_fw: pin function map consistency (board vs firmware)
   check_irdrop: resistive network solve (DC current flow in copper)
   check_iron_room: clearance for a soldering iron between neighbouring pads
+  check_inductor_polarity: winding direction of a power inductor (stray field into the regulator loop)
   check_isolation: spacing tables by working voltage (IPC-2221 / IEC 60664-1)
   check_kelvin: four-terminal sensing (current path vs sense path)
   check_ldo_esr: linear regulator loop stability (output capacitor ESR window)
@@ -197,6 +198,7 @@ domains_of:   # stem -> domains, where the inference would be wrong or thin
   check_ldo_esr: [power, analog]
   check_cap_load: [analog]
   check_crystal: [analog, layout]
+  check_inductor_polarity: [power, manufacturing]
   check_amp_input: [analog]
   check_pin_caps: [power, analog, layout]
   check_transformer: [power, safety]

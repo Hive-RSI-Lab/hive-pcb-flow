@@ -48,8 +48,9 @@ per LCSC number) and fits it onto the board footprint:
             (two_pad_stand_in: its pads along x, centred on the origin; 508
             of 508 cached models, 2026-11-13), so a CPL turned 90 deg or off
             its pads still fails and one either way round passes, with
-            `basis: two-pad axis`. oasis v0.2's L3 (C844983, an IHLP-2020
-            EasyEDA has no model for) was a false failure for want of this.
+            `basis: two-pad axis` (a one-way coil also gets `coil_unchecked`,
+            below). oasis v0.2's L3 (C844983, an IHLP-2020 EasyEDA has no
+            model for) was a false failure for want of this.
             Like the ball grid below, it waits while a fetch could still
             answer.
             A 403/429 is EasyEDA's rate limit: later parts are not fetched
@@ -75,6 +76,16 @@ per LCSC number) and fits it onto the board footprint:
             closest pad centres, never over OFFSET_WARN_MM): a part whose
             limit is below that (a 0.5 mm BGA: 0.2 mm) is `wrong_offset`, a
             failure, because the offset alone leaves its balls half off.
+  coil      Most coils work either way round. One on the switching pin of a
+            chip in reference/polarized_inductors.yaml (an RP2350's) works one
+            way only, and its mark (a dot or a bar) has to be at the end the
+            datasheet names (one_way_coils). LCSC's drawing says which end of
+            the part the mark is at (model_end_mark), so one turn passes and
+            the other is `wrong_polarity`. With no model, or a drawing that
+            shows no mark, either turn passes and the row is `coil_unchecked`,
+            a warning: a person has to look at it in the order preview. For
+            any other coil both turns pass, and the CPL is written with the
+            one that puts the part's mark at the board's.
 
 Bottom side. The board is viewed from below, turned about its y axis (x -> -x,
 as a page is turned), with the part read from its own side. Writing R(a) for a
@@ -94,7 +105,8 @@ above component'": 180.0 - rotation, offsets added after). JLC's order preview
 is what settles it, so a passing bottom part still gets `bottom_preview` in the
 report and a dfm warning (cpl_bottom_preview). The two readings differ by
 exactly 180 degrees, so a part that is right either way round (an unpolarised
-two-pad part: oasis v0.2's C4) is right under both and gets no warning.
+two-pad part: oasis v0.2's C4) is right under both and gets no warning. A
+one-way coil is not such a part.
 reference/jlc_bottom_cpl.md has the record; add what a preview or a built
 board shows there.
 
@@ -145,7 +157,8 @@ assembler, whose profile's assembly.rotation says what a CPL rotation means
 (#1068, convention()): `jlc` is all of the above; `kicad` (PCBWay, Aisler,
 Seeed, Eurocircuits) is KiCad's own rotation as exported, so each row's
 position, side and rotation must be its board footprint's (verify_vendor,
-`basis: kicad`, no LCSC model; an unpolarised two-pad part either way round),
+`basis: kicad`, no LCSC model; an unpolarised two-pad part either way round,
+but not a one-way coil, which also gets `coil_unchecked`),
 and a profile's `zero_orientation` (Eurocircuits' IEC 61188-7 zero) leaves
 the parts of three or more pads `not_judged`; a fab with no assembly table
 (OSH Park, Advanced Circuits) judges no row: status `not_judged`.
@@ -166,6 +179,7 @@ import re
 import statistics
 import sys
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -198,6 +212,18 @@ PIN_MAP_NOTE = (
     "permuted: JLC places by pad geometry, so the CPL rotation given is the "
     "geometric fit, but check the symbol-to-footprint pin map (which pin is "
     "on which pad) against the part's datasheet before ordering")
+COIL_ROW_NOTE = ("this coil works one way round only, and nothing here shows "
+                 "which end of the part its mark is at; it belongs on pad {pad}")
+COIL_NOTE_KICAD = (
+    "works one way round only. The rotation puts its pad 1 where the board has "
+    "it, but doesn't say which end of the part carries the mark, so write in "
+    "the order notes that the coil's dot goes at the end marked on the assembly "
+    "drawing")
+COIL_NOTE = (
+    "works one way round only, and LCSC has no drawing of it that shows its "
+    "mark, so nothing here can say which end the part's mark lands on. Look at "
+    "it in JLC's placement preview: the part's dot goes at the end the board's "
+    "own mark is drawn at")
 BOTTOM_PREVIEW_NOTE = (
     "bottom-side rotations follow (180 - kicad + correction), from two "
     "community exporters and the geometry, not from a JLC statement: check "
@@ -255,6 +281,7 @@ class KPad:
     h: float
     function: str = ""
     angle: float = 0.0  # absolute pad angle on the board (includes fp rot)
+    net: str = ""
 
 
 @dataclass
@@ -279,6 +306,10 @@ class Footprint:
     board_plus: list[tuple[float, float]] = field(default_factory=list)
     # board silk drawings by this part and another, so counted for neither
     board_shared: int = 0
+    dnp: bool = False
+    # a coil that works one way round only: the pad its mark belongs at
+    # (one_way_coils), "" for every other part
+    mark_pad: str = ""
 
     @property
     def name(self) -> str:
@@ -427,7 +458,11 @@ def footprint_of(fp) -> Footprint:
     f = Footprint(ref=ref, fpid=str(_t(fp[1])), x=at[0], y=at[1],
                   rot=at[2] if len(at) > 2 else 0.0,
                   side="bottom" if layer.startswith("B.") else "top",
-                  fields=props)
+                  fields=props,
+                  dnp=any(str(_t(x)) == "dnp" for a in _kids(fp, "attr")
+                          for x in a[1:])
+                  or any(str(_t(x)).lower() == "yes" for a in _kids(fp, "dnp")
+                         for x in a[1:]))
     for pad in _kids(fp, "pad"):
         pat = _nums(_kid(pad, "at"))
         size = _nums(_kid(pad, "size")) or [0.0, 0.0]
@@ -442,7 +477,9 @@ def footprint_of(fp) -> Footprint:
         f.pads.append(KPad(number=str(_t(pad[1])), x=px, y=py,
                            w=w, h=h,
                            function=str(_t(pf[1])) if pf else "",
-                           angle=pat[2] if len(pat) > 2 else 0.0))
+                           angle=pat[2] if len(pat) > 2 else 0.0,
+                           net=next((x for x in (_kid(pad, "net") or [])[:0:-1]
+                                     if isinstance(x, str)), "")))
     for node in fp[1:]:
         if isinstance(node, list) and node:
             s = _silk_shape(node)
@@ -473,6 +510,8 @@ def tree_footprints(tree) -> dict[str, Footprint]:
         if f.ref:
             out[f.ref] = f
     _board_silk(tree, out)
+    for c in one_way_coils(out)[0]:
+        out[c["ref"]].mark_pad = c["mark_pad"]
     return out
 
 
@@ -843,10 +882,10 @@ def analyse(fp: Footprint, model) -> dict:
             # LCSC symbols for polarised caps are usually pins "1"/"2" with
             # pad 1 the + (and K for diodes), which is KiCad's numbering too.
             out["basis"] = "pad number (no K/A or +/- names on both sides)"
-    elif corr and (_ROW_FP.search(fp.name) or (
+    elif corr and (fp.mark_pad or _ROW_FP.search(fp.name) or (
             len(model.pads) == 2 and len(kpads) == 2 and not is_keyed(fp, model))):
-        corr = sorted({c % 360 for c in corr} | {(c + 180) % 360 for c in corr})
-        out["basis"] = "pad number, either way round (unkeyed)"
+        corr, say = coil_turns(fp, model, corr)
+        out.update(say)
     elif is_switch(fp, model) and len(model.pads) == len(kpads) and (
             not corr or len({p.number for p in kpads}) < len(kpads)):
         # A tact switch's pin numbers carry no order (LCSC's C&K KMR2 model
@@ -994,7 +1033,13 @@ def check_part(fp: Footprint, model, cpl: dict) -> dict:
     if not any(_ang_eq(cpl["rot"], w) for w in want):
         by_number = [cpl_rotation(fp.side, fp.rot, c)
                      for c in a.get("number_corrections", [])]
-        if any(_ang_eq(cpl["rot"], w) for w in by_number):
+        if a.get("coil_mark") and any(_ang_eq(cpl["rot"], w + 180) for w in want):
+            row["verdict"] = "wrong_polarity"
+            row["why"] = (f"CPL rotation {cpl['rot']:g} puts this coil in back to "
+                          f"front. It works one way round only, and its marked "
+                          f"end belongs on pad {a['coil_mark']}: it needs "
+                          f"{want[0]:g}")
+        elif any(_ang_eq(cpl["rot"], w) for w in by_number):
             row["verdict"] = "wrong_polarity"
             row["why"] = (f"CPL rotation {cpl['rot']:g} follows the pad numbers, "
                           f"which puts the LCSC model's cathode/+ pin on the "
@@ -1009,6 +1054,8 @@ def check_part(fp: Footprint, model, cpl: dict) -> dict:
             row["verdict"] = "wrong_rotation"
             row["why"] = (f"CPL rotation {cpl['rot']:g} puts pin 1 off pad 1; "
                           f"the LCSC model needs {want[0]:g}")
+    elif a.get("coil_unchecked"):
+        row["why"] = COIL_ROW_NOTE.format(pad=fp.mark_pad)
     # Offset: model pad centre vs board pad centre, both placed.
     dx, dy = _centre_delta(fp, model, cpl["rot"])
     row["offset_mm"] = round(math.hypot(cpl["x"] - fp.x - dx,
@@ -1055,8 +1102,10 @@ def _two_pad_row(fp: Footprint, code: str, cpl: dict, row: dict) -> dict:
     got = check_part(fp, stand, cpl)
     got.update(lcsc=code or None, model_package=None, basis=TWO_PAD_BASIS)
     if got["verdict"] == "ok":
+        coil = f"; {got['why']}" if got.get("coil_unchecked") else ""
         got["why"] = (f"no LCSC model: CPL rotation {cpl['rot']:g} lays the "
-                      f"part along its pads, as every LCSC two-pad model is drawn")
+                      f"part along its pads, as every LCSC two-pad model is drawn"
+                      f"{coil}")
     elif got["verdict"] == "wrong_rotation":
         got["why"] = (f"CPL rotation {cpl['rot']:g} lays the part across its "
                       f"pads; there is no LCSC model, and every LCSC two-pad "
@@ -1306,6 +1355,179 @@ def polarity_mark(fp: Footprint, model=None) -> dict:
     if lead >= POLAR_MARK_SHARE:
         return {**row, "state": "ok", "off": []}
     return unclear
+
+
+# ------------------------------------------- coils that work one way round
+
+ONE_WAY_TABLE = SCRIPTS.parent / "reference" / "polarized_inductors.yaml"
+_COIL_REF = re.compile(r"^L\d")
+MARK_TWIN_MM = 0.15     # an outline's own corners mirror each other this well
+PADS_OVER = 4           # pad numbers past the pins: an exposed pad, or its quarters
+
+
+def end_mark(fp: Footprint) -> str:
+    """The pad of a two-pad part whose end carries the mark, or "" where the
+    silk doesn't say. A mark is a dot, a small shape or a cut corner; two that
+    mirror each other end to end are the outline's own corners and say
+    nothing. Marks left at both ends say nothing either. With no such mark at
+    all, silk leaning to one end (a bar) is the mark."""
+    at = _centres([p for p in fp.pads if p.number], lambda p: p.number)
+    if len(at) != 2:
+        return ""
+    (a, (ax, ay)), (b, (bx, by)) = at.items()
+    half = math.hypot(bx - ax, by - ay) / 2
+    if half <= 0:
+        return ""
+    ux, uy = (bx - ax) / (2 * half), (by - ay) / (2 * half)
+    cx, cy = (ax + bx) / 2, (ay + by) / 2
+    left: list[tuple[float, float]] = []    # (along, across) the pad axis
+    for x, y in fp.marks + fp.board_marks:
+        s = (x - cx) * ux + (y - cy) * uy
+        t = (y - cy) * ux - (x - cx) * uy
+        if abs(s) < POLAR_MARK_SHARE * half:
+            continue
+        twin = next((m for m in left if math.hypot(m[0] + s, m[1] - t)
+                     <= MARK_TWIN_MM), None)
+        if twin:
+            left.remove(twin)
+        else:
+            left.append((s, t))
+    if left:
+        ends = {s > 0 for s, _ in left}
+        return "" if len(ends) == 2 else b if ends == {True} else a
+    lean = polarity_mark(replace(
+        fp, fpid="coil", own_silk=fp.own_silk + fp.board_silk,
+        pads=[replace(p, function="K" if p.number == b else "A")
+              for p in fp.pads if p.number]))["state"]
+    return {"ok": b, "wrong": a}.get(lean, "")
+
+
+def model_end_mark(model) -> str:
+    """end_mark of LCSC's drawing of the part, read as a footprint."""
+    lay = ["layer", "F.SilkS"]
+    fp = Footprint(ref="L1", fpid="coil", x=0.0, y=0.0, rot=0.0, side="top",
+                   pads=[KPad(_pin_number(p.number), p.x, p.y, p.w, p.h)
+                         for p in model.pads if p.number])
+    for s in model.silk:
+        nodes = ([["fp_circle", ["center", *s[0][:2]],
+                   ["end", s[0][0] + s[0][2], s[0][1]], lay]]
+                 if len(s[0]) == 3 else
+                 [["fp_line", ["start", *a], ["end", *b], lay]
+                  for a, b in zip(s, s[1:])])
+        for node in nodes:
+            fp.own_silk.append(_silk_shape(node))
+            m = _silk_mark(node, "top", _pad_field(fp))
+            if m:
+                fp.marks.append(m)
+    return end_mark(fp)
+
+
+@lru_cache(maxsize=1)
+def one_way_rows() -> tuple[dict, ...]:
+    """reference/polarized_inductors.yaml's rows."""
+    import yaml
+    return tuple(yaml.safe_load(
+        ONE_WAY_TABLE.read_text(encoding="utf-8"))["inductors"])
+
+
+def one_way_row(fp: Footprint) -> dict | None:
+    """The table's row for this chip, by its Value or part number."""
+    from check_ratings import MPN_PROPS
+    names = [fp.fields.get(k, "").strip() for k in ("Value", *MPN_PROPS)]
+    return next((r for r in one_way_rows()
+                 if any(n and re.search(r["match"], n, re.I) for n in names)), None)
+
+
+def _switch_nets(fp: Footprint, row: dict) -> set[str] | None:
+    """The nets on the chip's switching pin: by the pin's name, else by its
+    number for the package this pad count fits. None when neither finds it (a
+    module that carries the chip and its coil)."""
+    named = {p.net for p in fp.pads if p.function
+             and re.sub(rf"_{re.escape(p.number)}$", "", p.function) == row["pin"]}
+    if named:
+        return named
+    n = len({p.number for p in fp.pads if p.number})
+    size = max((s for s in row["pins"] if s <= n <= s + PADS_OVER), default=None)
+    if size is None:
+        return None
+    return {p.net for p in fp.pads if p.number == str(row["pins"][size])}
+
+
+def one_way_coils(fps: dict[str, Footprint]) -> tuple[list[dict], list[dict]]:
+    """(coils, not judged) for the chips in reference/polarized_inductors.yaml:
+    each coil with its chip, its pad on the switching pin and the pad its mark
+    belongs at; each chip whose coil could not be found, with why. A chip whose
+    switching pin is left open runs from another supply and has no coil."""
+    coils: list[dict] = []
+    skipped: list[dict] = []
+    for chip in fps.values():
+        row = None if chip.dnp else one_way_row(chip)
+        if not row:
+            continue
+        nets = _switch_nets(chip, row)
+        if nets is None:
+            skipped.append({"chip": chip.ref, "ref": None, "row": row, "why": (
+                f"no {row['pin']} pin found on {chip.ref}: a module that carries "
+                f"its own coil, or a footprint this can't read")})
+            continue
+        nets = {n for n in nets if n and not n.startswith("unconnected-")}
+        found = 0
+        for fp in fps.values() if nets else ():
+            if fp.dnp or not _COIL_REF.match(fp.ref):
+                continue
+            pads = {p.number: p.net for p in fp.pads if p.number}
+            on = [n for n, net in pads.items() if net in nets]
+            if not on:
+                continue
+            found += 1
+            if len(pads) != 2 or len(on) != 1:
+                skipped.append({"chip": chip.ref, "ref": fp.ref, "row": row, "why": (
+                    f"{fp.ref} has {len(pads)} pads, {len(on)} of them on "
+                    f"{chip.ref}'s {row['pin']} net, so its two ends can't be told")})
+                continue
+            other = next(n for n in pads if n != on[0])
+            coils.append({"ref": fp.ref, "chip": chip.ref, "row": row,
+                          "switch_pad": on[0],
+                          "mark_pad": other if row["mark_end"] == "output" else on[0]})
+        if nets and not found:
+            skipped.append({"chip": chip.ref, "ref": None, "row": row, "why": (
+                f"no L part sits on {chip.ref}'s {row['pin']} net "
+                f"({', '.join(sorted(nets))})")})
+    return coils, skipped
+
+
+def coil_marks(fp: Footprint, model) -> tuple[str, str]:
+    """(the board's pad, the model's pad) a coil's mark sits at, "" where it
+    isn't known. A one-way coil's board pad is where the mark belongs, whatever
+    the silk shows; any part but a coil has neither."""
+    if not (fp.mark_pad or _COIL_REF.match(fp.ref)):
+        return "", ""
+    return fp.mark_pad or end_mark(fp), model_end_mark(model)
+
+
+def coil_turns(fp: Footprint, model, by_number: list[float]) -> tuple[list[float], dict]:
+    """The turns that suit a two-pad part with no polarity, best first, and
+    what to say of them. Either way round will do, except for a one-way coil:
+    there only the turn that lands the part's mark at the marked end does, and
+    where the mark isn't known pin 1 on pad 1 comes first. For any other coil
+    the turn that matches the marks comes first."""
+    by_number = sorted({c % 360 for c in by_number})
+    either = sorted(set(by_number) | {(c + 180) % 360 for c in by_number})
+    say = {"basis": "pad number, either way round (unkeyed)"}
+    want, have = coil_marks(fp, model)
+    if not (want and have):
+        if not fp.mark_pad:
+            return either, say
+        return (by_number + [c for c in either if c not in by_number],
+                {**say, "coil_unchecked": True})
+    flip = _pin_number(want) != have
+    turns = [(c + 180 * flip) % 360 for c in by_number]
+    say["basis"] = "the coil's marked end"
+    if flip:
+        say["number_corrections"] = by_number
+    if fp.mark_pad:
+        return turns, {**say, "coil_mark": fp.mark_pad}
+    return turns + [c for c in either if c not in turns], say
 
 
 def _pts(pts) -> str:
@@ -1571,8 +1793,11 @@ def _kicad_row(fp: Footprint, row: dict, conv: dict) -> dict:
             name=conv["name"], zero=conv["zero_orientation"]))
     elif _ang_eq(row["rot"], want):
         out.update(verdict="ok")
+        if fp.mark_pad:
+            out.update(coil_unchecked=True,
+                       why=COIL_ROW_NOTE.format(pad=fp.mark_pad))
     elif (len(fp.pads) == 2 and not is_polar(fp) and not is_keyed(fp)
-          and _ang_eq(row["rot"], want + 180.0)):
+          and not fp.mark_pad and _ang_eq(row["rot"], want + 180.0)):
         # an unpolarised two-pad part is the same part either way round
         out.update(verdict="ok", expected_rot=[round(want, 3),
                                                round((want + 180) % 360, 3)])
@@ -1580,6 +1805,9 @@ def _kicad_row(fp: Footprint, row: dict, conv: dict) -> dict:
         out.update(verdict="wrong_rotation",
                    why=f"{conv['name']} takes KiCad's own rotation, "
                        f"{want:g}; the CPL says {row['rot']:g}")
+        if fp.mark_pad:
+            out["why"] += (f". This coil works one way round only: its marked "
+                           f"end belongs on pad {fp.mark_pad}")
     return out
 
 
@@ -1605,6 +1833,7 @@ def verify_vendor(pcb: Path, cpl: dict[str, dict], conv: dict,
             rows.append(_kicad_row(fp, cpl[ref], conv))
     bad = [r for r in rows if r["verdict"] in FAIL_VERDICTS]
     unjudged = [r["ref"] for r in rows if r["verdict"] == NOT_JUDGED]
+    coils = [r["ref"] for r in rows if r.get("coil_unchecked")]
     return {"script": "cpl_verify", "board": Path(pcb).name,
             "vendor": conv["vendor"], "basis": conv["rotation"] or NOT_JUDGED,
             "ledger": None,
@@ -1619,6 +1848,8 @@ def verify_vendor(pcb: Path, cpl: dict[str, dict], conv: dict,
                            if unjudged else None),
             "bottom_preview": None, "footprint_basis": None,
             "pin_numbers_differ": None, "polarity_assumed": None,
+            "coil_unchecked": ({"refs": coils, "note": COIL_NOTE_KICAD}
+                               if coils else None),
             "silk_mark_wrong": [],
             "silk_mark_missing": None, "offset_warnings": [],
             "fetch_failed": [], "rate_limited": None, "cache_dir": None,
@@ -1712,6 +1943,7 @@ def verify(pcb: Path, cpl: dict[str, dict], lcsc: dict[str, str],
     by_convention = [r["ref"] for r in rows if r["verdict"] == FOOTPRINT_MATCH]
     pin_map = [r["ref"] for r in rows if r["verdict"] == PIN_MAP]
     assumed = [r["ref"] for r in rows if r.get("polarity_assumed")]
+    coils = [r["ref"] for r in rows if r.get("coil_unchecked")]
     no_mark = [r["ref"] for r in rows if r.get("silk_mark") == "none"]
     wrong_mark = [r["ref"] for r in rows if r.get("silk_mark") == "wrong"]
     led = record_footprints(pcb, rows, lcsc)
@@ -1728,6 +1960,8 @@ def verify(pcb: Path, cpl: dict[str, dict], lcsc: dict[str, str],
                                    if pin_map else None),
             "polarity_assumed": ({"refs": assumed, "note": ASSUMED_NOTE}
                                  if assumed else None),
+            "coil_unchecked": ({"refs": coils, "note": COIL_NOTE}
+                               if coils else None),
             "silk_mark_wrong": wrong_mark,
             "silk_mark_missing": ({"refs": no_mark, "note": NO_SILK_MARK_NOTE}
                                   if no_mark else None),
@@ -1748,10 +1982,11 @@ FOOTPRINT_OK = ("ok", "wrong_rotation", "wrong_polarity", "wrong_offset")
 
 def _either_way(row: dict) -> bool:
     """Every rotation the row accepts is also accepted turned 180: the part
-    is right under either bottom-side reading."""
+    is right under either bottom-side reading. A one-way coil nobody could
+    check passes both turns and is right in one."""
     want = row.get("expected_rot") or []
-    return bool(want) and all(any(_ang_eq(w + 180.0, x) for x in want)
-                              for w in want)
+    return bool(want) and not row.get("coil_unchecked") and all(
+        any(_ang_eq(w + 180.0, x) for x in want) for w in want)
 
 
 def record_footprints(pcb: Path, rows: list[dict],

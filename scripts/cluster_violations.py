@@ -91,6 +91,8 @@ FIXER_HINTS = {
     "silk_over_pad": "silk", "silk_illegible": "silk", "silk_thin": "silk",
     "silk_misattributed": "silk", "route_style": "router",
     "power_polarity_unmarked": "silk",
+    # check_inductor_polarity: the mark of a coil that works one way round
+    "inductor_reversed": "silk", "inductor_unmarked": "silk",
     "trace_detour": "router", "detour_entry_stale": "router",
     "pdn_undecoupled": "schematic", "pdn_no_bulk": "schematic",
     "reg_input_no_hf": "schematic",

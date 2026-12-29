@@ -1,0 +1,24 @@
+# Seeded faults for check_inductor_polarity (a coil that works one way round,
+# DFA-30).
+mutants:
+  coil-reversed:
+    board: blinky2
+    script: mutations/coil_reversed.py
+    check: check_inductor_polarity
+    defect: >-
+      L1, the coil on an RP2354A's VREG_LX pin, has its dot printed at the end
+      on that pin; the datasheet puts it at the other end
+    expect:
+      kind: inductor_reversed
+      ref: L1
+
+  coil-unmarked:
+    board: blinky2
+    script: mutations/coil_unmarked.py
+    check: check_inductor_polarity
+    defect: >-
+      L1, the coil on an RP2354A's VREG_LX pin, works one way round only, and
+      nothing on the board says which way
+    expect:
+      kind: inductor_unmarked
+      ref: L1

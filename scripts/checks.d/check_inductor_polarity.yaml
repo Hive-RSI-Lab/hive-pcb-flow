@@ -1,0 +1,5 @@
+# check_inductor_polarity: the silkscreen shows which way round a coil goes when
+# its chip needs it one way (reference/polarized_inductors.yaml).
+name: check_inductor_polarity
+needs: []
+args: []
