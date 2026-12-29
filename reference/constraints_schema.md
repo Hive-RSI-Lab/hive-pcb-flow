@@ -574,6 +574,9 @@ Consumers per key (script -> phase):
   // check_ratings holds each supply pin's recommended minimum to `min` too
   // (rating_outside_recommended, scenario "supply at its lowest"): state it
   // for an input with a range, 15 to 20 V, where `voltage` says 20.
+  // check_converter judges a boost at its input's `min` as well as at
+  // `voltage` (peak current, Isat, the load its switch limit allows), since
+  // a boost works hardest at its lowest input: state it for a battery rail.
   "voltages": [{"net": "HV_BUS", "voltage": 48, "max": 54},
                {"net": "VBUS", "voltage": 21, "min": 9,
                 "breakdown_v": 26.9, "clamp_v": 35.5}],

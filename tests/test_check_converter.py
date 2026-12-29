@@ -439,6 +439,77 @@ def test_unnamed_pads_read_a_boost_from_the_datasheet_pin_table(
     assert [v["kind"] for v in viols] == ["converter_overload"]
 
 
+def _battery_boost(tmp_path_factory, name, low, iout=1.3, isat=5.0):
+    """PCB-0021-A's boost with the battery rail's declared minimum `low`."""
+    bg = _unnamed_boost(tmp_path_factory, name,
+                        "aiee:SOT-563_L1.6-W1.2-P0.50-LS1.6-BR")
+    cons = _cons(vin=4.4, vout=5.25, iout=iout, topology="boost",
+                 fsw_khz=1000, inductor_isat_a=isat)
+    if low is not None:
+        cons["voltages"][0]["min"] = low
+    return cv.judge(bg, cons, TABLE)
+
+
+def test_boost_is_judged_at_its_lowest_declared_input_too(tmp_path_factory):
+    # At 3.0 V: D = 1 - 3 / 5.25 = 0.4286, dI = 3 * 0.4286 / (1 uH * 1 MHz)
+    # = 1.2857 A, peak 0.6429 + 1.3 * 5.25 / 3 = 2.9179 A, ceiling
+    # (2.7 + 0.6429) * 3 / 5.25 = 1.9102 A. dI is the most at 5.25 / 2 V in.
+    viols, recs, nj = _battery_boost(tmp_path_factory, "low", 3.0)
+    assert viols == [] and nj == []
+    low = recs[0]["low_input"]
+    assert low["vin_v"] == 3.0
+    assert low["ripple_a"] == pytest.approx(1.2857, abs=1e-4)
+    assert low["peak_a"] == pytest.approx(2.9179, abs=1e-4)
+    assert low["iout_max_a"] == pytest.approx(1.9102, abs=1e-4)
+    # the figures at the stated input stay where they were
+    assert recs[0]["peak_a"] == pytest.approx(1.9073, abs=1e-4)
+    assert recs[0]["iout_max_a"] == pytest.approx(2.5614, abs=1e-4)
+
+
+def test_boost_fine_at_the_top_input_fails_at_the_declared_minimum(
+        tmp_path_factory):
+    # 2.2 A is under the 2.5614 A ceiling at 4.4 V and over 1.9102 A at 3 V.
+    viols, recs, _ = _battery_boost(tmp_path_factory, "load", 3.0, iout=2.2,
+                                    isat=6.0)
+    hit, = viols
+    assert hit["kind"] == "converter_overload" and hit["at_vin_v"] == 3.0
+    assert hit["iout_max_a"] == pytest.approx(1.9102, abs=1e-4)
+    assert "IN at its declared minimum 3 V (2.56 A at 4.4 V)" in hit["msg"]
+    assert recs[0]["status"] == "fail"
+    # Isat 2.5 A is over the 1.9073 A peak at 4.4 V, under 2.9179 A at 3 V.
+    viols, _, _ = _battery_boost(tmp_path_factory, "isat", 3.0, isat=2.5)
+    hit, = _kinds(viols, "converter_isat_low")
+    assert hit["peak_a"] == pytest.approx(2.9179, abs=1e-4)
+    assert hit["at_vin_v"] == 3.0
+    # Quiet twins: the same two with no minimum declared, and the record says
+    # the lowest input wasn't judged.
+    for name, kw in (("load0", {"iout": 2.2, "isat": 6.0}),
+                     ("isat0", {"isat": 2.5})):
+        viols, recs, _ = _battery_boost(tmp_path_factory, name, None, **kw)
+        assert not _kinds(viols, "converter_overload")
+        assert not _kinds(viols, "converter_isat_low")
+        assert recs[0]["low_input"].startswith("not judged: IN has no declared")
+
+
+@pytest.mark.parametrize("low", [4.4, 5.0, 0, -0.3])
+def test_a_minimum_that_is_no_lower_input_changes_nothing(
+        tmp_path_factory, low):
+    viols, recs, _ = _battery_boost(tmp_path_factory, "same", low, iout=2.2,
+                                    isat=6.0)
+    assert viols == [] and isinstance(recs[0]["low_input"], str)
+
+
+def test_boost_no_load_ripple_is_taken_at_its_worst_input(tmp_path_factory):
+    # dI peaks at 2.625 V in: 2.625 * 0.5 = 1.3125 A. Isat 0.65 A is under
+    # half of it (0.6563 A) and over half of the 1.2857 A at 3 V (0.6429 A).
+    viols, recs, _ = _battery_boost(tmp_path_factory, "worst", 2.0, isat=0.65)
+    hit, = _kinds(viols, "converter_ripple_over_isat")
+    assert hit["ripple_peak_a"] == pytest.approx(0.6563, abs=1e-4)
+    assert recs[0]["ripple_max_a"] == pytest.approx(1.3125, abs=1e-4)
+    viols, _, _ = _battery_boost(tmp_path_factory, "worst3", 3.0, isat=0.65)
+    assert not _kinds(viols, "converter_ripple_over_isat")
+
+
 @pytest.mark.parametrize("footprint, value", [
     ("t:WSON-8", "TPS61023DRLR"),          # another package: not its table
     ("aiee:SOT-563_L1.6", "XYZ1234"),      # a part with no row
