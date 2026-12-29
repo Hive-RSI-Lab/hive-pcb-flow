@@ -88,7 +88,8 @@ def tree_cpu(pid: int) -> float | None:
         return None
     for e in entries:
         try:
-            raw = Path("/proc", e, "stat").read_text()
+            # the kernel cuts a name at 15 bytes, so it may not be UTF-8
+            raw = Path("/proc", e, "stat").read_text(errors="replace")
         except OSError:
             continue
         f = raw[raw.rfind(")") + 2:].split()   # fields from state on

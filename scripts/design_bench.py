@@ -258,7 +258,7 @@ def _proc_table() -> dict[int, list[int]]:
         if not d.isdigit():
             continue
         try:
-            with open(f"/proc/{d}/stat") as f:
+            with open(f"/proc/{d}/stat", errors="replace") as f:
                 ppid = int(f.read().rsplit(")", 1)[1].split()[1])
         except (OSError, ValueError, IndexError):
             continue
