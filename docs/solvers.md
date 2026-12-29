@@ -560,6 +560,16 @@ coax port on the jack's face and two runs, the coax absorbing and then shorted
 `via_no_return` (nearest return via over a tenth of a wavelength at the knee, a
 rule of thumb) and prints `f_em_est_ghz` beside its bound.
 
+For differential pairs the check can also print what a trained model expects
+(#1991). Set `PCBFLOW_VIA_SURROGATE` to the model's command, for example
+`"/path/.venv/bin/python /path/via-surrogate/model/pair_predict.py"`, and the
+report gains `via_pairs`: per via pair the frequency its stub blocks, with a
+range, beside the pair's own top frequency; the pairs it left out and why; and
+how many fast vias have no speed in constraints. It is a note and never a
+finding: a model that fails or hangs leaves `via_pairs.error`. What the command
+reads and prints is in `scripts/lib/pairvia.py`. It uses the line width that
+gives the pair its `impedance_ohm`, not the board's own tracks.
+
 Read these before relying on a number:
 
 - Give a deck the antipad the board really has. In KiCad a

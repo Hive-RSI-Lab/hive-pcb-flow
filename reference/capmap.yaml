@@ -30,7 +30,7 @@ scan:
   - kind: engine
     names: [lib/analogcalc, lib/engcalc, lib/impedance, lib/tolerance, lib/simtol,
             lib/rfmatch, lib/surgelib, lib/soa, lib/mlcc, lib/pdnlib, lib/planecav,
-            lib/thermalfv, lib/boardheat, lib/viastub, lib/coupledline, lib/emboard,
+            lib/thermalfv, lib/boardheat, lib/viastub, lib/pairvia, lib/coupledline, lib/emboard,
             lib/emantenna, lib/emvia, lib/emloss, lib/empalace, lib/emsolve, lib/sparam,
             lib/isotables, lib/copperpath, lib/case_limits, lib/bgalib,
             lib/castellation, lib/netconn, lib/pdsource, lib/diode_vr,
@@ -167,6 +167,7 @@ parents:   # stem -> general parent (law, method or engine), for tools that do n
   lib/thermalfv: heat conduction and spreading (finite volume)
   lib/boardheat: heat conduction and spreading (finite volume)
   lib/viastub: transmission line stub resonance (quarter wave)
+  lib/pairvia: transmission line stub resonance (quarter wave)
   lib/coupledline: coupled transmission lines (odd/even mode)
   lib/emboard: full-wave field solution (FDTD / FEM)
   lib/emantenna: full-wave field solution (FDTD / FEM)
