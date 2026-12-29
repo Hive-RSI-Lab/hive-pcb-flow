@@ -43,6 +43,10 @@ differ. Among hits with our number the one from the line's own manufacturer is
 taken. When there is none, the row names the maker whose part it is, and Notes
 and a warning say it isn't ours. A line with no manufacturer on record says so
 in Notes when more than one maker sells its number: add `brand` to parts.json.
+DigiKey sells one part in several packs (full reel, cut tape), each with its
+own order number: the row has the number, price and minimum order of the pack
+that costs least at the order quantity. When even that pack's minimum is more
+than the build needs, Notes and a warning say so.
 A placed line that no distributor looked up holds in stock at the order
 quantity is warned with its refs, value and quantity (`no_stock` in the
 report and the cost file, #1603): the build would force a substitute, to
@@ -221,10 +225,27 @@ def same_maker(a: str, b: str, table: list[dict]) -> bool:
     ma, mb = (dsresolve.maker_of("", n, table)[0] for n in (a, b))
     if ma or mb:
         return ma is mb
-    # what stands before a bracket is the maker's short name
-    wa, wb = (_maker_words(n.split("(")[0] or n) for n in (a, b))
-    n = min(len(wa), len(wb))
-    return n > 0 and wa[:n] == wb[:n]
+    # "RUILON(Shenzhen Ruilongyuan Elec)": a short name, the full one in brackets
+    na, nb = ([w for w in map(_maker_words, re.split(r"[()]", n)) if w]
+              for n in (a, b))
+    return any(wa[:len(wb)] == wb[:len(wa)] for wa in na for wb in nb)
+
+
+def _best_pack(hit: dict, qty: int) -> tuple[str, float | None, int]:
+    """(order number, unit price, quantity bought) of the pack that costs
+    least at `qty`. A Digi-Reel adds a reeling fee its prices leave out, so it
+    is taken only when no other pack sells as few as `qty`."""
+    offers = []
+    for pack in hit.get("packs") or [hit]:
+        unit, buy = price_at(pack.get("price_breaks"), qty)
+        if unit is not None:
+            offers.append((pack.get("distributor_pn") or "", unit, buy,
+                           "digi-reel" in str(pack.get("package")).lower()))
+    if any(buy <= qty and not reeled for _, _, buy, reeled in offers):
+        offers = [o for o in offers if not o[3]]
+    if not offers:
+        return hit.get("distributor_pn") or "", None, qty
+    return min(offers, key=lambda o: o[1] * o[2])[:3]
 
 
 def _pick(hits: list[dict], mpn: str, maker: str = "",
@@ -311,8 +332,13 @@ def price_lines(provider: str, lines: list[dict], transport=None
                     f"{hit['manufacturer']}'s part, ours is "
                     f"{line['manufacturer']}'s: compare the pinouts and "
                     "ratings before buying it")
-            unit, buy = price_at(hit.get("price_breaks"), line["qty"])
-            out[i] = {"pn": hit.get("distributor_pn") or "",
+            pn, unit, buy = _best_pack(hit, line["qty"])
+            if buy > line["qty"]:
+                warns.append(
+                    f"{provider}: {line['mpn']} ({','.join(line['refs'])}) is "
+                    f"sold from {buy} up, ${unit * buy:.2f}; the build needs "
+                    f"{line['qty']}")
+            out[i] = {"pn": pn,
                       "manufacturer": hit.get("manufacturer") or "",
                       "makers": hit["makers"], "ours": hit["ours"],
                       "stock": hit.get("stock"), "unit": unit, "buy_qty": buy,
@@ -334,6 +360,8 @@ def _notes(line: dict, priced: dict) -> str:
     elif len(priced.get("makers", [])) > 1 and not line["manufacturer"]:
         notes.append("MAKER NOT CHECKED: sold under this number by "
                      + ", ".join(priced["makers"]))
+    if priced.get("buy_qty", 0) > line["qty"]:
+        notes.append(f"MINIMUM ORDER {priced['buy_qty']}")
     return "; ".join(notes)
 
 
