@@ -975,6 +975,58 @@ def test_eagle_pads_a_c_are_anode_cathode():
     assert cv.board_roles(fp, model) == {"A": "A", "C": "K"}
 
 
+# eda-crossover-altium D1: the board's pad 1 is the anode, and the model's pad 1
+# is the pin LCSC names C (C545380, BZV55B3V6, SOD-80).
+AC_PADS, AC_MODEL = [("1", -1.45, 0), ("2", 1.45, 0)], [("1", -1.765, 0), ("2", 1.765, 0)]
+
+
+def _named(pads, names, **kw):
+    fp = _kfp("D1", pads, name="SanaUSBasp:RESC3216X70N", **kw)
+    for pad, name in zip(fp.pads, names):
+        pad.function = name
+    return fp
+
+
+def test_a_diode_model_with_pins_a_and_c_lands_c_on_the_boards_k():
+    """The number fit put it on backwards with verdict ok."""
+    model = _model(AC_MODEL, {"2": "A", "1": "C"}, "SOD-80_L3.5-W1.5-RD")
+    assert cv.model_roles(model) == {"1": "K", "2": "A"}
+    fp = _named(AC_PADS, ("A", "K"))
+    a = cv.analyse(fp, model)
+    assert a["verdict"] == "ok" and a["basis"] == "pin role (K/A, +/-)"
+    assert (a["corrections"], a["number_corrections"]) == ([180.0], [0.0])
+    fp.side = "bottom"
+    bad = cv.check_part(fp, model, {"x": 10.0, "y": 10.0, "rot": 180.0})
+    assert bad["verdict"] == "wrong_polarity" and bad["expected_rot"] == [0.0]
+    assert cv.check_part(fp, model, {"x": 10.0, "y": 10.0, "rot": 0.0})["verdict"] == "ok"
+
+
+def test_a_diode_symbol_with_pins_a_and_c_reads_the_same_way():
+    """The other side: a symbol made from an EasyEDA part names its pins A, C."""
+    model = _model(AC_MODEL, {"1": "K", "2": "A"}, "SOD-80_L3.5-W1.5-RD")
+    a = cv.analyse(_named(AC_PADS, ("A", "C")), model)
+    assert a["corrections"] == [180.0] and a["basis"].startswith("pin role")
+    assert cv.analyse(_named(AC_PADS, ("C", "A")), model)["corrections"] == [0.0]
+
+
+@pytest.mark.parametrize("names", [
+    {"1": "B", "2": "C", "3": "E"},        # a transistor's collector
+    {"1": "A", "2": "B", "3": "C"},        # a changeover switch
+    {"1": "A", "2": "NC", "3": "C"},       # three named pins: the numbers decide
+    {"1": "C", "2": "C"},
+])
+def test_a_c_beside_anything_but_one_a_is_no_cathode(names):
+    assert "K" not in cv.pin_roles(names).values()
+
+
+def test_a_polar_part_matched_by_number_says_so():
+    """One end named on both sides can't say which way round."""
+    model = _model(AC_MODEL, {"1": "1", "2": "A"}, "SOD-80_L3.5-W1.5-RD")
+    a = cv.analyse(_named(AC_PADS, ("K", "A")), model)
+    assert a["corrections"] == [0.0]
+    assert a["basis"] == "pad number (no K/A or +/- names on both sides)"
+
+
 def test_eagle_p1_pads_match_model_numbers():
     pads = [("1", -0.85, 0.7), ("2", 0.85, 0.7), ("3", 0.85, -0.7), ("4", -0.85, -0.7)]
     fp = _kfp("Y1", [("P" + n, x, y) for n, x, y in pads])

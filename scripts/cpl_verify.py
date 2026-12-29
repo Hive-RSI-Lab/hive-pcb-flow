@@ -22,7 +22,8 @@ per LCSC number) and fits it onto the board footprint:
             A switch whose pads share numbers (TS-1187A: 1,1,2,2 on the
             board, 1-4 in its model) is fitted by pad geometry.
   polarity  Diodes, LEDs and polarised caps are also matched BY ROLE: the
-            model's cathode / + pin (its symbol pin names) must land on the
+            model's cathode / + pin (its symbol pin names; C is the cathode
+            of a part whose two pins are A and C) must land on the
             board's cathode / + pad (the pad's pinfunction, else the KiCad
             library convention: D_/LED_ pad 1 = K, CP_ pad 1 = +, else - for
             a footprint pulled from the same LCSC part - the model's own
@@ -659,10 +660,24 @@ def role(name: str) -> str:
     return _ROLES.get((name or "").strip().upper(), "")
 
 
+def pin_roles(names: dict[str, str]) -> dict[str, str]:
+    """pin number -> role, from the names of all a part's pins. C is the
+    cathode only on a part whose two named pins are A and C: a diode (LCSC
+    C545380). On any other part it is a collector or a switch's common."""
+    up = {n: nm.strip().upper() for n, nm in names.items() if (nm or "").strip()}
+    if sorted(up.values()) == ["A", "C"]:
+        return {n: "A" if nm == "A" else "K" for n, nm in up.items()}
+    return {n: role(nm) for n, nm in up.items() if role(nm)}
+
+
+def _pad_functions(fp: Footprint) -> dict[str, str]:
+    return {p.number: p.function for p in fp.pads if p.number and p.function}
+
+
 def is_polar(fp: Footprint, model=None) -> bool:
     """Diodes, LEDs and polarised caps: by pad function, refdes, the board
     footprint's name or the LCSC model's package name."""
-    if _role_pair({p.number: role(p.function) for p in fp.pads}) or (
+    if _role_pair(pin_roles(_pad_functions(fp))) or (
             model and _role_pair(model_roles(model))):
         return True
     return bool(_POLAR_REF.match(fp.ref) or _POLAR_FP.search(fp.name)
@@ -671,11 +686,10 @@ def is_polar(fp: Footprint, model=None) -> bool:
 
 def board_roles(fp: Footprint, model) -> dict[str, str]:
     """pad number -> role on the board side (see the module docstring)."""
-    got = {p.number: role(p.function) for p in fp.pads if role(p.function)}
+    got = pin_roles(_pad_functions(fp))
     if got:
         return got
-    # pads named for the pin itself (Eagle libraries: A/C, A/K): a diode's C is
-    # its cathode, whatever a lone "C" means elsewhere
+    # pads named for the pin itself (Eagle libraries: A/C, A/K)
     named = {p.number.upper(): p.number for p in fp.pads}
     if set(named) in ({"A", "C"}, {"A", "K"}):
         return {pad: ("A" if up == "A" else "K") for up, pad in named.items()}
@@ -710,7 +724,7 @@ def roles_assumed(fp: Footprint, model) -> bool:
 
 
 def model_roles(model) -> dict[str, str]:
-    return {num: role(nm) for num, nm in model.pin_names.items() if role(nm)}
+    return pin_roles(model.pin_names)
 
 
 def _role_pair(roles: dict[str, str]) -> bool:
@@ -859,12 +873,14 @@ def analyse(fp: Footprint, model) -> dict:
     out = {"polar": polar, "tol_mm": round(tol, 3), "basis": "pad number"}
     corr = [c for c, _ in num_fit]
     if polar:
+        # LCSC symbols for polarised caps are usually pins "1"/"2" with
+        # pad 1 the + (and K for diodes), which is KiCad's numbering too.
+        out["basis"] = "pad number (no K/A or +/- names on both sides)"
         mr, br = model_roles(model), board_roles(fp, model)
         shared = set(mr.values()) & set(br.values())
-        if shared:
-            rkey_m = {n: r for n, r in mr.items()}
-            role_fit = _fit(_centres([p for p in model.pads if p.number in rkey_m],
-                                     lambda p: rkey_m.get(p.number)),
+        if len(shared) > 1:     # one end alone can't say which way round
+            role_fit = _fit(_centres([p for p in model.pads if p.number in mr],
+                                     lambda p: mr.get(p.number)),
                             _centres([p for p in kpads if p.number in br],
                                      lambda p: br.get(p.number)), tol)
             rc = [c for c, _ in role_fit]
@@ -878,10 +894,8 @@ def analyse(fp: Footprint, model) -> dict:
                     # a CPL that follows them
                     out["number_corrections"] = corr
                 corr = rc
-        else:
-            # LCSC symbols for polarised caps are usually pins "1"/"2" with
-            # pad 1 the + (and K for diodes), which is KiCad's numbering too.
-            out["basis"] = "pad number (no K/A or +/- names on both sides)"
+            else:
+                out["basis"] = "pad number (the K/A or +/- names fit no turn)"
     elif corr and (fp.mark_pad or _ROW_FP.search(fp.name) or (
             len(model.pads) == 2 and len(kpads) == 2 and not is_keyed(fp, model))):
         corr, say = coil_turns(fp, model, corr)
