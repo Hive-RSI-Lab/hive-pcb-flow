@@ -613,6 +613,17 @@ def test_pack_minus_behind_a_shunt_is_the_return():
         assert cp.check(shunted(value), {})[0] == [], value
 
 
+def test_a_four_terminal_shunt_counts_too():
+    """bms-4s's R401 has its two sense nets on pins 3 and 4."""
+    b = board({"BAT_N": [("J1", "1", ""), ("R401", "1", "")],
+               "BAT_P": [("J1", "2", ""), ("U1", "1", "")],
+               "GND": [("R401", "2", ""), ("C1", "2", "")],
+               "SH_SRP": [("R401", "3", "")], "SH_SRN": [("R401", "4", "")]},
+              {"J1": ("XT30", XT30_FP), "R401": ("1m", ""),
+               "C1": ("10u", ""), "U1": ("", "")})
+    assert cp.check(b, {})[0] == []
+
+
 def test_pack_minus_with_no_shunt_to_ground_still_fires():
     for b in (shunted("10k"), shunted("1mR", far="VOUT"), shunted("DNP"),
               shunted("1mR", ref="U7")):

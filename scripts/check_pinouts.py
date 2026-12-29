@@ -396,9 +396,10 @@ def _return_shunt(board: Board, net: str) -> str | None:
     from engcalc import part_value  # noqa: PLC0415
     for m in board.nets.get(net, ()):
         ref = m["ref"] or ""
-        others = set(board.pins.get(ref, {}).values()) - {net}
-        if not re.match(r"RS?\d", ref) or len(others) != 1 \
-                or not board.is_ground(next(iter(others))):
+        # any pin on ground: a four-terminal shunt has two sense nets besides
+        if not re.match(r"RS?\d", ref) or not any(
+                n and board.is_ground(n)
+                for n in board.pins.get(ref, {}).values()):
             continue
         ohms = part_value(board.comps.get(ref, {}).get("value"), "R")
         if ohms is not None and 0 < ohms <= SHUNT_OHMS:
