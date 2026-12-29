@@ -4,12 +4,12 @@
 #     scripts/lib/kelvin_0_2_3/fetch.sh [DIR]
 #
 # DIR: kelvin/ in the tools folder (HWDE_TOOLS_DIR) unless given.
-# x86_64 with glibc 2.35 or newer (Ubuntu 22.04's). It needs curl, tar, xz and
-# bubblewrap, and no root. It downloads 107 MB and keeps 10.
+# x86_64 with glibc 2.34 or newer (Rocky Linux 9's). It needs curl, tar, xz,
+# python3 and bubblewrap, and no root. It downloads 107 MB and keeps 10.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 dest=${1:-${HWDE_TOOLS_DIR:?set HWDE_TOOLS_DIR or say where: fetch.sh DIR}/kelvin}
-for t in curl tar xz bwrap; do
+for t in curl tar xz python3 bwrap; do
   command -v "$t" >/dev/null || { echo "fetch.sh: needs $t" >&2; exit 1; }
 done
 work=$(mktemp -d "${TMPDIR:-/tmp}/kelvin-fetch.XXXXXX")
@@ -23,6 +23,7 @@ mkdir "$work/out"
 app=Kelvin/app-0.2.3
 tar xJf "$work/k.tar.xz" -C "$work/out" --strip-components=2 \
   $app/bin/kelvin $app/VERSION $app/KELVIN-PACKAGE $app/share/doc/kelvin/licenses
+python3 -I "$here/older_glibc.py" "$work/out/bin/kelvin"      # so it starts on 2.34
 install -m 755 "$here/kelvin" "$work/out/kelvin"
 
 mkdir -p "$dest"
