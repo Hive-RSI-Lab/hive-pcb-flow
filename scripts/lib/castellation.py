@@ -69,8 +69,9 @@ def load_rules(path: Path | None = None) -> dict:
 
 def needs_standard_pcba(w_mm: float, h_mm: float) -> dict:
     """What Standard PCBA takes at JLC, the only service for a castellated or
-    a two-sided board (castellated_assembly: block of jlc_capabilities.yaml):
-    rails and fiducials, on a board or panel at least this big."""
+    a two-sided board and for some parts (stocklib.standard_only): rails and
+    fiducials, on a board or panel at least this big (castellated_assembly:
+    block of jlc_capabilities.yaml)."""
     a = (yaml.safe_load(CAPABILITIES.read_text("utf-8")) or {}).get(
         "castellated_assembly") or {}
     lo = float(a.get("min_panel_mm", 70.0))

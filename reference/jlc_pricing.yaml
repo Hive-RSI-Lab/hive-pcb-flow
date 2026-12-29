@@ -137,9 +137,10 @@ assembly:
   min_qty: 2
   note: "Basic parts incur no feeder fee; Extended parts do (per unique part)."
 
-# Standard PCBA: what a castellated board or one with parts on both sides has
-# to use (castellated_assembly in jlc_capabilities.yaml; Economic PCBA solders
-# one side only). jlcpcb.com/help/article/PCB-Assembly-Price, updated
+# Standard PCBA: what a castellated board, one with parts on both sides or one
+# with a part JLC fits no other way has to use (castellated_assembly in
+# jlc_capabilities.yaml; Economic PCBA solders one side only).
+# jlcpcb.com/help/article/PCB-Assembly-Price, updated
 # 2026-10-22, read 2026-11-01, the both-sides fees 2026-12-25. Components come
 # on top.
 assembly_standard:

@@ -34,6 +34,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import stocklib
+
 # pin type / classification is JLC's; we normalize "base"/"expand" -> Basic/Extended.
 
 
@@ -119,6 +121,8 @@ def _jlc_item(item: dict) -> dict:
     if str(item.get("isBuyComponent", "1")) == "0":
         stock = 0
         extra["not_for_sale"] = item.get("noBuyReason") or "not for sale at JLC"
+    if item.get("componentProductType") is not None:
+        extra["pcba"] = stocklib.pcba_type(item)
     return {
         **extra,
         "stock_listed": listed,
@@ -244,10 +248,12 @@ def normalize(item: dict) -> dict:
 
     Superset of SPEC P3 parts.json fields (mpn, lcsc, value/package, basic,
     stock, price) plus datasheet URL + attributes the sourcer/datasheet agents
-    consume. `basic` (bool) is the JLC no-feeder-fee flag.
+    consume. `basic` (bool) is the JLC no-feeder-fee flag; `pcba` is the JLC
+    assembly service that fits the part (stocklib.PCBA_TYPE).
     """
     stock = item.get("stock")
-    extra = {k: item[k] for k in ("stock_listed", "not_for_sale") if k in item}
+    extra = {k: item[k] for k in ("stock_listed", "not_for_sale", "pcba")
+             if k in item}
     return {
         **extra,
         "lcsc": item.get("lcsc", "") or "",

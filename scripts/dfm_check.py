@@ -147,8 +147,10 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
            A CPL with rows on both sides at JLC only goes as Standard PCBA:
            under its rails, fiducials or 70 x 70 mm is a warning
            (both_sides_needs_panel, castellated_needs_panel for a castellated
-           board). A panel counts: panel.json in <CPL dir>/panel/ or beside the
-           CPL, or a board file that has them itself.
+           board, standard_only_needs_panel for a part JLC fits only as
+           Standard PCBA, by the board's parts.json or stock report). A panel
+           counts: panel.json in <CPL dir>/panel/ or beside the CPL, or a
+           board file that has them itself.
   zone_fill  the BOARD's saved zone fills against a fresh refill: a board
            saved without a refill passes DRC (it checks the netclass floor,
            not the zone's rule) and the Gerbers carry the stale copper
@@ -1404,11 +1406,24 @@ def _mouse_bite_pair(a, b) -> bool:
             <= MOUSE_BITE_DRILL[1] + GEOM_TOL_MM)
 
 
+def _cpl_column(cpl: Path, name: str) -> set[str]:
+    with Path(cpl).open(newline="", encoding="utf-8") as fh:
+        return {(r.get(name) or "").strip() for r in csv.DictReader(fh)}
+
+
 def _cpl_sides(cpl: Path) -> set[str]:
     """The sides a CPL places parts on: {"top", "bottom"} or part of it."""
-    with Path(cpl).open(newline="", encoding="utf-8") as fh:
-        return {(r.get("Layer") or "").strip().lower()
-                for r in csv.DictReader(fh)} & {"top", "bottom"}
+    return {s.lower() for s in _cpl_column(cpl, "Layer")} & {"top", "bottom"}
+
+
+def _standard_only_refs(pcb: Path, parts: Path | None,
+                        parts_report: dict | None) -> dict[str, str]:
+    """{ref: LCSC code} of the parts JLC fits only as Standard PCBA."""
+    import ledgerlib
+    import stocklib
+    codes = stocklib.standard_only(parts, ledgerlib.workspace_of(pcb))
+    return {ref: row["LCSC"] for row in (parts_report or {}).get("bom_rows", [])
+            if row["LCSC"] in codes for ref in row["Designator"].split(",")}
 
 
 def _panel_gaps(need: dict, width: float, height: float, rails: bool,
@@ -1456,9 +1471,11 @@ def _declared_panel_gaps(panel: Path, need: dict) -> list[str]:
 
 
 def _standard_pcba(bg, cpl: Path | None, vios: list, castellated: bool = True,
-                   both_sides: bool = True) -> None:
-    """A castellated board, or parts on both sides, go only as Standard PCBA at
-    JLC, with rails and fiducials, at least 70 x 70 mm: anything less needs a
+                   both_sides: bool = True,
+                   standard_only: dict[str, str] | None = None) -> None:
+    """A castellated board, parts on both sides, or a part JLC fits only on that
+    line (`standard_only`, {ref: LCSC code}) go only as Standard PCBA at JLC,
+    with rails and fiducials, at least 70 x 70 mm: anything less needs a
     panel. A warning: the board itself is fine, and a bare-board order is too
     (so it needs a CPL)."""
     if bg is None or bg.outline.is_empty or cpl is None \
@@ -1466,7 +1483,9 @@ def _standard_pcba(bg, cpl: Path | None, vios: list, castellated: bool = True,
         return
     castellated = castellated and bool(castellation.pads(bg))
     both_sides = both_sides and len(_cpl_sides(Path(cpl))) == 2
-    if not (castellated or both_sides):
+    placed = _cpl_column(Path(cpl), "Designator") if standard_only else set()
+    only = {r: c for r, c in (standard_only or {}).items() if r in placed}
+    if not (castellated or both_sides or only):
         return
     x0, y0, x1, y1 = bg.outline.bounds
     need = castellation.needs_standard_pcba(x1 - x0, y1 - y0)
@@ -1485,7 +1504,7 @@ def _standard_pcba(bg, cpl: Path | None, vios: list, castellated: bool = True,
             f"needs rails, fiducials and {need['min_panel_mm']:g} mm a side, "
             "so assembly needs a panel", "castellation",
             kind="castellated_needs_panel"))
-    else:
+    elif both_sides:
         vios.append(checklib.violation(
             CHECK, "warning", (x0, y0), None, None, [],
             f"CPL places parts on both sides, {what}{'; '.join(gaps)}: JLC's "
@@ -1493,6 +1512,15 @@ def _standard_pcba(bg, cpl: Path | None, vios: list, castellated: bool = True,
             f"fiducials and {need['min_panel_mm']:g} mm a side, so assembly "
             "needs a panel", need.get("source") or SOURCE,
             kind="both_sides_needs_panel"))
+    else:
+        refs = sorted(only)
+        vios.append(checklib.violation(
+            CHECK, "warning", (x0, y0), None, None, refs,
+            f"JLC fits {', '.join(f'{r} ({only[r]})' for r in refs)} only as "
+            f"Standard PCBA, {what}{'; '.join(gaps)}: Standard PCBA needs "
+            f"rails, fiducials and {need['min_panel_mm']:g} mm a side, so "
+            "assembly needs a panel", need.get("source") or SOURCE,
+            kind="standard_only_needs_panel"))
 
 
 # JLC's via price tiers (pcb-capabilities, 2026-11-01): a hole under 0.2
@@ -2439,7 +2467,7 @@ DFM_FAMILIES = {
     "placement": ("cpl_rotation", "cpl_no_model", "cpl_fetch_failed",
                   "cpl_offset", "cpl_bottom_preview", "cpl_footprint_basis",
                   "cpl_coil_unchecked", "cpl_silk_mark", "cpl_no_silk_mark",
-                  "both_sides_needs_panel"),
+                  "both_sides_needs_panel", "standard_only_needs_panel"),
     "placement_visual": ("cpl_visual_disagree",),
     "bom": ("dfm_bom_incomplete", "dfm_assembly_unplaced_smt",
             "dfm_assembly_qty_mismatch", "dfm_unplaced_in_package"),
@@ -2713,11 +2741,13 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
         pcba_cpl = (cpl or _shipped_file(Path(fab_dir) if fab_dir else None,
                                          "CPL.csv")
                     or (parts_report or {}).get("cpl"))
+        jlc_places = "placement" not in skip and fab_name == "JLC"
         _standard_pcba(bg, pcba_cpl, vios,
                        castellated=("castellation" not in skip
                                     and "castellated" in caps),
-                       both_sides=("placement" not in skip
-                                   and fab_name == "JLC"))
+                       both_sides=jlc_places,
+                       standard_only=_standard_only_refs(
+                           pcb, parts, parts_report) if jlc_places else None)
         if "panel" not in skip:
             _add(vios, facts, panel_lint.check(bg, panel_lint.find(
                 fd, Path(pcba_cpl).parent if pcba_cpl else None)))

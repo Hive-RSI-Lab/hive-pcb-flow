@@ -225,6 +225,7 @@ _ABS_PATH_RE = re.compile(
 _GENERATED_STEP_PREFIXES = (
     "Upload ",
     "If assembling:",
+    "PCBA TYPE:",
     "Review, then pay.",
     "JLCPCB API scope approval pending",
     "API quote in ",
@@ -237,6 +238,7 @@ _GENERATED_STEP_PREFIXES = (
     "HIGH-FREQUENCY MATERIAL:",
     "CASTELLATED:",
     "CASTELLATED MISMATCH:",
+    "GOLD FINGERS:",
     "BOARD NOT READ:",
     *orderchecks.STEP_PREFIXES,
     "UPKEEP ",
@@ -483,6 +485,27 @@ def _via_remark(spec: dict) -> str:
     where = f" ({named})" if named else ""
     return (f"{_VIA_REMARK_PREFIX} {n} unfilled via{'' if n == 1 else 's'} in "
             f"SMD pads{where}, no via fill ordered, build as designed.")
+
+
+def _pcba_step(spec: dict) -> str:
+    """The step that picks JLC's Standard assembly, "" when the quote's spec
+    isn't on it (order_quote decides; the page offers Economic as well)."""
+    pcba = spec.get("pcba") or {}
+    if pcba.get("service") != "standard":
+        return ""
+    codes = spec.get("standard_only_parts") or []
+    why = [text for on, text in (
+        (spec.get("castellated_pads"), "it has castellated pads"),
+        (spec.get("both_sides"), "it has parts on both sides"),
+        (codes, f"JLC fits {', '.join(codes)} no other way")) if on]
+    step = ("PCBA TYPE: pick 'Standard' for this board, not 'Economic'"
+            + (f": {', and '.join(why)}." if why else "."))
+    if pcba.get("panel_needed"):
+        step += (" Upload the zip, BOM and CPL of the panel, with rails and "
+                 "fiducials and at least "
+                 f"{pcba.get('min_panel_mm', 70):g} mm a side: the board "
+                 "alone is too small for it.")
+    return step
 
 
 def via_order_fields(spec: dict) -> tuple[int, str]:
@@ -1853,6 +1876,9 @@ def run(pcb: Path, fab_dir: Path, quote: Path | None = None,
             "Review, then pay. Payment is always the human's action.",
         ],
     }
+    pcba_step = _pcba_step(quote_spec)
+    if pcba_step:
+        manifest["human_steps"].insert(-1, pcba_step)
     ipc = _zip_netlist(artifacts.get("gerber_zip", {}).get("path"))
     if ipc:
         manifest["human_steps"].insert(-1, (
