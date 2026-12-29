@@ -15,7 +15,7 @@
 # control: "peak current" (what the bench's averaged model is), or the sheet's
 # own name for another mode ("D-CAP2", "constant on-time"): the bench has no
 # such mode to go by, so it gives no load step and no loop numbers for that
-# part. (Its trial D-CAP2 loop failed a blind test: eng/sim/MEASURED.md.)
+# part. (Its trial D-CAP2 loop failed two blind tests: eng/sim/MEASURED.md.)
 # "PFM" is for a chip without a clock, which sends a pulse of one peak current
 # whenever the output sags: it gets no ripple, inductor peak or full load
 # either. Not for a clocked chip that skips pulses at light load. Leave control

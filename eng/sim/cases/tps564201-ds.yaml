@@ -80,6 +80,7 @@ rows:
     kind: step_dv
     with: {iout: 2, i_lo: 0.1, slew: 92000}
     metric: step_dip
+    err: -0.18796
     blind: 0.007552
     meas: 0.0093
     read: 0.0007
@@ -91,6 +92,7 @@ rows:
     kind: step_dv
     with: {iout: 2, i_lo: 0.1, slew: 80000}
     metric: step_ovs
+    err: 0.75543
     blind: 0.006144
     cause: >-
       The mode, probably: at 0.1 A the chip skips pulses and this loop does
@@ -105,12 +107,13 @@ rows:
     kind: step_dv
     with: {iout: 3, i_lo: 1, slew: 89000}
     metric: step_dip
+    err: 1.798
     blind: 0.006995
     cause: >-
       Not known. The peak shape is right and the size is not. Fig 24 is printed
       at 10 mV/div and its neighbours at 20 and 25. At 20 mV/div it would be
-      5.0 mV, still 40 % off. Its ripple agrees with Fig 21 at 20, its droop with Fig 16 at 10,
-      so the printed scale stands.
+      5.0 mV, still 40 % off. Its ripple agrees with Fig 21 at 20, its droop
+      with Fig 16 at 10, so the printed scale stands.
     meas: 0.0025
     read: 0.0003
     scale: 1.05
@@ -121,12 +124,13 @@ rows:
     kind: step_dv
     with: {iout: 3, i_lo: 1, slew: 84000}
     metric: step_ovs
+    err: 1.3011
     blind: 0.006443
     cause: >-
       Not known. The peak shape is right and the size is not. Fig 24 is printed
       at 10 mV/div and its neighbours at 20 and 25. At 20 mV/div it would be
-      5.6 mV, 15 % off. Its ripple agrees with Fig 21 at 20, its droop with Fig 16 at 10,
-      so the printed scale stands.
+      5.6 mV, 15 % off. Its ripple agrees with Fig 21 at 20, its droop with
+      Fig 16 at 10, so the printed scale stands.
     meas: 0.0028
     read: 0.0004
     scale: 1.05
@@ -137,6 +141,7 @@ rows:
     kind: step_dv
     with: {iout: 4, i_lo: 2, slew: 90000}
     metric: step_dip
+    err: 0.34019
     blind: 0.007103
     cause: >-
       Not known. 34 % too deep, with the reading good to 19 %. The plot droops
@@ -151,6 +156,7 @@ rows:
     kind: step_dv
     with: {iout: 4, i_lo: 2, slew: 90000}
     metric: step_ovs
+    err: 0.00042254
     blind: 0.007103
     meas: 0.0071
     read: 0.0015

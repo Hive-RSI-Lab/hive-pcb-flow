@@ -66,8 +66,8 @@ p keys (SI units; * = required):
                 "PFM" (no clock, pulses of one peak current) gets start-up and
                 the steady volts at light load alone
     dcap2       true: run a "D-CAP2" buck on that mode's own loop, with the
-                constants DCAP2 has for its mpn. A trial: it failed its blind
-                test (MEASURED.md, "A D-CAP2 buck"), so no report sets it
+                constants DCAP2 has for its mpn. A trial: it failed both its
+                blind tests (MEASURED.md, "A D-CAP2 buck"), so no report sets it
     acp, t_zero, f_int   the same with constants of your own: the loop's gain
                 from the feedback pin to the switch node, its zero (s) and its
                 integrator's corner (Hz); toff_min its shortest off time (s),
