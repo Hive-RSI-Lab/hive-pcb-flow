@@ -51,6 +51,10 @@ A placed line that no distributor looked up holds in stock at the order
 quantity is warned with its refs, value and quantity (`no_stock` in the
 report and the cost file, #1603): the build would force a substitute, to
 review first.
+A line the distributor gave no answer for (HTTP 500, or 429 at DigiKey's limit
+of 1000 lookups a day) says NOT LOOKED UP in Notes: its blank columns don't
+say the distributor lacks the part. At a 429 the lookups stop, and every line
+left says so too. Rebuild the list once the limit resets (00:00 UTC).
 Missing keys, a failed lookup or a transport error never fail the fab step.
 
 CLI (read-only on its input; writes only into --out-dir):
@@ -66,6 +70,7 @@ import csv
 import json
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -211,8 +216,18 @@ _COMMON_WORDS = frozenset("""
     shenzhen taiwan tech technologies technology the usa""".split())
 
 
+# Groups whose divisions sell one catalogue under one set of part numbers, so a
+# listing may name either: DigiKey says "Vishay Dale", LCSC "Vishay Intertech".
+_GROUPS = frozenset({"vishay"})
+
+
 def _maker_words(name: str) -> list[str]:
-    words = re.findall(r"\w+", name.lower())
+    # accents off: "W\u00fcrth" is LCSC's "Wurth"
+    name = "".join(c for c in unicodedata.normalize("NFKD", name.lower())
+                   if not unicodedata.combining(c))
+    words = re.findall(r"\w+", name)
+    if words and words[0] in _GROUPS:
+        return words[:1]
     return [w for w in words if w not in _COMMON_WORDS] or words
 
 
@@ -274,16 +289,32 @@ def _pick(hits: list[dict], mpn: str, maker: str = "",
     return {**hit, "makers": makers, "ours": ours}
 
 
+class _NoAnswer(Exception):
+    """The distributor gave no answer about a part; `limit` when it refuses
+    more lookups for now (HTTP 429)."""
+
+    def __init__(self, why: str, limit: bool = False):
+        super().__init__(why)
+        self.limit = limit
+
+
+def _refused(resp: dict) -> _NoAnswer:
+    if resp.get("status") == 429:
+        return _NoAnswer("HTTP 429, lookup limit reached", limit=True)
+    return _NoAnswer(f"HTTP {resp.get('status')}")
+
+
 def _search(provider: str, client, mpn: str, maker: str = "",
             table: list[dict] | None = None) -> tuple[dict | None, str]:
-    """(normalized hit with this MPN | None, error text)."""
+    """(normalized hit with this MPN | None, why there is none). Raises
+    _NoAnswer when the distributor didn't say."""
     if provider == "digikey":
         # 50 is the most one request answers with; a common number (SMBJ15A)
         # has more than ten makers, and ours can be the last
         resp = client.keyword(mpn, limit=50)
         body = resp.get("json")
         if resp.get("status") != 200 or not isinstance(body, dict):
-            return None, f"HTTP {resp.get('status')}"
+            raise _refused(resp)
         # the exact part can sit in ExactMatches only, beside other Products
         hits = (distributors.digikey_hits(body)
                 + distributors.digikey_hits(
@@ -293,8 +324,7 @@ def _search(provider: str, client, mpn: str, maker: str = "",
         body = resp.get("json")
         errs = body.get("Errors") if isinstance(body, dict) else None
         if resp.get("status") != 200 or not isinstance(body, dict) or errs:
-            return None, (str(errs)[:200] if errs
-                          else f"HTTP {resp.get('status')}")
+            raise _NoAnswer(str(errs)[:200]) if errs else _refused(resp)
         hits = [distributors.normalize_mouser(p) for p in
                 (body.get("SearchResults") or {}).get("Parts") or []]
     hit = _pick(hits, mpn, maker, table)
@@ -307,7 +337,8 @@ def _search(provider: str, client, mpn: str, maker: str = "",
 def price_lines(provider: str, lines: list[dict], transport=None
                 ) -> tuple[dict[int, dict] | None, list[str]]:
     """index -> {pn, stock, unit, buy_qty, ext} for one provider, or None when
-    its keys are missing or the lookup fails. Never raises."""
+    its keys are missing or the lookup fails. A line the provider gave no
+    answer for has only {not_looked_up: why}. Never raises."""
     missing = distributors.missing_credentials(provider)
     if missing:
         return None, [f"{provider}: prices not looked up (no {', '.join(missing)})"]
@@ -317,11 +348,25 @@ def price_lines(provider: str, lines: list[dict], transport=None
         client = (distributors.DigiKeyClient if provider == "digikey"
                   else distributors.MouserClient).from_env(transport=transport)
         table = dsresolve.load_makers()
+        limit = ""
         for i, line in enumerate(lines):
             if not line["mpn"]:
                 continue
-            hit, err = _search(provider, client, line["mpn"],
-                               line["manufacturer"], table)
+            if limit:
+                out[i] = {"not_looked_up": limit}
+                continue
+            try:
+                hit, err = _search(provider, client, line["mpn"],
+                                   line["manufacturer"], table)
+            except _NoAnswer as exc:
+                out[i] = {"not_looked_up": str(exc)}
+                if exc.limit:
+                    limit = str(exc)
+                else:
+                    warns.append(f"{provider}: {line['mpn']} "
+                                 f"({','.join(line['refs'])}) not priced, "
+                                 f"NOT LOOKED UP: {exc}")
+                continue
             if hit is None:
                 warns.append(f"{provider}: {line['mpn']} ({','.join(line['refs'])})"
                              f" not priced: {err}")
@@ -343,6 +388,13 @@ def price_lines(provider: str, lines: list[dict], transport=None
                       "makers": hit["makers"], "ours": hit["ours"],
                       "stock": hit.get("stock"), "unit": unit, "buy_qty": buy,
                       "ext": round(unit * buy, 4) if unit is not None else None}
+        if limit:
+            left = [",".join(lines[i]["refs"]) or lines[i]["mpn"]
+                    for i, p in out.items() if p.get("not_looked_up") == limit]
+            warns.append(f"{provider}: {limit}: {len(left)} of "
+                         f"{sum(1 for ln in lines if ln['mpn'])} lines NOT "
+                         "LOOKED UP, so this list is incomplete; rebuild it "
+                         "once the limit resets: " + "; ".join(left))
     except Exception as exc:  # noqa: BLE001 - a lookup never fails the fab step
         return None, [f"{provider}: prices not looked up "
                       f"({type(exc).__name__}: {exc})"]
@@ -354,6 +406,8 @@ def _notes(line: dict, priced: dict) -> str:
     notes = list(line["classes"])
     if line["mpn_source"] == "lcsc":
         notes.append("MPN from LCSC data")
+    if priced.get("not_looked_up"):
+        notes.append(f"NOT LOOKED UP: {priced['not_looked_up']}")
     if priced.get("ours") is False:
         notes.append(f"OTHER MAKER: this is {priced['manufacturer']}'s, "
                      f"ours is {line['manufacturer']}'s")
@@ -406,14 +460,19 @@ def _total(lines: list[dict], priced: dict | None) -> dict:
                                    if p.get("ext") is not None), 2),
             "lines_priced": sum(1 for p in priced.values()
                                 if p.get("ext") is not None),
-            "lines_unpriced": unpriced, "short_stock": short}
+            "lines_unpriced": unpriced,
+            "not_looked_up": [",".join(lines[i]["refs"]) or lines[i]["mpn"]
+                              for i, p in priced.items()
+                              if p.get("not_looked_up")],
+            "short_stock": short}
 
 
 def no_stock(lines: list[dict], priced: dict[str, dict | None]) -> list[dict]:
     """Placed buy lines that no distributor looked up holds in stock at the
     build quantity (no match, or a stated stock below what is bought), so the
     build would force a substitute (#1603). A hit whose stock is not stated
-    counts as an offer: it cannot be told short. A line with no assembly
+    counts as an offer: it cannot be told short. So does a line a distributor
+    gave no answer for. A line with no assembly
     class counts as placed. Empty when nothing was looked up."""
     looked = {k: v for k, v in priced.items() if v is not None}
     if not looked:
@@ -487,10 +546,12 @@ def write(bom_full: list[dict], out_dir: Path, ws_name: str,
         totals = {prov: _total(lines, priced[prov])
                   for prov in distributors.PROVIDERS}
         done = {k: v["total_usd"] for k, v in totals.items() if v["looked_up"]}
+        low = min(done, key=done.get)
         cost = {"board": ws_name, "boards": boards, "currency": "USD",
                 "lines": len(lines), **totals, "no_stock": short,
-                "cheaper": (min(done, key=done.get) if len(done) == 2
-                            else None)}
+                # a total with lines not looked up is too low to call cheaper
+                "cheaper": (low if len(done) == 2
+                            and not totals[low]["not_looked_up"] else None)}
         cost_path = out_dir / f"{ws_name}_BOM_cost.json"
         cost_path.write_text(json.dumps(cost, indent=1) + "\n",
                              encoding="utf-8")

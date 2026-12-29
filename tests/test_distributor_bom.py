@@ -301,6 +301,11 @@ def test_a_line_with_no_maker_says_when_several_sell_its_number(
     ("onsemi", "ON Semiconductor", True),
     ("RUILON(Shenzhen Ruilongyuan Elec)",
      "Shenzhen Ruilongyuan Electronics Co.Ltd", True),
+    ("Wurth Elektronik", "W\u00fcrth Elektronik", True),
+    ("Wurth Elektronik", "Wu\u0308rth Elektronik", True),
+    ("Vishay Intertech", "Vishay Dale", True),
+    ("VISHAY", "Vishay Siliconix", True),
+    ("Vishay Intertech", "Diotec Semiconductor", False),
     ("Diodes Incorporated", "Diotec Semiconductor", False),
     ("Diodes Incorporated", "SMC Diode Solutions", False),
     ("Good-Ark Semiconductor", "GOODWORK", False),
@@ -311,6 +316,85 @@ def test_same_maker(a, b, same):
     table = db.dsresolve.load_makers()
     assert db.same_maker(a, b, table) is same
     assert db.same_maker(b, a, table) is same
+
+
+def _status_by_mpn(calls, status):
+    """Digi-Key sells every part but NONE; `status` gives an MPN's HTTP code."""
+    def fake(method, url, headers=None, data=None, json_body=None):
+        if url.endswith("/v1/oauth2/token"):
+            return {"status": 200, "json": {"access_token": "tok"}, "text": ""}
+        mpn = json_body["Keywords"]
+        calls.append(mpn)
+        if status.get(mpn, 200) != 200:
+            return {"status": status[mpn], "json": {"title": "no"}, "text": ""}
+        own = [] if mpn == "NONE" else [{
+            "ManufacturerProductNumber": mpn, "QuantityAvailable": 900,
+            "ProductVariations": [{
+                "DigiKeyProductNumber": mpn + "-ND", "StandardPricing": [
+                    {"BreakQuantity": 1, "UnitPrice": 0.5}]}]}]
+        return {"status": 200, "text": "", "json": {"Products": own}}
+    return fake
+
+
+def _list_of(tmp_path, monkeypatch, mpns, status):
+    monkeypatch.setenv("HWDE_DIGIKEY_CLIENT_ID", "cid")
+    monkeypatch.setenv("HWDE_DIGIKEY_CLIENT_SECRET", "sec")
+    calls = []
+    rep = db.write([_row(m, f"U{i}", 1, m, f"C{i}", "smt_placed")
+                    for i, m in enumerate(mpns, 1)], tmp_path, "WS",
+                   transport=_status_by_mpn(calls, status))
+    rows = {r["Manufacturer Part Number"]: r
+            for r in _read(tmp_path / "WS_BOM_digikey.csv")}
+    cost = json.loads((tmp_path / "WS_BOM_cost.json").read_text())
+    return rep, rows, cost, calls
+
+
+def test_a_row_past_the_daily_limit_says_it_was_not_looked_up(
+        tmp_path, no_keys, monkeypatch):
+    """bldc-drive's list, 2026-12-28: DigiKey's 1000 lookups a day ran out
+    partway and 40 rows were left blank, as if it had no such part."""
+    rep, rows, cost, calls = _list_of(
+        tmp_path, monkeypatch, ["AAA", "NONE", "BBB", "CCC"], {"BBB": 429})
+    assert calls == ["AAA", "NONE", "BBB"]      # none after the refusal
+    assert rows["AAA"]["Digi-Key Part Number"] == "AAA-ND"
+    assert rows["AAA"]["Notes"] == rows["NONE"]["Notes"] == "smt_placed"
+    for mpn in ("BBB", "CCC"):
+        assert rows[mpn]["Digi-Key Part Number"] == ""
+        assert "NOT LOOKED UP: HTTP 429" in rows[mpn]["Notes"]
+    (w,) = [w for w in rep["warnings"] if "NOT LOOKED UP" in w]
+    assert "2 of 4 lines" in w and w.endswith("U3; U4")
+    # not called out of stock: nobody asked
+    assert [s["mpn"] for s in rep["no_stock"]] == ["NONE"]
+    assert cost["digikey"]["not_looked_up"] == ["U3", "U4"]
+    assert cost["digikey"]["lines_unpriced"] == ["U2", "U3", "U4"]
+
+
+def test_a_server_error_marks_its_own_row_and_the_rest_go_on(
+        tmp_path, no_keys, monkeypatch):
+    rep, rows, _, calls = _list_of(
+        tmp_path, monkeypatch, ["AAA", "BBB", "CCC"], {"BBB": 500})
+    assert calls == ["AAA", "BBB", "CCC"]
+    assert "NOT LOOKED UP: HTTP 500" in rows["BBB"]["Notes"]
+    assert rows["CCC"]["Digi-Key Part Number"] == "CCC-ND"
+    assert rep["no_stock"] == []
+
+
+def test_a_total_with_lines_not_looked_up_is_not_called_cheaper(
+        tmp_path, parts_dir, no_keys, monkeypatch):
+    for k in ("HWDE_DIGIKEY_CLIENT_ID", "HWDE_DIGIKEY_CLIENT_SECRET",
+              "HWDE_MOUSER_API_KEY"):
+        monkeypatch.setenv(k, "x")
+    both = _fake_transport([])
+
+    def limited(method, url, **kw):
+        if "keyword" in url and kw["json_body"]["Keywords"] == "KT-0603R":
+            return {"status": 429, "json": None, "text": ""}
+        return both(method, url, **kw)
+    db.write(BOM_FULL, tmp_path, "WS", parts_dir=parts_dir, boards=4,
+             transport=limited)
+    cost = json.loads((tmp_path / "WS_BOM_cost.json").read_text())
+    assert cost["digikey"]["total_usd"] < cost["mouser"]["total_usd"]
+    assert cost["cheaper"] is None
 
 
 REEL = ("311-1344-2-ND", "Tape & Reel (TR)", [(4000, 0.02563)])
