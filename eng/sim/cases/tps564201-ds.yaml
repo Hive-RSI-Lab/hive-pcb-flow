@@ -47,6 +47,7 @@ spec:
   ilim: 6
   tss: 1.0e-3
   cin: 20.0e-6
+  droop: 0.0018
 notes:
   - >-
     cout is what sim_blocks.py gives capacitors with no curve in
@@ -60,10 +61,18 @@ notes:
   - >-
     fsw, current limit, soft start, off time and reference are the sheet's
     typical values. 12 V in is the design's; the figures give none.
+  - >-
+    slew and droop were read on 2026-12-28 off the PDF's own pictures by an agent
+    that reported nothing about the output voltage. slew is the current's from
+    10 to 90 % of each edge, each way, within about 12 %. droop is Fig 16's fall
+    of 0.17 % per amp from 1 to 4 A.
+  - >-
+    The sheet's schematic has 3.09 kOhm for the upper resistor, 1.0 V out, and
+    its table 3.74 kOhm for 1.05 V. The 1.05 V it states is taken.
 rows:
   - key: dip_f23
     kind: step_dv
-    with: {iout: 2, i_lo: 0.1}
+    with: {iout: 2, i_lo: 0.1, slew: 92000}
     metric: step_dip
     blind: null
     scale: 1.05
@@ -72,7 +81,7 @@ rows:
       settles to at the high load, V (Fig 23, 0.1 to 2 A)
   - key: ovs_f23
     kind: step_dv
-    with: {iout: 2, i_lo: 0.1}
+    with: {iout: 2, i_lo: 0.1, slew: 80000}
     metric: step_ovs
     blind: null
     scale: 1.05
@@ -81,7 +90,7 @@ rows:
       settles to at the low load, V (Fig 23, 0.1 to 2 A)
   - key: dip_f24
     kind: step_dv
-    with: {iout: 3, i_lo: 1}
+    with: {iout: 3, i_lo: 1, slew: 89000}
     metric: step_dip
     blind: null
     scale: 1.05
@@ -90,7 +99,7 @@ rows:
       settles to at the high load, V (Fig 24, 1 to 3 A)
   - key: ovs_f24
     kind: step_dv
-    with: {iout: 3, i_lo: 1}
+    with: {iout: 3, i_lo: 1, slew: 84000}
     metric: step_ovs
     blind: null
     scale: 1.05
@@ -99,7 +108,7 @@ rows:
       settles to at the low load, V (Fig 24, 1 to 3 A)
   - key: dip_f25
     kind: step_dv
-    with: {iout: 4, i_lo: 2}
+    with: {iout: 4, i_lo: 2, slew: 90000}
     metric: step_dip
     blind: null
     scale: 1.05
@@ -108,7 +117,7 @@ rows:
       settles to at the high load, V (Fig 25, 2 to 4 A)
   - key: ovs_f25
     kind: step_dv
-    with: {iout: 4, i_lo: 2}
+    with: {iout: 4, i_lo: 2, slew: 90000}
     metric: step_ovs
     blind: null
     scale: 1.05
