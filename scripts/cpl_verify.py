@@ -11,7 +11,7 @@ per LCSC number) and fits it onto the board footprint:
             NUMBER. The correction c is the turn (a multiple of 90 deg, else
             45 deg) that puts every shared pad number on its board pad, after
             centring both pad sets (each model pad nearer its own board pad
-            than any other). The CPL must say (board rotation + c) mod
+            than any other, or with its centre on that pad's copper). The CPL must say (board rotation + c) mod
             360 on the top and (180 - board rotation + c) mod 360 on the
             bottom (see "bottom side"); anything else is `wrong_rotation`,
             with the rotation it needs. A two-pad part that is not polarised
@@ -623,9 +623,27 @@ def _centres(pads, key) -> dict[str, tuple[float, float]]:
             for k, v in acc.items()}
 
 
-def _fit(emap, kmap, tol) -> list[tuple[float, float]]:
+def _on_copper(fp: Footprint, kpads):
+    """lands(number, dx, dy): is the point (dx, dy) off that pad's centre on its
+    copper? `kpads` as read from the part's own side. False for a number that
+    several pads share: their mean is no pad's centre."""
+    n = Counter(_pin_number(p.number) for p in kpads)
+    one = {_pin_number(p.number): p for p in kpads if n[_pin_number(p.number)] == 1}
+
+    def lands(number: str, dx: float, dy: float) -> bool:
+        p = one.get(number)
+        if p is None:
+            return False
+        turn = p.angle - fp.rot if fp.side == "top" else fp.rot - p.angle
+        x, y = rot(dx, dy, -turn)
+        return abs(x) <= p.w / 2 and abs(y) <= p.h / 2
+    return lands
+
+
+def _fit(emap, kmap, tol, lands=None) -> list[tuple[float, float]]:
     """[(correction, max error mm)] for every turn under which each shared
-    key of the model lands on the same key of the board footprint."""
+    key of the model lands on the same key of the board footprint: all within
+    `tol` of it, or all on its copper by `lands` (_on_copper)."""
     common = sorted(set(emap) & set(kmap))
     if len(common) < 2:
         return []
@@ -636,10 +654,10 @@ def _fit(emap, kmap, tol) -> list[tuple[float, float]]:
         pts = {k: rot(*emap[k], c) for k in common}
         ec = (sum(p[0] for p in pts.values()) / len(common),
               sum(p[1] for p in pts.values()) / len(common))
-        err = max(math.hypot(pts[k][0] - ec[0] - (kmap[k][0] - kc[0]),
-                             pts[k][1] - ec[1] - (kmap[k][1] - kc[1]))
-                  for k in common)
-        if err <= tol:
+        off = {k: (pts[k][0] - ec[0] - (kmap[k][0] - kc[0]),
+                   pts[k][1] - ec[1] - (kmap[k][1] - kc[1])) for k in common}
+        err = max(math.hypot(*d) for d in off.values())
+        if err <= tol or (lands and all(lands(k, *off[k]) for k in common)):
             good.append((float(c), err))
     if good and any(c % 90 == 0 for c, _ in good):
         good = [g for g in good if g[0] % 90 == 0]
@@ -848,13 +866,17 @@ def analyse(fp: Footprint, model) -> dict:
     # A fit holds when every model pad is nearer its own board pad than any
     # other: half the smallest gap between two numbered board pad centres.
     # Land patterns of one package differ in toe length (an SO-8 model's
-    # rows 6.0 mm apart vs a KiCad 5.12), so pad size is no measure.
+    # rows 6.0 mm apart vs a KiCad 5.12), so pad size is no measure of a misfit.
+    # It is one of a fit: where the toes differ by more than half the pitch
+    # (eda-crossover-altium's U1, a TQFP-32 0.45 mm off at 0.8 mm pitch), a pad
+    # whose centre is still on its own pad's copper has landed (_on_copper).
     kc = list(_centres(kpads, lambda p: p.number).values())
     gaps = [math.hypot(a[0] - b[0], a[1] - b[1])
             for i, a in enumerate(kc) for b in kc[i + 1:]]
     tol = max(0.2, 0.5 * min(gaps, default=0.5))
     num_fit = _fit(_centres(model.pads, lambda p: _pin_number(p.number)),
-                   _centres(kpads, lambda p: _pin_number(p.number)), tol)
+                   _centres(kpads, lambda p: _pin_number(p.number)), tol,
+                   _on_copper(fp, kpads))
     if not num_fit:
         # An exposed pad numbered differently on the two sides (oasis U1:
         # the ESP32-C3-WROOM-02 model's pad 19 is nine entries, the board's

@@ -975,6 +975,55 @@ def test_eagle_pads_a_c_are_anode_cathode():
     assert cv.board_roles(fp, model) == {"A": "A", "C": "K"}
 
 
+def _quad(reach, pitch, start=0):
+    """32 pads, 8 a side, `reach` mm out, counter-clockwise as seen on screen
+    from the top of the left side, or (start=1) the left of the bottom one."""
+    pads = []
+    for i in range(32):
+        along = ((i % 8) - 3.5) * pitch
+        x, y = [(-reach, along), (along, reach), (reach, -along),
+                (-along, -reach)][(i // 8 + start) % 4]
+        pads.append((str(i + 1), x, y))
+    return pads
+
+
+def _quad_board(reach, pitch, side="top", rot=0.0, long=1.27, wide=0.6):
+    """_quad as KiCad stores it: a pad's angle includes the footprint's turn,
+    and a bottom footprint's pads are mirrored in y."""
+    flip = 1 if side == "top" else -1
+    return cv.Footprint("U1", "SanaUSBasp:My_32A_M", 10.0, 10.0, rot, side, [
+        cv.KPad(n, x, flip * y, wide, long,
+                angle=rot + (90.0 if (int(n) - 1) // 8 % 2 == 0 else 0.0))
+        for n, x, y in _quad(reach, pitch)])
+
+
+@pytest.mark.parametrize("side", ["top", "bottom"])
+@pytest.mark.parametrize("rot", [0.0, 90.0, 180.0])
+def test_a_quad_with_shorter_toes_than_its_model_fits_at_one_turn(side, rot):
+    """eda-crossover-altium U1: a TQFP-32 whose pads sit 0.45 mm inside the
+    model's, more than half its 0.8 mm pitch and less than half their length.
+    It said no_fit, and the package table then turned the part 90 deg wrong."""
+    a = cv.analyse(_quad_board(3.93, 0.8, side, rot), _model(_quad(4.38, 0.8, 1)))
+    assert a["tol_mm"] == 0.4
+    assert (a["verdict"], a.get("corrections")) == ("ok", [270.0])
+
+
+@pytest.mark.parametrize("board", [
+    _quad_board(3.7, 0.8),              # 0.68 mm in: off the end of its pads
+    _quad_board(3.93, 0.65),            # another pitch: the end pins miss
+    _quad_board(3.93, 0.8, wide=1.27, long=0.6),    # pads lying crosswise
+], ids=["reach", "pitch", "crosswise"])
+def test_a_quad_that_misses_its_copper_still_has_no_fit(board):
+    assert cv.analyse(board, _model(_quad(4.38, 0.8, 1)))["verdict"] == "no_fit"
+
+
+def test_a_number_two_pads_share_is_not_landed_by_its_copper():
+    """Their mean is no pad's centre."""
+    fp = _quad_board(3.93, 0.8)
+    fp.pads.append(cv.KPad("1", -3.93, 9.0, 0.6, 1.27, angle=90.0))
+    assert cv.analyse(fp, _model(_quad(4.38, 0.8, 1)))["verdict"] == "no_fit"
+
+
 # eda-crossover-altium D1: the board's pad 1 is the anode, and the model's pad 1
 # is the pin LCSC names C (C545380, BZV55B3V6, SOD-80).
 AC_PADS, AC_MODEL = [("1", -1.45, 0), ("2", 1.45, 0)], [("1", -1.765, 0), ("2", 1.765, 0)]
