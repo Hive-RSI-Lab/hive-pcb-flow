@@ -59,7 +59,7 @@ right, and the board-facing studies built on them.
                          [--part REF=OHMS ...] [--f-max HZ] [--f-min HZ]
                          [--points N] [--symmetric] [--pair I,J ...] [--fine MM]
                          [--touchstone FILE] [--out RES.json] [--keep DIR]
-                         [--deck-only DIR] [--json]
+                         [--deck-only DIR] [--join NETA,NETB ...] [--json]
                          [--cross-check palace [--cross-refine K] [--cross-order P]
                           [--cross-np N] [--cross-timeout S]]
         full-wave (openEMS) S-parameters of a region of a board with every
@@ -74,7 +74,11 @@ right, and the board-facing studies built on them.
         as even and odd modes; without it each feed is read as a lone line,
         which on a coupled pair blends the modes (SDD11 3 to 7 dB off on a
         0.27/0.20 mm pair). --deck-only
-        writes the deck(s) and the probe map without running. Its S is
+        writes the deck(s) and the probe map without running. A port's net
+        that touches another net's copper or barrel in the region is refused
+        before meshing (a feed strip drawn over a ground via shorts the line
+        in the model only); --join NETA,NETB allows a join that is meant.
+        Its S is
         checked by lib/sparam like planar's (`quality`; exit 1 on a fail).
         --cross-check palace solves the same geometry and planes by FEM
         (lib/empalace.py) and exits 1 when the S-matrices disagree: rms
@@ -667,12 +671,16 @@ def _print_as_built(rows, file) -> None:
                 print(f"  {k}: {r[k]}", file=file)
 
 
+DECK_ONLY_NOTE = ("mesh convergence: not run (--deck-only, refine {:g}): one mesh doesn't show that "
+                  "the S has settled. Write the deck at a second --refine and compare the two")
+
+
 def board_study(pcb, region, ports, parts=None, f_max=6e9, f_min=None, points=201,
                 symmetric=False, fine=None, keep=None, deck_only=None,
                 refine=1.0, refine_max=None, converge=True, loss="line",
                 foil=emloss.FOIL_DEFAULT, roughness="hammerstad", lengths=None, cross_check=None,
                 cross_refine=1.5, cross_order=3, cross_np=4, cross_timeout=3600, pairs=(),
-                steps_max=None) -> dict:
+                steps_max=None, joined=()) -> dict:
     """`hwde sim_solve board`: extract -> deck -> openEMS -> S (lib/emboard),
     refining the mesh until two runs agree unless converge is False, then the
     loss (lib/emloss). loss: line = dielectric and conductor added per port's
@@ -688,6 +696,7 @@ def board_study(pcb, region, ports, parts=None, f_max=6e9, f_min=None, points=20
     from lib import emboard as eb
     from lib import geom as G
     geo = eb.extract(pcb, region, parts)
+    geo["joined"] = [tuple(j) for j in joined]
     openings = board_mask_openings(pcb)     # before the run: a bad board fails here, not after it
     kw = {}
     if loss == "deck":
@@ -709,6 +718,7 @@ def board_study(pcb, region, ports, parts=None, f_max=6e9, f_min=None, points=20
             (d / "where.json").write_text(json.dumps(where, indent=1) + "\n")
             decks.append({"excite": e, "dir": str(d), "cells": where["cells"], "mesh": where["mesh"]})
         return {"script": SCRIPT, "cmd": "board", "decks": decks, "ports": where["ports"],
+                "convergence": None, "note": DECK_ONLY_NOTE.format(refine),
                 "as_built": eb.as_built(geo, where["ports"], G.load_board(pcb).stackup, pairs, openings)}
     if converge:
         res = eb.study_converged(geo, ports, f_max, f_min, points, refine=refine,
@@ -755,6 +765,13 @@ def board_study(pcb, region, ports, parts=None, f_max=6e9, f_min=None, points=20
                                                       names=("Palace lumped", "openEMS"))["terms"]
         res["cross_check"] = verdict
     return res
+
+
+def _net_pair(text: str) -> tuple[str, str]:
+    nets = [n.strip() for n in text.split(",")]
+    if len(nets) != 2 or not all(nets):
+        raise ValueError(f"--join takes two nets, NETA,NETB: {text!r}")
+    return nets[0], nets[1]
 
 
 def _rang_down(runs: list) -> bool:
@@ -1253,6 +1270,8 @@ def main(argv=None) -> int:
                     "(default 200000)")
     bd.add_argument("--keep")
     bd.add_argument("--deck-only")
+    bd.add_argument("--join", action="append", default=[], metavar="NETA,NETB",
+                    help="these two nets touch on purpose; any other net touching a port's net is refused")
     bd.add_argument("--cross-check", choices=["palace"],
                     help="solve it by a second solver too; exit 1 when they disagree")
     bd.add_argument("--cross-refine", type=float, default=1.5)
@@ -1387,7 +1406,8 @@ def main(argv=None) -> int:
                           not args.no_converge, args.loss, args.foil, args.roughness,
                           _lengths(args.loss_length), args.cross_check, args.cross_refine,
                           args.cross_order, args.cross_np, args.cross_timeout,
-                          [tuple(int(v) for v in s_.split(",")) for s_ in args.pair], args.steps_max)
+                          [tuple(int(v) for v in s_.split(",")) for s_ in args.pair], args.steps_max,
+                          [_net_pair(s_) for s_ in args.join])
         ts = res.pop("_touchstone", None)
         if args.touchstone and ts:
             Path(args.touchstone).write_text(ts)
@@ -1416,6 +1436,7 @@ def main(argv=None) -> int:
                 print(f"  {name}: {ft}")
         q = res.get("quality")
         if q is None:   # --deck-only
+            print(res["note"], file=sys.stderr)
             return 0
         from lib import sparam
         if not args.json or not q["ok"]:

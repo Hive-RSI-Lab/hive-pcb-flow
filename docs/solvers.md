@@ -150,12 +150,16 @@ machine.
   finite ground), ports must leave the circuit straight.
 
 - `pcb-flow sim_solve board --pcb B --region X0,Y0,X1,Y1 --port X,Y,DIR[,LAYER[,W]] ...
-  [--part REF=OHMS] [--symmetric] [--touchstone F.s2p] [--deck-only DIR]`
+  [--part REF=OHMS] [--symmetric] [--touchstone F.s2p] [--deck-only DIR]
+  [--join NETA,NETB]`
   (#455, `lib/emboard.py`): S-parameters of a region of a board with
   every copper layer of its stackup, not one layer over an infinite
   ground. `emboard.extract` cuts the region into plain data (each layer's
   z from the board's stackup, copper per net, via and plated-pad barrels,
-  2-pad parts as lumped resistors); `emboard.deck` builds the openEMS deck;
+  2-pad parts as lumped resistors); `emboard.deck` builds the openEMS deck,
+  and refuses one where a port's net touches another net's copper or barrel
+  (`emboard.shorts`: a feed strip drawn over a ground via shorts the line in
+  the model only; `--join NETA,NETB` allows a join that is meant);
   `emboard.waves`/`sparams` read it; `emboard.study` runs it. A port sits
   on the region's edge (the region is cut at its plane). Its net, width and
   reference layer (the nearest layer with copper under it) come from the

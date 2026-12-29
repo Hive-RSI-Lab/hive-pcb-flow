@@ -575,6 +575,51 @@ def _feed_section(stack: Stack, p) -> dict:
     return {"er_max": max(s[2] for s in near), "z0": round(z0, 2)}
 
 
+def shorts(cu: dict, drills, stack: Stack, nets, joined=()) -> list[dict]:
+    """Where a net of `nets` touches another net's copper or barrel in the
+    region: [{net, other, layer, at}], one row per net pair and layer (#2170).
+    cu: {layer: {net: shape}}. joined: pairs of nets that are meant to touch;
+    what is joined to a signal is then held clear of the rest as well. Copper
+    with no net is not judged."""
+    from shapely.geometry import Point
+    near: dict[str, set] = {}
+    for a, b in joined:
+        near.setdefault(a, set()).add(b)
+        near.setdefault(b, set()).add(a)
+    reach = {}                      # a net -> all it is joined to, itself too
+    for net in nets:
+        todo, got = [net], {net}
+        while todo:
+            new = near.get(todo.pop(), set()) - got
+            got |= new
+            todo += new
+        for n in got:
+            reach.setdefault(n, set()).update(got)
+    names = list(stack.layers)
+    pieces: dict[str, list] = {}    # layer -> [(net, shape)], a barrel on every layer it passes
+    for layer, d in cu.items():
+        pieces[layer] = list(d.items())
+    for h in drills:
+        i, j = sorted((names.index(h["top"]), names.index(h["bot"])))
+        for layer in names[i:j + 1]:
+            pieces.setdefault(layer, []).append((h["net"], Point(h["x"], h["y"]).buffer(h["d"] / 2)))
+    out, seen = [], set()
+    for layer in names:
+        row = [(n, g) for n, g in pieces.get(layer, []) if n and not n.startswith("~")]
+        for net, g in row:
+            if net not in reach:
+                continue
+            for other, o in row:
+                key = (layer, *sorted((net, other)))
+                if other in reach[net] or key in seen or not g.intersects(o):
+                    continue
+                seen.add(key)
+                at = g.intersection(o).representative_point()
+                out.append({"net": net, "other": other, "layer": layer,
+                            "at": [round(at.x, 3), round(at.y, 3)]})
+    return out
+
+
 def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None = None,
          feed_len: float | None = None, pad: float | None = None, floor: str | None = None,
          thirds: bool = True, zcells: int = 6, air: float | None = None, extra=None, refine: float = 1.0,
@@ -584,7 +629,9 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
     divides every cell of the mesh, in all three axes, by that factor: it
     is the knob a convergence study turns, where `fine` only moves the cells
     at the signal's edges. dielectric(csx, i, er) -> a material name for slab
-    i (lib/emloss dielectric_props), in place of the lossless one."""
+    i (lib/emloss dielectric_props), in place of the lossless one. A port's net
+    that touches another net's copper is refused (`shorts`), unless
+    geo["joined"] pairs them."""
     from shapely.geometry import Polygon, box as sbox
     from shapely.ops import unary_union
     ports = [p if isinstance(p, Port) else Port.parse(p) for p in ports]
@@ -632,6 +679,12 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
             if not cands:
                 raise ValueError(f"port {k}: no reference copper under ({p.x}, {p.y}) on any layer")
             p.ref = min(cands, key=lambda l: stack.gap(l, p.layer))
+    found = shorts(cu, geo.get("drills", ()), stack, {p.net for p in ports}, geo.get("joined", ()))
+    if found:
+        raise ValueError("a port's net is shorted in this region: " + "; ".join(
+            f"{s['net']} touches {s['other']} on {s['layer']} at ({s['at'][0]}, {s['at'][1]})"
+            for s in found[:8]) + (f"; and {len(found) - 8} more" if len(found) > 8 else "")
+            + ". If a pair of nets is joined on purpose, say so with --join NETA,NETB")
     h_sig = min(stack.gap(p.layer, p.ref) for p in ports)
     w_min = min(p.w for p in ports)
     fine = (fine or min(w_min / 5, h_sig / 2.5, lam_min / 40)) / refine
