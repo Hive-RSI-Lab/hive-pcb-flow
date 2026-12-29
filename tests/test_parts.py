@@ -694,6 +694,21 @@ def test_datasheet_validate_land_pattern_pads(tmp_path, capsys):
     assert check("dir") == 1
 
 
+def test_datasheet_validate_takes_the_numbering_fp_verify_asks_for(tmp_path, capsys):
+    """A BME280 (LGA-8) numbers clockwise from the top. fp_verify says to
+    write that in the part's record, and the record's schema refused it."""
+    ds = _bare_ds(tmp_path)
+    code, payload = _fpv(tmp_path, capsys, _so8_fp(tmp_path, pins=SO8_CW), ds)
+    v, = _found(payload, "pad_numbering_direction")
+    asked = v["msg"].rpartition("land_pattern.numbering: ")[2]
+    ds = _bare_ds(tmp_path, numbering=asked)
+    code, out = run_main(datasheet_extract, ["--validate", str(ds)],
+                         tmp_path, capsys, name="asked")
+    assert code == 0, out
+    code, payload = _fpv(tmp_path, capsys, _so8_fp(tmp_path, pins=SO8_CW), ds)
+    assert code == 0 and not _found(payload)
+
+
 # #1066: a footprint with two pitches. A micro-SD socket: eight contacts at
 # 1.1 mm, a card-detect pad of another size 0.95 mm past contact 8, and four
 # shield tabs. The nearest pair of pads (contact 8 to the switch) is no pitch.

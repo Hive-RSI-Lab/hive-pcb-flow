@@ -335,8 +335,10 @@ DATASHEET_SCHEMA: dict = {
                 "pads_source": _SRC,
                 # the drawing's numbering direction seen from the top, when
                 # it gives no positions: "ccw_top" (pin 1 then counter-
-                # clockwise, as on a QFN/SOIC top view) (#1102)
-                "numbering": {"enum": ["ccw_top"]},
+                # clockwise, as on a QFN/SOIC top view) (#1102), or "cw_top"
+                # (clockwise, as on Bosch's LGA-8 sensors), which fp_verify
+                # asks for on such a part
+                "numbering": {"enum": ["ccw_top", "cw_top"]},
                 "pad_size_mm": {
                     "type": "array", "items": {"type": "number", "minimum": 0},
                     "minItems": 2, "maxItems": 2,
