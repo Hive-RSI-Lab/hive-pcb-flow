@@ -4,7 +4,9 @@
 # searched from the start of each, upper-cased). Where fields match rows
 # with different ratings, the lowest Isat is used and each row is named.
 #
-# match: a regex matched from the start of a field.
+# match: a regex matched from the start of a field. Our boards name most
+#   inductors by LCSC number only, so a row read for one of them ends its
+#   regex with that number, closed by `$` (C40000 is not C400001).
 # mpn: the part the row was read for.
 # isat_a: the saturation current, as the datasheet defines it (the
 #   condition is in `isat_condition`).
@@ -90,4 +92,95 @@ inductors:
       p. 2: "DFE322520F-2R2M=P2 2.2 ±20 40 4.4 3.3" (Rated Current Based
       on Inductance Change 4.4 A max; Based on Temperature rise 3.3 A
       max), "the decrease of the initial Inductance value at 30%".
+    verified: true
+  - match: '^(CKCS4030-4\.7UH/M|C354587$)'
+    mpn: CENKER CKCS4030-4.7uH/M (4.7 uH, 4030; LCSC C354587)
+    isat_a: 2.9
+    isat_condition: 'inductance drops about 30 %, max rating'
+    source: >-
+      CENKER CKCS series datasheet as LCSC serves it for C354587 (sha256
+      9c84a9f16fec75b8872ca73a1e9fec5c1174ab5cba5a0122c87c9621bc1daa85,
+      https://datasheet.lcsc.com/datasheet/pdf/aef54652dd45bb3b7212064007ae4354.pdf),
+      p. 10: "CKCS4030-4.7uH/M 4.7±20% 0.060 2.90 2.00 31" (DCR, Isat Max.,
+      Irms Max., S.R.F.), "Isat: DC current at which the inductance drops
+      approximate 30% from its value without current".
+    verified: true
+  - match: '^(FXL1360-680-?M|C526032$)'
+    mpn: cjiang FXL1360-680-M (68 uH, 1360; LCSC C526032)
+    isat_a: 3.6
+    isat_condition: 'inductance drops about 30 %, max rating (typ 4.5 A)'
+    source: >-
+      cjiang FXL series datasheet as LCSC serves it for C526032 (sha256
+      ad68c8769871eee1333b0923928f8cbce71e8a7c4fc4fd339ae573c38f9f4500,
+      https://datasheet.lcsc.com/datasheet/pdf/113b516de4611fe02a7bb7634907c9e1.pdf),
+      p. 24: "FXL1360-680-M 68 140 3.6 4.5 2.5 3.0 23 2.5 30" (DCR 140 mΩ,
+      Isat 3.6 A max, 4.5 A typ, Irms 2.5 A max, 3.0 A typ), p. 27: "lsat
+      (MAX) : DC current at which the inductance drops approximately 30%
+      from its value without current.".
+    verified: true
+  - match: '^(SLO0530H4R7M|C325964$)'
+    mpn: Sunltech SLO0530H4R7MTT (4.7 uH, 0530; LCSC C325964)
+    isat_a: 4.5
+    isat_condition: 'inductance drops about 20 %, typical'
+    source: >-
+      Sunltech SLO0530H datasheet Rev.01 as LCSC serves it for C325964
+      (sha256 aa7ae317b418e32f7fac242393ee444dfa2ffa7d99935514fb257adaa758bd9b,
+      https://datasheet.lcsc.com/datasheet/pdf/7860c259cc0468b844bfa0bfaa88df12.pdf),
+      p. 2: "SLO0530H4R7MTT 4.7 46.0 60.0 100KHz/1V 4.0 4.5" (Rdc typ and max
+      in mΩ, heat rating current Idc, saturation current Isat), "DC current
+      (Isat) that will cause Lo to drop approximately 20%".
+    verified: true
+  - match: '^(SMDRI127-150M|C40000$)'
+    mpn: Shun Xiang Nuo SMDRI127-150M (15 uH, 12x12x7; LCSC C40000)
+    isat_a: 8.0
+    isat_condition: 'inductance drops 25 %'
+    source: >-
+      Shun Xiang Nuo SMDRI series datasheet as LCSC serves it for C40000
+      (sha256 f879d88447434ad502f4efa7adbe2fa1758f1a8d0d4f90f9d512d5de3a861851,
+      https://datasheet.lcsc.com/datasheet/pdf/aa59274d1174eb16f1491f7db2812ea7.pdf),
+      p. 9: "SMDRI127-150M 15 M 100KHz 35 1MHz 0.027 8.00 4.50" (DCR,
+      saturation current, temperature rise current), p. 10: "Saturation
+      Current: DC current at which inductance drops 25% from its value
+      without current.".
+    verified: true
+  - match: '^(SMNR4020-22UH|C135264$)'
+    mpn: Shun Xiang Nuo SMNR4020-22UH (22 uH, 4020; LCSC C135264)
+    isat_a: 1.05
+    isat_condition: 'not stated (distributor attribute; the maker gives one rated DC current)'
+    source: >-
+      LCSC C135264 product attributes, read 2026-12-29: "Current -
+      Saturation(Isat) 1.05A", "Current Rating 1.05A", "DC
+      Resistance(DCR) 455mΩ". The maker's datasheet LCSC serves (sha256
+      1deed22423597bd5cb68f8417c6c51a0c994c898bff827e1a7f7fc85bf5cc0c1,
+      https://datasheet.lcsc.com/datasheet/pdf/c30b0f031d0070e2292eba9306a4bf8b.pdf),
+      p. 2, gives no saturation current of its own, only "SMNR4020-22UH 22
+      ±20% 0.350 1.05" under "Rated DC Current (A) Max", and doesn't say
+      what sets it.
+    verified: false
+  - match: '^(FHD4020S-1R0M|C602028$)'
+    mpn: cjiang FHD4020S-1R0MT (1 uH, 4020; LCSC C602028)
+    isat_a: 8.7
+    isat_condition: 'inductance drops less than 30 %, max rating (typ 11.0 A)'
+    source: >-
+      cjiang FHD series datasheet as LCSC serves it for C602028, scanned
+      images read by eye (sha256
+      b0660c9bfa322ef354f765eadd567723a75ed13677fa9fc9657185326b27bca9,
+      https://datasheet.lcsc.com/datasheet/pdf/895b2de440259a112d2e51bc5015ac76.pdf),
+      PDF p. 6: FHD4020S-1R0MT, DCR 0.028 Ω max, 0.023 Ω typ, Isat 8.70 A max,
+      11.0 A typ, Irms 5.80 A max, 6.70 A typ; the max Isat is the current
+      where the inductance has dropped by less than 30 %.
+    verified: true
+  - match: '^(SWPA6045S470M|C36414$)'
+    mpn: Sunlord SWPA6045S470MT (47 uH, 6045; LCSC C36414)
+    isat_a: 1.4
+    isat_condition: 'inductance drops about 30 %, max rating (typ 1.5 A)'
+    source: >-
+      Sunlord SWPA series datasheet revised 2023/06/01 as LCSC serves it for
+      C36414, scanned images read by eye (sha256
+      435da2e32ce68b2df1fe14b42aa26f5e841b281aaf423890a3e8c03912e0e2b0,
+      https://datasheet.lcsc.com/datasheet/pdf/dc27f0913034a1bfb18554ababd47a88.pdf),
+      PDF p. 14: "SWPA6045S470MT 47±20% 0.260 0.20 6.4 1.40 1.50 1.20 1.30"
+      (DCR max and typ, S.R.F., Isat max and typ, Irms max and typ), p. 16:
+      "Isat: DC current at which the inductance drops approximate 30% from
+      its value without current".
     verified: true
