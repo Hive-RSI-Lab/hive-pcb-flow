@@ -3890,9 +3890,10 @@ def test_a_buck_whose_resistor_equation_has_a_power_or_vout(
     ("RT", 600, "isn't one fitted resistor to ground")])
 def test_a_resistor_row_on_a_chip_with_no_pin_names(
         tmp_path_factory, name, khz, want):
-    """PCB-0022-A's TPS54360 has no pin names in its board file, so its row
-    can't find the RT resistor: the declared 600 kHz still counts. With names,
-    a missing resistor is a gap whatever is declared."""
+    """No pin names in the board file, and no reference/part_pinouts.yaml row
+    for this footprint: the row can't find the RT resistor, so the declared
+    600 kHz still counts. With names, a missing resistor is a gap whatever is
+    declared."""
     bg = _board(tmp_path_factory, f"noname{name}{khz}", _cap_tap("22uF")
                 + _rpart("U9", 30, [("IN", ""), ("/SW", ""), ("/RT", name),
                                     ("GND", "")], "TPS54360DDAR"))
