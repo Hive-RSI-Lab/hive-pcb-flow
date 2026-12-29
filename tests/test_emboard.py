@@ -876,6 +876,68 @@ def test_cli_board_deck_only(tmp_path):
     assert rc == 0 and "Lorentz" in (tmp_path / "lossy" / "port0" / "deck.xml").read_text()
 
 
+# ------------------------------------------------ a short that is only in the model (#2170)
+
+def _deck_of(tmp_path, name, extra="", *more):
+    """rc of --deck-only on pair_coupon with `extra` copper added to it."""
+    pcb = tmp_path / f"{name}.kicad_pcb"
+    reg, yp, yn = pair_coupon(pcb)
+    pcb.write_text(pcb.read_text().rstrip()[:-1] + extra.format(yp=yp, yn=yn, y_off=yn + 3 * abs(yn - yp)) + ")\n")
+    return sim_solve.main(["board", "--pcb", str(pcb), "--region", ",".join(map(str, reg)), "--json",
+                           "--deck-only", str(tmp_path / name), "--port", f"0,{yp},-x", "--port", f"8,{yp},+x",
+                           "--port", f"0,{yn},-x", "--port", f"8,{yn},+x", *more])
+
+
+VIA = '(via (at 4 {%s}) (size 0.45) (drill 0.2) (layers "F.Cu" "B.Cu") (net 2))'
+
+
+def test_a_short_that_is_only_in_the_model_is_refused(tmp_path):
+    assert _deck_of(tmp_path, "clean") == 0
+    assert _deck_of(tmp_path, "beside", VIA % "y_off") == 0
+    with pytest.raises(ValueError, match=r"P touches GND on F\.Cu at \((3\.[89]|4\.[01])\d*, 2\."):
+        _deck_of(tmp_path, "under", VIA % "yp")
+    assert not (tmp_path / "under" / "port0").exists()
+    assert _deck_of(tmp_path, "meant", VIA % "yp", "--join", "P,GND") == 0
+
+
+def test_shorts_reads_barrels_layers_and_joins():
+    from shapely.geometry import box
+    st = eb.Stack(["F.Cu", "In1.Cu", "B.Cu"], {"F.Cu": 1.0, "In1.Cu": 0.5, "B.Cu": 0.0},
+                  [(0.5, 1.0, 4.0), (0.0, 0.5, 4.0)])
+    line, far = box(0, 0, 4, 0.3), box(0, 2, 4, 3)
+    cu = {"F.Cu": {"P": line, "GND": far}, "In1.Cu": {"GND": box(0, 0, 4, 3)}}
+
+    def ran(cu, drills=(), nets=("P",), joined=()):
+        return [(s["net"], s["other"], s["layer"]) for s in eb.shorts(cu, drills, st, set(nets), joined)]
+
+    def barrel(net, top, bot):
+        return {"x": 1, "y": 0.1, "d": 0.2, "net": net, "top": top, "bot": bot}
+    assert ran(cu) == []
+    assert ran(cu, [barrel("GND", "In1.Cu", "B.Cu")]) == []          # passes under, not through
+    assert ran(cu, [barrel("GND", "F.Cu", "In1.Cu")]) == [("P", "GND", "F.Cu")]
+    assert ran(cu, [barrel("P", "F.Cu", "B.Cu")]) == [("P", "GND", "In1.Cu")]
+    # no net, or a pad KiCad gives none: not judged. A net that is no port's: neither.
+    assert ran({"F.Cu": {"P": line, "": line, "~J1.3": line}}) == []
+    assert ran({"F.Cu": {"P": far, "A": line, "B": line}}) == []
+    # a joined net is the signal too, so what touches that one is a short
+    three = {"F.Cu": {"P": line, "P_IC": box(3.9, 0, 6, 0.3), "V": box(5.9, 0, 8, 0.3)}}
+    assert ran(three, joined=[("P", "P_IC")]) == [("P_IC", "V", "F.Cu")]
+    assert ran(three, joined=[("P", "P_IC"), ("P_IC", "V")]) == []
+
+
+def test_join_takes_two_nets():
+    assert sim_solve._net_pair("P, GND") == ("P", "GND")
+    with pytest.raises(ValueError, match="two nets"):
+        sim_solve._net_pair("P")
+
+
+def test_cli_board_deck_only_says_the_mesh_was_not_checked(tmp_path, capsys):
+    assert _deck_of(tmp_path, "note", "", "--refine", "1.5") == 0
+    got = capsys.readouterr()
+    assert json.loads(got.out)["convergence"] is None
+    assert "not run (--deck-only, refine 1.5)" in got.err
+
+
 # ------------------------------------------------ drawn and built impedance (#2101)
 
 MASK = '(layer "F.Mask" (type "Top Solder Mask") (thickness 0.01))'

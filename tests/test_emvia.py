@@ -390,9 +390,12 @@ STACK = """(setup (stackup
 
 def _zone(layer, net="GND"):
     pts = "(pts (xy 0 0) (xy 40 0) (xy 40 20) (xy 0 20))"
+    # the fill leaves the signal via at (20, 10) its hole, cut in from the edge as KiCad does
+    fill = ("(pts (xy 0 0) (xy 20 0) (xy 20 9.5) (xy 19.5 9.5) (xy 19.5 10.5) (xy 20.5 10.5) (xy 20.5 9.5) "
+            "(xy 20 9.5) (xy 20 0) (xy 40 0) (xy 40 20) (xy 0 20))")
     return (f'(zone (net 2) (net_name "{net}") (layer "{layer}") (hatch edge 0.5) '
             f'(connect_pads yes (clearance 0.2)) (min_thickness 0.2) (fill yes) (polygon {pts}) '
-            f'(filled_polygon (layer "{layer}") {pts}))')
+            f'(filled_polygon (layer "{layer}") {fill}))')
 
 
 def _board(path, ret_at=None, angled=False):
