@@ -76,6 +76,14 @@ def _seg(net, a, b, layer="F.Cu"):
             f' (layer "{layer}") (net "{net}"))')
 
 
+def _pour(net, x0, y0, x1, y1):
+    return (f'(zone (net "{net}") (net_name "{net}") (layer "F.Cu")'
+            ' (hatch edge 0.5) (connect_pads (clearance 0.2))'
+            ' (min_thickness 0.25) (fill yes (thermal_gap 0.5)'
+            ' (thermal_bridge_width 0.5)) (polygon (pts'
+            f' (xy {x0} {y0}) (xy {x1} {y0}) (xy {x1} {y1}) (xy {x0} {y1}))))')
+
+
 def _plan(pcb):
     return connkeep.plan(geom.BoardGeom.from_file(pcb))
 
@@ -233,6 +241,18 @@ def test_kicad_flags_a_signal_and_lets_ground_in(tmp_path):
     hits = [json.dumps(v) for v in rep["violations"]
             if connkeep.RULE in json.dumps(v)]
     assert len(hits) == 1 and "SIG1" in hits[0]
+
+
+def test_kicad_flags_a_signal_pour_and_no_rule_area(tmp_path):
+    """KiCad 10.0.9 applies `disallow zone` to pours, which 10.0.6 let by,
+    and to rule areas: the drawn areas overlap and flagged one another."""
+    cli = _kicad()
+    pcb = _board(tmp_path, _sfp(), _pour("SIG2", 36, 40, 42, 43))
+    _gen(pcb, {})
+    pcb.with_suffix(".kicad_dru").write_text(_dru(pcb))
+    hits = [i["msg"] for v in kc.run_drc(cli, pcb)["violations"]
+            if connkeep.RULE in v["msg"] for i in v["items"]]
+    assert len(hits) == 1 and hits[0].startswith("Zone [SIG2]")
 
 
 # ----------------------------------------------------------------- routers

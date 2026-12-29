@@ -17,4 +17,10 @@ When the pin moves, diff the KiCad sources our code models (teardrop.cpp,
 teardrop_utils.cpp), not only the baselines. The live tests are in
 tests/test_teardrops.py (test_live_through_max_width_0_and_fit).
 
+It also changed what a rule catches. 10.0.9 holds `disallow zone` to pours,
+which 10.0.6 let by, and to rule areas, whose type is 'Zone' as well: the
+connector keep-outs overlap one another, and four of the test's six were
+reported. A condition that means pours only says
+`(A.Type != 'Zone' || A.NetName != '')`, since a rule area has no net.
+
 Triage: now L2 | target L2 | owner scripts/lib/teardroplib.py | status done | note the live tests skip on any KiCad but RECORDED_KICAD, so the next pin move runs them on the new one
