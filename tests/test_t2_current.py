@@ -3961,6 +3961,24 @@ def test_planted_boost_output_strip_fails_at_its_ripple(tmp_path_factory, iout,
     assert rip["amps"] == pytest.approx(iout * (7 / 5) ** 0.5, rel=0.02)
 
 
+def test_boost_with_unnamed_pads_reads_its_ripple_as_a_boost(tmp_path_factory):
+    """PCB-0021-A's TPS61023 has no pin names in the board file: its pins come
+    from reference/part_pinouts.yaml. 3.6 V to 5 V, 1 uH, 1 MHz, 1 A out:
+    D = 0.28, dI / 2 = 0.504 A, so the output cap carries
+    sqrt(0.72 * (0.28 / 0.72^2 + 0.504^2 / 3)) = 0.671 A RMS."""
+    ic = _rpart("U2", 30, [("/FB", ""), ("/EN", ""), ("IN", ""), ("GND", ""),
+                           ("/SW", ""), ("PWR", "")], "TPS61023DRLR")
+    bg = _board(tmp_path_factory, "unnamedboost", _cap_tap("22uF")
+                + ic.replace('"t:U"', '"aiee:SOT-563_L1.6-W1.2"')
+                + _rpart("L1", 40, [("IN", ""), ("/SW", "")], "1uH"))
+    volts = {"IN": 3.6, "PWR": 5.0, "GND": 0.0}
+    cons = {"power": [{"net": "PWR", "current_a": 1.0}], "blocks": []}
+    assert check_current._boost_rails(bg, "IN", "/SW", volts) == ["PWR"]
+    term, = check_current._boost_outputs(bg, "PWR", volts, cons)
+    assert term["from"] == "U2"
+    assert term["amps"] == pytest.approx(0.671, abs=1e-3)
+
+
 def test_buck_beside_a_boost_block_is_still_a_buck(tmp_path_factory):
     """#816's L201: a boost block whose vin_v is this buck's Vout made the
     buck's inductor read as a boost's, leaving its output cap unjudged."""

@@ -266,7 +266,40 @@ regulators:
       "VOUT = 1.225V x (RFB2+RFB1)/RFB1" and "A minimum of 25 mV of ripple
       voltage at the feedback pin (FB) is required for the LM5017. In cases
       where the capacitor ESR is too small, additional series resistance may
-      be required". fsw is set by RON, so converter_fsw.yaml has no row.
+      be required". fsw is set by RON (converter_fsw.yaml's rt row).
+    verified: true
+  - match: '^TPS61023(?!\d)'
+    mpn: TPS61023
+    valley_limit_a: {min: 2.7, typ: 3.7}
+    ton_min_s: {value: 130.0e-9, kind: max}
+    source: >-
+      TI TPS61023 datasheet SLVSF14B, revised August 2020 (sha256
+      d0c75598927adf6191d5ba400cc44f96ff6e7b51aa7be79d0170ea8381609f7a,
+      https://www.ti.com/lit/ds/symlink/tps61023.pdf). p. 5: "ILIM_SW Valley
+      current limit VIN = 3.6 V, VOUT = 5.0 V 2.7 3.7 A" (min and typ, no
+      max), "tON_min Minimum on time 40 96 130 ns". p. 9 (7.3.4): "The
+      TPS61023 uses a valley current limit sensing scheme"; it states no peak
+      limit. p. 14 only asks for ripple "less than 40% of the average
+      inductor current", so no ripple_band.
+    verified: true
+  - match: '^LMR16006(?!\d)'
+    mpn: LMR16006
+    # the sheet gives no minimum limit, so no most-load figure comes from it
+    peak_limit_a: {typ: 1.2, max: 1.7}
+    ton_min_s: {value: 80.0e-9, kind: typ}
+    iout_rated_a: 0.6
+    ripple_band: {lo: 0.30, hi: 0.40, of: rated}
+    source: >-
+      TI LMR16006 datasheet SNVSA24, October 2014 (sha256
+      6a7945205357cafb3ee494b0de099cc32ce1cb1fcd270d8b5c2e44490c098a2c,
+      https://www.ti.com/lit/ds/symlink/lmr16006.pdf). p. 5: "ILIMIT Peak
+      Current limit VIN = 12 V, TJ = 25C 1200 mA" (typ column) and, on the
+      line below, "1700" (max column); "TON_MIN Minimum turn-on time fSW = 2.1
+      MHz 80 ns" (typ, ensured by design). p. 1: "Output Current up to 600
+      mA". p. 12: "setting the ripple current to be 30%-40% of the DC output
+      current", KIND being "relative to the maximum output current"; "Using a
+      rating near 1.6 A will enable the LMR16006 to current limit without
+      saturating the inductor".
     verified: true
 # No row: DRV8662 (TI SLOS709C, sha256 c47fbf59...). Its boost current limit
 # is set by the REXT resistor, so a row would need REXT read off the board.

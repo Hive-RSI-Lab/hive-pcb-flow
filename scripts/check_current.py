@@ -425,7 +425,7 @@ import math
 import re
 import sys
 import time
-from functools import partial
+from functools import lru_cache, partial
 from pathlib import Path
 
 import numpy as np
@@ -442,6 +442,7 @@ import checklib  # noqa: E402
 import engcalc  # noqa: E402
 import geom  # noqa: E402
 import netconn  # noqa: E402
+import pinmaplib  # noqa: E402
 import plane_region  # noqa: E402
 from checklib import CheckError, violation  # noqa: E402
 
@@ -483,6 +484,7 @@ THT_JOIN_MM = 1.0              # plated pad joins fill this far out (relief)
 PAD_IN_POUR_FRAC = 0.9         # fill covers this much of a pad "in the pour"
 SWITCH_NODES_YAML = (Path(__file__).resolve().parent.parent / "reference"
                      / "switch_nodes.yaml")
+PART_PINOUTS_YAML = SWITCH_NODES_YAML.with_name("part_pinouts.yaml")
 CONVERTER_FSW_YAML = SWITCH_NODES_YAML.with_name("converter_fsw.yaml")
 BUS_TOPOLOGIES = {"class-d-amp", "half-bridge-inverter"}
 RETURN_NET = re.compile(r"(?:[ADPSC]?GND\w*|VSS\w*|0V)", re.I)
@@ -1690,6 +1692,60 @@ def _switchers_on(bg: geom.BoardGeom, node: str) -> list[str]:
         pin_name(p) in SWITCH_PIN_NAMES or SWITCH_NET.search(node))})
 
 
+@lru_cache(maxsize=1)
+def _pinout_rows() -> tuple:
+    """The verified pin tables of reference/part_pinouts.yaml."""
+    got = yaml.safe_load(PART_PINOUTS_YAML.read_text(encoding="utf-8")) or {}
+    return tuple(r for r in got.get("parts") or [] if r.get("verified"))
+
+
+def ic_pin_names(bg: geom.BoardGeom, ref: str) -> dict[str, str]:
+    """{pad number: pin name} of `ref` as pin_name reads them. A board file
+    may carry no pin names at all on a part (PCB-0021-A's TPS61023); then they
+    come from the part's reference/part_pinouts.yaml row, its datasheet's pin
+    table for that footprint. {} when neither names a pin."""
+    pads = bg.pads_of(ref=ref)
+    own = {str(p.number): pin_name(p) for p in pads}
+    if any(own.values()):
+        return own
+    fp = bg.footprints.get(ref) or {}
+    props = fp.get("props") or {}
+    row = pinmaplib.pinout_row(
+        _pinout_rows(),
+        [fp.get("value") or ""] + [props.get(k, "") for k in MPN_PROPS],
+        fp.get("lib"))
+    return {str(n): unmarked(str(name)).upper()
+            for n, name in ((row or {}).get("pins") or {}).items()}
+
+
+def _output_nets(bg: geom.BoardGeom, ic: str) -> set[str]:
+    """The nets on `ic`'s output pins, by name (ic_pin_names)."""
+    names = ic_pin_names(bg, ic)
+    return {p.net for p in bg.pads_of(ref=ic)
+            if p.net and SOURCE_PIN.fullmatch(names.get(str(p.number), ""))}
+
+
+def _maybe_boost(bg, ic: str, vin: float, vout: float, blocks: list):
+    """Why `ic` can't be called a buck from `vin` down to `vout` volts, or
+    None. With no pin names, a synchronous boost lifting `vout` to `vin` has
+    the same nets as a buck the other way round; a boost block at `vin` with
+    no buck block at `vout` says it may be one."""
+    if ic_pin_names(bg, ic):
+        return None
+
+    def at(kind, volt):
+        return any(kind in str(b.get("topology", "")).split("-")
+                   and abs(float((b.get("operating_point") or {})
+                                 .get("vout_v") or 0) - volt) <= 0.1 * volt
+                   for b in blocks)
+    if at("boost", vin) and not at("buck", vout):
+        return (f"{ic}'s pads have no names in the board file and it has no "
+                f"verified row in reference/part_pinouts.yaml, and a boost "
+                f"block makes {vin:g} V: can't tell a boost from {vout:g} V "
+                f"from a buck")
+    return None
+
+
 def _buck_output(bg, net: str, ind: str, node: str, volts: dict, blocks: list):
     """The ripple term of inductor `ind` from `net` to switch node `node`, or a
     string saying what can't be read."""
@@ -1706,6 +1762,9 @@ def _buck_output(bg, net: str, ind: str, node: str, volts: dict, blocks: list):
         return (f"{ic} has {len(above)} declared rails above {net}; can't read "
                 f"its input voltage")
     (vin_net, vin), = above.items()
+    unsure = _maybe_boost(bg, ic, vin, vout, blocks)
+    if unsure:
+        return unsure
     henries = engcalc.parse_value((bg.footprints.get(ind) or {}).get("value"))
     if not henries:
         return f"{ind} has no readable inductance"
@@ -1733,9 +1792,8 @@ def _boost_rails(bg, net: str, node: str, volts: dict) -> list[str]:
     outs = {n for pad in bg.pads_of(net=node) if re.fullmatch(r"D\d+", pad.ref)
             for n in _other_nets(bg, pad.ref, node)
             if volts.get(n, -math.inf) > vin}
-    outs |= {p.net for ic in _switchers_on(bg, node) for p in bg.pads_of(ref=ic)
-             if p.net and p.net != node and volts.get(p.net, -math.inf) > vin
-             and SOURCE_PIN.fullmatch(pin_name(p) or "")}
+    outs |= {n for ic in _switchers_on(bg, node) for n in _output_nets(bg, ic)
+             if n != node and volts.get(n, -math.inf) > vin}
     return sorted(outs)
 
 
@@ -1782,7 +1840,7 @@ def _boost_outputs(bg, net: str, volts: dict, cons: dict):
     nodes = {n for p in bg.pads_of(net=net) if re.fullmatch(r"D\d+", p.ref)
              for n in _other_nets(bg, p.ref, net)}
     nodes |= {q.net for p in bg.pads_of(net=net)
-              if _is_ic(p.ref) and SOURCE_PIN.fullmatch(pin_name(p) or "")
+              if _is_ic(p.ref) and net in _output_nets(bg, p.ref)
               for q in bg.pads_of(ref=p.ref) if q.net and q.net != net
               and (pin_name(q) in SWITCH_PIN_NAMES or SWITCH_NET.search(q.net))}
     terms, seen = [], set()
