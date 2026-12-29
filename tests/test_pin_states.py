@@ -661,3 +661,30 @@ def test_lm66100_ce_on_its_output_or_ground_is_quiet(ce):
     """SLVSEZ8A p.3 allows CE on VOUT. By its name alone the pin reads as an
     active-low enable held high (pin_level), as PCB-0015-B's did."""
     assert _lm66100(ce) == []
+
+
+def _adp7182(en):
+    """An ADP7182 U4 making -2V5A from VNEG5, its EN on net `en`."""
+    comps = {"U4": "ADP7182-ADJ", "U1": "LM27762", "C1": "1u"}
+    nets = {"GND": [_m("U4", "1", "GND", "power_in"), _m("C1", "2"),
+                    _m("U1", "1", "GND", "power_in")],
+            "VNEG5": [_m("U1", "2", "OUT", "power_out"), _m("C1", "1"),
+                      _m("U4", "2", "VIN", "power_in")],
+            "-2V5A": [_m("U4", "5", "VOUT", "power_out")]}
+    nets.setdefault(en, []).append(_m("U4", "3", "EN", "input"))
+    parsed = {"components": {r: {"value": v, "libsource": ("", "")}
+                             for r, v in comps.items()}, "nets": nets}
+    viol, _ = netlist_audit.audit(parsed, {}, None, pin_requirements=[])
+    return [(v["kind"], v["severity"]) for v in viol if v.get("pin") == "EN"]
+
+
+@pytest.mark.parametrize("en,severity", [
+    ("GND", "error"), ("unconnected-(U4-EN-Pad3)", "warning")])
+def test_adp7182_en_on_ground_or_open_is_the_planted_fault(en, severity):
+    assert _adp7182(en) == [("pin_state", severity)]
+
+
+def test_adp7182_en_on_its_negative_input_is_quiet():
+    """ADP7182 Rev. J Table 5: EN on VIN starts by itself. By its name alone
+    the pin reads as an enable held low (pin_level), as PCB-0014's did."""
+    assert _adp7182("VNEG5") == []
