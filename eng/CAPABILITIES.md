@@ -110,7 +110,7 @@ fixes or generalises the tools the run used.
 | `check_fp_geometry` | parts (inferred) | land pattern from package drawing (IPC-7351) | test_errata_corpus.py, test_fp_geometry.py +3 | each placed footprint's pads against a drawing of the part's land pattern: where each numbered pad sits (pitch, row spacing, pin order,... |
 | `check_fp_package` | parts (inferred) | package identity from part number and drawing | test_check_fp_package.py, test_errata_corpus.py +3 | every part's footprint against the package of the part it names (P8 verify suite). |
 | `check_fw` | digital | pin function map consistency (board vs firmware) | test_check_fw.py, test_check_fw_1643.py +4 | the board against the firmware that runs on it. |
-| `check_inductor_polarity` | manufacturing, power | winding direction of a power inductor (stray field into the regulator loop) | test_check_inductor_polarity.py | does the board show which way round a one-way coil goes? |
+| `check_inductor_polarity` | manufacturing, power | winding direction of a power inductor (stray field into the regulator loop) | test_check_inductor_polarity.py, test_gate_strict.py +1 | does the board show which way round a one-way coil goes? |
 | `check_irdrop` | layout, power (inferred) | resistive network solve (DC current flow in copper) | test_layout_sim.py, test_t2_current.py +1 | DC IR-drop + sheet current density per power net (layout sim). |
 | `check_iron_room` | manufacturing, parts (inferred) | clearance for a soldering iron between neighbouring pads | test_iron_room.py, test_strength.py | pads of neighbouring parts too close for a soldering iron (dfm family `iron_room`). |
 | `check_isolation` | safety (inferred) | spacing tables by working voltage (IPC-2221 / IEC 60664-1) | test_check_isolation.py, test_constraints_consumer_keys.py +4 | isolation barriers, judged as barriers (hive-hwde #353). |
@@ -149,7 +149,7 @@ fixes or generalises the tools the run used.
 | `check_tombstone` | manufacturing (inferred) | solder surface tension balance on two-terminal parts | test_tombstone.py | tombstone-prone small 2-pad chips (DFA-11; dfm family `tombstone`, hive-pcb-flow #328). |
 | `check_transformer` | power, safety | winding polarity and connectivity | test_check_transformer.py, test_constraints_consumer_keys.py +3 | a transformer's windings are wired as its drawing and the design's topology say: phasing, bridges, and the turns the wiring selects (P8... |
 | `check_usb_phy` | digital, signal-integrity | interface standard electrical requirements | test_check_usb_phy.py, test_design_intent.py +5 | a USB device's D+/D- carry what its own PHY wants, and a USB-C sink's CC pins see one 5.1 k Rd each (P8 verify suite). |
-| `check_via_stubs` | manufacturing, signal-integrity (inferred) | transmission line stub resonance (quarter wave) | test_emvia.py, test_gate_strict.py +2 | via stubs that resonate inside a fast net's band, and the back-drills declared to remove them (P8 verify; board only; hive-hwde #478). |
+| `check_via_stubs` | manufacturing, signal-integrity (inferred) | transmission line stub resonance (quarter wave) | test_emvia.py, test_gate_strict.py +3 | via stubs that resonate inside a fast net's band, and the back-drills declared to remove them (P8 verify; board only; hive-hwde #478). |
 | `check_vias` | manufacturing (inferred) | stackup as a manufacturable layer build | test_errata_corpus.py, test_false_pass.py +6 | every via can be built in the board's stackup: blind, buried and micro spans against the lamination, laser and mechanical drill sizes,... |
 | `check_wicking` | manufacturing (inferred) | solder volume and wetting area (stencil aperture rules) | test_check_wicking.py, test_check_testpoints.py +10 | open vias that steal solder from SMD pads (P8 verify; board only; hive-hwde #475), and open vias under low-standoff bodies (#1088). |
 | `constraints_lint` | requirements (inferred) | requirement completeness lint | test_constraints_lint.py, test_body_clash.py +21 | machine-validate research fragments + merged constraints. |
@@ -196,6 +196,7 @@ fixes or generalises the tools the run used.
 | `lib/isotables` | requirements, safety (inferred) | spacing tables by working voltage (IPC-2221 / IEC 60664-1) | test_check_isolation.py, test_isolation_rules.py | IEC 60664-1 / IEC 62368-1 spacing requirements for check_isolation (#353). |
 | `lib/mlcc` | parts, thermal (inferred) | capacitance vs DC bias of class-II dielectrics | test_check_ratings.py, test_measured_cout.py +3 | effective capacitance of a ceramic capacitor at DC bias and temperature, and what kind of capacitor a board part is. |
 | `lib/netconn` | layout | copper connectivity graph | test_netlist_compare.py, test_pairlaunch.py +1 | per-net copper connectivity graph (tracks + vias + pads + zones). |
+| `lib/pairvia` | manufacturing, signal-integrity (inferred) | transmission line stub resonance (quarter wave) | test_pairvia.py | what a trained model says about the stub of each differential via pair, for check_via_stubs (#1991). |
 | `lib/pdnlib` | power, signal-integrity (inferred) | target impedance of a power distribution network | test_pdn_target.py | lumped PDN impedance chain and target-impedance mask (#490). |
 | `lib/pdsource` | power, signal-integrity (inferred) | circuit simulation (SPICE) of a power-entry transient | test_power_paths.py | a USB PD source as SPICE, and the scenarios a sink's power path meets from one. |
 | `lib/pin_contracts` | digital, requirements | interface contract checking on a connection graph | test_pin_contracts.py, test_strap_levels.py | Pin contracts for a parsed netlist: the pcb-flow adapter of eng/contracts.py. |
@@ -225,6 +226,7 @@ shared engine; a family of one is a parent with a single case.
 - **stress vs rating derating (each pin, each part)** (3): `abs_max_batch`, `check_ratings`, `lib/diode_vr`
 - **surge and ESD current paths (clamp first, shortest return)** (3): `check_esd`, `check_surge`, `lib/surgelib`
 - **target impedance of a power distribution network** (3): `check_pdn`, `check_pdn_z`, `lib/pdnlib`
+- **transmission line stub resonance (quarter wave)** (3): `check_via_stubs`, `lib/pairvia`, `lib/viastub`
 - **capacitance vs DC bias of class-II dielectrics** (2): `lib/mlcc`, `mlcc_dcbias`
 - **circuit simulation (SPICE) of a power-entry transient** (2): `lib/pdsource`, `sim_inrush`
 - **copper connectivity graph** (2): `lib/copperpath`, `lib/netconn`
@@ -244,7 +246,6 @@ shared engine; a family of one is a parent with a single case.
 - **timing budget (setup/hold against flight time)** (2): `check_ddr_timing`, `check_length_groups`
 - **transient thermal impedance superposition (Zth)** (2): `lib/soa`, `soa_check`
 - **transmission line reflection and crosstalk** (2): `check_si`, `sim_si`
-- **transmission line stub resonance (quarter wave)** (2): `check_via_stubs`, `lib/viastub`
 - **volt-second balance of a switched inductor** (2): `eng.calcs:boost`, `eng.calcs:buck`
 - **worst case, RSS and Monte Carlo tolerance analysis** (2): `lib/simtol`, `lib/tolerance`
 - **a circuit solver behind the eng.sim Solver interface** (1): `eng/sim/ngspice`

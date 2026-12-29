@@ -42,6 +42,10 @@ Depth tolerance: backdrill entry `depth_tol_mm`, else the fab profile's
 `backdrill.depth_tolerance_mm`, else viastub.DEFAULT_DEPTH_TOL_MM (reported as
 `tolerance_source`).
 
+With PCBFLOW_VIA_SURROGATE set to a trained model's command, the report gains
+`via_pairs`: for each differential via pair, where the model expects the stub
+to block it (lib/pairvia.py, #1991). A note, never a finding.
+
 CLI: --pcb board.kicad_pcb [--constraints constraints.json] [--out report.json]
      exit 0 pass / 1 violations / 2 error, per SPEC section 6.
 """
@@ -60,6 +64,7 @@ sys.path.insert(0, str(HERE / "lib"))
 import check_si  # noqa: E402
 import checklib  # noqa: E402
 import geom  # noqa: E402
+import pairvia  # noqa: E402
 import viastub  # noqa: E402
 
 SCRIPT = "check_via_stubs"
@@ -135,6 +140,7 @@ def check(pcb: Path, cons: dict) -> tuple[list[dict], dict]:
 
     vios: list[dict] = []
     vias_out: list[dict] = []
+    fast: dict = {}
     no_edge: set = set()
     single = 0
     drilled_any = False
@@ -167,6 +173,8 @@ def check(pcb: Path, cons: dict) -> tuple[list[dict], dict]:
             vias_out.append({"net": net, "at": [checklib.rnd(c) for c in v.at],
                              "uuid": v.uuid, "used": used, "stubs": rows,
                              "knee_ghz": None if knee is None else round(knee, 3)})
+            if net in specs:
+                fast.setdefault(net, {"knee": knee, "vias": []})["vias"].append((v, used, here))
             for row in rows:
                 judge(vios, st, v, used, row, knee, entry, tol, here)
             judge_return(vios, bg, st, v, used, knee, vias_out[-1])
@@ -204,6 +212,9 @@ def check(pcb: Path, cons: dict) -> tuple[list[dict], dict]:
              "tolerance_source": tol_source,
              "stackup_assumed": bool(bg.stackup.assumed),
              "board_thickness_mm": round(st.thickness, 4)}
+    model = pairvia.command()
+    if model:
+        facts["via_pairs"] = pairvia.note(bg, st, cons, fast, model)
     return vios, facts
 
 
