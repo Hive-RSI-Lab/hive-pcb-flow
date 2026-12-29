@@ -74,7 +74,7 @@ rows:
     kind: step_dv
     with: {iout: 2, i_lo: 0.1, slew: 92000}
     metric: step_dip
-    blind: null
+    blind: 0.007552
     scale: 1.05
     defn: >-
       load rises: how far the ripple-averaged output falls below the level it
@@ -83,7 +83,7 @@ rows:
     kind: step_dv
     with: {iout: 2, i_lo: 0.1, slew: 80000}
     metric: step_ovs
-    blind: null
+    blind: 0.006144
     scale: 1.05
     defn: >-
       load falls: how far the ripple-averaged output rises above the level it
@@ -92,7 +92,7 @@ rows:
     kind: step_dv
     with: {iout: 3, i_lo: 1, slew: 89000}
     metric: step_dip
-    blind: null
+    blind: 0.006995
     scale: 1.05
     defn: >-
       load rises: how far the ripple-averaged output falls below the level it
@@ -101,7 +101,7 @@ rows:
     kind: step_dv
     with: {iout: 3, i_lo: 1, slew: 84000}
     metric: step_ovs
-    blind: null
+    blind: 0.006443
     scale: 1.05
     defn: >-
       load falls: how far the ripple-averaged output rises above the level it
@@ -110,7 +110,7 @@ rows:
     kind: step_dv
     with: {iout: 4, i_lo: 2, slew: 90000}
     metric: step_dip
-    blind: null
+    blind: 0.007103
     scale: 1.05
     defn: >-
       load rises: how far the ripple-averaged output falls below the level it
@@ -119,7 +119,7 @@ rows:
     kind: step_dv
     with: {iout: 4, i_lo: 2, slew: 90000}
     metric: step_ovs
-    blind: null
+    blind: 0.007103
     scale: 1.05
     defn: >-
       load falls: how far the ripple-averaged output rises above the level it
