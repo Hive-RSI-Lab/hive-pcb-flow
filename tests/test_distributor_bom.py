@@ -171,7 +171,8 @@ def test_keys_fill_pn_stock_price_and_cost(tmp_path, parts_dir, no_keys,
     assert r["Digi-Key Part Number"] == "0603WAF1000T5E-ND"   # exact MPN hit
     assert r["Quantity 1"] == "12" and r["Stock"] == "5000"
     assert r["Unit Price (USD)"] == "0.05" and r["Extended Price (USD)"] == "0.6"
-    assert r["Manufacturer Name"] == "UNI-ROYAL"   # workspace data wins
+    assert r["Manufacturer Name"] == "DK Maker"   # whose part the -ND is
+    assert "ours is UNI-ROYAL's" in r["Notes"]
     assert dk[""]["Digi-Key Part Number"] == ""    # no MPN: never queried
     assert mo["0603WAF1000T5E"]["Mouser Part Number"] == "71-0603WAF1000T5E"
     assert mo["KT-0603R"]["Mouser Part Number"] == ""   # business error row
@@ -193,8 +194,9 @@ def test_keys_fill_pn_stock_price_and_cost(tmp_path, parts_dir, no_keys,
 
 
 def _digikey_answers(products, exact=()):
-    def prod(mpn, pn):
+    def prod(mpn, pn, maker=None):
         return {"ManufacturerProductNumber": mpn, "QuantityAvailable": 900,
+                "Manufacturer": {"Name": maker},
                 "ProductVariations": [{
                     "DigiKeyProductNumber": pn, "StandardPricing": [
                         {"BreakQuantity": 1, "UnitPrice": 0.02}]}]}
@@ -242,6 +244,110 @@ def test_the_exact_part_is_found_in_either_list_whatever_its_case(
                               _digikey_answers([near], exact=[own]))):
         _, row = _shunt_row(tmp_path / str(i), monkeypatch, "TL431", fake)
         assert row["Digi-Key Part Number"] == "OWN-ND"
+
+
+def _maker_row(tmp_path, monkeypatch, brand, mpn, *sold_by):
+    """The Digi-Key row of a line of `brand`'s when `sold_by` sell its number."""
+    (tmp_path / "parts").mkdir()
+    (tmp_path / "parts" / "parts.json").write_text(json.dumps(
+        {"parts": [{"lcsc": "C1", "mpn": mpn, "brand": brand}]}))
+    monkeypatch.setenv("HWDE_DIGIKEY_CLIENT_ID", "cid")
+    monkeypatch.setenv("HWDE_DIGIKEY_CLIENT_SECRET", "sec")
+    rep = db.write([_row("x", "U3", 1, mpn, "C1", "smt_placed")], tmp_path,
+                   "WS", parts_dir=tmp_path / "parts",
+                   transport=_digikey_answers(
+                       [(mpn, f"PN{i}-ND", m) for i, m in enumerate(sold_by)]))
+    (row,) = _read(tmp_path / "WS_BOM_digikey.csv")
+    return row, [w for w in rep["warnings"] if "compare the pinouts" in w]
+
+
+def test_our_makers_part_is_taken_before_another_makers(
+        tmp_path, no_keys, monkeypatch):
+    """mains-psu's C15 is Samsung's; Digi-Key answers Suntsu's first."""
+    row, warned = _maker_row(
+        tmp_path, monkeypatch, "SAMSUNG", "CL10A106KP8NNNC",
+        "Suntsu Electronics, Inc", "Samsung Electro-Mechanics")
+    assert row["Digi-Key Part Number"] == "PN1-ND"
+    assert row["Notes"] == "smt_placed" and not warned
+
+
+def test_another_makers_part_is_named_as_one(tmp_path, no_keys, monkeypatch):
+    """mains-psu's U3 is UMW's TL431; Digi-Key sells EVVO's by that number."""
+    row, warned = _maker_row(
+        tmp_path, monkeypatch, "UMW(Youtai Semiconductor Co., Ltd.)", "TL431",
+        "EVVO", "GOODWORK")
+    assert row["Digi-Key Part Number"] == "PN0-ND"
+    assert row["Manufacturer Name"] == "EVVO"
+    assert "OTHER MAKER: this is EVVO's, ours is UMW" in row["Notes"]
+    assert len(warned) == 1 and "TL431 (U3) is EVVO's part" in warned[0]
+
+
+@pytest.mark.parametrize("sold_by,noted", [
+    (("EVVO", "GOODWORK"), True), (("EVVO",), False),
+    (("EVVO", "EVVO"), False)])
+def test_a_line_with_no_maker_says_when_several_sell_its_number(
+        tmp_path, no_keys, monkeypatch, sold_by, noted):
+    row, warned = _maker_row(tmp_path, monkeypatch, "", "TL431", *sold_by)
+    assert not warned
+    assert ("MAKER NOT CHECKED: sold under this number by EVVO, GOODWORK"
+            in row["Notes"]) is noted
+
+
+@pytest.mark.parametrize("a,b,same", [
+    ("SAMSUNG", "Samsung Electro-Mechanics", True),
+    ("UMW(Youtai Semiconductor Co., Ltd.)", "UMW", True),
+    ("TI(德州仪器)", "Texas Instruments", True),
+    ("LITTELFUSE", "Littelfuse Inc.", True),
+    ("onsemi", "ON Semiconductor", True),
+    ("RUILON(Shenzhen Ruilongyuan Elec)",
+     "Shenzhen Ruilongyuan Electronics Co.Ltd", True),
+    ("Diodes Incorporated", "Diotec Semiconductor", False),
+    ("Diodes Incorporated", "SMC Diode Solutions", False),
+    ("Good-Ark Semiconductor", "GOODWORK", False),
+    ("Shenzhen Slkormicro Semicon Co., Ltd.",
+     "Shenzhen Ruilongyuan Electronics Co.Ltd", False),
+    ("Texas Instruments", "EVVO", False)])
+def test_same_maker(a, b, same):
+    table = db.dsresolve.load_makers()
+    assert db.same_maker(a, b, table) is same
+    assert db.same_maker(b, a, table) is same
+
+
+REEL = ("311-1344-2-ND", "Tape & Reel (TR)", [(4000, 0.02563)])
+CUT = ("311-1344-1-ND", "Cut Tape (CT)", [(1, 0.14), (10, 0.08)])
+DIGI = ("311-1344-6-ND", "Digi-Reel\u00ae", [(1, 0.13), (10, 0.08)])
+
+
+@pytest.mark.parametrize("qty,packs,pn,unit,ext,minimum", [
+    (4, [REEL, CUT, DIGI], "311-1344-1-ND", "0.14", "0.56", ""),
+    (4, [REEL, DIGI, CUT], "311-1344-1-ND", "0.14", "0.56", ""),
+    (4000, [REEL, CUT, DIGI], "311-1344-2-ND", "0.0256", "102.52", ""),
+    (4, [REEL, DIGI], "311-1344-6-ND", "0.13", "0.52", ""),
+    (4, [REEL], "311-1344-2-ND", "0.0256", "102.52", "MINIMUM ORDER 4000")])
+def test_the_order_number_is_the_pack_whose_price_is_shown(
+        tmp_path, no_keys, monkeypatch, qty, packs, pn, unit, ext, minimum):
+    """mains-psu's C10 showed the 4000 reel's number at the cut-tape price."""
+    monkeypatch.setenv("HWDE_DIGIKEY_CLIENT_ID", "cid")
+    monkeypatch.setenv("HWDE_DIGIKEY_CLIENT_SECRET", "sec")
+
+    def fake(method, url, headers=None, data=None, json_body=None):
+        if url.endswith("/v1/oauth2/token"):
+            return {"status": 200, "json": {"access_token": "tok"}, "text": ""}
+        return {"status": 200, "text": "", "json": {"Products": [{
+            "ManufacturerProductNumber": "CC0603", "QuantityAvailable": 9000,
+            "ProductVariations": [{
+                "DigiKeyProductNumber": n, "PackageType": {"Name": kind},
+                "StandardPricing": [{"BreakQuantity": q, "UnitPrice": p}
+                                    for q, p in prices]}
+                for n, kind, prices in packs]}]}}
+    rep = db.write([_row("100nF", "C10", qty, "CC0603", "C1", "smt_placed")],
+                   tmp_path, "WS", transport=fake)
+    (row,) = _read(tmp_path / "WS_BOM_digikey.csv")
+    assert (row["Digi-Key Part Number"], row["Unit Price (USD)"],
+            row["Extended Price (USD)"]) == (pn, unit, ext)
+    assert row["Notes"] == "smt_placed" + (minimum and "; " + minimum)
+    assert any("is sold from 4000 up, $102.52; the build needs 4" in w
+               for w in rep["warnings"]) is bool(minimum)
 
 
 def test_one_provider_keyed_and_transport_failure_never_raise(

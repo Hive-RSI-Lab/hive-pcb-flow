@@ -38,6 +38,15 @@ by-MPN files are still written and a warning says prices were not looked up.
 Only a hit with the line's own part number is taken; without one the line's
 distributor columns stay blank and a warning names the line. So a line whose
 "MPN" is only a value ("10k") is never matched: give it its real part number.
+Several makers can sell parts under one number (TL431), and their pinouts can
+differ. Among hits with our number the one from the line's own manufacturer is
+taken. When there is none, the row names the maker whose part it is, and Notes
+and a warning say it isn't ours. A line with no manufacturer on record says so
+in Notes when more than one maker sells its number: add `brand` to parts.json.
+DigiKey sells one part in several packs (full reel, cut tape), each with its
+own order number: the row has the number, price and minimum order of the pack
+that costs least at the order quantity. When even that pack's minimum is more
+than the build needs, Notes and a warning say so.
 A placed line that no distributor looked up holds in stock at the order
 quantity is warned with its refs, value and quantity (`no_stock` in the
 report and the cost file, #1603): the build would force a substitute, to
@@ -55,6 +64,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -62,6 +72,7 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
 import distributors  # noqa: E402
+import dsresolve  # noqa: E402
 
 DIGIKEY_FIELDS = ["Digi-Key Part Number", "Manufacturer Name",
                   "Manufacturer Part Number", "Customer Reference",
@@ -192,19 +203,84 @@ def price_at(breaks: list[dict], qty: int) -> tuple[float | None, int]:
     return unit, qty
 
 
-def _pick(hits: list[dict], mpn: str) -> dict | None:
-    """The first hit with this very part number, else None. A keyword search
+# Words in a company name that don't tell one maker from another.
+_COMMON_WORDS = frozenset("""
+    advanced china co company corp corporation division elec electric
+    electronic electronics group guangdong inc incorporated industry
+    international limited ltd semicon semiconductor semiconductors shanghai
+    shenzhen taiwan tech technologies technology the usa""".split())
+
+
+def _maker_words(name: str) -> list[str]:
+    words = re.findall(r"\w+", name.lower())
+    return [w for w in words if w not in _COMMON_WORDS] or words
+
+
+def same_maker(a: str, b: str, table: list[dict]) -> bool:
+    """Whether two listings' maker names are one maker: "SAMSUNG" and "Samsung
+    Electro-Mechanics", "UMW(Youtai Semiconductor Co., Ltd.)" and "UMW". The
+    datasheet maker table decides when it knows either name; otherwise one
+    name must open with the other's words. When unsure it says no, so the
+    list flags a part too many, never one too few."""
+    ma, mb = (dsresolve.maker_of("", n, table)[0] for n in (a, b))
+    if ma or mb:
+        return ma is mb
+    # "RUILON(Shenzhen Ruilongyuan Elec)": a short name, the full one in brackets
+    na, nb = ([w for w in map(_maker_words, re.split(r"[()]", n)) if w]
+              for n in (a, b))
+    return any(wa[:len(wb)] == wb[:len(wa)] for wa in na for wb in nb)
+
+
+def _best_pack(hit: dict, qty: int) -> tuple[str, float | None, int]:
+    """(order number, unit price, quantity bought) of the pack that costs
+    least at `qty`. A Digi-Reel adds a reeling fee its prices leave out, so it
+    is taken only when no other pack sells as few as `qty`."""
+    offers = []
+    for pack in hit.get("packs") or [hit]:
+        unit, buy = price_at(pack.get("price_breaks"), qty)
+        if unit is not None:
+            offers.append((pack.get("distributor_pn") or "", unit, buy,
+                           "digi-reel" in str(pack.get("package")).lower()))
+    if any(buy <= qty and not reeled for _, _, buy, reeled in offers):
+        offers = [o for o in offers if not o[3]]
+    if not offers:
+        return hit.get("distributor_pn") or "", None, qty
+    return min(offers, key=lambda o: o[1] * o[2])[:3]
+
+
+def _pick(hits: list[dict], mpn: str, maker: str = "",
+          table: list[dict] | None = None) -> dict | None:
+    """The hit with this very part number, else None. A keyword search
     answers with something near when it lacks the part (a cable tie for "10m"),
-    so any other hit is another part, never a substitute to buy unseen."""
+    so any other hit is another part, never a substitute to buy unseen.
+
+    Of several, the first from `maker`, else the first; the hit's `makers`
+    lists every maker selling the number and `ours` is True, False or None
+    (one of the two makers is unknown)."""
     want = mpn.strip().upper()
-    return next((h for h in hits
-                 if str(h.get("mpn") or "").strip().upper() == want), None)
+    own = [h for h in hits if str(h.get("mpn") or "").strip().upper() == want]
+    if not own:
+        return None
+    makers = list(dict.fromkeys(h["manufacturer"] for h in own
+                                if h.get("manufacturer")))
+    table = table or []
+    hit = next((h for h in own if maker and h.get("manufacturer")
+                and same_maker(maker, h["manufacturer"], table)), None)
+    if hit:
+        ours = True
+    else:
+        hit = own[0]
+        ours = False if maker and hit.get("manufacturer") else None
+    return {**hit, "makers": makers, "ours": ours}
 
 
-def _search(provider: str, client, mpn: str) -> tuple[dict | None, str]:
+def _search(provider: str, client, mpn: str, maker: str = "",
+            table: list[dict] | None = None) -> tuple[dict | None, str]:
     """(normalized hit with this MPN | None, error text)."""
     if provider == "digikey":
-        resp = client.keyword(mpn, limit=5)
+        # 50 is the most one request answers with; a common number (SMBJ15A)
+        # has more than ten makers, and ours can be the last
+        resp = client.keyword(mpn, limit=50)
         body = resp.get("json")
         if resp.get("status") != 200 or not isinstance(body, dict):
             return None, f"HTTP {resp.get('status')}"
@@ -221,7 +297,7 @@ def _search(provider: str, client, mpn: str) -> tuple[dict | None, str]:
                           else f"HTTP {resp.get('status')}")
         hits = [distributors.normalize_mouser(p) for p in
                 (body.get("SearchResults") or {}).get("Parts") or []]
-    hit = _pick(hits, mpn)
+    hit = _pick(hits, mpn, maker, table)
     if hit:
         return hit, ""
     near = next((h["mpn"] for h in hits if h.get("mpn")), None)
@@ -240,17 +316,31 @@ def price_lines(provider: str, lines: list[dict], transport=None
     try:
         client = (distributors.DigiKeyClient if provider == "digikey"
                   else distributors.MouserClient).from_env(transport=transport)
+        table = dsresolve.load_makers()
         for i, line in enumerate(lines):
             if not line["mpn"]:
                 continue
-            hit, err = _search(provider, client, line["mpn"])
+            hit, err = _search(provider, client, line["mpn"],
+                               line["manufacturer"], table)
             if hit is None:
                 warns.append(f"{provider}: {line['mpn']} ({','.join(line['refs'])})"
                              f" not priced: {err}")
                 continue
-            unit, buy = price_at(hit.get("price_breaks"), line["qty"])
-            out[i] = {"pn": hit.get("distributor_pn") or "",
+            if hit["ours"] is False:
+                warns.append(
+                    f"{provider}: {line['mpn']} ({','.join(line['refs'])}) is "
+                    f"{hit['manufacturer']}'s part, ours is "
+                    f"{line['manufacturer']}'s: compare the pinouts and "
+                    "ratings before buying it")
+            pn, unit, buy = _best_pack(hit, line["qty"])
+            if buy > line["qty"]:
+                warns.append(
+                    f"{provider}: {line['mpn']} ({','.join(line['refs'])}) is "
+                    f"sold from {buy} up, ${unit * buy:.2f}; the build needs "
+                    f"{line['qty']}")
+            out[i] = {"pn": pn,
                       "manufacturer": hit.get("manufacturer") or "",
+                      "makers": hit["makers"], "ours": hit["ours"],
                       "stock": hit.get("stock"), "unit": unit, "buy_qty": buy,
                       "ext": round(unit * buy, 4) if unit is not None else None}
     except Exception as exc:  # noqa: BLE001 - a lookup never fails the fab step
@@ -260,11 +350,19 @@ def price_lines(provider: str, lines: list[dict], transport=None
 
 
 # ----------------------------------------------------------------- output
-def _notes(line: dict) -> str:
-    txt = "; ".join(line["classes"])
+def _notes(line: dict, priced: dict) -> str:
+    notes = list(line["classes"])
     if line["mpn_source"] == "lcsc":
-        txt += "; MPN from LCSC data"
-    return txt
+        notes.append("MPN from LCSC data")
+    if priced.get("ours") is False:
+        notes.append(f"OTHER MAKER: this is {priced['manufacturer']}'s, "
+                     f"ours is {line['manufacturer']}'s")
+    elif len(priced.get("makers", [])) > 1 and not line["manufacturer"]:
+        notes.append("MAKER NOT CHECKED: sold under this number by "
+                     + ", ".join(priced["makers"]))
+    if priced.get("buy_qty", 0) > line["qty"]:
+        notes.append(f"MINIMUM ORDER {priced['buy_qty']}")
+    return "; ".join(notes)
 
 
 def _num(v) -> str:
@@ -277,9 +375,12 @@ def _rows(provider: str, lines: list[dict], priced: dict | None) -> list[dict]:
     rows = []
     for i, line in enumerate(lines):
         p = (priced or {}).get(i, {})
-        vals = [p.get("pn", ""), line["manufacturer"] or p.get("manufacturer", ""),
+        # the maker of the part number in the row, which isn't always ours
+        maker = (p.get("manufacturer") if p.get("ours") is False
+                 else line["manufacturer"] or p.get("manufacturer", ""))
+        vals = [p.get("pn", ""), maker,
                 line["mpn"], ",".join(line["refs"]), str(line["qty"]),
-                _notes(line), line["comment"], line["lcsc"],
+                _notes(line, p), line["comment"], line["lcsc"],
                 _num(p.get("stock")), _num(p.get("unit")), _num(p.get("ext"))]
         rows.append(dict(zip(f, vals)))
     return rows

@@ -43,7 +43,8 @@ lookup() and distributor_bom.py share, instead of parsing it again:
 Responses are normalized to ONE shape (normalize_*): provider, mpn,
 manufacturer, description, datasheet_url, product_url, distributor_pn,
 stock, price_breaks[{qty, unit_price, currency}], parameters{name: value},
-status. Business errors come back as status "error" payloads, never raise;
+status; DigiKey also packs[{distributor_pn, package, price_breaks}], since a
+reel and a cut tape have different order numbers and price_breaks mixes them. Business errors come back as status "error" payloads, never raise;
 only transport failures raise DistributorError (-> exit 2 in research.py).
 """
 from __future__ import annotations
@@ -220,12 +221,16 @@ def normalize_digikey(product: dict) -> dict:
     variations = product.get("ProductVariations") or []
     breaks = []
     dpn = None
+    packs = []   # reel, cut tape...: each has its own order number and prices
     for v in variations:
         dpn = dpn or v.get("DigiKeyProductNumber")
-        for b in v.get("StandardPricing") or []:
-            breaks.append({"qty": b.get("BreakQuantity"),
-                           "unit_price": b.get("UnitPrice"),
-                           "currency": "USD"})
+        own = [{"qty": b.get("BreakQuantity"),
+                "unit_price": b.get("UnitPrice"),
+                "currency": "USD"} for b in v.get("StandardPricing") or []]
+        breaks += own
+        packs.append({"distributor_pn": v.get("DigiKeyProductNumber"),
+                      "package": (v.get("PackageType") or {}).get("Name"),
+                      "price_breaks": own})
     params = {}
     for p in product.get("Parameters") or []:
         name = p.get("ParameterText")
@@ -255,6 +260,7 @@ def normalize_digikey(product: dict) -> dict:
         "stock": stock,
         "unit_price": product.get("UnitPrice"),
         "price_breaks": breaks,
+        "packs": packs,
         "parameters": params,
         "status": ((product.get("ProductStatus") or {}).get("Status")),
     }
