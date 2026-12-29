@@ -1509,6 +1509,8 @@ def _run_routes(pts):
             was = LineString(pts[i:j + 1])
             for way in ways:
                 new = _chain(a, way, b)
+                if len(new) < 2:
+                    continue        # the run comes back to where it began
                 line = LineString(new)
                 if len(new) - 1 < old and line.length <= was.length + 0.1 \
                         and line.hausdorff_distance(was) <= PULL_MM:

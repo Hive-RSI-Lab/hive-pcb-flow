@@ -29,7 +29,8 @@ document that fixes the pinout):
        supply and GND swapped on pins 2 and 3).
      power (#1190): a power-entry connector's + contact on ground, or its -
        contact on a positive rail (a named rail, or a VIN/VBAT/VBUS/VCC
-       name): the supply reversed. An XT30 on a stock AMASS_XT30 footprint
+       name; not one a current shunt joins to ground, as a pack's BAT_N is):
+       the supply reversed. An XT30 on a stock AMASS_XT30 footprint
        is judged by its marked polarity; a barrel jack on a stock
        Connector_BarrelJack footprint only when its polarity is stated
        (constraints.json "pinouts" barrel-centre-positive/-negative, or a
@@ -387,9 +388,29 @@ def _positive(net: str) -> bool:
     return name.startswith("+") or bool(_words(name) & POWER_WORDS)
 
 
+def _return_shunt(board: Board, net: str) -> str | None:
+    """The current shunt that joins `net` to ground, or None: a battery's
+    minus is often sensed there (BAT_N - 1 mOhm - GND), so its net is the
+    return, whatever its name says."""
+    from check_kelvin import SHUNT_OHMS  # noqa: PLC0415
+    from engcalc import part_value  # noqa: PLC0415
+    for m in board.nets.get(net, ()):
+        ref = m["ref"] or ""
+        # any pin on ground: a four-terminal shunt has two sense nets besides
+        if not re.match(r"RS?\d", ref) or not any(
+                n and board.is_ground(n)
+                for n in board.pins.get(ref, {}).values()):
+            continue
+        ohms = part_value(board.comps.get(ref, {}).get("value"), "R")
+        if ohms is not None and 0 < ohms <= SHUNT_OHMS:
+            return ref
+    return None
+
+
 def judge_power(board: Board, ref: str, pins: dict, name: str, row: dict):
     """Violations of a power-entry connector against a power row: its +
     (SUPPLY) contact on ground, or its - (GND) contact on a positive rail.
+    A net a current shunt joins to ground is the return for the - contact.
     Other nets (unnamed, or behind a protection diode) are not judged."""
     out = []
     for p, spec in row["pinout"].items():
@@ -400,7 +421,8 @@ def judge_power(board: Board, ref: str, pins: dict, name: str, row: dict):
         bad = None
         if role == "SUPPLY" and board.is_ground(net):
             bad = f"is + in {name} but sits on ground ({net})"
-        elif role == "GND" and _positive(net):
+        elif role == "GND" and _positive(net) \
+                and not _return_shunt(board, net):
             bad = f"is - in {name} but carries the rail {net}"
         if bad:
             out.append(_viol("pinout_mismatch", ref, net,
