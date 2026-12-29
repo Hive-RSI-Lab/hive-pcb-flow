@@ -230,7 +230,8 @@ def _group_cpu_ticks(pgid: int) -> int | None:
         if not d.name.isdigit():
             continue
         try:
-            stat = (d / "stat").read_text()
+            # the kernel cuts a name at 15 bytes, so it may not be UTF-8
+            stat = (d / "stat").read_text(errors="replace")
         except OSError:
             continue
         # comm may hold spaces/parens: the fields start after the last ')'

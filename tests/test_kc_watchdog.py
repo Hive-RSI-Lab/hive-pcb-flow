@@ -97,3 +97,40 @@ def test_run_cli_limits_from_env(monkeypatch):
     monkeypatch.setenv("HWDE_KC_TIMEOUT", "0")
     kc.run_cli(Path("kicad-cli"), ["version"])
     assert seen["hard_s"] is None
+
+
+@pytest.fixture
+def cut_name():
+    """A process whose name the kernel cut at 15 bytes, in the middle of a
+    two-byte letter: its /proc stat line isn't UTF-8."""
+    code = ("import time\nopen('/proc/self/comm', 'wb').write(('\\u0434' * 8).encode())\n"
+            "while time.process_time() < 0.2: pass\n"   # so its CPU time shows in ticks
+            "print('up', flush=True)\ntime.sleep(60)")
+    p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+    try:
+        assert p.stdout.readline().strip() == "up"
+        with pytest.raises(UnicodeDecodeError):
+            Path(f"/proc/{p.pid}/stat").read_bytes().decode("utf-8")
+        yield p.pid
+    finally:
+        p.kill()
+        p.communicate()
+
+
+@linux
+def test_a_process_with_a_cut_off_name_does_not_stop_a_run(cut_name):
+    # an erc gate on 2026-12-28 died with UnicodeDecodeError on a stranger's process
+    cp = kc.run_watched(["sh", "-c", "sleep 0.5; echo ok"], stall_s=10.0, hard_s=None)
+    assert cp.returncode == 0 and cp.stdout.strip() == "ok"
+
+
+@linux
+def test_every_reader_of_proc_counts_a_process_with_a_cut_off_name(cut_name):
+    import os
+
+    sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+    import design_bench
+    import loadlib
+    assert kc._group_cpu_ticks(os.getpgid(cut_name)) > 0
+    assert loadlib.tree_cpu(cut_name) > 0
+    assert cut_name in design_bench._proc_table()[os.getpid()]
