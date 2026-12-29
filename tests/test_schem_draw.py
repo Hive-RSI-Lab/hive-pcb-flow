@@ -237,6 +237,11 @@ def test_live_supply_flags_on_a_page_with_no_parts_pass_the_rule_check(tmp_path)
     top = s.save(tmp_path, readable=False)
     rep, _ = sd.run(top, _plan(tmp_path, "def draw(p):\n    p.title('Cover')\n    p.about().note('Two supplies.')\n"), None, False)
     assert (rep["netlist_changes"], rep["erc_errors"][1], rep["lint"]) == ([], 0, [])
+    # KiCad 10.0.8 on warns of a plain label named like a power symbol; drawing it again adds no second name
+    first = Path(rep["written"]).read_text(encoding="utf-8")
+    assert '(label "' not in first and first.count("(global_label ") == 2
+    again, _ = sd.run(Path(rep["written"]), tmp_path / "plan.py", None, False)
+    assert Path(again["written"]).read_text(encoding="utf-8").count("(global_label ") == 2
 
 
 def test_boxes_end_at_their_content_not_at_the_page(tmp_path):
