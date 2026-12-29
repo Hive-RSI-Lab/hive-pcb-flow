@@ -763,12 +763,12 @@ def test_tied_rails_that_disagree_are_not_judged(tmp_path_factory):
 
 # -- what needs no load current (#1497) --------------------------------------
 
-def _mpn_board(tmp_path_factory, name, body, ref, mpn):
-    """`body` with an MPN property on `ref`."""
+def _mpn_board(tmp_path_factory, name, body, ref, mpn, prop="MPN"):
+    """`body` with a part number property, `prop`, on `ref`."""
     tag = f'(property "Reference" "{ref}" (at 0 0 0))\n'
     assert tag in body
     return _board(tmp_path_factory, name, body.replace(
-        tag, tag + f'    (property "MPN" "{mpn}" (at 0 0 0))\n'))
+        tag, tag + f'    (property "{prop}" "{mpn}" (at 0 0 0))\n'))
 
 
 def _lm5158_body(rt="20k"):
@@ -809,6 +809,32 @@ def test_isat_from_the_inductor_mpn_with_no_load(tmp_path_factory):
                     "7447714150")
     viols, recs, nj = cv.judge(bg, cons, TABLE)
     assert viols == [] and recs[0]["isat_a"] == 4.1
+
+
+def test_isat_from_an_lcsc_number_alone(tmp_path_factory):
+    # Our boards name an inductor by its LCSC number, with no MPN: C602028 is
+    # cjiang's FHD4020S-1R0MT, Isat 8.70 A max. C6020281 is another part.
+    cons = {"voltages": [{"net": "IN", "voltage": 5.0}]}
+    for name, num, isat in (("lcsc", "C602028", 8.7),
+                            ("lcscx", "C6020281", None)):
+        bg = _mpn_board(tmp_path_factory, name, _lm5158_body(), "L9", num,
+                        "LCSC Part")
+        _, (rec,), nj = cv.judge(bg, cons, TABLE)
+        assert rec.get("isat_a") == isat
+        assert any("states no saturation current" in n for n in nj) == (
+            isat is None)
+
+
+def test_each_inductor_row_matches_the_part_it_names():
+    # one row per part: a second match would take the lower Isat of the two
+    rows = cv.load_inductors()
+    for r in rows:
+        assert r["source"].strip() and r["isat_condition"], r["mpn"]
+        words = re.findall(r"[\w.=/-]+", r["mpn"])
+        assert any(r["rx"].match(w) for w in words), r["mpn"]
+        others = [o["mpn"] for o in rows if o is not r
+                  and any(o["rx"].match(w) for w in words)]
+        assert not others, (r["mpn"], others)
 
 
 def test_no_isat_anywhere_is_named(tmp_path_factory):
