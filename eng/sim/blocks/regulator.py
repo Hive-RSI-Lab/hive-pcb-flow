@@ -72,6 +72,9 @@ p keys (SI units; * = required):
                 from the feedback pin to the switch node, its zero (s) and its
                 integrator's corner (Hz); toff_min its shortest off time (s),
                 which sets dmax
+    droop       the same loop: how far the output settles lower per amp of
+                load, V/A (0), off the sheet's load regulation plot. It moves
+                the reference with the load current, so the loop plots stay
     tss, uvlo, vin_ramp, en_delay   start-up timing
     isat        inductor saturation current: bounds the start-up peak
     pm_min (45), step_dv (0.05), overshoot (0.05), settle_band (0.01)
@@ -366,7 +369,7 @@ Rsrc vs vin {rsrc}
 Cin vin 0 {cin}
 Rtop fbt fb {rtop}
 Rbot fb 0 {rbot}
-Bd d 0 V=max(0, min({dmax}, min({kp}*({ilim}-I(VL)), (V(xs)+{k_fb}*(V(ref)-V(fb))-{k_rp}*(V(xf)-V(xs)))/max(1, V(vin)))))
+Bd d 0 V=max(0, min({dmax}, min({kp}*({ilim}-I(VL)), (V(xs)+{k_fb}*(V(ref)-{k_droop}*V(ild)-V(fb))-{k_rp}*(V(xf)-V(xs)))/max(1, V(vin)))))
 Rxf sw xf 1e3
 Cxf xf 0 {tz*1e-3}
 Rxs sw xs 1e3
@@ -522,6 +525,8 @@ def bench(p: dict) -> dict:
     dcap2 = _dcap2(p)
     if dcap2:
         other = None
+    if p.get("droop") and not dcap2:
+        raise ValueError("droop goes with the D-CAP2 loop (dcap2: true)")
     no_clock = other == PFM
     models = [{"ref": p.get("ref", ""), "mpn": p.get("mpn", ""),
                "source": "generic",
@@ -569,7 +574,8 @@ def bench(p: dict) -> dict:
                       # the on-time is fixed: more duty is a shorter off time
                       dmax=p.get("dmax") or t_on / (t_on + toff),
                       kp=2 * math.pi * 4 * fsw * l / vin,
-                      k_fb=k_fb, k_rp=k_rp, tz=tz, ti=ti)
+                      k_fb=k_fb, k_rp=k_rp, tz=tz, ti=ti,
+                      k_droop=float(p.get("droop") or 0) * vref / vout)
         body_dut = _DCAP2_LOOP + _BUCK
         models[0]["duty_nom"] = round(vout / vin, 4)
     else:

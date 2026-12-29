@@ -1,0 +1,117 @@
+id: tps564201-ds
+block: regulator
+title: "TPS564201 buck (D-CAP2), 12 V to 1.05 V, 4 A"
+doc: "TI SLVSDJ7B, TPS564201 data sheet"
+url: https://www.ti.com/lit/ds/symlink/tps564201.pdf
+schematic: "Fig 14 (the reference design), parts in Table 2 and section 8.2.2"
+plot: "Figs 23 to 25 (load steps); Fig 16 (load regulation) for the droop"
+qualifies: >-
+  Oscilloscope plots of the reference design in the maker's data sheet, with
+  its schematic and parts in the same section.
+group: hold
+# THE RULE, written before its author had seen a figure of this sheet, or been told
+# anything read off one.
+# Does the averaged D-CAP2 loop give the load step of a D-CAP2 chip it was not
+# fitted on, once it knows the board's droop and the load's real edge?
+#   1. The loop is the TPS563201's (gain 27.7, zero 2.61 us, integrator 6.72 kHz,
+#      off time 220 ns), unchanged. That this chip has the same one is an
+#      assumption, and it is what is being tested. No number here may be tuned.
+#   2. An agent that reports nothing about the output voltage reads two inputs
+#      first: the droop off Fig 16, and each step's current levels and edges off
+#      Figs 23 to 25. They go into the spec and into each row's `with`.
+#   3. Then the predictions are committed and pushed. Then a second agent, not
+#      told them, reads the output.
+#   4. All six numbers count, a dip and an overshoot in each figure, 30 % each
+#      (allowed.yaml). Fig 23 counts too, though at 0.1 A the chip skips pulses
+#      and this loop does not.
+#   5. A report may use the loop if at least 5 of the 6 are within 30 % and none
+#      is predicted at under 60 % of the real one. A row that can't be read
+#      counts as a miss. Otherwise a report goes on saying "not checked".
+spec:
+  topology: buck
+  mpn: TPS564201
+  control: D-CAP2
+  acp: 27.7
+  t_zero: 2.61e-6
+  f_int: 6.72e3
+  toff_min: 220.0e-9
+  vin: 12
+  vout: 1.05
+  iout: 4
+  vref: 0.760
+  l: 2.2e-6
+  dcr: 0.035
+  cout: 43.05e-6
+  esr: 0.001
+  fsw: 560e3
+  ilim: 6
+  tss: 1.0e-3
+  cin: 20.0e-6
+notes:
+  - >-
+    cout is what sim_blocks.py gives capacitors with no curve in
+    reference/mlcc_dcbias.yaml: 2 x 22 uF 6.3 V X5R 1206 (TDK C3216X5R0J226M),
+    0.978 left at 1.05 V by the repo's generic curve. The sheet states their
+    ESR, 2 mOhm each. The same two parts are on tps563201-ds.
+  - >-
+    dcr is the switches' and the inductor's together: 50 and 22 mOhm by the
+    time each conducts is 24.5 mOhm, and the inductor (WE 74431122) is put at
+    10, a guess from its 9 A rating, because its sheet could not be fetched.
+  - >-
+    fsw, current limit, soft start, off time and reference are the sheet's
+    typical values. 12 V in is the design's; the figures give none.
+rows:
+  - key: dip_f23
+    kind: step_dv
+    with: {iout: 2, i_lo: 0.1}
+    metric: step_dip
+    blind: null
+    scale: 1.05
+    defn: >-
+      load rises: how far the ripple-averaged output falls below the level it
+      settles to at the high load, V (Fig 23, 0.1 to 2 A)
+  - key: ovs_f23
+    kind: step_dv
+    with: {iout: 2, i_lo: 0.1}
+    metric: step_ovs
+    blind: null
+    scale: 1.05
+    defn: >-
+      load falls: how far the ripple-averaged output rises above the level it
+      settles to at the low load, V (Fig 23, 0.1 to 2 A)
+  - key: dip_f24
+    kind: step_dv
+    with: {iout: 3, i_lo: 1}
+    metric: step_dip
+    blind: null
+    scale: 1.05
+    defn: >-
+      load rises: how far the ripple-averaged output falls below the level it
+      settles to at the high load, V (Fig 24, 1 to 3 A)
+  - key: ovs_f24
+    kind: step_dv
+    with: {iout: 3, i_lo: 1}
+    metric: step_ovs
+    blind: null
+    scale: 1.05
+    defn: >-
+      load falls: how far the ripple-averaged output rises above the level it
+      settles to at the low load, V (Fig 24, 1 to 3 A)
+  - key: dip_f25
+    kind: step_dv
+    with: {iout: 4, i_lo: 2}
+    metric: step_dip
+    blind: null
+    scale: 1.05
+    defn: >-
+      load rises: how far the ripple-averaged output falls below the level it
+      settles to at the high load, V (Fig 25, 2 to 4 A)
+  - key: ovs_f25
+    kind: step_dv
+    with: {iout: 4, i_lo: 2}
+    metric: step_ovs
+    blind: null
+    scale: 1.05
+    defn: >-
+      load falls: how far the ripple-averaged output rises above the level it
+      settles to at the low load, V (Fig 25, 2 to 4 A)
