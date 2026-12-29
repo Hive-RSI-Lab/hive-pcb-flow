@@ -39,6 +39,7 @@
    "check_fp_geometry": 0,
    "check_fp_package": 0,
    "check_fw": 0,
+   "check_inductor_polarity": 0,
    "check_isolation": 0,
    "check_keepout": 0,
    "check_kelvin": 0,
