@@ -225,7 +225,8 @@ def test_golden_quiet_twin():
 NEW_ROWS = ("TLV62569DBV/TLV62569PDDC", "TLV62569DRL/TLV62569PDRL", "TPS629203",
             "TPS62A01/TPS62A01A", "SY7208C", "LM5158", "LM51581", "LMR54406",
             "TLV61070A", "LMR38010", "SY8301", "SY7200A", "SCT2A25",
-            "TPS563201", "LM5164", "TPS61040")
+            "TPS563201", "LM5164", "TPS61040", "LM5017", "AP64350",
+            "TPS54360")
 
 
 def test_new_rows_are_verified_and_cite_a_hashed_datasheet():
@@ -292,6 +293,64 @@ def _lm5164_cons(iout=0.65):
     return c
 
 
+def _unnamed_buck(tmp_path_factory, name, ic, nets, henries, res):
+    """A buck on an SO-8 whose pads carry no pin names, with `res` = (ohms,
+    far net) on /RT."""
+    return _board(tmp_path_factory, name,
+                  _chip("U1", 10, nets, ic, "aiee:SO-8_L4.9-W3.9")
+                  + _rpart("L1", 20, [("/SW", ""), ("OUT", "")], henries)
+                  + (_chip("R9", 30, ["/RT", res[1]], res[0], R0603)
+                     if res else ""))
+
+
+AP_NETS = ["/BST", "IN", "/EN", "/RT", "/FB", "/COMP", "GND", "/SW"]
+LM_NETS = ["GND", "IN", "/UVLO", "/RT", "/FB", "/VCC", "/BST", "/SW"]
+
+
+@pytest.mark.parametrize("ic, nets, henries, res, vin, vout, fsw, imax", [
+    # PCB-0008-B U1: 1e11 / 200k = 500 kHz; dI = 21 * 5 / (26 * 500e3 *
+    # 6.8e-6) = 1.1878 A; 4.25 - 0.5939 = 3.6561 A
+    ("AP64350SP-13", AP_NETS, "6.8uH", ("200k", "GND"), 26, 5, 500e3, 3.6561),
+    # PCB-0007-A U101, resistor to VIN: 5 / (9e-11 * 100k) = 555.6 kHz;
+    # dI = 46 * 5 / (51 * 555.6e3 * 22e-6) = 0.3690 A; 0.7 - 0.1845 = 0.5155 A
+    ("LM5017 100V sync COT buck", LM_NETS, "22uH", ("100k", "IN"), 51, 5,
+     555.55e3, 0.5155),
+    # PCB-0022-A U3: 92417 / 162^0.991 = 597.2 kHz; dI = 20.7 * 5.3 / (26 *
+    # 597.2e3 * 22e-6) = 0.3212 A; 4.5 - 0.1606 = 4.3394 A
+    ("TPS54360DDAR", AP_NETS, "22uH", ("162k", "GND"), 26, 5.3, 597.2e3,
+     4.3394)])
+def test_an_unnamed_buck_reads_its_frequency_resistor_from_the_pin_table(
+        tmp_path_factory, ic, nets, henries, res, vin, vout, fsw, imax):
+    bg = _unnamed_buck(tmp_path_factory, ic[:7], ic, nets, henries, res)
+    _, recs, nj = cv.judge(bg, _cons(vin=vin, vout=vout, iout=0.3), TABLE)
+    rec, = recs
+    assert rec["fsw_hz"] == pytest.approx(fsw, rel=1e-3)
+    assert rec["fsw_source"].startswith("R9 ")
+    assert rec["iout_max_a"] == pytest.approx(imax, abs=1e-3)
+    assert not [n for n in nj if "switching frequency" in n
+                or "converter_limits" in n]
+    # The resistor on the wrong net, or missing, is a gap even with a declared
+    # frequency: the pin is known, so the board can be read.
+    wrong = (res[0], "IN" if res[1] == "GND" else "GND")
+    for tag, r in (("w", wrong), ("m", None)):
+        bg = _unnamed_buck(tmp_path_factory, ic[:7] + tag, ic, nets, henries, r)
+        _, recs, nj = cv.judge(
+            bg, _cons(vin=vin, vout=vout, iout=0.3, fsw_khz=600), TABLE)
+        assert any("isn't one fitted resistor to" in n for n in nj), nj
+
+
+def test_tps54360_isat_under_its_typical_limit_and_quiet_twin(tmp_path_factory):
+    # PCB-0022-A's L1: 1.6 A Isat against the 5.5 A typical peak limit
+    bg = _unnamed_buck(tmp_path_factory, "tps54360i", "TPS54360DDAR", AP_NETS,
+                       "22uH", ("162k", "GND"))
+    kw = dict(vin=26, vout=5.3, iout=0.8, vin_max_v=28.8)
+    viols, _, nj = cv.judge(bg, _cons(inductor_isat_a=1.6, **kw), TABLE)
+    hit, = viols
+    assert hit["kind"] == "converter_isat_below_limit" and hit["limit_a"] == 5.5
+    assert hit["severity"] == "warning" and nj == []
+    assert cv.judge(bg, _cons(inductor_isat_a=6.0, **kw), TABLE)[0] == []
+
+
 @pytest.mark.parametrize("cinj", [True, False])
 def test_unnamed_lm5164_finds_its_fb_pad_in_the_pin_table(
         tmp_path_factory, cinj):
@@ -304,6 +363,7 @@ def test_unnamed_lm5164_finds_its_fb_pad_in_the_pin_table(
             + _chip("C9", 25, ["/BST", "/SW"], "2.2nF", C0603)
             + _chip("R1", 30, ["OUT", "/FB"], "31.6k", R0603)
             + _chip("R2", 35, ["/FB", "GND"], "10k", R0603)
+            + _chip("R3", 50, ["/RON", "GND"], "31.25k", R0603)    # 400 kHz
             + "".join(_chip(r, 40 + 5 * i, n, v, f)
                       for i, (r, n, v, f) in enumerate(CER))
             + (_chip("C5", 55, ["/INJ", "/FB"], "100nF", C0603) if cinj else ""))

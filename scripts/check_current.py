@@ -1602,7 +1602,7 @@ def _known_fsw(bg: geom.BoardGeom, ic: str, vout: float, blocks: list,
     """(fsw, source) of `ic` at `vout` volts out: its converter_fsw.yaml row,
     else the one `kind` ("buck" / "boost") block's fsw_khz for that Vout. Or a
     string saying what's missing. An rt row is read by pin name, so on an IC
-    whose pads carry no names in the board file the block is used too."""
+    ic_pin_names has no names for the block is used too."""
     found = [b["operating_point"]["fsw_khz"] for b in blocks
              if (kind in str(b.get("topology", "")) if kind == "boost"
                  else b.get("topology") == kind)
@@ -1613,11 +1613,12 @@ def _known_fsw(bg: geom.BoardGeom, ic: str, vout: float, blocks: list,
         got = row_fsw(bg, ic, row, vout)
         if not isinstance(got, str):
             return got
-        if any(pin_name(p) for p in bg.pads_of(ref=ic)):
+        if ic_pin_names(bg, ic):
             return got
         if len(found) != 1:
             return (f"{ic}'s switching frequency isn't known: its pads have no "
-                    f"names in the board file, so its {row['rt']['pin']} "
+                    f"names in the board file and it has no verified row in "
+                    f"reference/part_pinouts.yaml, so its {row['rt']['pin']} "
                     f"resistor can't be found, and no {kind} block with "
                     f"fsw_khz for {vout:g} V")
     if len(found) != 1:
@@ -1631,22 +1632,25 @@ def row_fsw(bg: geom.BoardGeom, ref: str, row: dict, vout: float):
     """(fsw, source) a converter_fsw.yaml row gives `ref` at `vout` volts out,
     or a string saying why it can't. A fixed row gives fsw_hz. An `rt` row's
     frequency is set by one fitted resistor from the IC's rt.pin to ground, or
-    to the net of the IC pin rt.to names, by the datasheet's equation
-    (rt_fsw), and only inside its range_hz."""
+    to the net of the IC pin rt.to names (pins by ic_pin_names), by the
+    datasheet's equation (rt_fsw), and only inside its range_hz."""
     rt = row.get("rt")
     if not rt:
         return float(row["fsw_hz"]), row["source"]
     import check_ratings                 # it imports nothing of ours
     pin = str(rt["pin"]).upper()
-    nets = {p.net for p in bg.pads_of(ref=ref)
-            if p.net and pin in pin_name(p).split("/")}
+    names = ic_pin_names(bg, ref)
+
+    def on(name):
+        return {p.net for p in bg.pads_of(ref=ref) if p.net
+                and name in names.get(str(p.number), "").split("/")}
+    nets = on(pin)
     if len(nets) != 1:
         return (f"{ref}'s switching frequency is set by the resistor on its "
                 f"{pin} pin, and {len(nets)} nets carry that pin")
     net, = nets
     end = str(rt.get("to") or "").upper()
-    ends = {p.net for p in bg.pads_of(ref=ref)
-            if p.net and end and end in pin_name(p).split("/")}
+    ends = on(end) if end else set()
     res = sorted({p.ref for p in bg.pads_of(net=net) if p.ref != ref})
     fitted = []
     for r in res:

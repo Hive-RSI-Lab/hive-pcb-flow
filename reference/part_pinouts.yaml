@@ -545,6 +545,110 @@ parts:
       fields:
       - pins
     verified: true
+  - part: LM5017 (8-pin SO PowerPAD or WSON, DDA or NGU)
+    match: LM5017(?!\d)
+    footprint: SO-?8|SOIC-?8|DDA|WSON-?8|NGU
+    pins:
+      '1': RTN
+      '2': VIN
+      '3': UVLO
+      '4': RON
+      '5': FB
+      '6': VCC
+      '7': BST
+      '8': SW
+    source: TI LM5017 datasheet SNVS783K (August 2021), Table 5-1 Pin Functions, one table for
+      both packages; the exposed pad (9 on the boards) has no number there
+    cite:
+    - doc: lm5017.pdf
+      sha256: 96c85987a80fe6bcc15f6a55ccb6be3e7f9f2cf2f4180f0079bf70ee2d61f9bf
+      page: 3
+      table: Table 5-1. Pin Functions
+      quote: "1 RTN — Ground Ground connection of the integrated circuit.\n2 VIN P Input voltage\
+        \ Operating input range is 7.5 V to 100 V.\n3 UVLO I Undervoltage comparator input\n\
+        Resistor divider from VIN to UVLO to GND programs the undervoltage \ndetection threshold.\
+        \ An internal current source is enabled when UVLO is \nabove 1.225 V to provide hysteresis.\
+        \ When UVLO pin is pulled below 0.66 \nV externally, the regulator is in shutdown mode.\n\
+        4 RON I On-time control\nA resistor between this pin and VIN sets the buck switch on-time\
+        \ as a \nfunction of VIN. Minimum recommended on-time is 100 ns at maximum \ninput voltage.\n\
+        5 FB I Feedback This pin is connected to the inverting input of the internal regulation\
+        \ \ncomparator. The regulation level is 1.225 V.\n6 VCC O\nOutput from the internal\
+        \ high-voltage \nseries pass regulator. Regulated at \n7.6 V.\nThe internal VCC regulator\
+        \ provides bias supply for the gate drivers and \nother internal circuitry. A 1-μF decoupling\
+        \ capacitor is recommended.\n7 BST I Bootstrap capacitor\nAn external capacitor is required\
+        \ between the BST and SW pins (0.01-μF \nceramic). The BST capacitor is charged by the\
+        \ VCC regulator through an \ninternal diode when SW is low.\n8 SW P Switching node Power\
+        \ switching node. Connect to the output inductor and bootstrap"
+      fields:
+      - pins
+    verified: true
+  - part: TPS54360 (8-pin HSOIC, DDA)
+    match: TPS54360(?!\d|B)
+    footprint: SO-?8|SOIC-?8|DDA
+    pins:
+      '1': BOOT
+      '2': VIN
+      '3': EN
+      '4': RT/CLK
+      '5': FB
+      '6': COMP
+      '7': GND
+      '8': SW
+    source: TI TPS54360 datasheet SLVSBB4G (June 2018), Pin Functions, DDA package; the exposed
+      pad is 9 there
+    cite:
+    - doc: tps54360.pdf
+      sha256: c2743e51e9f180e3efd7afb2ce1ac792906576207f4e318f9b6075f3ab5c56a8
+      page: 4
+      table: Pin Functions
+      quote: 'BOOT 1 O
+
+        A bootstrap capacitor is required between BOOT and SW. If the voltage on this capacitor
+        is below the
+
+        minimum required to operate the high side MOSFET, the output is switched off until the
+        capacitor is
+
+        refreshed.
+
+        VIN 2 I Input supply voltage with 4.5 V to 60 V operating range.
+
+        EN 3 I Enable terminal, with internal pull-up current source. Pull below 1.2 V to disable.
+        Float to enable. Adjust the
+
+        input undervoltage lockout with two resistors. See the Enable and Adjusting Undervoltage
+        Lockout section.
+
+        RT/CLK 4 I
+
+        Resistor Timing and External Clock. An internal amplifier holds this terminal at a fixed
+        voltage when using an
+
+        external resistor to ground to set the switching frequency. If the terminal is pulled
+        above the PLL upper
+
+        threshold, a mode change occurs and the terminal becomes a synchronization input. The
+        internal amplifier is
+
+        disabled and the terminal is a high impedance clock input to the internal PLL. If clocking
+        edges stop, the
+
+        internal amplifier is re-enabled and the operating mode returns to resistor frequency
+        programming.
+
+        FB 5 I Inverting input of the transconductance (gm) error amplifier.
+
+        COMP 6 O Error amplifier output and input to the output switch current (PWM) comparator.
+        Connect frequency
+
+        compensation components to this terminal.
+
+        GND 7 – Ground
+
+        SW 8 I The source of the internal high-side power MOSFET and switching node of the converter.'
+      fields:
+      - pins
+    verified: true
   - {part: Raspberry Pi Pico (module), match: Pico$|RaspberryPi_Pico, footprint: Pico,
     stock: 'MCU_Module:RaspberryPi_Pico', source: 'KiCad stock symbol MCU_Module:RaspberryPi_Pico
       (Pico datasheet section 2.1 pinout)', verified: true}
