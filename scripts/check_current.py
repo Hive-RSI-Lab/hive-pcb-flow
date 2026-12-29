@@ -1598,8 +1598,9 @@ def rt_fsw(rt: dict, ohms: float, vout: float):
 def row_fsw(bg: geom.BoardGeom, ref: str, row: dict, vout: float):
     """(fsw, source) a converter_fsw.yaml row gives `ref` at `vout` volts out,
     or a string saying why it can't. A fixed row gives fsw_hz. An `rt` row's
-    frequency is set by one fitted resistor from the IC's rt.pin to ground, by
-    the datasheet's equation (rt_fsw), and only inside its range_hz."""
+    frequency is set by one fitted resistor from the IC's rt.pin to ground, or
+    to the net of the IC pin rt.to names, by the datasheet's equation
+    (rt_fsw), and only inside its range_hz."""
     rt = row.get("rt")
     if not rt:
         return float(row["fsw_hz"]), row["source"]
@@ -1611,20 +1612,24 @@ def row_fsw(bg: geom.BoardGeom, ref: str, row: dict, vout: float):
         return (f"{ref}'s switching frequency is set by the resistor on its "
                 f"{pin} pin, and {len(nets)} nets carry that pin")
     net, = nets
+    end = str(rt.get("to") or "").upper()
+    ends = {p.net for p in bg.pads_of(ref=ref)
+            if p.net and end and end in pin_name(p).split("/")}
     res = sorted({p.ref for p in bg.pads_of(net=net) if p.ref != ref})
-    to_gnd = []
+    fitted = []
     for r in res:
         fp = bg.footprints.get(r) or {}
         other = {p.net for p in bg.pads_of(ref=r)} - {net}
         if (re.fullmatch(r"R\d+", r) and "dnp" not in (fp.get("attrs") or ())
                 and len(other) == 1
-                and check_ratings.is_ground(next(iter(other)))):
-            to_gnd.append((r, engcalc.parse_value(fp.get("value"))))
-    if len(to_gnd) != 1 or not to_gnd[0][1] or len(res) != len(to_gnd):
+                and (other <= ends if end
+                     else check_ratings.is_ground(next(iter(other))))):
+            fitted.append((r, engcalc.parse_value(fp.get("value"))))
+    if len(fitted) != 1 or not fitted[0][1] or len(res) != len(fitted):
         return (f"{ref}'s switching frequency is set by the resistor on its "
                 f"{pin} pin ({net}), and it isn't one fitted resistor to "
-                f"ground (parts on it: {', '.join(res) or 'none'})")
-    (r, ohms), = to_gnd
+                f"{end or 'ground'} (parts on it: {', '.join(res) or 'none'})")
+    (r, ohms), = fitted
     fsw, eqn = rt_fsw(rt, ohms, vout)
     lo, hi = rt["range_hz"]
     if not lo * (1 - RT_SLACK) <= fsw <= hi * (1 + RT_SLACK):

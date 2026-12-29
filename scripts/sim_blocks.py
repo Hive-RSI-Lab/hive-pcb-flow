@@ -293,7 +293,7 @@ def _row_fsw(bd: Board, c: dict, row: dict, vout: float):
     out, or a string saying why it can't: check_current.row_fsw read off the
     schematic. A fixed row gives fsw_hz; an `rt` row's frequency is the
     datasheet's equation (check_current.rt_fsw) for the one resistor from the
-    IC's rt.pin to ground, inside range_hz."""
+    IC's rt.pin to ground, or to its rt.to pin's net, inside range_hz."""
     rt = row.get("rt")
     if not rt:
         return float(row["fsw_hz"]), f"converter_fsw.yaml {row['match']}"
@@ -304,14 +304,18 @@ def _row_fsw(bd: Board, c: dict, row: dict, vout: float):
         return (f"{ref}'s switching frequency is set by the resistor on its "
                 f"{pin} pin, and {len(nets)} nets carry that pin")
     net, = nets
+    end = str(rt.get("to") or "").upper()
+    ends = {p["net"] for p in c["pins"].values() if end in p["fn"]} \
+        if end else bd.gnd
     others = sorted({r for r, _p in bd.pins_on.get(net, []) if r != ref})
-    to_gnd = [e for e in bd.on.get(net, []) if e["kind"] == "R"
-              and e["ref"] in others and any(n in bd.gnd for n in e["nets"])]
-    if len(to_gnd) != 1 or len(others) != 1 or not to_gnd[0]["value"]:
+    fitted = [e for e in bd.on.get(net, []) if e["kind"] == "R"
+              and e["ref"] in others and any(n in ends for n in e["nets"])]
+    if len(fitted) != 1 or len(others) != 1 or not fitted[0]["value"]:
         return (f"{ref}'s switching frequency is set by the resistor on its "
-                f"{pin} pin ({net}), and it isn't one resistor to ground "
-                f"(parts on it: {', '.join(others) or 'none'})")
-    e, = to_gnd
+                f"{pin} pin ({net}), and it isn't one resistor to "
+                f"{end or 'ground'} (parts on it: "
+                f"{', '.join(others) or 'none'})")
+    e, = fitted
     fsw, eqn = check_current.rt_fsw(rt, e["value"], vout)
     lo, hi = rt["range_hz"]
     slack = check_current.RT_SLACK
