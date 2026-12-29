@@ -69,12 +69,20 @@ notes:
   - >-
     The sheet's schematic has 3.09 kOhm for the upper resistor, 1.0 V out, and
     its table 3.74 kOhm for 1.05 V. The 1.05 V it states is taken.
+  - >-
+    Read on 2026-12-28 off the PDF's own pictures by a second agent that was not
+    told the predictions, which were committed and on GitHub before (f3dc5abf).
+    Levels are band centres over 5 pixel columns. In Fig 23 the output has not
+    settled when the picture ends, so ovs_f23 counts from the level before the
+    load rose.
 rows:
   - key: dip_f23
     kind: step_dv
     with: {iout: 2, i_lo: 0.1, slew: 92000}
     metric: step_dip
     blind: 0.007552
+    meas: 0.0093
+    read: 0.0007
     scale: 1.05
     defn: >-
       load rises: how far the ripple-averaged output falls below the level it
@@ -84,6 +92,11 @@ rows:
     with: {iout: 2, i_lo: 0.1, slew: 80000}
     metric: step_ovs
     blind: 0.006144
+    cause: >-
+      The mode, probably: at 0.1 A the chip skips pulses and this loop does
+      not. After the first peak the output sags and rises again.
+    meas: 0.0035
+    read: 0.0008
     scale: 1.05
     defn: >-
       load falls: how far the ripple-averaged output rises above the level it
@@ -93,6 +106,13 @@ rows:
     with: {iout: 3, i_lo: 1, slew: 89000}
     metric: step_dip
     blind: 0.006995
+    cause: >-
+      Not known. The peak shape is right and the size is not. Fig 24 is printed
+      at 10 mV/div and its neighbours at 20 and 25. At 20 mV/div it would be
+      5.0 mV, still 40 % off. Its ripple agrees with Fig 21 at 20, its droop with Fig 16 at 10,
+      so the printed scale stands.
+    meas: 0.0025
+    read: 0.0003
     scale: 1.05
     defn: >-
       load rises: how far the ripple-averaged output falls below the level it
@@ -102,6 +122,13 @@ rows:
     with: {iout: 3, i_lo: 1, slew: 84000}
     metric: step_ovs
     blind: 0.006443
+    cause: >-
+      Not known. The peak shape is right and the size is not. Fig 24 is printed
+      at 10 mV/div and its neighbours at 20 and 25. At 20 mV/div it would be
+      5.6 mV, 15 % off. Its ripple agrees with Fig 21 at 20, its droop with Fig 16 at 10,
+      so the printed scale stands.
+    meas: 0.0028
+    read: 0.0004
     scale: 1.05
     defn: >-
       load falls: how far the ripple-averaged output rises above the level it
@@ -111,6 +138,11 @@ rows:
     with: {iout: 4, i_lo: 2, slew: 90000}
     metric: step_dip
     blind: 0.007103
+    cause: >-
+      Not known. 34 % too deep, with the reading good to 19 %. The plot droops
+      5.3 mV over this step where Fig 16 gives 3.6.
+    meas: 0.0053
+    read: 0.001
     scale: 1.05
     defn: >-
       load rises: how far the ripple-averaged output falls below the level it
@@ -120,6 +152,8 @@ rows:
     with: {iout: 4, i_lo: 2, slew: 90000}
     metric: step_ovs
     blind: 0.007103
+    meas: 0.0071
+    read: 0.0015
     scale: 1.05
     defn: >-
       load falls: how far the ripple-averaged output rises above the level it
