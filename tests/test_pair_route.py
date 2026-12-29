@@ -414,6 +414,24 @@ def test_launcher_raises_hole_to_hole(tmp_path):
         assert cp.stdout.strip() == want
 
 
+def test_fanout_gets_the_hole_floor_where_krt_has_the_flag(tmp_path,
+                                                           monkeypatch):
+    """KRT 0.25's bga_fanout reads the board's min_hole_to_hole unless told;
+    0.19's has no such flag, and no other script gets it."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "bga_fanout").mkdir()
+    init = tmp_path / "bga_fanout" / "__init__.py"
+    add = krt_launch.fanout_hole_args
+    init.write_text("parser.add_argument('--clearance')\n", encoding="utf-8")
+    assert add("bga_fanout.py", ["b"], 0.2) == ["b"]
+    init.write_text("parser.add_argument('--hole-to-hole-clearance')\n",
+                    encoding="utf-8")
+    flag = "--hole-to-hole-clearance"
+    assert add("bga_fanout.py", ["b"], 0.2) == ["b", flag, "0.2"]
+    assert add("bga_fanout.py", [flag, "0.5"], 0.2) == [flag, "0.5"]
+    assert add("route.py", ["b"], 0.2) == ["b"]
+
+
 def test_escape_open_edits_match_pinned_krt():
     import env
     krt = env.find_krt()

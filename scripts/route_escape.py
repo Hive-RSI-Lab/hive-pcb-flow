@@ -69,7 +69,9 @@ pad onto stubs KRT threaded past the pad); a clashing in-pad ball loses its
 escape and its neighbour keeps a clean one (DRC alone rips both). Where the
 stack fills vias for free (6+ layers) and the fab's smallest filled via fits
 inside the pad (lib/bgalib pad_via), each kept in-pad via wider than that is
-swapped for it at the same centre (shrink_pad_vias) before the clash check,
+swapped for it at the same centre (shrink_pad_vias) before the clash check
+(the underpad engine is given that via to begin with, since KRT 0.25 routes
+round the wider one's overhang and loses balls),
 and the courtyard gets its floors (aiee_bga_fine_via_<ref>, which rules_gen
 keeps while those vias are on the board): an 8x8 0.8 mm field on 6 layers
 keeps all 64 balls where the 0.45 vias lost three. The fact's pad_via.fab_cost
@@ -1444,6 +1446,16 @@ def fan_one(ctx: dict, bga: bgalib.Bga, ep: dict, layers: list[str],
     out = work / (f"{staged.stem}.{bga.ref}.{method or ep['method']}"
                   f"{'.' + tag if tag else ''}.kicad_pcb")
     fl = {**ctx["floors"], **(ep.get("fine_via") or {})}
+    pv = ep.get("pad_via")
+    if pv and (method or ep["method"]) == "underpad":
+        # every via this engine lays sits in its ball's pad, so give KRT the
+        # one we keep: 0.25 routes honestly round a 0.45 via's bulge and
+        # loses balls. Its thin ring needs the hole rule's gap to a track.
+        ep = {**ep, "via_size": pv["via_diameter"],
+              "via_drill": pv["via_drill"],
+              "clearance": round(max(ep["clearance"], pv["hole_clearance"]
+                                     - pv["annular"]), 4)}
+        fl = {**fl, **pv}
     fab = fab_overrides(work, ep, fl)
     launch = ["--hole-to-hole", f"{fl['hole_to_hole']:g}"]
     if open_to:

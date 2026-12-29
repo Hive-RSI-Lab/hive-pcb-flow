@@ -16,7 +16,7 @@ page covers how an agent runs it inside the Hive.
 - Run `pcb-flow check` (`$HIVE_MODULES/hive-hwde/bin/pcb-flow check --quiet`). It must
   exit 0. On first use it builds the module's Python venv in your HOME from
   `requirements.lock`, using the Hive's uv; that takes about 15 s.
-- KiCad 10.0.9, freerouting 2.2.4 and KiCadRoutingTools 0.19.0 (for
+- KiCad 10.0.9, freerouting 2.2.4 and KiCadRoutingTools 0.25.3 (for
   `route_critical` and route_auto's KRT finish) are the Hive's, read-only
   in `/hive/tools` (put there through a warden). Java 25 is the system's.
   `bin/pcb-flow` points the skill at that folder
@@ -1129,7 +1129,8 @@ with that copper or without it.
   footprint with `net_tie_pad_groups` where they are, and every KRT run that
   writes a board goes through it (`route_critical`, `route_escape`, and
   `route_auto`'s finish pass). Other copper with no net still moves, a
-  footprint's logo included. KRT's own KiCad plugin isn't covered.
+  footprint's logo included. KRT 0.25.3, the pin now, keeps
+  a part's own bridge copper too, so ours is the backstop. KRT's own KiCad plugin isn't covered.
 - `check_net_tie` (verify suite) fails each group whose pads the footprint's
   own copper (its pads and its copper graphics, layer by layer) leaves in
   more than one piece (`net_tie_open`). The finding names the footprint, the
@@ -1555,8 +1556,8 @@ nothing in the Hive should ask for them.
 
 ## What doesn't work here yet
 
-- `route_escape`, `route_critical` and KRT's finishing pass need KiCadRoutingTools 0.19.0.
-  It's now in `/hive/tools/kicad-routing-tools/KiCadRoutingTools-0.19.0`,
+- `route_escape`, `route_critical` and KRT's finishing pass need KiCadRoutingTools 0.25.3.
+  Its place is `/hive/tools/kicad-routing-tools/KiCadRoutingTools-0.25.3`,
   but nothing points the skill at it yet (brief 261028-141924). A board with
   diff pairs, high-current power or RF needs it.
 - DigiKey/Mouser price lookups need API keys and stay off.

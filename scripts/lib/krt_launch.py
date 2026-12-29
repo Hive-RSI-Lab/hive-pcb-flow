@@ -47,7 +47,10 @@ Always on: from 0.25 KRT plans a run's nets together and ends each planned
   (rules_gen's aiee_hole_to_hole_floor, 0.5 on JLC 6L) then gets dog-bone
   gap vias 0.566 mm from a via-in-pad at 0.8 mm pitch: hole_to_hole and
   hole_clearance errors DRC rips both nets for. The constant is raised to
-  MM (never lowered) before KRT imports it.
+  MM (never lowered) before KRT imports it. KRT 0.25's bga_fanout.py reads
+  the board's own min_hole_to_hole instead, which hides a field's finer
+  courtyard rule (0.2 for filled 0.25/0.15 vias on a 0.5 board: 28 of 36
+  balls out, not 32), so it also gets MM as --hole-to-hole-clearance.
 
 --npth-clearance MM: KRT 0.19.0 keeps tracks off an NPTH hole at
   max(--clearance, routing_defaults.NPTH_TO_TRACK_CLEARANCE), JLC's 0.20
@@ -69,8 +72,8 @@ Always on: from 0.25 KRT plans a run's nets together and ends each planned
   "outside the field on an open side" for such a net and the margin past a
   closed side is not walkable; a coupled pair (side-by-side or end-on) does
   not try a closed direction; the dog-bone gap site prefers the nearest
-  OPEN side. Nets not named escape as before. Each edit must match KRT's
-  source exactly once, else the launch fails (a KRT bump needs a look).
+  OPEN side. Nets not named escape as before. Each edit
+  must match the source of KRT 0.19.0 or 0.25.3 exactly once, else the launch fails (a KRT bump needs a look).
 
 Always on, net-tie copper stays copper (#1008): KRT's writer
   (kicad_writer.move_copper_graphics_to_silkscreen) moves every copper
@@ -89,8 +92,8 @@ Always on, net-tie copper stays copper (#1008): KRT's writer
   own copy of the move (gui_utils) and is not covered. Upstream fixed the
   same bug in KRT issue #908 (closed 2026-09-11; its writer half stops
   the writer deleting a component's own copper, which covers the net-tie
-  bridge), first released in KRT 0.22.1, so this patch matters only on
-  the pinned 0.19.0 (#1545).
+  bridge), first released in KRT 0.22.1, so on the pinned 0.25.3 KRT keeps the
+  bridge itself and this patch is only a backstop (#1545).
   A footprint whose copper graphic touches one of its own pads is held
   too, net tie or not: a normally closed solder jumper (KiCad's
   *_Jumper_NC, ulx3s D51/D52/RP3) draws its bridge as a net-less fp_poly
@@ -112,6 +115,7 @@ import os
 import re
 import runpy
 import sys
+from pathlib import Path
 
 JOINT_TOL_MM = 0.01
 
@@ -315,6 +319,18 @@ def raise_hole_to_hole(mm: float) -> float:
     return v
 
 
+def fanout_hole_args(script: str, argv: list[str], mm: float) -> list[str]:
+    """argv, plus --hole-to-hole-clearance MM for a bga_fanout.py that has
+    the flag (KRT 0.25; its default is the board's min_hole_to_hole)."""
+    flag = "--hole-to-hole-clearance"
+    main_py = Path(script).with_suffix("") / "__init__.py"
+    if (Path(script).name != "bga_fanout.py" or flag in argv
+            or not main_py.is_file()
+            or f"'{flag}'" not in main_py.read_text(encoding="utf-8")):
+        return argv
+    return [*argv, flag, f"{mm:g}"]
+
+
 def raise_npth_clearance(mm: float) -> float:
     """Set KRT's NPTH-to-track floor to max(KRT's, mm); returns it."""
     import routing_defaults
@@ -365,8 +381,9 @@ _HW_HELPERS = """
                 d_n + (0 if 'up' in s else big))
 """
 
-# (anchor, replacement) on bga_fanout/underpad.py of KRT 0.19.0; each anchor
-# must occur exactly once
+# (anchor, replacement) on KRT's bga_fanout/underpad.py; each anchor must occur
+# exactly once. Where 0.19.0 and 0.25.3 word a line differently the entry is a
+# list of pairs, one per version, and exactly one of them must match.
 ESCAPE_OPEN_EDITS = [
     ("    def heur(ix, iy):\n"
      "        return max(0, min(ix - bx0, bx1 - ix, iy - by0, by1 - iy))\n",
@@ -374,16 +391,23 @@ ESCAPE_OPEN_EDITS = [
      "        return max(0, min(ix - bx0, bx1 - ix, iy - by0, by1 - iy))\n"
      + _HW_HELPERS),
     # A* goal: past an open side for a steered net
-    ("            if not in_bbox(cx, cy):\n                path = [cur]\n",
-     "            if not _hw_inb(cx, cy, net_id):\n                path = [cur]\n"),
+    [("            if not in_bbox(cx, cy):\n                path = [cur]\n",
+      "            if not _hw_inb(cx, cy, net_id):\n                path = [cur]\n"),
+     ("                _done = (not (bx0 <= cx <= bx1 and by0 <= cy <= by1)\n",
+      "                _done = (not _hw_inb(cx, cy, net_id)\n")],
     # the margin past a closed side is not walkable (outside the bbox KRT
     # checks no obstacle, so a walk around the field would short things)
-    ("                    if not occ.inside(nx, ny):\n"
-     "                        continue\n",
-     "                    if not occ.inside(nx, ny):\n"
-     "                        continue\n"
-     "                    if not in_bbox(nx, ny) and _hw_inb(nx, ny, net_id):\n"
-     "                        continue\n"),
+    [("                    if not occ.inside(nx, ny):\n"
+      "                        continue\n",
+      "                    if not occ.inside(nx, ny):\n"
+      "                        continue\n"
+      "                    if not in_bbox(nx, ny) and _hw_inb(nx, ny, net_id):\n"
+      "                        continue\n"),
+     ("                    inwin = bx0 <= nx <= bx1 and by0 <= ny <= by1\n",
+      "                    inwin = bx0 <= nx <= bx1 and by0 <= ny <= by1\n"
+      "                    if goal is None and not inwin \\\n"
+      "                            and _hw_inb(nx, ny, net_id):\n"
+      "                        continue\n")],
     # coupled pair, side by side
     ("          for e in cand_e:\n            ex, ey = e\n",
      "          for e in cand_e:\n            ex, ey = e\n"
@@ -403,12 +427,15 @@ ESCAPE_OPEN_EDITS = [
 
 def escape_open_source(src: str) -> str:
     """KRT's underpad.py source with the --escape-open edits applied."""
-    for anchor, repl in ESCAPE_OPEN_EDITS:
-        n = src.count(anchor)
+    for edit in ESCAPE_OPEN_EDITS:
+        pairs = edit if isinstance(edit, list) else [edit]
+        found = [(src.count(a), a, r) for a, r in pairs]
+        n = sum(f[0] for f in found)
         if n != 1:
             raise SystemExit(
                 f"krt_launch --escape-open: KRT underpad.py anchor found {n}x "
-                f"(expected 1): {anchor.strip()[:60]!r}")
+                f"(expected 1): {pairs[0][0].strip()[:60]!r}")
+        anchor, repl = next((a, r) for c, a, r in found if c)
         src = src.replace(anchor, repl)
     return src
 
@@ -640,7 +667,7 @@ def main(argv: list[str] | None = None) -> None:
     if joints:
         _patch_free_ends()
     if h2h is not None:
-        raise_hole_to_hole(h2h)
+        argv = fanout_hole_args(script, argv, raise_hole_to_hole(h2h))
     if npth is not None:
         raise_npth_clearance(npth)
     if opened:

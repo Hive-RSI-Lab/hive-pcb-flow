@@ -5,7 +5,7 @@ and couples two nets whose names differ only there, so a pair declared in
 constraints.json under other names (CANH/CANL, CLK_ACP/CLK_ACM) is never
 routed, whatever the constraints say (#1712).
 
-`half` is KRT 0.19.0's own rule (net_queries.extract_diff_pair_base),
+`half` is KRT 0.25.3's own rule (net_queries.extract_diff_pair_base),
 copied so that constraints_lint can ask without KRT installed.
 tests/test_krt_pairs.py runs both over the same names when KRT is there.
 """
@@ -14,14 +14,20 @@ from __future__ import annotations
 import os
 import re
 
-FORMS = "_P/_N, P/N, DP/DM, +/-, _t/_c"
+FORMS = "_P/_N, -P/-N, .P/.N, P/N, DP/DM, +/-, _t/_c"
 
 
 def half(net: str) -> tuple[str, bool, str] | None:
     """(base, is_positive, style) of one net of a pair; None when KRT sees
     no pair in the name. Two nets pair when base and style are the same."""
+    ref_sep = -1    # the "-" after the part in Net-(U1-P), not a polarity's
     if net.startswith("Net-(") and net.endswith(")"):
-        net = net[5:-1].replace("{slash}", "/").rsplit("/", 1)[-1]
+        net = net[5:-1]
+        ref_sep = net.find("-")
+        path = net.replace("{slash}", "/")
+        if "/" in path:     # the pin path's leaf, kept to its own part
+            ref = path.split("-", 1)[0]
+            net, ref_sep = f"{ref}-{path.rsplit('/', 1)[-1]}", len(ref)
     if not net:
         return None
     for rx, plus in ((r"^(.*?)D(PLUS|MINUS)$", "PLUS"),
@@ -34,6 +40,9 @@ def half(net: str) -> tuple[str, bool, str] | None:
         return f"{m[1]}_X{m[3]}", m[2] == "P", "_P"
     if net.endswith(("_P", "_N")):
         return net[:-2], net[-1] == "P", "_P"
+    if len(net) > 2 and net[-1] in "PN" and net[-2] in "-." \
+            and len(net) - 2 != ref_sep:
+        return net[:-2], net[-1] == "P", net[-2] + "P"
     if len(net) > 1 and net[-1] in "PN" \
             and (net[-2] in "0123456789_" or net[-2].isupper()):
         return net[:-1], net[-1] == "P", "P"
@@ -73,7 +82,7 @@ def rename(p: str, n: str) -> tuple[str, str] | None:
     if "/" in p[len(stem):] + n[len(stem):]:
         return None
     base = stem.rstrip("_") + tail
-    if not base or base.endswith("/"):
+    if not base or base.endswith("/") or "(" in base:   # KiCad's own Net-(...)
         return None
     new = f"{base}_P", f"{base}_N"
     return new if pairs(*new) else None

@@ -199,7 +199,8 @@ What moved where:
   fixed it (KRT issue #908, closed Sep 11, first released in 0.22.1; its
   writer half, which keeps a component's own copper, covers the net-tie
   bridge), two months before
-  #1008 was found on the pinned 0.19.0. Before writing a KRT patch or an
+  #1008 was found on 0.19.0, the pin of the day. KRT 0.25.3, the pin now,
+  keeps the bridges by itself; ours stays as a backstop. Before writing a KRT patch or an
   "offer upstream" line, check KRT's issues and releases first (#1545).
   The same move opened normally closed solder jumpers (`*_Jumper_NC`),
   whose net-less bridge touches its own pads but which declare no
@@ -214,8 +215,8 @@ What moved where:
   `scripts/lib/krt_launch.py --npth-clearance MM` raises that floor to the
   board's rule (never lowers it), and `route_auto`'s KRT finish passes it
   from the staged `.kicad_pro` (`scripts/route_critical.py` `hole_floor`,
-  `tests/test_krt_npth_floor.py`). KRT 0.24.x reads the rule from the
-  board's `.kicad_pro` itself; offer 0.19's fix only if that line is kept.
+  `tests/test_krt_npth_floor.py`). KRT 0.24 and later read the rule from the
+  board's `.kicad_pro` themselves, so there is nothing to offer.
 - KRT 0.24.x keeps a power track sqrt(2) times its extra half-width away from
   other copper, for its 45-degree moves (KRT #505,
   `routing_config._snap_to_lattice_reach`); 0.19.0 did not. On a straight run
@@ -232,6 +233,13 @@ What moved where:
   and join each planned route to its net's copper at full width without asking
   the board edge: two 0.5 mm joints on oasis came 0.25 mm from an edge that
   asks for 0.3. `krt_launch.edge_safe_joints` narrows such a joint to fit.
+- KRT 0.25's `bga_fanout.py` spaces drills by the board's own
+  `min_hole_to_hole`, so a field whose courtyard rule is finer (0.2 for filled
+  0.25/0.15 vias on a 0.5 board) lost four more balls. `krt_launch.py
+  --hole-to-hole` passes it as `--hole-to-hole-clearance`. Its underpad
+  engine also routes round a via that overhangs its pad, where 0.19.0 laid
+  stubs under it, so `scripts/route_escape.py` gives it the small in-pad via
+  from the start (60 of 64 balls to 64, `tests/test_route_escape.py`).
 - `scripts/check_thermal.py` holds an entry's `min_vias` on every part,
   rated and datasheet-theta ones too, not only where the copper estimate
   already wanted vias, and on 4+ layers credits the inner planes only to a
