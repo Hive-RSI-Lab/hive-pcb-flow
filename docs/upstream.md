@@ -442,7 +442,8 @@ What moved where:
   (`tests/test_ray_render.py`).
 - `scripts/board_diff.py` draws and lists what changed between two versions of
   a board. Kelvin does both (fetched by `scripts/lib/kelvin_0_2_3/fetch.sh`;
-  `tests/test_board_diff.py`).
+  `tests/test_board_diff.py`). Its release needs glibc 2.35 for `hypot` alone, so
+  `older_glibc.py` there lets it start on 2.34 (`tests/test_older_glibc.py`).
 - `scripts/check_crystal.py` and the place gate's `crystal` family
   (`scripts/lib/crystallib.py`): a crystal over 12 mm from the chip it clocks
   (`tests/test_check_crystal.py`).
