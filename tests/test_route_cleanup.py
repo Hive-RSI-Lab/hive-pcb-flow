@@ -1433,3 +1433,11 @@ def test_free_track_with_no_joint_on_it_still_goes_whole():
     trims: dict = {}
     assert rcl.find_dangling(segs, [], pads, EMPTY, trims=trims)[0] == ["s"]
     assert trims == {}
+
+
+def test_a_run_that_returns_to_its_start_is_left_alone():
+    """bms-4s's CHG_BATP had a small closed loop in one run: a way from a
+    corner back to itself has one point and is no line."""
+    run = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0),
+           (-1.0, -1.0)]
+    assert all(len(new) >= 2 for _i, _j, new in rcl._run_routes(run))

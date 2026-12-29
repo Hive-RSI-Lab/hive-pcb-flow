@@ -598,6 +598,28 @@ def power(fp, value, p1, p2, p3=None, ref="J1"):
     return board(nets, {ref: (value, fp), "C1": ("10u", "")})
 
 
+def shunted(value, far="GND", ref="R401"):
+    """bms-4s: a pack's plug, its minus on BAT_N, a resistor on to `far`."""
+    return board({"BAT_N": [("J1", "1", ""), (ref, "1", "")],
+                  "BAT_P": [("J1", "2", ""), ("U1", "1", "")],
+                  far: [(ref, "2", ""), ("C1", "2", "")]},
+                 {"J1": ("XT30", XT30_FP), ref: (value, ""),
+                  "C1": ("10u", ""), "U1": ("", "")})
+
+
+def test_pack_minus_behind_a_shunt_is_the_return():
+    """BAT_N has a battery's name and goes to ground through 1 mOhm."""
+    for value in ("1mR", "0.001", "R001 2512"):
+        assert cp.check(shunted(value), {})[0] == [], value
+
+
+def test_pack_minus_with_no_shunt_to_ground_still_fires():
+    for b in (shunted("10k"), shunted("1mR", far="VOUT"), shunted("DNP"),
+              shunted("1mR", ref="U7")):
+        v, _ = cp.check(b, {})
+        assert kinds(v) == [("pinout_mismatch", ("J1",))]
+
+
 def test_barrel_centre_positive_stated_reversed_fires():
     """The centre pin (pad 1) on ground and the sleeve on +12V, stated
     centre positive both ways: by constraints and by the Value."""
