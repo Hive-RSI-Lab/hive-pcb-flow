@@ -2151,8 +2151,9 @@ class Plan:
         """PWR_FLAGs, and names a net has beyond the one drawn, in a small box."""
         todo = []
         for n in sorted(self.sheet.nets, key=lambda n: (not n.low, n.name() if n.names() else "")):
-            kinds = [("power", v, "") for v in dict.fromkeys(s.value for s in n.power)] + \
-                    [("hierarchical_label", *h) for h in n.hiers] + [("global_label", *g) for g in n.globals] + \
+            rails = dict.fromkeys(s.value for s in n.power)      # a global label named like one is the tag drawn below
+            kinds = [("power", v, "") for v in rails] + [("hierarchical_label", *h) for h in n.hiers] + \
+                    [("global_label", *g) for g in n.globals if g[0] not in rails] + \
                     [("label", v, "") for v in n.locals]
             if len(kinds) > 1 or n.flags or (kinds and not n.pins):
                 todo.append((n, kinds if len(kinds) > 1 else kinds[:1]))
@@ -2166,9 +2167,9 @@ class Plan:
             wide = max([text_w(k[1]) for k in kinds] + [text_w("PWR_FLAG") if n.flags else 0]) / U + 1
             half = text_w("PWR_FLAG") / 2 / U        # it is centred on the flag, so half of it reaches back to the name
             wide = max(wide, max(text_w(k[1]) for k in kinds) / U + half + 1) if n.flags and kinds else wide
-            bare = bool(n.power and not n.pins)      # its wire carries the name too, clear of the symbol's own text
-            lead = (1 if n.low else math.ceil(max(text_w(k[1]) for k in kinds) / 2 / U + 0.5)) if bare else 0
-            wide += lead
+            # No part on this sheet has the net: ERC calls the symbol unconnected until its wire has a name. A plain
+            # label does it too, but KiCad 10.0.8 on warns of one named like a power symbol (same_local_global_label).
+            bare = bool(n.power and not n.pins) and all(k[0] == "power" for k in kinds)
             at = Pt(x, y, n)
             here = at
             for k, (kind, name, shape) in enumerate(kinds):
@@ -2184,13 +2185,6 @@ class Plan:
                 nxt = here.right(math.ceil(wide))
                 if k < len(kinds) - 1 or n.flags:
                     s.wire(here, nxt)
-                if kind == "power" and not n.pins:
-                    # no part on this sheet has the net: ERC calls the symbol unconnected until its wire has a name
-                    c1 = cell(here.right(lead))
-                    if not (k < len(kinds) - 1 or n.flags):
-                        s.wire(here, here.right(lead))
-                    s.labels.append(dict(net=n, kind="label", name=name, shape="", c=c1, just="left", ang=0, room=None))
-                    s.ends.add(c1)
                 here = nxt
             for i, fl in enumerate(n.flags):
                 s.powers.append(dict(net=n, proto=fl, c=cell(here), side="up", flag=True))
@@ -2198,6 +2192,12 @@ class Plan:
                 if i < len(n.flags) - 1:
                     s.wire(here, here.right(4))
                     here = here.right(4)
+            if bare:
+                end = here.right(2) if n.flags else here
+                s.wire(here if n.flags else at, end)
+                s.labels.append(dict(net=n, kind="global_label", name=kinds[-1][1], shape="", c=cell(end), just="left", ang=0, room=None))
+                s.ends.add(cell(end))
+                here = end
             x = here.x + math.ceil(wide) + 1
 
     # ---- page
