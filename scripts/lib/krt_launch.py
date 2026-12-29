@@ -168,8 +168,10 @@ def _patch_layer_widths(widths: dict) -> None:
                 "0.24.3 and later")
         return
 
-    def clamp_w(self, net_id, layer, width):
-        return clamp(self, net_id, layer, widths.get(layer, width))
+    # Later KRTs pass more by keyword (diff_pair from 0.25.0): hand it on. A
+    # hook that refuses it loses the whole map, with only a warning from KRT.
+    def clamp_w(self, net_id, layer, width, *a, **kw):
+        return clamp(self, net_id, layer, widths.get(layer, width), *a, **kw)
 
     rules.clamp_track_width = clamp_w
 
