@@ -435,8 +435,8 @@ def test_a_buck_in_another_control_mode_gets_no_load_step_or_loop(tmp_path):
     assert list((tmp_path / "reports" / "sim_blocks").glob("*.loop.cir")) == []
 
 
-# the thirteen bucks on our own boards: whole soft start at its fsw, ms; mode
-OUR_BUCKS = [
+# the converters on our own boards: whole soft start at its fsw, ms; mode
+OUR_CONVERTERS = [
     ("TPS54302", 5, "peak current"), ("SY8089A1AAC", 1, None),
     ("TPS563201DDCR", 1, "D-CAP2"), ("SY8303AIC", 1, "peak current"),
     ("SCT2A25STER", 4, "constant on-time"), ("AP63203WU-7", 4, "peak current"),
@@ -444,18 +444,39 @@ OUR_BUCKS = [
     ("TPS54560BQDDARQ1", 3.2, "peak current"),
     ("TPS62A02ADRLR", 1.072, "peak current"),
     ("LM5164DDAR", 3, "constant on-time"), ("LMR51420", 4, "peak current"),
-    ("AP63356QZV-7", 4, "peak current")]
+    ("AP63356QZV-7", 4, "peak current"), ("AP64350SP-13", 2, "peak current"),
+    ("LMR33630ADDAR", 4, "peak current"), ("TPS54360DDAR", 3.2, "peak current"),
+    # a boost; its time runs from enable to a regulated output
+    ("TPS61023DRLR", 0.7, "constant on-time")]
 
 
-@pytest.mark.parametrize("mpn, ms, mode", OUR_BUCKS)
-def test_our_own_bucks_have_their_soft_start_and_mode(mpn, ms, mode):
+@pytest.mark.parametrize("mpn, ms, mode", OUR_CONVERTERS)
+def test_our_own_converters_have_their_soft_start_and_mode(mpn, ms, mode):
     rows = [r for r in sim_blocks._rows("converter_control.yaml", "regulators")
             if sim_blocks._row([r], mpn)]
     assert len(rows) == 1
-    # the TPS54560B counts cycles; its plots are at 400 kHz
+    # the TPS54360 and TPS54560B count cycles; the latter's plots are at 400 kHz
     assert sim_blocks._row_tss(rows[0], 400e3) == pytest.approx(
         ms * 1e-3, rel=1e-3)
     assert rows[0].get("control") == mode
+
+
+@pytest.mark.parametrize("mpn, mode", [
+    ("LM5017MRX/NOPB", "constant on-time"), ("LMR16006XDDCR", "peak current")])
+def test_a_sheet_with_no_soft_start_time_gives_its_mode_alone(tmp_path, mpn,
+                                                              mode):
+    """The bench then takes 1 ms and the report says the sheet has none."""
+    (r,), _ = _regs(tmp_path, _buck(mpn))
+    assert "tss" not in r["p"] and r["p"]["control"] == mode
+    a = "; ".join(sim_blocks.regulator_spec(r)["assumed"])
+    assert "its datasheet gives no soft-start time" in a
+    assert "no converter_control.yaml row" not in a
+
+
+def test_the_tps54360b_does_not_take_the_tps54360s_row():
+    """It has a sheet of its own."""
+    rows = sim_blocks._rows("converter_control.yaml", "regulators")
+    assert sim_blocks._row(rows, "TPS54360BDDAR") is None
 
 
 @pytest.mark.parametrize("mpn", [
@@ -573,9 +594,9 @@ def test_the_report_says_which_start_up_facts_it_assumed(tmp_path):
     def said(mpn):
         (r,), _ = _regs(tmp_path, _buck(mpn))
         return r, "; ".join(sim_blocks.regulator_spec(r)["assumed"])
-    r, a = said("LMR33630A")
+    r, a = said("TPS54331D")
     assert "tss" not in r["p"] and "control" not in r["p"]
-    assert ("no converter_control.yaml row for LMR33630A: a 1 ms soft start "
+    assert ("no converter_control.yaml row for TPS54331D: a 1 ms soft start "
             "and peak current mode assumed") in a and "tss = 0.001" in a
     r, a = said("SY8089A1AAC")
     assert r["p"]["tss"] == 1e-3 and "control" not in r["p"]
