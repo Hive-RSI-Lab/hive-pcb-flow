@@ -99,7 +99,7 @@ SYMBOLS_HELP = (
 )
 KRT_HELP = (
     "route_critical and route_auto's KRT finishing pass need "
-    "KiCadRoutingTools 0.19.0 under HWDE_TOOLS_DIR (krt/ or "
+    "KiCadRoutingTools 0.25.3 under HWDE_TOOLS_DIR (krt/ or "
     "kicad-routing-tools/), or HWDE_KRT_DIR at its plugins dir."
 )
 SWIG_PROBE = """\

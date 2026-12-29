@@ -5,7 +5,7 @@
                        kicad-10.0.9/            KiCad 10.0.9 (official AppImage, unpacked: no FUSE, no root;
                                                 its unpack runs with an 8 MB DwarFS cache, not 1.5 GB)
                        freerouting/             freerouting 2.2.4 jar
-                       kicad-routing-tools/     KiCadRoutingTools 0.19.0 with its router library
+                       kicad-routing-tools/     KiCadRoutingTools 0.25.3 with its router library
                        jre/                     Temurin 25 JRE, only when no Java 25 or newer is on PATH or here:
                                                 Freerouting 2.2.4 needs 25
                        uv/bin/                  uv 0.13.12, only when no uv is on PATH: it builds pcb-flow's venv
@@ -72,10 +72,10 @@ UNPACK_ENV = {"DWARFS_CACHESIZE": "8M", "DWARFS_WORKERS": "1", "MALLOC_CONF": "d
 FR_VER = "2.2.4"
 FR_URL = f"https://github.com/freerouting/freerouting/releases/download/v{FR_VER}/freerouting-{FR_VER}.jar"
 FR_SHA = "f5ed374182900ccc78e473518bbb9f6b869f4a07159495f663a76f52bb10523b"
-KRT_VER = "0.19.0"
+KRT_VER = "0.25.3"
 KRT_BASE = f"https://github.com/drandyhaas/KiCadRoutingTools/releases/download/v{KRT_VER}/"
-KRT_ZIP = ("KiCadRoutingTools-%s.zip" % KRT_VER, "721479ff5f879593a8cdf328f712066a61e8e1c19ca65c99183052624f4491ed")
-KRT_SO = ("grid_router-linux-x86_64.so", "77b640516d38402b6d6e4a63c32c7806650120d045643ba7fb8441b5b9279c14")
+KRT_ZIP = ("KiCadRoutingTools-%s.zip" % KRT_VER, "66efe07b90677725be680f4ddb928cc8fce54834f17542787a854d292ee65b0e")
+KRT_SO = ("grid_router-linux-x86_64.so", "e48183a0a09f85c7eb5d8c61f3c2b12562fcbf5972ae73cde214af156ae9e132")
 # Freerouting 2.2.4's classes need Java 25: scripts/lib/env.py's MIN_JAVA_FOR_FREEROUTING, which a test holds equal.
 JAVA_MIN = 25
 JRE_URL = ("https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/"

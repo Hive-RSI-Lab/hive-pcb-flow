@@ -218,7 +218,7 @@ PAD_WINDOW_CAP = 8.0        # mm - widest track the --pad-window probe reports
 KRT_REMEDIATION = (
     "KiCadRoutingTools not found (env.find_krt). Re-fetch: download "
     "https://github.com/drandyhaas/KiCadRoutingTools/releases/download/"
-    "v0.19.0/KiCadRoutingTools-0.19.0.zip, unzip under tools/krt/, and copy "
+    "v0.25.3/KiCadRoutingTools-0.25.3.zip, unzip under tools/krt/, and copy "
     "grid_router-windows-x86_64.pyd to plugins/rust_router/grid_router.pyd "
     "(see tools/krt/PROVENANCE.txt). A shared tools folder (HWDE_TOOLS_DIR) "
     "may hold it under kicad-routing-tools/ instead, with the Linux core "
