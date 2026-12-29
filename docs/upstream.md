@@ -223,6 +223,15 @@ What moved where:
   asked) found no route, and KRT's rescue then drew it at the `.kicad_dru`
   minimum, 1.8 mm, which `check_current`'s `etch_derated_track` warns about
   (#2091). KRT prints "Power widths: ... under the requested" when it does.
+- KRT 0.24.5 and later route each net of a finished pair again alone (the
+  "#444 seam re-ask") and keep that when it is shorter, however far apart P
+  and N end up: a 100 ohm pair on In2 read 110 ohm. `scripts/lib/krt_launch.py
+  --hold-pairs`, set for pairs with layer widths, refuses a re-ask that leaves
+  the pair's gap (98 ohm on 0.25.3). 0.19.0 has no such step.
+- KRT 0.25.0 and later plan a run's nets together (on by default from 0.25.1)
+  and join each planned route to its net's copper at full width without asking
+  the board edge: two 0.5 mm joints on oasis came 0.25 mm from an edge that
+  asks for 0.3. `krt_launch.edge_safe_joints` narrows such a joint to fit.
 - `scripts/check_thermal.py` holds an entry's `min_vias` on every part,
   rated and datasheet-theta ones too, not only where the copper estimate
   already wanted vias, and on 4+ layers credits the inner planes only to a
