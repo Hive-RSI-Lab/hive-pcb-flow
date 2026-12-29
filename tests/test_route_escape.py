@@ -734,8 +734,8 @@ def test_plan_names_the_pad_via_and_its_cost(tmp_path, capsys, layers, pad,
 def _pad_via_run(tmp_path, monkeypatch=None):
     if env.find_kicad_cli() is None or env.find_krt() is None:
         pytest.skip("needs kicad-cli and KiCadRoutingTools")
-    if monkeypatch:     # the planted fault: main's no-shrink path
-        monkeypatch.setattr(re_, "shrink_pad_vias", lambda *a, **k: 0)
+    if monkeypatch:     # the planted fault: KRT gets the floor via
+        monkeypatch.setattr(re_.bgalib, "pad_via", lambda *a, **k: None)
     pcb = board(tmp_path, n=8, pad=0.32, layers=6)
     out = tmp_path / "r.json"
     rc = re_.main(["--pcb", str(pcb), "--allow-via-in-pad", "--method",
@@ -748,12 +748,12 @@ def _pad_via_run(tmp_path, monkeypatch=None):
 
 def test_live_pad_via_0_8mm_keeps_every_ball(tmp_path):
     """The quiet twin: an 8x8 0.8 mm field with 0.32 pads on 6 layers,
-    underpad with --allow-via-in-pad. Every kept in-pad via is the filled
-    0.25/0.15 one, none clashes with KRT's stubs, all 64 balls escape and
+    underpad with --allow-via-in-pad. KRT lays the filled 0.25/0.15 via in
+    the pad from the start (nothing left to shrink), none clashes with KRT's stubs, all 64 balls escape and
     DRC is clean under the courtyard's fine rule."""
     pcb, f, b = _pad_via_run(tmp_path)
     vip = b["via_in_pad"]
-    assert vip["kept"] and vip["shrunk"] == vip["vias"] >= 4
+    assert vip["kept"] and vip["shrunk"] == 0 and vip["vias"] >= 4
     assert not vip.get("clashing") and b["left_for_routers"] == []
     assert b["kept_nets"] == 64
     assert f["drc_delta"]["new"] == {}
@@ -766,16 +766,15 @@ def test_live_pad_via_0_8mm_keeps_every_ball(tmp_path):
     assert vip["filled"] == vip["vias"]
 
 
-def test_live_fault_unshrunk_pad_vias_clash(tmp_path, monkeypatch):
-    """The planted fault: with the shrink taken out (main's path) the 0.45
-    vias overhang the 0.32 pads onto KRT's stubs; balls clash and are left
-    for the routers. Shows the quiet twin's 64 come from the shrink."""
+def test_live_fault_floor_via_in_the_pad_loses_balls(tmp_path, monkeypatch):
+    """The planted fault: given the 0.5 floor via, which overhangs the 0.32
+    pads, KRT 0.25.3 routes round the overhang and leaves balls for the
+    routers (0.19.0 laid stubs under it, and they clashed). Shows the quiet
+    twin's 64 come from the small via."""
     pcb, f, b = _pad_via_run(tmp_path, monkeypatch)
-    assert b["via_in_pad"].get("clashing")
-    assert b["kept_nets"] < 64
-    assert set(b["via_in_pad"]["clashing"]) <= set(b["left_for_routers"])
+    assert b["kept_nets"] < 64 and b["left_for_routers"]
     bg = geom.BoardGeom.from_file(pcb)
-    for net in b["via_in_pad"]["clashing"]:     # the rip leaves no stubs
+    for net in b["left_for_routers"]:           # a lost ball leaves no stubs
         assert not bg.vias_of(net) and not bg.tracks_of(net)
 
 
@@ -1533,14 +1532,14 @@ def _hole_gap(pcb, ref, via_xy, drill):
     return min(p.poly.distance(Point(*via_xy)) for p in pads) - drill / 2
 
 
-def _nudge_run(tmp_path, name, fv):
+def _nudge_run(tmp_path, name, fv, cap_x=18.895):
     if env.find_kicad_cli() is None or env.find_krt() is None:
         pytest.skip("needs kicad-cli + KRT")
     # a 0.25/0.15 via on ball A1's site (18.0, 13.0); C1's GND pad 0.12 mm
     # (copper) to its right - over the 0.1 copper floor, its hole 0.17 off
     tmp_path.mkdir(parents=True, exist_ok=True)
     via = _via(18.0, 13.0, "/S0_0", "v-fine", 0.25, 0.15)
-    cap = _back_cap("C1", 18.895, 13.0, "GND", "+3V3")
+    cap = _back_cap("C1", cap_x, 13.0, "GND", "+3V3")
     pcb = board(tmp_path, name=name, extra=via + cap)
     bg = geom.BoardGeom.from_file(pcb)
     ctx = {"staged": pcb, "work": tmp_path, "krt": env.find_krt(),
@@ -1559,9 +1558,10 @@ def test_live_cap_nudge_clears_the_fine_via_hole(tmp_path):
 
 
 def test_live_cap_nudge_quiet_twin_leaves_the_cap(tmp_path):
-    """Quiet twin: the same board planned with no fine via keeps the one
-    0.1 copper pass, and C1 (0.12 copper) stays where it is."""
-    pcb, moved = _nudge_run(tmp_path / "b", "dog", None)
+    """Quiet twin: C1 0.05 mm further off (0.17 copper, 0.22 from the hole)
+    breaks neither the 0.1 copper pass nor the 0.2 hole gap KRT 0.25.3 holds
+    by itself, and stays where it is."""
+    pcb, moved = _nudge_run(tmp_path / "b", "dog", None, cap_x=18.945)
     assert moved == [], moved
 
 

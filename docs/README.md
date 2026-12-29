@@ -1129,7 +1129,8 @@ with that copper or without it.
   footprint with `net_tie_pad_groups` where they are, and every KRT run that
   writes a board goes through it (`route_critical`, `route_escape`, and
   `route_auto`'s finish pass). Other copper with no net still moves, a
-  footprint's logo included. KRT's own KiCad plugin isn't covered.
+  footprint's logo included. KRT 0.25.3, the pin now, keeps
+  a part's own bridge copper too, so ours is the backstop. KRT's own KiCad plugin isn't covered.
 - `check_net_tie` (verify suite) fails each group whose pads the footprint's
   own copper (its pads and its copper graphics, layer by layer) leaves in
   more than one piece (`net_tie_open`). The finding names the footprint, the

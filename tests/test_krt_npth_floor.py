@@ -194,19 +194,15 @@ def test_live_krt_finish_holds_the_board_hole_rule(rule, cli, tmp_path,
                                                    monkeypatch):
     """Planted: at a 0.25 rule the straight track 0.233 mm off the NPTH
     hole is refused; KRT routes around it and the finish is kept with no
-    DRC error. Without the floor KRT lays it, DRC finds a hole_clearance
-    error and the finish is thrown away. Quiet twin at a 0.2 rule: the
-    straight track is legal and both finishes keep it."""
+    DRC error. KRT 0.25.3 reads the rule itself, so it does the same with
+    our floor taken out (0.19.0 laid the straight track and the finish was
+    thrown away). Quiet twin at a 0.2 rule: the straight track is legal and
+    both finishes keep it."""
     ff, tracks = _finish(cli, tmp_path / "new", rule)
     assert ff["kept"] and ff["errors_after"] == {}, ff
     assert _straight(tracks) == (rule == 0.2)
 
     monkeypatch.setattr(rc, "hole_floor", lambda pro: 0.0)
     ff, tracks = _finish(cli, tmp_path / "old", rule)
-    if rule == 0.25:
-        assert not ff["kept"]
-        assert ff["errors_after"] == {"drc:hole_clearance": 1}, ff
-        assert tracks == []               # restored to the backup
-    else:
-        assert ff["kept"] and ff["errors_after"] == {}, ff
-        assert _straight(tracks)
+    assert ff["kept"] and ff["errors_after"] == {}, ff
+    assert _straight(tracks) == (rule == 0.2)

@@ -18,7 +18,8 @@ PAIRED = [("/A_P", "/A_N"), ("TXP", "TXN"), ("D0+", "D0-"),
           ("/USB_DP", "/USB_DM"), ("/USB_DP", "/USB_DN"),
           ("USB_DPLUS", "USB_DMINUS"), ("CLK_P0", "CLK_N0"),
           ("CK_t", "CK_c"), ("DQS0_t_A", "DQS0_c_A"), ("CK_T0", "CK_C0"),
-          ("/D+_L", "/D-_L"),
+          ("/D+_L", "/D-_L"), ("ADC_MISO-P", "ADC_MISO-N"),
+          ("/CK.P", "/CK.N"),
           ("Net-(U12-GPIO19{slash}USB_D+)", "Net-(U12-GPIO20{slash}USB_D-)")]
 # (p, n, the names to use instead)
 UNPAIRED = [("CLK_ACP", "CLK_ACM", ("CLK_AC_P", "CLK_AC_N")),
@@ -30,7 +31,8 @@ UNPAIRED = [("CLK_ACP", "CLK_ACM", ("CLK_AC_P", "CLK_AC_N")),
             ("TX_P_C1", "TX_N_C1", ("TX_C1_P", "TX_C1_N")),
             ("LVDSA3", "LVDSB3", ("LVDS3_P", "LVDS3_N")),
             ("/a/CLK_P", "/b/CLK_N", None), ("/FOO", "/BAR", None),
-            ("CLK_P", "CLK-", None)]
+            ("CLK_P", "CLK-", None), ("Net-(U1-P)", "Net-(U1-N)", None),
+            ("Net-(U1-A{slash}D+)", "Net-(U2-B{slash}D-)", None)]
 
 
 @pytest.mark.parametrize("p,n", PAIRED)
@@ -65,7 +67,7 @@ def test_the_rule_is_the_installed_routers_own():
     theirs = ns["extract_diff_pair_base"]
     ends = ["P", "N", "_P", "_N", "+", "-", "DP", "DM", "DN", "dp", "D+",
             "DPLUS", "Dminus", "_t", "_C", "_t_A", "_c_B0", "_TA", "_c1",
-            "_P0", "_N12", "+_L", "-_L", "--", "-+", "M", "H", "L", "_POS",
+            "_P0", "_N12", "-P", "-N", ".P", ".N", "+_L", "-_L", "--", "-+", "M", "H", "L", "_POS",
             "n", ""]
     stems = ["", "A", "/x/CLK", "clk", "USB_", "LC", "RX3", "T_C_S", "U1-"]
     names = [s + e for s, e in itertools.product(stems, ends)]

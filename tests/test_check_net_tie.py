@@ -317,27 +317,25 @@ def _through_krt(tmp_path, boards):
 
 
 def test_real_krt_mover_keeps_net_tie_bridges(tmp_path):
+    """KRT 0.25.3's own mover keeps bridge copper (0.19.0 moved it to silk,
+    #1008), with our launcher and without; logos and art still move. A
+    bridge that did go to silk is test_mutant_bridge_on_silk's case."""
     jp2 = jumper("JP2", side="B", at="60 40")
     nc = jumper("JP3", groups=None, at="90 40")
     bare, kept = _through_krt(
         tmp_path, {"b": board(jumper("JP1"), LOGO, jp2, nc, ART)})
     was = (bare / "b.kicad_pcb").read_text(encoding="utf-8")
     now = (kept / "b.kicad_pcb").read_text(encoding="utf-8")
-    assert layer_of(was, "JP1-12") == "F.SilkS"     # #1008
-    assert layer_of(was, "JP2-12") == "B.SilkS"
-    assert layer_of(now, "JP1-12") == "F.Cu"
-    assert layer_of(now, "JP2-12") == "B.Cu"
-    assert layer_of(was, "JP3-12") == "F.SilkS"
-    assert layer_of(now, "JP3-12") == "F.Cu"
     for text in (was, now):
+        assert layer_of(text, "JP1-12") == "F.Cu"
+        assert layer_of(text, "JP2-12") == "B.Cu"
+        assert layer_of(text, "JP3-12") == "F.Cu"
         assert layer_of(text, "LOGO1-art") == "F.SilkS"
         assert layer_of(text, "art") == "F.SilkS"
-    viols = check_net_tie.check(bare / "b.kicad_pcb")[0]
-    assert [(v["refs"], v["layer"], v["moved_to"]) for v in viols] == [
-        (["JP1"], "F.Cu", "F.SilkS"), (["JP2"], "B.Cu", "B.SilkS")]
     # JP3 joins two nets and declares no net tie: its own finding (#1645)
-    (v,) = check_net_tie.check(kept / "b.kicad_pcb")[0]
-    assert v["kind"] == "etched_copper_no_net" and v["refs"] == ["JP3"]
+    for d in (bare, kept):
+        (v,) = check_net_tie.check(d / "b.kicad_pcb")[0]
+        assert v["kind"] == "etched_copper_no_net" and v["refs"] == ["JP3"]
 
 
 def _embed(lib, mod_text, back):
@@ -357,8 +355,7 @@ def _embed(lib, mod_text, back):
 
 def test_stock_net_tie_footprints_pass_and_keep_their_copper(tmp_path):
     """Every net-tie footprint KiCad ships passes as shipped and comes out of
-    the launched KRT mover unchanged; the ones the bare mover opens are
-    caught on their own side, the bridge named on its silk."""
+    the launched KRT mover unchanged; KRT 0.25.3's bare mover opens none."""
     fp = stock_footprints()
     if fp is None:
         pytest.skip("needs KiCad's footprint library")
@@ -370,15 +367,10 @@ def test_stock_net_tie_footprints_pass_and_keep_their_copper(tmp_path):
               _embed(m.parent.stem, m.read_text(encoding="utf-8"), back)
               for m in mods for back in (False, True)}
     bare, kept = _through_krt(tmp_path, boards)
-    opened = 0
     for name, text in boards.items():
-        side = "B" if name.endswith("--B") else "F"
         assert (kept / f"{name}.kicad_pcb").read_text(encoding="utf-8") == text, name
         assert check_net_tie.check(tmp_path / "src" / f"{name}.kicad_pcb")[0] == [], name
-        for v in check_net_tie.check(bare / f"{name}.kicad_pcb")[0]:
-            opened += 1
-            assert (v["layer"], v["moved_to"]) == (f"{side}.Cu", f"{side}.SilkS"), name
-    assert opened, "KRT's bare mover opened no stock net tie"
+        assert check_net_tie.check(bare / f"{name}.kicad_pcb")[0] == [], name
 
 
 # ------------------------------------------------------------- check_net_tie
