@@ -1746,6 +1746,16 @@ def _maybe_boost(bg, ic: str, vin: float, vout: float, blocks: list):
     return None
 
 
+def _is_bootstrap(bg, net: str, ic: str, node: str) -> bool:
+    """Whether `net` is `ic`'s bootstrap supply: nothing on it but the IC and
+    capacitors to switch node `node`. It rides on the node, so a voltage
+    declared for it is no input."""
+    others = {p.ref for p in bg.pads_of(net=net)} - {ic}
+    return bool(others) and all(
+        re.fullmatch(r"C\d+", ref) and _other_nets(bg, ref, net) == [node]
+        for ref in others)
+
+
 def _buck_output(bg, net: str, ind: str, node: str, volts: dict, blocks: list):
     """The ripple term of inductor `ind` from `net` to switch node `node`, or a
     string saying what can't be read."""
@@ -1757,7 +1767,8 @@ def _buck_output(bg, net: str, ind: str, node: str, volts: dict, blocks: list):
         return f"{node} has {len(ics)} switcher ICs; can't read {ind}'s input"
     ic = ics[0]
     above = {p.net: volts[p.net] for p in bg.pads_of(ref=ic)
-             if p.net and p.net != node and volts.get(p.net, -math.inf) > vout}
+             if p.net and p.net != node and volts.get(p.net, -math.inf) > vout
+             and not _is_bootstrap(bg, p.net, ic, node)}
     if len(above) != 1:
         return (f"{ic} has {len(above)} declared rails above {net}; can't read "
                 f"its input voltage")

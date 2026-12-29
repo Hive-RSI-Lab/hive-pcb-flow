@@ -41,14 +41,18 @@ names the input pin's net.
 
 Which way a converter runs is read from the board: a diode from the switch
 node, or the IC's output pin, on a rail above the inductor's makes it a boost;
-else it is a buck. An IC whose pads carry no pin names in the board file takes
-them from its verified reference/part_pinouts.yaml row for that footprint.
+else it is a buck. A net that holds only the IC and a capacitor to the switch
+node is its bootstrap supply, not an input. An IC whose pads carry no pin
+names in the board file takes them from its verified
+reference/part_pinouts.yaml row for that footprint.
 With no row either, and a boost block at the higher rail but no buck block at
 the lower one, it is not judged (check_current._maybe_boost). Then:
 
   buck   dI = (Vin - Vout) * Vout / (Vin * fsw * L)        TI SLVA477C eq. 1, 2
          Ipeak = Iout + dI / 2                             SLVA477C eq. 4
          Iout max = Ilim(min) - dI / 2                     SLVA477C eq. 3
+         with only a DC load limit (load_limit_a, a valley-limited part):
+         Iout max = Iload(min) - dI(its test circuit) / 2 + dI / 2
          ton = Vout / (Vin * fsw)
   boost  D = 1 - Vin / Vout (lossless; losses raise D a little, so Ipeak
          here is a lower bound)
@@ -720,6 +724,16 @@ def _ceiling(row: dict, topo: str, ripple: float, duty: float, ref: str):
         cap = vl["min"] + ripple / 2
         why = f"valley limit {vl['min']:g} A min plus dI/2"
         cite = "TI SLVSGK6B eq. 1" if topo == "boost" else f"{ref} eq. 3"
+    elif topo == "buck" and (row.get("load_limit_a") or {}).get("min") is not None:
+        # The valley threshold is the stated DC limit less half the ripple of
+        # the datasheet's own test circuit.
+        dc, at = row["load_limit_a"]["min"], row["load_limit_at"]
+        di = ((at["vin_v"] - at["vout_v"]) * at["vout_v"]
+              / (at["vin_v"] * at["fsw_hz"] * at["L_h"]))
+        cap = dc - di / 2 + ripple / 2
+        why = (f"DC limit {dc:g} A min, stated at dI {_fmt(di)}, moved to this "
+               f"dI")
+        cite = f"{ref} eq. 3"
     else:
         return None, "", ""
     if topo == "boost":
@@ -1193,7 +1207,12 @@ def _judge_fb_ripple(bg, cons, rd, ind, row, ripple, where, said, weak,
     if b is None:
         return skip(f"{ic} isn't on the BOM")
     mpn = b.get("mpn") or b.get("value") or ""
-    pads = cr.fb_pins_unextracted(b, _fb_names(b), mpn)
+    names = _fb_names(b) or cc.ic_pin_names(bg, ic)
+    if not any(names.values()):
+        return skip(f"{ic}'s pads carry no pin names in the board file and "
+                    f"its part has no verified row for this footprint in "
+                    f"reference/part_pinouts.yaml, so its FB pad can't be told")
+    pads = cr.fb_pins_unextracted(b, names, mpn)
     div = cr.fb_divider(b, pads, ctx) if pads else None
     if not div or not div.get("out"):
         return skip((div or {}).get("reason")
