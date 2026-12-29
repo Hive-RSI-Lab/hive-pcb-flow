@@ -458,6 +458,17 @@ def test_our_own_bucks_have_their_soft_start_and_mode(mpn, ms, mode):
     assert rows[0].get("control") == mode
 
 
+@pytest.mark.parametrize("mpn", [
+    "TPS563208DDCR", "TPS562200DDCR", "TPS563200DDCR", "TPS564201DDCR"])
+def test_the_tps563201s_sisters_are_d_cap2_too(mpn):
+    """Without a row a report takes peak current mode, and that made the
+    TPS563201's own load step far too deep (eng/sim/MEASURED.md)."""
+    rows = [r for r in sim_blocks._rows("converter_control.yaml", "regulators")
+            if sim_blocks._row([r], mpn)]
+    assert len(rows) == 1
+    assert rows[0]["control"] == "D-CAP2" and rows[0]["tss_s"] == 0.001
+
+
 def test_every_control_row_says_where_it_was_read():
     rows = sim_blocks._rows("converter_control.yaml", "regulators")
     for r in rows:
@@ -1289,7 +1300,7 @@ CER = ("C2", "1uF", "C_0402")
 ESR_KEY = "Equivalent Series Resistance(ESR)"
 
 
-@pytest.mark.parametrize("kind, least", [("ldo", 8), ("buck", 2)])
+@pytest.mark.parametrize("kind, least", [("ldo", 8), ("buck", 3)])
 def test_every_load_step_row_says_where_it_was_read(kind, least):
     rows = sim_blocks._rows(f"{kind}_load_step.yaml", "regulators")
     assert len(rows) >= least
@@ -1307,7 +1318,7 @@ def test_every_load_step_row_says_where_it_was_read(kind, least):
             assert kind == "ldo" or 0.1 <= x["l_uh"] <= 100, at
             assert re.match(r"p\. \d", x["where"]), at
             assert not ("edge_us" in x and "slew_a_us" in x), at
-            assert (x["from_a"] or 0) < x["to_a"] <= 3, at
+            assert (x["from_a"] or 0) < x["to_a"] <= 4, at
             assert 0.1 <= x["cout_uf"] <= 100, at
             assert x["dip_v"] is not None or x["ovs_v"] is not None, at
             for k in ("dip_v", "ovs_v"):    # volts, not millivolts
@@ -1392,7 +1403,8 @@ def test_a_buck_without_a_row_says_nothing_of_a_sheets_step(tmp_path):
 
 @pytest.mark.parametrize("make, mpn", [
     (lambda t, m: _ldo_with(t, [CER], mpn=m), "TPS7A2033PDBVR"),
-    (_buck_reg, "SY8089A1AAC"), (_buck_reg, "TPS563201DDCR")])
+    (_buck_reg, "SY8089A1AAC"), (_buck_reg, "TPS563201DDCR"),
+    (_buck_reg, "TPS564201DDCR")])
 def test_the_sheets_step_is_words_and_never_an_input(tmp_path, make, mpn):
     """The deck and the limits are the same with and without it."""
     r = make(tmp_path, mpn)
