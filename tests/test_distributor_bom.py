@@ -192,6 +192,58 @@ def test_keys_fill_pn_stock_price_and_cost(tmp_path, parts_dir, no_keys,
     assert any("mouser: KT-0603R (D1) not priced" in w for w in rep["warnings"])
 
 
+def _digikey_answers(products, exact=()):
+    def prod(mpn, pn):
+        return {"ManufacturerProductNumber": mpn, "QuantityAvailable": 900,
+                "ProductVariations": [{
+                    "DigiKeyProductNumber": pn, "StandardPricing": [
+                        {"BreakQuantity": 1, "UnitPrice": 0.02}]}]}
+
+    def fake(method, url, headers=None, data=None, json_body=None):
+        if url.endswith("/v1/oauth2/token"):
+            return {"status": 200, "json": {"access_token": "tok"}, "text": ""}
+        return {"status": 200, "text": "", "json": {
+            "Products": [prod(*p) for p in products],
+            "ExactMatches": [prod(*p) for p in exact]}}
+    return fake
+
+
+def _shunt_row(tmp_path, monkeypatch, mpn, transport):
+    monkeypatch.setenv("HWDE_DIGIKEY_CLIENT_ID", "cid")
+    monkeypatch.setenv("HWDE_DIGIKEY_CLIENT_SECRET", "sec")
+    rep = db.write([_row("10m", "R15", 1, mpn, "C192580", "smt_placed")],
+                   tmp_path, "WS", transport=transport)
+    (row,) = _read(tmp_path / "WS_BOM_digikey.csv")
+    return rep, row
+
+
+@pytest.mark.parametrize("mpn", ["10m", "RLM25FEER010"])
+def test_a_hit_with_another_part_number_is_no_match(
+        tmp_path, no_keys, monkeypatch, mpn):
+    """mains-psu's 10 mohm shunt was listed as Digi-Key's cable tie: the first
+    search hit was taken when none had the part number."""
+    rep, row = _shunt_row(tmp_path, monkeypatch, mpn, _digikey_answers(
+        [("AL-06-18-0-M", "2162-AL-06-18-0-M-ND"),
+         (mpn + "-T", "NEAR-ND")]))
+    assert row["Manufacturer Part Number"] == mpn
+    for col in ("Digi-Key Part Number", "Manufacturer Name", "Stock",
+                "Unit Price (USD)", "Extended Price (USD)"):
+        assert row[col] == "", col
+    assert [s["refs"] for s in rep["no_stock"]] == [["R15"]]
+    assert any(f"digikey: {mpn} (R15) not priced: no match "
+               "(nearest, not taken: AL-06-18-0-M)" in w
+               for w in rep["warnings"])
+
+
+def test_the_exact_part_is_found_in_either_list_whatever_its_case(
+        tmp_path, no_keys, monkeypatch):
+    near, own = ("TL431BIDBZR", "WRONG-ND"), ("tl431 ", "OWN-ND")
+    for i, fake in enumerate((_digikey_answers([near, own]),
+                              _digikey_answers([near], exact=[own]))):
+        _, row = _shunt_row(tmp_path / str(i), monkeypatch, "TL431", fake)
+        assert row["Digi-Key Part Number"] == "OWN-ND"
+
+
 def test_one_provider_keyed_and_transport_failure_never_raise(
         tmp_path, parts_dir, no_keys, monkeypatch):
     monkeypatch.setenv("HWDE_MOUSER_API_KEY", "k")

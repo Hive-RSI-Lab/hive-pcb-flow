@@ -35,6 +35,9 @@ Prices: with HWDE_DIGIKEY_CLIENT_ID + _SECRET and/or HWDE_MOUSER_API_KEY set
 (or their bare names, in the env or in the secrets folder: lib/distributors.py), each MPN is looked up and the distributor part number,
 stock and unit price at the order quantity are filled in. Without keys the
 by-MPN files are still written and a warning says prices were not looked up.
+Only a hit with the line's own part number is taken; without one the line's
+distributor columns stay blank and a warning names the line. So a line whose
+"MPN" is only a value ("10k") is never matched: give it its real part number.
 A placed line that no distributor looked up holds in stock at the order
 quantity is warned with its refs, value and quantity (`no_stock` in the
 report and the cost file, #1603): the build would force a substitute, to
@@ -190,18 +193,25 @@ def price_at(breaks: list[dict], qty: int) -> tuple[float | None, int]:
 
 
 def _pick(hits: list[dict], mpn: str) -> dict | None:
-    exact = [h for h in hits if str(h.get("mpn") or "").upper() == mpn.upper()]
-    return (exact or hits or [None])[0]
+    """The first hit with this very part number, else None. A keyword search
+    answers with something near when it lacks the part (a cable tie for "10m"),
+    so any other hit is another part, never a substitute to buy unseen."""
+    want = mpn.strip().upper()
+    return next((h for h in hits
+                 if str(h.get("mpn") or "").strip().upper() == want), None)
 
 
 def _search(provider: str, client, mpn: str) -> tuple[dict | None, str]:
-    """(normalized best hit | None, error text)."""
+    """(normalized hit with this MPN | None, error text)."""
     if provider == "digikey":
         resp = client.keyword(mpn, limit=5)
         body = resp.get("json")
         if resp.get("status") != 200 or not isinstance(body, dict):
             return None, f"HTTP {resp.get('status')}"
-        hits = distributors.digikey_hits(body)
+        # the exact part can sit in ExactMatches only, beside other Products
+        hits = (distributors.digikey_hits(body)
+                + distributors.digikey_hits(
+                    {"Products": body.get("ExactMatches")}))
     else:
         resp = client.part_number(mpn)
         body = resp.get("json")
@@ -212,7 +222,10 @@ def _search(provider: str, client, mpn: str) -> tuple[dict | None, str]:
         hits = [distributors.normalize_mouser(p) for p in
                 (body.get("SearchResults") or {}).get("Parts") or []]
     hit = _pick(hits, mpn)
-    return hit, ("" if hit else "no match")
+    if hit:
+        return hit, ""
+    near = next((h["mpn"] for h in hits if h.get("mpn")), None)
+    return None, "no match" + (f" (nearest, not taken: {near})" if near else "")
 
 
 def price_lines(provider: str, lines: list[dict], transport=None
