@@ -1595,6 +1595,36 @@ def rt_fsw(rt: dict, ohms: float, vout: float):
                  f"{f'^{exp:g}' if exp != 1 else ''}")
 
 
+def _known_fsw(bg: geom.BoardGeom, ic: str, vout: float, blocks: list,
+               kind: str):
+    """(fsw, source) of `ic` at `vout` volts out: its converter_fsw.yaml row,
+    else the one `kind` ("buck" / "boost") block's fsw_khz for that Vout. Or a
+    string saying what's missing. An rt row is read by pin name, so on an IC
+    whose pads carry no names in the board file the block is used too."""
+    found = [b["operating_point"]["fsw_khz"] for b in blocks
+             if (kind in str(b.get("topology", "")) if kind == "boost"
+                 else b.get("topology") == kind)
+             and (b.get("operating_point") or {}).get("vout_v") == vout
+             and (b.get("operating_point") or {}).get("fsw_khz")]
+    row = _fsw_row(bg, ic, fsw_rows())
+    if row:
+        got = row_fsw(bg, ic, row, vout)
+        if not isinstance(got, str):
+            return got
+        if any(pin_name(p) for p in bg.pads_of(ref=ic)):
+            return got
+        if len(found) != 1:
+            return (f"{ic}'s switching frequency isn't known: its pads have no "
+                    f"names in the board file, so its {row['rt']['pin']} "
+                    f"resistor can't be found, and no {kind} block with "
+                    f"fsw_khz for {vout:g} V")
+    if len(found) != 1:
+        return (f"{ic}'s switching frequency isn't known: no row in "
+                f"reference/converter_fsw.yaml, no {kind} block with fsw_khz "
+                f"for {vout:g} V")
+    return float(found[0]) * 1e3, f"{kind} block fsw_khz"
+
+
 def row_fsw(bg: geom.BoardGeom, ref: str, row: dict, vout: float):
     """(fsw, source) a converter_fsw.yaml row gives `ref` at `vout` volts out,
     or a string saying why it can't. A fixed row gives fsw_hz. An `rt` row's
@@ -1679,22 +1709,10 @@ def _buck_output(bg, net: str, ind: str, node: str, volts: dict, blocks: list):
     henries = engcalc.parse_value((bg.footprints.get(ind) or {}).get("value"))
     if not henries:
         return f"{ind} has no readable inductance"
-    row = _fsw_row(bg, ic, fsw_rows())
-    got = row_fsw(bg, ic, row, vout) if row else None
+    got = _known_fsw(bg, ic, vout, blocks, "buck")
     if isinstance(got, str):
         return got
-    if got:
-        fsw, where = got
-    else:
-        found = [b["operating_point"]["fsw_khz"] for b in blocks
-                 if b.get("topology") == "buck"
-                 and (b.get("operating_point") or {}).get("vout_v") == vout
-                 and (b.get("operating_point") or {}).get("fsw_khz")]
-        if len(found) != 1:
-            return (f"{ic}'s switching frequency isn't known: no row in "
-                    f"reference/converter_fsw.yaml, no buck block with fsw_khz "
-                    f"for {vout:g} V")
-        fsw, where = float(found[0]) * 1e3, "buck block fsw_khz"
+    fsw, where = got
     if vout <= 0 or vin <= vout:
         return f"{ic}'s duty can't be read from {vin:g} V to {vout:g} V"
     duty = vout / vin
@@ -1732,19 +1750,8 @@ def _boost_inputs(bg, ind: str, node: str, vin: float, vout: float,
     henries = engcalc.parse_value((bg.footprints.get(ind) or {}).get("value"))
     if not henries:
         return f"{ind} has no readable inductance"
-    row = _fsw_row(bg, ic, fsw_rows())
-    if row:
-        got = row_fsw(bg, ic, row, vout)
-        return got if isinstance(got, str) else (ic, henries, *got)
-    found = [b["operating_point"]["fsw_khz"] for b in blocks
-             if "boost" in str(b.get("topology", ""))
-             and (b.get("operating_point") or {}).get("vout_v") == vout
-             and (b.get("operating_point") or {}).get("fsw_khz")]
-    if len(found) != 1:
-        return (f"{ic}'s switching frequency isn't known: no row in "
-                f"reference/converter_fsw.yaml, no boost block with fsw_khz "
-                f"for {vout:g} V")
-    return ic, henries, float(found[0]) * 1e3, "boost block fsw_khz"
+    got = _known_fsw(bg, ic, vout, blocks, "boost")
+    return got if isinstance(got, str) else (ic, henries, *got)
 
 
 def _boost_input(bg, net: str, ind: str, node: str, out: str, volts: dict,

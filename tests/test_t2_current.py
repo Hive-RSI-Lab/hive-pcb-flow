@@ -3884,6 +3884,24 @@ def test_a_buck_whose_resistor_equation_has_a_power_or_vout(
         5 * (1 - 5 / 24) / (10e-6 * fsw) / 12 ** 0.5, rel=1e-3)
 
 
+@pytest.mark.parametrize("name,khz,want", [
+    ("", 600, (600e3, "buck block fsw_khz")),
+    ("", None, "its pads have no names in the board file"),
+    ("RT", 600, "isn't one fitted resistor to ground")])
+def test_a_resistor_row_on_a_chip_with_no_pin_names(
+        tmp_path_factory, name, khz, want):
+    """PCB-0022-A's TPS54360 has no pin names in its board file, so its row
+    can't find the RT resistor: the declared 600 kHz still counts. With names,
+    a missing resistor is a gap whatever is declared."""
+    bg = _board(tmp_path_factory, f"noname{name}{khz}", _cap_tap("22uF")
+                + _rpart("U9", 30, [("IN", ""), ("/SW", ""), ("/RT", name),
+                                    ("GND", "")], "TPS54360DDAR"))
+    op = {"vout_v": 5.3, **({"fsw_khz": khz} if khz else {})}
+    got = check_current._known_fsw(
+        bg, "U9", 5.3, [{"topology": "buck", "operating_point": op}], "buck")
+    assert want in got if isinstance(want, str) else got == want
+
+
 def test_an_on_time_resistor_on_the_wrong_net_gives_no_frequency(
         tmp_path_factory):
     """The LM5017's resistor goes to VIN: one to ground sets nothing."""
