@@ -91,7 +91,9 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
    exits 1, index.json note) is "unclear" too, and the fix is to rerun
    cpl_render in a few minutes, not to treat it as no model. Do not edit
    its verdicts -
-   dfm_check merges them in the next step.
+   dfm_check merges them in the next step. Commit `fab/cpl_visual.json` with
+   the board: without the file a non-strict rerun passes and silently drops
+   its `placement_visual` notes.
    The merge matches verdicts by designator only, with no digest of the part
    behind them: after you swap, move, rotate or reshape a part, cpl_visual.json
    still holds the old verdict for that ref and the strict gate passes on it.
