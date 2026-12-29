@@ -67,6 +67,13 @@ RMS ripple current dI / sqrt(12) (cout_ripple_rms_a, recorded only: no cap
 ripple ratings are read). For these two no-load findings a buck's dI is
 taken at its highest input (operating_point vin_max_v, else the stated
 input); the load checks keep the stated input's dI.
+A boost works hardest at its lowest input: the inductor carries Iout / (1 - D)
+and the switch limit allows less load. So where constraints `voltages` gives
+its input net a `min` below the stated voltage, the peak, Isat and load checks
+run there too, a finding is raised at the harder of the two inputs, and the
+record holds the figures at the lowest input under low_input. With no `min` the
+record says it was judged at the stated input only. A boost's no-load dI is the
+most in that range (it peaks at Vin = Vout / 2).
   converter_ripple_over_isat
                           error: half the ripple alone, at no load, reaches
                           the inductor's Isat.
@@ -675,6 +682,52 @@ def _fmt(a: float) -> str:
     return f"{a:.3g} A"
 
 
+def _boost_ripple(vin: float, vout: float, fsw: float, henries: float) -> float:
+    """A boost's dI at this input (SLVA372D eq. 2)."""
+    return vin * (1 - vin / vout) / (fsw * henries)
+
+
+def _lowest_input(cons: dict, rd: dict) -> float | None:
+    """The input net's declared minimum (constraints voltages[].min), when it
+    lies above 0 V and below the input the converter is read at. A voltage
+    carried across a tie takes the minimum of the net it came from."""
+    net = rd["vin_basis"].get("tied_from") or rd["vin_net"]
+    for e in cons.get("voltages") or []:
+        if e.get("net") == net:
+            low = _num(e, "min")
+            if low is not None and 0 < low < rd["vin_v"]:
+                return low
+    return None
+
+
+def _ceiling(row: dict, topo: str, ripple: float, duty: float, ref: str):
+    """(amps, why, cite): the load the row's minimum switch limit allows at
+    this ripple and duty, amps None when the row states no minimum."""
+    pk, vl = row.get("peak_limit_a") or {}, row.get("valley_limit_a") or {}
+    if pk.get("min") is not None:
+        cap = pk["min"] - ripple / 2
+        why, cite = f"peak limit {pk['min']:g} A min less dI/2", f"{ref} eq. 3"
+        if cap <= 0:
+            return 0.0, why, cite
+        if topo != "boost" and vl.get("min") is not None \
+                and vl["min"] + ripple / 2 < cap:
+            cap = vl["min"] + ripple / 2
+            why = f"valley limit {vl['min']:g} A min plus dI/2"
+    elif vl.get("min") is not None:
+        # A valley-mode part states no peak limit: the switch current at the
+        # valley is Ilim, so the inductor's average is Ilim + dI/2 (TI
+        # SLVSGK6B eq. 1 for a boost).
+        cap = vl["min"] + ripple / 2
+        why = f"valley limit {vl['min']:g} A min plus dI/2"
+        cite = "TI SLVSGK6B eq. 1" if topo == "boost" else f"{ref} eq. 3"
+    else:
+        return None, "", ""
+    if topo == "boost":
+        cap *= 1 - duty
+        why = f"({why}) * (1 - D)"
+    return cap, why, cite
+
+
 LAYOUT_NOT_JUDGED = ("layout not judged (switch-node copper area: check_current "
                      "with max_area_mm2 / max_length_mm; input hot loop: "
                      "check_decoupling with role reg_input)")
@@ -716,7 +769,7 @@ def judge(bg: geom.BoardGeom, cons: dict | None, rows: list[dict],
             ref = BUCK
         else:
             duty = 1 - vin / vout
-            ripple = vin * duty / (fsw * henries)
+            ripple = _boost_ripple(vin, vout, fsw, henries)
             ref = BOOST
         vb, ob = rd["vin_basis"], rd["vout_basis"]
         rec = {"inductor": ind, "ic": ic, "topology": topo, "node": node,
@@ -732,6 +785,18 @@ def judge(bg: geom.BoardGeom, cons: dict | None, rows: list[dict],
             if bs["source"] != DECLARED:
                 rec[f"{side}_inferred"] = {k: v for k, v in bs.items()
                                            if k != "source"}
+        # a boost's lowest declared input, where it works hardest
+        low = None
+        if topo == "boost":
+            v_low = _lowest_input(cons, rd)
+            if v_low is None:
+                rec["low_input"] = (f"not judged: {rd['vin_net']} has no "
+                                    f"declared min below {vin:g} V")
+            else:
+                low = {"vin_v": v_low, "duty": 1 - v_low / vout,
+                       "ripple_a": _boost_ripple(v_low, vout, fsw, henries)}
+                rec["low_input"] = {k: checklib.rnd(v, 4)
+                                    for k, v in low.items()}
         records.append(rec)
         where = (f"{ind} ({topo}, {ic}, {vin:.3g} V to {vout:.3g} V, "
                  f"{henries * 1e6:.3g} uH at {fsw / 1e3:.4g} kHz)")
@@ -787,6 +852,13 @@ def judge(bg: geom.BoardGeom, cons: dict | None, rows: list[dict],
         if topo == "buck" and vmax is not None and vmax > vin:
             top = (vmax - vout) * vout / (vmax * fsw * henries)
             rec["ripple_max_a"] = checklib.rnd(top, 4)
+        at_top = f" at {vmax:g} V in" if "ripple_max_a" in rec else ""
+        if low:
+            v_top = min(max(vout / 2, low["vin_v"]), vin)
+            top = _boost_ripple(v_top, vout, fsw, henries)
+            if v_top < vin:
+                rec["ripple_max_a"] = checklib.rnd(top, 4)
+                at_top = f" at {v_top:g} V in"
         if topo == "buck":
             # the output cap's RMS ripple current, the triangle's dI / sqrt(12)
             # (SLVA477C eq. 7's basis); recorded: no cap here states a rating
@@ -794,7 +866,7 @@ def judge(bg: geom.BoardGeom, cons: dict | None, rows: list[dict],
         if isat is not None and top / 2 >= isat:
             add("converter_ripple_over_isat", "error",
                 f"half the ripple, {_fmt(top / 2)}"
-                f"{f' at {vmax:g} V in' if 'ripple_max_a' in rec else ''}, reaches "
+                f"{at_top}, reaches "
                 f"Isat {_fmt(isat)} with no load at all: the inductor "
                 f"saturates at every load ({rec['isat_source']})",
                 uses_isat=True, isat_a=isat, ripple_peak_a=checklib.rnd(top / 2, 4))
@@ -806,58 +878,60 @@ def judge(bg: geom.BoardGeom, cons: dict | None, rows: list[dict],
             if topo == "boost":
                 rec["rhp_zero_hz"] = checklib.rnd(
                     vout * (1 - duty) ** 2 / (2 * math.pi * henries * iout), 1)
-            if isat is not None and isat < peak:
+            worst, di, at = peak, ripple, ""
+            if low:
+                p_low = low["ripple_a"] / 2 + iout / (1 - low["duty"])
+                rec["low_input"].update(
+                    peak_a=checklib.rnd(p_low, 4),
+                    rhp_zero_hz=checklib.rnd(
+                        vout * (1 - low["duty"]) ** 2
+                        / (2 * math.pi * henries * iout), 1))
+                if p_low > peak:
+                    worst, di = p_low, low["ripple_a"]
+                    at = (f" with {rd['vin_net']} at its declared minimum "
+                          f"{low['vin_v']:g} V ({_fmt(peak)} at {vin:.3g} V)")
+            if isat is not None and isat < worst:
                 add("converter_isat_low", "error",
-                    f"Isat {_fmt(isat)} is below the peak current {_fmt(peak)} "
-                    f"at {_fmt(iout)} out (dI {_fmt(ripple)}; {ref} "
+                    f"Isat {_fmt(isat)} is below the peak current {_fmt(worst)} "
+                    f"at {_fmt(iout)} out{at} (dI {_fmt(di)}; {ref} "
                     "eq. 4)", uses_isat=True,
-                    isat_a=isat, peak_a=checklib.rnd(peak, 4))
+                    isat_a=isat, peak_a=checklib.rnd(worst, 4),
+                    **({"at_vin_v": low["vin_v"]} if at else {}))
         cap = None
         if row is None:
             missing.append(f"{ic} has no row in reference/converter_limits.yaml "
                            f"for its current limits and minimum on-time")
         else:
             pk, vl = row.get("peak_limit_a") or {}, row.get("valley_limit_a") or {}
-            if pk.get("min") is not None:
-                cap = pk["min"] - ripple / 2
-                why = f"peak limit {pk['min']:g} A min less dI/2"
-                cite = f"{ref} eq. 3"
-                if top / 2 >= pk["min"]:
-                    # the worst case: a buck's ripple at its highest input
-                    add("converter_no_headroom", "error",
-                        f"half the ripple, {_fmt(top / 2)}"
-                        f"{f' at {vmax:g} V in' if 'ripple_max_a' in rec else ''}"
-                        f", already reaches the {_fmt(pk['min'])} minimum peak "
-                        f"current limit: the switch hits its limit with no "
-                        f"load ({cite})",
-                        ripple_peak_a=checklib.rnd(top / 2, 4),
-                        limit_a=pk["min"])
-                if cap <= 0:
-                    cap = 0.0
-                elif topo == "boost":
-                    cap *= 1 - duty
-                    why = f"({why}) * (1 - D)"
-                elif vl.get("min") is not None and vl["min"] + ripple / 2 < cap:
-                    cap = vl["min"] + ripple / 2
-                    why = f"valley limit {vl['min']:g} A min plus dI/2"
-            elif vl.get("min") is not None:
-                # A valley-mode part states no peak limit: the switch
-                # current at the valley is Ilim, so the inductor's average
-                # is Ilim + dI/2 (TI SLVSGK6B eq. 1 for a boost).
-                cap = vl["min"] + ripple / 2
-                why = f"valley limit {vl['min']:g} A min plus dI/2"
-                cite = "TI SLVSGK6B eq. 1" if topo == "boost" else f"{ref} eq. 3"
-                if topo == "boost":
-                    cap *= 1 - duty
-                    why = f"({why}) * (1 - D)"
+            cap, why, cite = _ceiling(row, topo, ripple, duty, ref)
+            if pk.get("min") is not None and top / 2 >= pk["min"]:
+                # the worst case: a buck's ripple at its highest input
+                add("converter_no_headroom", "error",
+                    f"half the ripple, {_fmt(top / 2)}{at_top}"
+                    f", already reaches the {_fmt(pk['min'])} minimum peak "
+                    f"current limit: the switch hits its limit with no "
+                    f"load ({cite})",
+                    ripple_peak_a=checklib.rnd(top / 2, 4),
+                    limit_a=pk["min"])
             if cap is not None:
                 # the load the switch limit allows, read with no load stated
                 rec["iout_max_a"] = checklib.rnd(cap, 4)
+                at = ""
+                if low:
+                    c_low, w_low, _ = _ceiling(row, topo, low["ripple_a"],
+                                               low["duty"], ref)
+                    rec["low_input"]["iout_max_a"] = checklib.rnd(c_low, 4)
+                    if c_low < cap:
+                        at = (f" with {rd['vin_net']} at its declared minimum "
+                              f"{low['vin_v']:g} V ({_fmt(cap)} at "
+                              f"{vin:.3g} V)")
+                        cap, why = c_low, w_low
                 if iout is not None and cap > 0 and iout > cap:
                     add("converter_overload", "error",
                         f"the load {_fmt(iout)} is over the {_fmt(cap)} its "
-                        f"switch limit allows ({why}; {cite})",
-                        iout_a=iout, iout_max_a=checklib.rnd(cap, 4))
+                        f"switch limit allows{at} ({why}; {cite})",
+                        iout_a=iout, iout_max_a=checklib.rnd(cap, 4),
+                        **({"at_vin_v": low["vin_v"]} if at else {}))
             else:
                 missing.append(f"{row['mpn']}'s row in reference/converter_"
                                f"limits.yaml has no minimum current limit, so "
