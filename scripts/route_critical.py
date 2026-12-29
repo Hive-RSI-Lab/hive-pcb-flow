@@ -1561,6 +1561,8 @@ def run_krt(krt_dir: Path, script: str, staged: Path, out: Path,
     route_diff.py always runs with --via-joint-ends (#529): a pair escaped
     by route_escape starts at its stub tips, not at the dog-bone via inside
     the ball field.
+    With layer_widths the pair's gap sets its impedance, so it also gets
+    --hold-pairs: a later KRT may not trade the gap for a shorter route.
     npth_clearance: the board's min_hole_clearance, passed to the launcher
     (--npth-clearance) so KRT 0.19 keeps tracks that far off NPTH holes,
     not at its flat 0.20 floor; 0 leaves KRT's floor alone.
@@ -1582,6 +1584,8 @@ def run_krt(krt_dir: Path, script: str, staged: Path, out: Path,
         flags += ["--layer-widths", str(wpath)]
     if script == "route_diff.py":
         flags.append("--via-joint-ends")
+        if layer_widths:
+            flags.append("--hold-pairs")
     launch = [sys.executable, str(SCRIPTS / "lib" / "krt_launch.py"), *flags,
               script]
     args = [*launch, str(staged), "--output", str(out),

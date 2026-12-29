@@ -2,6 +2,7 @@
 
   cd <krt plugins>
   python krt_launch.py [--layer-widths W.json] [--via-joint-ends]
+                       [--hold-pairs]
                        [--hole-to-hole MM] [--npth-clearance MM]
                        [--escape-open O.json] SCRIPT ARGS...
 
@@ -25,6 +26,20 @@
   free end that coincides with an endpoint of the same group on ANOTHER
   layer (a via joint) is not a free end; a group whose only ends are such
   joints keeps KRT's answer.
+
+--hold-pairs: KRT draws a pair coupled, then routes each net again alone and
+  keeps that when it scores shorter (its "#444 seam re-ask"). It refuses one
+  only when P and N no longer run side by side at any distance, so from
+  0.24.5 on a 100 ohm pair on In2 kept 10 of its 45 mm at the wrong gap and
+  read 110 ohm. With this flag a re-ask that leaves a smaller share of the
+  route within HOLD_GAP times the pair's gap is refused too. For pairs whose
+  gap sets their impedance; 0.19.0 has no such step and nothing is patched.
+
+Always on: from 0.25 KRT plans a run's nets together and ends each planned
+  route with a short joint (about 0.05 mm) onto the net's own copper, at the
+  full track width, without asking how near the board edge is. On oasis two
+  0.5 mm joints came 0.252 mm from an edge that asks for 0.3. Such a joint
+  is narrowed to fit; see edge_safe_joints.
 
 --hole-to-hole MM (#552): KRT checks drill hole-to-hole against its own
   constant (routing_defaults.HOLE_TO_HOLE_CLEARANCE, JLC's 0.20 via-to-via
@@ -174,6 +189,108 @@ def _patch_layer_widths(widths: dict) -> None:
         return clamp(self, net_id, layer, widths.get(layer, width), *a, **kw)
 
     rules.clamp_track_width = clamp_w
+
+
+HOLD_GAP = 1.2      # --hold-pairs: at most this many pair gaps is still held
+
+
+def hold_pair_gap(orig, coupling):
+    """Wrap KRT's seam_splits_pair(base, cand, p, n, config), which returns
+    None to accept a re-ask and (base share, candidate share) to refuse it."""
+    def share(segs, p, n, gap):
+        side = [[s for s in segs if s.net_id == i] for i in (p, n)]
+        length = max(sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
+                         for s in t) for t in side)
+        if length <= 0:
+            return 0.0
+        c = coupling(None, p, n, None, gap * HOLD_GAP, p_tracks=side[0],
+                     n_tracks=side[1], obstruction=False)
+        return min(1.0, c["coupled_mm"] / length)
+
+    def seam_splits_pair(base_segs, cand_segs, p, n, config):
+        split = orig(base_segs, cand_segs, p, n, config)
+        if split:
+            return split
+        was, now = (share(s, p, n, config.diff_pair_gap)
+                    for s in (base_segs, cand_segs))
+        return (was, now) if now < was - 0.01 else None
+    seam_splits_pair.__wrapped__ = orig
+    return seam_splits_pair
+
+
+def _patch_hold_pairs() -> None:
+    try:
+        import diff_pair_routing
+        from net_queries import diff_pair_coupling
+    except ImportError:
+        return
+    orig = getattr(diff_pair_routing, "seam_splits_pair", None)
+    if orig is not None:
+        diff_pair_routing.seam_splits_pair = hold_pair_gap(
+            orig, diff_pair_coupling)
+
+
+def edge_safe_joints(route_results, idle_joints, rings_of, edge_distance,
+                     least):
+    """Wrap plan_together's _idle_joints(pcb, config, small) and
+    route_results(config, routes, small, joints): a planned route's joint is
+    narrowed to what the board edge leaves it, down to the net's own minimum
+    or the fab's `least`; with less room than that it stays as it was and DRC
+    reports it. Only pieces as short as a joint are looked at: the planner
+    checks its longer runs against the edge itself."""
+    def _idle_joints(pcb, config, *a, **kw):
+        joints = idle_joints(pcb, config, *a, **kw)
+
+        def with_edges(nid):
+            return joints(nid)
+        with_edges.edge_rings = rings_of(pcb)
+        with_edges.least = least(pcb)
+        return with_edges
+
+    def patched(config, routes, *a, **kw):
+        out = route_results(config, routes, *a, **kw)
+        joints = kw.get("joints", a[1] if len(a) > 1 else None)
+        rings = getattr(joints, "edge_rings", None)
+        if not rings:
+            return out
+        keep = config.board_edge_clearance or config.clearance
+        floor_of = getattr(config, "neck_floor", None)
+        for res in out.values():
+            for s in res["new_segments"]:
+                ends = s.start_x, s.start_y, s.end_x, s.end_y
+                if math.dist(ends[:2], ends[2:]) > 2 * config.grid_step:
+                    continue
+                room = 2 * (edge_distance(*ends, rings) - keep - 0.001)
+                if room >= s.width or room < joints.least:
+                    continue
+                room = (floor_of(s.net_id, s.layer, room, s) if floor_of
+                        else config.rule_width_bounds(s.net_id, s.layer, room))
+                if edge_distance(*ends, rings) - room / 2 >= keep \
+                        and room < s.width:
+                    print(f"  hwde: joint of net {s.net_id} {s.width:g} -> "
+                          f"{room:.4f} mm wide, the board edge is that close")
+                    s.width = room
+        return out
+    patched.__wrapped__ = route_results
+    return patched, _idle_joints
+
+
+def _patch_edge_joints() -> None:
+    import importlib.util
+    if importlib.util.find_spec("plan_together") is None:
+        return              # before 0.25: no planner
+    import plan_together as pt
+    from check_drc import _segment_to_rings_distance, board_edge_geometry
+    from fab_tiers import escalation_rungs
+
+    def least(pcb):     # no rungs: the run may not narrow anything
+        rungs = escalation_rungs(len(pcb.board_info.copper_layers) or 2)
+        return min((r["track_width"] for r in rungs or []),
+                   default=math.inf)
+    pt.route_results, pt._idle_joints = edge_safe_joints(
+        pt.route_results, pt._idle_joints,
+        lambda pcb: board_edge_geometry(pcb.board_info, rect_ring=True)[0],
+        _segment_to_rings_distance, least)
 
 
 def _patch_free_ends() -> None:
@@ -493,6 +610,7 @@ def _patch_net_tie_copper() -> None:
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
     widths, joints, h2h, npth, opened = None, False, None, None, None
+    hold = False
     while argv and argv[0].startswith("--"):
         flag = argv.pop(0)
         if flag == "--layer-widths":
@@ -500,6 +618,8 @@ def main(argv: list[str] | None = None) -> None:
                 widths = {str(k): float(v) for k, v in json.load(fh).items()}
         elif flag == "--via-joint-ends":
             joints = True
+        elif flag == "--hold-pairs":
+            hold = True
         elif flag == "--hole-to-hole":
             h2h = float(argv.pop(0))
         elif flag == "--npth-clearance":
@@ -526,6 +646,10 @@ def main(argv: list[str] | None = None) -> None:
     if opened:
         _patch_escape_open(opened)
     _patch_net_tie_copper()
+    # last: these import KRT's router, which reads the constants
+    _patch_edge_joints()
+    if hold:
+        _patch_hold_pairs()
     sys.argv = [script, *argv]
     runpy.run_path(script, run_name="__main__")
 
