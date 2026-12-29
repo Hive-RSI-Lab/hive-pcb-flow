@@ -104,8 +104,9 @@ takes its teardrops in a peel after the refill narrows its joins there,
 the track laid again (#1320), and does not grow (it is on the board).
 After the last refill, the check reads
 the drops round the repair area (lib/teardroplib.py, modelled on KiCad
-10.0.6) and fails the run when, on a layer, fewer tracks into a via have a
-drop than had one on the via it is judged by, as far as the tracks into it
+10.0.9; a track through a via counts as two into it, one each side) and
+fails the run when, on a layer, fewer tracks into a via have a drop than
+had one on the via it is judged by, as far as the tracks into it
 now allow: a new via by the via it took its teardrops from, a via on both
 boards in the area with teardrops on by itself before (a layer in its own
 net's pour counts). It names each track left without one and why: too wide
@@ -913,8 +914,8 @@ def _td_params(p: dict | None) -> dict | None:
     """A via's teardroplib.params_of as add_via's teardrops (#1138); None
     when its teardrops are off. A value route_edit would refuse (negative,
     not a number) is left out, so the default stands for it; a zero is
-    copied as it is (KiCad 10.0.6: max_length 0 sets no cap, max_width 0
-    makes no drop; the 10.0 branch reads max_width 0 as no limit)."""
+    copied as it is (max_length 0 and max_width 0 set no limit; KiCad
+    before 10.0.7 made no drop under max_width 0)."""
     if not p or not p.get("enabled"):
         return None
     out = {}

@@ -1986,7 +1986,10 @@ def connector_rules(constraints: dict, bg) -> list[Rule]:
         connkeep.RULE, "disallow track via zone",
         condition=" && ".join(
             [f"A.intersectsArea('{connkeep.GROUND}*')"]
-            + [f"A.NetName != '{n}'" for n in nets]),
+            + [f"A.NetName != '{n}'" for n in nets]
+            # KiCad 10.0.9 holds `zone` to rule areas too, and these overlap
+            # one another: a pour has a net, a rule area has none
+            + ["(A.Type != 'Zone' || A.NetName != '')"]),
         comment=f"only ground under {', '.join(refs)}: the areas keepout_gen "
                 "draws from each connector's standard")]
 

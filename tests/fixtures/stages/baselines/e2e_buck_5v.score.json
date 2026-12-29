@@ -22,7 +22,8 @@
    "bom_usd": 2.5485,
    "qty": 10,
    "bom_lines": 10,
-   "unpriced": []
+   "unpriced": [],
+   "unmatched": []
   },
   "checks": [
    {
@@ -72,7 +73,7 @@
     "value": [
      "L1"
     ],
-    "bound": ">= 1 x (?i)[0-9.]+\\s*[un]H\\b"
+    "bound": ">= 1 x (?i)[0-9.]+\\s*[un\u00b5\u03bc]H?\\b"
    },
    {
     "id": "layout:area",
@@ -110,7 +111,8 @@
     "bound": 2.5,
     "qty": 10,
     "priced_lines": 10,
-    "unpriced": []
+    "unpriced": [],
+    "unmatched": []
    }
   ]
  },
@@ -169,7 +171,7 @@
    }
   ],
   "ngspice": true,
-  "kicad_version": "10.0.6"
+  "kicad_version": "10.0.9"
  },
  "penalties": {
   "electrical_shortfall": 0.0,
@@ -188,7 +190,7 @@
   "eebench_equiv": 99.32
  },
  "_baseline": {
-  "created": "2026-09-27",
-  "kicad_version": "10.0.6"
+  "created": "2026-12-28",
+  "kicad_version": "10.0.9"
  }
 }

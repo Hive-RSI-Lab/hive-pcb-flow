@@ -49,7 +49,7 @@
  "metrics_live": {
   "erc_errors": 0,
   "erc_warnings": 0,
-  "kicad_version": "10.0.6",
+  "kicad_version": "10.0.9",
   "netlist_identical": true,
   "netlist_diffs": 0
  },
@@ -68,6 +68,6 @@
  "e2e": null,
  "_baseline": {
   "created": "2026-12-28",
-  "kicad_version": "10.0.6"
+  "kicad_version": "10.0.9"
  }
 }

@@ -22,9 +22,9 @@ sys.path.insert(0, str(SKILL / "scripts" / "lib"))
 import env  # noqa: E402
 import kc  # noqa: E402
 
-HIVE_KICAD = Path("/hive/tools/kicad-10.0.6")
+HIVE_KICAD = Path("/hive/tools/kicad-10.0.9")
 hive = pytest.mark.skipif(not (HIVE_KICAD / "AppRun").exists(),
-                          reason="no Hive KiCad 10.0.6 AppDir here")
+                          reason="no Hive KiCad 10.0.9 AppDir here")
 
 SYM = """(kicad_symbol_lib
 \t(version 20251024)

@@ -174,7 +174,7 @@ def test_a_triangulated_body_underside_is_no_lead(tmp_path):
     assert cmf.fit_model(modelgeom.load(path), Z, ONE, Z, False, CHIP_PADS) == []
 
 
-STOCK = Path("/hive/tools/kicad-10.0.6/share/kicad/3dmodels/"
+STOCK = Path("/hive/tools/kicad-10.0.9/share/kicad/3dmodels/"
              "Resistor_SMD.3dshapes/R_0603_1608Metric.step")
 
 

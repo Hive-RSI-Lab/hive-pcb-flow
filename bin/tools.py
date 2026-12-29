@@ -2,7 +2,7 @@
 """hwde tools: fetch the board tools a Hive without a shared tools folder lacks. No root, nothing outside DIR.
 
     tools.py [DIR]   install into DIR (default $HWDE_HOME/tools or ~/.cache/hwde/tools):
-                       kicad-10.0.6/            KiCad 10.0.6 (official AppImage, unpacked: no FUSE, no root;
+                       kicad-10.0.9/            KiCad 10.0.9 (official AppImage, unpacked: no FUSE, no root;
                                                 its unpack runs with an 8 MB DwarFS cache, not 1.5 GB)
                        freerouting/             freerouting 2.2.4 jar
                        kicad-routing-tools/     KiCadRoutingTools 0.19.0 with its router library
@@ -54,9 +54,9 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-KICAD = "10.0.6"
+KICAD = "10.0.9"
 KICAD_URL = f"https://kicad-downloads.s3.cern.ch/appimage/stable/kicad-{KICAD}-x86_64.AppImage.tar"
-KICAD_SHA = "c05fa6760be64aaf55ff476911ce81272b4efb6241f4d7e2b9fdcdc7efbf5808"
+KICAD_SHA = "3afa0791db860485b4baa4e914d4d0ae335771369d9cc7b234ad3957d0c5fa2b"
 # KiCad's AppImage runtime (uruntime) sizes its DwarFS cache from the whole machine's free memory, not the
 # job's cgroup: up to 1.5 GB, with a worker per CPU thread. On 2026-12-02 (20 threads) the default unpack of
 # KiCad 10.0.6 held about 1.8 GB of anonymous memory for most of its run: it was OOM-killed in a 1500 MB

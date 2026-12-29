@@ -16,7 +16,7 @@ page covers how an agent runs it inside the Hive.
 - Run `pcb-flow check` (`$HIVE_MODULES/hive-hwde/bin/pcb-flow check --quiet`). It must
   exit 0. On first use it builds the module's Python venv in your HOME from
   `requirements.lock`, using the Hive's uv; that takes about 15 s.
-- KiCad 10.0.6, freerouting 2.2.4 and KiCadRoutingTools 0.19.0 (for
+- KiCad 10.0.9, freerouting 2.2.4 and KiCadRoutingTools 0.19.0 (for
   `route_critical` and route_auto's KRT finish) are the Hive's, read-only
   in `/hive/tools` (put there through a warden). Java 25 is the system's.
   `bin/pcb-flow` points the skill at that folder

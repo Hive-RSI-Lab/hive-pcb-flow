@@ -24,7 +24,8 @@
    "bom_usd": 26.4695,
    "qty": 10,
    "bom_lines": 17,
-   "unpriced": []
+   "unpriced": [],
+   "unmatched": []
   },
   "checks": [
    {
@@ -126,7 +127,8 @@
     "bound": 6.0,
     "qty": 10,
     "priced_lines": 17,
-    "unpriced": []
+    "unpriced": [],
+    "unmatched": []
    }
   ]
  },
@@ -155,7 +157,7 @@
    }
   ],
   "ngspice": true,
-  "kicad_version": "10.0.6"
+  "kicad_version": "10.0.9"
  },
  "penalties": {
   "electrical_shortfall": 0.0,
@@ -174,7 +176,7 @@
   "eebench_equiv": 65.0
  },
  "_baseline": {
-  "created": "2026-09-27",
-  "kicad_version": "10.0.6"
+  "created": "2026-12-28",
+  "kicad_version": "10.0.9"
  }
 }
