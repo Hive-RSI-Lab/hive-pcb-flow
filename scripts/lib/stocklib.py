@@ -18,7 +18,8 @@ tests never touch the network):
         canPresaleNumber (what can still be sold: stockCount minus what is
         already promised - negative when oversold), isBuyComponent ("0" = not
         for sale) with noBuyReason, componentAlternativesCode (what JLC's BOM
-        review substitutes), describe.
+        review substitutes), describe, componentProductType (which of JLC's
+        assembly services fits the part: PCBA_TYPE).
   lcsc  GET wmsc.lcsc.com/ftps/wm/product/detail?productCode=<C code>
         - productModel, brandNameEn, stockNumber.
 
@@ -48,6 +49,7 @@ import math
 import re
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 JLC_SEARCH = ("https://jlcpcb.com/api/overseas-pcb-order/v1/shoppingCart/"
               "smtGood/selectSmtComponentList")
@@ -56,6 +58,11 @@ TIMEOUT = 20.0
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like "
       "Gecko) Chrome/124.0 Safari/537.36")
 BLOCKING = ("short", "not_for_sale", "not_found", "mismatch", "unknown")
+# componentProductType, which the part page shows as "PCBA Type". Record and
+# page compared on 2026-12-29: 2 on C2838502 and C92489 ("Standard Only"), 0 on
+# C25804, C165948 and C2040 ("Economic and Standard").
+STANDARD_ONLY = "standard_only"
+PCBA_TYPE = {0: "economic_and_standard", 2: STANDARD_ONLY}
 
 
 class SourceError(Exception):
@@ -149,8 +156,50 @@ def jlc_record(code: str, fetch=http_fetch) -> dict | None:
                 "url": f"https://jlcpcb.com/partdetail/{code.upper()}",
                 "attrition": _int(r.get("lossNumber")) or 0,
                 "least_placed": _int(r.get("leastPatchNumber")) or 0,
+                "pcba": pcba_type(r),
             }
     return None
+
+
+def pcba_type(row: dict):
+    """The PCBA_TYPE of a JLC search row: a number with no name here comes
+    back as it is, a row without the field as None."""
+    kind = row.get("componentProductType")
+    return PCBA_TYPE.get(kind, kind)
+
+
+def _json(path: Path):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def parts_lines(parts_json: Path | None) -> list[dict]:
+    """The entries of a parts.json, [] when there is none to read."""
+    data = _json(parts_json) if parts_json else None
+    items = data.get("parts", data) if isinstance(data, dict) else data
+    return ([e for e in items if isinstance(e, dict)]
+            if isinstance(items, list) else [])
+
+
+def standard_only(parts_json: Path | None, ws: Path | None) -> set[str]:
+    """The LCSC codes JLC fits only as Standard PCBA, from what the board
+    keeps, without asking JLC: its parts.json, then the newest answer in its
+    stock reports (reports/bom_cpl.json, reports/stock_check.json). A code
+    whose record is from before the field was kept is not in the set."""
+    kind = {str(e.get("lcsc") or ""): e["pcba"]
+            for e in parts_lines(parts_json) if e.get("pcba") is not None}
+    rows = []
+    for name in ("bom_cpl.json", "stock_check.json") if ws else ():
+        rep = _json(Path(ws) / "reports" / name)
+        rep = rep.get("stock", rep) if isinstance(rep, dict) else {}
+        rows += rep.get("rows") or [] if isinstance(rep, dict) else []
+    for r in sorted(rows, key=lambda r: str(r.get("checked_at") or "")):
+        got = (r.get("jlc") or {}).get("pcba")
+        if got is not None:
+            kind[str(r.get("lcsc") or "")] = got
+    return {code for code, k in kind.items() if code and k == STANDARD_ONLY}
 
 
 def lcsc_record(code: str, fetch=http_fetch) -> dict | None:

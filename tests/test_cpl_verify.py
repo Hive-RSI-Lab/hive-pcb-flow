@@ -1098,6 +1098,28 @@ def test_both_sides_board_that_is_its_own_panel_passes(tmp_path):
     assert len(v) == 1 and "under 70 mm" in v[0]["msg"]
 
 
+def test_a_standard_only_part_warns_on_one_side_too(tmp_path):
+    def kinds(bg, cpl, only):
+        vios: list = []
+        dfm_check._standard_pcba(bg, cpl, vios, standard_only=only)
+        return vios
+
+    small = _pcba_board(tmp_path, 40, 40)
+    one, two = _layers_csv(tmp_path, "Top", "Top"), {"R1": "C2838502"}
+    v, = kinds(small, one, two)
+    assert (v["kind"], v["severity"], v["refs"]) == (
+        "standard_only_needs_panel", "warning", ["R1"])
+    for word in ("R1 (C2838502)", "Standard PCBA", "0 fiducials", "70 mm"):
+        assert word in v["msg"], word
+    # a part the CPL leaves out is soldered by hand, by whoever builds it
+    assert kinds(small, one, {"J9": "C2838502"}) == []
+    # parts on both sides already ask for the panel: one warning, not two
+    both = _layers_csv(tmp_path, "Top", "Bottom")
+    assert [x["kind"] for x in kinds(small, both, two)] == ["both_sides_needs_panel"]
+    big = _pcba_board(tmp_path, 80, 70, fiducials=3)
+    assert kinds(big, _layers_csv(tmp_path, "Top", "Top"), two) == []
+
+
 @pytest.mark.parametrize("sub", ["panel", "."])
 def test_a_declared_panel_is_accepted(tmp_path, sub):
     """panel.json as eda-crossover's panel generator writes it, under fab/panel

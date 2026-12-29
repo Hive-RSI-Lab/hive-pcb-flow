@@ -20,6 +20,11 @@ within one hour of the quote, and nothing paid can be cancelled or returned
 The row keeps JLC's own answer in `jlc_status` and the distributor's in
 `sourcing`; the ledger still records JLC's stock as failed.
 
+A row JLC fits only as Standard PCBA (`standard_only`, its part page's "PCBA
+Type") doesn't fail either: it makes the whole order Standard PCBA, which
+costs more, and which takes a small board only on a panel (dfm_check
+standard_only_needs_panel, order_quote `spec.standard_only_parts`).
+
 The MPN a row is compared with comes from the workspace's parts data (parts/
 parts.json, parts/<LCSC>.json - distributor_bom.lcsc_index); a passive with
 no MPN is matched by its value in JLC's description.
@@ -200,8 +205,9 @@ def global_sourcing(v: dict, sourcing_fetch, cache=None) -> dict:
 def check_rows(rows: list[dict], boards: int = DEFAULT_BOARDS,
                mpns: dict | None = None, fetch=None,
                jobs: int = 6, sourcing_fetch=None) -> dict:
-    """{status, boards, rows[], blocking[], global_sourcing[], counts{}} for
-    BOM rows (dicts with Comment, LCSC and refs or Designator).
+    """{status, boards, rows[], blocking[], global_sourcing[],
+    standard_only[], counts{}} for BOM rows (dicts with Comment, LCSC and refs
+    or Designator).
 
     sourcing_fetch asks the keyless distributor pages about a row JLC can't
     supply; a live run (no fetch given) asks them live, and a run with an
@@ -245,7 +251,18 @@ def check_rows(rows: list[dict], boards: int = DEFAULT_BOARDS,
                          for v in blocking],
             "global_sourcing": [{"lcsc": v["lcsc"], "mpn": v["mpn"],
                                  "refs": v["refs"], "status": v["status"],
-                                 "why": v["why"]} for v in gs]}
+                                 "why": v["why"]} for v in gs],
+            "standard_only": [{"lcsc": v["lcsc"], "refs": v["refs"],
+                               "model": v["jlc"]["model"]} for v in verdicts
+                              if (v.get("jlc") or {}).get("pcba")
+                              == stocklib.STANDARD_ONLY]}
+
+
+def standard_only_lines(result: dict) -> list[str]:
+    """One line for each part that makes the order Standard PCBA."""
+    return [f"JLC fits {','.join(p['refs'])} {p['lcsc']} ({p['model']}) only "
+            "as Standard PCBA, so the whole order is"
+            for p in result.get("standard_only") or []]
 
 
 def violations(result: dict) -> list[dict]:
@@ -330,6 +347,8 @@ def _finish(res: dict, out: str | None) -> int:
     for b in res.get("global_sourcing") or []:
         print(f"stock_check: GLOBAL SOURCING {','.join(b['refs'])} "
               f"{b['lcsc']} {b['mpn']}: {b['why']}", file=sys.stderr)
+    for line in standard_only_lines(res):
+        print(f"stock_check: {line}", file=sys.stderr)
     return 1 if res["blocking"] else 3 if res.get("global_sourcing") else 0
 
 
