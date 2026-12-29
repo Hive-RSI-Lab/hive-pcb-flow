@@ -559,7 +559,8 @@ def test_run_krt_layer_widths_go_through_the_launcher(tmp_path, monkeypatch):
                layer_widths={"F.Cu": 0.1, "In2.Cu": 0.0889})
     a = seen["args"]
     assert a[1].endswith("krt_launch.py") and a[2] == "--layer-widths"
-    assert a[4:6] == ["--via-joint-ends", "route_diff.py"]
+    # the pair's gap sets its impedance, so a re-ask may not trade it away
+    assert a[4:7] == ["--via-joint-ends", "--hold-pairs", "route_diff.py"]
     assert json.loads(Path(a[3]).read_text()) == {"F.Cu": 0.1, "In2.Cu": 0.0889}
     rc.run_krt(tmp_path, "route_diff.py", tmp_path / "b.kicad_pcb", out, [],
                rc.KICAD_DEFAULTS, tmp_path / "fab.txt", 0.05, 60)
@@ -697,6 +698,73 @@ def test_launcher_widths_hand_on_krt_clamp_keywords(tmp_path):
                          "--layer-widths", str(w), "route_x.py"], cwd=tmp_path,
                         capture_output=True, text=True, check=True)
     assert json.loads(cp.stdout) == [[0.1194, True], [0.1194, False]]
+
+
+def test_launcher_hold_pairs_refuses_a_reask_that_leaves_the_gap(tmp_path):
+    """KRT's seam re-ask swaps a coupled pair for two single routes when that
+    is shorter, and only asks that they run side by side at any distance.
+    --hold-pairs refuses one that leaves the pair's gap, keeps KRT's own
+    refusals, and lets a re-ask at the gap through."""
+    import subprocess
+    (tmp_path / "net_queries.py").write_text(
+        "def diff_pair_coupling(pcb, p, n, gap_min=None, gap_max=None, *,\n"
+        "                       p_tracks, n_tracks, obstruction=True):\n"
+        "    return {'coupled_mm': sum(\n"
+        "        a.end_x - a.start_x for a, b in zip(p_tracks, n_tracks)\n"
+        "        if abs(a.start_y - b.start_y) - 0.1 <= gap_max)}\n",
+        encoding="utf-8")
+    (tmp_path / "diff_pair_routing.py").write_text(
+        "def seam_splits_pair(base, cand, p, n, config):\n"
+        "    return (1.0, 0.0) if not cand else None\n", encoding="utf-8")
+    (tmp_path / "route_x.py").write_text(
+        "import json\nfrom types import SimpleNamespace as N\n"
+        "import diff_pair_routing as d\n"
+        "def pair(gap):\n"
+        "    return [N(net_id=i, start_x=0.0, end_x=10.0, start_y=y, end_y=y)\n"
+        "            for i, y in ((1, 0.0), (2, 0.1 + gap))]\n"
+        "c = N(diff_pair_gap=0.15)\n"
+        "print(json.dumps([d.seam_splits_pair(pair(0.15), k, 1, 2, c)\n"
+        "                  for k in (pair(0.41), pair(0.15), [])]))\n",
+        encoding="utf-8")
+
+    def run(*flags):
+        cp = subprocess.run(
+            [sys.executable, str(SCRIPTS / "lib" / "krt_launch.py"), *flags,
+             "route_x.py"], cwd=tmp_path, capture_output=True, text=True,
+            check=True)
+        return json.loads(cp.stdout)
+    assert run() == [None, None, [1.0, 0.0]]
+    assert run("--hold-pairs") == [[1.0, 0.0], None, [1.0, 0.0]]
+
+
+def _edge_joint(monkeypatch, least=0.1, floor=0.0, length=0.05, off=0.5):
+    """The width a 0.5 mm joint `off` mm from the board edge comes back at."""
+    from types import SimpleNamespace as N
+    monkeypatch.syspath_prepend(str(SCRIPTS / "lib"))
+    import krt_launch
+    seg = N(net_id=1, layer="F.Cu", width=0.5, start_x=0.0, start_y=off,
+            end_x=length, end_y=off)
+    results, joints = krt_launch.edge_safe_joints(
+        lambda config, routes, small=None, joints=None:
+            {1: {"new_segments": [seg]}},
+        lambda pcb, config, small=None: lambda nid: None,
+        lambda pcb: [[(0, 0), (9, 0), (9, 9)]],
+        lambda x1, y1, x2, y2, rings: min(y1, y2), lambda pcb: least)
+    config = N(board_edge_clearance=0.3, clearance=0.1, grid_step=0.05,
+               neck_floor=lambda net, layer, w, s: max(w, floor))
+    results(config, {}, None, joints(None, config))
+    return seg.width
+
+
+def test_launcher_narrows_a_planned_joint_at_the_board_edge(monkeypatch):
+    """KRT 0.25 plans routes together and drew their joints at full width
+    beside the board edge (oasis: 0.252 mm where 0.3 is asked)."""
+    assert _edge_joint(monkeypatch) == pytest.approx(0.398)
+    assert _edge_joint(monkeypatch, off=0.6) == 0.5         # fits already
+    assert _edge_joint(monkeypatch, length=1.0) == 0.5      # not a joint
+    # no width that is allowed fits: drawn as asked, for DRC to report
+    assert _edge_joint(monkeypatch, least=0.45) == 0.5
+    assert _edge_joint(monkeypatch, floor=0.45) == 0.5
 
 
 def test_launcher_stops_on_krt_with_inline_clamp(tmp_path):
