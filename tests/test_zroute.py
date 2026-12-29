@@ -669,6 +669,35 @@ def test_launcher_widths_win_in_krt_024s_per_net_map(tmp_path):
     assert json.loads(cp.stdout) == [want, want]
 
 
+def test_launcher_widths_hand_on_krt_clamp_keywords(tmp_path):
+    """Later KRTs call clamp_track_width with diff_pair=True for a pair's
+    nets. A hook that refused the keyword lost W's whole map, and KRT only
+    warned: the keyword reaches KRT's own clamp and W's width still wins."""
+    import subprocess
+    (tmp_path / "routing_config.py").write_text(
+        "from dataclasses import dataclass, field\n"
+        "@dataclass\nclass GridRouteConfig:\n"
+        "    track_width: float = 0.2\n"
+        "    layer_widths: dict = field(default_factory=dict)\n",
+        encoding="utf-8")
+    (tmp_path / "design_rules.py").write_text(
+        "class DesignRules:\n"
+        "    def clamp_track_width(self, net_id, layer, width, diff_pair=False):\n"
+        "        return [width, diff_pair]\n",
+        encoding="utf-8")
+    (tmp_path / "route_x.py").write_text(
+        "import json\nfrom design_rules import DesignRules\n"
+        "dr = DesignRules()\n"
+        "print(json.dumps([dr.clamp_track_width(7, 'In2.Cu', 0.1313, diff_pair=True),\n"
+        "                  dr.clamp_track_width(7, 'In2.Cu', 0.1313)]))\n",
+        encoding="utf-8")
+    w = tmp_path / "w.json"
+    w.write_text('{"In2.Cu": 0.1194}', encoding="utf-8")
+    cp = subprocess.run([sys.executable, str(SCRIPTS / "lib" / "krt_launch.py"),
+                         "--layer-widths", str(w), "route_x.py"], cwd=tmp_path,
+                        capture_output=True, text=True, check=True)
+    assert json.loads(cp.stdout) == [[0.1194, True], [0.1194, False]]
+
 
 def test_launcher_stops_on_krt_with_inline_clamp(tmp_path):
     """KRT 0.24.1/0.24.2 build net_layer_widths with the clamp inline in
