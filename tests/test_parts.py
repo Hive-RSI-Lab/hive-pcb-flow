@@ -2902,6 +2902,7 @@ def test_search_stock_is_what_jlc_can_sell(tmp_path, capsys, monkeypatch):
                 "stockCount": listed, "canPresaleNumber": can_sell,
                 "isBuyComponent": buy,
                 "noBuyReason": None if buy == "1" else "no longer made",
+                **({"componentProductType": 2} if code == "C1" else {}),
                 "componentPrices": [{"startNumber": 1, "productPrice": 0.01}]}
 
     rows = [row("C1", 2230, -372), row("C2", 500, 300),
@@ -2915,6 +2916,9 @@ def test_search_stock_is_what_jlc_can_sell(tmp_path, capsys, monkeypatch):
     assert {c: r["stock"] for c, r in got.items()} == {"C1": 0, "C2": 300, "C3": 0}
     assert got["C1"]["stock_listed"] == 2230
     assert got["C3"]["not_for_sale"] == "no longer made"
+    # a part JLC fits only as Standard PCBA says so, the others say nothing
+    assert {c: r.get("pcba") for c, r in got.items()} == {
+        "C1": "standard_only", "C2": None, "C3": None}
     code, payload = run_main(
         parts_search, ["--category", "X"], tmp_path, capsys)
     assert [r["lcsc"] for r in payload["results"]] == ["C2"]

@@ -106,7 +106,10 @@ connector's voltage rating from them, and a line without them leaves the
 part unrated. Where a datasheet states a least value for the part (a
 regulator's "at least 1 uF"), add `"value_min": "1uF"` and name the source in
 `role`: check_ratings holds the value less its tolerance to it, so pick one
-that clears it. One entry per DISTINCT part, not per refdes. Refdes don't
+that clears it. Keep `pcba` too: `standard_only` puts the whole order on JLC's
+Standard PCBA, which costs more and takes a board under 70 x 70 mm only on a
+panel, so pick such a part when no other does the job, and say so in `role`.
+One entry per DISTINCT part, not per refdes. Refdes don't
 exist yet at P3 and you don't write them: the library pull puts each
 part's `LCSC Part` field on its symbol and footprint, and bom_cpl maps
 refs to parts from the board.

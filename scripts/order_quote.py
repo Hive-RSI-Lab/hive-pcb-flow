@@ -26,6 +26,10 @@ A board with placed parts on both sides is priced as Standard PCBA too
 JLC's Economic PCBA solders one side only. A bottom part parts.json doesn't
 have placed (dnp, hand_install) leaves the board one-sided.
 
+So is a board with a placed part JLC fits only as Standard PCBA
+(`spec.standard_only_parts`, its LCSC codes), by the answer the board keeps:
+parts.json's `pcba`, or its stock report (stocklib.standard_only).
+
 Vias under JLC's free size add the via-size option the order will need
 (`pcb.via_tier`, `spec.via_tier`). --via-fill none,epoxy prices POFV as a
 separate row; on a layer count the fab has stopped selling it on, the price
@@ -72,7 +76,9 @@ import castellation  # noqa: E402
 import check_mounting  # noqa: E402
 import fabmaterial  # noqa: E402
 import geom  # noqa: E402
+import ledgerlib  # noqa: E402
 import safelib  # noqa: E402
+import stocklib  # noqa: E402
 
 PRICING = SCRIPTS.parent / "reference" / "jlc_pricing.yaml"
 
@@ -457,6 +463,18 @@ def _both_sides(bg, parts_json: Path | None) -> bool:
                 and PANEL_REF.sub("", p["ref"]) not in unplaced}) == 2
 
 
+def _standard_only(pcb: Path, parts_json: Path | None, bg) -> list[str]:
+    """The LCSC codes among the placed parts that JLC fits only as Standard
+    PCBA. A code only the board has counts too: components_cost names it."""
+    codes = stocklib.standard_only(parts_json, ledgerlib.workspace_of(pcb))
+    if not codes:
+        return []
+    lines = stocklib.parts_lines(parts_json)
+    listed = {str(e.get("lcsc")) for e in lines}
+    placed = {str(e.get("lcsc")) for e in lines if _line_assembled(e)}
+    return sorted(codes & (placed | (set(_board_pieces(bg)) - listed)))
+
+
 def _assembly_counts(pcb: Path,
                      parts_json: Path | None) -> tuple[int, int, int, str]:
     """(n_parts, n_joints, n_extended, n_extended_source) from the board's
@@ -621,7 +639,8 @@ def run(pcb: Path, qtys: list[int], finishes: list[str], colors: list[str],
     via_fills = via_fills or ["none"]
     # Standard PCBA prices are JLC's: another vendor's table has no such row
     both_sides = bool(assembly) and _both_sides(bg, parts_json)
-    standard = bool(assembly and (n_cast or both_sides)
+    std_only = _standard_only(pcb, parts_json, bg) if assembly else []
+    standard = bool(assembly and (n_cast or both_sides or std_only)
                     and pricing.get("assembly_standard"))
     # the board's laminate decides the product line and the options it
     # has: a RO4350B board is ENIG + green only, at JLC's HF prices
@@ -752,6 +771,8 @@ def run(pcb: Path, qtys: list[int], finishes: list[str], colors: list[str],
     if both_sides:
         # only when it is, for the same reason
         spec["both_sides"] = True
+    if standard and std_only:
+        spec["standard_only_parts"] = std_only
     if standard or (assembly and n_cast):
         spec["pcba"] = castellation.needs_standard_pcba(w, h)
     if n_fingers:

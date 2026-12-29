@@ -1355,6 +1355,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"bom_cpl: JLC cannot place {','.join(b['refs'])} "
               f"{b['lcsc']} as ordered [{b['status']}]: {b['why']}",
               file=sys.stderr)
+    import stock_check
+    for line in stock_check.standard_only_lines(rep["stock"]):
+        print(f"bom_cpl: {line}", file=sys.stderr)
     for w in rep["warnings"]:
         print(f"bom_cpl: warning [{w['kind']}] {w['message']}",
               file=sys.stderr)

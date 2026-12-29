@@ -137,6 +137,8 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
    warning `cpl_no_silk_mark`, because JLC emails to confirm: report it.
    `both_sides_needs_panel` warns that parts on both sides need Standard PCBA's
    rails, fiducials and 70 x 70 mm, on the board or on a panel.
+   `standard_only_needs_panel` warns of the same for a part JLC fits only as
+   Standard PCBA.
    A wrong part (`cpl_rotation`), a part with no model or no fit
    (`cpl_no_model`), parts whose model fetch failed (one
    `cpl_fetch_failed` for the run, with the reason - rerun later, it is not

@@ -178,3 +178,55 @@ def test_a_panels_copies_count_once_per_board(tmp_path):
     assert rep["matrix"][0]["components"]["total"] == pytest.approx(2 * 6 * 0.1)
     import geom
     assert order_quote._board_pieces(geom.load_board(pcb)) == {"C9": 2}
+
+
+def test_a_part_jlc_fits_only_as_standard_pcba_makes_the_board_standard(tmp_path):
+    pcb = coded(tmp_path, {"C1": ("C9", ""), "C2": ("C9", ""), "J1": ("C6", "")})
+    pcb.write_text(pcb.read_text().replace('"B.', '"F.'))        # one side only
+    cap = {"lcsc": "C9", "price": 0.1, "refdes": ["C1", "C2"]}
+    jack = {"lcsc": "C6", "price": 1.0, "refdes": ["J1"]}
+    rep = quote(pcb, lines(tmp_path, cap, jack))
+    assert "pcba" not in rep["spec"] and "standard_only_parts" not in rep["spec"]
+    rep = quote(pcb, lines(tmp_path, cap, {**jack, "pcba": "standard_only"}))
+    asm = rep["matrix"][0]["assembly"]
+    assert rep["spec"]["standard_only_parts"] == ["C6"] and "both_sides" not in rep["spec"]
+    assert (asm["service"], asm["setup"]) == ("standard", STD["setup_fee"])
+    # a part you solder yourself leaves the board on Economic
+    rep = quote(pcb, lines(tmp_path, cap, {**jack, "pcba": "standard_only", "assembly_class": "hand_install"}))
+    assert "pcba" not in rep["spec"] and "standard_only_parts" not in rep["spec"]
+
+
+def test_a_standard_only_answer_in_the_stock_report_counts(tmp_path):
+    """The code is on the board and on no line of parts.json; the lines have no refs."""
+    (tmp_path / "state.json").write_text("{}")
+    for d in ("kicad", "reports"):
+        (tmp_path / d).mkdir()
+    pcb = coded(tmp_path / "kicad", {"C1": ("C9", ""), "J1": ("C6", ""), "C2": ("C9", "")})
+    (tmp_path / "reports" / "stock_check.json").write_text(json.dumps({"rows": [
+        {"lcsc": c, "checked_at": "2026-12-29", "jlc": {"pcba": "standard_only"}} for c in ("C6", "C5")]}))
+    rep = quote(pcb, lines(tmp_path, {"lcsc": "C9", "price": 0.1}))
+    assert rep["spec"]["standard_only_parts"] == ["C6"]      # C5 is on no footprint
+    rep = quote(pcb, lines(tmp_path, {"lcsc": "C9", "price": 0.1}, {"lcsc": "C6", "price": 1.0}))
+    assert rep["spec"]["standard_only_parts"] == ["C6"]
+
+
+@pytest.mark.parametrize("size, panel", [((60, 60), True), ((80, 80), False)])
+def test_the_order_says_to_pick_standard_and_why(tmp_path, size, panel):
+    import order_submit
+    pcb = board(tmp_path, size=size)
+    pj = parts(tmp_path)
+    pj.write_text(pj.read_text().replace('"basic"', '"pcba": "standard_only", "basic"', 1))
+    f, fab = tmp_path / "q.json", tmp_path / "fab"
+    fab.mkdir()
+    f.write_text(json.dumps(quote(pcb, pj)))
+    steps = order_submit.run(pcb, fab, quote=f)["human_steps"]
+    step, = [s for s in steps if s.startswith("PCBA TYPE:")]
+    assert "'Standard'" in step and "parts on both sides" in step and "C0" in step
+    assert ("panel" in step) is panel
+    assert steps[-1].startswith("Review, then pay.")
+    # back on Economic, the step of the earlier run goes too
+    plain = board(tmp_path, back=(), front=("C1", "C2", "U1"), size=size)
+    f.write_text(json.dumps(quote(plain, parts(tmp_path))))
+    man = order_submit.run(plain, fab, quote=f)
+    order_submit._merge_prior_api(man, {"human_steps": steps})
+    assert not [s for s in man["human_steps"] if s.startswith("PCBA TYPE:")]

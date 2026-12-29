@@ -29,7 +29,8 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
    EVERY figure is `estimated: true` (transcribed headline prices, not a
    quote); the payload carries the authoritative quote URL - always present
    it alongside. Pass `--parts`: placed parts on both sides (`spec.both_sides`)
-   make it Standard PCBA, about twice the Economic price on a small order. If
+   or a part JLC fits no other way (`spec.standard_only_parts`) make it Standard
+   PCBA, about twice the Economic price on a small order. If
    requirements.md section 6 states a cost per board, pass it as `--target` with
    `--qty` at the build quantity, and give each `cost_over_target` warning to the
    person before they pay. Where the stated cost leaves the assembly out, read

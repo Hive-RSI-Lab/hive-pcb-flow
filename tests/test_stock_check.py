@@ -252,6 +252,60 @@ def test_check_rows_quantity_is_refs_times_boards():
     assert kinds == ["bom_stock_short"]
 
 
+# What JLC's search sent on 2026-12-29 for C2838502 and for C25804
+STD_ONLY = {"componentProductType": 2}
+EITHER = {"componentProductType": 0}
+
+
+def test_a_part_jlc_fits_only_as_standard_pcba_is_named_not_failed(monkeypatch):
+    monkeypatch.setitem(JLC, "C474881", {**JLC["C474881"], **STD_ONLY})
+    monkeypatch.setitem(JLC, "C1525", {**JLC["C1525"], **EITHER})
+    res = stock_check.check_rows(
+        [{"Comment": "100nF", "Designator": "C1", "LCSC": "C1525"},
+         {"Comment": "KF301-5.0-2P", "Designator": "J1,J2", "LCSC": "C474881"},
+         {"Comment": "10k", "Designator": "R1", "LCSC": "C25744"}],
+        fetch=fake_fetch(), jobs=1)
+    assert res["status"] == "pass" and res["blocking"] == []
+    assert [r["jlc"]["pcba"] for r in res["rows"]] == [
+        "economic_and_standard", "standard_only", None]
+    assert res["standard_only"] == [
+        {"lcsc": "C474881", "refs": ["J1", "J2"], "model": "KF301-5.0-2P"}]
+    line, = stock_check.standard_only_lines(res)
+    assert "J1,J2 C474881" in line and "Standard PCBA" in line
+
+
+def test_a_pcba_type_without_a_name_keeps_its_number():
+    assert stocklib.pcba_type({"componentProductType": 5}) == 5
+    assert stocklib.pcba_type({}) is None
+
+
+def test_standard_only_is_read_from_what_the_board_keeps(tmp_path):
+    pj = tmp_path / "parts" / "parts.json"
+    (tmp_path / "reports").mkdir()
+    pj.parent.mkdir()
+
+    def report(name, *rows):
+        (tmp_path / "reports" / name).write_text(json.dumps(
+            {"rows": [{"lcsc": c, "checked_at": at, "jlc": {"pcba": kind}}
+                      for c, at, kind in rows]}))
+
+    assert stocklib.standard_only(None, None) == set()
+    assert stocklib.standard_only(pj, tmp_path) == set()     # neither is there
+    pj.write_text(json.dumps({"parts": [
+        {"lcsc": "C1", "pcba": "standard_only"}, {"lcsc": "C2"}]}))
+    assert stocklib.standard_only(pj, None) == {"C1"}
+    # the later answer counts, whichever report has it
+    report("stock_check.json", ("C2", "2026-12-29T10:00", "standard_only"),
+           ("C3", "2026-12-28T10:00", "standard_only"))
+    report("bom_cpl.json", ("C3", "2026-12-29T10:00", "economic_and_standard"))
+    assert stocklib.standard_only(pj, tmp_path) == {"C1", "C2"}
+    # a report from before the field was kept takes nothing away
+    report("stock_check.json", ("C1", "2026-12-30T10:00", None))
+    assert stocklib.standard_only(pj, tmp_path) == {"C1"}
+    pj.write_text("not json")
+    assert stocklib.standard_only(pj, tmp_path) == set()
+
+
 FINDCHIPS = (Path(__file__).resolve().parent / "fixtures" / "keyless_stock"
              / "findchips.html").read_text(encoding="utf-8")
 
@@ -392,6 +446,16 @@ def test_bom_cpl_fails_a_row_jlc_will_not_place(tmp_path):
     assert [(x["kind"], x["refs"]) for x in v] == \
         [("bom_stock_not_for_sale", ["U8"])]
     assert rep["stock"]["rows"][0]["need"] == 5   # build_qty boards
+
+
+def test_the_board_check_finds_the_refs_of_a_standard_only_part(tmp_path):
+    import dfm_check
+    rep = _bom_cpl(tmp_path)
+    pj, pcb = tmp_path / "parts.json", tmp_path / "s.kicad_pcb"
+    assert dfm_check._standard_only_refs(pcb, pj, rep) == {}
+    pj.write_text(json.dumps([{"lcsc": "C84681", "pcba": "standard_only"}]))
+    assert dfm_check._standard_only_refs(pcb, pj, rep) == {"U8": "C84681"}
+    assert dfm_check._standard_only_refs(pcb, pj, None) == {}
 
 
 def test_bom_cpl_offline_says_stock_was_not_checked(tmp_path):

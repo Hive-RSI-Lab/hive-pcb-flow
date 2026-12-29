@@ -77,6 +77,9 @@ def test_the_order_tells_the_person_to_ask_for_them(card, tmp_path):
     assert len(step) == 1 and "bevel" in step[0] and "ENIG" in step[0]
     plain = _order(PLAIN, tmp_path, PLAIN)
     assert not any("GOLD FINGER" in s for s in plain["human_steps"])
+    # the step of an earlier run goes, whatever count it gave
+    order_submit._merge_prior_api(plain, {"human_steps": step})
+    assert not any("GOLD FINGER" in s for s in plain["human_steps"])
 
 
 def test_a_quote_without_the_fingers_is_not_order_ready(card, tmp_path):

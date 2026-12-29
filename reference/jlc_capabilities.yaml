@@ -120,7 +120,9 @@ board:
 # rails and fiducials "Necessary", single PCB or panel at least 70 x 70 mm.
 # The same page gives Economic as "Single sided placement", so parts on both
 # sides are held to this block too (dfm_check both_sides_needs_panel, read
-# 2026-11-02). The page gives no rail width or fiducial count: 5 mm and 3 are
+# 2026-11-02), and so is a part whose page says "PCBA Type: Standard Only"
+# (stocklib.PCBA_TYPE, dfm_check standard_only_needs_panel, 2026-12-29).
+# The page gives no rail width or fiducial count: 5 mm and 3 are
 # what eda-crossover's panel generator built to, from pcb-capabilities' "Mouse
 # bites Panel", and a warning at most.
 castellated_assembly:
