@@ -90,6 +90,59 @@ def test_mpirun_starts_in_a_loopback_only_network(tmp_path, monkeypatch, capsys,
     assert capsys.readouterr().err.count("use one process") == (0 if allowed else 1)
 
 
+def _own_palace(d: Path) -> Path:
+    for f in (solvers.OWN_WRAPPER, solvers.OWN_PALACE):
+        (d / f).parent.mkdir(parents=True, exist_ok=True)
+        (d / f).write_text("#!/bin/sh\necho Palace version: v9.9.9\n")
+        (d / f).chmod(0o755)
+    return d
+
+
+def test_a_build_apart_from_the_image_runs_with_its_own_mpirun(tmp_path, monkeypatch):
+    own = _own_palace(tmp_path / "own")
+    t = _fake_tree(tmp_path)
+    monkeypatch.setenv("HWDE_EDA_TOOLCHAIN", str(t))
+    monkeypatch.setenv("HIVE_TOOL_PALACE", str(own))
+    monkeypatch.setenv("OMPI_MCA_btl", "self,vader")      # the image's Open MPI 4 name
+    wrap, exe = str(own / "palace-h2"), str(own / "bin/palace-x86_64.bin")
+    argv, env = solvers.command("palace", ["c.json"])
+    assert argv == [wrap, "--exec", exe, "c.json"]
+    assert not [k for k in env if k.startswith(("OMPI_MCA_", "OPAL_"))]
+    assert solvers.version("palace") == "v9.9.9"
+    assert solvers.command("openems", [])[0][0] == str(t / "lib64/ld-linux-x86-64.so.2")   # only Palace moves
+    monkeypatch.setattr(solvers, "own_net", lambda: ("bwrap", "--"))
+    argv, env = solvers.mpi_command("palace", ["c.json"], 3)
+    # mpirun is what the wrapper turns into, so a kill of own_net() reaches it
+    assert argv[:7] == ["bwrap", "--", wrap, "--exec", "mpirun", "-n", "3"] and argv[-2:] == [exe, "c.json"]
+    assert env["OMP_NUM_THREADS"] == "1"
+    monkeypatch.setattr(solvers, "own_net", lambda: ())
+    assert solvers.mpi_command("palace", ["c.json"], 3) == solvers.command("palace", ["c.json"])
+
+
+def test_our_own_palace_is_the_default_where_it_is_installed(tmp_path, monkeypatch):
+    for v in ("HIVE_TOOL_PALACE", *solvers.ENV_VARS):
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv("HIVE_TOOL_VERSIONS", str(tmp_path))
+    t = _fake_tree(tmp_path)
+    monkeypatch.setattr(solvers, "SEARCH", [str(t)])
+    assert solvers.own_build("palace") is None               # not installed: the image's
+    own = _own_palace(tmp_path / "palace" / solvers.PALACE_VER)
+    assert solvers.tool_path("palace") == own / solvers.OWN_PALACE
+    assert solvers.own_build("openems") is None
+    assert solvers.own_build("palace", t) is None            # a named tree brings its own
+    monkeypatch.setenv("HIVE_TOOL_PALACE", "image")
+    assert solvers.own_build("palace") is None
+    monkeypatch.delenv("HIVE_TOOL_PALACE")
+    monkeypatch.setenv(solvers.ENV_VARS[0], str(t))
+    assert solvers.own_build("palace") is None
+
+
+def test_a_missing_build_apart_from_the_image_is_an_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("HIVE_TOOL_PALACE", str(tmp_path))
+    with pytest.raises(solvers.SolverError, match="no program palace-h2"):
+        solvers.command("palace", ["c.json"])
+
+
 @pytest.mark.parametrize("net, limit", [(("bwrap",), 100), ((), 400)])
 def test_one_rank_gets_the_time_of_the_ranks_it_replaces(tmp_path, monkeypatch, net, limit):
     seen = {}

@@ -4,14 +4,18 @@ pcb-flow's simulators beyond the KiCad-bundled ngspice that `sim_run` and
 `sim_board` drive. They come from the Hive's read-only IIC-OSIC-TOOLS tree
 (`/opt/eda-toolchain/iic-osic-tools-*`, the chip-flow module's toolchain);
 `scripts/lib/solvers.py` finds it (or `HWDE_EDA_TOOLCHAIN`) and runs each
-binary through the image's own loader. Nothing is installed.
+binary through the image's own loader. Nothing is installed, with one exception:
+where our own build of Palace 0.20.0 is in `~/tools/versions/palace/0.20.0`
+(`solvers.PALACE_VER`), that one runs, and the tree's Palace is the fallback.
+`HIVE_TOOL_PALACE=image` picks the tree's, a folder picks that build, and a tree
+named in `HWDE_EDA_TOOLCHAIN` brings its own.
 
 | solver | kind | version (2026.09 tree) | deck written by |
 |---|---|---|---|
 | ngspice | circuit | 47 | `sim_solve.py`, `sim_run`, `sim_board` |
 | Xyce | circuit (a second engine to cross-check ngspice) | 7.10 | `sim_solve.py` |
 | openEMS | full-wave 3D, FDTD | v0.37.0-rc2 | `lib/emsolve.py` `Csx` (CSXCAD XML) |
-| Palace | full-wave 3D, FEM: eigenmode, driven S-params, electro/magnetostatic | v0.18.1 | `lib/emsolve.py` (JSON config + gmsh mesh) |
+| Palace | full-wave 3D, FEM: eigenmode, driven S-params, electro/magnetostatic | v0.18.1; our own build is v0.20.0 | `lib/emsolve.py` (JSON config + gmsh mesh) |
 | gmsh | mesher for Palace | 4.12.1 | `lib/emsolve.py` (`.geo`) |
 | OpenVAF | Verilog-A to OSDI compiler, for compact models in ngspice | 20260616 (OpenVAF-reloaded) | `solvers.compile_va` |
 | FastHenry2 | quasi-static L / R extraction | 3.0.1 | `lib/emsolve.py` |
@@ -91,7 +95,9 @@ machine.
   `bwrap --unshare-net`: a network with only loopback in it. Where `bwrap` is
   missing or refused, it says so once and runs one rank without `mpirun`, which
   opens no port. That is slower, so `empalace` allows it as many times longer
-  as it asked for ranks.
+  as it asked for ranks. Our own Palace build has a newer Open MPI than the
+  tree, so `mpi_command` starts it under that build's `mpirun`, in the same
+  loopback-only network.
 - **Heavy.** `bin/pcb-flow` runs `sim_solve` under `hive heavy`, one heavy
   job on the machine at a time. Palace and the thermal cases take seconds;
   openEMS takes minutes.
