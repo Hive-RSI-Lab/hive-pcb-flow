@@ -1,0 +1,61 @@
+id: tps40040-evm
+block: regulator
+title: "TPS40040 buck, 5 V to 1.8 V, 10 A"
+doc: "TI SLUU266, TPS40040EVM-001"
+url: https://www.ti.com/lit/ug/sluu266/sluu266.pdf
+schematic: "p4 Fig 1, parts Table 4"
+plot: "p13 Fig 8 (ripple at 10 A)"
+qualifies: >-
+  Vendor evaluation-module guide with oscilloscope plots of this board, its
+  schematic and parts list. The guide has the ripple measured tip and barrel at
+  test points on the output. A voltage-mode controller, which the block has no
+  loop for, so only the ripple is taken.
+group: hold
+# the ripple with the capacitor-inductance rule of ripple_l.py, committed with
+# the blind value and before the plot was read, V
+with_rule: {nh: 0.95, nh_fast: 1.35, ripple: 0.0087109}
+spec:
+  topology: buck
+  mpn: TPS40040
+  control: voltage mode
+  vin: 5
+  vout: 1.8
+  iout: 10
+  vref: 0.6
+  rtop: 20.0e3
+  rbot: 10.0e3
+  l: 1.4e-6
+  cout: 136.0e-6
+  esr: 0.002
+  cfast: 0.912e-6
+  esr_fast: 0.015
+  fsw: 300e3
+notes:
+  - >-
+    cout is C8 and C9, 2 x 100 uF 6.3 V X5R 1210 (TDK C3225X5R0J107M), by a
+    maker's curves (reference/mlcc_dcbias.yaml), typical, 25 C: 0.86 left at
+    1.8 V and 0.791 of that at 10 mVrms. Samsung CL32A107MQVNNN, the same size,
+    value and rating, stands in, as in tps54620-evm. C3 and C4 are the same
+    part and sit on the input.
+  - >-
+    cfast is C10, 1 uF 6.3 V X5R 0402, after the repo's generic curve.
+  - >-
+    esr and esr_fast: no document states them. The repo's 4 mOhm for a ceramic
+    over 10 uF, two in parallel, and 15 mOhm for one of 1 uF
+    (scripts/lib/pdnlib.py ESR_CERAMIC).
+  - >-
+    vin is the guide's nominal 5 V. The text does not give the input voltage of
+    the ripple plot; 4.5 or 5.5 V would move the ripple about 5 %. l is the
+    inductor's nominal value: the parts list gives no value at 10 A.
+rows:
+  - key: ripple
+    kind: ripple
+    metric: ripple
+    err: -0.087089
+    blind: 0.0093117
+    scale: 1.8
+    defn: >-
+      steady output ripple, peak to peak, without the switching spikes
+      (p13 Fig 8, 10 A, taken as 5 V in), V
+    meas: 0.0102
+    read: "+-0.0008, off the embedded scope image, 2.8 periods; about 38 mV with the spikes. Read by a second agent, not told the prediction. The caption prints 5.5 V in, the duty (0.365) fits 5 V."
