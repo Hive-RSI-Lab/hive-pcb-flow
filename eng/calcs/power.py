@@ -313,17 +313,32 @@ def ldo(vin, vout, iout, theta_ja, t_amb=25.0, iq=0.0, tj_max=125.0,
     return out
 
 
-@calc("holdup", parent="constant-current discharge of a capacitor",
-      source="t = C dV / I")
-def holdup(c, v_start, v_min, i_load, t_need=None):
-    """Time a capacitor alone holds a constant-current load above v_min;
-    with t_need, the headroom t / t_need - 1 and the C it takes."""
-    _pos(c=c, i_load=i_load)
-    t = c * (v_start - v_min) / i_load
+@calc("holdup", parent="discharge of a capacitor into a load",
+      source="i_load: t = C dV / I; p_load: t = C (Vstart^2 - Vmin^2) / (2 P)")
+def holdup(c, v_start, v_min, i_load=None, t_need=None, p_load=None):
+    """Time a capacitor alone holds a load above v_min; with t_need, the
+    headroom t / t_need - 1 and the C it takes. Give p_load, the power at the
+    converter's input, for a switching converter (its current rises as the
+    capacitor falls, so i_load at v_start reads too long); i_load for a
+    linear regulator or another constant-current load."""
+    if (i_load is None) == (p_load is None):
+        raise ValueError("give i_load (a constant current, as a linear "
+                         "regulator draws) or p_load (the input power of a "
+                         "switching converter), not both")
+    _pos(c=c)
+    if p_load is None:
+        _pos(i_load=i_load)
+        per_f = (v_start - v_min) / i_load          # seconds per farad
+    else:
+        _pos(p_load=p_load, v_start=v_start)
+        if v_min < 0:
+            raise ValueError("v_min must not be negative with p_load")
+        per_f = (v_start ** 2 - v_min ** 2) / (2 * p_load)
+    t = c * per_f
     out = {"t_s": t}
     if t_need:
         out.update({"headroom": t / t_need - 1,
-                    "c_needed_f": t_need * i_load / (v_start - v_min)})
+                    "c_needed_f": t_need / per_f})
     return out
 
 
@@ -370,6 +385,8 @@ def ldo_tj(vin: float, vout: float, iout: float, theta_ja: float,
     return {"pd_w": r["pd_w"], "tj_c": r["tj_c"]}
 
 
-def holdup_s(c: float, v_start: float, v_min: float, i_load: float) -> float:
+def holdup_s(c: float, v_start: float, v_min: float,
+             i_load: float | None = None,
+             p_load: float | None = None) -> float:
     """holdup()'s t_s, for engcalc.py's older callers."""
-    return holdup(c, v_start, v_min, i_load)["t_s"]
+    return holdup(c, v_start, v_min, i_load, p_load=p_load)["t_s"]

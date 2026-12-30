@@ -26,7 +26,8 @@ output ASCII.
    reconcile against final block choices).
    Back each budget number with a calc in `design/calcs.yaml` (the design
    ledger, `eng/README.md`): one entry per decision (regulator dissipation,
-   ripple and peak current, inrush, fuse, hold-up, thermal) with `req`,
+   ripple and peak current, inrush, fuse, hold-up (`p_load` for a
+   switching converter, `i_load` for a linear regulator), thermal) with `req`,
    `calc`, `args` and `limits`. `scripts/eng_calc.py list` names the calcs;
    `scripts/eng_calc.py ledger fill design/calcs.yaml` writes results and
    margins. The calc informs the choice; a negative margin goes to the
