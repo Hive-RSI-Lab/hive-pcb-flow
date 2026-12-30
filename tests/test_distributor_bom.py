@@ -293,6 +293,115 @@ def test_a_line_with_no_maker_says_when_several_sell_its_number(
             in row["Notes"]) is noted
 
 
+def _sold(mpn, pn, maker, mount="", case=""):
+    return {"ManufacturerProductNumber": mpn, "QuantityAvailable": 900,
+            "Manufacturer": {"Name": maker},
+            "Parameters": [
+                {"ParameterText": "Mounting Type", "ValueText": mount},
+                {"ParameterText": "Package / Case", "ValueText": case}],
+            "ProductVariations": [{"DigiKeyProductNumber": pn,
+                                   "StandardPricing": [
+                                       {"BreakQuantity": 1, "UnitPrice": 0.5}]}]}
+
+
+SOT23 = "SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR"
+EVVO = _sold("TL431", "5272-TL431-ND", "EVVO", "Through Hole",
+             "TO-226-3, TO-92-3 (TO-226AA)")
+
+
+def _u3(tmp_path, monkeypatch, sold, **line):
+    """The report and Digi-Key row of a SOT-23 TL431 when `sold` is sold."""
+    parts = tmp_path / "parts"
+    parts.mkdir()
+    (parts / "parts.json").write_text(json.dumps({"parts": [
+        {"lcsc": "C5447658", "mpn": "TL431", "brand": "UMW", **line}]}))
+    monkeypatch.setenv("HWDE_DIGIKEY_CLIENT_ID", "cid")
+    monkeypatch.setenv("HWDE_DIGIKEY_CLIENT_SECRET", "sec")
+    asked = []
+
+    def fake(method, url, headers=None, data=None, json_body=None):
+        if url.endswith("/v1/oauth2/token"):
+            return {"status": 200, "json": {"access_token": "t"}, "text": ""}
+        asked.append(json_body["Keywords"])
+        return {"status": 200, "text": "", "json": {"Products": sold}}
+    rep = db.write([_row("TL431", "U3", 1, "TL431", "C5447658", "smt_placed",
+                         fp=SOT23)], tmp_path, "WS", parts_dir=parts,
+                   transport=fake)
+    (row,) = _read(tmp_path / "WS_BOM_digikey.csv")
+    return rep, row, asked
+
+
+def test_a_part_in_another_package_gets_no_order_number(
+        tmp_path, no_keys, monkeypatch):
+    """mains-psu's U3 is a SOT-23; the list ordered EVVO's TO-92 TL431."""
+    rep, row, _ = _u3(tmp_path, monkeypatch, [EVVO])
+    assert row["Digi-Key Part Number"] == row["Unit Price (USD)"] == ""
+    assert "WRONG PACKAGE, not taken: EVVO's 5272-TL431-ND: the part is " \
+        "through hole, the footprint surface mount" in row["Notes"]
+    assert any("TL431 (U3) not priced, WRONG PACKAGE" in w
+               for w in rep["warnings"])
+    assert [s["refs"] for s in rep["no_stock"]] == [["U3"]]
+
+
+def test_the_hit_in_our_package_is_taken_over_one_that_is_not(
+        tmp_path, no_keys, monkeypatch):
+    _, row, _ = _u3(tmp_path, monkeypatch, [EVVO, _sold(
+        "TL431", "SMD-ND", "GOODWORK", "Surface Mount",
+        "TO-236-3, SC-59, SOT-23-3")])
+    assert row["Digi-Key Part Number"] == "SMD-ND"
+    assert "WRONG PACKAGE" not in row["Notes"]
+
+
+@pytest.mark.parametrize("footprint,mount,case,wrong", [
+    (SOT23, "Surface Mount", "TO-236-3, SC-59, SOT-23-3", False),
+    (SOT23, "Surface Mount", "SC-70, SOT-323", True),
+    (SOT23, "", "", False),                             # nothing said
+    ("SMB_L4.6-W3.6-LS5.3-RD", "Surface Mount", "DO-214AA, SMB", False),
+    ("SMB_L4.6-W3.6-LS5.3-RD", "Surface Mount", "DO-214AC, SMA", True),
+    ("C0603", "Surface Mount, MLCC", "0603 (1608 Metric)", False),
+    ("C0603", "Surface Mount, MLCC", "0805 (2012 Metric)", True),
+    ("SOIC-8_L4.9-W3.9-P1.27-LS6.0-BL", "Surface Mount",
+     '8-SOIC (0.154", 3.90mm Width)', False),
+    ("TO-252-3_L6.5-W5.8-P4.58-BL", "Surface Mount",
+     "TO-252-3, DPAK (2 Leads + Tab), SC-63", False),
+    ("D_DO-201AD_P5.08mm_Vertical_CathodeUp", "Through Hole",
+     "DO-201AA, DO-27, Axial", False),
+    ("CAP-TH_BD10.0-P5.00-D0.6-FD_2", "Through Hole", "Radial, Can", False),
+    ("CAP-TH_BD10.0-P5.00-D0.6-FD_2", "Surface Mount", "Radial, Can - SMD",
+     True),
+    ("USB-C-SMD_16P", "Surface Mount, Through Hole", "", False)])
+def test_a_package_is_wrong_only_when_both_sides_say_so(
+        footprint, mount, case, wrong):
+    hit = {"parameters": {"Mounting Type": mount, "Package / Case": case}}
+    assert bool(db._wrong_package(hit, footprint)) is wrong
+
+
+def test_a_second_part_is_ordered_at_digi_key_and_nowhere_else(
+        tmp_path, no_keys, monkeypatch):
+    """mains-psu's U3 again: TI's TL432 has the UMW part's pins."""
+    rep, row, asked = _u3(
+        tmp_path, monkeypatch,
+        [_sold("TL432BIDBZR", "296-18878-1-ND", "Texas Instruments",
+               "Surface Mount", "TO-236-3, SC-59, SOT-23-3")],
+        digikey={"mpn": "TL432BIDBZR", "manufacturer": "Texas Instruments",
+                 "why": "same pins"})
+    assert asked == ["TL432BIDBZR"]
+    assert row["Digi-Key Part Number"] == "296-18878-1-ND"
+    assert row["Manufacturer Part Number"] == "TL432BIDBZR"
+    assert row["Manufacturer Name"] == "Texas Instruments"
+    assert row["Notes"] == ("smt_placed; SECOND PART: in place of UMW TL431, "
+                            "same pins")
+    (mouser,) = _read(tmp_path / "WS_BOM_mouser.csv")
+    assert mouser["Manufacturer Part Number"] == "TL431"
+    assert mouser["Notes"] == "smt_placed" and not rep["no_stock"]
+
+
+def test_a_second_part_without_its_maker_is_refused(
+        tmp_path, no_keys, monkeypatch):
+    with pytest.raises(ValueError, match="C5447658.*manufacturer"):
+        _u3(tmp_path, monkeypatch, [], digikey={"mpn": "TL432BIDBZR"})
+
+
 @pytest.mark.parametrize("a,b,same", [
     ("SAMSUNG", "Samsung Electro-Mechanics", True),
     ("UMW(Youtai Semiconductor Co., Ltd.)", "UMW", True),

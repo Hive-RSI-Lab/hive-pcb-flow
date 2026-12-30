@@ -39,7 +39,9 @@ never by what the position export happened to contain: `smt_placed` parts and
 step) go in BOM.csv AND CPL.csv, everything else (`hand_install`, `off_board`, `dnp`,
 `customer_supplied`, `select_on_test`, `board_feature`) appears only in
 BOM-full.csv, marked, with an `Instructions` column. Per-site overrides are
-`refdes_class` / `refdes_dnp` + `refdes_notes` on the parts line. **Do not
+`refdes_class` / `refdes_dnp` + `refdes_notes` on the parts line. A part to
+buy at Digi-Key in place of the line's own is `digikey` {mpn, manufacturer,
+why} there; it changes the Digi-Key list only. **Do not
 post-filter or hand-edit the generated files** - a board-local filter script is
 the failure mode this replaced (rf-de-20m, codex C9: nine DNP sites, three of
 them the ZVS fix).
