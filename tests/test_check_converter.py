@@ -120,6 +120,32 @@ def test_buck_min_on_time_at_vin_max(tmp_path_factory):
     assert any("vin_max_v" in n for n in nj)
 
 
+def _tolerance_board(tmp_path_factory, name, **block):
+    """A 3.4 V rail (the top of its tolerance) whose block says 3.3 V."""
+    cons = _cons(vout=3.4, inductor_isat_a=4.0)
+    cons["blocks"] = [{"topology": "buck", "operating_point": {
+        "vout_v": 3.3, "vin_max_v": 5.5, **block.pop("op", {})}, **block}]
+    return cv.judge(_buck(tmp_path_factory, name), cons, TABLE)
+
+
+@pytest.mark.parametrize("block", [
+    {"ref": "U1"}, {"refs": ["U1", "C1"]}, {"op": {"inductor": "L1"}}])
+def test_a_block_naming_the_part_matches_within_tolerance(tmp_path_factory, block):
+    # PCB-0024-A: rail declared 12.4 V, block "ref": "U1" at its 12 V design.
+    _, (rec,), nj = _tolerance_board(tmp_path_factory, "named", **block)
+    assert not any("vin_max_v" in n for n in nj)
+    assert rec["ton_s"] == pytest.approx(3.4 / (5.5 * 1.1e6))
+
+
+@pytest.mark.parametrize("block", [
+    {}, {"ref": "U2"}, {"ref": "U1", "op": {"inductor": "L9"}},
+    {"ref": "U1", "op": {"vout_v": 5.0}}])
+def test_a_block_that_is_not_this_converters_is_left_alone(tmp_path_factory, block):
+    # no name, another IC, another inductor, or an output 47% off the rail
+    _, _, nj = _tolerance_board(tmp_path_factory, "notours", **block)
+    assert any("vin_max_v" in n for n in nj)
+
+
 def test_missing_inputs_are_named(tmp_path_factory):
     bg = _buck(tmp_path_factory, "missing")
     viols, recs, nj = cv.judge(bg, _cons(iout=None), TABLE)
