@@ -1015,8 +1015,10 @@ one, and its load step needs the limit 1.6 times over the prediction.
 ## The boosts on our own boards
 
 PCB-0021-A has a TPS61023 and PCB-0018-A a TPS61040. Neither is a peak current
-part, so a report gives neither a load step. Both were predicted blind from the
-scope plots in TI's own documents; a second agent read them.
+part, so a report gives neither a load step. Both were predicted blind
+(committed in 46716e27 and 05087162, PR #2514) and then compared with the scope
+plots in TI's own documents, read by a second agent that hadn't seen the
+predictions.
 
 | Plot | Predicted | Measured | Error |
 |---|---|---|---|
