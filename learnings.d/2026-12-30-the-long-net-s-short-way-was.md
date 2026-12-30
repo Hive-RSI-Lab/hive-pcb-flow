@@ -12,7 +12,14 @@ Trying it on a third board hung it. route_spot's C search reports a net that
 ends by a via into its own plane with a flag, and the Python side never read
 the flag, so the net was never joined and its loop never ended.
 
+A second reader then found what the green tests hid: a moved net lost its
+stubs, test vias, extra width and second via, and a rail known only by its name
+moved like a signal. Keeping the widest track was no answer: a signal 0.1 mm
+wide with a 0.7 mm piece at 0.2 mm at one pin was laid at 0.2 mm all the way,
+and the bad nets of the first board stayed bad.
+
 Lesson: when one-at-a-time repair stalls, move what is in the way in the same
-search, and run a new tool on boards it was not built on.
+search, and run a new tool on boards it was not built on. When it lifts copper, list what
+that copper did besides joining pads, and write one test per item.
 
 Triage: now L2 | target L2 | owner scripts/route_detours.py | status done | note tests/test_route_detours.py (a neighbour moves, a kept one is a wall, two long nets searched together, a bad reroute is put back); tests/test_route_spot.py (a net that ends in its plane is joined)

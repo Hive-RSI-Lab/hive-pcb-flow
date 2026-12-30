@@ -25,8 +25,8 @@ in a long net's short way, which the rounds never do. --detour-seconds caps it
   4. Keep the round only if nothing is left unconnected that was connected,
      no DRC error or warning type grows, no net gains a check_current error
      (a rail laid with one via where its declared current needs two goes back
-     as in step 3), and the board's quality score rises. Else restore the board as it was before the round; its nets
-     stay tried.
+     as in step 3), and the board's quality score rises. Else restore the
+     board as it was before the round; its nets stay tried.
   5. Stop when --patience rounds in a row gained less than --min-gain (kept
      or not: it stops improving), when no candidate is left, or at
      --rounds.
@@ -49,8 +49,8 @@ Contract:
       [--below 0.9] [--grid 0.1] [--detour-seconds 600] [--free-net NET ...]
       [--dry-run] [--work-dir DIR] [--out-report r.json] [--verbose]
   Facts: score_before/score_after, classes_before/classes_after (per-class
-  scores), rounds [{nets, kept, restored, too_thin, score_before, score_after, reason}],
-  stopped (why it stopped), kept_rounds, detours (route_detours' `cleared`
+  scores), rounds [{nets, kept, restored, too_thin, score_before,
+  score_after, reason}], stopped (why it stopped), kept_rounds, detours (route_detours' `cleared`
   and `left`, with the reason).
   exit 0 = ran (kept or not; the board is never worse); 2 = error (board
   untouched).

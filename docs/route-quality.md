@@ -67,8 +67,15 @@ worst first:
 
 1. Take boxes round the net's pads, 4 to 14 mm wider than they are. The
    signal and high_speed tracks wholly inside may move. Power, poured, paired,
-   matched, rule-sized, declared, kept and locked copper stays, and so does a
-   net with no shortest route to hold it to (a lone pad's antenna track).
+   matched, rule-sized, declared, kept and locked copper stays. So do a rail
+   known only by its name, a net a rule keeps off a layer, and a net with no
+   shortest route to hold it to (a lone pad's antenna track).
+   A net with track that joins no pads stays too: a loop, a stub, a via that
+   leads nowhere. That may be a guard ring, an antenna or a test via, and a
+   reroute would delete it. When it is only a leftover of the router, name the
+   net with `--free-net NET`.
+   A moved net is laid at the width most of its track has, with its largest
+   via. A short wide piece at one pin doesn't set the width of the rest.
 2. Search the net and those tracks together (route_spot's negotiated search)
    until nothing crosses, once from this net alone and once from all the long
    nets with a pad in the box, since the first one cleared can take the way the
@@ -81,6 +88,11 @@ worst first:
 
 A net that found no way is tried again after another one has moved, and what
 is left at the end is tried on a finer grid while there is time.
+
+`left` gives the reason for each net check_detours still reports: `it stays:
+...` (its own copper is on the list in step 1), `no box found a short way`,
+`out of time` or `N of M boxes ran past 40 s` (more `--seconds` may help), or
+what KiCad found wrong with the best try.
 
 @@TABLE@@
 

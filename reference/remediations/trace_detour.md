@@ -37,8 +37,10 @@ copper than the shortest 0/45/90 route between its pads.
    wasteful nets and routes them again. Both keep a change only if nothing gets worse. Run
    check_detours again. On a board route_improve already ran on, `route_detours.py` with
    the same two arguments does the first part alone.
-   `facts.detours.left` in the report gives each net still long, with the reason. For
-   `out of time`, raise `--detour-seconds` (route_detours: `--seconds`).
+   `facts.detours.left` in the report gives each net still reported, with the reason. For
+   `out of time` or `N of M boxes ran past 40 s`, raise `--detour-seconds` (route_detours:
+   `--seconds`). `it stays: it has a loop, a stub or a test via` protects copper that may be
+   there on purpose. Look at it: if it is a leftover of the router, add `--free-net NET`.
 2. Still long: `route_edit.py` with a `reroute` op on that net and the region its
    shortest route crosses. It rips the signal tracks in the way and puts each back.
 3. Still long: the way is blocked by placement or pin order. Swap pins that may be
