@@ -1,0 +1,77 @@
+id: tps61023-ds
+block: regulator
+title: "TPS61023 boost, 3.6 V to 5 V, ripple at 1 A and a step of 0.8 to 1.5 A"
+doc: "TI SLVSF14B, TPS61023 data sheet"
+url: https://www.ti.com/lit/ds/symlink/tps61023.pdf
+schematic: "Fig 8-1; the capacitors from the EVM guide SLVUBP5, section 5"
+plot: "Fig 8-3 (ripple at 1 A), Fig 8-7 (load step)"
+qualifies: >-
+  Oscilloscope plots of the reference design in the maker's data sheet, with
+  its schematic in the same section and the loads printed under each plot. No
+  loop plot, so phase margin is not tested.
+group: hold
+spec:
+  topology: boost
+  mpn: TPS61023
+  vin: 3.6
+  vout: 5
+  iout: 1.5
+  vref: 0.595
+  l: 1.0e-6
+  dcr: 0.0089
+  cout: 10.53e-6
+  esr: 0.003
+  fsw: 1.0e6
+  ilim: 4.2
+  tss: 0.7e-3
+  cin: 5.7e-6
+notes:
+  - >-
+    The chip is no peak current part: a predicted on-time, with the error
+    amplifier setting the coil's valley, compensation inside. A report leaves
+    its load step and loop out. This case asks what the peak current block would
+    have said, so `control` is not given, and rc, cc and gm are left out: the
+    block picks its own network.
+  - >-
+    cout: the sheet names 2 x 22 uF and no part. The EVM of the same chip and
+    circuit fits two GRM188R61A226ME1 (22 uF 10 V X5R 0603), so those are taken:
+    0.239 left at 5 V by the generic curve of scripts/lib/mlcc.py. Larger parts
+    would keep about twice that and halve the ripple. esr is the repo's
+    6 mOhm for one ceramic, two in parallel. cin is the EVM's 10 uF 0603.
+  - >-
+    ilim is the sheet's typical valley limit, 3.7 A, plus half the coil's
+    ripple. fsw, reference and soft start are its typical values.
+  - >-
+    THE RULE for reading, written before any plot was opened. Ripple: highest
+    to lowest of the output trace over a whole number of periods, the middle of
+    the trace's line; spikes shorter than 50 ns at the switching edges are left
+    out and noted. Load step: dip is from the full-load level the output
+    settles to down to the lowest point, ovs from the light-load level it
+    settles to up to the highest, both along the middle of the ripple band. A
+    plot without a scale that can be found is not scored.
+  - >-
+    Seen before the prediction, in the sheet's text: the vertical scales, 20
+    mV a division on Fig 8-3 and 500 mV on Fig 8-7, and the +-50 mV ripple the
+    design example asks for. No plot.
+rows:
+  - key: ripple
+    kind: ripple
+    with: {iout: 1.0}
+    metric: ripple
+    scale: 5
+    defn: >-
+      Fig 8-3, output peak to peak at 1 A without switching spikes, V
+  - key: dip
+    kind: step_dv
+    with: {iout: 1.5, i_lo: 0.8, slew: 35.0e+3}
+    metric: step_dip
+    scale: 5
+    defn: >-
+      Fig 8-7, 0.8 to 1.5 A in 20 us: below the full-load level, V
+  - key: ovs
+    kind: step_dv
+    with: {iout: 1.5, i_lo: 0.8, slew: 35.0e+3}
+    metric: step_ovs
+    scale: 5
+    defn: >-
+      Fig 8-7, 1.5 to 0.8 A in 20 us: above the light-load level, V
