@@ -402,6 +402,14 @@ def tries(bg, rules, layers, net, grid, fixed, q, found, deadline,
         -t["gain"]))[:TRIES], why
 
 
+def loose_ends(before: dict, after: dict) -> set[str]:
+    """The nets with more dangling tracks or vias than before."""
+    was, now = (Counter(v.get("net") for v in d.get("violations", [])
+                        if v["check"] in ("track_dangling", "via_dangling"))
+                for d in (before, after))
+    return {n for n, k in now.items() if n and k > was[n]}
+
+
 def why_not(net: str, before: dict, after: dict) -> str | None:
     """None when the reroute of `net` is kept, as far as DRC and the score
     say. Each side: {drc, score, found}."""
@@ -482,6 +490,14 @@ def clear_staged(cli: Path, staged: Path, cons, pro, *, classes=CLASSES,
             try:
                 route_edit.apply_ops(staged, t["ops"])
                 bg2, q2, after = read()
+                loose = loose_ends(now["drc"], after["drc"]) & set(t["grades"])
+                if loose:
+                    # joined on its body, a kept track leaves its old tail
+                    n, swept = rf.sweep_dangling(
+                        cli, staged, loose, after["drc"], parity=parity,
+                        refill=refill, facts={})
+                    if n:
+                        bg2, q2, after = read(swept)
                 reason = why_not(net, now, after)
                 if reason is None:          # the slow check only for a keeper
                     amps2 = currents(staged, cons)

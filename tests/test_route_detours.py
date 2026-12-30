@@ -195,7 +195,7 @@ def test_what_fixed_nets_keeps_and_why(tmp_path, monkeypatch):
     (_path([(10, 10), (15, 10), (20, 10)], "SIG", 1) + _via(15, 10, "SIG", 7),
      float("inf")),
     (_path([(10, 10), (15, 10)], "SIG", 1) + _via(15, 10, "SIG", 5)
-     + _via(15, 10.45, "SIG", 6)
+     + _via(15, 10.3, "SIG", 6)
      + _path([(15, 10), (15, 17), (20, 17)], "SIG", 7, "B.Cu")
      + _via(20, 17, "SIG", 11) + _path([(20, 17), (20, 10)], "SIG", 12),
      float("inf")),
@@ -308,6 +308,38 @@ def test_a_reroute_kicad_faults_is_put_back(tmp_path, monkeypatch):
 RAIL = {"power": [{"net": "OTH", "current_a": 1.0}]}
 
 
+@needs_cc
+@pytest.mark.parametrize("net, cleared", [("OTH", True), ("GUARD", False)])
+def test_a_tail_a_moved_neighbour_leaves_is_cut_off(
+        tmp_path, monkeypatch, net, cleared):
+    """GUARD did not move, so its loose end is not the reroute's to cut."""
+    pcb, real = _blocked(tmp_path), rd.tries
+    before = pcb.read_bytes()
+    y = {"OTH": 22, "GUARD": 29.4}[net]
+    tail = {"op": "add_track", "net": net, "layer": "F.Cu", "width": .25,
+            "start": [16, y], "end": [18.5, y]}
+
+    def tries(*a):
+        found, why = real(*a)
+        return [{**t, "ops": [*t["ops"], tail]} for t in found], why
+
+    def drc(_cli, board, **_k):
+        loose = any(max(x for x, _ in t.shape.coords) > 18.4 for t in
+                    geom.BoardGeom.from_file(board).tracks_of(net=net)
+                    if min(y for _, y in t.shape.coords) > 21.9)
+        found = [{"source": "drc", "check": "track_dangling", "net": net,
+                  "severity": "warning"}] * loose
+        return {"violations": found, "counts": {"total": len(found)}}
+    monkeypatch.setattr(rd, "tries", tries)
+    monkeypatch.setattr(rd.kc, "run_drc", drc)
+    f = rd.clear_staged(Path("kicad-cli"), pcb, None, None, refill=False,
+                        layers="F.Cu")
+    assert bool(f["cleared"]) is cleared
+    if not cleared:
+        assert "track_dangling" in f["left"][0]["reason"]
+        assert pcb.read_bytes() == before
+
+
 def _current(monkeypatch, *runs):
     """check_current answers each of these in turn, the last one for ever."""
     left, seen = list(runs), []
@@ -405,6 +437,8 @@ def test_nothing_is_tried_when_kicads_list_is_full(
     full = {"violations": [{"source": "drc", "check": check, "net": "X",
                             "severity": "warning"}] * 199,
             "counts": {"total": 199}}
+    if not tried:
+        monkeypatch.setattr(rd, "tries", lambda *a: pytest.fail("searched"))
     f = _clear(monkeypatch, pcb, drcs=[full] * 20)
     assert bool(f["cleared"]) is tried
     if not tried:
