@@ -8,7 +8,7 @@
 check_si's crosstalk is Bogatin's closed form of a step on a matched line. This
 simulates what is actually there. Both nets' pad-to-pad paths come off the
 board; wherever the aggressor runs beside the victim, on its layer or on another with
-no plane between, the coupled section's 2x2 L, C is solved on the board's stackup
+no plane between, the coupled section's 2x2 L, C is solved over the pours really there
 (lib/impedance.lc_microstrip / lc_stripline / lc_layers, the same grid as the
 estimate) and joined to the rest of each path by T lines. Terminals are the real ones:
 
@@ -105,6 +105,7 @@ class NetPath:
         if r is None:
             raise CheckError(f"{net}: no copper path {a.ref}.{a.number} to {b.ref}.{b.number}")
         self.pieces: list[Piece] = []
+        self._planes: dict | None = None
         cur, s = Point(a.center), 0.0
         for _, _, _, eid in r[1]:
             t = g.tracks.get(eid)
@@ -153,28 +154,51 @@ class NetPath:
             lo, hi = max(s0, p.s0), min(s1, p.s1)
             if hi - lo <= 0:
                 continue
-            ln = self.lm.line(p.track.layer, p.track.width)
-            z = ln["z0"]
-            if z is None:
-                raise CheckError(f"{self.net}: no reference plane under {p.track.layer}")
-            td = (hi - lo) * ln["tpd_ps_mm"] * 1e-12
-            if out and abs(out[-1][1] - z) < 1e-6:
-                out[-1] = (out[-1][0] + hi - lo, z, out[-1][2] + td)
-            else:
-                out.append((hi - lo, z, td))
+            for a, b, planes in self.planes_on(p):
+                mm = min(hi, b) - max(lo, a)
+                if mm <= 0:
+                    continue
+                # with no plane the stackup's own stands in: the crosstalk it
+                # gives is the least there can be (check_si.crosstalk)
+                ln = self.lm.line(p.track.layer, p.track.width, planes if any(planes) else None)
+                z = ln["z0"]
+                if z is None:
+                    raise CheckError(f"{self.net}: no reference plane by {p.track.layer}")
+                td = mm * ln["tpd_ps_mm"] * 1e-12
+                if out and abs(out[-1][1] - z) < 1e-6:
+                    out[-1] = (out[-1][0] + mm, z, out[-1][2] + td)
+                else:
+                    out.append((mm, z, td))
         return out
 
+    def planes_on(self, piece):
+        """[(s0, s1, planes)] over one piece. The planes are read along each run
+        on one layer as a whole, so an antipad that falls across several short
+        tracks is still bridged (check_si.bridge)."""
+        if self._planes is None:
+            self._planes, i = {}, 0
+            while i < len(self.pieces):
+                j, layer, runs = i, self.pieces[i].track.layer, []
+                while j < len(self.pieces) and self.pieces[j].track.layer == layer:
+                    p = self.pieces[j]
+                    n = max(1, int(p.track.length / check_si.SAMPLE_MM))
+                    dx = p.track.length / n
+                    for k in range(n):
+                        pt = p.line.interpolate((k + 0.5) * dx)
+                        runs.append((self.lm.window(layer, pt.x, pt.y)[:2]
+                                     if self.lm.planar else (None, None), dx))
+                    j += 1
+                s, spans = self.pieces[i].s0, []
+                for planes, mm in check_si.bridge(runs):
+                    spans.append((s, s + mm, planes))
+                    s += mm
+                for p in self.pieces[i:j]:
+                    self._planes[id(p)] = spans
+                i = j
+        return self._planes[id(piece)]
 
-def section_lc(lm, layer, w1, w2, gap) -> dict:
-    key = ("lc", layer, round(w1, 4), round(w2, 4), round(gap, 4))
-    if key not in lm._cache:
-        g = lm._geom(layer)
-        lm._cache[key] = impedance.lc_microstrip(w1, w2, gap, *g[1:4]) if g[0] == "ms" \
-            else impedance.lc_stripline(w1, w2, gap, *g[1:6])
-    return lm._cache[key]
 
-
-def _beside(lm, track, pt, ha, pv: NetPath, h) -> dict | None:
+def _beside(lm, track, pt, ha, pv: NetPath) -> dict | None:
     """The victim abreast of one point of the aggressor: {v, gap, victim_layer,
     wv, lc}, the strongest where it is there on more than one layer."""
     layer, wa = track.layer, track.width
@@ -189,7 +213,7 @@ def _beside(lm, track, pt, ha, pv: NetPath, h) -> dict | None:
             continue   # past the victim's end: its foot isn't abreast
         gap = dist - (wa + wv) / 2.0
         dang = abs((math.degrees(ha - hv) + 90.0) % 180.0 - 90.0)
-        reach = check_si.CROSSTALK_GAP_H * h if vlayer == layer \
+        reach = check_si.CROSSTALK_GAP_H * lm.height(layer, (above, below)) if vlayer == layer \
             else lm.cross_reach(layer, above, below)
         if gap > reach + wa or dang > check_si.PARALLEL_DEG:
             continue
@@ -198,7 +222,9 @@ def _beside(lm, track, pt, ha, pv: NetPath, h) -> dict | None:
                 continue
             gap = max(check_si.GAP_BIN_MM,
                       round(gap / check_si.GAP_BIN_MM) * check_si.GAP_BIN_MM)
-            lc = section_lc(lm, layer, wa, wv, gap)
+            lc = lm.beside_lc(layer, wa, wv, gap, (above, below) if above or below else None)
+            if lc is None:
+                continue
         else:
             foot = pv.point(sv)
             if lm.screened(layer, vlayer, foot.x, foot.y):
@@ -224,12 +250,11 @@ def coupled_sections(lm, pa: NetPath, pv: NetPath, t_r_s: float,
     for p in pa.pieces:
         n = max(1, int(p.track.length / sample))
         dx = p.track.length / n
-        h = lm.height(p.track.layer)
         for i in range(n):
             d = (i + 0.5) * dx
             pt = p.line.interpolate(d)
             ha = check_si._heading(p.line, d)
-            got = _beside(lm, p.track, pt, ha, pv, h)
+            got = _beside(lm, p.track, pt, ha, pv)
             if got:
                 samples.append({"a": p.s0 + d, "dx": dx, "layer": p.track.layer,
                                 "wa": p.track.width, **got})
@@ -246,7 +271,7 @@ def coupled_sections(lm, pa: NetPath, pv: NetPath, t_r_s: float,
                      "v1": s["v"], "layer": s["layer"], "victim_layer": s["victim_layer"],
                      "wa": s["wa"], "wv": s["wv"], "gap": s["gap"], "n": 1,
                      "after": bool(joined), "lc": s["lc"]})
-    v_mm_s = min((1.0 / lm.line(s["layer"], s["wa"])["tpd_ps_mm"] for s in samples),
+    v_mm_s = min((1.0 / lm.tpd(p.track) for p in pa.pieces),
                  default=0.0) * 1e12
     l_min = v_mm_s * t_r_s / SECTION_STEPS
     secs = _merge_short(secs, l_min)

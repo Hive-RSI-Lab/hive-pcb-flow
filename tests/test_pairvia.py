@@ -32,7 +32,7 @@ EDGE = ((0, 10.85), (20, 10.85), (20, 20), (0, 20))              # 0.45 from the
 BRIDGE = ((10.35, 9.95), (11, 9.95), (11, 10.05), (10.35, 10.05))  # beside the middle, 0.495 from both
 
 
-def _board(path: Path, first="F.Cu", second="In1.Cu", fills=(), dy=0.8, pad_n=0.5, drill_n="") -> Path:
+def _board(path: Path, first="F.Cu", second="In1.Cu", fills=(), dy=0.8, pad_n=0.5, drill_n="", more="") -> Path:
     def line(net, y, x0, x1, la):
         return f'(segment (start {x0} {y}) (end {x1} {y}) (width 0.12) (layer "{la}") (net "{net}"))'
 
@@ -48,7 +48,7 @@ def _board(path: Path, first="F.Cu", second="In1.Cu", fills=(), dy=0.8, pad_n=0.
         f'(net 1 "/D_P") (net 2 "/D_N") (net 3 "GND") '
         f'(gr_rect (start 0 0) (end 20 20) (layer "Edge.Cuts") (stroke (width 0.1) (type solid))) '
         + "".join(line(n, y, 2, 10, first) + line(n, y, 10, 18, second) for n, y in (("/D_P", yp), ("/D_N", yn)))
-        + via("/D_P", yp, 0.5) + via("/D_N", yn, pad_n, drill_n) + zones + ")", encoding="utf-8")
+        + via("/D_P", yp, 0.5) + via("/D_N", yn, pad_n, drill_n) + more + zones + ")", encoding="utf-8")
     return path
 
 
@@ -79,11 +79,36 @@ def _asked(monkeypatch, tmp_path, **board):
 def test_what_the_model_is_asked(monkeypatch, tmp_path):
     q, got = _asked(monkeypatch, tmp_path, fills=[("In2.Cu", EDGE)])
     assert q == {"h": [0.1, 1.0, 0.3], "er": [4.1, 4.5, 3.9], "out": "In1.Cu", "barrel_bot": "B.Cu", "drill": 0.2,
-                 "pad": 0.5, "antipad": 0.9, "pitch": 0.8, "oval": True, "z_odd": 45.0}
+                 "pad": 0.5, "antipad": 0.9, "pitch": 0.8, "oval": True, "z_odd": 45.0, "returns": [], "knee_ghz": 8.0}
     (a,) = got["pairs"]
     assert (a["band"], a["notch_ghz"], a["lo"], a["hi"], a["knee_ghz"]) == ("dip", 24.0, 21.6, 26.4, 8.0)
     assert a["text"] == "/D_P / /D_N at (10, 10): blocks at 24; the pair runs to 8 GHz"
     assert (got["model"], got["fast_vias"], got["no_speed"], got["left_out"]) == ("m1", 2, 0, [])
+
+
+def _via(x, y, net="GND", kind="", layers='"F.Cu" "B.Cu"'):
+    return f'(via {kind} (at {x} {y}) (size 0.5) (drill 0.2) (layers {layers}) (net "{net}") (uuid "g{x}{y}"))'
+
+
+def test_the_ground_vias_are_sent_from_the_middle_of_the_pair(monkeypatch, tmp_path):
+    """The pair stands at x 10, y 9.6 and 10.4: a ground via 1 mm above the upper one is (0, 1.4)."""
+    more = (_via(10, 11.4) + _via(11.5, 9.6) + _via(10, 14.3) + _via(10, 14.5) + _via(8, 10, "/OTHER")
+            + _via(9, 10, kind="blind", layers='"F.Cu" "In1.Cu"'))
+    q, _ = _asked(monkeypatch, tmp_path, fills=[("In2.Cu", EDGE)], more=more)
+    (a, b, c) = q["returns"]                     # 14.5 is 4.1 off; /OTHER has no pour; the blind one ties two planes
+    assert (abs(a[0]), abs(a[1])) == (0.0, 1.4) and (abs(b[0]), abs(b[1])) == (1.5, 0.4)
+    assert (abs(c[0]), abs(c[1])) == (0.0, 4.3) and a[1] * b[1] < 0          # the second is beside the other via
+
+
+def test_the_loss_and_its_range_are_kept(monkeypatch, tmp_path):
+    loss = {"loss_db": 0.3, "loss_lo": 0.0, "loss_hi": 0.4, "reflect": 0.1, "reflect_lo": 0.05, "reflect_hi": 0.15}
+    _model(monkeypatch, tmp_path, f"out([{{'band': 'clear', 'text': 'loses 0.3 dB', **{loss!r}}} for _ in ask['pairs']])")
+    pcb = _board(tmp_path / "b.kicad_pcb")
+    (a,) = check_via_stubs.check(pcb, {"diff_pairs": [PAIR]})[1]["via_pairs"]["pairs"]
+    assert {k: a[k] for k in loss} == loss and "loses 0.3 dB" in a["text"] and "no_loss" not in a
+    _model(monkeypatch, tmp_path, "out([{'band': 'clear', 'text': 't', 'no_loss': 'too fast'} for _ in ask['pairs']])")
+    (a,) = check_via_stubs.check(pcb, {"diff_pairs": [PAIR]})[1]["via_pairs"]["pairs"]
+    assert a["no_loss"] == "too fast" and "loss_db" not in a
 
 
 def test_copper_between_the_vias_makes_two_openings(monkeypatch, tmp_path):
@@ -102,11 +127,12 @@ def test_no_fill_is_said_to_be_a_guess(monkeypatch, tmp_path):
 
 
 def test_no_speed_is_counted_and_said(monkeypatch, tmp_path):
-    _model(monkeypatch, tmp_path, DIP)
+    f = _model(monkeypatch, tmp_path, DIP)
     cons = {"diff_pairs": [{k: v for k, v in PAIR.items() if k != "data_rate_mbps"}]}
     got = check_via_stubs.check(_board(tmp_path / "b.kicad_pcb"), cons)[1]["via_pairs"]
     assert (got["fast_vias"], got["no_speed"]) == (2, 2)
     assert "no speed" in got["pairs"][0]["text"]
+    assert "knee_ghz" not in json.loads(f.read_text())["pairs"][0]
 
 
 @pytest.mark.parametrize("board,cons,why", [

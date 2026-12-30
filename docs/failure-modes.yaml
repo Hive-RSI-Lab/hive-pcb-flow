@@ -2006,12 +2006,14 @@ modes:
   catch: '>= 3x width or guard'
   coverage:
     script: check_si
-    rule: si_crosstalk
+    rule: si_crosstalk, si_pair_crosstalk
     level: L2
   target_level: L2
-  gap: tracks on one layer or on two with no pour between, estimated and simulated
-    (si_crosstalk_sim); coupling through a slot in a plane, from a pour's edge, and any
-    third conductor not modelled
+  gap: tracks on one layer or on two with no pour between, estimated over the pours that
+    are really there and simulated (si_crosstalk_sim), with no pour at all only a floor;
+    declared fast pairs estimated pair to pair without their pads, vias and connectors;
+    coupling through a slot in a plane, from a pour's edge, and any third conductor not
+    modelled
   hit_on:
   - lite-main
   sources:
@@ -2055,7 +2057,7 @@ modes:
     rule: si_crosstalk
     level: L1
   target_level: L1
-  gap: same-layer only; a fast net on the plane layer under an analog trace is not seen
+  gap: a class-D output is looked for on the input's own layer only (classd_aggressor)
   hit_on: []
   sources:
   - '[15]'

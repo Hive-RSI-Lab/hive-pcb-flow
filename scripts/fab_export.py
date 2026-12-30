@@ -525,6 +525,29 @@ def open_findings(ws: Path) -> list[str]:
     return out
 
 
+_FAB_DATA_EXT_RE = re.compile(
+    r"\.(?:gt[losp]|gb[losp]|g\d+|gm\d+|gko|gbr|gbx|ger|pho|gbrjob|drl|xln|exc|ipc)$",
+    re.I)
+
+
+def _mtimes(d: Path) -> dict[str, int]:
+    return ({f.name: f.stat().st_mtime_ns for f in d.iterdir() if f.is_file()}
+            if d.is_dir() else {})
+
+
+def split_leftovers(gerber_dir: Path, before: dict[str, int]
+                    ) -> tuple[list[Path], list[Path]]:
+    """(files for the fab zip, board data this export did not write).
+
+    A Gerber, drill, job or netlist file whose mtime is still the one in
+    `before` is from an earlier export: the board's old name, or a layer it no
+    longer has. Any other file (a note to the fab) ships as it is."""
+    files = sorted(f for f in gerber_dir.iterdir() if f.is_file())
+    left = [f for f in files if _FAB_DATA_EXT_RE.search(f.name)
+            and before.get(f.name) == f.stat().st_mtime_ns]
+    return [f for f in files if f not in left], left
+
+
 def run(pcb: Path, out_dir: Path, name: str | None = None,
         layers: list[str] | None = None, make_zip: bool = True,
         allow_stale: bool = False, allow_unreleased: bool = False) -> dict:
@@ -570,6 +593,7 @@ def run(pcb: Path, out_dir: Path, name: str | None = None,
             if gerblib.is_backdrill(old):
                 old.unlink()
         (gerber_dir / f"{name}-backdrill.md").unlink(missing_ok=True)
+    before = _mtimes(gerber_dir)
     g = kc.export_gerbers(cli, pcb, gerber_dir, layers=",".join(layer_names))
     if g.get("status") != "pass":
         raise RuntimeError(f"gerber export failed: {g.get('stderr') or g}")
@@ -600,12 +624,16 @@ def run(pcb: Path, out_dir: Path, name: str | None = None,
     if p.get("status") != "pass":
         raise RuntimeError(f"pos export failed: {p.get('stderr') or p}")
 
-    # Files that belong in the fab zip: everything in gerber_dir (gerbers +
-    # job + drill) - NOT the pos file (CPL is a separate JLC upload).
+    # Files that belong in the fab zip: gerber_dir's (gerbers + job + drill)
+    # less an earlier export's - NOT the pos file (CPL is a separate JLC upload).
     notes = write_order_notes(pcb, out_dir)
     via_fill = write_via_fill_note(pcb, out_dir)
 
-    fab_files = sorted(f for f in gerber_dir.iterdir() if f.is_file())
+    fab_files, leftovers = split_leftovers(gerber_dir, before)
+    if leftovers:
+        print(f"fab_export: {len(leftovers)} file(s) in {gerber_dir} are from an "
+              f"earlier export and are not in the zip; delete them: "
+              + ", ".join(f.name for f in leftovers), file=sys.stderr)
     files_meta = [{"name": f.name, "sha256": sha256(f), "bytes": f.stat().st_size}
                   for f in fab_files]
 
@@ -639,6 +667,7 @@ def run(pcb: Path, out_dir: Path, name: str | None = None,
         **({"ipc_tie_rename_error": n["tie_rename_error"]}
            if n.get("tie_rename_error") else {}),
         "files": files_meta,
+        **({"left_out": [f.name for f in leftovers]} if leftovers else {}),
         "gerber_zip": str(zip_path) if zip_path else None,
         "gerber_zip_sha256": zip_sha,
         "board_digest": fresh["board_digest"],

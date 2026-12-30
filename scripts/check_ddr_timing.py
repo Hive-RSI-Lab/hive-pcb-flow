@@ -10,8 +10,8 @@ every term listed.
 Flight time per net: the path check_length_groups.net_length measures
 (pad to pad on netconn, plus the via barrel travelled) with each track's
 delay from lib/impedance.py's field solver for that layer and width
-(check_si.LineModel: eps_eff of coated microstrip or stripline on the
-board's stackup) and the barrel at the mean epsilon_r. A diff pair's
+(check_si.LineModel: eps_eff of coated microstrip or stripline over the
+pours really there) and the barrel at the mean epsilon_r. A diff pair's
 reference time is the mean of its two legs (where they cross).
 
 Budgets (UI = 1e6 / rate_mts ps, tCK = 2 UI):
@@ -257,9 +257,9 @@ class Flight:
         if m.get("connected"):
             ps, models = 0.0, set()
             for t in m["path_tracks"]:
-                ln = self.lm.line(t.layer, t.width)
-                ps += t.length * ln["tpd_ps_mm"]
-                models.add(ln["model"])
+                ps += t.length * self.lm.tpd(t)
+                models |= {self.lm.line(t.layer, t.width, planes)["model"]
+                           for planes, _ in self.lm.over(t.shape, t.layer)}
             ps += (m.get("via_mm") or 0.0) * self.barrel_tpd
             out.update(flight_ps=ps, models=sorted(models))
         self.cache[net] = out
