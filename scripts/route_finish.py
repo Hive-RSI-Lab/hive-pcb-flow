@@ -2466,6 +2466,33 @@ def stub_exits(bg: geom.BoardGeom) -> dict[str, list]:
     return exits
 
 
+TIP_REACH_MM = 0.2      # how far past its stub's tip a first piece may end
+
+
+def meet_tips(ops: list, tips: list, stubs: list) -> bool:
+    """Start (or end) a route at its stub's tip where its outermost piece never
+    leaves the stub (#1665). A route's ends are grid cells, so one can start
+    0.05 mm inside the stub and leave it 0.1 mm on: KiCad finds both ends of
+    that piece on the one stub and calls it dangling. tips: stub_exits' for
+    the net. stubs: the net's tracks. Edits ops; True when it moved an end."""
+    tracks, moved = [op for op in ops if op["op"] == "add_track"], False
+    vias = {tuple(op["at"]) for op in ops if op["op"] == "add_via"}
+    if not tracks:
+        return False
+    for op, end, far in ((tracks[0], "start", "end"),
+                         (tracks[-1], "end", "start")):
+        on = [t for t in stubs if t.layer == op["layer"]]
+        near = [at for layer, at, _ in tips if layer == op["layer"]
+                and 0.001 < math.dist(at, op[far]) <= TIP_REACH_MM]
+        if not near or tuple(op[end]) in vias or not any(
+                t.shape.distance(Point(op[end])) <= t.width / 2
+                and t.shape.distance(Point(op[far]))
+                <= (t.width + op["width"]) / 2 for t in on):
+            continue
+        op[end], moved = list(min(near, key=lambda at: math.dist(at, op[far]))), True
+    return moved
+
+
 def exit_keepouts(exits: dict, open_nets, routing: str, length: float,
                   half) -> list[Item]:
     """The corridors past the open tips of open_nets, as that net's own copper,
@@ -3137,6 +3164,12 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
     for n, job in enumerate(todo):
         if job.get("status") == "routed":
             straighten(n, job)
+    for n, job in enumerate(todo):
+        tips = exits.get(job["net"])
+        if tips and job.get("status") == "routed" and meet_tips(
+                job["ops"], tips, bg.tracks_of(net=job["net"])):
+            obs.added = [it for it in obs.added if it.conn != n] \
+                + ops_items(job["ops"], n, bg.copper_layers)
     for job in todo:
         if job.get("status") != "failed" or job.get("banned") \
                 or job.get("walled"):

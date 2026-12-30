@@ -12,9 +12,11 @@ import json
 import math
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
+from shapely.geometry import LineString
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
@@ -730,3 +732,36 @@ def test_live_hdi_escape_survives_drc_without_rules_gen(tmp_path):
     assert f["bgas"][0]["left_for_routers"] == []
     dru = p.with_suffix(".kicad_dru").read_text("utf-8")
     assert hdilib.HDI_RULE_PREFIX + "field_track_U1" in dru
+
+
+def _stub(x0, x1):
+    return SimpleNamespace(net="/A", layer="F.Cu", width=0.0762,
+                           shape=LineString([(x0, 0), (x1, 0)]))
+
+
+def _piece(start, end):
+    return {"op": "add_track", "start": list(start), "end": list(end),
+            "width": 0.089, "layer": "F.Cu", "net": "/A"}
+
+
+@pytest.mark.parametrize("first,want", [
+    (((1.5, 0), (1.6, 0)), [1.55, 0]),          # both ends on the stub
+    (((1.45, 0), (1.5, 0.05)), [1.55, 0]),      # leaves it sideways
+    (((1.5, 0), (1.9, 0)), [1.5, 0]),           # leaves the stub: as laid
+    (((1.0, 0), (1.05, 0.05)), [1.0, 0])])      # far from the tip: as laid
+def test_a_route_starts_at_its_stubs_tip(first, want):
+    """#1665: KiCad calls a first piece with both ends on the stub dangling.
+    Either end of the route, whichever way it was laid."""
+    tips, stubs = [("F.Cu", (1.55, 0), (1, 0))], [_stub(0, 1.55)]
+    away = [first[1], (4, 2)]
+    ops = [_piece(*first), _piece(*away)]
+    assert rf.meet_tips(ops, tips, stubs) == (want != list(first[0]))
+    assert ops[0]["start"] == want and ops[0]["end"] == list(first[1])
+    ops = [_piece(*away[::-1]), _piece(*first[::-1])]
+    rf.meet_tips(ops, tips, stubs)
+    assert ops[-1]["end"] == want and ops[-1]["start"] == list(first[1])
+
+
+def test_a_route_that_starts_in_a_via_keeps_its_start():
+    ops = [_piece((1.5, 0), (1.6, 0)), {"op": "add_via", "at": [1.5, 0]}]
+    assert not rf.meet_tips(ops, [("F.Cu", (1.55, 0), (1, 0))], [_stub(0, 1.55)])
