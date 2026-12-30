@@ -65,6 +65,9 @@ with the repo venv python (`.venv/bin/python` on Linux,
      Run `scripts/parts_list_check.py fab/BOM.csv --boards N --sch
      <root>.kicad_sch` and say a part is in stock only if it flags nothing;
      a part it flags goes in with the offers it prints, in that order.
+     Once there is a netlist add `--netlist <root>.net --constraints
+     constraints.json`: a clamp it flags is fixed before the schematic is
+     shown.
    - **What it costs** - the quote rows for the likely quantities, with the
      `disclaimer` verbatim in substance: these are ESTIMATES and live JLC
      prices have run higher; the cart is the only real quote. Give the

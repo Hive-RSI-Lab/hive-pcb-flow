@@ -19,6 +19,14 @@ list:
   part's (JLC's record, else the list's own package text). A 1.27 mm switch
   on a 2.54 mm footprint is an error. A part with no pitch on one side is
   counted as not compared, never as fitting.
+- Does a clamp on a connector line undo the protection the pin behind it
+  already has? With --netlist and the supply the board takes (--supply-v, or
+  the highest voltage in --constraints): a pin its datasheet protects to
+  +-45 V, with a clamp on its line whose standoff is under the supply, is an
+  error. The supply wired to that terminal by mistake goes through the clamp,
+  where the pin alone would have survived it. A clamp that lets the line rise
+  past what the pin is protected to is an error too. Parts and pins are read
+  from reference/protected_inputs.yaml; a part with no row is not judged.
 
 The list is a CSV: the fab BOM's columns (Comment, Designator, Footprint,
 LCSC Part #) or a person's (Refs, MPN, Package, JLC code, JLC stock). A row
@@ -26,7 +34,8 @@ with no code that says DNP or "hand fit" is taken as left off on purpose.
 
 CLI:
   parts_list_check.py LIST.csv --boards 5 [--sch ROOT.kicad_sch ...]
-                      [--netlist FILE.net] [--jobs 6] [--out FILE] [--json]
+                      [--netlist FILE.net] [--supply-v 24 | --constraints
+                      constraints.json] [--jobs 6] [--out FILE] [--json]
 Prints one line per finding, then the summary (--json: the report). Exit 0
 nothing found / 1 findings (named) / 2 error. HWDE_STOCK_OFFLINE=1 refuses:
 exit 2.
@@ -216,6 +225,103 @@ def pitch_findings(rows: list[dict], verdicts: list[dict],
 
 # ---- stock ------------------------------------------------------------------
 
+CONN_REF = re.compile(r"^(J|P|X|CN|TB)\d")
+PROTECTED = SCRIPTS.parent / "reference" / "protected_inputs.yaml"
+
+
+def supply_from(constraints: Path) -> float | None:
+    """The highest voltage the board's constraints declare on a net."""
+    data = json.loads(constraints.read_text(encoding="utf-8"))
+    volts = [abs(float(v["voltage"])) for v in data.get("voltages") or []
+             if isinstance(v, dict) and v.get("voltage") is not None]
+    return max(volts) if volts else None
+
+
+def _row(rows: list[dict], comp: dict) -> dict | None:
+    names = [comp.get("value") or ""] + [
+        str(v) for k, v in (comp.get("fields") or {}).items()
+        if k.upper() in ("MPN", "MANUFACTURER PART NUMBER", "PART NUMBER")]
+    for row in rows:
+        if any(re.search(row["match"], n.strip(), re.I) for n in names):
+            return row
+    return None
+
+
+def clamp_findings(net: Path, supply: float | None,
+                   table: Path = PROTECTED) -> tuple[list[dict], dict]:
+    """Clamps on a connector line that undo a pin's own fault protection.
+    Returns (findings, {"judged": [...], "supply_v": V})."""
+    import simlib  # noqa: PLC0415
+    import yaml  # noqa: PLC0415
+    tab = yaml.safe_load(table.read_text(encoding="utf-8")) or {}
+    parsed = simlib.parse_netlist(net, fields=True)
+    comps, nets = parsed["components"], parsed["nets"]
+    by_part: dict[tuple, dict] = {}
+    judged = []
+    for name, members in sorted(nets.items()):
+        if not any(CONN_REF.match(m["ref"] or "") for m in members):
+            continue
+        pins = []
+        for m in members:
+            row = _row(tab.get("inputs") or [], comps.get(m["ref"]) or {})
+            if row and row.get("pins") and re.search(
+                    row["pins"], m.get("pinfunction") or "", re.I):
+                pins.append((m, row))
+        if not pins:
+            continue
+        clamps = {}
+        for m in members:
+            row = _row(tab.get("clamps") or [], comps.get(m["ref"]) or {})
+            if row:
+                clamps[m["ref"]] = row
+        for cref, crow in sorted(clamps.items()):
+            for m, prow in pins:
+                prot = float(prow["protected_v"])
+                pin = re.sub(r"_\w+$", "", m.get("pinfunction") or m["pin"])
+                part = comps[cref]["value"]
+                judged.append(f"{cref} on {name}")
+                why = None
+                if supply is None:
+                    kind = "clamp_not_judged"
+                    why = (f"{cref} ({part}) clamps {name}, and {m['ref']}'s "
+                           f"{pin} pin is protected to +-{prot:g} V on its "
+                           "own. Say what supply the board takes "
+                           "(--supply-v or --constraints) so the clamp can "
+                           "be judged against it")
+                elif float(crow["vrwm"]) < supply <= prot:
+                    kind = "clamp_under_supply"
+                    why = (f"{cref} ({part}) may conduct above "
+                           f"{float(crow['vrwm']):g} V on {name}. "
+                           f"{m['ref']}'s {pin} pin survives +-{prot:g} V "
+                           f"on its own. With {cref} there, the "
+                           f"{supply:g} V supply wired to that terminal by "
+                           f"mistake goes through {cref}")
+                elif float(crow.get("vclamp_max") or 0) > prot:
+                    kind = "clamp_over_pin"
+                    why = (f"{cref} ({part}) lets {name} reach "
+                           f"{float(crow['vclamp_max']):g} V in a surge; "
+                           f"{m['ref']}'s {pin} pin is protected to "
+                           f"+-{prot:g} V")
+                if why is None:
+                    continue
+                f = by_part.setdefault((kind, cref), {
+                    "kind": kind, "refs": [cref], "lcsc": "", "part": part,
+                    "why": why, "nets": [], "offers": [] if kind ==
+                    "clamp_not_judged" else [
+                        f"use a clamp with standoff above {supply:g} V that "
+                        f"clamps under {prot:g} V",
+                        "leave the clamp off and say how the line passes "
+                        "ESD without it"]})
+                if name not in f["nets"]:
+                    f["nets"].append(name)
+    out = []
+    for f in by_part.values():
+        if len(f["nets"]) > 1:
+            f["why"] += " (also on " + ", ".join(f["nets"][1:]) + ")"
+        out.append(f)
+    return out, {"judged": sorted(set(judged)), "supply_v": supply}
+
+
 def hand_fit(package: str) -> dict:
     """Can a person solder this package themselves? {ok, how}; ok None when
     the package text doesn't say what it is."""
@@ -284,7 +390,7 @@ def stock_findings(rows: list[dict], verdicts: list[dict]) -> list[dict]:
 
 
 def build(rows: list[dict], boards: int, fps: dict[str, str] | None = None,
-          fetch=None, jobs: int = 6) -> dict:
+          fetch=None, jobs: int = 6, clamps: tuple | None = None) -> dict:
     buy = [r for r in rows if not r["left_off"]]
     left = [r for r in rows if r["left_off"]]
     # a fetch is always given, so check_rows never asks other shops itself
@@ -314,6 +420,8 @@ def build(rows: list[dict], boards: int, fps: dict[str, str] | None = None,
     if fps is not None:
         pf, pitch = pitch_findings(buy, verdicts, fps)
         findings += pf
+    if clamps is not None:
+        findings += clamps[0]
     cant = {tuple(f["refs"]) for f in findings
             if f["kind"] in NO_BUY + ("stock_not_read",)}
     rep = {"script": SCRIPT, "status": "fail" if findings else "pass",
@@ -321,7 +429,8 @@ def build(rows: list[dict], boards: int, fps: dict[str, str] | None = None,
            "rows": len(buy), "can_buy": len(buy) - len(cant),
            "left_off": [{"refs": r["refs"], "comment": r["Comment"]}
                         for r in left],
-           "pitch": pitch, "findings": findings, "stock": verdicts}
+           "pitch": pitch, "clamps": clamps[1] if clamps else None,
+           "findings": findings, "stock": verdicts}
     rep["text"] = render(rep)
     return rep
 
@@ -329,8 +438,10 @@ def build(rows: list[dict], boards: int, fps: dict[str, str] | None = None,
 def render(rep: dict) -> str:
     lines = []
     for f in rep["findings"]:
-        lines.append(f"{SCRIPT}: FLAGS {' '.join(f['refs'])} "
-                     f"{f['lcsc'] or '(no code)'} [{f['kind']}]: {f['why']}")
+        code = "" if f["kind"].startswith("clamp_") else \
+            f" {f['lcsc'] or '(no code)'}"
+        lines.append(f"{SCRIPT}: FLAGS {' '.join(f['refs'])}{code} "
+                     f"[{f['kind']}]: {f['why']}")
         for i, o in enumerate(f["offers"], 1):
             lines.append(f"    offer {i}: {o}")
     n, ok = rep["rows"], rep["can_buy"]
@@ -355,6 +466,18 @@ def render(rep: dict) -> str:
         if p["not_in_schematic"]:
             lines.append("    on the list but not in the schematic: "
                          + " ".join(p["not_in_schematic"]))
+    c = rep.get("clamps")
+    if c is None:
+        lines.append(f"{SCRIPT}: no netlist given, so no clamp was judged "
+                     "against the pin it protects")
+    elif c["judged"]:
+        lines.append(f"{SCRIPT}: clamps judged against a protected pin"
+                     + (f" at a {c['supply_v']:g} V supply"
+                        if c["supply_v"] is not None else "") + ": "
+                     + "; ".join(c["judged"]))
+    else:
+        lines.append(f"{SCRIPT}: no clamp sits on a pin with a row in "
+                     "reference/protected_inputs.yaml, so none was judged")
     return "\n".join(lines)
 
 
@@ -364,6 +487,10 @@ def main(argv=None) -> int:
     ap.add_argument("--boards", type=int, required=True)
     ap.add_argument("--sch", type=Path, action="append", default=[])
     ap.add_argument("--netlist", type=Path)
+    ap.add_argument("--supply-v", type=float, help="the highest supply the "
+                    "board takes at a terminal, in volts")
+    ap.add_argument("--constraints", type=Path, help="constraints.json; its "
+                    "highest declared voltage is the supply")
     ap.add_argument("--jobs", type=int, default=6)
     ap.add_argument("--out", type=Path)
     ap.add_argument("--json", action="store_true")
@@ -384,7 +511,13 @@ def main(argv=None) -> int:
             if not fps:
                 raise ValueError("no part with a footprint in the schematic "
                                  "given")
-        rep = build(rows, args.boards, fps, jobs=args.jobs)
+        clamps = None
+        if args.netlist:
+            supply = args.supply_v
+            if supply is None and args.constraints:
+                supply = supply_from(args.constraints)
+            clamps = clamp_findings(args.netlist, supply)
+        rep = build(rows, args.boards, fps, jobs=args.jobs, clamps=clamps)
     except (OSError, ValueError) as exc:
         print(json.dumps({"script": SCRIPT, "status": "error",
                           "error": str(exc)}))

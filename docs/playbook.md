@@ -562,6 +562,10 @@ Digest + artifact, never raw logs. Message shape:
   anything, and for a part JLC can't supply put its offers to the person in
   the order printed (hand soldering first when the package allows). Never
   write that every part is in stock unless it exited 0 on that list today.
+  With a netlist, add `--netlist ROOT.net --constraints constraints.json`
+  (or `--supply-v V`): a clamp on a connector line that conducts below the
+  board's supply, where the pin behind it is protected to more on its own,
+  is a finding to fix before the schematic is shown.
 Then carry on (H3's scores hold routing and H4's answer the order, below). Record an answer
 when one comes: `state.py human --checkpoint <n> --status approved|rejected
 [--note ...]`; a rejection loops the phase with the person's notes as new
