@@ -74,6 +74,12 @@ page covers how an agent runs it inside the Hive.
 - The price: `pcb-flow price_table --bom fab/BOM.csv --boards N` prints one
   table for the person: each part at JLC's listed price with a link to its
   page, every line that is still an estimate, and every part with no price.
+- Before a parts list or a schematic goes to the person: `pcb-flow
+  parts_list_check LIST.csv --boards N --sch ROOT.kicad_sch` reads what JLC
+  can sell of each part today (the listed stock can be higher) and compares
+  each part's pin pitch with the footprint the schematic gives it. For a
+  part JLC can't supply it prints what to offer, hand soldering first when
+  the package allows. Say "in stock" only when it exits 0.
   Before there is a design, a CSV with the columns
   `Comment,Designator,Footprint,LCSC Part #` is enough. Add the board,
   assembly, shipping and tax with `--extra "Shipping=50"` (an estimate) or

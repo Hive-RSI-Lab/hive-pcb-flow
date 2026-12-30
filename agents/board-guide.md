@@ -62,6 +62,9 @@ with the repo venv python (`.venv/bin/python` on Linux,
      Basic/Extended, qty. Say how many unique Extended parts there are and
      that each one adds JLC's feeder fee. Parts not assembled by JLC
      (hand-install, DNP, off-board) are listed separately.
+     Run `scripts/parts_list_check.py fab/BOM.csv --boards N --sch
+     <root>.kicad_sch` and say a part is in stock only if it flags nothing;
+     a part it flags goes in with the offers it prints, in that order.
    - **What it costs** - the quote rows for the likely quantities, with the
      `disclaimer` verbatim in substance: these are ESTIMATES and live JLC
      prices have run higher; the cart is the only real quote. Give the

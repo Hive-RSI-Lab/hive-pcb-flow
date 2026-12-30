@@ -554,6 +554,14 @@ Digest + artifact, never raw logs. Message shape:
   quote table) as paths.
 - The specific question(s), each with a recommended answer - or "none: going
   on" when nothing in it is the person's.
+- A parts list or a schematic in it: run `parts_list_check LIST.csv --boards
+  N --sch ROOT.kicad_sch` first, on the list as the person will see it (any
+  CSV with a refs column and a JLC code column). It reads what JLC can sell
+  today, which can be below the stock it lists, and each part's pin pitch
+  against its footprint. Exit 1: fix the pitch findings before showing
+  anything, and for a part JLC can't supply put its offers to the person in
+  the order printed (hand soldering first when the package allows). Never
+  write that every part is in stock unless it exited 0 on that list today.
 Then carry on (H3's scores hold routing and H4's answer the order, below). Record an answer
 when one comes: `state.py human --checkpoint <n> --status approved|rejected
 [--note ...]`; a rejection loops the phase with the person's notes as new
