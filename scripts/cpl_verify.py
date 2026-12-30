@@ -17,6 +17,9 @@ per LCSC number) and fits it onto the board footprint:
             with the rotation it needs. A two-pad part that is not polarised
             or keyed (a JST/Molex housing, a battery: is_keyed) may also sit
             at c + 180, and so may an unkeyed single-row pin header/socket.
+            Where the two sides number the same pads differently, the shared
+            numbers can be different pads: a turn that also seats every pad
+            is taken over one that doesn't (`shape_fit`).
             A shield cage's tabs share one number, so it is fitted by where
             its holes are, turn and shift both (`hole_pattern_fit`).
             A switch whose pads share numbers (TS-1187A: 1,1,2,2 on the
@@ -182,6 +185,7 @@ import sys
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
+from types import SimpleNamespace
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
@@ -850,6 +854,28 @@ def _pin_number(number: str) -> str:
     return m.group(1) if m else number
 
 
+def shape_fit(mpads, kpads) -> list[float]:
+    """For a part whose model and footprint have as many pads as each other but
+    don't number them alike (a DC-005 power jack, C3010534: 3, 4, 5 in the
+    model, 2, 3, 4 on the board). The numbers the two sides share can then be
+    different pads. The turns that land every model pad on a board pad, one to
+    one, after a shift. OFFSET_WARN_MM is the most a pad may be off, however far
+    apart the pads are: at half the jack's 5.7 mm gap a wrong turn fits too.
+    Empty where both sides use the same numbers."""
+    names = [Counter(_pin_number(p.number) for p in pads) for pads in (mpads, kpads)]
+    if len(mpads) != len(kpads) or len(kpads) < 3 or names[0] == names[1]:
+        return []
+
+    def centred(pads):
+        cx = sum(p.x for p in pads) / len(pads)
+        cy = sum(p.y for p in pads) / len(pads)
+        return [SimpleNamespace(x=p.x - cx, y=p.y - cy) for p in pads]
+    mpads, kpads = centred(mpads), centred(kpads)
+    gap = min(math.hypot(a.x - b.x, a.y - b.y)
+              for i, a in enumerate(kpads) for b in kpads[i + 1:])
+    return _geometry_fit(mpads, kpads, min(OFFSET_WARN_MM, gap / 2))
+
+
 def analyse(fp: Footprint, model) -> dict:
     """The corrections that put this model onto this footprint, with how
     they were found. No CPL involved, so bom_cpl can derive from it."""
@@ -894,6 +920,11 @@ def analyse(fp: Footprint, model) -> dict:
     polar = is_polar(fp, model)
     out = {"polar": polar, "tol_mm": round(tol, 3), "basis": "pad number"}
     corr = [c for c, _ in num_fit]
+    # of the turns the shared numbers allow, only those that seat every pad
+    seated = [c for c in corr if c in shape_fit(model.pads, kpads)]
+    if seated and seated != corr:
+        corr = seated
+        out["basis"] = "pad number, and every pad's place (pad numbers differ)"
     if polar:
         # LCSC symbols for polarised caps are usually pins "1"/"2" with
         # pad 1 the + (and K for diodes), which is KiCad's numbering too.
@@ -994,8 +1025,9 @@ def _offset_pads(fp: Footprint, model) -> tuple[list, list]:
     board as in the model. A thermal pad is drawn as 21 entries here and 9 there
     (ESP32-S3-WROOM-1), which pulls a plain mean of all entries off the centre
     by about 0.6 mm for a part that sits exactly on its footprint. Every pad if
-    the two sides share no such number. A cage's tabs share one number: the
-    model pads its hole pattern lands on them."""
+    the two sides share no such number, or if every pad lands on one though the
+    numbers differ (shape_fit): the shared numbers are then different pads. A
+    cage's tabs share one number: the model pads its hole pattern lands on them."""
     numbered = [p for p in fp.pads if p.w > 0 and p.number]
     if fp.side != "top":
         numbered = [replace(p, y=-p.y) for p in numbered]
@@ -1003,6 +1035,8 @@ def _offset_pads(fp: Footprint, model) -> tuple[list, list]:
     if len(holes) == 1:
         return holes[0][1], list({(round(p.x, 3), round(p.y, 3)): p
                                   for p in fp.pads if p.w > 0 and p.number}.values())
+    if shape_fit(model.pads, numbered):
+        return list(model.pads), [p for p in fp.pads if p.w > 0 and p.number]
     count = lambda pads: Counter(p.number for p in pads)
     mc, kc = count(model.pads), count(fp.pads)
     same = {n for n, c in mc.items() if kc.get(n) == c}
