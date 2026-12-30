@@ -14,7 +14,9 @@ notation (4k7, 2.2u, 100n, 1M). Output is one JSON object.
   crystal   --c1 18p --c2 18p [--stray 4p]           load capacitance
             (capacitances here and i2c --cb: a bare number is pF)
   ldo       --vin 5 --vout 3.3 --iout 0.3 --theta 180 [--ta 40] [--iq 50u]
-  holdup    --c 470u --vstart 20 --vmin 12 --iload 0.5
+  holdup    --c 470u --vstart 20 --vmin 12 (--iload 0.5 | --pload 10)
+            (a switching converter: --pload, its input power in W; a linear
+            regulator: --iload)
   rpower    --r 100 --v 3.3 [--footprint R_0603_1608Metric]
   cascade   --stage LNA:15:1.2[:oip3] --stage mixer:-7:7:15 ...
             [--bw 10M --snr 10]                      Friis NF/gain/IIP3
@@ -344,7 +346,8 @@ def calc(a) -> dict:
     if c == "ldo":
         return engcalc.ldo_tj(a.vin, a.vout, a.iout, a.theta, a.ta, a.iq)
     if c == "holdup":
-        return {"t_s": engcalc.holdup_s(a.c, a.vstart, a.vmin, a.iload)}
+        return {"t_s": engcalc.holdup_s(a.c, a.vstart, a.vmin, a.iload,
+                                         a.pload)}
     if c == "rpower":
         p = a.v * a.v / a.r
         rating = engcalc.resistor_rating_w(a.footprint) if a.footprint \
@@ -490,7 +493,8 @@ def main(argv=None) -> int:
     cmd("trace", ("--current", dict(req)), ("--dt", {"default": 10.0}),
         ("--oz", {"default": 1.0}), ("--cu", {"default": None}))
     cmd("holdup", ("--c", dict(req)), ("--vstart", dict(req)),
-        ("--vmin", dict(req)), ("--iload", dict(req)))
+        ("--vmin", dict(req)), ("--iload", {"default": None}),
+        ("--pload", {"default": None}))
     cmd("rpower", ("--r", dict(req)), ("--v", dict(req)),
         ("--footprint", {"type": str, "default": None}))
     opt = {"default": None}

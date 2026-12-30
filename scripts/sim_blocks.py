@@ -587,7 +587,7 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
     lim_rows = _rows("converter_limits.yaml", "regulators")
     ind_rows = _rows("inductor_ratings.yaml", "inductors")
     step_rows = {t: _rows(f"{t}_load_step.yaml", "regulators")
-                 for t in ("ldo", "buck")}
+                 for t in ("ldo", "buck", "boost")}
     for ref in sorted(bd.comps, key=sb._natural):
         c = bd.comps[ref]
         if c["kind"] not in ("U", "IC"):

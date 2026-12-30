@@ -106,6 +106,37 @@ def test_boost_slva372():
     assert r["iout_max_a"] == approx((2.0 - dil / 2) * (1 - d))   # eq 3
 
 
+# -- TI TPS61040 SLVS413L, eq 2, 3 and 7: one pulse of a fixed peak current ----
+
+@pytest.mark.parametrize("vin", [2.4, 3.6, 4.2])
+def test_pfm_boost_agrees_with_the_tps61040s_own_equations(vin):
+    vout, iout, l, c, vd = 18, 0.02, 10e-6, 1e-6, 0.3
+    r = calcs.run("pfm_boost", dict(vin=vin, vout=vout, iout=iout, l=l, cout=c,
+                                    ipk=0.4, vd=vd))
+    ip = 0.4 + vin / l * 100e-9                                      # eq 2
+    fs = 2 * iout * (vout - vin + vd) / (ip ** 2 * l)                # eq 3
+    dv = iout / c * (1 / fs - ip * l / (vout + vd - vin))            # eq 7
+    assert r["il_peak_a"] == approx(ip, 0.02)
+    assert r["fsw_hz"] == approx(fs, 0.05)
+    # eq 7 takes evenly spaced pulses, so without the feed-forward capacitor
+    assert r["ripple_pp_v"] == approx(dv, 0.05)
+
+
+def test_pfm_boost_steps_by_little_more_than_its_ripple():
+    """No loop to wait for: the next pulse comes when the output is low."""
+    r = calcs.run("pfm_boost", dict(vin=3.6, vout=18, iout=0.01, i_lo=0.001,
+                                    l=10e-6, cout=1e-6, ipk=0.4, r1=2.2e6,
+                                    r2=160e3, cff=22e-12))
+    assert 0 < r["step_dip_v"] < r["ripple_pp_v"]
+    assert 0 < r["step_ovs_v"] < r["ripple_pp_v"]
+
+
+def test_pfm_boost_needs_a_higher_output():
+    with pytest.raises(ValueError):
+        calcs.run("pfm_boost", dict(vin=5, vout=3.3, iout=0.01, l=10e-6,
+                                    cout=1e-6, ipk=0.4))
+
+
 # -- NXP UM10204 Rev 7.0, 7.1 ------------------------------------------------
 
 def test_i2c_um10204():
@@ -350,6 +381,29 @@ def test_holdup_constant_current():
     assert r["t_s"] == approx(6e-3)                 # C dV / I
     assert r["headroom"] == approx(0.2)
     assert r["c_needed_f"] == approx(833.3e-6)
+
+
+def test_holdup_switching_converter_draws_constant_power():
+    v = dict(c="470u", v_start=20, v_min=12)
+    r = calcs.run("holdup", dict(v, p_load=10, t_need=5e-3))
+    assert r["t_s"] == approx(6.016e-3)             # C (V1^2 - V2^2) / 2P
+    assert r["headroom"] == approx(0.2032)
+    assert r["c_needed_f"] == approx(390.6e-6)
+    # the same 10 W read as its 0.5 A at 20 V says 25% longer
+    assert calcs.run("holdup", dict(v, i_load=0.5))["t_s"] == approx(7.52e-3)
+    # stepped discharge at I = P / V, no closed form
+    vc, t, dt = 20.0, 0.0, 1e-7
+    while vc > 12:
+        vc -= 10 / vc * dt / 470e-6
+        t += dt
+    assert t == approx(r["t_s"], rel=1e-3)
+
+
+@pytest.mark.parametrize("load", [{}, dict(i_load=0.5, p_load=10),
+                                  dict(p_load=0), dict(i_load=0)])
+def test_holdup_takes_exactly_one_positive_load(load):
+    with pytest.raises(ValueError):
+        calcs.run("holdup", dict(c="470u", v_start=20, v_min=12, **load))
 
 
 def test_inrush_resistive_and_ramped():

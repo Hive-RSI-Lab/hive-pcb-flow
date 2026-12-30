@@ -724,9 +724,29 @@ def test_a_chip_without_a_clock_is_said_to_have_none(tmp_path):
             "500 kHz") in said
     assert "its datasheet gives no soft-start time: 1 ms assumed" in said
     assert "no converter_fsw.yaml row" not in said
+    # and in place of its load step and ripple, what was measured
+    left_out = {n["what"]: n["why"]
+                for n in sim_blocks.regulator_spec(r)["not_checked"]}
+    assert ("dip: its data sheet measured 50 mV (0.0028 of 18 V) for 1 to 10 mA "
+            "(edge not stated) with 1 uF and 10 uH (TI SLVS413L p. 15 Fig 7-3"
+            ) in left_out["load step"]
+    assert "ovs: its data sheet measured 70 mV" in left_out["load step"]
+    assert "pfm_boost" in left_out["output ripple"]
     # one with a clock still asks for its row
     (r,), _ = _regs(tmp_path, _diode_boost("TPS55340RTER"))
     assert "no converter_fsw.yaml row for TPS55340RTER" in r["gap"]
+
+
+def test_the_tps61023_shows_the_step_its_sheet_measured(tmp_path):
+    """The bench's peak current loop has its step three times too small, so
+    the report gives the sheet's and no number of its own."""
+    (r,), _ = _regs(tmp_path, _diode_boost("TPS61023DRLR"))
+    spec = sim_blocks.regulator_spec(r)
+    assert not {"step_dip", "step_ovs"} & {b["measure"] for b in spec["bounds"]}
+    [why] = [n["why"] for n in spec["not_checked"] if n["what"] == "load step"]
+    assert ("dip: its data sheet measured 310 mV (0.062 of 5 V) for 800 to 1500 "
+            "mA in 20 us with 44 uF and 1 uH (TI SLVSF14B p. 16 Fig 8-7") in why
+    assert "ovs: its data sheet measured 330 mV" in why
 
 
 @pytest.mark.parametrize("snub, topology, out", [
@@ -1334,7 +1354,8 @@ CER = ("C2", "1uF", "C_0402")
 ESR_KEY = "Equivalent Series Resistance(ESR)"
 
 
-@pytest.mark.parametrize("kind, least", [("ldo", 8), ("buck", 3)])
+@pytest.mark.parametrize("kind, least", [("ldo", 8), ("buck", 3),
+                                         ("boost", 2)])
 def test_every_load_step_row_says_where_it_was_read(kind, least):
     rows = sim_blocks._rows(f"{kind}_load_step.yaml", "regulators")
     assert len(rows) >= least
@@ -1348,7 +1369,7 @@ def test_every_load_step_row_says_where_it_was_read(kind, least):
             at = (r["match"], x["where"])
             assert set(x) <= {"from_a", "to_a", "edge_us", "slew_a_us", "vout",
                               "cout_uf", "dip_v", "ovs_v", "where",
-                              *(["l_uh"] if kind == "buck" else [])}, at
+                              *([] if kind == "ldo" else ["l_uh"])}, at
             assert kind == "ldo" or 0.1 <= x["l_uh"] <= 100, at
             assert re.match(r"p\. \d", x["where"]), at
             assert not ("edge_us" in x and "slew_a_us" in x), at
