@@ -66,6 +66,7 @@ fixes or generalises the tools the run used.
 | `eng/sim/models` | analog, power, safety | resolving a named artefact via a pinned index to a verified copy | test_sim_models.py | Vendor simulation models: an index, a fetch, a cache, a safety check. |
 | `eng/sim/ngspice` | analog, power, safety | a circuit solver behind the eng.sim Solver interface | test_sim_blocks_ngspice.py | ngspice backend: the shared library through ctypes, one killable worker process per batch of decks. |
 | `eng/sim/post` | analog, power | measurements on sampled responses (loop margins, settling, rms) | test_sim_deck_post.py | Post-processing of solver vectors: loop margins, settling, band rms. |
+| `eng/sim/ripple_l` | power | validation of a numerical model against measured plots | **none** | Does the inductance of the output capacitors explain the ripple the regulator block misses? |
 | `eng/sim/switched` | power | validation of a numerical model against a finer one | **none** | A buck or boost stepped cycle by cycle, to check the averaged model. |
 | `eng/tolerance` | analog, power, safety | propagation of bounded parameter variation through a model (WCCA) | test_sim_bench.py | tolerance analysis of any model over varied parameters. |
 | `eng/units` | requirements (inferred) | SI prefixes and the IEC 60063 E series (unit parsing). | test_capmap.py, test_eng_calcs.py | Values in schematic notation as numbers in base units. |
@@ -101,7 +102,7 @@ fixes or generalises the tools the run used.
 | `check_crystal` | analog, layout | series capacitors plus stray; negative-resistance oscillator start-up | test_check_crystal.py, test_checks_s5.py +2 | does each crystal sit close to the chip it clocks? |
 | `check_current` | layout, power (inferred) | conductor temperature rise vs current (IPC-2152) | test_attest.py, test_check_registry.py +30 | trace width vs current per power net (SPEC 6.3). |
 | `check_ddr_timing` | signal-integrity (inferred) | timing budget (setup/hold against flight time) | test_constraints_consumer_keys.py, test_ddr_timing.py +3 | DDR timing budget from routed flight times (hive-hwde #487). |
-| `check_decoupling` | power (inferred) | loop inductance of a current path | test_checks.py, test_checks_s5.py +4 | decoupling proximity + loop inductance (SPEC 6.3). |
+| `check_decoupling` | power (inferred) | loop inductance of a current path | test_checks.py, test_checks_s5.py +5 | decoupling proximity + loop inductance (SPEC 6.3). |
 | `check_detours` | layout | routing geometry quality metrics | test_check_detours.py, test_checks_s5.py +3 | Traces that take the long way round: each net's track against its shortest route. |
 | `check_diffpair` | signal-integrity (inferred) | coupled transmission lines (odd/even mode) | test_bench_scorecard.py, test_checks_s5.py +13 | differential-pair skew / coupling / symmetry (SPEC 6.3). |
 | `check_dru_probe` | layout, manufacturing | mutation testing of a rule set (seed a breach, see it caught) | test_check_dru_probe.py, test_fpwaivers.py +2 | every named rule in the board's .kicad_dru can fire (P8 verify suite; board only; #2003). |
@@ -198,7 +199,7 @@ fixes or generalises the tools the run used.
 | `lib/mlcc` | parts, thermal (inferred) | capacitance vs DC bias of class-II dielectrics | test_check_ratings.py, test_measured_cout.py +3 | effective capacitance of a ceramic capacitor at DC bias and temperature, and what kind of capacitor a board part is. |
 | `lib/netconn` | layout | copper connectivity graph | test_netlist_compare.py, test_pairlaunch.py +1 | per-net copper connectivity graph (tracks + vias + pads + zones). |
 | `lib/pairvia` | manufacturing, signal-integrity (inferred) | transmission line stub resonance (quarter wave) | test_pairvia.py, test_singlevia.py | what a trained model says about the stub of each differential via pair, for check_via_stubs (#1991). |
-| `lib/pdnlib` | power, signal-integrity (inferred) | target impedance of a power distribution network | test_pdn_target.py | lumped PDN impedance chain and target-impedance mask (#490). |
+| `lib/pdnlib` | power, signal-integrity (inferred) | target impedance of a power distribution network | test_pdn_target.py, test_ripple_l_figures.py | lumped PDN impedance chain and target-impedance mask (#490). |
 | `lib/pdsource` | power, signal-integrity (inferred) | circuit simulation (SPICE) of a power-entry transient | test_power_paths.py | a USB PD source as SPICE, and the scenarios a sink's power path meets from one. |
 | `lib/pin_contracts` | digital, requirements | interface contract checking on a connection graph | test_pin_contracts.py, test_strap_levels.py | Pin contracts for a parsed netlist: the pcb-flow adapter of eng/contracts.py. |
 | `lib/planecav` | layout (inferred) | plane-pair cavity resonance (parallel-plate waveguide) | test_planecav.py | plane-pair cavity on the real plane shape, by segmentation. |
@@ -248,6 +249,7 @@ shared engine; a family of one is a parent with a single case.
 - **timing budget (setup/hold against flight time)** (2): `check_ddr_timing`, `check_length_groups`
 - **transient thermal impedance superposition (Zth)** (2): `lib/soa`, `soa_check`
 - **transmission line reflection and crosstalk** (2): `check_si`, `sim_si`
+- **validation of a numerical model against measured plots** (2): `eng/sim/lag`, `eng/sim/ripple_l`
 - **volt-second balance of a switched inductor** (2): `eng.calcs:boost`, `eng.calcs:buck`
 - **worst case, RSS and Monte Carlo tolerance analysis** (2): `lib/simtol`, `lib/tolerance`
 - **a circuit solver behind the eng.sim Solver interface** (1): `eng/sim/ngspice`
@@ -330,7 +332,6 @@ shared engine; a family of one is a parent with a single case.
 - **transmission line field solution (2D cross-section)** (1): `lib/impedance`
 - **type II compensator placed symmetrically about crossover (k factor)** (1): `eng.calcs:comp_type2`
 - **validation of a numerical model against a finer one** (1): `eng/sim/switched`
-- **validation of a numerical model against measured plots** (1): `eng/sim/lag`
 - **validation of a numerical model against published measurements** (1): `eng/sim/measured`
 - **voltage budget along a supply path (drops and tolerances)** (1): `check_rail_budget`
 - **voltage divider at a regulated reference node** (1): `eng.calcs:fb`
@@ -344,4 +345,4 @@ None.
 
 ## No test names them
 
-`eng/sim/lag`, `eng/sim/switched`
+`eng/sim/lag`, `eng/sim/ripple_l`, `eng/sim/switched`

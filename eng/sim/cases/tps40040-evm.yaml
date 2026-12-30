@@ -51,8 +51,11 @@ rows:
   - key: ripple
     kind: ripple
     metric: ripple
+    err: -0.087089
     blind: 0.0093117
     scale: 1.8
     defn: >-
       steady output ripple, peak to peak, without the switching spikes
       (p13 Fig 8, 10 A, taken as 5 V in), V
+    meas: 0.0102
+    read: "+-0.0008, off the embedded scope image, 2.8 periods; about 38 mV with the spikes. Read by a second agent, not told the prediction. The caption prints 5.5 V in, the duty (0.365) fits 5 V."

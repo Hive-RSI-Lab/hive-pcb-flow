@@ -15,8 +15,11 @@ The rule, committed before it was computed for any case:
     ESL_BULK_NH, scripts/check_decoupling.py NH_PER_VIA).
 
 Only package and count go in, because that is all a block knows before there
-is a layout. ripple_caps.yaml holds them. Results: MEASURED.md, "Output
-ripple: what is left out".
+is a layout. ripple_caps.yaml holds them.
+
+The answer is no. It failed its blind test on two new boards and takes the
+plots inside 30 % from 10 of 19 to 5, so no report or block uses it. See
+MEASURED.md, "The capacitors' inductance: tried, and not used".
 """
 from __future__ import annotations
 
