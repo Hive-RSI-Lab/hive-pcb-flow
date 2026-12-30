@@ -18,8 +18,14 @@ moved like a signal. Keeping the widest track was no answer: a signal 0.1 mm
 wide with a 0.7 mm piece at 0.2 mm at one pin was laid at 0.2 mm all the way,
 and the bad nets of the first board stayed bad.
 
+A third reader looked at the copper that did not move. A signal shifted across
+a 4 A pour cut it to half the width it needs, with DRC clean. Counting
+check_current's errors had not been enough either: a rail went from 1.0 to
+0.15 mm wide while its errors went from three to one.
+
 Lesson: when one-at-a-time repair stalls, move what is in the way in the same
 search, and run a new tool on boards it was not built on. When it lifts copper, list what
-that copper did besides joining pads, and write one test per item.
+that copper did besides joining pads, and write one test per item. Compare how
+bad a fault is, not only how many there are.
 
 Triage: now L2 | target L2 | owner scripts/route_detours.py | status done | note tests/test_route_detours.py (a neighbour moves, a kept one is a wall, two long nets searched together, a bad reroute is put back); tests/test_route_spot.py (a net that ends in its plane is joined)
