@@ -9,13 +9,13 @@ without), so small boards could not show it.
 `plan_routes` now searches with the staircases in and straightens each route
 once all of them are laid, on a grid with every other route in place.
 
-Lesson: a step that only tidies goes after the steps that need the room, and a
-router change is measured on every recorded maze, the slow one included.
-
-Triage: now L2 | target L2 | owner scripts/route_finish.py | status done | note tests/test_route_finish.py
-
 The straightened route keeps the vias it was laid with; only its tracks move. A
 route laid after a rip-up may stand nearer its neighbours than the grid's
 margin, so a grid built again found no span at its via and `path_to_ops` put a
 through via there. On the FBGA-153 maze DRC took out 14 such routes in pass 1.
 The plan's own routed/failed counts didn't show it: read `rolled_back` too.
+
+Lesson: a step that only tidies goes after the steps that need the room, and a
+router change is measured on every recorded maze, the slow one included.
+
+Triage: now L2 | target L2 | owner scripts/route_finish.py | status done | note tests/test_route_finish.py
