@@ -304,7 +304,9 @@ def test_sections_from_the_copper(tmp_path):
 def test_sections_on_two_layers(tmp_path):
     """The victim runs on In1 under the clock; In1's pour is only at the far end."""
     text = write_board(tmp_path, two_lines().replace(
-        seg(6.0, 10.35, 94.0, 10.35, "/V"), seg(6.0, 10.35, 94.0, 10.35, "/V", layer="In1.Cu")))
+        seg(6.0, 10.35, 94.0, 10.35, "/V"), seg(6.0, 10.35, 94.0, 10.35, "/V", layer="In1.Cu")
+        + "".join(f'(via (at {x} 10.35) (size 0.45) (drill 0.2) (layers "F.Cu" "B.Cu") '
+                  '(net "/V"))\n' for x in (6.0, 94.0))))
     full, far = "(xy 0 0) (xy 120 0) (xy 120 40) (xy 0 40)", \
         "(xy 110 0) (xy 120 0) (xy 120 40) (xy 110 40)"
     text.write_text(text.read_text(encoding="utf-8").replace(full, far, 2), encoding="utf-8")

@@ -1099,7 +1099,7 @@ def run(argv=None):
                        "min_gap_mm": checklib.rnd(x["min_gap_mm"], 3),
                        "victim_layer": x["victim_layer"]}
                 if len(worst) < 5:
-                    worst.append(rec)
+                    worst.append({**rec, "layer": x["layer"]})
                 estimates.append({"aggressor": net, "victim": vnet, "states": states, **x})
                 if noise > budget:
                     in_mv = f" ({1000 * swing * budget:.0f} mV)" if len(states) > 1 else ""
