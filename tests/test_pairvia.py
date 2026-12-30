@@ -156,6 +156,7 @@ def test_switched_off_the_report_is_as_before(monkeypatch, tmp_path):
     _model(monkeypatch, tmp_path, DIP)
     vios2, facts2 = check_via_stubs.check(pcb, cons)
     assert facts2.pop("via_pairs")["pairs"]
+    assert facts2.pop("via_singles") == {"vias": [], "left_out": []}       # both vias are the pair's
     assert (vios2, facts2) == (vios, facts)
 
 
