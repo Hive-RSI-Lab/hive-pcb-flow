@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -227,3 +228,25 @@ def test_plain_board_needs_no_note(tmp_path):
     vios: list = []
     dfm_check.check_via_fill_note(GOLD, tmp_path, vios)
     assert vios == []
+
+
+def test_an_earlier_exports_files_stay_out_of_the_zip(tmp_path, capsys):
+    """A renamed board's old Gerbers sat in fab/gerbers and went to the fab
+    beside the new ones (PCB-0002-A, 2026-12-30)."""
+    pcb = _workspace(tmp_path)
+    out = tmp_path / "fab"
+    first = fab_export.run(pcb, out)
+    assert "left_out" not in first
+    ger = out / "gerbers"
+    old = ["old-F_Cu.gtl", "old-job.gbrjob", "old.drl", "old.ipc", "b-In1_Cu.g1"]
+    for n in old:
+        (ger / n).write_text("G04 old*\n")
+    (ger / "README-FAB.txt").write_text("panel note\n")
+    m = fab_export.run(pcb, out)
+    names = zipfile.ZipFile(m["gerber_zip"]).namelist()
+    assert m["left_out"] == sorted(old)
+    assert sorted(names) == sorted([f["name"] for f in first["files"]]
+                                   + ["README-FAB.txt"])
+    assert [f["name"] for f in m["files"]] == names
+    assert "old-F_Cu.gtl" in capsys.readouterr().err
+    assert (ger / "old-F_Cu.gtl").exists()          # reported, never deleted
