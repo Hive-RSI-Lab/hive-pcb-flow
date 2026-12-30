@@ -1,0 +1,54 @@
+id: tps54260-evm
+block: regulator
+title: "TPS54260 buck, 12 V to 3.3 V, 2.5 A"
+doc: "TI SLVU372, TPS54260EVM-597"
+url: https://www.ti.com/lit/ug/slvu372/slvu372.pdf
+schematic: "p13 Fig 16, parts p14 Table 5"
+plot: "p7 Fig 7 (ripple at 2.5 A, 12 V in)"
+qualifies: >-
+  Vendor evaluation-module guide with oscilloscope plots of this board, its
+  schematic and parts list. The guide says the ripple is measured directly
+  across the output capacitors. Its loop figures are printed in the summary
+  table and were seen, so only the ripple is taken.
+group: hold
+# the ripple with the capacitor-inductance rule of ripple_l.py, committed with
+# the blind value and before the plot was read, V
+with_rule: {nh: 0.95, ripple: 0.0050409}
+spec:
+  topology: buck
+  mpn: TPS54260
+  vin: 12
+  vout: 3.332
+  iout: 2.5
+  vref: 0.8
+  rtop: 31.651e3
+  rbot: 10.0e3
+  l: 10.0e-6
+  dcr: 0.026
+  cout: 57.4e-6
+  esr: 0.002
+  fsw: 300e3
+notes:
+  - >-
+    cout is the fitted ceramics by a maker's curves
+    (reference/mlcc_dcbias.yaml), typical, 25 C: 2 x 47 uF 10 V X5R 1210 at
+    3.3 V, 0.769 left by the DC bias and 0.794 of that at 10 mVrms. The guide
+    names no maker; Samsung CL32A476MPJNNN, the same size, value and rating,
+    stands in, as in tps54360-evm.
+  - >-
+    esr: no document states it. Two ceramics at 4 mOhm each, in parallel, the
+    repo's value for a ceramic over 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC,
+    makers' curves), as eng/sim/MEASURED.md says to enter it.
+  - >-
+    fsw is the guide's 300 kHz; its text says 500 kHz once, which the 412
+    kohm timing resistor does not give. The compensation parts are left out:
+    the ripple does not use them.
+rows:
+  - key: ripple
+    kind: ripple
+    metric: ripple
+    blind: 0.0059614
+    scale: 3.332
+    defn: >-
+      steady output ripple, peak to peak, without the switching spikes
+      (p7 Fig 7, 2.5 A, 12 V in), V
