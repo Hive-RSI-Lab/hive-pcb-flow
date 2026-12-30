@@ -38,6 +38,9 @@ else the newest /opt/eda-toolchain/iic-osic-tools-* or
 ~/.cc/toolchains/iic-osic-tools-*. No tree: every tool reports missing and
 the callers say so; nothing here installs anything.
 
+Palace is the one tool that doesn't have to come from the tree: where our own
+build of PALACE_VER is installed, that one runs (own_build()).
+
 A machine may put a front program before a tool (fronts()), for example one
 that runs openEMS on a graphics card and falls back to the tree's own.
 
@@ -80,6 +83,12 @@ TOOLS = {
     "openvaf": ("foss/tools/openvaf/bin/openvaf-r", ["--version"],
                 r"OpenVAF\S*\s+(\S+)"),
 }
+
+# The Palace we run: our own build of this release, apart from the image, where
+# it is installed (own_build()). Everywhere else the image's Palace runs.
+PALACE_VER = "0.20.0"
+OWN_PALACE = "bin/palace-x86_64.bin"
+OWN_WRAPPER = "palace-h2"
 
 # What each solver is for, for probe's table and docs/solvers.md.
 KIND = {
@@ -130,7 +139,36 @@ def _libpath(t: Path) -> str:
     return ":".join(str(d) for d in dirs)
 
 
+def own_build(tool: str, root: Path | None = None) -> Path | None:
+    """The folder of the build that runs instead of the image's, or None.
+
+    Only Palace has one. HIVE_TOOL_PALACE names the folder, or is `image` for
+    the image's own. Unset, it is PALACE_VER's folder in HIVE_TOOL_VERSIONS
+    (~/tools/versions) if that is there, unless the caller or ENV_VARS names a
+    tree: a named tree brings its own Palace. The folder holds
+    bin/palace-x86_64.bin and palace-h2, whose `--exec CMD ...` starts CMD with
+    that build's libraries and Open MPI."""
+    name = os.environ.get("HIVE_TOOL_PALACE") if tool == "palace" else "image"
+    if name == "image":
+        return None
+    if name:
+        d = Path(name).expanduser()
+    elif root or any(os.environ.get(v) for v in ENV_VARS):
+        return None
+    else:
+        d = Path(os.environ.get("HIVE_TOOL_VERSIONS") or "~/tools/versions").expanduser() / "palace" / PALACE_VER
+    for f in (OWN_WRAPPER, OWN_PALACE):
+        if not (d / f).is_file() or not os.access(d / f, os.X_OK):
+            if not name:
+                return None
+            raise SolverError(f"HIVE_TOOL_PALACE={name}: no program {f} there")
+    return d
+
+
 def tool_path(tool: str, root: Path | None = None) -> Path | None:
+    own = own_build(tool, root)
+    if own:
+        return own / OWN_PALACE
     t = root or toolchain_root()
     if t is None or tool not in TOOLS:
         return None
@@ -139,7 +177,14 @@ def tool_path(tool: str, root: Path | None = None) -> Path | None:
 
 
 def command(tool: str, args: list[str], root: Path | None = None) -> tuple[list[str], dict]:
-    """argv and environment that run `tool args` through the image's loader."""
+    """argv and environment that run `tool args` through the image's loader, or
+    through its own_build()'s wrapper."""
+    own = own_build(tool, root)
+    if own:
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("OMPI_MCA_", "PRTE_MCA_", "OPAL_"))}
+        env.setdefault("OMP_NUM_THREADS", "4")
+        env.setdefault("OPENBLAS_NUM_THREADS", "1")
+        return [str(own / OWN_WRAPPER), "--exec", str(own / OWN_PALACE), *args], env
     t = root or toolchain_root()
     if t is None:
         raise SolverError("no IIC-OSIC-TOOLS tree (set HWDE_EDA_TOOLCHAIN)")
@@ -240,12 +285,18 @@ def mpi_command(tool: str, args: list[str], np: int, root: Path | None = None) -
     mpirun listens on every interface whatever oob_tcp_if_include says, and
     won't start without its TCP channel, so it runs in own_net(). The ranks
     talk through shared memory (btl self,vader) and lose nothing. Where there is
-    no own_net(), this is command(): one rank, no mpirun and no port."""
-    t = root or toolchain_root()
+    no own_net(), this is command(): one rank, no mpirun and no port. An
+    own_build() starts under its own mpirun, in the same own_net()."""
+    own = own_build(tool, root)
+    t = root or (None if own else toolchain_root())
     argv, env = command(tool, args, t)
     net = own_net()
     if not net:
         return argv, env
+    if own:
+        env["OMP_NUM_THREADS"] = "1"
+        return [*net, *argv[:2], "mpirun", "-n", str(np), "--bind-to", "none",
+                "--map-by", ":OVERSUBSCRIBE", *argv[2:]], env
     for k in ("OMPI_MCA_ess_singleton_isolated", "OMPI_MCA_plm"):
         env.pop(k, None)
     env["OMPI_MCA_rmaps_base_oversubscribe"] = "1"
