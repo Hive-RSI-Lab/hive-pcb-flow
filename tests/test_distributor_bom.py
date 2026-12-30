@@ -376,6 +376,90 @@ def test_a_package_is_wrong_only_when_both_sides_say_so(
     assert bool(db._wrong_package(hit, footprint)) is wrong
 
 
+# iso-io's D401 as LCSC lists it, and UMW's part under the same number
+PSM712 = {"Peak Pulse Power Dissipation (Ppp)": "600W@8/20us",
+          "Peak Pulse Current (Ipp)": "30A@8/20us\u300134A@8/20us",
+          "Reverse Stand-Off Voltage (Vrwm)": "12V"}
+UMW_PSM712 = {"Power - Peak Pulse": "150W",
+              "Current - Peak Pulse (10/1000\u00b5s)": "7A (8/20\u00b5s)",
+              "Voltage - Reverse Standoff (Typ)": "12V (Max), 7V (Max)"}
+
+
+def _d401(tmp_path, monkeypatch, *sold):
+    """The report and row of iso-io's clamp when `sold` (order number, maker,
+    parameters) share its number."""
+    hits = []
+    for pn, maker, params in sold:
+        hits.append(_sold("TL431", pn, maker))
+        hits[-1]["Parameters"] += [{"ParameterText": k, "ValueText": v}
+                                   for k, v in params.items()]
+    rep, row, _ = _u3(tmp_path, monkeypatch, hits, brand="ProTek Devices",
+                      attributes=[{"name": k, "value": v}
+                                  for k, v in PSM712.items()])
+    return rep, row
+
+
+def test_another_makers_weaker_part_is_called_weaker(
+        tmp_path, no_keys, monkeypatch):
+    """iso-io's list ordered a 150 W clamp for a 600 W one and only said the
+    maker was another."""
+    rep, row = _d401(tmp_path, monkeypatch, ("UMW-ND", "UMW", UMW_PSM712))
+    said = ("WEAKER: surge power 150W, ours 600W@8/20us; surge current "
+            "7A (8/20\u00b5s), ours 30A@8/20us\u300134A@8/20us")
+    assert row["Notes"].endswith(said) and "OTHER MAKER" in row["Notes"]
+    assert any(f"(U3) from UMW is {said}" in w for w in rep["warnings"])
+
+
+def test_a_part_as_strong_is_taken_before_a_weaker_one(
+        tmp_path, no_keys, monkeypatch):
+    _, row = _d401(tmp_path, monkeypatch, ("UMW-ND", "UMW", UMW_PSM712),
+                   ("SAME-ND", "EVVO", {**UMW_PSM712,
+                                        "Power - Peak Pulse": "600W",
+                                        "Current - Peak Pulse (10/1000\u00b5s)":
+                                        "34A (8/20\u00b5s)"}))
+    assert row["Digi-Key Part Number"] == "SAME-ND"
+    assert "WEAKER" not in row["Notes"]
+
+
+def test_our_own_makers_part_is_never_called_weaker(
+        tmp_path, no_keys, monkeypatch):
+    _, row = _d401(tmp_path, monkeypatch, ("OWN-ND", "ProTek Devices",
+                                           UMW_PSM712))
+    assert "WEAKER" not in row["Notes"]
+
+
+IPP = "Current - Peak Pulse (10/1000\u00b5s)"
+
+
+@pytest.mark.parametrize("ours,theirs,weaker", [
+    ({"Peak Pulse Power Dissipation (Ppp)": "1.5kW"},
+     {"Power - Peak Pulse": "1500W (1.5kW)"}, False),
+    ({"Peak Pulse Power Dissipation (Ppp)": "1.5kW"},
+     {"Power - Peak Pulse": "400W"}, True),
+    # another surge shape: 8/20 figures are far above 10/1000 ones
+    ({"Peak Pulse Current (Ipp)": "30A@8/20us"}, {IPP: "7A"}, False),
+    ({"Peak Pulse Power Dissipation (Ppp)": "600W@8/20us"},
+     {"Power - Peak Pulse": "200W", IPP: "7A"}, False),
+    ({"Peak Pulse Current (Ipp)": "10.3A@10/1000us"}, {IPP: "7A"}, True),
+    ({"Reverse Stand-Off Voltage (Vrwm)": "24V"},
+     {"Voltage - Reverse Standoff (Typ)": "18V"}, True),
+    ({"Voltage - DC Reverse(Vr)": "40V"},
+     {"Voltage - DC Reverse (Vr) (Max)": "30 V"}, True),
+    ({"Current - Rectified": "500mA"},
+     {"Current - Average Rectified (Io)": "1A"}, False),
+    ({"Drain to Source Voltage": "60V"},
+     {"Drain to Source Voltage (Vdss)": "30 V"}, True),
+    ({"Voltage Rated": "25V"}, {"Voltage - Rated": "16V"}, True),
+    ({"Power(Watts)": "62.5mW"}, {"Power (Watts)": "0.063W, 1/16W"}, False),
+    ({"Power(Watts)": "125mW"}, {"Power (Watts)": "0.063W, 1/16W"}, True),
+    ({"Power(Watts)": "125mW"}, {}, False),              # nothing said
+    ({}, {"Power (Watts)": "0.063W, 1/16W"}, False),
+    ({"Power(Watts)": "-"}, {"Power (Watts)": "-"}, False)])
+def test_a_rating_is_weaker_only_when_both_sides_state_it(
+        ours, theirs, weaker):
+    assert bool(db._weaker({"parameters": theirs}, ours)) is weaker
+
+
 def test_a_second_part_is_ordered_at_digi_key_and_nowhere_else(
         tmp_path, no_keys, monkeypatch):
     """mains-psu's U3 again: TI's TL432 has the UMW part's pins."""

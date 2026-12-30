@@ -43,6 +43,14 @@ differ. Among hits with our number the one from the line's own manufacturer is
 taken. When there is none, the row names the maker whose part it is, and Notes
 and a warning say it isn't ours. A line with no manufacturer on record says so
 in Notes when more than one maker sells its number: add `brand` to parts.json.
+Another maker's part can also stand less under the same number: ProTek's
+PSM712-LF-T7 takes a 600 W surge, UMW's 150 W. When the line's `attributes` in
+parts.json and Digi-Key's parameters both state a rating in _RATINGS (surge
+power and current, voltages, rectified current, resistor power) and theirs is
+lower, Notes and a warning say WEAKER with both figures. Of several other
+makers, one that isn't weaker is taken first. No WEAKER isn't a pass: a rating
+either side leaves out, or states for another surge shape, is not compared,
+nor are clamping voltage and a transistor's current and power.
 One number can name two bodies too: Digi-Key's TL431 from EVVO is a leaded
 TO-92, the board's a SOT-23. A hit whose mount or package contradicts the
 line's footprint (lib/pkgname.py reads both) is passed over. When no other has
@@ -124,12 +132,22 @@ def _second_part(lcsc: str, ent) -> dict:
     return got
 
 
+def _attributes(got) -> dict[str, str]:
+    """`attributes` as name -> value, from LCSC's [{name, value}] or a dict."""
+    if isinstance(got, list):
+        got = {a.get("name"): a.get("value") for a in got
+               if isinstance(a, dict)}
+    if not isinstance(got, dict):
+        return {}
+    return {str(k): str(v) for k, v in got.items() if k and v}
+
+
 def lcsc_index(parts_dir: Path | None) -> dict[str, dict]:
     """LCSC number -> {mpn, manufacturer} from the workspace's own part data:
     parts/<LCSC>.json first, parts/parts.json lines over it (the sourced line
     carries JLC's `brand`; an extraction file usually does not). A line's
     `digikey` {mpn, manufacturer, why}, the part to buy there instead, comes
-    along; ValueError when it lacks the number or the maker."""
+    along, as do its `attributes`; ValueError when it lacks the number or the maker."""
     out: dict[str, dict] = {}
     if parts_dir is None or not Path(parts_dir).is_dir():
         return out
@@ -145,6 +163,9 @@ def lcsc_index(parts_dir: Path | None) -> dict[str, dict]:
             cur["mpn"] = str(mpn)
         if man:
             cur["manufacturer"] = str(man)
+        rated = _attributes(ent.get("attributes"))
+        if rated:
+            cur["attributes"] = rated
         if ent.get("digikey"):
             cur["digikey"] = _second_part(lcsc, ent["digikey"])
 
@@ -178,7 +199,7 @@ def build_lines(bom_full: list[dict], lcsc_data: dict[str, dict],
 
     {mpn, manufacturer, refs[], qty_per_board, qty, classes[], comment,
      footprint, lcsc, mpn_source (bom|lcsc|""), digikey ({} or the part to
-     buy there instead)}"""
+     buy there instead), attributes {name: value}}"""
     lines: list[dict] = []
     by_mpn: dict[str, dict] = {}
     for row in bom_full:
@@ -203,7 +224,8 @@ def build_lines(bom_full: list[dict], lcsc_data: dict[str, dict],
                     "refs": [], "qty_per_board": 0, "classes": [],
                     "comment": (row.get("Comment") or "").strip(),
                     "footprint": (row.get("Footprint") or "").strip(),
-                    "lcsc": lcsc, "mpn_source": src, "digikey": {}}
+                    "lcsc": lcsc, "mpn_source": src, "digikey": {},
+                    "attributes": {}}
             lines.append(line)
             if key:
                 by_mpn[key] = line
@@ -215,6 +237,7 @@ def build_lines(bom_full: list[dict], lcsc_data: dict[str, dict],
         line["manufacturer"] = line["manufacturer"] or known.get(
             "manufacturer", "")
         line["digikey"] = line["digikey"] or known.get("digikey", {})
+        line["attributes"] = line["attributes"] or known.get("attributes", {})
     for line in lines:
         line["qty"] = line["qty_per_board"] * boards
     return lines
@@ -227,6 +250,7 @@ def lines_for(provider: str, lines: list[dict]) -> list[dict]:
         return lines
     return [{**ln, "mpn": ln["digikey"]["mpn"],
              "manufacturer": ln["digikey"]["manufacturer"], "mpn_source": "",
+             "attributes": {},      # ours, not the second part's
              "instead_of": " ".join(filter(None, (ln["manufacturer"],
                                                   ln["mpn"]))),
              "why": ln["digikey"]["why"]} if ln["digikey"] else ln
@@ -324,13 +348,91 @@ def _wrong_package(hit: dict, footprint: str) -> str:
     return "; ".join(pkgname.compare(part, foot))
 
 
+# What a part can stand, where more is stronger: (words for it, unit, LCSC's
+# attribute names, how Digi-Key's parameter name opens). Names are compared
+# without spaces. A transistor's current and power are left out: one side
+# gives them for the case at 25 C, the other for the air around it.
+_RATINGS = (
+    ("surge power", "W", ("Peak Pulse Power Dissipation (Ppp)",),
+     "Power - Peak Pulse"),
+    ("surge current", "A", ("Peak Pulse Current (Ipp)",),
+     "Current - Peak Pulse"),
+    ("working voltage", "V", ("Reverse Stand-Off Voltage (Vrwm)",),
+     "Voltage - Reverse Standoff"),
+    ("reverse voltage", "V", ("Voltage - DC Reverse(Vr)",),
+     "Voltage - DC Reverse (Vr)"),
+    ("rectified current", "A", ("Current - Rectified",),
+     "Current - Average Rectified (Io)"),
+    ("drain voltage", "V", ("Drain to Source Voltage",
+                            "Drain-Source Voltage"),
+     "Drain to Source Voltage (Vdss)"),
+    ("rated voltage", "V", ("Voltage Rated", "Voltage Rating"),
+     "Voltage - Rated"),
+    ("power", "W", ("Power(Watts)",), "Power (Watts)"),
+)
+_PREFIX = {"": 1.0, "u": 1e-6, "\u00b5": 1e-6, "\u03bc": 1e-6, "m": 1e-3,
+           "k": 1e3}
+
+
+def _amounts(text: str, unit: str) -> list[float]:
+    """Every figure in `unit`: "30A@8/20us\u300134A@8/20us" -> [30, 34],
+    "0.0625W, 1/16W" -> [0.0625, 0.0625]. What follows an @ or stands in
+    brackets is a condition or the same figure again."""
+    text = re.sub(r"\([^)]*\)|@[^,;\u3001]*", " ", text)
+    return [float(n) / float(d or 1) * _PREFIX[pre] for n, d, pre in re.findall(
+        r"(\d+(?:\.\d+)?)(?:/(\d+))?\s*([mku\u00b5\u03bc]?)" + unit + r"\b",
+        text)]
+
+
+def _shapes(text: str) -> set[str]:
+    """The surge shapes (rise/fall in us) a rating is given for."""
+    return set(re.findall(r"\b(8/20|10/1000)(?!\d)", text))
+
+
+def _weaker(hit: dict, ours: dict[str, str]) -> str:
+    """Which ratings of the hit are below ours ("surge power 150W, ours
+    600W@8/20us"), "" when none is or none can be compared. A dual clamp gives
+    two figures where the other side gives one, so a rating counts only when
+    the hit's highest is below our lowest."""
+    def bare(name):
+        return name.replace(" ", "").lower()
+
+    mine = {bare(k): v for k, v in ours.items()}
+    theirs = {bare(k): (k, str(v)) for k, v in
+              (hit.get("parameters") or {}).items() if v}
+
+    def find(opens):
+        return next((v for k, v in theirs.items()
+                     if k.startswith(bare(opens))), None)
+
+    # the current's value names the surge shape when it isn't the one in the
+    # parameter's name; the power's says nothing, so it goes by the current's
+    name, amps = find("Current - Peak Pulse") or ("", "")
+    surge = _shapes(amps) or _shapes(name)
+    low = []
+    for words, unit, lcsc, opens in _RATINGS:
+        own = next((mine[bare(n)] for n in lcsc if bare(n) in mine), "")
+        got = (find(opens) or ("", ""))[1]
+        a, b = _amounts(own, unit), _amounts(got, unit)
+        if not a or not b:
+            continue
+        if (words.startswith("surge") and surge and _shapes(own)
+                and not surge & _shapes(own)):
+            continue
+        if max(b) < min(a) * 0.99:       # 62.5mW is also listed as 0.063W
+            low.append(f"{words} {got}, ours {own}")
+    return "; ".join(low)
+
+
 def _pick(hits: list[dict], mpn: str, maker: str = "",
-          table: list[dict] | None = None, footprint: str = "") -> dict | None:
+          table: list[dict] | None = None, footprint: str = "",
+          ratings: dict[str, str] | None = None) -> dict | None:
     """The hit with this very part number, else None. A keyword search
     answers with something near when it lacks the part (a cable tie for "10m"),
     so any other hit is another part, never a substitute to buy unseen.
 
-    Of several, the first from `maker`, else the first; the hit's `makers`
+    Of several, the first from `maker`, else the first that isn't weaker than
+    `ratings`, else the first with `weaker` saying how; the hit's `makers`
     lists every maker selling the number and `ours` is True, False or None
     (one of the two makers is unknown). A hit in a package that isn't the
     footprint's is passed over; when all are, the hit has `wrong_package`."""
@@ -349,12 +451,14 @@ def _pick(hits: list[dict], mpn: str, maker: str = "",
     table = table or []
     hit = next((h for h in own if maker and h.get("manufacturer")
                 and same_maker(maker, h["manufacturer"], table)), None)
+    weaker = ""
     if hit:
         ours = True
     else:
-        hit = own[0]
+        low = [_weaker(h, ratings or {}) for h in own]
+        hit, weaker = min(zip(own, low), key=lambda o: bool(o[1]))
         ours = False if maker and hit.get("manufacturer") else None
-    return {**hit, "makers": makers, "ours": ours}
+    return {**hit, "makers": makers, "ours": ours, "weaker": weaker}
 
 
 class _NoAnswer(Exception):
@@ -373,7 +477,9 @@ def _refused(resp: dict) -> _NoAnswer:
 
 
 def _search(provider: str, client, mpn: str, maker: str = "",
-            table: list[dict] | None = None, footprint: str = "") -> tuple[dict | None, str]:
+            table: list[dict] | None = None, footprint: str = "",
+            ratings: dict[str, str] | None = None
+            ) -> tuple[dict | None, str]:
     """(normalized hit with this MPN | None, why there is none). Raises
     _NoAnswer when the distributor didn't say."""
     if provider == "digikey":
@@ -395,7 +501,7 @@ def _search(provider: str, client, mpn: str, maker: str = "",
             raise _NoAnswer(str(errs)[:200]) if errs else _refused(resp)
         hits = [distributors.normalize_mouser(p) for p in
                 (body.get("SearchResults") or {}).get("Parts") or []]
-    hit = _pick(hits, mpn, maker, table, footprint)
+    hit = _pick(hits, mpn, maker, table, footprint, ratings)
     if hit:
         return hit, ""
     near = next((h["mpn"] for h in hits if h.get("mpn")), None)
@@ -427,7 +533,8 @@ def price_lines(provider: str, lines: list[dict], transport=None
             try:
                 hit, err = _search(provider, client, line["mpn"],
                                    line["manufacturer"], table,
-                                   line.get("footprint", ""))
+                                   line.get("footprint", ""),
+                                   line.get("attributes"))
             except _NoAnswer as exc:
                 out[i] = {"not_looked_up": str(exc)}
                 if exc.limit:
@@ -453,6 +560,11 @@ def price_lines(provider: str, lines: list[dict], transport=None
                     f"{hit['manufacturer']}'s part, ours is "
                     f"{line['manufacturer']}'s: compare the pinouts and "
                     "ratings before buying it")
+            if hit["weaker"]:
+                warns.append(
+                    f"{provider}: {line['mpn']} ({','.join(line['refs'])}) "
+                    f"from {hit.get('manufacturer') or 'an unnamed maker'} is "
+                    f"WEAKER: {hit['weaker']}")
             pn, unit, buy = _best_pack(hit, line["qty"])
             if buy > line["qty"]:
                 warns.append(
@@ -462,6 +574,7 @@ def price_lines(provider: str, lines: list[dict], transport=None
             out[i] = {"pn": pn,
                       "manufacturer": hit.get("manufacturer") or "",
                       "makers": hit["makers"], "ours": hit["ours"],
+                      "weaker": hit["weaker"],
                       "stock": hit.get("stock"), "unit": unit, "buy_qty": buy,
                       "ext": round(unit * buy, 4) if unit is not None else None}
         if limit:
@@ -495,6 +608,8 @@ def _notes(line: dict, priced: dict) -> str:
     elif len(priced.get("makers", [])) > 1 and not line["manufacturer"]:
         notes.append("MAKER NOT CHECKED: sold under this number by "
                      + ", ".join(priced["makers"]))
+    if priced.get("weaker"):
+        notes.append(f"WEAKER: {priced['weaker']}")
     if priced.get("buy_qty", 0) > line["qty"]:
         notes.append(f"MINIMUM ORDER {priced['buy_qty']}")
     return "; ".join(notes)
