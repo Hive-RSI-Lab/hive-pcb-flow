@@ -1498,7 +1498,7 @@ When a net is joined but far longer than it has to be (`check_detours`), use
 round the net's pads, moves the signal tracks that fill its short way. It
 keeps a reroute only when KiCad's DRC gets no worse and no other net comes out
 long. `route_improve` runs it first by itself; `docs/route-quality.md` has the
-steps and what it did on two boards.
+steps and what it did on three boards.
 
 When a single `route_finish` run can't finish in the time you have, or stalls
 on the same failures, use `pcb-flow route_close --pcb ... --budget 3600` with the

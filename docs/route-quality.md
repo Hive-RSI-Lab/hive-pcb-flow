@@ -94,7 +94,19 @@ is left at the end is tried on a finer grid while there is time.
 `out of time` or `N of M boxes ran past 40 s` (more `--seconds` may help), or
 what KiCad found wrong with the best try.
 
-@@TABLE@@
+What it did on three finished layouts (2026-12-30, on a loaded machine;
+check_detours errors + warnings):
+
+| Board | Before | After | Time | KiCad DRC |
+|---|---|---|---|---|
+| network switch, 219 routed nets | 6 + 5 | 1 + 0 | 4 min 40 s | 0 before and after |
+| audio core | 3 + 5 | 3 + 4 | 7 min | 0 before and after |
+| the same, two leftover stubs named with `--free-net` | 3 + 5 | 1 + 3 | under 7 min | 0 before and after |
+| half-bridge power, 10 nets still open | 6 + 9 | 6 + 9 | 7 min, stopped by its limit | unchanged |
+
+On the power board most boxes ran past their 40 s, so it is no help there yet.
+The switch board's check_route_style errors went from 49 to 47 and its warnings
+from 141 to 150: the neighbours get more bends as they make way.
 
 ## `route_improve.py`: the rounds, and when they stop
 
