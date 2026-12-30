@@ -13,7 +13,9 @@ were each found by a review and not by a check (#1635).
       with the pads (placelib), whichever side each part is on: a board is
       1.6 mm thick, so the far side is no shelter. A part meant to feel the
       heat (an NTC that watches a regulator) is named in the hot part's
-      thermal entry: near_ok {"TH1": "reads U8's case"}.
+      thermal entry: near_ok {"TH1": "reads U8's case"}. A part named TH is
+      taken for an NTC unless its fields or its datasheet record (--parts)
+      call it a varistor, MOV, VDR or TVS.
   fet_loss (error)
       a switching FET's loss at the circuit's own V, I and frequency, times
       its theta, plus the air, is over its tj_max:
@@ -68,6 +70,8 @@ FET_TABLE = Path(__file__).resolve().parents[2] / "reference" / "fet_power.yaml"
 _PASSIVE_REF = re.compile(r"^(J|P|CN|H|TP|SW|FID)\d", re.I)
 _NTC = re.compile(r"NTC|thermistor", re.I)
 _NTC_REF = re.compile(r"^(TH|NTC)\d", re.I)
+# TH is also the prefix of a surge part, which clamps and measures nothing
+_SURGE = re.compile(r"varistor|\bMOV\b|\bVDR\b|\bTVS\b", re.I)
 # precision references only: a TL431 in a supply's feedback is a regulator
 _VREF = re.compile(r"\bREF\d{2,4}|\bADR\d{2,4}|\bLM40[45]0|\bLT(C)?66\d\d"
                    r"|\bLT1[04]\d\d|\bMAX6[01]\d\d|\bMCP15\d\d|\bISL21\d\d\d"
@@ -83,8 +87,9 @@ WHAT = {"crystal": "a crystal or oscillator, whose frequency drifts",
                         "10 C"}
 
 
-def heat_sensitive(ref: str, fp: dict) -> str | None:
-    """The WHAT class of a footprint, or None."""
+def heat_sensitive(ref: str, fp: dict, says: str = "") -> str | None:
+    """The WHAT class of a footprint, or None. `says` is the description in
+    the part's datasheet record, when it has one."""
     import mlcc  # noqa: PLC0415
     from crystallib import is_crystal  # noqa: PLC0415
     value, lib = str(fp.get("value") or ""), str(fp.get("lib") or "")
@@ -102,6 +107,9 @@ def heat_sensitive(ref: str, fp: dict) -> str | None:
         return "electrolytic" if got.get("kind") == "electrolytic" else None
     if re.search(r"hole", f"{value} {lib}", re.I):   # TH1, a tooling hole
         return None
+    words = f"{value} {lib} {desc} {says}"
+    if _NTC_REF.match(ref) and _SURGE.search(words) and not _NTC.search(words):
+        return None
     if _NTC_REF.match(ref) or (re.match(r"^R", ref, re.I)
                                and _NTC.search(f"{value} {lib}")):
         return "ntc"
@@ -112,6 +120,22 @@ def heat_sensitive(ref: str, fp: dict) -> str | None:
     if _BATTERY.search(lib) and re.match(r"^(B|BAT)", ref, re.I):
         return "battery"
     return None
+
+
+def record_words(bg, parts: Path | None) -> dict[str, str]:
+    """{ref: its record's description} for each part named TH or NTC."""
+    import part_records  # noqa: PLC0415
+    out, lines = {}, part_records.bom_lines(parts)
+    for ref, fp in bg.footprints.items():
+        if not _NTC_REF.match(ref):
+            continue
+        props = {**(fp.get("props") or {}), "Value": fp.get("value")}
+        f = part_records.record_file(parts, props, lines.get(ref))
+        if f is not None:
+            doc = checklib.load_json(f, f"extraction {f.name}")
+            if isinstance(doc, dict):
+                out[ref] = str(doc.get("description") or "")
+    return out
 
 
 def hot_parts(entries: list, inferred: list) -> dict[str, tuple[float, str]]:
@@ -132,13 +156,18 @@ def hot_parts(entries: list, inferred: list) -> dict[str, tuple[float, str]]:
 
 
 def check_neighbours(script: str, pcb: Path, bg, entries: list,
-                     inferred: list) -> tuple[list[dict], list[dict]]:
-    """(violations, facts): module doc, thermal_neighbour."""
+                     inferred: list, parts: Path | None = None
+                     ) -> tuple[list[dict], list[dict]]:
+    """(violations, facts): module doc, thermal_neighbour. `parts` is the
+    workspace's folder of datasheet records."""
     hot = {r: v for r, v in hot_parts(entries, inferred).items()
            if r in bg.footprints}
+    if not hot:
+        return [], []
+    says = record_words(bg, parts)
     soft = {r: k for r, fp in sorted(bg.footprints.items())
-            if r not in hot and (k := heat_sensitive(r, fp))}
-    if not hot or not soft:
+            if r not in hot and (k := heat_sensitive(r, fp, says.get(r, "")))}
+    if not soft:
         return [], []
     import placelib  # noqa: PLC0415
     fps = placelib.PlaceModel(pcb).footprints

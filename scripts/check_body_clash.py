@@ -141,6 +141,7 @@ import checklib  # noqa: E402
 import geom  # noqa: E402
 import kc  # noqa: E402
 import modelgeom  # noqa: E402
+import part_records  # noqa: E402
 import placelib  # noqa: E402
 from geom import _kid, _kids, _nums, _strs  # noqa: E402
 
@@ -1066,9 +1067,9 @@ def _values(pcb: Path) -> dict[str, str]:
 
 
 def drawn_edges(pcb: Path, parts: Path | None) -> dict[str, dict]:
-    """ref -> {overhang_mm, tol_mm, lcsc} for each part whose datasheet
-    extraction (<parts>/<LCSC>.json, from the footprint's LCSC property, as
-    check_connector_fit finds it) draws its front past the PCB edge line:
+    """ref -> {overhang_mm, tol_mm, record} for each part whose datasheet
+    extraction (<parts>/<LCSC>.json or <MPN>.json, found as
+    check_connector_fit finds it, lib/part_records.py) draws its front past the PCB edge line:
     `mechanical.edge.overhang_mm` > 0. Such a part overhangs on purpose. A
     parts.json path stands for its folder. Empty without --parts."""
     if parts is None:
@@ -1077,14 +1078,13 @@ def drawn_edges(pcb: Path, parts: Path | None) -> dict[str, dict]:
         parts = parts.parent
     if not parts.is_dir():
         raise checklib.CheckError(f"parts dir not found: {parts}")
-    out = {}
+    out, lines = {}, part_records.bom_lines(parts)
     for fp in re.split(r"\n\s*\(footprint ", Path(pcb).read_text(
             encoding="utf-8", errors="replace"))[1:]:
-        r = re.search(r'\(property "Reference" "([^"]*)"', fp)
-        lc = re.search(r'\(property "LCSC(?: Part)?" "([^"]*)"', fp)
-        code = lc.group(1).strip().upper() if lc else ""
-        f = parts / f"{code}.json"
-        if not (r and code and f.is_file()):
+        props = dict(re.findall(r'\(property "([^"]*)" "([^"]*)"', fp))
+        ref = props.get("Reference")
+        f = part_records.record_file(parts, props, lines.get(ref))
+        if not ref or f is None:
             continue
         ext = checklib.load_json(f, f"extraction {f.name}")
         mech = ext.get("mechanical") if isinstance(ext, dict) else None
@@ -1099,8 +1099,8 @@ def drawn_edges(pcb: Path, parts: Path | None) -> dict[str, dict]:
                 f"{f.name}: mechanical.edge needs a numeric overhang_mm "
                 f"(and tol_mm, if given): {edge}") from exc
         if over > 0:
-            out[r.group(1)] = {"overhang_mm": over, "tol_mm": tol,
-                               "lcsc": code}
+            out[ref] = {"overhang_mm": over, "tol_mm": tol,
+                        "record": f.stem}
     return out
 
 
@@ -1223,7 +1223,7 @@ def check(pcb: Path, constraints: dict | None = None, model_dirs=(),
                     SCRIPT, "warning", (float(at[0]), float(at[1])),
                     "B.Cu" if b.back else "F.Cu", None, [b.ref],
                     f"{b.ref}: the 3D body overhangs the board edge by "
-                    f"{d:.2f} mm; its drawing ({dr['lcsc']}.json "
+                    f"{d:.2f} mm; its drawing ({dr['record']}.json "
                     f"mechanical.edge) puts its front "
                     f"{dr['overhang_mm']:.2f} mm past the edge",
                     SCRIPT, kind="body_off_board", past_mm=round(d, 2),

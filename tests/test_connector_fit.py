@@ -143,6 +143,40 @@ def test_no_drawing_is_listed_not_failed(tmp_path):
                                     "why": "no extraction"}]
 
 
+def _by_mpn(tmp_path, body, name, rows=()):
+    """MECH filed under a maker's part number, and a board with no LCSC."""
+    d = _parts(tmp_path, MECH)
+    (d / "C9999.json").rename(d / f"{name}.json")
+    (d / "parts.json").write_text(json.dumps({"parts": list(rows)}),
+                                  encoding="utf-8")
+    return ccf.check(_board(tmp_path, body), d)
+
+
+@pytest.mark.parametrize("prop,value,name,rows", [
+    ("mpn", "PJ-102A", "PJ-102A", ()),
+    ("MPN", "RCJ-01/2", "RCJ-01-2", ()),
+    ("Value", "PJ-102A", "PJ-102A", ()),
+    ("Note", "", "PJ-102A", [{"refs": ["J1"], "mpn": "PJ-102A"}]),
+    ("Note", "", "C77", [{"refdes": ["J1"], "lcsc": "C77"}]),
+])
+def test_a_drawing_filed_under_the_makers_number_is_found(
+        tmp_path, prop, value, name, rows):
+    body = rca().replace('"LCSC" "C9999"', f'"{prop}" "{value}"')
+    vs, facts = _by_mpn(tmp_path, body, name, rows)
+    assert {"tht_pin_tight", "post_holes_missing"} <= set(_kinds(vs))
+    assert facts["unverified"] == []
+    assert [(p["ref"], p["record"]) for p in facts["parts"]] == [("J1", name)]
+
+
+def test_a_number_with_no_drawing_is_still_listed(tmp_path):
+    body = rca().replace('"LCSC" "C9999"', '"MPN" "PJ-102B"')
+    vs, facts = _by_mpn(tmp_path, body, "PJ-102A",
+                        [{"refs": ["J2"], "mpn": "PJ-102A"}])
+    assert vs == []
+    assert facts["unverified"] == [{"ref": "J1", "lcsc": None,
+                                    "why": "no extraction"}]
+
+
 def test_slot_takes_a_blade_per_axis():
     assert ccf.clearance((1.0, 1.0), (0.5, 0.8)) == pytest.approx(
         1.0 - 0.9434, abs=1e-4)

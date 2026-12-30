@@ -8,8 +8,8 @@ stood on the board top and the signal pins never reached the solder side
 gate passed: nothing compared the footprint with the part's mechanical
 drawing. A reviewer did it by hand; this check does it on every board.
 
-The drawing comes from the part's datasheet extraction, <parts>/<LCSC>.json,
-its `mechanical` block (datasheet_extract.py; `--render` puts the drawing
+The drawing comes from the part's datasheet extraction, <parts>/<LCSC>.json or
+<parts>/<MPN>.json (lib/part_records.py finds it), its `mechanical` block (datasheet_extract.py; `--render` puts the drawing
 pages beside the text, OCR'd when they are scans):
 
   pins   [{pads?, dia_mm | w_mm + t_mm, hole_mm?}]  the leads' max
@@ -90,6 +90,7 @@ sys.path.insert(0, str(HERE / "lib"))
 import checklib  # noqa: E402
 import fplib  # noqa: E402
 import matinglib  # noqa: E402
+import part_records  # noqa: E402
 import placelib  # noqa: E402
 import geom  # noqa: E402
 from geom import _kids, _strs  # noqa: E402
@@ -178,7 +179,7 @@ class LocalFrame:
 
 
 def load_board(pcb: Path) -> dict[str, dict]:
-    """ref -> {lcsc, node, pads: [fplib.Pad]} from the board file (fplib's
+    """ref -> {lcsc, props, node, pads: [fplib.Pad]} from the board file (fplib's
     pad parse keeps unplated holes, which the copper model drops)."""
     try:
         root = sexpdata.loads(pcb.read_text(encoding="utf-8"))
@@ -198,18 +199,23 @@ def load_board(pcb: Path) -> dict[str, dict]:
                 if p is not None]
         out[ref] = {"lcsc": (props.get("LCSC") or props.get("LCSC Part")
                              or "").strip().upper(),
-                    "node": fp, "pads": pads}
+                    "props": props, "node": fp, "pads": pads}
     return out
 
 
-def load_extractions(parts: Path | None, lcscs: set[str]) -> dict[str, dict]:
-    out = {}
-    if parts is None:
-        return out
-    for lcsc in sorted(x for x in lcscs if x):
-        f = parts / f"{lcsc}.json"
-        if f.is_file():
-            out[lcsc] = checklib.load_json(f, f"extraction {f.name}")
+def load_extractions(parts: Path | None, board: dict[str, dict]
+                     ) -> dict[str, tuple[str, dict]]:
+    """ref -> (the record's name, the record), for each part that has one
+    under its LCSC number or its MPN."""
+    lines = part_records.bom_lines(parts)
+    out, read = {}, {}
+    for ref, b in board.items():
+        f = part_records.record_file(parts, b["props"], lines.get(ref))
+        if f is None:
+            continue
+        if f not in read:
+            read[f] = checklib.load_json(f, f"extraction {f.name}")
+        out[ref] = (f.stem, read[f])
     return out
 
 
@@ -576,7 +582,7 @@ def edge_fact(ref, f, node, meta, pcb, outline, table):
 def check(pcb: Path, parts: Path | None) -> tuple[list[dict], dict]:
     model = placelib.PlaceModel(pcb)
     board = load_board(pcb)
-    exts = load_extractions(parts, {b["lcsc"] for b in board.values()})
+    exts = load_extractions(parts, board)
     metas = matinglib.board_meta(pcb)
     table = matinglib.load_table()
     leads = load_leads()
@@ -588,7 +594,7 @@ def check(pcb: Path, parts: Path | None) -> tuple[list[dict], dict]:
         f, b = model.footprints[ref], board.get(ref)
         if b is None:
             continue
-        ext = exts.get(b["lcsc"])
+        record, ext = exts.get(ref, (None, None))
         mech = (ext or {}).get("mechanical") or {}
         fam = matinglib.family_of(f.fpid, table)
         connector = fam is not None or bool(CONNECTOR_REF.match(ref))
@@ -598,6 +604,8 @@ def check(pcb: Path, parts: Path | None) -> tuple[list[dict], dict]:
                  "why": "no extraction" if ext is None
                  else "extraction has no mechanical block"})
         fact = {"ref": ref, "lcsc": b["lcsc"]}
+        if record and record != b["lcsc"]:
+            fact["record"] = record
         if mech:
             used = check_pins(ref, f, b["pads"], mech, viols, fact)
             check_posts(ref, f, b["pads"], mech, used, viols, fact)

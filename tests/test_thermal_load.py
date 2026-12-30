@@ -45,7 +45,7 @@ def _fet(ref, x, y, g, d, s, value="AO4485"):
                (("1", s, "S"), ("2", g, "G"), ("3", d, "D")))
 
 
-def _run(tmp_path, body, requirements=None, **cons):
+def _run(tmp_path, body, parts=None, requirements=None, **cons):
     pcb = tmp_path / "b.kicad_pcb"
     pcb.write_text(
         '(kicad_pcb (version 20260206) (generator "test")\n'
@@ -58,7 +58,8 @@ def _run(tmp_path, body, requirements=None, **cons):
         (tmp_path / "requirements.md").write_text(requirements)
     out = tmp_path / "o.json"
     check_thermal.main(["--pcb", str(pcb), "--constraints",
-                        str(tmp_path / "constraints.json"), "--out", str(out)])
+                        str(tmp_path / "constraints.json"), "--out", str(out),
+                        *(["--parts", str(parts)] if parts else [])])
     rep = json.loads(out.read_text())
     return [v for v in rep["violations"] if v.get("kind") in KINDS], rep
 
@@ -99,6 +100,38 @@ def test_other_parts_beside_a_hot_one_pass(tmp_path, ref, value, lib):
     vs, _ = _run(tmp_path, _fp("U1", 20, 20) + _fp(ref, 27, 20, value, lib),
                  thermal=[HOT])
     assert vs == []
+
+
+@pytest.mark.parametrize("value,lib,says", [
+    ("MOV", "parts:R_0805", None),
+    ("14D471K", "Varistor:RV_Disc_D15.5mm", None),
+    ("MLVC08V018C360", "parts:R_0805", "Multilayer varistor, 18 V, 0805"),
+])
+def test_a_surge_part_named_th_is_no_sensor(tmp_path, value, lib, says):
+    body = _fp("U1", 20, 20) + _fp("TH1", 27, 20, value, lib)
+    assert _run(tmp_path, body, _says(tmp_path, value, says), thermal=[HOT])[0] == []
+
+
+@pytest.mark.parametrize("value,says", [
+    ("NCP18XH103F03RB", "NTC thermistor, 10 k, 0603"),
+    ("NTC5D-9", "NTC inrush limiter, used beside a varistor"),
+    ("NCP18XH103F03RB", None),
+])
+def test_an_ntc_named_th_still_warns(tmp_path, value, says):
+    body = _fp("U1", 20, 20) + _fp("TH1", 27, 20, value, "R:R_0603")
+    vs, _ = _run(tmp_path, body, _says(tmp_path, value, says), thermal=[HOT])
+    assert [v["near_class"] for v in vs] == ["ntc"]
+
+
+def _says(tmp_path, mpn, description):
+    """A parts folder whose record of `mpn` has this description, or None."""
+    if description is None:
+        return None
+    d = tmp_path / "parts"
+    d.mkdir()
+    (d / f"{mpn}.json").write_text(
+        json.dumps({"mpn": mpn, "description": description}))
+    return d
 
 
 def test_far_off_or_cool_passes_and_the_far_side_does_not(tmp_path):
