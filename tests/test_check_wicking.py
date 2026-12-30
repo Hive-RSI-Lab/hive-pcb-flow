@@ -345,6 +345,21 @@ def test_via_fill_note_lists_every_pad_wicking_flags(tmp_path):
     assert facts["in_pad"] == 2 and "(via-in-pad): 2" in out.read_text()
 
 
+def test_the_via_note_goes_when_the_vias_do(tmp_path):
+    """PCB-0002-A: its vias had left the pads, but the earlier export's note
+    stayed in fab/ and still asked the fab to fill nine of them."""
+    import fab_export
+    note = tmp_path / "VIA-FILL.md"
+    with_via = _board(tmp_path, _setup(), _r0603(), _via(10.775, 10.0))
+    assert fab_export.write_via_fill_note(with_via, tmp_path) and note.is_file()
+    plain = _board(tmp_path, _setup(), _r0603())
+    assert fab_export.write_via_fill_note(plain, tmp_path) is None
+    assert not note.exists()
+    note.write_text("Ask the fab about the vias under U1.\n")
+    assert fab_export.write_via_fill_note(plain, tmp_path) is None
+    assert note.is_file()
+
+
 @pytest.mark.parametrize("layers, warned", [((2, 4), True), ((4,), False)])
 def test_a_via_in_pad_says_when_the_fab_stopped_filling(tmp_path, monkeypatch,
                                                         layers, warned):

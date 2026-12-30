@@ -206,14 +206,23 @@ def count_vias(rows: list[dict]) -> int:
     return len({tuple(e["at"]) for e in rows})
 
 
+VIA_NOTE_HEAD = "# Via process for "
+
+
 def write_via_fill_note(pcb: Path, out_dir: Path) -> tuple[Path, dict] | None:
     """fab/VIA-FILL.md when the board has filled/capped or via-in-pad vias:
     the gerber job file carries no via-fill field, so the request would be
     lost at order time (#684). dfm_check requires this note in the package."""
     f = via_fill_facts(pcb)
+    path = out_dir / "VIA-FILL.md"
     if not f["filled_vias"] and not f["in_pad"]:
+        # The note of an earlier export would ask the fab to fill vias that
+        # are gone. Only our own note goes; a hand-written file stays.
+        if path.is_file() and path.read_text(
+                encoding="utf-8", errors="replace").startswith(VIA_NOTE_HEAD):
+            path.unlink()
         return None
-    lines = [f"# Via process for {pcb.stem}", "",
+    lines = [f"{VIA_NOTE_HEAD}{pcb.stem}", "",
              f"- Vias with filling/capping requested: {f['filled_vias']}",
              f"- Vias inside SMD pads (via-in-pad): {count_vias(f['in_pad'])}", ""]
     import order_quote  # noqa: PLC0415 - only a board with such vias needs it
@@ -233,7 +242,6 @@ def write_via_fill_note(pcb: Path, out_dir: Path) -> tuple[Path, dict] | None:
                   "| Ref | Pad | x (mm) | y (mm) |", "|---|---|---|---|"]
         lines += [f"| {e['ref']} | {e['pad']} | {e['at'][0]} | {e['at'][1]} |"
                   for e in f["annulus_on_pad"]]
-    path = out_dir / "VIA-FILL.md"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path, {"filled_vias": f["filled_vias"], "in_pad": count_vias(f["in_pad"])}
 
