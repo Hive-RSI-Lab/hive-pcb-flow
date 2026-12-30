@@ -23,8 +23,9 @@ in a long net's short way, which the rounds never do. --detour-seconds caps it
      unless that old copper now runs into the new routes (DRC grows), when
      the round is judged as routed.
   4. Keep the round only if nothing is left unconnected that was connected,
-     no DRC error or warning type grows, and the board's quality score
-     rises. Else restore the board as it was before the round; its nets
+     no DRC error or warning type grows, no net gains a check_current error
+     (a rail laid with one via where its declared current needs two goes back
+     as in step 3), and the board's quality score rises. Else restore the board as it was before the round; its nets
      stay tried.
   5. Stop when --patience rounds in a row gained less than --min-gain (kept
      or not: it stops improving), when no candidate is left, or at
@@ -45,10 +46,10 @@ Contract:
   route_improve.py --pcb B.kicad_pcb [--constraints c.json]
       [--classes signal,power,high_speed] [--keep-net NET ...]
       [--batch 4] [--rounds 12] [--min-gain 0.002] [--patience 2]
-      [--below 0.9] [--grid 0.1] [--detour-seconds 600] [--dry-run]
-      [--work-dir DIR] [--out-report r.json] [--verbose]
+      [--below 0.9] [--grid 0.1] [--detour-seconds 600] [--free-net NET ...]
+      [--dry-run] [--work-dir DIR] [--out-report r.json] [--verbose]
   Facts: score_before/score_after, classes_before/classes_after (per-class
-  scores), rounds [{nets, kept, restored, score_before, score_after, reason}],
+  scores), rounds [{nets, kept, restored, too_thin, score_before, score_after, reason}],
   stopped (why it stopped), kept_rounds, detours (route_detours' `cleared`
   and `left`, with the reason).
   exit 0 = ran (kept or not; the board is never worse); 2 = error (board
@@ -57,14 +58,17 @@ Contract:
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import sys
+from collections import Counter
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
+import check_current  # noqa: E402
 import check_detours  # noqa: E402
 import checklib  # noqa: E402
 import env  # noqa: E402
@@ -77,6 +81,7 @@ from checklib import CheckError  # noqa: E402
 
 SCRIPT = "route_improve"
 DEFAULT_CLASSES = ("signal", "power", "high_speed")
+KICAD_CAPS = (199, 499)     # KiCad 10 lists no more than this many of a type
 
 
 def issue_counts(drc: dict) -> dict[str, int]:
@@ -95,16 +100,40 @@ def unconnected(drc: dict) -> int:
     return sum(1 for v in drc["violations"] if v.get("source") == "unconnected")
 
 
+def _errors(drc: dict) -> Counter:
+    return Counter(f"{v.get('source')}:{v.get('check')}"
+                   for v in drc["violations"]
+                   if v.get("severity") == "error"
+                   and v.get("source") != "unconnected")
+
+
+def _open_nets(drc: dict) -> Counter:
+    return Counter(v.get("net") for v in drc["violations"]
+                   if v.get("source") == "unconnected")
+
+
 def judge_round(before_drc: dict, after_drc: dict, q_before: float,
                 q_after: float) -> str | None:
     """None when the round is kept, else why not."""
     if unconnected(after_drc) > unconnected(before_drc):
         return (f"unconnected {unconnected(before_drc)} -> "
                 f"{unconnected(after_drc)}")
+    more = _open_nets(after_drc) - _open_nets(before_drc)
+    if more:        # another net's open closed, so the total did not grow
+        return "newly unconnected: " + ", ".join(sorted(map(str, more)))
     b, a = issue_counts(before_drc), issue_counts(after_drc)
     grew = sorted(k for k in a if a[k] > b.get(k, 0))
     if grew:
         return "DRC grew: " + ", ".join(f"{k} {b.get(k, 0)}->{a[k]}" for k in grew)
+    b, a = _errors(before_drc), _errors(after_drc)
+    grew = sorted(k for k in a if a[k] > b[k])
+    if grew:        # a warning became an error of the same type
+        return "DRC errors grew: " + ", ".join(
+            f"{k} {b[k]}->{a[k]}" for k in grew)
+    full = sorted(k for k, n in a.items() if n in KICAD_CAPS) + (
+        ["unconnected"] if unconnected(after_drc) in KICAD_CAPS else [])
+    if full:        # it stops there, so a new one wouldn't show
+        return "KiCad stopped counting: " + ", ".join(full)
     if q_after <= q_before:
         return f"quality {q_before:.4f} -> {q_after:.4f} (no gain)"
     return None
@@ -123,6 +152,23 @@ def not_better(q: dict, q2: dict, after: dict, nets) -> list[str]:
         if n in left or new is None or new <= old:
             out.append(n)
     return out
+
+
+def current_errors(staged: Path, cons) -> Counter:
+    """check_current's errors on each net. A round lays a net at its floor
+    width with single vias: DRC passes that on a rail whose declared current
+    needs two."""
+    if not (cons or {}).get("power"):
+        return Counter()
+    side = staged.with_name("constraints_" + staged.stem + ".json")
+    side.write_text(json.dumps(cons), encoding="utf-8")
+    try:
+        found = check_current.run(["--pcb", str(staged),
+                                   "--constraints", str(side)])[0]
+    finally:
+        side.unlink()
+    return Counter(v.get("net") for v in found["violations"]
+                   if v.get("severity") == "error")
 
 
 def candidates(q: dict, classes, keep: set, tried: set, below: float,
@@ -178,10 +224,17 @@ def improve_staged(cli: Path, staged: Path, cons, pro, *, classes,
 
     drc = _drc()
     q = _score(staged, cons, pro)
+    unread = None
+    try:
+        amps = current_errors(staged, cons)
+    except CheckError as exc:       # a power entry it can't read
+        amps, unread, cons = Counter(), str(exc)[:200], {
+            k: v for k, v in cons.items() if k != "power"}
     facts = {"score_before": q["score"], "classes_before": _class_scores(q),
              "unconnected_before": unconnected(drc),
              "issues_before": issue_counts(drc), "rounds": [],
-             "classes_touched": list(classes)}
+             "classes_touched": list(classes),
+             "current_not_judged": unread}
     backup = staged.with_name("preimprove_" + staged.name)
     routed = staged.with_name("rerouted_" + staged.name)
     tried: set = set()
@@ -202,7 +255,12 @@ def improve_staged(cli: Path, staged: Path, cons, pro, *, classes,
         try:
             after = reroute(staged, drc, nets)
             q2 = _score(staged, cons, pro)
-            worse = not_better(q, q2, after, nets)
+            amps2 = current_errors(staged, cons)
+            thin = [n for n in nets if amps2[n] > amps[n]]
+            if thin:
+                row["too_thin"] = thin
+            same = not_better(q, q2, after, nets)
+            worse = [n for n in nets if n in thin or n in same]
             if worse and len(worse) < len(nets):
                 # keep the nets that got better, put the rest back as they
                 # were - unless their old copper now runs into the new
@@ -215,19 +273,23 @@ def improve_staged(cli: Path, staged: Path, cons, pro, *, classes,
                     back, clash = None, str(exc)[:200]
                 if clash is None:
                     after, q2 = back, _score(staged, cons, pro)
+                    amps2 = current_errors(staged, cons)
                     row["restored"] = worse
                 else:
                     shutil.copy2(routed, staged)
                     row["restore_skipped"] = f"{worse}: {clash}"
             why = judge_round(drc, after, q["score"] or 0.0,
                               q2["score"] or 0.0)
+            more = sorted(map(str, amps2 - amps))
+            if why is None and more:
+                why = "too little copper for the current: " + ", ".join(more)
         except CheckError as exc:
             after, q2, why = None, None, f"reroute failed: {str(exc)[:200]}"
         row["score_after"] = q2["score"] if q2 else None
         if why is None:
             gain = (q2["score"] or 0.0) - (q["score"] or 0.0)
             row.update(kept=True, gain=checklib.rnd(gain, 4))
-            drc, q = after, q2
+            drc, q, amps = after, q2, amps2
             flat = 0 if gain >= min_gain else flat + 1
         else:
             shutil.copy2(backup, staged)
@@ -273,6 +335,9 @@ def run(argv: list[str] | None = None):
     ap.add_argument("--detour-seconds", type=float, default=600.0,
                     help="route_detours clears long nets for this long before "
                          "the rounds; 0 leaves it out")
+    ap.add_argument("--free-net", action="append", default=[],
+                    help="route_detours moves this net though it has a loop, "
+                         "a stub or a test via, which are lost (repeatable)")
     ap.add_argument("--dry-run", action="store_true",
                     help="run the rounds on the staged copy, leave the board")
     ap.add_argument("--work-dir", default=None)
@@ -306,7 +371,8 @@ def run(argv: list[str] | None = None):
         detours = route_detours.clear_staged(
             cli, staged, cons, pro,
             classes=[c for c in classes if c in route_detours.CLASSES],
-            keep=[*args.keep_net, *declared], seconds=args.detour_seconds,
+            keep=[*args.keep_net, *declared], free=args.free_net,
+            seconds=args.detour_seconds,
             parity=parity, refill=refill, log=log)
         detours.pop("drc")
     facts = improve_staged(

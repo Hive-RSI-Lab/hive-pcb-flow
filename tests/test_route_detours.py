@@ -1,8 +1,11 @@
 """route_detours: a long net gets its short way when the track in it can move,
-and the board is left alone when that would cost another net (no KiCad)."""
+and the board is left alone when that would cost another net. KiCad's DRC is
+faked; the edits run in its Python (route_edit)."""
 from __future__ import annotations
 
+import os
 import shutil
+import signal
 import sys
 import uuid
 from pathlib import Path
@@ -20,7 +23,7 @@ import route_finish as rf  # noqa: E402
 import route_improve  # noqa: E402
 import route_quality as rq  # noqa: E402
 import route_spot as rs  # noqa: E402
-from test_route_finish import _board, _pad, _seg  # noqa: E402
+from test_route_finish import DRU, _board, _pad, _seg  # noqa: E402
 
 needs_cc = pytest.mark.skipif(not shutil.which("cc"), reason="no C compiler")
 CLEAN = {"violations": [], "counts": {"total": 0}}
@@ -40,19 +43,27 @@ def _via(x, y, net, n):
             f' (net "{net}") (uuid "{_id(n)}"))\n')
 
 
-def _blocked(tmp_path):
+def _blocked(tmp_path, other="OTH", swap=(), extra="", dru=""):
     """SIG goes 60 mm round the board, partly underneath, to join two pads
     12 mm apart: OTH's straight track lies between them and GUARD's two lone
     tracks shut the way past OTH's pads. OTH can go round SIG's pad."""
-    return _board(tmp_path, "".join((
+    body = "".join((
         _pad("U1", 10, 15, "SIG"), _pad("U2", 22, 15, "SIG"),
-        _pad("R1", 16, 8, "OTH"), _pad("R2", 16, 22, "OTH"),
+        _pad("R1", 16, 8, other), _pad("R2", 16, 22, other),
         _path([(10, 15), (4, 15)], "SIG", 1), _via(4, 15, "SIG", 2),
         _path([(4, 15), (4, 3), (28, 3), (28, 15)], "SIG", 3, "B.Cu"),
         _via(28, 15, "SIG", 6), _path([(28, 15), (22, 15)], "SIG", 7),
-        _path([(16, 8), (16, 22)], "OTH", 8),
+        _path([(16, 8), (16, 22)], other, 8),
         _path([(16, .6), (16, 7)], "GUARD", 9),
-        _path([(16, 23), (16, 29.4)], "GUARD", 10))))
+        _path([(16, 23), (16, 29.4)], "GUARD", 10)))
+    if swap:
+        assert swap[0] in body
+        body = body.replace(*swap)
+    pcb = _board(tmp_path, body + extra)
+    # the shared board's rules size SIG, and sized copper stays
+    pcb.with_suffix(".kicad_dru").write_text(
+        DRU[:DRU.index('(rule "aiee_pwr')] + dru, encoding="utf-8")
+    return pcb
 
 
 def _clear(monkeypatch, pcb, drcs=(), **kw):
@@ -93,6 +104,184 @@ def test_a_net_named_to_keep_is_a_wall(tmp_path, monkeypatch):
     assert pcb.read_bytes() == before
 
 
+OTH_TRACK = _path([(16, 8), (16, 22)], "OTH", 8)
+RULE = """(rule "x"
+\t(constraint %s)
+\t(condition "A.NetName == '%s' && A.Type == 'track'")
+)
+"""
+
+
+@needs_cc
+@pytest.mark.parametrize("board", [
+    {"swap": (OTH_TRACK, OTH_TRACK.replace(" (uuid", " (locked yes) (uuid"))},
+    {"other": "+3V3"},                                  # a rail, by its name
+    {"dru": RULE % ("track_width (min 0.2mm)", "OTH")},
+    {"extra": _path([(16, 12), (14, 12)], "OTH", 20)},              # a stub
+    {"extra": _path([(16, 9), (18, 9), (18, 13), (16, 13)], "OTH", 20)},
+    {"extra": _path([(16, 12), (15.2, 12)], "OTH", 20)
+     + _via(15.2, 12, "OTH", 21)},                                  # a test via
+], ids=["locked", "rail", "sized", "stub", "loop", "test via"])
+def test_copper_that_has_to_stay_is_a_wall(tmp_path, monkeypatch, board):
+    pcb = _blocked(tmp_path, **board)
+    before = pcb.read_bytes()
+    f = _clear(monkeypatch, pcb)
+    assert f["cleared"] == [] and pcb.read_bytes() == before
+    assert f["left"][0]["reason"] == "no box found a short way"
+
+
+@needs_cc
+@pytest.mark.parametrize("board, why", [
+    ({"dru": RULE % ("track_width (min 0.2mm)", "SIG")}, "a rule sets"),
+    ({"extra": _path([(6, 15), (6, 18)], "SIG", 20)}, "a stub")])
+def test_the_long_net_stays_too_when_its_copper_has_to(
+        tmp_path, monkeypatch, board, why):
+    pcb = _blocked(tmp_path, **board)
+    before = pcb.read_bytes()
+    f = _clear(monkeypatch, pcb)
+    assert f["cleared"] == [] and why in f["left"][0]["reason"]
+    assert pcb.read_bytes() == before
+    if "stub" in why:
+        f = _clear(monkeypatch, pcb, free=("SIG",))
+        assert [r["net"] for r in f["cleared"]] == ["SIG"]
+
+
+def test_what_fixed_nets_keeps_and_why(tmp_path, monkeypatch):
+    pcb = _blocked(tmp_path)
+    bg = geom.BoardGeom.from_file(pcb)
+    rules = rf.board_rules(pcb, bg, min_width=0.127, margin=0.01)
+    q = _nets(pcb)
+
+    def why(net="OTH", keep=(), layers=("F.Cu",), **facts):
+        return rd.fixed_nets(pcb, bg, rules, {**q, net: {**q[net], **facts}},
+                             rd.CLASSES, keep, layers).get(net)
+    assert why() is None and why("GUARD") == "it has no shortest route"
+    assert why(keep=("OTH",)).startswith("named to keep")
+    assert why(**{"class": "power"}) == "its class stays"
+    assert why(group="BUS") == "its length is matched"
+    pcb.with_suffix(".kicad_dru").write_text(
+        DRU[:DRU.index('(rule "aiee_pwr')]
+        + '(rule "x"\n\t(layer "B.Cu")\n\t(constraint disallow track)\n'
+          "\t(condition \"A.NetName == 'OTH'\")\n)\n", encoding="utf-8")
+    rules = rf.board_rules(pcb, bg, min_width=0.127, margin=0.01)
+    assert why() is None and why(layers=["F.Cu", "B.Cu"]) == \
+        "a rule keeps it off a layer"
+    monkeypatch.setattr(rf, "pour_nets", lambda *_: {"OTH"})
+    assert why() == "it has a pour"
+    monkeypatch.setattr(rf, "pour_nets", lambda *_: set())
+    monkeypatch.setattr(rf, "pair_nets", lambda *_: {"OTH"})
+    assert why() == "it is half of a pair"
+
+
+@pytest.mark.parametrize("body, spare", [
+    (_path([(10, 10), (20, 10)], "SIG", 1), 0),
+    # two layers, a joint in mid-track and one off centre in a via
+    (_path([(10, 10), (15, 10)], "SIG", 1) + _via(15, 10, "SIG", 5)
+     + _path([(15.1, 10.1), (20, 10.1)], "SIG", 6, "B.Cu")
+     + _via(20, 10, "SIG", 7), 0),
+    (_path([(10, 10), (20, 10)], "SIG", 1)
+     + _path([(15, 10), (15, 13)], "SIG", 5), 3),
+    (_path([(10, 10), (20, 10)], "SIG", 1)
+     + _path([(12, 10), (12, 13), (14, 13), (14, 10)], "SIG", 5), 10),
+    (_path([(10, 10), (20, 10)], "SIG", 1) + _via(15, 10, "SIG", 5)
+     + _via(18, 10, "SIG", 6) + _path([(15, 10), (18, 10)], "SIG", 7, "B.Cu"),
+     6),
+    (_path([(10, 10), (20, 10)], "SIG", 1)
+     + _path([(15, 10), (15, 13)], "SIG", 5) + _via(15, 13, "SIG", 7),
+     float("inf")),
+], ids=["straight", "via", "stub", "loop", "loop over two layers", "test via"])
+def test_spare_mm_is_the_track_that_joins_no_pads(tmp_path, body, spare):
+    pcb = _board(tmp_path, _pad("U1", 10, 10, "SIG", .6)
+                 + _pad("U2", 20, 10, "SIG", .6) + body)
+    assert rd.spare_mm(geom.BoardGeom.from_file(pcb), "SIG") == \
+        pytest.approx(spare, abs=0.01)
+
+
+@needs_cc
+@pytest.mark.parametrize("wide_mm, width", [(8, 0.5), (3, 0.2)])
+def test_a_moved_neighbour_keeps_the_width_most_of_it_has(
+        tmp_path, monkeypatch, wide_mm, width):
+    """A short wide piece at a pin must not set the width of the rest."""
+    y = 10 + wide_mm
+    pcb = _blocked(tmp_path, swap=(OTH_TRACK, "".join((
+        _path([(16, 8), (16, 10)], "OTH", 8),
+        _path([(16, 10), (16, y)], "OTH", 20).replace("width 0.2", "width 0.5"),
+        _path([(16, y), (16, 20), (16, 22)], "OTH", 21)))))
+    f = _clear(monkeypatch, pcb)
+    assert f["cleared"][0]["moved"] == ["OTH"]
+    laid = [t for t in geom.BoardGeom.from_file(pcb).tracks_of(net="OTH")
+            if t.uuid not in (_id(8), _id(22))]
+    assert laid and {t.width for t in laid} == {width}
+
+
+@needs_cc
+def test_a_moved_via_keeps_its_size(tmp_path):
+    big = _via(16, 12, "OTH", 20).replace("0.6", "0.8").replace("0.3", "0.4")
+    pcb = _blocked(tmp_path, extra=big)
+    bg = geom.BoardGeom.from_file(pcb)
+    rules = rf.board_rules(pcb, bg)
+    every = {it.uuid for it in [*bg.tracks_of(), *bg.vias_of()]}
+    for same, size in ((True, (0.8, 0.4)), (False, rules.via_floor)):
+        sp = rs.Spot(bg, rules, (2, 2, 28, 28), ["F.Cu", "B.Cu"], 0.1, every,
+                     {}, same=same)
+        assert sp.via("OTH") == sp.grid("OTH")[0].via == size
+        assert sp.via("GUARD") == rules.via_floor
+
+
+@needs_cc
+def test_the_zones_are_filled_again_before_a_verdict(tmp_path, monkeypatch):
+    pcb, calls = _blocked(tmp_path), []
+    monkeypatch.setattr(rd.kc, "run_drc", lambda *a, **k: calls.append(
+        k.get("refill", False)) or CLEAN)
+    rd.clear_staged(Path("k"), pcb, None, None, refill=True, layers="F.Cu")
+    assert calls == [True, False, True, False]
+
+
+@needs_cc
+def test_a_dry_run_leaves_the_board(tmp_path, monkeypatch):
+    pcb = _blocked(tmp_path)
+    before = pcb.read_bytes()
+    monkeypatch.setattr(rd.kc, "run_drc", lambda *a, **k: CLEAN)
+    argv = ["--pcb", str(pcb), "--layers", "F.Cu", "--jobs", "1"]
+    f = rd.run([*argv, "--dry-run"])[0]["facts"]
+    assert f["cleared"] and not f["swapped"] and pcb.read_bytes() == before
+    f = rd.run(argv)[0]["facts"]
+    assert f["cleared"] and f["swapped"] and pcb.read_bytes() != before
+
+
+@pytest.mark.parametrize("how", ["killed", "no compiler"])
+def test_a_search_that_cannot_run_is_reported_and_ends(
+        tmp_path, monkeypatch, how):
+    """A Pool would wait for ever for the killed worker."""
+    def attempt(*_a, **_k):
+        if how == "killed":
+            os.kill(os.getpid(), signal.SIGKILL)
+        raise FileNotFoundError("cc")
+    pcb = _blocked(tmp_path)
+    before = pcb.read_bytes()
+    monkeypatch.setattr(rd, "attempt", attempt)
+    f = _clear(monkeypatch, pcb, jobs=2)
+    assert f["cleared"] == [] and pcb.read_bytes() == before
+    assert f["left"][0]["reason"].startswith(
+        "BrokenProcessPool" if how == "killed" else "FileNotFoundError")
+
+
+def test_a_search_cut_short_says_so(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(rd.time, "monotonic", lambda: clock[0])
+
+    def attempt(*_a, **_k):
+        clock[0] += rd.TRY_S + 1
+    monkeypatch.setattr(rd, "attempt", attempt)
+
+    def why(deadline):
+        clock[0] = 0.0
+        return rd.tries(None, None, None, "SIG", 0.1, {}, {},
+                        {"SIG": {"severity": "error"}}, deadline)
+    assert why(1e6) == ([], f"4 of 4 boxes ran past {rd.TRY_S:g} s")
+    assert why(50.0) == ([], "out of time")
+
+
 @needs_cc
 def test_a_reroute_kicad_faults_is_put_back(tmp_path, monkeypatch):
     pcb = _blocked(tmp_path)
@@ -124,8 +313,8 @@ def test_only_a_try_that_costs_no_other_net_is_offered(
         monkeypatch, grades, gain, offered):
     monkeypatch.setattr(rd, "attempt",
                         lambda *a, **k: {"grades": grades, "gain": gain})
-    got = rd.tries(None, None, None, "SIG", 0.1, set(), {},
-                   {"SIG": {"severity": "error"}}, float("inf"))
+    got, _why = rd.tries(None, None, None, "SIG", 0.1, {}, {},
+                         {"SIG": {"severity": "error"}}, float("inf"))
     assert bool(got) is offered and len(got) <= rd.TRIES
 
 
@@ -139,6 +328,8 @@ def _job(pcb):
 @needs_cc
 def test_another_long_net_moves_even_where_its_track_leaves_the_box(tmp_path):
     """OTH's track runs out of SIG's box, so alone SIG can't pass it."""
+    pcb = _blocked(tmp_path)
+    dru = pcb.with_suffix(".kicad_dru").read_text(encoding="utf-8")
     pcb = _board(tmp_path, "".join((
         _pad("U1", 10, 15, "SIG"), _pad("U2", 22, 15, "SIG"),
         _pad("R1", 16, 10, "OTH"), _pad("R2", 16, 25, "OTH"),
@@ -148,6 +339,7 @@ def test_another_long_net_moves_even_where_its_track_leaves_the_box(tmp_path):
         _path([(16, 10), (16, 25)], "OTH", 8),
         _path([(16, .6), (16, 9)], "GUARD", 9),
         _path([(16, 26), (16, 29.4)], "GUARD", 10))))
+    pcb.with_suffix(".kicad_dru").write_text(dru, encoding="utf-8")
     bg, rules, q, fixed = _job(pcb)
 
     def one(*mates):
@@ -164,7 +356,7 @@ def test_side_by_side_boxes_give_what_one_at_a_time_gives(tmp_path):
     pcb = _blocked(tmp_path)
     bg, rules, q, fixed = _job(pcb)
     one, two = (rd.tries(bg, rules, ["F.Cu"], "SIG", 0.1, fixed, q,
-                         rd.findings(bg, None, None), float("inf"), jobs)
+                         rd.findings(bg, None, None), float("inf"), jobs)[0]
                 for jobs in (1, 2))
     assert one and one == two
 

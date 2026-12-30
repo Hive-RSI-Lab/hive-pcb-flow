@@ -68,7 +68,10 @@ def ptr(a):
 
 class Spot:
     def __init__(self, bg, rules, window, layers, grid, movable, opens,
-                 wall_nets=(), via_cost_mm=1.5, log=print):
+                 wall_nets=(), via_cost_mm=1.5, log=print, same=False):
+        """`same`: a net is laid at the width most of its movable track has
+        and at its largest movable via. Else at the narrowest and the via
+        floor, which gets more of them through."""
         self.lib = load_c()
         self.rules, self.g, self.log = rules, grid, log
         self.win, self.layers = window, layers
@@ -93,10 +96,20 @@ class Spot:
         self.ops = {}                       # net -> ops, once rerouted
         self.failed = {}
         self.grids, self.terms, self.ends = {}, {}, {}
-        self.widths = {}
+        self.widths, self.vias = {}, {}
+        had = {}                            # net -> {width: mm of it}
         for t in bg._tracks:
             if t.uuid in movable:
-                self.widths[t.net] = min(t.width, self.widths.get(t.net, 9))
+                ws = had.setdefault(t.net, {})
+                ws[t.width] = ws.get(t.width, 0.0) + t.length
+        for net, ws in had.items():
+            self.widths[net] = max(
+                w for w in ws if 2 * sum(mm for x, mm in ws.items() if x >= w)
+                >= sum(ws.values())) if same else min(ws)
+        for v in bg._vias if same else ():
+            if v.uuid in movable:
+                self.vias[v.net] = tuple(map(max, (v.diameter, v.drill),
+                                             self.via(v.net)))
         self.bg, self.opens = bg, opens
         self.hist = None
         self.ids = 0
@@ -106,11 +119,15 @@ class Spot:
         """What the net has in the window now, or its floor."""
         return max(self.rules.width_floor(net), self.widths.get(net, 0.0))
 
+    def via(self, net):
+        """The via it is laid with: (size, drill)."""
+        return self.vias.get(net, self.rules.via_floor)
+
     def grid(self, net):
         if net not in self.grids:
             gr = rf.build_grid(self.obs, self.rules, net, {}, {}, self.layers,
                                self.win, self.g, width=self.width(net),
-                               via=self.rules.via_floor)
+                               via=self.via(net))
             K, N = len(gr.layers), gr.nx * gr.ny
             blk = np.frombuffer(b"".join(gr.blk), np.uint8).copy()
             cost = np.concatenate([np.frombuffer(c, np.float64)
@@ -181,7 +198,7 @@ class Spot:
         """(for a track centre, for a via centre) off another net's item."""
         ru = self.rules
         c = ru.clr(net, it.net)
-        vs, vd = ru.via_floor
+        vs, vd = self.via(net)
         t = it.half + w / 2 + c
         v = it.half + max(vs / 2 + c, vd / 2 + ru.hole_clearance + ru.margin)
         if it.hole is not None:
@@ -212,7 +229,7 @@ class Spot:
         view = dataclasses.replace(
             gr, cost=[cost[k * N:(k + 1) * N] for k in range(K)])
         ops, bad = [], 0
-        hh = self.rules.h2h() + self.rules.via_floor[1] + self.rules.margin
+        hh = self.rules.h2h() + self.via(net)[1] + self.rules.margin
         if net not in self.ends:
             self.ends[net] = [[self.cells(gr, isl) for isl in group]
                               for group in self.terminals(net)]
