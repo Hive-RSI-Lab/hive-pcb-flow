@@ -441,6 +441,14 @@ def test_a_part_drawn_past_the_edge_may_stand_out_that_far(tmp_path):
         "drawn_edges"] == {"U5": 7.0}
 
 
+def test_a_drawing_filed_under_the_makers_number_is_found(tmp_path):
+    sma = _wrl(tmp_path / "sma.wrl", SMA)
+    pcb = _board(tmp_path, _fp("U5", 95, 50, sma, cy=5.5,
+                               extra=_lcsc("SMA-J-P", "MPN")))
+    parts = _extraction(tmp_path, "SMA-J-P", {"overhang_mm": 7.0})
+    assert cbc.check(pcb, None, (), parts)[1]["drawn_edges"] == {"U5": 7.0}
+
+
 def test_planted_a_body_farther_out_than_its_drawing_still_warns(tmp_path):
     sma = _wrl(tmp_path / "sma.wrl", SMA)
     pcb = _board(tmp_path, _fp("U5", 95, 50, sma, cy=5.5, extra=_lcsc("C123")))

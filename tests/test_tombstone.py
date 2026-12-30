@@ -25,6 +25,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -212,8 +214,41 @@ def test_a_plane_alone_unequal_is_charged_beside_wide_tracks(tmp_path):
     assert _kinds(vs) == [("dfm_tombstone_traces", "info", ("C1",))]
 
 
+def _hand(ref, x, y, name, h, pad="0.975 0.95"):
+    """A chip on hand-solder pads, centres 2 x h apart."""
+    return (_chip(ref, x, y, pitch=2 * h).replace("t:C_0603", name)
+            .replace("(size 0.8 0.95)", f"(size {pad})"))
+
+
+@pytest.mark.parametrize("name,h,pad", [
+    ("Resistor_SMD:R_0603_1608Metric_Pad0.98x0.95mm_HandSolder", 0.9125,
+     "0.975 0.95"),
+    ("parts:R_0603_HandSolder", 0.9125, "0.975 0.95"),
+    ("Resistors_SMD:R_0603_HandSoldering", 1.1, "1.2 0.9"),
+    ("t:RESC1608X55N", 0.9, "0.9 0.95"),
+])
+def test_an_0603_on_longer_hand_solder_pads_is_judged(tmp_path, name, h, pad):
+    # pad 1 reaches x 10-h+0.6 at the most; the pour stops at x 9.5
+    pour = _fill([(0, 8), (9.5, 8), (9.5, 12), (0, 12)])
+    vs, facts = _run(tmp_path, _hand("R1", 10, 10, name, h, pad) + pour
+                     + _seg(10 + h, 10, 14, 10, "SIG"))
+    assert facts["tombstone"]["small_chips"] == 1
+    assert _kinds(vs) == [("dfm_tombstone", "warning", ("R1",))]
+
+
+@pytest.mark.parametrize("name,h,pad", [
+    ("Resistor_SMD:R_0805_2012Metric", 0.9125, "0.975 0.95"),
+    ("t:R_10603", 0.9125, "0.975 0.95"),
+    ("t:IND_7.0x6.6_MWSA0603S", 2.9, "2.2 3.0"),
+])
+def test_a_bigger_part_is_not_an_0603_by_its_name(tmp_path, name, h, pad):
+    _, facts = _run(tmp_path, _hand("R1", 10, 10, name, h, pad) + SIG)
+    assert facts["tombstone"]["small_chips"] == 0
+
+
 def test_0805_and_dnp_are_out_of_scope(tmp_path):
-    vs, facts = _run(tmp_path, _chip("C1", 10, 10, pitch=1.9) + SOLID
+    vs, facts = _run(tmp_path, _chip("C1", 10, 10, pitch=1.9).replace(
+        "t:C_0603", "t:C_0805") + SOLID
                      + _seg(11.3, 10, 14, 10, "SIG"))
     assert vs == [] and facts["tombstone"]["small_chips"] == 0
     vs, facts = _run(tmp_path, _chip("C1", 10, 10, dnp=True) + SIG + SOLID)

@@ -11,8 +11,10 @@ symmetric copper - a thermal relief on the pour side, or matched traces.
 
 What is measured, per end of each small 2-pad SMD chip (both pads SMD, on
 one copper layer, centres <= MAX_PITCH_MM apart and no pad side over
-MAX_PAD_MM - 0603 and smaller, SOD-523 and the like; a DNP part is left
-out): the copper of the pad's own net that leaves the pad - the area of
+MAX_PAD_MM - 0603 and smaller, SOD-523 and the like; an 0603 on longer
+hand-solder pads sits wider, so a footprint NAMED for that size or smaller,
+R_0603_1608Metric_..., is judged up to NAMED_PITCH_MM and NAMED_PAD_MM; a DNP
+part is left out): the copper of the pad's own net that leaves the pad - the area of
 same-net copper (track, zone fill, via, another pad) in a BAND_MM ring
 round the pad, over BAND_MM, so a track counts its width, a thermal
 relief its spokes, a solid pour the whole edge it touches - plus pi x drill
@@ -51,6 +53,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -71,6 +74,12 @@ KIND_TRACES = "dfm_tombstone_traces"
 # ~1.9: a chip with pads closer than this is 0603 or smaller
 MAX_PITCH_MM = 1.75
 MAX_PAD_MM = 1.2
+# KiCad's hand-solder R_0603 is 1.825 mm, its older one 2.2 mm with 1.2 mm
+# pads. As wide as an 0805, so only the name tells them apart
+NAMED_PITCH_MM = 2.3
+NAMED_PAD_MM = 1.3
+# 0603 metric is an 0201 and 0402 metric an 01005: small in either system
+SMALL_NAME = re.compile(r"(?<![0-9.])(01005|0201|0402|0603|1608)(?![0-9])")
 BAND_MM = 0.1
 RATIO = 3.0
 DIFF_MM = 0.5
@@ -95,9 +104,12 @@ def small_chips(bg) -> list[tuple[str, object, object]]:
         a, b = cu
         if a.layers != b.layers or len(a.layers) != 1:
             continue
-        if math.dist(a.center, b.center) > MAX_PITCH_MM:
+        named = SMALL_NAME.search(str((bg.footprints.get(ref) or {}).get(
+            "lib") or "").split(":")[-1])
+        if math.dist(a.center, b.center) > (NAMED_PITCH_MM if named
+                                            else MAX_PITCH_MM):
             continue
-        if max(*a.size, *b.size) > MAX_PAD_MM:
+        if max(*a.size, *b.size) > (NAMED_PAD_MM if named else MAX_PAD_MM):
             continue
         if not a.net or not b.net or a.net == b.net:
             continue

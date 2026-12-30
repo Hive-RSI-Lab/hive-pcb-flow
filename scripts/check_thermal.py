@@ -373,8 +373,8 @@ each is described: a hot part beside one that heat upsets
 constraints.json["fet_switching"]) and an entry judged at a fraction of the
 rated output (thermal_power_below_rated).
 
-CLI: --pcb board.kicad_pcb [--constraints constraints.json] [--out report.json]
-     exit 0/1/2 per SPEC section 6.
+CLI: --pcb board.kicad_pcb [--constraints constraints.json] [--parts DIR]
+     [--out report.json]; exit 0/1/2 per SPEC section 6.
 
 constraints.json["thermal"] entries:
     {"ref": "U2",           # dissipating part refdes (its pads locate it)
@@ -2459,6 +2459,8 @@ def run(argv=None):
     ap.add_argument("--constraints",
                     help="constraints.json with a thermal list; without it "
                          "only the known power ICs are screened")
+    ap.add_argument("--parts", help="the workspace parts dir (datasheet "
+                    "records): what a part named TH is")
     ap.add_argument("--out", help="write JSON report here instead of stdout")
     args = ap.parse_args(argv)
 
@@ -2511,7 +2513,9 @@ def run(argv=None):
 
     # heat-sensitive neighbours, FET loss, the loss at rated output (#1635)
     vs, near = thermal_load.check_neighbours(SCRIPT, Path(args.pcb), bg,
-                                             entries, inferred)
+                                             entries, inferred,
+                                             Path(args.parts)
+                                             if args.parts else None)
     violations.extend(vs)
     vs, fets, unjudged = thermal_load.check_fet_loss(
         SCRIPT, bg, cons, judged, INFERRED_AIR_C if air_c is None else air_c)

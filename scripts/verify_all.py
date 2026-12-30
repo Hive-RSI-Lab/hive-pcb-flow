@@ -151,7 +151,8 @@ BUILTIN_CHECKS = [
      "args": lambda a: ["--constraints", a["constraints"]]},
     {"name": "check_thermal", "needs": [],
      "args": lambda a: (["--constraints", a["constraints"]]
-                        if a.get("constraints") else [])},
+                        if a.get("constraints") else [])
+     + (["--parts", a["parts"]] if a.get("parts") else [])},
     {"name": "check_silk", "needs": [],
      "args": lambda a: (["--constraints", a["constraints"]]
                         if a.get("constraints") else [])
