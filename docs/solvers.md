@@ -4,17 +4,21 @@ pcb-flow's simulators beyond the KiCad-bundled ngspice that `sim_run` and
 `sim_board` drive. They come from the Hive's read-only IIC-OSIC-TOOLS tree
 (`/opt/eda-toolchain/iic-osic-tools-*`, the chip-flow module's toolchain);
 `scripts/lib/solvers.py` finds it (or `HWDE_EDA_TOOLCHAIN`) and runs each
-binary through the image's own loader. Nothing is installed, with one exception:
-where our own build of Palace 0.20.0 is in `~/tools/versions/palace/0.20.0`
-(`solvers.PALACE_VER`), that one runs, and the tree's Palace is the fallback.
-`HIVE_TOOL_PALACE=image` picks the tree's, a folder picks that build, and a tree
-named in `HWDE_EDA_TOOLCHAIN` brings its own.
+binary through the image's own loader. Nothing is installed, with two exceptions
+(`solvers.OWN`), and the tree's own copy is the fallback for both:
+
+- Palace 0.20.0 (`PALACE_VER`), our own build, in `~/tools/versions/palace/0.20.0`.
+- openEMS 0.37.0 and its nf2ff (`OPENEMS_VER`), in `~/tools/versions/openems/0.37.0/root`
+  (`bin/` and `lib/`). It runs on the tree's loader, hdf5, vtk and boost.
+
+`HIVE_TOOL_PALACE` and `HIVE_TOOL_OPENEMS` pick another: `image` is the tree's, a
+folder is that build. A tree named in `HWDE_EDA_TOOLCHAIN` brings its own.
 
 | solver | kind | version (2026.09 tree) | deck written by |
 |---|---|---|---|
 | ngspice | circuit | 47 | `sim_solve.py`, `sim_run`, `sim_board` |
 | Xyce | circuit (a second engine to cross-check ngspice) | 7.10 | `sim_solve.py` |
-| openEMS | full-wave 3D, FDTD | v0.37.0-rc2 | `lib/emsolve.py` `Csx` (CSXCAD XML) |
+| openEMS | full-wave 3D, FDTD | v0.37.0-rc2; v0.37.0 where it is installed apart | `lib/emsolve.py` `Csx` (CSXCAD XML) |
 | Palace | full-wave 3D, FEM: eigenmode, driven S-params, electro/magnetostatic | v0.18.1; our own build is v0.20.0 | `lib/emsolve.py` (JSON config + gmsh mesh) |
 | gmsh | mesher for Palace | 4.12.1 | `lib/emsolve.py` (`.geo`) |
 | OpenVAF | Verilog-A to OSDI compiler, for compact models in ngspice | 20260616 (OpenVAF-reloaded) | `solvers.compile_va` |

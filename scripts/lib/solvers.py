@@ -38,8 +38,9 @@ else the newest /opt/eda-toolchain/iic-osic-tools-* or
 ~/.cc/toolchains/iic-osic-tools-*. No tree: every tool reports missing and
 the callers say so; nothing here installs anything.
 
-Palace is the one tool that doesn't have to come from the tree: where our own
-build of PALACE_VER is installed, that one runs (own_build()).
+Palace and openEMS (with nf2ff) don't have to come from the tree: where the
+release named by PALACE_VER or OPENEMS_VER is installed apart from it, that one
+runs (own_build()).
 
 A machine may put a front program before a tool (fronts()), for example one
 that runs openEMS on a graphics card and falls back to the tree's own.
@@ -84,11 +85,19 @@ TOOLS = {
                 r"OpenVAF\S*\s+(\S+)"),
 }
 
-# The Palace we run: our own build of this release, apart from the image, where
-# it is installed (own_build()). Everywhere else the image's Palace runs.
+# The Palace and openEMS we run: these releases, apart from the image, where they
+# are installed (own_build()). Everywhere else the image's run.
 PALACE_VER = "0.20.0"
+OPENEMS_VER = "0.37.0"
 OWN_PALACE = "bin/palace-x86_64.bin"
 OWN_WRAPPER = "palace-h2"
+# tool -> (variable that picks the build, its folder under HIVE_TOOL_VERSIONS,
+#          the programs it must hold, the tool's own first)
+OWN = {
+    "palace": ("HIVE_TOOL_PALACE", f"palace/{PALACE_VER}", (OWN_PALACE, OWN_WRAPPER)),
+    "openems": ("HIVE_TOOL_OPENEMS", f"openems/{OPENEMS_VER}/root", ("bin/openEMS", "bin/nf2ff")),
+    "nf2ff": ("HIVE_TOOL_OPENEMS", f"openems/{OPENEMS_VER}/root", ("bin/nf2ff", "bin/openEMS")),
+}
 
 # What each solver is for, for probe's table and docs/solvers.md.
 KIND = {
@@ -142,13 +151,17 @@ def _libpath(t: Path) -> str:
 def own_build(tool: str, root: Path | None = None) -> Path | None:
     """The folder of the build that runs instead of the image's, or None.
 
-    Only Palace has one. HIVE_TOOL_PALACE names the folder, or is `image` for
-    the image's own. Unset, it is PALACE_VER's folder in HIVE_TOOL_VERSIONS
-    (~/tools/versions) if that is there, unless the caller or ENV_VARS names a
-    tree: a named tree brings its own Palace. The folder holds
-    bin/palace-x86_64.bin and palace-h2, whose `--exec CMD ...` starts CMD with
-    that build's libraries and Open MPI."""
-    name = os.environ.get("HIVE_TOOL_PALACE") if tool == "palace" else "image"
+    OWN lists the tools that have one. Its variable names the folder, or is
+    `image` for the image's own. Unset, it is the pinned release's folder in
+    HIVE_TOOL_VERSIONS (~/tools/versions) if that is there, unless the caller or
+    ENV_VARS names a tree: a named tree brings its own tools. A Palace folder holds
+    palace-h2, whose `--exec CMD ...` starts CMD with that build's libraries and
+    Open MPI. An openEMS folder holds bin/ and lib/ and takes the rest (the loader,
+    hdf5, vtk, boost) from the tree."""
+    if tool not in OWN:
+        return None
+    var, sub, files = OWN[tool]
+    name = os.environ.get(var)
     if name == "image":
         return None
     if name:
@@ -156,19 +169,19 @@ def own_build(tool: str, root: Path | None = None) -> Path | None:
     elif root or any(os.environ.get(v) for v in ENV_VARS):
         return None
     else:
-        d = Path(os.environ.get("HIVE_TOOL_VERSIONS") or "~/tools/versions").expanduser() / "palace" / PALACE_VER
-    for f in (OWN_WRAPPER, OWN_PALACE):
+        d = Path(os.environ.get("HIVE_TOOL_VERSIONS") or "~/tools/versions").expanduser() / sub
+    for f in reversed(files):
         if not (d / f).is_file() or not os.access(d / f, os.X_OK):
             if not name:
                 return None
-            raise SolverError(f"HIVE_TOOL_PALACE={name}: no program {f} there")
+            raise SolverError(f"{var}={name}: no program {f} there")
     return d
 
 
 def tool_path(tool: str, root: Path | None = None) -> Path | None:
     own = own_build(tool, root)
     if own:
-        return own / OWN_PALACE
+        return own / OWN[tool][2][0]
     t = root or toolchain_root()
     if t is None or tool not in TOOLS:
         return None
@@ -177,10 +190,11 @@ def tool_path(tool: str, root: Path | None = None) -> Path | None:
 
 
 def command(tool: str, args: list[str], root: Path | None = None) -> tuple[list[str], dict]:
-    """argv and environment that run `tool args` through the image's loader, or
-    through its own_build()'s wrapper."""
+    """argv and environment that run `tool args` through the image's loader (an
+    own_build() of openEMS too, its own libraries first), or through Palace's
+    own_build() wrapper."""
     own = own_build(tool, root)
-    if own:
+    if own and tool == "palace":
         env = {k: v for k, v in os.environ.items() if not k.startswith(("OMPI_MCA_", "PRTE_MCA_", "OPAL_"))}
         env.setdefault("OMP_NUM_THREADS", "4")
         env.setdefault("OPENBLAS_NUM_THREADS", "1")
@@ -188,7 +202,7 @@ def command(tool: str, args: list[str], root: Path | None = None) -> tuple[list[
     t = root or toolchain_root()
     if t is None:
         raise SolverError("no IIC-OSIC-TOOLS tree (set HWDE_EDA_TOOLCHAIN)")
-    exe = tool_path(tool, t)
+    exe = tool_path(tool, root) if own else tool_path(tool, t)
     if exe is None:
         raise SolverError(f"{tool} not in {t}")
     env = dict(os.environ)
@@ -214,7 +228,8 @@ def command(tool: str, args: list[str], root: Path | None = None) -> tuple[list[
         env["SPICE_SCRIPTS"] = str(ngspice_init_dir(t))
     env.pop("PYTHONHOME", None)
     ld = t / "lib64/ld-linux-x86-64.so.2"
-    return [str(ld), "--library-path", _libpath(t), str(exe), *args], env
+    libs = f"{own / 'lib'}:{_libpath(t)}" if own else _libpath(t)
+    return [str(ld), "--library-path", libs, str(exe), *args], env
 
 
 def fronts() -> dict[str, str]:
@@ -415,6 +430,6 @@ def version(tool: str, root: Path | None = None) -> str | None:
 def probe(root: Path | None = None) -> dict:
     t = root or toolchain_root()
     return {"toolchain": str(t) if t else None, "fronts": fronts(),
-            "tools": {k: {"kind": KIND[k], "version": version(k, t) if t else None}
+            "tools": {k: {"kind": KIND[k], "version": version(k, root) if t else None}
                       for k in TOOLS},
             "codemodels": [p.name for p in codemodels(t)] if t else []}

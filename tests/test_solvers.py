@@ -119,6 +119,48 @@ def test_a_build_apart_from_the_image_runs_with_its_own_mpirun(tmp_path, monkeyp
     assert solvers.mpi_command("palace", ["c.json"], 3) == solvers.command("palace", ["c.json"])
 
 
+def _own_openems(d: Path) -> Path:
+    (d / "bin").mkdir(parents=True)
+    for f in ("openEMS", "nf2ff"):
+        (d / "bin" / f).write_text("#!/bin/sh\n")
+        (d / "bin" / f).chmod(0o755)
+    return d
+
+
+def test_openems_apart_from_the_image_runs_on_the_image_loader(tmp_path, monkeypatch):
+    for v in ("HIVE_TOOL_OPENEMS", *solvers.ENV_VARS):
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv("HIVE_TOOL_VERSIONS", str(tmp_path / "versions"))
+    t = _fake_tree(tmp_path)
+    monkeypatch.setattr(solvers, "SEARCH", [str(t)])
+    ld = str(t / "lib64/ld-linux-x86-64.so.2")
+    image = solvers.command("openems", ["deck.xml"])[0]
+    assert image[3] == str(t / solvers.TOOLS["openems"][0])                # not installed: the image's
+    own = _own_openems(tmp_path / "versions/openems" / solvers.OPENEMS_VER / "root")
+    for tool, prog in (("openems", "openEMS"), ("nf2ff", "nf2ff")):         # both from one build
+        argv, env = solvers.command(tool, ["deck.xml"])
+        assert argv == [ld, "--library-path", f"{own}/lib:{image[2]}", str(own / "bin" / prog), "deck.xml"]
+        assert solvers.tool_path(tool) == own / "bin" / prog and "OMP_NUM_THREADS" in env
+    assert solvers.own_build("palace") is None
+    assert solvers.command("openems", ["deck.xml"], t)[0] == image          # a named tree brings its own
+    monkeypatch.setenv("HIVE_TOOL_OPENEMS", "image")
+    assert solvers.command("openems", ["deck.xml"])[0] == image
+    monkeypatch.setenv("HIVE_TOOL_OPENEMS", str(tmp_path))
+    with pytest.raises(solvers.SolverError, match="no program bin/nf2ff"):
+        solvers.tool_path("openems")
+
+
+def test_probe_names_the_build_that_runs(tmp_path, monkeypatch):
+    for v in ("HIVE_TOOL_PALACE", *solvers.ENV_VARS):
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv("HIVE_TOOL_VERSIONS", str(tmp_path))
+    monkeypatch.setattr(solvers, "SEARCH", [str(_fake_tree(tmp_path))])
+    monkeypatch.setenv("HWDE_SOLVER_FRONTS", "")
+    monkeypatch.setattr(solvers, "TOOLS", {"palace": solvers.TOOLS["palace"]})   # the fake tree's can't run
+    _own_palace(tmp_path / "palace" / solvers.PALACE_VER)
+    assert solvers.probe()["tools"]["palace"]["version"] == "v9.9.9"
+
+
 def test_our_own_palace_is_the_default_where_it_is_installed(tmp_path, monkeypatch):
     for v in ("HIVE_TOOL_PALACE", *solvers.ENV_VARS):
         monkeypatch.delenv(v, raising=False)
@@ -128,7 +170,7 @@ def test_our_own_palace_is_the_default_where_it_is_installed(tmp_path, monkeypat
     assert solvers.own_build("palace") is None               # not installed: the image's
     own = _own_palace(tmp_path / "palace" / solvers.PALACE_VER)
     assert solvers.tool_path("palace") == own / solvers.OWN_PALACE
-    assert solvers.own_build("openems") is None
+    assert solvers.own_build("openems") is None              # each tool has its own folder
     assert solvers.own_build("palace", t) is None            # a named tree brings its own
     monkeypatch.setenv("HIVE_TOOL_PALACE", "image")
     assert solvers.own_build("palace") is None
