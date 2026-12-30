@@ -283,7 +283,12 @@ weighed like any other report:
   `--contract-v/--contract-a`; `--load NET=ohms` adds a regulator's input.
   A USB-C entry is plugged in at 5 V, whatever the contract, and a 2-pin
   connector on its net is an output unless constraints `hotplug.inputs` names
-  it. When a plug-in rings a pin or capacitor over its limit, it tries the parts
+  it. A hand switch or a jumper on the way in counts as on; a push button, a
+  solder jumper drawn open and a selector do not. An input on a net with no
+  known voltage is named in `nothing_to_judge` or `not_judged`: declare the net
+  under `voltages`. A pin whose data sheet gives only an allowed range is held
+  to its top, as a warning (`hotplug_over_allowed`).
+  When a plug-in rings a pin or capacitor over its limit, it tries the parts
   of `reference/dampers.yaml` across the entry (an electrolytic with its ESR,
   ceramics with a resistor, a TVS) and names the smallest that keeps every
   limit 35 % over the peak, or says none does (`hotplug.dampers` has each

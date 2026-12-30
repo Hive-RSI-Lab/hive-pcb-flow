@@ -90,7 +90,12 @@ ratings, a FET's surge against IDM, |Vds| reversed against BVdss (declare
 the lead in constraints `hotplug`). A net only USB-C sockets feed is plugged
 at 5 V, the charger's volts before a contract. A 2-pin connector on a USB
 socket's net counts as an output: read `inputs_skipped`, and name it in
-`hotplug.inputs` if a supply goes in there. A run whose entry stays under its
+`hotplug.inputs` if a supply goes in there. A hand switch or a jumper on the
+way in is taken as on (`hotplug.contacts_closed`). An input whose net has no
+known voltage is not plugged in and the report says so (`nothing_to_judge`,
+`not_judged`): give that net in constraints `voltages` and run it again. A
+`hotplug_over_allowed` warning is a pin whose data sheet gives an allowed
+range and no absolute maximum: ask the maker, or damp the entry. A run whose entry stays under its
 source says what holds it there (`held_under_source`): a clamp named there
 conducts for as long as the source is connected, so judge its heating or
 correct the declared voltage. A run the simulator gave up on

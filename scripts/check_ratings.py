@@ -522,6 +522,16 @@ def value_mpn(b: dict) -> str:
     return v
 
 
+def record_stems(mpn: str) -> list[str]:
+    """The file names a part's record may have under its MPN: the MPN as
+    written, knowledgelib's safe name ('#' and '/' made '-'), or that with
+    '.' made '-' too, as hand-made records are named (ABM8G-24.000MHZ-18-D2Y-T
+    is stored as ABM8G-24-000MHZ-18-D2Y-T.json)."""
+    return [x for x in dict.fromkeys((
+        mpn, re.sub(r"[^A-Za-z0-9._-]", "-", mpn),
+        re.sub(r"[^A-Za-z0-9_-]", "-", mpn))) if _safe_name(x)]
+
+
 def key_by_mpn(board: list[dict], bom: list[dict], parts_dir: Path,
                bom_by_lcsc: dict,
                extractions: Path | None = None) -> dict[str, str]:
@@ -548,13 +558,7 @@ def key_by_mpn(board: list[dict], bom: list[dict], parts_dir: Path,
         if not mpn:
             continue
         line = None if from_value else by_mpn.get(norm(mpn))
-        # the record's file name: the MPN as written, knowledgelib's safe
-        # name ('#' and '/' made '-'), or that with '.' made '-' too, as
-        # hand-made records are named (ABM8G-24.000MHZ-18-D2Y-T is stored
-        # as ABM8G-24-000MHZ-18-D2Y-T.json)
-        stems = [x for x in (mpn, re.sub(r"[^A-Za-z0-9._-]", "-", mpn),
-                             re.sub(r"[^A-Za-z0-9_-]", "-", mpn))
-                 if _safe_name(x)]
+        stems = record_stems(mpn)
         if not stems:
             continue
         on_disk = next((s for s in stems
