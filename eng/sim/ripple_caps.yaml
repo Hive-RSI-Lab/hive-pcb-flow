@@ -1,0 +1,21 @@
+# Output capacitors fitted in each measured ripple case, by package and count,
+# for the inductance rule in ripple_l.py. `slow` is the bank the case calls
+# cout, `fast` the one it calls cfast. `can` is an electrolytic, polymer or
+# tantalum. Packages are those the case file or its guide names; `taken` marks
+# one the case had to assume. Ceramics of 0.1 uF and less are left out.
+cases:
+  ap63200-ds: {slow: {"1206": 2}, taken: true}
+  ap63356-ds: {slow: {"1206": 2}, taken: true}
+  sy20149-ds: {slow: {"0805": 2}, taken: true}
+  sy8089a1-ds: {slow: {"0805": 1}, taken: true}
+  tps43061-evm: {slow: {"1210": 4}}
+  tps54302-evm: {slow: {"1210": 2}}
+  tps54331-evm: {slow: {"1206": 2}}
+  tps54360-evm: {slow: {"1210": 2}}
+  tps54424-evm: {slow: {"1210": 1}}
+  tps54620-evm: {slow: {"1210": 2}}
+  tps55340-evm: {slow: {"1210": 3}}
+  tps55340-pmp10486: {slow: {can: 1}, fast: {"1210": 1}}
+  tps563201-ds: {slow: {"1206": 2}}
+  tps563201-pmp21065: {slow: {"0603": 2, "0402": 1}}
+  tps61023-ds: {slow: {"0603": 2}, taken: true}
