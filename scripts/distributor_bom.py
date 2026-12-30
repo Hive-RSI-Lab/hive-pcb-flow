@@ -43,6 +43,20 @@ differ. Among hits with our number the one from the line's own manufacturer is
 taken. When there is none, the row names the maker whose part it is, and Notes
 and a warning say it isn't ours. A line with no manufacturer on record says so
 in Notes when more than one maker sells its number: add `brand` to parts.json.
+One number can name two bodies too: Digi-Key's TL431 from EVVO is a leaded
+TO-92, the board's a SOT-23. A hit whose mount or package contradicts the
+line's footprint (lib/pkgname.py reads both) is passed over. When no other has
+the number, the row gets no order number, and Notes and a warning say WRONG
+PACKAGE. A package either side leaves unsaid is never held against a hit, and
+Mouser's answers don't state one.
+When Digi-Key has our part only by the reel or not at all, a parts.json line
+can name the part to buy there instead:
+  "digikey": {"mpn": "US1M-13-F", "manufacturer": "Diodes Incorporated",
+              "why": "MDD's comes in reels of 10000"}
+The Digi-Key list then looks up and orders that one, and its Notes say SECOND
+PART, whose place it takes and why. `mpn` and `manufacturer` are both needed,
+`why` is not. Compare ratings and pinout before you write it. JLC's files and
+the Mouser list keep the line's own part.
 DigiKey sells one part in several packs (full reel, cut tape), each with its
 own order number: the row has the number, price and minimum order of the pack
 that costs least at the order quantity. When even that pack's minimum is more
@@ -78,6 +92,7 @@ sys.path.insert(0, str(SCRIPTS / "lib"))
 
 import distributors  # noqa: E402
 import dsresolve  # noqa: E402
+import pkgname  # noqa: E402
 
 DIGIKEY_FIELDS = ["Digi-Key Part Number", "Manufacturer Name",
                   "Manufacturer Part Number", "Customer Reference",
@@ -100,10 +115,21 @@ def read_bom_full(path: Path) -> list[dict]:
         return list(csv.DictReader(fh))
 
 
+def _second_part(lcsc: str, ent) -> dict:
+    got = {k: str(ent.get(k) or "").strip() if isinstance(ent, dict) else ""
+           for k in ("mpn", "manufacturer", "why")}
+    if not (got["mpn"] and got["manufacturer"]):
+        raise ValueError(f"parts.json {lcsc}: `digikey` needs both `mpn` and "
+                         "`manufacturer`")
+    return got
+
+
 def lcsc_index(parts_dir: Path | None) -> dict[str, dict]:
     """LCSC number -> {mpn, manufacturer} from the workspace's own part data:
     parts/<LCSC>.json first, parts/parts.json lines over it (the sourced line
-    carries JLC's `brand`; an extraction file usually does not)."""
+    carries JLC's `brand`; an extraction file usually does not). A line's
+    `digikey` {mpn, manufacturer, why}, the part to buy there instead, comes
+    along; ValueError when it lacks the number or the maker."""
     out: dict[str, dict] = {}
     if parts_dir is None or not Path(parts_dir).is_dir():
         return out
@@ -119,6 +145,8 @@ def lcsc_index(parts_dir: Path | None) -> dict[str, dict]:
             cur["mpn"] = str(mpn)
         if man:
             cur["manufacturer"] = str(man)
+        if ent.get("digikey"):
+            cur["digikey"] = _second_part(lcsc, ent["digikey"])
 
     for f in sorted(Path(parts_dir).glob("C*.json")):
         try:
@@ -149,7 +177,8 @@ def build_lines(bom_full: list[dict], lcsc_data: dict[str, dict],
     """BOM-full rows -> one buy line per MPN (a line with no MPN stands alone).
 
     {mpn, manufacturer, refs[], qty_per_board, qty, classes[], comment,
-     footprint, lcsc, mpn_source (bom|lcsc|"")}"""
+     footprint, lcsc, mpn_source (bom|lcsc|""), digikey ({} or the part to
+     buy there instead)}"""
     lines: list[dict] = []
     by_mpn: dict[str, dict] = {}
     for row in bom_full:
@@ -174,7 +203,7 @@ def build_lines(bom_full: list[dict], lcsc_data: dict[str, dict],
                     "refs": [], "qty_per_board": 0, "classes": [],
                     "comment": (row.get("Comment") or "").strip(),
                     "footprint": (row.get("Footprint") or "").strip(),
-                    "lcsc": lcsc, "mpn_source": src}
+                    "lcsc": lcsc, "mpn_source": src, "digikey": {}}
             lines.append(line)
             if key:
                 by_mpn[key] = line
@@ -185,9 +214,23 @@ def build_lines(bom_full: list[dict], lcsc_data: dict[str, dict],
         line["lcsc"] = line["lcsc"] or lcsc
         line["manufacturer"] = line["manufacturer"] or known.get(
             "manufacturer", "")
+        line["digikey"] = line["digikey"] or known.get("digikey", {})
     for line in lines:
         line["qty"] = line["qty_per_board"] * boards
     return lines
+
+
+def lines_for(provider: str, lines: list[dict]) -> list[dict]:
+    """The lines as `provider` is asked for them: on the Digi-Key list a
+    line's second part takes its place, with `instead_of` naming ours."""
+    if provider != "digikey":
+        return lines
+    return [{**ln, "mpn": ln["digikey"]["mpn"],
+             "manufacturer": ln["digikey"]["manufacturer"], "mpn_source": "",
+             "instead_of": " ".join(filter(None, (ln["manufacturer"],
+                                                  ln["mpn"]))),
+             "why": ln["digikey"]["why"]} if ln["digikey"] else ln
+            for ln in lines]
 
 
 # ---------------------------------------------------------------- pricing
@@ -263,19 +306,44 @@ def _best_pack(hit: dict, qty: int) -> tuple[str, float | None, int]:
     return min(offers, key=lambda o: o[1] * o[2])[:3]
 
 
+def _wrong_package(hit: dict, footprint: str) -> str:
+    """How the hit's body contradicts the footprint ("the part is through
+    hole, the footprint surface mount"), "" when it doesn't or either side
+    doesn't say."""
+    foot = pkgname.describe(footprint)
+    if re.search(r"[-_]TH(?![A-Z])", footprint.upper()):   # EasyEDA CAP-TH_...
+        foot["mount"] = "tht"
+    params = hit.get("parameters") or {}
+    part = pkgname.describe(params.get("Package / Case"))
+    if not part["family"]:
+        part = pkgname.describe(params.get("Supplier Device Package"))
+    said = str(params.get("Mounting Type") or "").lower()
+    smd, tht = "surface mount" in said, "through hole" in said
+    if smd or tht:       # both: a connector with soldered legs, so no call
+        part["mount"] = None if smd and tht else "smd" if smd else "tht"
+    return "; ".join(pkgname.compare(part, foot))
+
+
 def _pick(hits: list[dict], mpn: str, maker: str = "",
-          table: list[dict] | None = None) -> dict | None:
+          table: list[dict] | None = None, footprint: str = "") -> dict | None:
     """The hit with this very part number, else None. A keyword search
     answers with something near when it lacks the part (a cable tie for "10m"),
     so any other hit is another part, never a substitute to buy unseen.
 
     Of several, the first from `maker`, else the first; the hit's `makers`
     lists every maker selling the number and `ours` is True, False or None
-    (one of the two makers is unknown)."""
+    (one of the two makers is unknown). A hit in a package that isn't the
+    footprint's is passed over; when all are, the hit has `wrong_package`."""
     want = mpn.strip().upper()
     own = [h for h in hits if str(h.get("mpn") or "").strip().upper() == want]
     if not own:
         return None
+    wrong = [_wrong_package(h, footprint) for h in own]
+    if all(wrong):
+        return {**own[0], "makers": [], "ours": None,
+                "wrong_package": f"{own[0].get('manufacturer') or 'this'}'s "
+                f"{own[0].get('distributor_pn') or mpn}: {wrong[0]}"}
+    own = [h for h, w in zip(own, wrong) if not w]
     makers = list(dict.fromkeys(h["manufacturer"] for h in own
                                 if h.get("manufacturer")))
     table = table or []
@@ -305,7 +373,7 @@ def _refused(resp: dict) -> _NoAnswer:
 
 
 def _search(provider: str, client, mpn: str, maker: str = "",
-            table: list[dict] | None = None) -> tuple[dict | None, str]:
+            table: list[dict] | None = None, footprint: str = "") -> tuple[dict | None, str]:
     """(normalized hit with this MPN | None, why there is none). Raises
     _NoAnswer when the distributor didn't say."""
     if provider == "digikey":
@@ -327,7 +395,7 @@ def _search(provider: str, client, mpn: str, maker: str = "",
             raise _NoAnswer(str(errs)[:200]) if errs else _refused(resp)
         hits = [distributors.normalize_mouser(p) for p in
                 (body.get("SearchResults") or {}).get("Parts") or []]
-    hit = _pick(hits, mpn, maker, table)
+    hit = _pick(hits, mpn, maker, table, footprint)
     if hit:
         return hit, ""
     near = next((h["mpn"] for h in hits if h.get("mpn")), None)
@@ -338,7 +406,8 @@ def price_lines(provider: str, lines: list[dict], transport=None
                 ) -> tuple[dict[int, dict] | None, list[str]]:
     """index -> {pn, stock, unit, buy_qty, ext} for one provider, or None when
     its keys are missing or the lookup fails. A line the provider gave no
-    answer for has only {not_looked_up: why}. Never raises."""
+    answer for has only {not_looked_up: why}, one it sells only in another
+    package only {wrong_package: why}. Never raises."""
     missing = distributors.missing_credentials(provider)
     if missing:
         return None, [f"{provider}: prices not looked up (no {', '.join(missing)})"]
@@ -357,7 +426,8 @@ def price_lines(provider: str, lines: list[dict], transport=None
                 continue
             try:
                 hit, err = _search(provider, client, line["mpn"],
-                                   line["manufacturer"], table)
+                                   line["manufacturer"], table,
+                                   line.get("footprint", ""))
             except _NoAnswer as exc:
                 out[i] = {"not_looked_up": str(exc)}
                 if exc.limit:
@@ -370,6 +440,12 @@ def price_lines(provider: str, lines: list[dict], transport=None
             if hit is None:
                 warns.append(f"{provider}: {line['mpn']} ({','.join(line['refs'])})"
                              f" not priced: {err}")
+                continue
+            if hit.get("wrong_package"):
+                out[i] = {"wrong_package": hit["wrong_package"]}
+                warns.append(f"{provider}: {line['mpn']} "
+                             f"({','.join(line['refs'])}) not priced, WRONG "
+                             f"PACKAGE: {hit['wrong_package']}")
                 continue
             if hit["ours"] is False:
                 warns.append(
@@ -406,6 +482,11 @@ def _notes(line: dict, priced: dict) -> str:
     notes = list(line["classes"])
     if line["mpn_source"] == "lcsc":
         notes.append("MPN from LCSC data")
+    if line.get("instead_of"):
+        notes.append(f"SECOND PART: in place of {line['instead_of']}"
+                     + (f", {line['why']}" if line["why"] else ""))
+    if priced.get("wrong_package"):
+        notes.append(f"WRONG PACKAGE, not taken: {priced['wrong_package']}")
     if priced.get("not_looked_up"):
         notes.append(f"NOT LOOKED UP: {priced['not_looked_up']}")
     if priced.get("ours") is False:
@@ -470,7 +551,8 @@ def _total(lines: list[dict], priced: dict | None) -> dict:
 def no_stock(lines: list[dict], priced: dict[str, dict | None]) -> list[dict]:
     """Placed buy lines that no distributor looked up holds in stock at the
     build quantity (no match, or a stated stock below what is bought), so the
-    build would force a substitute (#1603). A hit whose stock is not stated
+    build would force a substitute (#1603). A part sold only in another
+    package is no offer. A hit whose stock is not stated
     counts as an offer: it cannot be told short. So does a line a distributor
     gave no answer for. A line with no assembly
     class counts as placed. Empty when nothing was looked up."""
@@ -485,6 +567,8 @@ def no_stock(lines: list[dict], priced: dict[str, dict | None]) -> list[dict]:
         stock = {}
         for prov, got in looked.items():
             p = got.get(i)
+            if p and p.get("wrong_package"):
+                p = None
             stock[prov] = p.get("stock") if p else None
             if p and not (isinstance(p.get("stock"), int)
                           and p["stock"] < p["buy_qty"]):
@@ -516,7 +600,8 @@ def write(bom_full: list[dict], out_dir: Path, ws_name: str,
     priced: dict[str, dict | None] = {}
     for prov in distributors.PROVIDERS:
         if lookup_prices:
-            priced[prov], w = price_lines(prov, lines, transport)
+            priced[prov], w = price_lines(prov, lines_for(prov, lines),
+                                          transport)
             warnings += w
         else:
             priced[prov] = None
@@ -538,12 +623,12 @@ def write(bom_full: list[dict], out_dir: Path, ws_name: str,
     for prov in distributors.PROVIDERS:
         p = out_dir / f"{ws_name}_BOM_{prov}.csv"
         _write_csv(p, DIGIKEY_FIELDS if prov == "digikey" else MOUSER_FIELDS,
-                   _rows(prov, lines, priced[prov]))
+                   _rows(prov, lines_for(prov, lines), priced[prov]))
         paths[prov] = str(p)
 
     cost_path = None
     if any(v is not None for v in priced.values()):
-        totals = {prov: _total(lines, priced[prov])
+        totals = {prov: _total(lines_for(prov, lines), priced[prov])
                   for prov in distributors.PROVIDERS}
         done = {k: v["total_usd"] for k, v in totals.items() if v["looked_up"]}
         low = min(done, key=done.get)
