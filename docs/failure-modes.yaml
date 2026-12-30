@@ -2009,10 +2009,11 @@ modes:
     rule: si_crosstalk, si_pair_crosstalk
     level: L2
   target_level: L2
-  gap: tracks on one layer or on two with no pour between, estimated and simulated
-    (si_crosstalk_sim), declared fast pairs estimated pair to pair without their pads, vias
-    and connectors; coupling through a slot in a plane, from a pour's edge, and any third
-    conductor not modelled
+  gap: tracks on one layer or on two with no pour between, estimated over the pours that
+    are really there and simulated (si_crosstalk_sim), with no pour at all only a floor;
+    declared fast pairs estimated pair to pair without their pads, vias and connectors;
+    coupling through a slot in a plane, from a pour's edge, and any third conductor not
+    modelled
   hit_on:
   - lite-main
   sources:

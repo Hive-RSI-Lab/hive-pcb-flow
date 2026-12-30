@@ -68,8 +68,12 @@ interface, and asks of each the questions Johnson's and Bogatin's rules ask:
     way: the two traces at their own heights and sideways offset between the
     nearest real planes (lib/impedance.lc_layers), and kb, kf for two unlike
     lines (coupling_lc). A net beside the aggressor on both layers adds up.
-    With no plane on either side there is nothing to solve against, and a run
-    long enough to matter is named in not_judged.
+    THE PLANE is the nearest pour above and below at each point, not the
+    stackup's next layer (#2484); so are the ones behind every Z0 and delay
+    here, where a gap under PLANE_GAP_MM (an antipad) is bridged. With no pour
+    on either side there is nothing to solve against: a run long enough to
+    matter is named in not_judged, and beside the clock on its own layer it
+    is still held to the figure over the next layer, the least it can be.
  7. TIMING (si_skew). Nets of one source-synchronous group (RMII TX, RMII
     RX with REF_CLK, I2S) are held to SKEW_UI of their unit interval in
     flight-time spread.
@@ -488,6 +492,15 @@ class LineModel:
         return sum(self.line(t.layer, t.width, p)["tpd_ps_mm"] * mm
                    for p, mm in runs) / total
 
+    def coupling_speed(self, t) -> float:
+        """mm/ps along a track for the crosstalk sums. A part with no plane
+        counts at the speed it would have over the stackup's neighbour, as its
+        coupling does, so the two make one floor."""
+        runs = self.over(t.shape, t.layer)
+        ps = sum(self.line(t.layer, t.width, p if any(p) else None)["tpd_ps_mm"] * mm
+                 for p, mm in runs)
+        return sum(mm for _, mm in runs) / ps if ps else 1.0 / self.tpd(t)
+
     def cross_reach(self, layer, above, below) -> float:
         hs = [self.st.height_between(layer, p) for p in (above, below) if p]
         return CROSSTALK_GAP_H * (min(hs) if hs else self.height(layer))
@@ -780,7 +793,7 @@ def crosstalk(bg, lm: LineModel, aggressor: str, t_r_ps: float, victims_ok,
         if at.length <= 0:
             continue
         tree, items = index.get(layer, (None, []))
-        v_mm_ps = 1.0 / lm.tpd(at)
+        v_mm_ps = lm.coupling_speed(at)
         n = max(1, int(at.length / SAMPLE_MM))
         dx = at.length / n
         for i in range(n):
@@ -1289,6 +1302,8 @@ def run(argv=None):
                        "coupled_mm": checklib.rnd(x["coupled_mm"], 1),
                        "min_gap_mm": checklib.rnd(x["min_gap_mm"], 3),
                        "victim_layer": x["victim_layer"]}
+                if x.get("no_plane_mm"):
+                    rec["no_plane_mm"] = checklib.rnd(x["no_plane_mm"], 1)
                 if len(worst) < 5:
                     worst.append({**rec, "layer": x["layer"]})
                 estimates.append({"aggressor": net, "victim": vnet, "states": states, **x})

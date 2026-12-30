@@ -8,7 +8,7 @@
 check_si's crosstalk is Bogatin's closed form of a step on a matched line. This
 simulates what is actually there. Both nets' pad-to-pad paths come off the
 board; wherever the aggressor runs beside the victim, on its layer or on another with
-no plane between, the coupled section's 2x2 L, C is solved on the board's stackup
+no plane between, the coupled section's 2x2 L, C is solved over the pours really there
 (lib/impedance.lc_microstrip / lc_stripline / lc_layers, the same grid as the
 estimate) and joined to the rest of each path by T lines. Terminals are the real ones:
 

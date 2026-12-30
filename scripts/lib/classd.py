@@ -180,7 +180,7 @@ def coupling(bg, lm, aggressor: dict, victim: str, guards: dict, t_r_ps: float,
         if shape.distance(vt.shape) > reach_h * far + vt.width / 2.0:
             continue
         guard = guards.get(vt.layer)
-        speed = 1.0 / lm.tpd(vt)
+        speed = lm.coupling_speed(vt)
         n = max(1, int(vt.length / sample_mm))
         dx = vt.length / n
         for i in range(n):

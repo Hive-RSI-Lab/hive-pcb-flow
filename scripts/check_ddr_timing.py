@@ -10,8 +10,8 @@ every term listed.
 Flight time per net: the path check_length_groups.net_length measures
 (pad to pad on netconn, plus the via barrel travelled) with each track's
 delay from lib/impedance.py's field solver for that layer and width
-(check_si.LineModel: eps_eff of coated microstrip or stripline on the
-board's stackup) and the barrel at the mean epsilon_r. A diff pair's
+(check_si.LineModel: eps_eff of coated microstrip or stripline over the
+pours really there) and the barrel at the mean epsilon_r. A diff pair's
 reference time is the mean of its two legs (where they cross).
 
 Budgets (UI = 1e6 / rate_mts ps, tCK = 2 UI):

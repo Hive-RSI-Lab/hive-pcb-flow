@@ -632,6 +632,12 @@ is solved as a coupled pair (`impedance.coupling`: Bogatin's kb and kf from
 the even and odd modes). So is one on another layer wherever no pour lies
 between the two (`impedance.lc_layers`, a 2x2 L, C of the two traces between
 the planes really there), and what one net picks up on several layers adds up.
+The plane is the nearest pour above and below at each point, however many layers
+off, so a run over a cut-out is solved against the pour under the cut-out, with a
+wider search to match. A run with no pour on either side is named in
+`not_judged`, and its figure is "at least": what it would couple if the layer
+next to it were poured. Z0 and delay follow the pours too, bridging gaps under
+2 mm such as a via's antipad.
 NEXT and FEXT over the coupled run are held to
 5% of the swing for a digital victim and 1% for an analog one or a crystal
 (`si_crosstalk`). Declared `diff_pairs` with a rate of 1 Gb/s or more, an edge
@@ -659,7 +665,8 @@ plane where tracks on In2 cut it right under them, and lite-main's I2S_DOUT
 0.13 mm from BCLK for 47 mm on a 2-layer board. The planted fault
 `si-unterminated-clock` stretches usbbuck4's MCO past its critical length;
 `si-layer-below-clock` lays a track on the layer next to it.
-`si-pair-beside-pair` runs two 25 Gb/s pairs side by side.
+`si-pair-beside-pair` runs two 25 Gb/s pairs side by side, and
+`si-beside-plane-gone` cuts the plane away under two tracks that pass over it.
 
 ## Length-matched groups (DDR)
 

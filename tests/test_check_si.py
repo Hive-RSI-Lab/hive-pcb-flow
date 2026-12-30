@@ -333,6 +333,79 @@ def test_no_plane_either_side_is_named(tmp_path):
     assert not any("/GPIO5" in n for n in got.get("not_judged", []))
 
 
+def beside(tmp_path, planes, gap=0.6, xs=(10, 90)):
+    """A clock on F.Cu and a digital net beside it."""
+    y = 10.2 + gap
+    body = (fp("U1", 4, 10, "MCU", [("1", 0, "/SPI_CLK")])
+            + fp("U2", 96, 10, "FLASH", [("1", 0, "/SPI_CLK")])
+            + clock_line("/SPI_CLK", 4, 96) + seg(xs[0], y, xs[1], y, "/GPIO5"))
+    got = board(tmp_path, body, SPI, planes)
+    net = [n for n in got["nets"] if n["net"] == "/SPI_CLK"][0]
+    return got, net, (net.get("crosstalk") or [None])[0]
+
+
+def test_the_plane_is_where_the_pour_is(tmp_path):
+    """In1 has no pour, so the line and its neighbour stand over In2 (#2484)."""
+    _, near, a = beside(tmp_path, PLANES)
+    got, far, b = beside(tmp_path, plane("In2.Cu"))
+    assert [p["planes"] for p in near["parts"]] == [["In1.Cu"]]
+    assert [p["planes"] for p in far["parts"]] == [["In2.Cu"]]
+    assert far["z0_ohm"] > 1.5 * near["z0_ohm"]
+    assert b["next_pct"] > 3 * a["next_pct"]
+    assert ("si_crosstalk", "/GPIO5") in kinds(got)
+
+
+def test_an_unpoured_layer_reads_as_a_board_without_it(tmp_path):
+    """The deep section, solved another way: one dielectric of the same height."""
+    _, far, _ = beside(tmp_path, plane("In2.Cu"))
+    bg = check_si.geom.load_board(tmp_path / "b.kicad_pcb")
+    h = bg.stackup.height_between("F.Cu", "In2.Cu")
+    er = bg.stackup.epsilon_between("F.Cu", "In2.Cu")
+    t = bg.stackup.copper_thickness.get("F.Cu", 0.035)
+    want = impedance.field_microstrip(0.2, h, t, er)["z0"]
+    assert far["z0_ohm"] == pytest.approx(want, rel=0.03)
+
+
+def test_a_plane_under_half_the_run_makes_two_parts(tmp_path):
+    _, net, _ = beside(tmp_path, plane("In1.Cu", 0, 50) + plane("In2.Cu"))
+    mm = {tuple(p["planes"]): p["length_mm"] for p in net["parts"]}
+    assert mm[("In1.Cu",)] == pytest.approx(46, abs=0.6)
+    assert mm[("In2.Cu",)] == pytest.approx(46, abs=0.6)
+    _, a, _ = beside(tmp_path, PLANES)
+    _, b, _ = beside(tmp_path, plane("In2.Cu"))
+    assert net["delay_ps"] == pytest.approx((a["delay_ps"] + b["delay_ps"]) / 2, rel=0.01)
+
+
+def test_an_antipad_does_not_split_the_line(tmp_path):
+    hole = plane("In1.Cu", 0, 50) + plane("In1.Cu", 51, 120) + plane("In2.Cu")
+    _, net, _ = beside(tmp_path, hole)
+    assert [p["planes"] for p in net["parts"]] == [["In1.Cu"]]
+
+
+def test_no_plane_beside_is_named_and_kept_as_a_floor(tmp_path):
+    """Nothing to solve against, but it can't be less than over In1."""
+    _, _, a = beside(tmp_path, PLANES, gap=0.15)
+    got, net, b = beside(tmp_path, "", gap=0.15)
+    assert net["z0_ohm"] is None and [p["planes"] for p in net["parts"]] == [[]]
+    assert b["no_plane_mm"] == b["coupled_mm"] == a["coupled_mm"] and "no_plane_mm" not in a
+    assert b["next_pct"] == pytest.approx(a["next_pct"], rel=0.02)
+    hit = [v for v in got["violations"] if v["kind"] == "si_crosstalk"]
+    assert hit and "at least" in hit[0]["msg"] and "no plane above or below" in hit[0]["msg"]
+    assert any("/GPIO5" in n and "higher than the figure" in n for n in got["not_judged"])
+
+
+@pytest.mark.parametrize("runs, want", [
+    ([], []),
+    ([("a", 1.0)], [("a", 1.0)]),                                # alone: kept
+    ([("a", 5.0), ("b", 1.0), ("a", 5.0)], [("a", 11.0)]),
+    ([("a", 5.0), ("b", 2.0), ("a", 5.0)], [("a", 5.0), ("b", 2.0), ("a", 5.0)]),
+    ([("a", 5.0), ("b", 1.0), ("c", 7.0)], [("a", 5.0), ("c", 8.0)]),
+    ([("a", 1.0), ("b", 1.5), ("a", 1.0)], [("b", 3.5)]),
+])
+def test_bridge(runs, want):
+    assert check_si.bridge(runs, 2.0) == want
+
+
 def test_one_net_on_both_layers_adds_up(tmp_path):
     def pct(*tracks):
         body = (fp("U1", 4, 10, "MCU", [("1", 0, "/SPI_CLK")])
