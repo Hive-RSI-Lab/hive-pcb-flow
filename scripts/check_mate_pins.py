@@ -856,7 +856,8 @@ def plug_hazards(model, table: dict, skip: set, notes: dict, outputs: set
     for fp in sorted(model.footprints.values(), key=lambda f: f.ref):
         fam = family(fp.fpid, table)
         if fp.ref in skip or not CONNECTOR_REF_RE.match(fp.ref) \
-                or fam is None or fam.get("keyed", True) or fam.get("wired"):
+                or fam is None or fam.get("keyed", True) or fam.get("wired") \
+                or fam.get("coax"):
             continue
         geo = row_geometry(fp)
         if geo is None or geo["rows"] != 1:
