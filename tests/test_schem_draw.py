@@ -1060,3 +1060,120 @@ def test_lint_names_a_wire_along_the_edge_of_a_part_name(tmp_path, up, near):
     sec.segs.append(((round(x0 / sd.C), round((y0 - up) / sd.C)), (round(x1 / sd.C) + 4, round((y0 - up) / sd.C))))
     says = "div: J1 reference 'J1' touches a wire: leave a gap"
     assert (says in plan.lint()) is near, plan.lint()
+
+
+# two sheets under a cover: an inverter on one drives a line the other listens to. Both labels say
+# "input", as the scripts that made our boards wrote every one
+COVER = """
+def draw(p):
+    s = p.section("map", "1  Sheets")
+    s.sheet("drive", (0, 0), left="OUT")
+    s.sheet("listen", (0, 8), left="OUT")
+"""
+DRIVE = """
+def draw(p):
+    s = p.section("a", "1  Driver")
+    u = s.ic("U1", (8, 0), left="2 1", right="4", top="5", bottom="3")
+    s.label(u["4"], "right")
+MORE"""
+
+
+def _family(tmp_path: Path, more: str = "") -> tuple[Path, Path]:
+    kids = []
+    for name, ref in (("drive", "U1"), ("listen", "U2")):
+        s = schlib.Sheet(name)
+        s.add_component("74xGxx:74LVC1G04", ref, "74LVC1G04", (101.6, 76.2))
+        out = ref == "U1"
+        s.wire_pins(ref, {"2" if out else "4": "FAR" if out else "GND", "3": "GND", "5": "+3V3"} if out else {"3": "GND", "5": "+3V3"})
+        s.hier_pin("OUT", ref=ref, pad="4" if out else "2", shape="input")
+        kids.append(s)
+    root = schlib.Sheet("cover")
+    root.power_flag("GND", (25.4, 177.8), sym="power:GND")
+    root.power_flag("+3V3", (50.8, 177.8), sym="power:+3V3")
+    p = schlib.Project(root)
+    for i, k in enumerate(kids):
+        p.add_sheet(k, at=(101.6, 50.8 + 50.8 * i), size=(25.4, 12.7), nets=["OUT"])
+    p.save(tmp_path, readable=False)
+    plans = tmp_path / "drawing"
+    plans.mkdir()
+    (plans / "cover.py").write_text(COVER, encoding="utf-8")
+    (plans / "drive.py").write_text(DRIVE.replace("MORE", more), encoding="utf-8")
+    (plans / "listen.py").write_text(DRIVE.replace("MORE", "").replace("U1", "U2").replace('u["4"], "right"', 'u["2"], "left"'), encoding="utf-8")
+    return tmp_path / "cover.kicad_sch", plans
+
+
+def _drawn(top: Path, plans: Path) -> dict[str, str]:
+    files = sl.sheet_files(top)
+    sheets = {p: sd.Page(p) for p in files}
+    sd.link_pages(top, sheets)
+    lib = sd.Drawn()
+    texts = {p: sd.emit(sd.load(p, plans / f"{p.stem}.py", sheet=sheets[p]), lib) for p in files}
+    sd.number_pages(texts, top)
+    return {p.stem: t for p, t in texts.items()}
+
+
+def test_a_name_that_leaves_the_page_says_which_page_and_which_way(tmp_path):
+    out = _drawn(*_family(tmp_path))
+    assert '(hierarchical_label "OUT" (shape output)' in out["drive"] and '(text "p 3"' in out["drive"]
+    assert '(hierarchical_label "OUT" (shape input)' in out["listen"] and '(text "p 2"' in out["listen"]
+    assert '(pin "OUT" output' in out["cover"] and '(pin "OUT" input' in out["cover"]
+    assert "@page" not in "".join(out.values())
+
+
+def test_page_numbers_move_or_stay_off_when_something_is_in_the_way(tmp_path):
+    word = "    s.text((MORE, u['4'].y - 0.3), 'in the way')\n"
+    top, plans = _family(tmp_path, word.replace("MORE", "u['4'].x + 4"))
+    files = sl.sheet_files(top)
+    sheets = {p: sd.Page(p) for p in files}
+    sd.link_pages(top, sheets)
+    drive = next(p for p in files if p.stem == "drive")
+    plan = sd.load(drive, plans / "drive.py", sheet=sheets[drive])
+    assert [lb["pages"] for lb in plan.sections["a"].labels if lb["name"] == "OUT"] == ["under"]
+    assert plan.lint() == []
+
+
+def test_page_numbers_never_make_the_page_bigger(tmp_path, monkeypatch):
+    top, plans = _family(tmp_path)
+    files = sl.sheet_files(top)
+    sheets = {p: sd.Page(p) for p in files}
+    sd.link_pages(top, sheets)
+    drive = next(p for p in files if p.stem == "drive")
+    size = {"free": "A2", "snug": "A3", "off": "A3"}
+    arrange = sd.Plan.arrange
+
+    def grown(plan):
+        arrange(plan)
+        plan.paper = size[plan.ports]
+    monkeypatch.setattr(sd.Plan, "arrange", grown)
+    plan = sd.load(drive, plans / "drive.py", sheet=sheets[drive])
+    assert (plan.ports, plan.paper) == ("snug", "A3")
+    size["snug"] = "A2"
+    plan = sd.load(drive, plans / "drive.py", sheet=sheets[drive])
+    assert (plan.ports, plan.paper) == ("off", "A3")
+    assert not any(lb.get("pages") for s in plan.all_sections() for lb in s.labels)
+
+
+@pytest.mark.parametrize("here, there, shapes, want", [
+    ({"output"}, {"input"}, ("input", "input"), "output"),
+    ({"input"}, {"tri_state", "passive"}, ("input", "input"), "input"),
+    ({"passive"}, {"input"}, ("input", "input"), "output"),            # a series resistor or a connector feeds it
+    ({"bidirectional"}, {"input", "power_in"}, ("input", "input"), "output"),
+    ({"bidirectional"}, {"output"}, ("input", "input"), "input"),
+    ({"bidirectional"}, {"bidirectional", "passive"}, ("input", "input"), "bidirectional"),
+    ({"passive"}, {"passive"}, ("input", "input"), "passive"),         # nothing says, so no arrow
+    ({"passive"}, {"passive"}, ("output", "input"), "output"),         # somebody gave it one
+    ({"output"}, {"output"}, ("input", "input"), "passive"),
+    ({"input"}, {"input"}, ("input", "input"), "passive"),
+])
+def test_which_way_a_label_points(here, there, shapes, want):
+    ends = {k: {"types": t, "shapes": {s}} for k, t, s in zip("ab", (here, there), shapes)}
+    assert sd._way("a", ends) == want
+
+
+def test_live_a_sheet_family_with_page_numbers_passes_the_rule_check(tmp_path):
+    top, plans = _family(tmp_path)
+    before = sl.netlist(top)
+    for _ in range(2):                           # drawing it again changes nothing
+        rep, code = sd.run(top, plans, None, False)
+        assert (code, rep["netlist_changes"], rep["erc_new_warnings"], rep["lint"], rep["no_room_for_pages"]) == (0, [], {}, [], []), rep
+    assert sd._same_parts(before, sl.netlist(top)) == []

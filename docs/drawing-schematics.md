@@ -137,6 +137,17 @@ at the top, so write `q["S"]` and `q["D"]` there.
 A sheet that already has a chip in several units keeps them: `ic` and `half=` look
 for the unit that has the pins you ask for. One box takes the pins of one unit.
 
+On a board of several sheets, each name that carries on elsewhere gets the page after
+it, like "p 5", and an arrow for the way the signal goes. You don't write either:
+
+- The page numbers sit beside the name, under it or over it, wherever is free. They
+  never make the page bigger. Names with no room are in the report's
+  `no_room_for_pages`: move what is in the way if the reader needs the number.
+  A sheet file that is used twice gets none, because it prints as two pages.
+- The arrow comes from the pin types in the symbols, on every sheet the net reaches.
+  When they don't say (a chip whose pins are all "passive"), the name gets a plain
+  box with no arrow. Give the symbol its real pin types to get the arrow.
+
 Three things that catch people out:
 
 - **A chip in two boxes** becomes U1A and U1B in KiCad. If the board file names the
