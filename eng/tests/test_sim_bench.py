@@ -146,6 +146,19 @@ def test_temperature_and_tc_vary_the_value():
         10 * hot / (1000 + hot), rel=1e-9)
 
 
+@pytest.mark.parametrize("temps, t", [([85], 85), ([-40], -40), ([40, 85], 40),
+                                     ([-40, 85], 25), (None, 25)])
+def test_the_nominal_run_is_at_the_temperature_asked_for(temps, t):
+    """temps: [85] used to run at 25 C and say nothing."""
+    s = spec(tol={}, temps=temps, tc={"rb": 1000.0}, bounds=[],
+             tolerance={"analysis": None})
+    rb = 1000 * (1 + 1e-3 * (t - 25))
+    r = B.run_bench(s, solver=Fake(divider), workers=1)
+    assert r["nominal"]["vout"] == pytest.approx(10 * rb / (1000 + rb))
+    n = B.run_bench(s, solver=Fake(lambda p: {"vout": p["temp"]}), workers=1)
+    assert n["nominal"]["vout"] == t
+
+
 def test_monte_carlo_beside_wca_gives_yield():
     s = spec(tolerance={"analysis": "wca", "mc": 50, "seed": 3})
     r = B.run_bench(s, solver=Fake(divider), workers=2)

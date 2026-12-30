@@ -1,0 +1,62 @@
+id: tps22918-temp
+block: sequence
+title: "TPS22918 load switch rise time, 5 V, -40 to 105 C"
+doc: "TI SLVSD76C"
+url: https://www.ti.com/lit/ds/symlink/tps22918.pdf
+schematic: "the sheet's timing test circuit"
+plot: "p9 Fig 8"
+qualifies: >-
+  Data sheet, typical characteristics: rise time against input voltage, one
+  curve per temperature.
+group: hold
+spec:
+  vin: 5
+  rsrc: 0.01
+  cin: 1e-6
+  rails:
+    - {name: out, vout: 5, linear: true, dropout: 0.026, tss: 0.003175, cout: 0.1e-6, iout: 0.5, en: {delay: 1e-3}, pg_delay: 0}
+notes:
+  - >-
+    The table's typical rise time at 5 V in, 25 C and 1000 pF is 2540 us from
+    10 to 90 %, so the whole ramp is 3175 us. The plot is taken with the same
+    capacitors and the same 10 ohm load.
+  - >-
+    A start-up time gets no drift in the block, so the prediction is one number
+    at every temperature. At 25 C the row checks the table against the plot; the
+    cold and hot rows are the test.
+  - >-
+    Spec and predictions were committed before the plot was read. It was read
+    by someone who had not been told the predictions.
+  - >-
+    Read off the vector curves in the PDF and checked against pixels.
+rows:
+  - key: rise_cold
+    kind: t_start
+    with: {temps: [-40]}
+    metric: out_rise
+    err: 0.012158
+    blind: 0.0025425
+    meas: 0.002512
+    read: 5e-06
+    defn: >-
+      rise time on the -40 C curve at 5 V in, s
+  - key: rise_room
+    kind: t_start
+    with: {temps: [25]}
+    metric: out_rise
+    err: 0.0041627
+    blind: 0.0025425
+    meas: 0.002532
+    read: 5e-06
+    defn: >-
+      rise time on the 25 C curve at 5 V in, s
+  - key: rise_hot
+    kind: t_start
+    with: {temps: [105]}
+    metric: out_rise
+    err: -0.0251
+    blind: 0.0025425
+    meas: 0.002608
+    read: 5e-06
+    defn: >-
+      rise time on the 105 C curve at 5 V in, s

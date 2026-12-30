@@ -20,7 +20,7 @@ Spec (every key but id and analyses optional):
     tc          {name: ppm/K}             value(T) = nom (1 + tc (T - 25))
     temps       [t_min, t_max] (deg C)    adds "temp" as a varied parameter;
                                           .temp follows it, so device models
-                                          see it too
+                                          see it too. [85] runs at 85 C
     tolerance   {"analysis": "wca"|"corners"|"mc"|null, "n", "seed", "step",
                  "mc": n}  "mc" adds an n-draw Monte Carlo beside a wca or
                  corners run: its statistics and yield go in result["mc"],
@@ -237,10 +237,16 @@ def _params(spec: dict) -> dict[str, tol_mod.Param]:
         out[name] = p
     temps = spec.get("temps")
     if temps and len(temps) > 1 and max(temps) > min(temps):
-        lo, hi = float(min(temps)), float(max(temps))
-        out["temp"] = tol_mod.Param("temp", min(max(T_NOM, lo), hi), lo, hi,
-                                    "uniform", "temperature range")
+        out["temp"] = tol_mod.Param("temp", _t_nom(spec), float(min(temps)),
+                                    float(max(temps)), "uniform",
+                                    "temperature range")
     return out
+
+
+def _t_nom(spec: dict) -> float:
+    """25 C, or the end of `temps` nearest it: [85] runs at 85 C."""
+    temps = spec.get("temps") or [T_NOM]
+    return min(max(T_NOM, float(min(temps))), float(max(temps)))
 
 
 _POST_SUFFIX = {"loop": ("_fc_hz", "_pm_deg", "_gm_db", "_t_lf_db"),
@@ -290,7 +296,7 @@ def validate(spec: dict) -> None:
 def _point_params(spec: dict, point: dict) -> tuple[dict, float]:
     vals = dict(spec.get("params", {}))
     vals.update({k: v for k, v in point.items() if k != "temp"})
-    temp = float(point.get("temp", T_NOM))
+    temp = float(point.get("temp", _t_nom(spec)))
     for k, ppm in (spec.get("tc") or {}).items():
         if k in vals:
             vals[k] = vals[k] * (1 + ppm * 1e-6 * (temp - T_NOM))

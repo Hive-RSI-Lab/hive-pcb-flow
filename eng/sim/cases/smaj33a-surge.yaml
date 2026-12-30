@@ -33,12 +33,17 @@ notes:
     10.523 A (commit ac6bcec4 holds all ten). The surge is set to put 8.38 A
     in the clamp. The TPS7A4901 on the node failed during this very test, and
     33 V was on the node before the pulse.
+  - >-
+    The bench ignored a single temperature, so every run of this case, the
+    blind one included, was at 25 C. It now runs at 85 C, where the clamp's
+    breakdown is 6 % higher, and lands further from the plot. The blind value
+    stays as it was committed.
 rows:
   - key: v_8a4
     kind: v_clamp
     with: {surge: {kv: 0.3784, z: 42}}
     metric: surge_vline_max
-    err: 0.075826
+    err: 0.12973
     cause: >-
       Model: the sheet rates the clamp voltage for a 10/1000 us pulse, and
       the block read it as an 8/20 us one. ipp_wave now says which. The
