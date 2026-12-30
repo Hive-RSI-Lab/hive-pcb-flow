@@ -46,11 +46,12 @@ in Notes when more than one maker sells its number: add `brand` to parts.json.
 Another maker's part can also stand less under the same number: ProTek's
 PSM712-LF-T7 takes a 600 W surge, UMW's 150 W. When the line's `attributes` in
 parts.json and Digi-Key's parameters both state a rating in _RATINGS (surge
-power and current, voltages, rectified current, resistor power) and theirs is
-lower, Notes and a warning say WEAKER with both figures. Of several other
-makers, one that isn't weaker is taken first. No WEAKER isn't a pass: a rating
-either side leaves out, or states for another surge shape, is not compared,
-nor are clamping voltage and a transistor's current and power.
+power and current, voltages, rectified, drain and collector current, power) and
+theirs is lower, or their clamp lets more voltage through at no more current,
+Notes and a warning say WEAKER with both figures. Of several other makers, one
+that isn't weaker is taken first. No WEAKER isn't a pass: a rating either side
+leaves out, or states for another surge shape or temperature point (the air or
+the case at 25 C), is not compared, nor is a transistor's on-resistance.
 One number can name two bodies too: Digi-Key's TL431 from EVVO is a leaded
 TO-92, the board's a SOT-23. A hit whose mount or package contradicts the
 line's footprint (lib/pkgname.py reads both) is passed over. When no other has
@@ -348,10 +349,11 @@ def _wrong_package(hit: dict, footprint: str) -> str:
     return "; ".join(pkgname.compare(part, foot))
 
 
+_DISSIPATION = ("Pd - Power Dissipation", "Power Dissipation",
+                "Total Power Dissipation(Pd)")
 # What a part can stand, where more is stronger: (words for it, unit, LCSC's
 # attribute names, how Digi-Key's parameter name opens). Names are compared
-# without spaces. A transistor's current and power are left out: one side
-# gives them for the case at 25 C, the other for the air around it.
+# without spaces.
 _RATINGS = (
     ("surge power", "W", ("Peak Pulse Power Dissipation (Ppp)",),
      "Power - Peak Pulse"),
@@ -369,7 +371,20 @@ _RATINGS = (
     ("rated voltage", "V", ("Voltage Rated", "Voltage Rating"),
      "Voltage - Rated"),
     ("power", "W", ("Power(Watts)",), "Power (Watts)"),
+    ("collector voltage", "V", ("Collector - Emitter Voltage VCEO",),
+     "Voltage - Collector Emitter Breakdown"),
+    ("collector current", "A", ("Current - Collector(Ic)",),
+     "Current - Collector (Ic)"),
+    ("drain current", "A", ("Current - Continuous Drain(Id)",),
+     "Current - Continuous Drain (Id)"),
+    ("power", "W", _DISSIPATION, "Power Dissipation (Max)"),
+    ("power", "W", _DISSIPATION, "Power - Max"),
 )
+# Digi-Key marks these (Ta), with the air at 25 C, or (Tc), with the case at
+# 25 C. The case figure can be ten times the other. LCSC doesn't say which it
+# gives, but no package gets rid of more than about 3 W into the air.
+_AT_25C = ("Current - Continuous Drain (Id)", "Power Dissipation (Max)")
+_AIR_MAX_W = 3.0
 _PREFIX = {"": 1.0, "u": 1e-6, "\u00b5": 1e-6, "\u03bc": 1e-6, "m": 1e-3,
            "k": 1e3}
 
@@ -389,8 +404,30 @@ def _shapes(text: str) -> set[str]:
     return set(re.findall(r"\b(8/20|10/1000)(?!\d)", text))
 
 
+def _same_point(got: str, watts: list[float]) -> str:
+    """The figures of "5A (Ta), 40A (Tc)" to hold against ours, which
+    dissipates `watts`: the (Ta) ones when ours is an air figure, else the
+    (Tc) ones. A (Tc) figure alone always counts, as the most the part can do
+    in air too; a (Ta) one never counts against a case figure or an unknown."""
+    parts = [p for p in re.split(r"[,;\u3001]", got) if p.strip()]
+    air = [p for p in parts if "(ta)" in p.lower()]
+    if air and watts and max(watts) <= _AIR_MAX_W:
+        return ",".join(air)
+    return ",".join(p for p in parts if p not in air)
+
+
+def _clamps_higher(got: str, own: str, amps: str, own_amps: str) -> bool:
+    """Their clamp lets more voltage through than ours at no more current.
+    Without both currents the two voltages say nothing about each other."""
+    volts, own_v = _amounts(got, "V"), _amounts(own, "V")
+    at, own_at = _amounts(amps, "A"), _amounts(own_amps, "A")
+    if not (volts and own_v and at and own_at):
+        return False
+    return min(volts) > max(own_v) * 1.01 and max(at) <= min(own_at) * 1.01
+
+
 def _weaker(hit: dict, ours: dict[str, str]) -> str:
-    """Which ratings of the hit are below ours ("surge power 150W, ours
+    """Which ratings of the hit are worse than ours ("surge power 150W, ours
     600W@8/20us"), "" when none is or none can be compared. A dual clamp gives
     two figures where the other side gives one, so a rating counts only when
     the hit's highest is below our lowest."""
@@ -405,15 +442,20 @@ def _weaker(hit: dict, ours: dict[str, str]) -> str:
         return next((v for k, v in theirs.items()
                      if k.startswith(bare(opens))), None)
 
+    def ours_of(names):
+        return next((mine[bare(n)] for n in names if bare(n) in mine), "")
+
     # the current's value names the surge shape when it isn't the one in the
     # parameter's name; the power's says nothing, so it goes by the current's
     name, amps = find("Current - Peak Pulse") or ("", "")
     surge = _shapes(amps) or _shapes(name)
+    watts = _amounts(ours_of(_DISSIPATION), "W")
     low = []
     for words, unit, lcsc, opens in _RATINGS:
-        own = next((mine[bare(n)] for n in lcsc if bare(n) in mine), "")
+        own = ours_of(lcsc)
         got = (find(opens) or ("", ""))[1]
-        a, b = _amounts(own, unit), _amounts(got, unit)
+        held = _same_point(got, watts) if opens in _AT_25C else got
+        a, b = _amounts(own, unit), _amounts(held, unit)
         if not a or not b:
             continue
         if (words.startswith("surge") and surge and _shapes(own)
@@ -421,6 +463,13 @@ def _weaker(hit: dict, ours: dict[str, str]) -> str:
             continue
         if max(b) < min(a) * 0.99:       # 62.5mW is also listed as 0.063W
             low.append(f"{words} {got}, ours {own}")
+    own, own_amps = (ours_of((n,)) for n in
+                     ("Clamping Voltage", "Peak Pulse Current (Ipp)"))
+    got = (find("Voltage - Clamping") or ("", ""))[1]
+    if (_clamps_higher(got, own, amps, own_amps)
+            and not (surge and _shapes(own_amps)
+                     and not surge & _shapes(own_amps))):
+        low.append(f"clamping voltage {got}, ours {own}")
     return "; ".join(low)
 
 

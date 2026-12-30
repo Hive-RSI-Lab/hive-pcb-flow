@@ -10,7 +10,13 @@ lower rating says WEAKER with both figures. A maker whose part isn't weaker is
 taken first. Two figures for different surge shapes (8/20 and 10/1000 us) are
 not compared.
 
+Later that day: clamping voltage, collector and drain current and transistor
+power are compared too. Digi-Key marks a drain current (Ta) or (Tc), and LCSC
+doesn't say which it gives. A part of 3 W or less has its figure for the air,
+since no package gets rid of more than that into air. A clamping voltage is
+only compared when the other part's surge current is no higher.
+
 Lesson: a part number doesn't fix the ratings when several makers use it.
 Compare what the part must stand before its order number goes on a list.
 
-Triage: now L1 | target L1 | owner scripts/distributor_bom.py | status done | note tests/test_distributor_bom.py (D401's two parts; the stronger maker first; 15 rating pairs)
+Triage: now L1 | target L1 | owner scripts/distributor_bom.py | status done | note tests/test_distributor_bom.py (D401's two parts; the stronger maker first; 36 rating pairs)
