@@ -19,7 +19,11 @@ It runs as a program of its own. None of its code is copied here.
   its cache, `~/.cache/hwde/kelvin`. With the cache a second picture takes
   about 2 s in place of 7.
 
-It draws on the processor: no graphics card needed.
+It needs no graphics card, but it does need a Vulkan driver. Most desktops have one;
+a server install often doesn't, and Kelvin then says "no GPU adapter". Mesa's
+software driver draws on the processor: `mesa-vulkan-drivers` on Rocky, Fedora,
+Debian and Ubuntu, `vulkan-swrast` on Arch. The launcher also needs
+`bubblewrap`, which Rocky Linux 9 does not install by default.
 
 ## Remove it
 
