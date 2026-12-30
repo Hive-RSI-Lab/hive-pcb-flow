@@ -1111,6 +1111,79 @@ def test_placement_offset_ignores_a_thermal_pad_split_differently():
     assert row["offset_mm"] == 0.0
 
 
+# C3010534, a DC-005 power jack: the same three holes, numbered 3, 4, 5 in the
+# LCSC model and 2, 3, 4 on the board. Board 4 is the model's 5.
+JACK_MODEL = [("3", -3.125, -2.4), ("5", 3.125, -2.4), ("4", 0.125, 2.4)]
+JACK_BOARD = [("2", 0.125, 2.4), ("3", -3.125, -2.4), ("4", 3.125, -2.4)]
+
+
+@pytest.mark.parametrize("side,want", [("top", 0.0), ("bottom", 180.0)])
+def test_a_shared_pad_number_that_is_another_pad_gives_no_offset(side, want):
+    """PCB-0025's J101: the shared numbers 3 and 4 alone put the jack 2.83 mm
+    off, and passed it turned 90 as well."""
+    k = -1 if side == "bottom" else 1      # a flipped footprint's pads are mirrored in y
+    fp = _kfp("J101", [(n, x, k * y) for n, x, y in JACK_BOARD])
+    fp.side = side
+    model = _model(JACK_MODEL)
+    assert cv.derive_rotation(fp, model) == want
+    assert cv.placement_offset(fp, model, want) is None
+    row = cv.check_part(fp, model, {"x": fp.x, "y": fp.y, "rot": want})
+    assert row["verdict"] == "ok" and row["expected_rot"] == [want]
+    assert row["offset_mm"] == pytest.approx(0.0, abs=1e-6)
+    turned = cv.check_part(fp, model, {"x": fp.x, "y": fp.y, "rot": (want + 90) % 360})
+    assert turned["verdict"] == "wrong_rotation"
+
+
+def test_an_off_centre_origin_is_found_though_the_pad_numbers_differ():
+    """The jack again, its footprint's origin 1.87 mm off its pads' centre."""
+    fp = _kfp("J101", [(n, x, y + 1.87) for n, x, y in JACK_BOARD])
+    dx, dy = cv.placement_offset(fp, _model(JACK_MODEL), 0.0)
+    assert abs(dx) < 1e-6 and abs(dy - 1.87) < 1e-6
+
+
+def test_pads_that_do_not_all_land_leave_the_shared_numbers_to_judge():
+    """Numbers differ and one pad is 1 mm off the model's: the shape settles
+    nothing, so the answer is the one the shared numbers give."""
+    ring = [("1", -4.0, -4.0), ("2", 4.0, -4.0), ("3", 4.0, 4.0)]
+    fp = _kfp("U1", ring + [("4", -4.0, 4.0)])
+    model = _model(ring + [("5", -4.0, 3.0)])
+    assert cv.shape_fit(model.pads, fp.pads) == {}
+    assert cv.placement_offset(fp, model, 0.0) is None
+
+
+def test_every_pad_landing_outweighs_a_turn_the_shared_numbers_rule_out():
+    """The jack on another library's footprint, its holes 0.1 mm nearer: by the
+    shared numbers the right turn just misses and a wrong one, 90, fits."""
+    fp = _kfp("J101", [("2", 0.15, 2.3), ("3", -3.15, -2.3), ("4", 3.15, -2.3)])
+    model = _model(JACK_MODEL)
+    right = cv.check_part(fp, model, {"x": fp.x, "y": fp.y, "rot": 0.0})
+    assert right["verdict"] == cv.PIN_MAP and right["expected_rot"] == [0.0]
+    assert right["offset_mm"] < 0.05
+    wrong = cv.check_part(fp, model, {"x": fp.x, "y": fp.y, "rot": 90.0})
+    assert wrong["verdict"] == "wrong_rotation"
+
+
+def test_a_turn_that_seats_no_pads_keeps_its_own_offset():
+    """The pads' plain centre stands in for the shared numbers only at a turn
+    that lands every pad: a jack turned 90 is still off."""
+    fp = _kfp("J101", JACK_BOARD)
+    row = cv.check_part(fp, _model(JACK_MODEL), {"x": fp.x, "y": fp.y, "rot": 90.0})
+    assert row["verdict"] == "wrong_rotation" and row["offset_mm"] > 1.0
+
+
+@pytest.mark.parametrize("pins_off,pegs_off,want", [(0.4, 0.0, 0.4), (0.0, 0.4, 0.0)])
+def test_pegs_with_another_name_do_not_blur_the_pins_offset(pins_off, pegs_off, want):
+    """A JST socket calls its pegs MP and the model 4 and 5; the pins' numbers
+    are the same pins, so they alone say how far off the part is."""
+    pins = [("1", -1.0, 0.0), ("2", 0.0, 0.0), ("3", 1.0, 0.0)]
+    model = _model(pins + [("4", -2.3, 3.0), ("5", 2.3, 3.0)])
+    fp = _kfp("J3", [(n, x, y + pins_off) for n, x, y in pins]
+              + [("MP", -2.3, 3.0 + pegs_off), ("MP", 2.3, 3.0 + pegs_off)])
+    assert cv.shape_fit(model.pads, fp.pads) == {0.0: False}
+    row = cv.check_part(fp, model, {"x": fp.x, "y": fp.y, "rot": 0.0})
+    assert row["offset_mm"] == pytest.approx(want, abs=1e-6)
+
+
 def test_placement_offset_when_origin_isnt_the_part_centre():
     """A connector whose footprint origin is off its pads' centre: the CPL has
     to carry the difference (SparkFun's Qwiic 1.87 mm), or JLC places it off
