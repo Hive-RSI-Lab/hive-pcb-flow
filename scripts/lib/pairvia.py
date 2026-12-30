@@ -86,6 +86,21 @@ def returns(bg, v, w) -> list[list[float]]:
     return [xy for _, xy in sorted(got)]
 
 
+def from_entry(st, used: list[str]) -> tuple[tuple[list, list, str] | None, str | None]:
+    """((dielectric heights, their er, exit layer), None) counted from the outer layer the signal comes in on, or
+    (None, why the model can't be asked). A via used from the bottom turns the board over."""
+    names = st.layers
+    h = [float(d["height"]) for d in st.stk.dielectrics]
+    er = [float(d["epsilon_r"]) for d in st.stk.dielectrics]
+    if len(h) != len(names) - 1:
+        return None, "the stackup does not give one dielectric between each two copper layers"
+    if used[0] == names[0]:
+        return (h, er, used[-1]), None
+    if used[-1] == names[-1]:
+        return (h[::-1], er[::-1], names[len(names) - 1 - names.index(used[0])]), None
+    return None, "neither end is on an outer layer"
+
+
 def ask(bg, st, p, n, z_odd: float) -> tuple[dict | None, str | None]:
     """(the model's question about one pair, None), or (None, why it can't be asked)."""
     (v, used, drill), (w, _, drill2) = p, n
@@ -96,16 +111,10 @@ def ask(bg, st, p, n, z_odd: float) -> tuple[dict | None, str | None]:
         return None, "not a through via"
     if (v.drill, v.diameter) != (w.drill, w.diameter):
         return None, "the two vias differ in size"
-    h = [float(d["height"]) for d in st.stk.dielectrics]
-    er = [float(d["epsilon_r"]) for d in st.stk.dielectrics]
-    if len(h) != len(names) - 1:
-        return None, "the stackup does not give one dielectric between each two copper layers"
-    if used[0] == names[0]:
-        out = used[-1]
-    elif used[-1] == names[-1]:         # it comes in from the bottom: turn the board over
-        h, er, out = h[::-1], er[::-1], names[len(names) - 1 - names.index(used[0])]
-    else:
-        return None, "neither end is on an outer layer"
+    board, why = from_entry(st, used)
+    if board is None:
+        return None, why
+    h, er, out = board
     pitch = math.dist(v.at, w.at)
     nets, gaps, joined = {v.net, w.net}, [], []
     mid = ((v.at[0] + w.at[0]) / 2, (v.at[1] + w.at[1]) / 2)
@@ -127,10 +136,10 @@ def ask(bg, st, p, n, z_odd: float) -> tuple[dict | None, str | None]:
             "z_odd": z_odd, "returns": returns(bg, v, w), "antipad_guessed": not gaps}, None
 
 
-def answers(cmd: list[str], pairs: list[dict], timeout: float = TIMEOUT_S) -> tuple[str, list[dict]]:
-    """(the model's id, one answer per pair). Raises ValueError with one plain line on anything else."""
+def run(cmd: list[str], question: dict, timeout: float = TIMEOUT_S) -> dict:
+    """What the command prints for one question. Raises ValueError with one plain line when it prints no JSON."""
     try:
-        r = subprocess.run(cmd, input=json.dumps({"pairs": pairs}), capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, input=json.dumps(question), capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise ValueError(f"the model gave no answer in {timeout:g} s") from None
     except OSError as e:
@@ -138,7 +147,15 @@ def answers(cmd: list[str], pairs: list[dict], timeout: float = TIMEOUT_S) -> tu
     if r.returncode:
         raise ValueError(f"the model stopped with exit {r.returncode}: {(r.stderr.strip().splitlines() or [''])[-1]}")
     try:
-        got = json.loads(r.stdout)
+        return json.loads(r.stdout)
+    except ValueError as e:
+        raise ValueError(f"the model's answer is not what pairvia.py describes: {type(e).__name__}: {e}") from None
+
+
+def answers(cmd: list[str], pairs: list[dict], timeout: float = TIMEOUT_S) -> tuple[str, list[dict]]:
+    """(the model's id, one answer per pair). Raises ValueError with one plain line on anything else."""
+    got = run(cmd, {"pairs": pairs}, timeout)
+    try:
         rows = [{"band": str(a["band"]), "text": str(a["text"]),
                  **{k: float(a[k]) for k in NUMBERS if k in a},
                  **({"no_loss": str(a["no_loss"])} if "no_loss" in a else {})} for a in got["pairs"]]

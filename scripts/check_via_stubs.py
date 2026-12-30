@@ -44,7 +44,8 @@ Depth tolerance: backdrill entry `depth_tol_mm`, else the fab profile's
 
 With PCBFLOW_VIA_SURROGATE set to a trained model's command, the report gains
 `via_pairs`: for each differential via pair, where the model expects the stub
-to block it (lib/pairvia.py, #1991). A note, never a finding.
+to block it (lib/pairvia.py, #1991), and `via_singles`: the same for each fast
+via that is not one of a pair (lib/singlevia.py). Notes, never findings.
 
 CLI: --pcb board.kicad_pcb [--constraints constraints.json] [--out report.json]
      exit 0 pass / 1 violations / 2 error, per SPEC section 6.
@@ -65,6 +66,7 @@ import check_si  # noqa: E402
 import checklib  # noqa: E402
 import geom  # noqa: E402
 import pairvia  # noqa: E402
+import singlevia  # noqa: E402
 import viastub  # noqa: E402
 
 SCRIPT = "check_via_stubs"
@@ -215,6 +217,7 @@ def check(pcb: Path, cons: dict) -> tuple[list[dict], dict]:
     model = pairvia.command()
     if model:
         facts["via_pairs"] = pairvia.note(bg, st, cons, fast, model)
+        facts["via_singles"] = singlevia.note(bg, st, cons, fast, model)
     return vios, facts
 
 

@@ -575,6 +575,13 @@ finding: a model that fails or hangs leaves `via_pairs.error`. What the command
 reads and prints is in `scripts/lib/pairvia.py`. It uses the line width that
 gives the pair its `impedance_ohm`, not the board's own tracks.
 
+The same command answers the other fast vias, and the report gains
+`via_singles`: per via whether it blocks a frequency under 30 GHz and where, and
+the lowest and highest impedance a fast edge sees through it, each with a
+range, or why there is no answer. These use the board's own track widths. A
+command that only knows pairs leaves `via_singles.error` and the pairs as they
+were. What is sent and read is in `scripts/lib/singlevia.py`.
+
 Read these before relying on a number:
 
 - Give a deck the antipad the board really has. In KiCad a
