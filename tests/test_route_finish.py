@@ -1302,6 +1302,21 @@ def test_the_repair_joins_what_the_passes_left_open(tmp_path, monkeypatch,
     _legal(pts, jobs)
 
 
+@pytest.mark.parametrize("name", sorted(CROWDED))
+def test_the_repair_leaves_a_hopeless_connection_out(tmp_path, name):
+    """A net whose far pad is off the board has no path in any order. The
+    repair says so once, and still joins the nets round it."""
+    y = 0.8 if name.startswith("four") else 5
+    pts = CROWDED[name] + [(9.2, y), (13, y)]
+    said: list = []
+    _, jobs = _crowded(tmp_path, pts, log=said.append)
+    assert [j["status"] for j in jobs] == ["routed"] * 5 + ["failed"]
+    assert jobs[5]["reason"] == "no path on the grid"
+    _legal(pts, jobs)
+    tries = [s for s in said if s.startswith("repair N5:")]
+    assert tries and all("no path with" in s for s in tries)
+
+
 def test_a_repair_that_does_not_help_changes_nothing(tmp_path, monkeypatch):
     """Two nets that must cross on one layer: whatever the order, one stays
     open, and the board is the one the passes left."""
