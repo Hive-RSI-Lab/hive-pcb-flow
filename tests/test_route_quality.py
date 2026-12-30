@@ -243,6 +243,72 @@ def test_improve_restores_the_nets_a_round_made_worse(tmp_path, monkeypatch):
     assert q["C"]["quality"] < 1.0 and q["C"]["length_mm"] < 40
 
 
+@pytest.mark.parametrize("batch, kept", [(3, True), (1, False)])
+def test_improve_puts_a_rail_back_that_lost_its_second_via(
+        tmp_path, monkeypatch, batch, kept):
+    """B's new route is shorter but too thin for its current; DRC can't tell."""
+    pcb, _ = _improve_fixture(tmp_path)
+    old, asked = pcb.read_text(encoding="utf-8"), []
+
+    def current(argv):
+        asked.append(json.loads(Path(argv[3]).read_text(encoding="utf-8")))
+        now = Path(argv[1]).read_text(encoding="utf-8")
+        straight = _path([(0, 10), (20, 10)], "B").strip() in now
+        return {"violations": [{"net": "B", "severity": "error"}]
+                * (2 if straight else 1)}, None
+    monkeypatch.setattr(route_improve.route_detours.check_current, "run",
+                        current)
+    monkeypatch.setattr(route_improve.kc, "run_drc", lambda *a, **k: _clean())
+    reroute, restore, _calls = _fake_router()
+    cons = {"power": [{"net": "B", "current_a": 0.8}]}
+    f = route_improve.improve_staged(
+        Path("kicad-cli"), pcb, cons, None, classes=["signal", "power"],
+        keep=() if kept else ("A", "C"), refill=False, batch=batch,
+        reroute=reroute, restore=restore)
+    r = f["rounds"][0]
+    assert r["too_thin"] == ["B"] and r["kept"] is kept
+    assert asked[0] == cons and not list(tmp_path.glob("constraints_*"))
+    if kept:
+        assert r["restored"] == ["B"]
+        assert _q(pcb)["nets"]["A"]["quality"] == pytest.approx(1.0)
+    else:
+        assert r["reason"] == "too little copper for the current: B"
+        assert pcb.read_text(encoding="utf-8") == old
+
+
+def test_improve_never_rips_a_rail_whose_current_it_cannot_judge(
+        tmp_path, monkeypatch):
+    """And it stays a rail: without its power entry it would score as a
+    signal, and be laid that thin."""
+    pcb, _ = _improve_fixture(tmp_path)
+
+    def current(argv):
+        raise route_improve.CheckError("power entry 'B' without \"current_a\"")
+    monkeypatch.setattr(route_improve.route_detours.check_current, "run",
+                        current)
+    monkeypatch.setattr(route_improve.kc, "run_drc", lambda *a, **k: _clean())
+    reroute, restore, _calls = _fake_router()
+    f = route_improve.improve_staged(
+        Path("kicad-cli"), pcb, {"power": [{"net": "B"}]}, None,
+        classes=["signal", "power"], refill=False, batch=1, reroute=reroute,
+        restore=restore)
+    assert set(f["current_not_judged"]) == {"B"}
+    assert "power" in f["classes_before"]
+    assert f["rounds"] and not any("B" in r["nets"] for r in f["rounds"])
+
+
+def test_improve_stops_at_once_when_kicads_list_is_full(tmp_path, monkeypatch):
+    pcb, _ = _improve_fixture(tmp_path)
+    full = {"violations": [{"source": "drc", "check": "clearance",
+                            "severity": "warning"}] * 499}
+    monkeypatch.setattr(route_improve.kc, "run_drc", lambda *a, **k: full)
+    f = route_improve.improve_staged(
+        Path("kicad-cli"), pcb, None, None, classes=["signal"], refill=False,
+        reroute=lambda *a: pytest.fail("ripped"))
+    assert f["rounds"] == []
+    assert f["stopped"] == "KiCad stopped counting: drc:clearance"
+
+
 def test_improve_rejects_a_round_and_stops_after_patience(tmp_path, monkeypatch):
     pcb, _ = _improve_fixture(tmp_path)
     before = pcb.read_text(encoding="utf-8")
@@ -261,8 +327,15 @@ def test_improve_rejects_a_round_that_grows_drc():
                              "severity": "error"}]}
     why = route_improve.judge_round(before, after, 0.7, 0.9)
     assert why and "clearance" in why
+    warned = {"violations": [{**after["violations"][0], "severity": "warning"}]}
+    assert "errors grew" in route_improve.judge_round(warned, after, 0.7, 0.9)
+    full = {"violations": after["violations"] * 499}
+    assert "stopped counting" in route_improve.judge_round(full, full, 0.7, 0.9)
     un = {"violations": [{"source": "unconnected", "net": "A",
                           "severity": "error"}]}
+    other = {"violations": [{**un["violations"][0], "net": "B"}]}
+    assert route_improve.judge_round(un, other, 0.7, 0.9) == \
+        "newly unconnected: B"
     assert "unconnected" in route_improve.judge_round(before, un, 0.7, 0.9)
     assert route_improve.judge_round(before, before, 0.7, 0.7)
     assert route_improve.judge_round(before, before, 0.7, 0.7001) is None

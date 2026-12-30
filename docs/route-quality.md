@@ -59,6 +59,66 @@ Scores on the pinned boards as they stand:
 core's worst net is /linein/TAP_R: 58 mm of track against a 12 mm ideal,
 with 12 vias and 87 bends.
 
+## `route_detours.py`: a long net whose short way is full
+
+route_improve runs this first (`--detour-seconds 0` leaves it out), because its
+rounds never move another net's copper. For each net check_detours reports,
+worst first:
+
+1. Take boxes round the net's pads, 4 to 14 mm wider than they are. The
+   signal and high_speed tracks wholly inside may move. Power, poured, paired,
+   matched, rule-sized, declared, kept and locked copper stays. So do a rail
+   known only by its name, a net a rule keeps off a layer, and a net with no
+   shortest route to hold it to (a lone pad's antenna track).
+   A net with track that joins no pads stays too: a loop, a stub, a via that
+   joins no two layers, a second via beside another. That may be a guard ring,
+   an antenna, a test via or a doubled one, and a
+   reroute would delete it. When it is only a leftover of the router, name the
+   net with `--free-net NET`.
+   A moved net is laid at the width most of its track has, with its largest
+   via. A short wide piece at one pin doesn't set the width of the rest.
+2. Search the net and those tracks together (route_spot's negotiated search)
+   until nothing crosses, once from this net alone and once from all the long
+   nets with a pad in the box, since the first one cleared can take the way the
+   next one needs. Then tighten: a neighbour takes its old copper back
+   where it still fits, or a shorter new route.
+3. Drop a result that makes any other net a finding, or a worse one.
+4. Read the best three with KiCad's DRC, zones refilled. One is kept only when
+   the net's finding is gone or milder, no other net has a new or worse one,
+   nothing comes unconnected, no DRC type grows and the board score rises.
+   A tail the reroute left on a neighbour is cut off first.
+   Then check_current reads it: a net moved across a pour can cut it too narrow
+   for its declared current, and DRC says nothing. A new error there, or a worse
+   one, puts the reroute back.
+
+A net that found no way is tried again after another one has moved, and what
+is left at the end is tried on a finer grid while there is time.
+
+`left` gives the reason for each net check_detours still reports: `it stays:
+...` (its own copper is on the list in step 1), `no box found a short way`,
+`out of time` or `N of M boxes ran past 40 s` (more `--seconds` may help), or
+what was wrong with the last try read. `KiCad stopped counting: ...` is a board
+with 199 or 499 faults of one type: KiCad lists no more, so a new one wouldn't
+show and nothing is tried. `current_not_judged` names the nets whose current
+couldn't be checked, with the reason. A `--keep-net` or `--free-net` that isn't
+on the board is an error.
+
+What it did on three finished layouts (2026-12-30, on a loaded machine;
+check_detours errors + warnings):
+
+| Board | Before | After | Time | KiCad DRC |
+|---|---|---|---|---|
+| network switch, 219 routed nets | 6 + 5 | 1 + 0 | 6 to 8 min | 0 before and after |
+| audio core | 3 + 5 | 3 + 4 | 8 min | 0 before and after |
+| the same, two leftover stubs named with `--free-net` | 3 + 5 | 1 + 3 | 6 min | 0 before and after |
+| half-bridge power | 6 + 7 | 6 + 7 | 7 min, stopped by its limit | nothing was changed |
+
+On the power board most boxes ran past their 40 s, so it is no help there yet.
+The switch board's check_route_style errors went from 49 to 47 and its warnings
+from 141 to 150: the neighbours get more bends as they make way. On the audio
+core both fell. check_current read the same on every board that changed. The
+time limits are clock time, so a busy machine clears less in the same minutes.
+
 ## `route_improve.py`: the rounds, and when they stop
 
 Each round:
@@ -70,8 +130,9 @@ Each round:
 3. A net whose new route is no better gets its old copper back. If that old
    copper now runs into the new routes, the round is judged as routed.
 4. Keep the round only if nothing comes unconnected, no DRC error or
-   warning type grows, and the board score rises. Otherwise restore the
-   board as it was before the round.
+   warning type grows, no net has a new or worse check_current error, and the
+   board score rises. Otherwise restore the board as it was before the round.
+   A rail whose current that check can't judge is never ripped.
 
 It stops on its own after two rounds in a row that gained less than 0.002
 (kept or not), when no candidate nets are left, or after 12 rounds. diff_pair, matched and rf nets

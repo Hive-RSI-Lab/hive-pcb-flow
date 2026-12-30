@@ -9,7 +9,7 @@ copper than the shortest 0/45/90 route between its pads.
   warning (none if half its pads are joined to one plane), and every long one is listed under
   `rails_long` in the report. Nets it could
   not judge are under `unjudged` with the reason.
-- Fixer domain: router   Scripts you may use: route_improve.py, route_edit.py,
+- Fixer domain: router   Scripts you may use: route_improve.py, route_detours.py, route_edit.py,
   route_quality.py, pin_swap.py, place_improve.py
 - Fields: one violation per net. `length_mm` (track), `ideal_mm` (shortest route, or
   the longest member's in a matched set), `ratio`, `net_class`; `pos` is the piece of
@@ -31,9 +31,16 @@ copper than the shortest 0/45/90 route between its pads.
   a line kept out from under a shield) is not a fault. Declare it, below.
 
 ## Fix ladder (cheapest first)
-1. `route_improve.py --pcb <board> --constraints <board dir>/constraints.json`. It rips
-   the most wasteful nets and routes them again, and keeps a round only if nothing gets
-   worse. Run check_detours again.
+1. `route_improve.py --pcb <board> --constraints <board dir>/constraints.json`. It first
+   runs route_detours: for each net reported here, the signal tracks in its short way are
+   searched together with it, so they shift and the net goes through. Then it rips the most
+   wasteful nets and routes them again. Both keep a change only if nothing gets worse. Run
+   check_detours again. On a board route_improve already ran on, `route_detours.py` with
+   the same two arguments does the first part alone.
+   `facts.detours.left` in the report gives each net still reported, with the reason. For
+   `out of time` or `N of M boxes ran past 40 s`, raise `--detour-seconds` (route_detours:
+   `--seconds`). `it stays: it has a loop, a stub or a test via` protects copper that may be
+   there on purpose. Look at it: if it is a leftover of the router, add `--free-net NET`.
 2. Still long: `route_edit.py` with a `reroute` op on that net and the region its
    shortest route crosses. It rips the signal tracks in the way and puts each back.
 3. Still long: the way is blocked by placement or pin order. Swap pins that may be

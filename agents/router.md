@@ -228,10 +228,15 @@ rules as routing constraints; cite the record id when you apply one.
    vias, excess bends; a length_match group or pair against its longest
    member's) and rolls it up per net class (`quality.classes`, each with
    its worst nets). Then `scripts/route_improve.py --pcb <board>
-   --out-report <dir>/route_improve.json`: rounds of rip-and-reroute on
+   --out-report <dir>/route_improve.json`. It first gives each net
+   check_detours reports its short way by moving the tracks in it
+   (`facts.detours`: `cleared`, and `left` with the reason), since the rounds
+   never move another net. A net with a loop, a stub or a test via stays: if
+   that is a leftover of the router, `--free-net NET`. Then come rounds of rip-and-reroute on
    the nets that waste the most, each round kept only if nothing comes
    unconnected, no DRC type grows and the board score rises; nets a round
-   made worse get their old copper back; it stops by itself when rounds
+   made worse, or left with too little copper for their declared current,
+   get their old copper back; it stops by itself when rounds
    stop gaining (`stopped`). It leaves diff_pair, matched and rf nets alone
    unless `--classes` names them. Report score_before -> score_after per
    class in SUMMARY. A net still low after it is a placement question (a
