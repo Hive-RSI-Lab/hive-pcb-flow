@@ -229,7 +229,6 @@ def coupling(bg, lm, sections: Sections, a: dict, pairs: list[dict], index,
     for tr in bg.tracks_of(a["p"]):
         if tr.length <= 0:
             continue
-        reach = reach_h * lm.height(tr.layer)
         n = max(1, int(tr.length / step_mm))
         dx = tr.length / n
         tree, items = index.get(tr.layer, (None, []))
@@ -238,10 +237,11 @@ def coupling(bg, lm, sections: Sections, a: dict, pairs: list[dict], index,
             pt, h = tr.shape.interpolate(s), heading(tr.shape, s)
             mate = _nearest(tree, items, a["n"], pt, h, MATE_MM)
             um = mate[0] if mate else None
-            near = pt.buffer(reach + MATE_MM + tr.width)
             seen: dict = {}
             above, below, others = lm.window(tr.layer, pt.x, pt.y)
             planes = (above, below)
+            reach = reach_h * lm.height(tr.layer, planes)
+            near = pt.buffer(reach + MATE_MM + tr.width)
             for ly in (tr.layer, *others):
                 vt, vi = index.get(ly, (None, []))
                 for j in vt.query(near) if vt is not None else ():

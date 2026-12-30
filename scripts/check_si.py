@@ -170,6 +170,7 @@ SAMPLE_MM = 0.25               # crosstalk sampling step along an aggressor
 CROSSTALK_GAP_H = 6.0          # victims looked for within this x height
 PARALLEL_DEG = 30.0            # victim within this of the aggressor's heading
 GAP_BIN_MM = 0.05              # edge gaps are solved on this grid
+PLANE_GAP_MM = 2.0             # a shorter change of plane isn't a line of its own
 SWING_V = 3.3
 VICTIM_BUDGET = {"digital": 0.05, "analog": 0.01}
 SKEW_UI = 0.10                 # flight-time spread allowed, fraction of UI
@@ -277,9 +278,38 @@ def is_power(net: str, power_nets: set) -> bool:
 
 # ------------------------------------------------------------ line model
 
+def bridge(runs, short=None) -> list[tuple]:
+    """[(what, mm)] with equal neighbours joined and, shortest first, each
+    stretch under `short` given to the longer of its neighbours."""
+    short = PLANE_GAP_MM if short is None else short
+    out: list[list] = []
+
+    def joined(rows):
+        got: list[list] = []
+        for what, mm in rows:
+            if got and got[-1][0] == what:
+                got[-1][1] += mm
+            else:
+                got.append([what, mm])
+        return got
+
+    out = joined(runs)
+    while len(out) > 1:
+        i = min(range(len(out)), key=lambda k: out[k][1])
+        if out[i][1] >= short:
+            break
+        beside_it = [k for k in (i - 1, i + 1) if 0 <= k < len(out)]
+        out[i][0] = out[max(beside_it, key=lambda k: out[k][1])][0]
+        out = joined(out)
+    return [(what, mm) for what, mm in out]
+
+
 class LineModel:
     """Z0 and eps_eff per (layer, width) on the board's stackup, and the
-    crosstalk coefficients per (layer, width, edge gap). Solves are cached
+    crosstalk coefficients per (layer, width, edge gap), against the planes the
+    copper really has: `planes` is (above, below) from window() or over(), a
+    layer name or None each. Left out, they are the neighbouring copper layers,
+    poured or not, for a caller with no place on the board. Solves are cached
     (the field solver's own lru_cache keys the cross-section)."""
 
     def __init__(self, bg: geom.BoardGeom):
@@ -300,28 +330,42 @@ class LineModel:
                                                        st.side(layer, below))
         return ("sl", hb, hf, t, eb, ef)
 
-    def height(self, layer) -> float:
+    def stacked(self, layer, planes) -> bool:
+        """The planes are the layer's neighbours, so the stackup's own section
+        holds."""
+        return planes is None or tuple(planes) == tuple(self.st.adjacent(layer))
+
+    def height(self, layer, planes=None) -> float:
+        """Dielectric to the nearer plane. With no plane at all the stackup's
+        is kept: it still sets how far to look for what can't be judged."""
         if not self.planar:
             return self.bg.thickness
+        if not self.stacked(layer, planes) and any(planes):
+            return min(self.st.height_between(layer, p) for p in planes if p)
         g = self._geom(layer)
         return g[1] if g[0] == "ms" else min(g[1], g[2])
 
-    def line(self, layer, w) -> dict:
-        """{z0, eps_eff, tpd_ps_mm, model}."""
-        key = ("line", layer, round(w, 4))
+    def line(self, layer, w, planes=None) -> dict:
+        """{z0, eps_eff, tpd_ps_mm, model}; z0 None with no plane."""
+        key = ("line", layer, round(w, 4), None if self.stacked(layer, planes) else planes)
         if key in self._cache:
             return self._cache[key]
         out = None
         if self.planar:
-            g = self._geom(layer)
             try:
-                if g[0] == "ms":
+                g = self._geom(layer) if key[3] is None else ("far",)
+                if g[0] == "far":
+                    r, model = self._far_line(layer, w, planes), "no plane"
+                    if r:
+                        model = "stripline" if all(planes) else "coated microstrip" \
+                            if None in self.st.adjacent(layer) else "embedded microstrip"
+                elif g[0] == "ms":
                     r = impedance.field_microstrip(w, g[1], g[2], g[3])
                     model = "coated microstrip"
                 else:
                     r = impedance.field_stripline(w, g[1], g[2], g[3], g[4], g[5])
                     model = "stripline"
-                out = {"z0": r["z0"], "eps_eff": r["eps_eff"], "model": model}
+                out = r and {"z0": r["z0"], "eps_eff": r["eps_eff"], "model": model}
             except (ValueError, RuntimeError, ZeroDivisionError):
                 out = None
         if out is None:
@@ -330,14 +374,50 @@ class LineModel:
         self._cache[key] = out
         return out
 
-    def coupled(self, layer, w, gap) -> dict | None:
+    def _far_line(self, layer, w, planes) -> dict | None:
+        sec = self.section(*planes)
+        if sec is None:
+            return None
+        under, slabs, top, mask = sec
+        return impedance.line_layers(round(w, 4), *under(layer), slabs, top, mask)
+
+    def beside_lc(self, layer, w1, w2, gap, planes=None) -> dict | None:
+        """2x2 L, C per metre of two lines on one layer, `gap` edge to edge.
+        None with no plane."""
+        key = ("lc", layer, round(w1, 4), round(w2, 4), round(gap, 4),
+               None if self.stacked(layer, planes) else planes)
+        if key not in self._cache:
+            if key[5] is None:
+                g = self._geom(layer)
+                lc = impedance.lc_microstrip(w1, w2, gap, *g[1:4]) if g[0] == "ms" \
+                    else impedance.lc_stripline(w1, w2, gap, *g[1:6])
+            else:
+                sec = self.section(*planes)
+                lc = None
+                if sec is not None:
+                    under, slabs, top, mask = sec
+                    y, t = under(layer)
+                    lc = impedance.lc_layers(round(w1, 4), y, round(w2, 4), y,
+                                             round(gap + (w1 + w2) / 2.0, 4), t, t,
+                                             slabs, top, mask)
+            self._cache[key] = lc
+        return self._cache[key]
+
+    def coupled(self, layer, w, gap, planes=None) -> dict | None:
         """Two identical lines w wide, `gap` edge to edge: kb, kf."""
         gap = max(GAP_BIN_MM, round(gap / GAP_BIN_MM) * GAP_BIN_MM)
-        key = ("pair", layer, round(w, 4), round(gap, 4))
+        far = not self.stacked(layer, planes)
+        key = ("pair", layer, round(w, 4), round(gap, 4), planes if far else None)
         if key in self._cache:
             return self._cache[key]
         out = None
-        if self.planar:
+        if self.planar and far:
+            try:
+                lc = self.beside_lc(layer, w, w, gap, planes)
+                out = lc and impedance.coupling_lc(lc)
+            except (ValueError, RuntimeError, ZeroDivisionError):
+                out = None
+        elif self.planar:
             g = self._geom(layer)
             try:
                 if g[0] == "ms":
@@ -383,6 +463,30 @@ class LineModel:
                 k += step
             ends.append(end)
         return ends[0], ends[1], seen
+
+    def over(self, line, layer) -> list[tuple]:
+        """[(planes, mm)] along a run of copper, in its own order. A stretch
+        under PLANE_GAP_MM (an antipad, a crossing) takes the longer
+        neighbour's planes: it is too short for an edge to see."""
+        key = ("over", layer, tuple(line.coords))
+        if key not in self._cache:
+            n = max(1, int(line.length / SAMPLE_MM))
+            dx, runs = line.length / n, []
+            for i in range(n):
+                pt = line.interpolate((i + 0.5) * dx)
+                planes = self.window(layer, pt.x, pt.y)[:2] if self.planar else (None, None)
+                runs.append((planes, dx))
+            self._cache[key] = bridge(runs)
+        return self._cache[key]
+
+    def tpd(self, t) -> float:
+        """Delay per mm of a track, over the planes it runs over."""
+        runs = self.over(t.shape, t.layer)
+        total = sum(mm for _, mm in runs)
+        if not total:
+            return self.line(t.layer, t.width)["tpd_ps_mm"]
+        return sum(self.line(t.layer, t.width, p)["tpd_ps_mm"] * mm
+                   for p, mm in runs) / total
 
     def cross_reach(self, layer, above, below) -> float:
         hs = [self.st.height_between(layer, p) for p in (above, below) if p]
@@ -491,7 +595,7 @@ def stubs(bg, lm: LineModel, net, power_nets, limit_ps: float) -> list[dict]:
     main = {ends[0]} | {v for _, v, _, _ in steps}
     out = []
     for b in netconn.dead_ends(
-            g, main, lambda t, mm: mm * lm.line(t.layer, t.width)["tpd_ps_mm"]):
+            g, main, lambda t, mm: mm * lm.tpd(t)):
         if b["cost"] <= limit_ps:
             break
         ref = b["tip"][1] if b["tip"][0] == "pad" else None
@@ -523,15 +627,17 @@ def _node_xy(bg, net, node):
 
 
 def parts_of(bg, lm: LineModel, net) -> list[dict]:
-    """The net's copper grouped by (layer, width), longest first."""
+    """The net's copper grouped by (layer, width, planes), longest first."""
     by: dict = {}
     for t in bg.tracks_of(net):
-        k = (t.layer, round(t.width, 3))
-        by[k] = by.get(k, 0.0) + t.length
+        for planes, mm in lm.over(t.shape, t.layer):
+            k = (t.layer, round(t.width, 3), planes)
+            by[k] = by.get(k, 0.0) + mm
     out = []
-    for (layer, w), length in sorted(by.items(), key=lambda kv: -kv[1]):
-        ln = lm.line(layer, w)
+    for (layer, w, planes), length in sorted(by.items(), key=lambda kv: -kv[1]):
+        ln = lm.line(layer, w, planes)
         out.append({"layer": layer, "width_mm": w, "length_mm": length,
+                    "planes": [p for p in planes if p],
                     "z0": ln["z0"], "eps_eff": ln["eps_eff"],
                     "tpd_ps_mm": ln["tpd_ps_mm"], "model": ln["model"]})
     return out
@@ -609,11 +715,12 @@ def pours_beside(bg, lm: LineModel, aggressor: str, analog) -> list[str]:
             for z in zones if z.fills.get(layer) or len(z.outline) > 2])
         if pour.is_empty:
             continue
-        reach = CROSSTALK_GAP_H * lm.height(layer)
         near: dict = {}
         for t in bg.tracks_of(layer=layer):
             if t.net == aggressor or not t.net or not analog(t.net):
                 continue
+            reach = CROSSTALK_GAP_H * max(lm.height(layer, p)
+                                          for p, _ in lm.over(t.shape, layer))
             gap = t.shape.distance(pour) - t.width / 2
             if gap <= reach:
                 near.setdefault(t.net, []).append(
@@ -658,8 +765,8 @@ def crosstalk(bg, lm: LineModel, aggressor: str, t_r_ps: float, victims_ok,
               index, blind: dict | None = None) -> dict:
     """Victim net -> {next, fext, coupled_mm, min_gap_mm, layer, victim_layer,
     pos}. min_gap_mm is edge to edge in plan, so it is negative where one runs
-    over the other. `blind` collects victim -> {mm, layers, pos} of the runs on
-    another layer that have no plane on either side to solve against."""
+    over the other. `blind` collects victim -> {mm, layers, pos} of the runs
+    that have no plane on either side to solve against."""
     acc: dict = {}
 
     def wanted(net):
@@ -670,23 +777,33 @@ def crosstalk(bg, lm: LineModel, aggressor: str, t_r_ps: float, victims_ok,
         if at.length <= 0:
             continue
         tree, items = index.get(layer, (None, []))
-        h = lm.height(layer)
-        reach = CROSSTALK_GAP_H * h + at.width
-        v_mm_ps = 1.0 / lm.line(layer, at.width)["tpd_ps_mm"]
+        v_mm_ps = 1.0 / lm.tpd(at)
         n = max(1, int(at.length / SAMPLE_MM))
         dx = at.length / n
         for i in range(n):
             d = (i + 0.5) * dx
             pt = at.shape.interpolate(d)
             ha = _heading(at.shape, d)
+            above, below, seen = lm.window(layer, pt.x, pt.y) if lm.planar else (None, None, [])
+            planes = (above, below)
+            reach = CROSSTALK_GAP_H * lm.height(layer, planes) + at.width
+
+            def unsolved(vnet, vlayer):
+                if blind is not None:
+                    b = blind.setdefault(vnet, {"mm": 0.0, "layers": (layer, vlayer),
+                                                "pos": (pt.x, pt.y), "v": v_mm_ps,
+                                                "plane": above or below})
+                    b["mm"] += dx
+
             here: dict = {}     # victim -> [(kb, kf, gap, its layer)]
             if tree is not None:
                 for vnet, (gap, _, _) in beside(tree, items, pt, ha, reach, wanted,
                                                 at.width).items():
-                    c = lm.coupled(layer, at.width, gap)
+                    c = lm.coupled(layer, at.width, gap, planes)
                     if c is not None:
                         here.setdefault(vnet, []).append((c["kb"], c["kf"], gap, layer))
-            above, below, seen = lm.window(layer, pt.x, pt.y) if lm.planar else (None, None, [])
+                    else:
+                        unsolved(vnet, layer)
             for vlayer in seen:
                 vtree, vitems = index.get(vlayer, (None, []))
                 if vtree is None:
@@ -698,11 +815,7 @@ def crosstalk(bg, lm: LineModel, aggressor: str, t_r_ps: float, victims_ok,
                         continue
                     lc = lm.cross_lc(layer, vlayer, above, below, at.width, vt.width, dist)
                     if lc is None:
-                        if blind is not None:
-                            b = blind.setdefault(vnet, {"mm": 0.0, "layers": (layer, vlayer),
-                                                        "pos": (pt.x, pt.y), "v": v_mm_ps,
-                                                        "plane": above or below})
-                            b["mm"] += dx
+                        unsolved(vnet, vlayer)
                         continue
                     c = impedance.coupling_lc(lc)
                     here.setdefault(vnet, []).append(
@@ -777,8 +890,8 @@ def pair_finding(f) -> dict:
 
 
 def blind_runs(net, blind, t_r_ps, budget_of) -> list[str]:
-    """not_judged lines for runs over a victim on another layer with no plane
-    either side. kb can't pass 0.5, so a run too short to reach the budget
+    """not_judged lines for runs beside or over a victim with no plane either
+    side. kb can't pass 0.5, so a run too short to reach the budget
     even then is left out."""
     long = {v: b for v, b in blind.items()
             if 0.5 * b["mm"] / (b["v"] * t_r_ps / 2.0) > budget_of(v)}
@@ -786,9 +899,10 @@ def blind_runs(net, blind, t_r_ps, budget_of) -> list[str]:
         return []
     v, b = max(long.items(), key=lambda kv: kv[1]["mm"])
     more = f", and {len(long) - 1} more" if len(long) > 1 else ""
-    return [f"{net}: runs along {v} for {b['mm']:.1f} mm ({b['layers'][0]} and "
-            f"{b['layers'][1]}{more}) and their crosstalk isn't worked out: "
-            + ("the section between the two layers couldn't be solved" if b["plane"]
+    on = " and ".join(dict.fromkeys(b["layers"]))
+    return [f"{net}: runs along {v} for {b['mm']:.1f} mm ({on}"
+            f"{more}) and their crosstalk isn't worked out: "
+            + ("the section couldn't be solved" if b["plane"]
                else "no plane above or below either, so no return path to solve against")]
 
 
@@ -979,12 +1093,21 @@ def run(argv=None):
                  "z0_ohm": checklib.rnd(main["z0"], 1) if main["z0"] else None,
                  "model": main["model"],
                  "parts": [{"layer": p["layer"], "width_mm": p["width_mm"],
+                            "planes": p["planes"],
                             "length_mm": checklib.rnd(p["length_mm"], 2),
                             "z0_ohm": checklib.rnd(p["z0"], 1) if p["z0"] else None}
                            for p in parts],
                  "series_r": [{k: v for k, v in s.items() if k != "pos"} for s in series]}
         common = {"si_class": spec["class"], "length_mm": checklib.rnd(length, 2),
                   "critical_mm": checklib.rnd(l_crit, 1), "t_rise_ns": spec["t_rise_ns"]}
+
+        bare = sum(p["length_mm"] for p in parts if not p["planes"])
+        if tline and bare and (main["z0"] is None or bare >= l_crit):
+            not_judged.append(
+                f"{net} ({spec['class']}): {bare:.1f} mm of its {tot:.1f} mm has no "
+                "pour above or below it, so there is no plane to work its impedance "
+                "out against" + ("; its ringing and impedance target aren't judged"
+                                 if main["z0"] is None else ""))
 
         # 3. termination of an edge-sensitive transmission line
         if tline and spec.get("clock") and main["z0"]:
@@ -1043,13 +1166,17 @@ def run(argv=None):
                 zs = sorted(long_parts, key=lambda p: p["z0"])
                 lo, hi = zs[0], zs[-1]
                 gam = (hi["z0"] - lo["z0"]) / (hi["z0"] + lo["z0"])
+
+                def over(p, same=lo["layer"] == hi["layer"]):
+                    return f" over {' and '.join(p['planes'])}" if same else ""
+
                 facts["impedance_step_gamma"] = checklib.rnd(gam, 3)
                 if gam > STEP_GAMMA:
                     violations.append(violation(
                         SCRIPT, "warning", pos, hi["layer"], net, [],
-                        f"{net}: {lo['width_mm']} mm on {lo['layer']} is "
-                        f"{lo['z0']:.0f} ohm and {hi['width_mm']} mm on {hi['layer']} "
-                        f"{hi['z0']:.0f} ohm, both longer than the {l_crit:.0f} mm "
+                        f"{net}: {lo['width_mm']} mm on {lo['layer']}{over(lo)} is "
+                        f"{lo['z0']:.0f} ohm and {hi['width_mm']} mm on {hi['layer']}"
+                        f"{over(hi)} {hi['z0']:.0f} ohm, both longer than the {l_crit:.0f} mm "
                         f"critical length: a {gam:.2f} reflection at the step",
                         SCRIPT, kind="si_impedance_step", gamma=checklib.rnd(gam, 3),
                         **common))
@@ -1262,14 +1389,19 @@ def classd_aggressors(bg, pcb, cons, lm, power_nets, violations, not_judged) -> 
         for vnet, pin in sorted(classd.input_nets(board, a, is_rail).items()):
             if vnet in ignore or vnet in outs:
                 continue
-            worst = None
+            worst, blind = None, {}
             for onet, (oref, volts) in sorted(swing.items()):
                 x = classd.coupling(bg, lm, shapes[onet], vnet, guards,
                                     classd.T_RISE_NS * 1000.0, CROSSTALK_GAP_H,
-                                    SAMPLE_MM)
+                                    SAMPLE_MM, blind)
                 if x and (worst is None or x["noise"] * volts > worst["volts"]):
                     worst = {**x, "volts": x["noise"] * volts, "net": onet,
                              "ref": oref, "swing": volts}
+            if blind.get(vnet, 0.0) >= PLANE_GAP_MM:
+                not_judged.append(
+                    f"{vnet} (into {a['ref']}'s {pin}): {blind[vnet]:.1f} mm of it beside "
+                    "a class-D output has no pour above or below, so there is no plane "
+                    "to work the coupling out against")
             if worst is None:
                 rec["inputs"].append({"net": vnet, "pin": pin, "noise_mv": 0.0})
                 continue

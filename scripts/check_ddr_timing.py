@@ -257,9 +257,9 @@ class Flight:
         if m.get("connected"):
             ps, models = 0.0, set()
             for t in m["path_tracks"]:
-                ln = self.lm.line(t.layer, t.width)
-                ps += t.length * ln["tpd_ps_mm"]
-                models.add(ln["model"])
+                ps += t.length * self.lm.tpd(t)
+                models |= {self.lm.line(t.layer, t.width, planes)["model"]
+                           for planes, _ in self.lm.over(t.shape, t.layer)}
             ps += (m.get("via_mm") or 0.0) * self.barrel_tpd
             out.update(flight_ps=ps, models=sorted(models))
         self.cache[net] = out

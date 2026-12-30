@@ -390,8 +390,9 @@ def lc_stripline(w1: float, w2: float, s: float, h_base: float, h_fill: float, t
 def lc_layers(w1: float, y1: float, w2: float, y2: float, offset: float, t1: float,
               t2: float, slabs: tuple, top_plane: float | None,
               mask: tuple | None = None) -> dict:
-    """2x2 L, C per metre of two lines on different layers, centres `offset`
-    apart in plan (0 = one straight over the other). The reference plane is
+    """2x2 L, C per metre of two lines, centres `offset` apart in plan: on
+    different layers (0 = one straight over the other) or side by side on one.
+    The reference plane is
     y = 0; y1 and y2 are the undersides of the two traces; slabs is
     ((y0, y1, er), ...) from the plane up, top_plane the second plane's height
     or None for air above the last slab. mask is (c1, c2, er) as JLC_MASK, laid
@@ -400,8 +401,8 @@ def lc_layers(w1: float, y1: float, w2: float, y2: float, offset: float, t1: flo
         if w <= 0 or t <= 0 or y <= 0 or (top_plane is not None and y + t >= top_plane):
             raise ValueError("a trace must have a width and stand clear of both planes")
     (lo, lt), (hi, _) = sorted(((y1, t1), (y2, t2)))
-    if hi - lo - lt <= 0:
-        raise ValueError("the two traces touch or share a layer")
+    if hi - lo - lt <= 0 and abs(offset) - (w1 + w2) / 2 <= 1e-6:
+        raise ValueError("the two traces touch")
     if not SOLVER_OK:
         raise RuntimeError("field solver needs numpy + scipy")
     # x = 0 midway between the outer edges, so both side walls stand as far off
@@ -412,6 +413,19 @@ def lc_layers(w1: float, y1: float, w2: float, y2: float, offset: float, t1: flo
     return _lc_unequal(cond, tuple((_r(a), _r(b), float(e)) for a, b, e in slabs),
                        _laid_mask(cond, slabs, top_plane, mask),
                        None if top_plane is None else _r(top_plane))
+
+
+def line_layers(w: float, y: float, t: float, slabs: tuple, top_plane: float | None,
+                mask: tuple | None = None) -> dict:
+    """{z0, eps_eff} of one line in the section lc_layers describes."""
+    if w <= 0 or t <= 0 or y <= 0 or (top_plane is not None and y + t >= top_plane):
+        raise ValueError("a trace must have a width and stand clear of both planes")
+    if not SOLVER_OK:
+        raise RuntimeError("field solver needs numpy + scipy")
+    cond = ((_r(-w / 2), _r(w / 2), _r(y), _r(y + t)),)
+    return _result(cond, tuple((_r(a), _r(b), float(e)) for a, b, e in slabs),
+                   _laid_mask(cond, slabs, top_plane, mask),
+                   None if top_plane is None else _r(top_plane), False)
 
 
 def _laid_mask(cond, slabs, top_plane, mask) -> tuple:
