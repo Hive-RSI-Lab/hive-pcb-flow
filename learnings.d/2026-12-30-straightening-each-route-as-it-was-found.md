@@ -7,7 +7,8 @@ On 600 small random boards it made no difference (953 open with it, 961
 without), so small boards could not show it.
 
 `plan_routes` now searches with the staircases in and straightens each route
-once all of them are laid, on a grid with every other route in place.
+once all of them are laid, on a grid with every other route in place. The FBGA-153
+maze then leaves 37 open, from 48. WLCSP-49 leaves 2, from 1.
 
 The straightened route keeps the vias it was laid with; only its tracks move. A
 route laid after a rip-up may stand nearer its neighbours than the grid's
