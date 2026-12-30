@@ -1702,7 +1702,8 @@ class Section:
             lb["pages"] = None
             if self.plan.ports == "off":
                 continue
-            rest = [b for k, _w, b in self.boxes() if k != "art"]
+            rest = [(b[0] - 0.05, b[1] - 0.05, b[2] + 0.05, b[3] + 0.05) if k == "wire" else b   # a wire's box is flat
+                    for k, _w, b in self.boxes() if k != "art"]
             for spot in ("beside", "under", "over"):
                 x0, y0, x1, y1 = _pages_box(lb | {"pages": spot})
                 if self.plan.ports == "snug" and (x0 < left - PORT_OVER or x1 > right + PORT_OVER):

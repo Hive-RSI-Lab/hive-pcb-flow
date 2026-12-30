@@ -1132,6 +1132,23 @@ def test_page_numbers_move_or_stay_off_when_something_is_in_the_way(tmp_path):
     assert plan.lint() == []
 
 
+def test_page_numbers_see_a_wire_in_the_way(tmp_path):
+    top, plans = _family(tmp_path)
+    files = sl.sheet_files(top)
+    sheets = {p: sd.Page(p) for p in files}
+    sd.link_pages(top, sheets)
+    drive = next(p for p in files if p.stem == "drive")
+    s = sd.load(drive, plans / "drive.py", sheet=sheets[drive]).sections["a"]
+    lb = next(lb for lb in s.labels if lb["name"] == "OUT")
+    x0, y0, x1, y1 = (v / sd.C for v in sd._pages_box(lb))
+    assert lb["pages"] == "beside"
+    for a, b in ((((x0 + x1) / 2, y0 - 1), ((x0 + x1) / 2, (y0 + y1) / 2)), ((x0 - 0.1, (y0 + y1) / 2), (x1 + 1, (y0 + y1) / 2))):
+        s.segs.append((a, b))                    # upright, then level: neither has any width
+        s._seat_pages()
+        assert lb["pages"] != "beside"
+        s.segs.pop()
+
+
 def test_page_numbers_never_make_the_page_bigger(tmp_path, monkeypatch):
     top, plans = _family(tmp_path)
     files = sl.sheet_files(top)
