@@ -1147,8 +1147,41 @@ def test_pads_that_do_not_all_land_leave_the_shared_numbers_to_judge():
     ring = [("1", -4.0, -4.0), ("2", 4.0, -4.0), ("3", 4.0, 4.0)]
     fp = _kfp("U1", ring + [("4", -4.0, 4.0)])
     model = _model(ring + [("5", -4.0, 3.0)])
-    assert cv.shape_fit(model.pads, fp.pads) == []
+    assert cv.shape_fit(model.pads, fp.pads) == {}
     assert cv.placement_offset(fp, model, 0.0) is None
+
+
+def test_every_pad_landing_outweighs_a_turn_the_shared_numbers_rule_out():
+    """The jack on another library's footprint, its holes 0.1 mm nearer: by the
+    shared numbers the right turn just misses and a wrong one, 90, fits."""
+    fp = _kfp("J101", [("2", 0.15, 2.3), ("3", -3.15, -2.3), ("4", 3.15, -2.3)])
+    model = _model(JACK_MODEL)
+    right = cv.check_part(fp, model, {"x": fp.x, "y": fp.y, "rot": 0.0})
+    assert right["verdict"] == cv.PIN_MAP and right["expected_rot"] == [0.0]
+    assert right["offset_mm"] < 0.05
+    wrong = cv.check_part(fp, model, {"x": fp.x, "y": fp.y, "rot": 90.0})
+    assert wrong["verdict"] == "wrong_rotation"
+
+
+def test_a_turn_that_seats_no_pads_keeps_its_own_offset():
+    """The pads' plain centre stands in for the shared numbers only at a turn
+    that lands every pad: a jack turned 90 is still off."""
+    fp = _kfp("J101", JACK_BOARD)
+    row = cv.check_part(fp, _model(JACK_MODEL), {"x": fp.x, "y": fp.y, "rot": 90.0})
+    assert row["verdict"] == "wrong_rotation" and row["offset_mm"] > 1.0
+
+
+@pytest.mark.parametrize("pins_off,pegs_off,want", [(0.4, 0.0, 0.4), (0.0, 0.4, 0.0)])
+def test_pegs_with_another_name_do_not_blur_the_pins_offset(pins_off, pegs_off, want):
+    """A JST socket calls its pegs MP and the model 4 and 5; the pins' numbers
+    are the same pins, so they alone say how far off the part is."""
+    pins = [("1", -1.0, 0.0), ("2", 0.0, 0.0), ("3", 1.0, 0.0)]
+    model = _model(pins + [("4", -2.3, 3.0), ("5", 2.3, 3.0)])
+    fp = _kfp("J3", [(n, x, y + pins_off) for n, x, y in pins]
+              + [("MP", -2.3, 3.0 + pegs_off), ("MP", 2.3, 3.0 + pegs_off)])
+    assert cv.shape_fit(model.pads, fp.pads) == {0.0: False}
+    row = cv.check_part(fp, model, {"x": fp.x, "y": fp.y, "rot": 0.0})
+    assert row["offset_mm"] == pytest.approx(want, abs=1e-6)
 
 
 def test_placement_offset_when_origin_isnt_the_part_centre():

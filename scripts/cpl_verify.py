@@ -854,26 +854,37 @@ def _pin_number(number: str) -> str:
     return m.group(1) if m else number
 
 
-def shape_fit(mpads, kpads) -> list[float]:
+def shape_fit(mpads, kpads) -> dict[float, bool]:
     """For a part whose model and footprint have as many pads as each other but
     don't number them alike (a DC-005 power jack, C3010534: 3, 4, 5 in the
-    model, 2, 3, 4 on the board). The numbers the two sides share can then be
-    different pads. The turns that land every model pad on a board pad, one to
-    one, after a shift. OFFSET_WARN_MM is the most a pad may be off, however far
-    apart the pads are: at half the jack's 5.7 mm gap a wrong turn fits too.
-    Empty where both sides use the same numbers."""
+    model, 2, 3, 4 on the board). The turns that land every model pad on a board
+    pad, one to one, after a shift. OFFSET_WARN_MM is the most a pad may be off,
+    however far apart the pads are: at half the jack's 5.7 mm gap a wrong turn
+    fits too. Each turn says whether a number both sides use is then a different
+    pad on each: true for the jack's 3 and 4, false for a socket that only calls
+    its pegs MP. Empty where both sides use the same numbers."""
     names = [Counter(_pin_number(p.number) for p in pads) for pads in (mpads, kpads)]
     if len(mpads) != len(kpads) or len(kpads) < 3 or names[0] == names[1]:
-        return []
+        return {}
 
     def centred(pads):
         cx = sum(p.x for p in pads) / len(pads)
         cy = sum(p.y for p in pads) / len(pads)
-        return [SimpleNamespace(x=p.x - cx, y=p.y - cy) for p in pads]
+        return [SimpleNamespace(x=p.x - cx, y=p.y - cy, number=_pin_number(p.number))
+                for p in pads]
     mpads, kpads = centred(mpads), centred(kpads)
     gap = min(math.hypot(a.x - b.x, a.y - b.y)
               for i, a in enumerate(kpads) for b in kpads[i + 1:])
-    return _geometry_fit(mpads, kpads, min(OFFSET_WARN_MM, gap / 2))
+    shared = set(names[0]) & set(names[1])
+    out = {}
+    for c in _geometry_fit(mpads, kpads, min(OFFSET_WARN_MM, gap / 2)):
+        out[c] = False
+        for p in mpads:
+            x, y = rot(p.x, p.y, c)
+            k = min(kpads, key=lambda q: math.hypot(x - q.x, y - q.y))
+            if k.number != p.number and {k.number, p.number} & shared:
+                out[c] = True
+    return out
 
 
 def analyse(fp: Footprint, model) -> dict:
@@ -921,7 +932,8 @@ def analyse(fp: Footprint, model) -> dict:
     out = {"polar": polar, "tol_mm": round(tol, 3), "basis": "pad number"}
     corr = [c for c, _ in num_fit]
     # of the turns the shared numbers allow, only those that seat every pad
-    seated = [c for c in corr if c in shape_fit(model.pads, kpads)]
+    shape = shape_fit(model.pads, kpads)
+    seated = [c for c in corr if c in shape]
     if seated and seated != corr:
         corr = seated
         out["basis"] = "pad number, and every pad's place (pad numbers differ)"
@@ -1003,6 +1015,15 @@ def analyse(fp: Footprint, model) -> dict:
                            "numbers are the part's in another order, so "
                            "check the symbol-to-footprint pin map")
             return out
+    if corr and shape and not set(corr) & set(shape) and out["basis"] == "pad number":
+        # Every pad lands, at a turn the shared numbers rule out: they are
+        # different pads on the two sides.
+        out.update(verdict=PIN_MAP, corrections=list(shape),
+                   basis="pad geometry (pad numbers differ)",
+                   why="the LCSC model's pads land on the board footprint's "
+                       "only by geometry: the two sides number them "
+                       "differently, so check the symbol-to-footprint pin map")
+        return out
     if not corr:
         out.update(verdict="no_fit",
                    why="the LCSC model's pads do not land on the board "
@@ -1020,14 +1041,14 @@ def derive_rotation(fp: Footprint, model) -> float | None:
     return cpl_rotation(fp.side, fp.rot, a["corrections"][0])
 
 
-def _offset_pads(fp: Footprint, model) -> tuple[list, list]:
+def _offset_pads(fp: Footprint, model, cpl_rot: float) -> tuple[list, list]:
     """The pads to compare for an offset: numbers with as many entries on the
     board as in the model. A thermal pad is drawn as 21 entries here and 9 there
     (ESP32-S3-WROOM-1), which pulls a plain mean of all entries off the centre
     by about 0.6 mm for a part that sits exactly on its footprint. Every pad if
-    the two sides share no such number, or if every pad lands on one though the
-    numbers differ (shape_fit): the shared numbers are then different pads. A
-    cage's tabs share one number: the model pads its hole pattern lands on them."""
+    the two sides share no such number, or if at this turn every pad lands on one
+    and a shared number is a different pad on each side (shape_fit). A cage's
+    tabs share one number: the model pads its hole pattern lands on them."""
     numbered = [p for p in fp.pads if p.w > 0 and p.number]
     if fp.side != "top":
         numbered = [replace(p, y=-p.y) for p in numbered]
@@ -1035,7 +1056,8 @@ def _offset_pads(fp: Footprint, model) -> tuple[list, list]:
     if len(holes) == 1:
         return holes[0][1], list({(round(p.x, 3), round(p.y, 3)): p
                                   for p in fp.pads if p.w > 0 and p.number}.values())
-    if shape_fit(model.pads, numbered):
+    if any(other_pad and _ang_eq(cpl_rot, cpl_rotation(fp.side, fp.rot, c))
+           for c, other_pad in shape_fit(model.pads, numbered).items()):
         return list(model.pads), [p for p in fp.pads if p.w > 0 and p.number]
     count = lambda pads: Counter(p.number for p in pads)
     mc, kc = count(model.pads), count(fp.pads)
@@ -1064,7 +1086,7 @@ def _centre_delta(fp: Footprint, model, cpl_rot: float) -> tuple[float, float]:
     (y down), with the part's position taken as the footprint origin. On the
     bottom the model turns in the view from below, so its x comes back negated
     (the same mirror Bouni's exporter applies to a position offset)."""
-    mp, bp = _offset_pads(fp, model)
+    mp, bp = _offset_pads(fp, model, cpl_rot)
     em = [(p.x, p.y) for p in mp]
     km = [(p.x, p.y) for p in bp]
     ec = rot(sum(x for x, _ in em) / len(em), sum(y for _, y in em) / len(em), cpl_rot)
