@@ -215,6 +215,27 @@ def test_twins_that_do_not_trip_the_rule(tmp_path):
         assert _run(pcb) == [], name
 
 
+JACK = "Connector_BarrelJack:BarrelJack_CUI_PJ-063AH_Horizontal"
+EURO = "parts:Eurorack_Power_2x8_Shrouded_Lock"
+
+
+def test_two_barrel_jacks_take_the_same_plug(tmp_path):
+    def run(name, na, nb, fp=JACK):
+        return check_mate_pins.run(["--pcb", str(_board(
+            tmp_path / name / "b.kicad_pcb",
+            _fp("J1", fp, 5, 5, na) + _fp("J5", fp, 5, 20, nb)))])[0]
+    same = run("same", ["+VDC", "GND"], ["+VDC", "GND"])
+    # a round plug can't go on one pin over or turned round
+    assert same["violations"] == [] and "not_judged" not in same
+    assert same["unkeyed_groups"]
+    swap = run("swap", ["+12V", "GND"], ["+5V", "GND"])
+    assert [(v["kind"], v["pin"]) for v in swap["violations"]] == [
+        ("mate_unkeyed_rail_swap", "1")]
+    # a shrouded Eurorack header is keyed: known, and skipped
+    euro = run("euro", ["-12V", "GND"], ["-12V", "GND"], EURO)
+    assert euro["violations"] == [] and "not_judged" not in euro
+
+
 def test_rail_and_ground_names():
     assert all(map(check_mate_pins.is_rail,
                    ["+3V3", "+5V", "VBUS", "/VCC", "VDD_IO", "+48V_SW", "V5"]))

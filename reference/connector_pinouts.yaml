@@ -252,6 +252,23 @@ standards:
              "9": GND, "14": GND, "17": {role: SUPPLY, volts: 3.3},
              "20": GND, "25": GND, "30": GND, "34": GND, "39": GND}
 
+  eurorack-power-16:
+    kind: header
+    pins: 16
+    shape: '2x0?8'
+    name: 'Eurorack|Doepfer'
+    source: >-
+      Doepfer A-100 (Eurorack) 16-pin power connector, as Elby Designs'
+      EuroSynth page tabulates it: 1-2 -12 V, 3-8 0 V, 9-10 +12 V,
+      11-12 +5 V, 13-14 CV, 15-16 GATE (found by name only: a bare 2x08
+      box header carries anything)
+    url: https://elby-designs.com/webtek/documents/eurosynth/power_distribution.htm
+    pinout: {"1": {role: SUPPLY, volts: -12}, "2": {role: SUPPLY, volts: -12},
+             "3": GND, "4": GND, "5": GND, "6": GND, "7": GND, "8": GND,
+             "9": {role: SUPPLY, volts: 12}, "10": {role: SUPPLY, volts: 12},
+             "11": {role: SUPPLY, volts: 5}, "12": {role: SUPPLY, volts: 5},
+             "13": CV, "14": CV, "15": GATE, "16": GATE}
+
   # Barrel jack parts: contacts and rating, from the maker's own drawing.
   hro-dc-005:
     kind: jack_part

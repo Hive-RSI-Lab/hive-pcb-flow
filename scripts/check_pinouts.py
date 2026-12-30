@@ -359,7 +359,7 @@ def judge_stated(board: Board, ref: str, pins: dict, name: str, row: dict):
             if board.is_ground(net):
                 continue
             v = board.volts(net)
-            if v is None or abs(v - want_v) <= 0.05 * want_v:
+            if v is None or abs(v - want_v) <= 0.05 * abs(want_v):
                 continue
             how = ("" if _volts_from_name(net) is not None else
                    f", the output of {board.driver(net)} on its "
@@ -744,8 +744,9 @@ def _header_fits(board: Board, ref: str, pins: dict, row: dict) -> str | None:
             gnd = board.is_ground(pins[p])
             v = _volts_from_name(pins[p])
             if (role == "GND" and gnd) or (
-                    role == "SUPPLY" and v and v > 0
-                    and (want is None or abs(v - float(want)) <= 0.05 * float(want))):
+                    role == "SUPPLY" and v and (
+                        v > 0 if want is None else
+                        abs(v - float(want)) <= 0.05 * abs(float(want)))):
                 good.append(role)
             else:
                 wrong += 1
@@ -789,7 +790,7 @@ def judge_header(board: Board, ref: str, pins: dict, name: str, row: dict):
         if role == "SUPPLY" and volts is not None:
             v = board.volts(net)
             want = float(volts)
-            if v is not None and abs(v - want) > 0.05 * want:
+            if v is not None and abs(v - want) > 0.05 * abs(want):
                 how = ("" if _volts_from_name(net) is not None else
                        f", the output of {board.driver(net)} on its "
                        f"{v:g} V rail")

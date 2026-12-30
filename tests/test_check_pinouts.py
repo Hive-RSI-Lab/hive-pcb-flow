@@ -226,6 +226,35 @@ def test_qwiic_at_5v_fires_but_stemma_qt_at_5v_is_clean():
     assert v == [] and judged[0]["standard"] == "stemma-qt"
 
 
+EURORACK = {"1": "-12V", "2": "-12V", **{str(p): "GND" for p in range(3, 9)},
+            "9": "+12V", "10": "+12V", "11": "+5V", "12": "+5V",
+            "13": "/CV", "14": "/CV", "15": "/GATE", "16": "/GATE"}
+
+
+def eurorack(value="Eurorack Power", fp="parts:Eurorack_Power_2x8_Shrouded",
+             **pins):
+    return header("J7", value, fp,
+                  EURORACK | {k[1:]: net for k, net in pins.items()})
+
+
+def test_eurorack_header_with_its_minus_12v_right_is_clean():
+    v, judged = cp.check(eurorack(), {})
+    assert v == [] and judged == [{"ref": "J7", "standard": "eurorack-power-16",
+                                   "by": "name"}]
+    bare = eurorack("Conn_02x08", "Connector_IDC:IDC-Header_2x08_P2.54mm")
+    assert cp.check(bare, {}) == ([], [])
+
+
+def test_eurorack_supplies_swapped_or_at_the_wrong_volts_fire():
+    v, _ = cp.check(eurorack(p1="+12V", p9="-12V", p2="-15V"), {})
+    assert [(x["kind"], x["pin"], x["volts"]) for x in v] == [
+        ("pinout_supply_volts", "1", 12.0), ("pinout_supply_volts", "2", -15.0),
+        ("pinout_supply_volts", "9", -12.0)]
+    v, _ = cp.check(eurorack(p3="+12V", p1="GND"), {})
+    assert [(x["kind"], x["pin"]) for x in v] == [
+        ("pinout_mismatch", "1"), ("pinout_mismatch", "3")]
+
+
 def test_four_pin_jst_without_i2c_is_not_judged():
     b = header("J5", "Conn_01x04", QWIIC_FP,
                {"1": "GND", "2": "+5V", "3": "/RX", "4": "/TX"})

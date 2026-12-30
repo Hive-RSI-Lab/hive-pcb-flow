@@ -24,6 +24,8 @@
 #            rail-swap error, and only when no IN/OUT or rail-name silk text
 #            sits within 3 mm of either (terminal_rail_unlabelled, #1590).
 #            The plug shift and reversal rules skip them.
+#   coax   - true for a round plug and jack: the plug shift and reversal
+#            rules skip them, the rail-swap error stays.
 #
 # A single-row unkeyed connector (not wired, ref J/P/CN/CON/X, not in a stack
 # or flip pair) is also judged for a plug put on one pin over
@@ -88,7 +90,7 @@ families:
     mates: [pin-header-1.27]
   # shrouded and polarised families: the housing only takes the plug one way
   - name: idc-box-header
-    match: '^(IDC-Header|Box_?Header)'
+    match: '^(IDC-Header|Box_?Header|Eurorack_Power_2x\d+_Shrouded)'
     keyed: true
     mates: [idc-box-header]
   - name: jst
@@ -109,6 +111,13 @@ families:
     match: '^(TerminalBlock|ScrewTerminal|CONN-TH_.*(KF\d|DG\d|WJ\d))'
     keyed: false
     wired: true
+  # barrel jacks: a plug of the right size fits every jack with the same
+  # footprint (coax: there is no pin to be one over from, nor a wrong way round)
+  - name: barrel-jack
+    match: '^(BarrelJack_|DC-005|DC-IN-TH)'
+    keyed: false
+    coax: true
+    gender: female
 
 # Mates stated without a mate board (#1124): a mating_pairs entry
 # {"ref": "Z101", "mate_standard": "zx-spectrum-edge"} names the part its
