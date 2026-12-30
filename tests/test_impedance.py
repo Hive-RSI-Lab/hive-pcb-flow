@@ -200,6 +200,27 @@ def test_unlike_line_coefficients_reduce_to_the_equal_ones(res):
     assert b["kf"] == pytest.approx(a["kf"], rel=1e-6, abs=1e-9)
 
 
+def test_layers_solver_reads_one_layer_as_the_microstrip_solver_does():
+    """Side by side at one height, and one line alone."""
+    w, s, h, t, er = 0.2, 0.3, 0.25, 0.035, 4.2
+    args = (((0.0, h, er),), None, tuple(imp.JLC_MASK[k] for k in ("c1", "c2", "er")))
+    one, ref = imp.line_layers(w, h, t, *args), imp.field_microstrip(w, h, t, er)
+    assert one["z0"] == pytest.approx(ref["z0"], rel=1e-3)
+    assert one["eps_eff"] == pytest.approx(ref["eps_eff"], rel=1e-3)
+    a = imp.coupling_lc(imp.lc_layers(w, h, w, h, w + s, t, t, *args))
+    b = imp.coupling_lc(imp.lc_microstrip(w, w, s, h, t, er))
+    for k in ("kb", "kf"):
+        assert a[k] == pytest.approx(b[k], rel=0.01)
+
+
+def test_two_lines_on_one_layer_that_touch_are_refused():
+    slabs = ((0.0, 0.25, 4.2),)
+    with pytest.raises(ValueError, match="touch"):
+        imp.lc_layers(0.2, 0.25, 0.2, 0.25, 0.2, 0.035, 0.035, slabs, None)
+    with pytest.raises(ValueError, match="stand clear"):
+        imp.line_layers(0.2, 0.25, 0.035, slabs, 0.28)
+
+
 def test_touching_layers_are_refused():
     with pytest.raises(ValueError):
         imp.lc_layers(0.2, 0.2, 0.2, 0.21, 0.0, 0.035, 0.035, ((0.0, 0.4, 4.2),), None)

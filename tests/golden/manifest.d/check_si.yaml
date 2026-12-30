@@ -51,6 +51,16 @@ mutants:
     expect:
       kind: si_crosstalk
       net: /NRST
+  si-beside-plane-gone:
+    board: usbbuck4
+    script: mutations/si_beside_plane_gone.py
+    check: check_si
+    defect: >-
+      a 0.5 ns clock and a data track 0.6 mm apart pass over In1's ground; a
+      pour keepout takes that ground away and their return drops to In2
+    expect:
+      kind: si_crosstalk
+      net: /LANE_DATA
   si-pair-beside-pair:
     board: usbbuck4
     script: mutations/si_pair_beside_pair.py

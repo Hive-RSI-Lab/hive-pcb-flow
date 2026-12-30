@@ -362,7 +362,7 @@ def test_matched_board_pair_matches_the_formula(tmp_path):
                         "c_in_pf": 0.001},
              "/V": {"driver": "U3", "driver_ohm": z0, "c_in_pf": 0.001}}
     got = sim_si.simulate_pair(bg, lm, "/CLK_A", "/V", specs, {}, {"GND"})
-    lc = sim_si.section_lc(lm, "F.Cu", 0.2, 0.2, 0.55)
+    lc = lm.beside_lc("F.Cu", 0.2, 0.2, 0.55)
     cf = cl.closed_form(lc, 0.0915, 0.2e-9)
     assert got["coupled_mm"] == pytest.approx(91.5, abs=0.5)
     assert got["ends"]["U3.1"]["peak_mv"] / 1000 == pytest.approx(0.5 * cf["kb"], rel=0.05)

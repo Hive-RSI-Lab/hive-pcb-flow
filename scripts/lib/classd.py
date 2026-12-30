@@ -164,25 +164,29 @@ def copper(bg, net) -> dict:
 
 
 def coupling(bg, lm, aggressor: dict, victim: str, guards: dict, t_r_ps: float,
-             reach_h: float, sample_mm: float) -> dict | None:
+             reach_h: float, sample_mm: float, blind: dict | None = None) -> dict | None:
     """Noise on `victim` as a share of the aggressor's swing, by check_si rule
     6's formulas, walked along the victim so a poured output counts as well as
     a routed one. `aggressor` and `guards` are {layer: shape}; where a guard
-    (a ground or supply pour) lies between the two, nothing couples."""
+    (a ground or supply pour) lies between the two, nothing couples. `blind`
+    collects victim -> mm in reach with no plane to solve against; those count
+    as if the stackup's neighbour were poured, which is the least it can be."""
     acc = None
     for vt in bg.tracks_of(victim):
         shape = aggressor.get(vt.layer)
         if shape is None or vt.length <= 0:
             continue
-        reach = reach_h * lm.height(vt.layer) + vt.width / 2.0
-        if shape.distance(vt.shape) > reach:
+        far = max(lm.height(vt.layer, p) for p, _ in lm.over(vt.shape, vt.layer))
+        if shape.distance(vt.shape) > reach_h * far + vt.width / 2.0:
             continue
         guard = guards.get(vt.layer)
-        speed = 1.0 / lm.line(vt.layer, vt.width)["tpd_ps_mm"]
+        speed = lm.coupling_speed(vt)
         n = max(1, int(vt.length / sample_mm))
         dx = vt.length / n
         for i in range(n):
             pt = vt.shape.interpolate((i + 0.5) * dx)
+            planes = lm.window(vt.layer, pt.x, pt.y)[:2] if lm.planar else None
+            reach = reach_h * lm.height(vt.layer, planes) + vt.width / 2.0
             dist = shape.distance(pt)
             gap = dist - vt.width / 2.0
             if gap <= 0 or dist > reach:
@@ -190,9 +194,14 @@ def coupling(bg, lm, aggressor: dict, victim: str, guards: dict, t_r_ps: float,
             if guard is not None and guard.intersects(
                     LineString([pt, nearest_points(shape, pt)[0]])):
                 continue
-            c = lm.coupled(vt.layer, vt.width, gap)
+            c = lm.coupled(vt.layer, vt.width, gap, planes)
             if c is None:
-                continue
+                if blind is not None:
+                    blind[victim] = blind.get(victim, 0.0) + dx
+                # a floor: with the stackup's own plane poured, less couples
+                c = lm.coupled(vt.layer, vt.width, gap) if planes and not any(planes) else None
+                if c is None:
+                    continue
             if acc is None:
                 acc = {"kb": 0.0, "kf": 0.0, "kb_max": 0.0, "mm": 0.0,
                        "gap": gap, "layer": vt.layer, "pos": (pt.x, pt.y),
