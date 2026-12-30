@@ -68,6 +68,10 @@ with the repo venv python (`.venv/bin/python` on Linux,
      Once there is a netlist add `--netlist <root>.net --constraints
      constraints.json`: a clamp it flags is fixed before the schematic is
      shown.
+   - **What the checks were told to skip** - the list from
+     `scripts/ignored_list.py --pro <board>.kicad_pro`: each rule this
+     board switches off with its reason, each excluded violation, and each
+     part with no name on the silkscreen. Say "none" when it lists none.
    - **What it costs** - the quote rows for the likely quantities, with the
      `disclaimer` verbatim in substance: these are ESTIMATES and live JLC
      prices have run higher; the cart is the only real quote. Give the
