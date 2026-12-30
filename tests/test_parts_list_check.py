@@ -232,3 +232,84 @@ def test_a_wrong_value_on_a_resistor_is_still_flagged(tmp_path, live, capsys,
     rc, rep = run(tmp_path, "Comment,Designator,Footprint,LCSC Part #\n"
                             "120R,R1,R_0603_1608Metric,C22775\n", None, capsys)
     assert rc == 1 and kinds(rep) == {("mismatch", "R1")}
+
+
+def netfile(tmp_path, clamp):
+    """J2 pin 1, U2 FORCE+ and a clamp D4 on one net; U2 SDO on another."""
+    def comp(ref, value):
+        return (f'(comp (ref "{ref}") (value "{value}") '
+                f'(footprint "aiee:X") (fields))')
+
+    def node(ref, pin, fn=""):
+        f = f' (pinfunction "{fn}")' if fn else ""
+        return f'(node (ref "{ref}") (pin "{pin}"){f} (pintype "passive"))'
+    comps = [comp("J2", "RTD"), comp("U2", "MAX31865ATP+T")]
+    nodes = [node("J2", "1"), node("U2", "5", "FORCE+_5")]
+    if clamp:
+        comps.append(comp("D4", clamp))
+        nodes.append(node("D4", "1", "IO1_1"))
+    p = tmp_path / "board.net"
+    p.write_text(
+        '(export (version "E") (components ' + " ".join(comps) + ") (nets "
+        '(net (code "1") (name "/RTD_F+") ' + " ".join(nodes) + ") "
+        '(net (code "2") (name "/SDO") '
+        + node("U2", "14", "SDO_14") + ")))\n", encoding="utf-8")
+    return p
+
+
+def test_a_5v_clamp_on_a_45v_pin_is_flagged_at_a_24v_supply(tmp_path):
+    found, info = plc.clamp_findings(netfile(tmp_path, "TPD4E05U06"), 24.0)
+    assert [(f["kind"], f["refs"]) for f in found] == [
+        ("clamp_under_supply", ["D4"])]
+    assert "5.5 V" in found[0]["why"] and "45 V" in found[0]["why"]
+    assert info["supply_v"] == 24.0 and info["judged"] == ["D4 on /RTD_F+"]
+    # under the clamp's own standoff the supply can't go through it
+    assert plc.clamp_findings(netfile(tmp_path, "TPD4E05U06"), 5.0)[0] == []
+
+
+def test_a_33v_clamp_that_stays_under_the_pin_is_not_flagged(tmp_path):
+    found, info = plc.clamp_findings(netfile(tmp_path, "TVS3301DRBR"), 30.0)
+    assert found == [] and info["judged"] == ["D4 on /RTD_F+"]
+
+
+def test_a_clamp_is_not_judged_without_the_supply(tmp_path):
+    found, _ = plc.clamp_findings(netfile(tmp_path, "TPD4E05U06"), None)
+    assert [f["kind"] for f in found] == ["clamp_not_judged"]
+    assert "--supply-v" in found[0]["why"]
+
+
+def test_a_clamp_that_lets_more_through_than_the_pin_takes(tmp_path):
+    tab = tmp_path / "t.yaml"
+    tab.write_text(
+        "inputs:\n- match: '^MAX31865'\n  pins: '^FORCE'\n"
+        "  protected_v: 45\nclamps:\n- match: '^BIGTVS'\n  vrwm: 48\n"
+        "  vclamp_max: 77\n", encoding="utf-8")
+    found, _ = plc.clamp_findings(netfile(tmp_path, "BIGTVS"), 24.0, tab)
+    assert [f["kind"] for f in found] == ["clamp_over_pin"]
+
+
+def test_no_clamp_or_an_unknown_part_is_nothing_to_judge(tmp_path):
+    assert plc.clamp_findings(netfile(tmp_path, ""), 24.0) == (
+        [], {"judged": [], "supply_v": 24.0})
+    found, info = plc.clamp_findings(netfile(tmp_path, "SMAJ33CA"), 24.0)
+    assert found == [] and info["judged"] == []
+
+
+def test_the_supply_is_the_highest_voltage_in_the_constraints(tmp_path):
+    c = tmp_path / "constraints.json"
+    c.write_text(json.dumps({"voltages": [{"voltage": 3.3},
+                                          {"voltage": 30}]}))
+    assert plc.supply_from(c) == 30.0
+    c.write_text("{}")
+    assert plc.supply_from(c) is None
+
+
+def test_the_clamp_finding_reaches_the_report(tmp_path, live, capsys):
+    lst = tmp_path / "list.csv"
+    lst.write_text(FINAL, encoding="utf-8")
+    net = netfile(tmp_path, "TPD4E05U06")
+    rc = plc.main([str(lst), "--boards", "5", "--json", "--netlist",
+                   str(net), "--supply-v", "24"])
+    rep = json.loads(capsys.readouterr().out)
+    assert rc == 1 and ("clamp_under_supply", "D4") in kinds(rep)
+    assert rep["clamps"]["judged"] == ["D4 on /RTD_F+"]

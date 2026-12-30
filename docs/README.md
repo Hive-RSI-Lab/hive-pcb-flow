@@ -79,7 +79,11 @@ page covers how an agent runs it inside the Hive.
   can sell of each part today (the listed stock can be higher) and compares
   each part's pin pitch with the footprint the schematic gives it. For a
   part JLC can't supply it prints what to offer, hand soldering first when
-  the package allows. Say "in stock" only when it exits 0.
+  the package allows. Add `--netlist FILE.net --constraints
+  constraints.json` (or `--supply-v 24`) and it also flags a clamp on a
+  connector line that conducts below the board's supply where the pin
+  behind it is protected to more (reference/protected_inputs.yaml). Say
+  "in stock" only when it exits 0.
   Before there is a design, a CSV with the columns
   `Comment,Designator,Footprint,LCSC Part #` is enough. Add the board,
   assembly, shipping and tax with `--extra "Shipping=50"` (an estimate) or

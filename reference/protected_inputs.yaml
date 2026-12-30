@@ -1,0 +1,34 @@
+# protected_inputs.yaml - IC inputs that survive a wiring fault on their own,
+# and the clamps people hang on them, for parts_list_check.py's clamp rule.
+#
+# A pin rated to take +-45 V needs no 5 V clamp. A clamp whose standoff is
+# under the supply on the next terminal starts to conduct when that supply
+# is wired to the pin by mistake, and the fault the pin would have survived
+# goes through the clamp instead (a PT100 input board, 2026-12: a 5 V array
+# on MAX31865 inputs beside a 24 V terminal).
+#
+# inputs:
+#   match        regex on the part's Value / MPN (case-insensitive)
+#   pins         regex on the pin's name; without it, no pin is covered
+#   protected_v  V: the fault voltage, either way, the sheet says the pin is
+#                protected to
+# clamps:
+#   match        regex on the part's Value / MPN (case-insensitive)
+#   vrwm         V: reverse standoff; above it the clamp may conduct
+#   vclamp_max   V: the most the line reaches at the rated surge, when the
+#                sheet gives a maximum
+# source: the maker's datasheet, document number and revision, and where on
+# it the number is. A part with no row is not judged, never guessed.
+inputs:
+  - match: '^MAX31865'
+    pins: '^(FORCE\+|FORCE2|FORCE-|RTDIN\+|RTDIN-)'
+    protected_v: 45
+    source: Maxim MAX31865 datasheet 19-6478 Rev 3 (7/15), Pin Description, FORCE+ FORCE2 RTDIN+ RTDIN- FORCE- each "Protected to ±45V"
+clamps:
+  - match: '^TPD4E05U06'
+    vrwm: 5.5
+    source: TI TPD4E05U06 datasheet SLVSBO7O (Aug 2024), Electrical Characteristics, VRWM reverse stand-off voltage 5.5 V max
+  - match: '^TVS3301'
+    vrwm: 33
+    vclamp_max: 43.2
+    source: TI TVS3301 datasheet SLVSEG2B (Sep 2022), 8.4 VRWM ±33 V; 8.6 VCLAMP 42.5 V max at Ipp 27 °C, 43.2 V max at 21 A 125 °C
