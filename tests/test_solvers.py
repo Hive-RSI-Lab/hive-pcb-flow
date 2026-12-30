@@ -290,6 +290,60 @@ def test_missing_tool_and_bad_override(tmp_path, monkeypatch):
         solvers.toolchain_root()
 
 
+def _no_tree(tmp_path, monkeypatch, on_path=True) -> Path:
+    """A machine with no tree; its PATH has an ngspice of its own, or nothing."""
+    for var in solvers.ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(solvers, "SEARCH", [])
+    monkeypatch.setenv("HIVE_TOOL_VERSIONS", str(tmp_path / "none"))
+    monkeypatch.setenv("HWDE_SOLVER_FRONTS", "")
+    d = tmp_path / "bin"
+    d.mkdir()
+    exe = d / "ngspice"
+    if on_path:
+        exe.write_text('#!/bin/sh\necho "** ngspice-42 : $SPICE_SCRIPTS"\n')
+        exe.chmod(0o755)
+    monkeypatch.setenv("PATH", str(d))
+    monkeypatch.delenv("SPICE_SCRIPTS", raising=False)
+    return exe
+
+
+def test_with_no_tree_ngspice_is_the_one_on_path(tmp_path, monkeypatch):
+    exe = _no_tree(tmp_path, monkeypatch)
+    assert solvers.tool_path("ngspice") == exe
+    argv, env = solvers.command("ngspice", ["-b", "x.cir"])
+    assert argv == [str(exe), "-b", "x.cir"]
+    assert "SPICE_SCRIPTS" not in env and "SPICE_LIB_DIR" not in env    # it has its own
+    assert solvers.version("ngspice") == "42"
+    p = solvers.probe()
+    assert p["toolchain"] is None
+    assert {k for k, v in p["tools"].items() if v["version"]} == {"ngspice"}
+    (tmp_path / "bin/xyce").symlink_to(exe)         # no other tool is taken from PATH
+    (tmp_path / "bin/Xyce").symlink_to(exe)
+    assert solvers.tool_path("xyce") is None
+    with pytest.raises(solvers.SolverError, match="no IIC-OSIC-TOOLS tree"):
+        solvers.command("xyce", [])
+
+
+def test_with_no_tree_and_no_ngspice_it_is_missing(tmp_path, monkeypatch):
+    _no_tree(tmp_path, monkeypatch, on_path=False)
+    assert solvers.tool_path("ngspice") is None
+    with pytest.raises(solvers.SolverError, match="no IIC-OSIC-TOOLS tree"):
+        solvers.command("ngspice", [])
+
+
+def test_a_tree_without_ngspice_does_not_borrow_the_one_on_path(tmp_path, monkeypatch):
+    _no_tree(tmp_path, monkeypatch)
+    t = _fake_tree(tmp_path)
+    assert solvers.tool_path("ngspice", t) is None      # named by the caller
+    monkeypatch.setattr(solvers, "SEARCH", [str(t)])    # found
+    assert solvers.tool_path("ngspice") is None
+    monkeypatch.setenv(solvers.ENV_VARS[0], str(t))     # named in the environment
+    assert solvers.tool_path("ngspice") is None
+    with pytest.raises(solvers.SolverError, match="ngspice not in"):
+        solvers.command("ngspice", [])
+
+
 def test_validate_reports_missing_not_failed(tmp_path, monkeypatch):
     monkeypatch.setenv("HWDE_EDA_TOOLCHAIN", str(_fake_tree(tmp_path)))
     res = sim_solve.validate({"palace_cavity", "fasthenry_bar"})

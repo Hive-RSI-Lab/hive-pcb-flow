@@ -1,8 +1,9 @@
 name: hwde-tools
 description: >-
-  What the Hive's tools folder gives a check: KiCad's AppImage, freerouting and uv, at the
-  same layout under $HIVE_TOOLS, so bin/hwde finds them as it does /hive/tools. Bump a
-  version here with the tools folder's. The job sets HIVE_TOOLS.
+  What the Hive's tools folder gives a check: KiCad's AppImage, freerouting,
+  KiCadRoutingTools and uv, at the same layout under $HIVE_TOOLS, so bin/hwde finds them
+  as it does /hive/tools. Bump a version here with the tools folder's; KiCadRoutingTools'
+  is in bin/tools.py. ngspice and xprop are Ubuntu's. The job sets HIVE_TOOLS.
 runs:
   using: composite
   steps:
@@ -26,12 +27,13 @@ runs:
     # apt-get update only warns when a mirror fetch fails, so the same error
     # came back on #1840's run 48635759141 with the update in place: retry the
     # pair three times, and make update fail on any fetch error.
-    - name: xvfb
+    # x11-utils is xprop.
+    - name: xvfb, poppler, ngspice and xprop
       shell: bash
       run: |
         for i in 1 2 3; do
           sudo apt-get update -o APT::Update::Error-Mode=any -o Acquire::Retries=3 \
-            && sudo apt-get install -y xvfb poppler-utils && exit 0
+            && sudo apt-get install -y xvfb poppler-utils ngspice x11-utils && exit 0
           echo "apt attempt $i failed; retrying in 15 s"
           sleep 15
         done
@@ -58,8 +60,11 @@ runs:
         jar="$HIVE_TOOLS/freerouting/freerouting-$FREEROUTING_VERSION.jar"
         curl -fsSL --retry 3 -o "$jar" "https://github.com/freerouting/freerouting/releases/download/v$FREEROUTING_VERSION/freerouting-$FREEROUTING_VERSION.jar"
         echo "$FREEROUTING_SHA256  $jar" | sha256sum -c -
-    # Fails the job unless bin/hwde found KiCad and freerouting, so the suite can't go
-    # green by skipping what needs them.
+    - name: KiCadRoutingTools
+      shell: bash
+      run: python3 bin/tools.py --only krt "$HIVE_TOOLS"
+    # Fails the job unless every tool above is found, so the suite can't go green by
+    # skipping what needs one.
     - name: bin/hwde finds its tools
       shell: bash
       run: |
@@ -67,5 +72,7 @@ runs:
         grep -q "^export HWDE_KICAD_CLI=" "$RUNNER_TEMP/env.sh"
         grep -q "^export HWDE_FREEROUTING_JAR=" "$RUNNER_TEMP/env.sh"
         grep -q "^export KICAD_SYMBOL_DIR=" "$RUNNER_TEMP/env.sh"
+        grep -q "^export HWDE_KRT_DIR=" "$RUNNER_TEMP/env.sh"
+        command -v ngspice xprop
         . "$RUNNER_TEMP/env.sh"
         "$HWDE_KICAD_CLI" version | grep -x "$KICAD_VERSION"
