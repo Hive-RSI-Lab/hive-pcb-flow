@@ -2863,8 +2863,10 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
         """Join what the one-by-one passes left open by taking this pass's
         own routes near it out and laying them all again in another order.
         An order is kept only when fewer connections stay open than before;
-        the connections it lost go first in the next one. Routes that ripped
-        board copper stay: their rip is already booked."""
+        the connections it lost go first in the next one. A connection with no
+        path even while all those routes are out has none in any order, so it
+        is left out of them. Routes that ripped board copper stay: their rip is
+        already booked."""
         def late():
             return until is not None and time.monotonic() >= until
 
@@ -2898,8 +2900,28 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
                 before = obs.added
                 was = {m: dict(todo[m]) for m in [n, *opens, *vic]}
                 base = [it for it in before if it.conn not in vic]
-                order = [n] + sorted(opens + vic)
+
+                def alone(m, base=base):
+                    obs.added = list(base)
+                    return not late() and bool(search(todo[m])[0])
+
+                near = len(opens) + 1
+                hope = alone(n)
+                opens = [m for m in opens if alone(m)] if hope else []
+                for m in was:           # a search writes in its job
+                    todo[m].clear()
+                    todo[m].update(was[m])
+                if not hope:
+                    obs.added = before
+                    if log:
+                        log(f"repair {todo[n]['net']}: no path with "
+                            f"{len(vic)} routes lifted")
+                    continue
+                order, tried = [n] + sorted(opens + vic), []
                 for _ in range(REPAIR_ORDERS):
+                    if order in tried:
+                        break           # it would only lose the same ones
+                    tried.append(order)
                     obs.added = list(base)
                     lost = []
                     for m in order:
@@ -2932,8 +2954,9 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
                         todo[m].clear()
                         todo[m].update(had)
                 if log:
+                    after = near - len(opens) - 1 + len(lost)
                     log(f"repair {todo[n]['net']}: {len(vic)} routes lifted, "
-                        f"{len(opens) + 1} open before, {len(lost)} after")
+                        f"{near} open before, {after} after")
 
     queue = list(range(len(todo)))
     ripped_once: set[int] = set()
