@@ -7,10 +7,10 @@
 
 check_si's crosstalk is Bogatin's closed form of a step on a matched line. This
 simulates what is actually there. Both nets' pad-to-pad paths come off the
-board; wherever the aggressor runs beside the victim on one layer, the coupled
-section's 2x2 L, C is solved on the board's stackup (lib/impedance.lc_microstrip
-/ lc_stripline, the same grid as the estimate) and joined to the rest of each
-path by T lines. Terminals are the real ones:
+board; wherever the aggressor runs beside the victim, on its layer or on another with
+no plane between, the coupled section's 2x2 L, C is solved on the board's stackup
+(lib/impedance.lc_microstrip / lc_stripline / lc_layers, the same grid as the
+estimate) and joined to the rest of each path by T lines. Terminals are the real ones:
 
   driver      R_drv (si.nets[net].driver_ohm, default 20) + any series R on that
               pad's end; on the aggressor a linear ramp behind them.
@@ -49,9 +49,8 @@ an orientation that still ran away is named in `sim_failed` and the pair is
 judged on the rest. With none left there are no peaks, it is never over
 budget, and the CLI exits 2.
 
-Not modelled: drivers' IBIS (#486), a coupled victim on another layer
-(broadside), third conductors in the cross-section, loss above DC. Exit 0 clean,
-1 over budget at a receiver, 2 cannot run.
+Not modelled: drivers' IBIS (#486), third conductors in the cross-section, loss
+above DC. Exit 0 clean, 1 over budget at a receiver, 2 cannot run.
 """
 from __future__ import annotations
 
@@ -134,6 +133,10 @@ class NetPath:
                 best = (p.s0 + at, d, check_si._heading(p.line, at), p.track.width)
         return best
 
+    def point(self, s):
+        p = next((p for p in self.pieces if s <= p.s1), self.pieces[-1])
+        return p.line.interpolate(s - p.s0)
+
     def s_of(self, xy) -> float:
         best, sb = None, 0.0
         pt = Point(xy)
@@ -163,18 +166,60 @@ class NetPath:
 
 
 def section_lc(lm, layer, w1, w2, gap) -> dict:
-    g = lm._geom(layer)
-    if g[0] == "ms":
-        return impedance.lc_microstrip(w1, w2, gap, g[1], g[2], g[3])
-    return impedance.lc_stripline(w1, w2, gap, g[1], g[2], g[3], g[4], g[5])
+    key = ("lc", layer, round(w1, 4), round(w2, 4), round(gap, 4))
+    if key not in lm._cache:
+        g = lm._geom(layer)
+        lm._cache[key] = impedance.lc_microstrip(w1, w2, gap, *g[1:4]) if g[0] == "ms" \
+            else impedance.lc_stripline(w1, w2, gap, *g[1:6])
+    return lm._cache[key]
+
+
+def _beside(lm, track, pt, ha, pv: NetPath, h) -> dict | None:
+    """The victim abreast of one point of the aggressor: {v, gap, victim_layer,
+    wv, lc}, the strongest where it is there on more than one layer."""
+    layer, wa = track.layer, track.width
+    above, below, seen = lm.window(layer, pt.x, pt.y) if lm.planar else (None, None, [])
+    best, kb_best = None, -1.0
+    for vlayer in [layer] + seen:
+        f = pv.project(pt, vlayer)
+        if f is None:
+            continue
+        sv, dist, hv, wv = f
+        if sv <= 1e-6 or sv >= pv.length - 1e-6:
+            continue   # past the victim's end: its foot isn't abreast
+        gap = dist - (wa + wv) / 2.0
+        dang = abs((math.degrees(ha - hv) + 90.0) % 180.0 - 90.0)
+        reach = check_si.CROSSTALK_GAP_H * h if vlayer == layer \
+            else lm.cross_reach(layer, above, below)
+        if gap > reach + wa or dang > check_si.PARALLEL_DEG:
+            continue
+        if vlayer == layer:
+            if gap <= 0:
+                continue
+            gap = max(check_si.GAP_BIN_MM,
+                      round(gap / check_si.GAP_BIN_MM) * check_si.GAP_BIN_MM)
+            lc = section_lc(lm, layer, wa, wv, gap)
+        else:
+            foot = pv.point(sv)
+            if lm.screened(layer, vlayer, foot.x, foot.y):
+                continue
+            lc = lm.cross_lc(layer, vlayer, above, below, wa, wv, dist)
+            if lc is None:
+                continue
+        kb = impedance.coupling_lc(lc)["kb"]
+        if kb > kb_best:
+            best, kb_best = {"v": sv, "gap": gap, "victim_layer": vlayer, "wv": wv,
+                             "lc": lc}, kb
+    return best
 
 
 def coupled_sections(lm, pa: NetPath, pv: NetPath, t_r_s: float,
                      sample=check_si.SAMPLE_MM) -> list[dict]:
-    """Runs of pa beside pv as sections {a0, a1, v0, v1, layer, wa, wv, gap, lc}.
-    Same test as check_si.crosstalk: same layer, within 6 h, within 30 deg; a
-    sample's gap goes on check_si's grid so the section's L, C is the solve the
-    estimate used."""
+    """Runs of pa beside pv as sections {a0, a1, v0, v1, layer, victim_layer,
+    wa, wv, gap, lc}. Same test as check_si.crosstalk: on one layer or on two
+    that see each other, within 6 h, within 30 deg; a sample's gap goes on
+    check_si's grid so the section's L, C is the solve the estimate used. Where
+    the victim has copper on both layers the one that couples more is taken."""
     samples = []
     for p in pa.pieces:
         n = max(1, int(p.track.length / sample))
@@ -183,34 +228,24 @@ def coupled_sections(lm, pa: NetPath, pv: NetPath, t_r_s: float,
         for i in range(n):
             d = (i + 0.5) * dx
             pt = p.line.interpolate(d)
-            f = pv.project(pt, p.track.layer)
-            if f is None:
-                continue
-            sv, dist, hv, wv = f
-            if sv <= 1e-6 or sv >= pv.length - 1e-6:
-                continue   # past the victim's end: its foot isn't abreast
-            gap = dist - (p.track.width + wv) / 2.0
             ha = check_si._heading(p.line, d)
-            dang = abs((math.degrees(ha - hv) + 90.0) % 180.0 - 90.0)
-            if gap <= 0 or gap > check_si.CROSSTALK_GAP_H * h + p.track.width \
-                    or dang > check_si.PARALLEL_DEG:
-                continue
-            samples.append({"a": p.s0 + d, "v": sv, "dx": dx, "gap": gap,
-                            "layer": p.track.layer, "wa": p.track.width, "wv": wv})
+            got = _beside(lm, p.track, pt, ha, pv, h)
+            if got:
+                samples.append({"a": p.s0 + d, "dx": dx, "layer": p.track.layer,
+                                "wa": p.track.width, **got})
     secs: list[dict] = []
     for s in samples:
-        bin_gap = max(check_si.GAP_BIN_MM,
-                      round(s["gap"] / check_si.GAP_BIN_MM) * check_si.GAP_BIN_MM)
         cur = secs[-1] if secs else None
-        joined = cur and s["a"] - s["dx"] / 2 - cur["a1"] < 1e-6 and cur["layer"] == s["layer"]
-        if joined and cur["gap"] == bin_gap and cur["wa"] == s["wa"] and cur["wv"] == s["wv"]:
+        joined = cur and s["a"] - s["dx"] / 2 - cur["a1"] < 1e-6 \
+            and cur["layer"] == s["layer"] and cur["victim_layer"] == s["victim_layer"]
+        if joined and cur["lc"] == s["lc"] and cur["wa"] == s["wa"] and cur["wv"] == s["wv"]:
             cur["a1"], cur["v1"] = s["a"] + s["dx"] / 2, s["v"]
             cur["n"] += 1
             continue
         secs.append({"a0": s["a"] - s["dx"] / 2, "a1": s["a"] + s["dx"] / 2, "v0": s["v"],
-                     "v1": s["v"], "layer": s["layer"], "wa": s["wa"], "wv": s["wv"],
-                     "gap": bin_gap, "n": 1, "after": bool(joined),
-                     "lc": section_lc(lm, s["layer"], s["wa"], s["wv"], bin_gap)})
+                     "v1": s["v"], "layer": s["layer"], "victim_layer": s["victim_layer"],
+                     "wa": s["wa"], "wv": s["wv"], "gap": s["gap"], "n": 1,
+                     "after": bool(joined), "lc": s["lc"]})
     v_mm_s = min((1.0 / lm.line(s["layer"], s["wa"])["tpd_ps_mm"] for s in samples),
                  default=0.0) * 1e12
     l_min = v_mm_s * t_r_s / SECTION_STEPS
@@ -484,11 +519,11 @@ def build_deck(bg, lm, pa, pv, secs, a_driver, v_driver, spec_a, spec_v, swing, 
     an = _line_nodes(deck, "a", pa, a_iv, a_marks, min_td)
     vn = _line_nodes(deck, "v", pv, v_iv, v_marks, min_td)
     for s in kept:
-        t = lm.st.copper_thickness.get(s["layer"], 0.035)
+        ta, tv = (lm.st.copper_thickness.get(s[k], 0.035) for k in ("layer", "victim_layer"))
         deck.coupled(an["nodes"][an["snap"](s["a0"])], vn["nodes"][vn["snap"](s["v0"])],
                      an["nodes"][an["snap"](s["a1"])], vn["nodes"][vn["snap"](s["v1"])],
                      s["lc"], s["model_mm"] * 1e-3,
-                     (cl.copper_r(s["wa"], t), cl.copper_r(s["wv"], t)))
+                     (cl.copper_r(s["wa"], ta), cl.copper_r(s["wv"], tv)))
     src = {"v": swing, "t0": 0.1e-9, "t_r": t_r_s}
     a_near, a_far = (an["nodes"][an["snap"](0.0)], an["nodes"][an["snap"](pa.length)])
     v_near, v_far = (vn["nodes"][vn["snap"](0.0)], vn["nodes"][vn["snap"](pv.length)])
@@ -583,7 +618,8 @@ def simulate_pair(bg, lm, aggressor, victim, specs=None, si=None, power_nets=fro
                         "length_mm": checklib.rnd(pv.length, 2),
                         "off_path_mm": checklib.rnd(pv.off_path_mm, 1)},
         "driver_assumed": {aggressor: drv_a is None, victim: drv_v is None},
-        "sections": [{"layer": s["layer"], "length_mm": checklib.rnd(s["a1"] - s["a0"], 2),
+        "sections": [{"layer": s["layer"], "victim_layer": s["victim_layer"],
+                      "length_mm": checklib.rnd(s["a1"] - s["a0"], 2),
                       "gap_mm": checklib.rnd(s["gap"], 3), "dropped": s["dropped"]} for s in secs],
         "coupled_mm": checklib.rnd(sum(s["a1"] - s["a0"] for s in kept), 2),
         "budget_mv": checklib.rnd(1000 * budget, 1),

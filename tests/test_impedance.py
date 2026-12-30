@@ -134,3 +134,72 @@ def test_stripline_sides_puts_the_trace_on_the_core():
     a, b = (0.2, 4.1, "prepreg"), (0.5, 4.3, "")
     assert imp.stripline_sides(a, b) == ((0.5, 4.3), (0.2, 4.1))
     assert imp.stripline_sides(b, a) == ((0.5, 4.3), (0.2, 4.1))
+
+
+# ------------------------------------------------ two lines on two layers
+
+def _modes(lc):
+    c, el = lc["C"], lc["L"]
+    return (math.sqrt((el[0][0] + el[0][1]) / (c[0][0] + c[0][1])),
+            math.sqrt((el[0][0] - el[0][1]) / (c[0][0] - c[0][1])))
+
+
+def _cohn_broadside(w, b, s, er):
+    """S. B. Cohn, "Characteristic Impedances of Broadside-Coupled Strip
+    Transmission Lines", IRE Trans. MTT-8, 1960: strips of no thickness, w wide
+    and s apart, midway between planes b apart. (Zeven, Zodd)."""
+    from scipy.optimize import brentq
+    from scipy.special import ellipk
+
+    def f(k):
+        r = math.sqrt((k * b / s - 1) / (b / (s * k) - 1))
+        return 2 / math.pi * (math.atanh(r) - s / b * math.atanh(r / k)) - w / b
+    k = brentq(f, s / b + 1e-9, 1 - 1e-12)
+    return (60 * math.pi / math.sqrt(er) * ellipk(1 - k * k) / ellipk(k * k),
+            293.9 * s / b / math.sqrt(er) / math.atanh(k))
+
+
+@pytest.mark.parametrize("b, s, w", [(1.0, 0.2, 0.3), (1.0, 0.4, 0.5), (0.8, 0.1, 0.12)])
+def test_broadside_lines_against_cohn(b, s, w):
+    t = 0.0005
+    lc = imp.lc_layers(w, (b - s) / 2 - t, w, (b + s) / 2, 0.0, t, t, ((0.0, b, 4.0),), b)
+    ze, zo = _modes(lc)
+    want_e, want_o = _cohn_broadside(w, b, s, 4.0)
+    assert ze == pytest.approx(want_e, rel=0.003)
+    assert zo == pytest.approx(want_o, rel=0.012)
+
+
+def test_broadside_odd_mode_is_a_line_over_the_midplane():
+    """In the odd mode the midplane is a ground, so each strip is the ordinary
+    stripline between its plane and that one."""
+    b, s, w, t = 1.0, 0.3, 0.25, 0.018
+    lc = imp.lc_layers(w, (b - s) / 2 - t, w, (b + s) / 2, 0.0, t, t, ((0.0, b, 4.2),), b)
+    one = imp.field_stripline(w, (b - s) / 2 - t, s / 2 + t, t, 4.2, 4.2)["z0"]
+    assert _modes(lc)[1] == pytest.approx(one, rel=0.01)
+
+
+def test_layer_coupling_falls_with_offset_and_is_reciprocal():
+    slabs = ((0.0, 0.2, 4.2), (0.2, 0.4, 4.4))
+    kb = []
+    for off in (0.0, 0.2, 0.5, 1.0, 2.0):
+        a = imp.lc_layers(0.2, 0.2, 0.15, 0.4, off, 0.018, 0.035, slabs, None)
+        b = imp.lc_layers(0.15, 0.4, 0.2, 0.2, off, 0.035, 0.018, slabs, None)
+        assert a["C"][0][1] == pytest.approx(b["C"][0][1], rel=1e-3)
+        assert a["L"][0][0] == pytest.approx(b["L"][1][1], rel=1e-3)
+        kb.append(imp.coupling_lc(a)["kb"])
+    assert kb == sorted(kb, reverse=True) and kb[-1] < 0.05 * kb[0]
+
+
+@pytest.mark.parametrize("res", [
+    lambda: imp.field_microstrip(0.2, 0.2, 0.035, 4.2, 0.2, even=True),
+    lambda: imp.field_stripline(0.2, 0.3, 0.2, 0.018, 4.2, 4.4, 0.2, even=True)])
+def test_unlike_line_coefficients_reduce_to_the_equal_ones(res):
+    res = res()
+    a, b = imp.coupling(res), imp.coupling_lc(imp.lc_from_modes(res))
+    assert b["kb"] == pytest.approx(a["kb"], rel=1e-9)
+    assert b["kf"] == pytest.approx(a["kf"], rel=1e-6, abs=1e-9)
+
+
+def test_touching_layers_are_refused():
+    with pytest.raises(ValueError):
+        imp.lc_layers(0.2, 0.2, 0.2, 0.21, 0.0, 0.035, 0.035, ((0.0, 0.4, 4.2),), None)
