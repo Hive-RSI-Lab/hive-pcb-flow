@@ -1,0 +1,91 @@
+name: slow
+# bin/hwde test-slow: the tests ci.yml's per-PR suite leaves out as slow (tests/conftest.py
+# SLOW). Daily, in parts side by side: with nothing running them, a PR that changed what they
+# expect left them red on main until somebody happened to run them (#1290, #1921, #2445,
+# #2506). A scheduled failure opens an issue, or adds to the open one. A PR runs them only when
+# it changes this job.
+on:
+  schedule:
+    - cron: "43 8 * * *"
+  pull_request:
+    paths:
+      - .github/workflows/slow.yml
+      - .github/report-failure.sh
+  workflow_dispatch:
+concurrency:
+  group: slow-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+jobs:
+  # For more or fewer parts, change the list: nothing else counts them.
+  part:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      parts: ${{ strategy.job-total }}
+    env:
+      HIVE_TOOLS: ${{ github.workspace }}/../tools
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hwde-tools
+      - name: this part of the slow tests (bin/hwde test-slow --shard)
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/part"
+          bin/hwde test-slow -rfEXs --shard ${{ matrix.part }}/${{ strategy.job-total }} \
+            --shard-record "$RUNNER_TEMP/part/record.json" 2>&1 | tee "$RUNNER_TEMP/part/slow.log"
+        env:
+          GIT_AUTHOR_NAME: ci
+          GIT_AUTHOR_EMAIL: ci@localhost
+          GIT_COMMITTER_NAME: ci
+          GIT_COMMITTER_EMAIL: ci@localhost
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: slow-${{ matrix.part }}
+          path: ${{ runner.temp }}/part
+          retention-days: 7
+          overwrite: true
+  # Green only when every part passed and between them they ran every slow test once.
+  slow:
+    needs: part
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: always()
+        with:
+          pattern: slow-*
+          path: parts
+      - name: every part passed
+        shell: bash
+        run: |
+          echo "parts: ${{ needs.part.result }}"
+          [ "${{ needs.part.result }}" = success ]
+      - name: the parts ran every slow test once
+        if: always()
+        shell: bash
+        run: python3 tests/_shard.py "${{ needs.part.outputs.parts }}" parts/*/record.json
+      - name: name the failing tests, and open an issue for a scheduled run
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          OPEN_ISSUE: ${{ github.event_name == 'schedule' && '1' || '0' }}
+        run: .github/report-failure.sh "slow tests" parts/*/slow.log

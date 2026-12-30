@@ -15,6 +15,7 @@
 #                         (CI runs it before the suite)
 #   pcb-flow test-slow [args] the tests test leaves out as slow (tests/conftest.py
 #                         SLOW): live toolchain, whole fixture boards
+#                         (.github/workflows/slow.yml runs them daily)
 #   pcb-flow test-em [args]   the long full-wave solves, `em` (tests/conftest.py EM),
 #                         which test-slow leaves out: over an hour on a loaded machine
 #   pcb-flow test-smoke [args] the `smoke` tests: whole flows on a live KiCad
