@@ -59,6 +59,31 @@ Scores on the pinned boards as they stand:
 core's worst net is /linein/TAP_R: 58 mm of track against a 12 mm ideal,
 with 12 vias and 87 bends.
 
+## `route_detours.py`: a long net whose short way is full
+
+route_improve runs this first (`--detour-seconds 0` leaves it out), because its
+rounds never move another net's copper. For each net check_detours reports,
+worst first:
+
+1. Take boxes round the net's pads, 4 to 14 mm wider than they are. The
+   signal and high_speed tracks wholly inside may move. Power, poured, paired,
+   matched, rule-sized, declared, kept and locked copper stays, and so does a
+   net with no shortest route to hold it to (a lone pad's antenna track).
+2. Search the net and those tracks together (route_spot's negotiated search)
+   until nothing crosses, once from this net alone and once from all the long
+   nets with a pad in the box, since the first one cleared can take the way the
+   next one needs. Then tighten: a neighbour takes its old copper back
+   where it still fits, or a shorter new route.
+3. Drop a result that makes any other net a finding, or a worse one.
+4. Read the best three with KiCad's DRC, zones refilled. One is kept only when
+   the net's finding is gone or milder, no other net has a new or worse one,
+   nothing comes unconnected, no DRC type grows and the board score rises.
+
+A net that found no way is tried again after another one has moved, and what
+is left at the end is tried on a finer grid while there is time.
+
+@@TABLE@@
+
 ## `route_improve.py`: the rounds, and when they stop
 
 Each round:

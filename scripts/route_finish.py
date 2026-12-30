@@ -744,6 +744,9 @@ class Obstacles:
         self._spoke_tree = None
         self._spoke_live: dict = {}  # index into _spoke_pads -> live spokes
         self._net_cu: dict = {}      # (net, layer) -> its copper (_net_copper)
+        # build_grid's pour and outline masks, kept when this is a dict: for
+        # a caller that builds every net's grid on one window (route_spot)
+        self.cells: dict | None = None
         cu = frozenset(bg.copper_layers)
         items: list[Item] = []
         for t in bg.tracks_of():
@@ -1519,6 +1522,16 @@ def build_grid(obs: Obstacles, rules: Rules, net: str, side_a: dict,
     obs.pair_soft = {}
     vh = via_drill / 2 + rules.hole_clearance + rules.margin
 
+    def inside(tag, shape):
+        # the grid points in a pour or the board: the same for every net
+        key = (tag, x0, y0, g, nx, ny)
+        m = (obs.cells or {}).get(key)
+        if m is None:
+            m = shapely.contains_xy(shape(), X, Y)
+            if obs.cells is not None:
+                obs.cells[key] = m
+        return m
+
     def track_mask(it, on):
         # a pair or courtyard rule may hold it closer to some cells (#682);
         # a track meets a courtyard where any of it does, so a cell this
@@ -1609,7 +1622,7 @@ def build_grid(obs: Obstacles, rules: Rules, net: str, side_a: dict,
             if m:
                 vblk[m[0]] |= m[1]
             continue
-        cost[layers.index(layer)][shapely.contains_xy(poly, X, Y)] *= pour_cost
+        cost[layers.index(layer)][inside(id(poly), lambda: poly)] *= pour_cost
 
     for znet, layer, shape, zclr in obs.spokes_near(win):
         # a thermal pad's kept spokes (#1140): the zone's clearance off them
@@ -1646,10 +1659,9 @@ def build_grid(obs: Obstacles, rules: Rules, net: str, side_a: dict,
 
     outline = bg.outline
     if outline is not None and not outline.is_empty:
-        tin = shapely.contains_xy(
-            outline.buffer(-(rules.edge_clearance + w / 2 + rules.margin)), X, Y)
-        vin = shapely.contains_xy(
-            outline.buffer(-(rules.edge_clearance + vr + rules.margin)), X, Y)
+        tin, vin = (inside(("edge", d), lambda: outline.buffer(-d)) for d in (
+            rules.edge_clearance + w / 2 + rules.margin,
+            rules.edge_clearance + vr + rules.margin))
         for k in range(K):
             blk[k] |= ~tin
         vblk |= ~vin

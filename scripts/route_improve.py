@@ -3,7 +3,11 @@
 A routed, DRC-clean board can still be a poor layout (route_quality.py: long
 detours, needless vias, zig-zags). A person steering a router fixes that in
 rounds - "that one is too long, rip it and try again" - and stops when another
-round no longer helps. This is those rounds without the person:
+round no longer helps. This is those rounds without the person.
+
+First route_detours clears the nets check_detours reports: it moves the tracks
+in a long net's short way, which the rounds never do. --detour-seconds caps it
+(0 leaves it out). Then:
 
   1. Score the board (route_quality.score_board): every routed net against
      its shortest 45-degree route, rolled up per net class.
@@ -35,17 +39,18 @@ detours_ok protects every net it names (long on purpose: check_detours).
 
 Everything runs on a staged copy (route_auto's staging: the board with its
 .kicad_pro/.kicad_dru/.kicad_sch); the board is swapped in only when a
-round was kept, and never with --dry-run.
+round was kept or a long net cleared, and never with --dry-run.
 
 Contract:
   route_improve.py --pcb B.kicad_pcb [--constraints c.json]
       [--classes signal,power,high_speed] [--keep-net NET ...]
       [--batch 4] [--rounds 12] [--min-gain 0.002] [--patience 2]
-      [--below 0.9] [--grid 0.1] [--dry-run] [--work-dir DIR]
-      [--out-report r.json] [--verbose]
+      [--below 0.9] [--grid 0.1] [--detour-seconds 600] [--dry-run]
+      [--work-dir DIR] [--out-report r.json] [--verbose]
   Facts: score_before/score_after, classes_before/classes_after (per-class
   scores), rounds [{nets, kept, restored, score_before, score_after, reason}],
-  stopped (why it stopped), kept_rounds.
+  stopped (why it stopped), kept_rounds, detours (route_detours' `cleared`
+  and `left`, with the reason).
   exit 0 = ran (kept or not; the board is never worse); 2 = error (board
   untouched).
 """
@@ -65,6 +70,7 @@ import checklib  # noqa: E402
 import env  # noqa: E402
 import geom  # noqa: E402
 import kc  # noqa: E402
+import route_detours  # noqa: E402
 import routelib  # noqa: E402
 import route_quality as rq  # noqa: E402
 from checklib import CheckError  # noqa: E402
@@ -264,6 +270,9 @@ def run(argv: list[str] | None = None):
     ap.add_argument("--below", type=float, default=0.9,
                     help="only nets whose quality is under this")
     ap.add_argument("--grid", type=float, default=0.1)
+    ap.add_argument("--detour-seconds", type=float, default=600.0,
+                    help="route_detours clears long nets for this long before "
+                         "the rounds; 0 leaves it out")
     ap.add_argument("--dry-run", action="store_true",
                     help="run the rounds on the staged copy, leave the board")
     ap.add_argument("--work-dir", default=None)
@@ -292,6 +301,14 @@ def run(argv: list[str] | None = None):
     refill = bool(bg.zones_of())
     declared = check_detours.declared_nets(cons, bg.nets)
     log = (lambda s: print(s, file=sys.stderr)) if args.verbose else None
+    detours = {"tried": 0, "cleared": [], "left": []}
+    if args.detour_seconds > 0:
+        detours = route_detours.clear_staged(
+            cli, staged, cons, pro,
+            classes=[c for c in classes if c in route_detours.CLASSES],
+            keep=[*args.keep_net, *declared], seconds=args.detour_seconds,
+            parity=parity, refill=refill, log=log)
+        detours.pop("drc")
     facts = improve_staged(
         cli, staged, cons, pro, classes=classes,
         keep=[*args.keep_net, *declared],
@@ -299,12 +316,14 @@ def run(argv: list[str] | None = None):
         patience=args.patience, below=args.below, grid=args.grid,
         parity=parity, refill=refill, log=log)
     final = facts.pop("drc")
-    swapped = bool(facts["kept_rounds"]) and not args.dry_run
+    swapped = bool(facts["kept_rounds"] or detours["cleared"]) \
+        and not args.dry_run
     if swapped:
         routelib.swap_in(staged, pcb)
     payload = {"script": SCRIPT, "status": "pass", "board": str(pcb),
                "counts": final["counts"], "violations": [],
-               "facts": {**facts, "swapped": swapped, "work_dir": str(work)}}
+               "facts": {**facts, "detours": detours, "swapped": swapped,
+                         "work_dir": str(work)}}
     return payload, args.out_report
 
 
