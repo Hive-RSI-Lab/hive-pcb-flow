@@ -158,11 +158,12 @@ class NetPath:
                 mm = min(hi, b) - max(lo, a)
                 if mm <= 0:
                     continue
-                ln = self.lm.line(p.track.layer, p.track.width, planes)
+                # with no plane the stackup's own stands in: the crosstalk it
+                # gives is the least there can be (check_si.crosstalk)
+                ln = self.lm.line(p.track.layer, p.track.width, planes if any(planes) else None)
                 z = ln["z0"]
                 if z is None:
-                    raise CheckError(f"{self.net}: no reference plane by {p.track.layer} "
-                                     f"over {b - a:.1f} mm")
+                    raise CheckError(f"{self.net}: no reference plane by {p.track.layer}")
                 td = mm * ln["tpd_ps_mm"] * 1e-12
                 if out and abs(out[-1][1] - z) < 1e-6:
                     out[-1] = (out[-1][0] + mm, z, out[-1][2] + td)
@@ -221,7 +222,7 @@ def _beside(lm, track, pt, ha, pv: NetPath) -> dict | None:
                 continue
             gap = max(check_si.GAP_BIN_MM,
                       round(gap / check_si.GAP_BIN_MM) * check_si.GAP_BIN_MM)
-            lc = lm.beside_lc(layer, wa, wv, gap, (above, below))
+            lc = lm.beside_lc(layer, wa, wv, gap, (above, below) if above or below else None)
             if lc is None:
                 continue
         else:

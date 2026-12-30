@@ -766,7 +766,10 @@ def crosstalk(bg, lm: LineModel, aggressor: str, t_r_ps: float, victims_ok,
     """Victim net -> {next, fext, coupled_mm, min_gap_mm, layer, victim_layer,
     pos}. min_gap_mm is edge to edge in plan, so it is negative where one runs
     over the other. `blind` collects victim -> {mm, layers, pos} of the runs
-    that have no plane on either side to solve against."""
+    that have no plane on either side to solve against. One on the aggressor's
+    own layer still counts, as if the stackup's neighbour were poured: the real
+    coupling is higher, so what comes out is a floor. no_plane_mm says how much
+    of the run that is."""
     acc: dict = {}
 
     def wanted(net):
@@ -796,14 +799,20 @@ def crosstalk(bg, lm: LineModel, aggressor: str, t_r_ps: float, victims_ok,
                     b["mm"] += dx
 
             here: dict = {}     # victim -> [(kb, kf, gap, its layer)]
+            bare: dict = {}     # victim -> mm of this step with no plane
             if tree is not None:
                 for vnet, (gap, _, _) in beside(tree, items, pt, ha, reach, wanted,
                                                 at.width).items():
                     c = lm.coupled(layer, at.width, gap, planes)
-                    if c is not None:
-                        here.setdefault(vnet, []).append((c["kb"], c["kf"], gap, layer))
-                    else:
+                    if c is None:
                         unsolved(vnet, layer)
+                        # no plane couples more than the stackup's own would,
+                        # so that one gives a floor worth judging
+                        c = None if any(planes) else lm.coupled(layer, at.width, gap)
+                        if c is None:
+                            continue
+                        bare[vnet] = dx
+                    here.setdefault(vnet, []).append((c["kb"], c["kf"], gap, layer))
             for vlayer in seen:
                 vtree, vitems = index.get(vlayer, (None, []))
                 if vtree is None:
@@ -822,11 +831,12 @@ def crosstalk(bg, lm: LineModel, aggressor: str, t_r_ps: float, victims_ok,
                         (c["kb"], c["kf"], dist - (at.width + vt.width) / 2.0, vlayer))
             for vnet, found in here.items():
                 a = acc.setdefault(vnet, {"kb_dx": 0.0, "kf_dx": 0.0, "kb_max": 0.0,
-                                          "coupled_mm": 0.0, "runs": {}})
+                                          "coupled_mm": 0.0, "bare_mm": 0.0, "runs": {}})
                 a["kb_dx"] += sum(f[0] for f in found) * dx
                 a["kf_dx"] += sum(f[1] for f in found) * dx
                 a["kb_max"] = max(a["kb_max"], sum(f[0] for f in found))
                 a["coupled_mm"] += dx
+                a["bare_mm"] += bare.get(vnet, 0.0)
                 for kb, _, gap, vlayer in found:
                     # one layer: the closest place names the finding; two
                     # layers are a run of their own, named when it couples more
@@ -843,13 +853,17 @@ def crosstalk(bg, lm: LineModel, aggressor: str, t_r_ps: float, victims_ok,
         nxt = min(a["kb_max"], a["kb_dx"] / l_sat)
         fxt = abs(a["kf_dx"]) / (run["v"] * t_r_ps)
         out[vnet] = {"next": nxt, "fext": fxt, "coupled_mm": a["coupled_mm"],
+                     "no_plane_mm": a["bare_mm"],
                      **{k: run[k] for k in ("min_gap_mm", "layer", "victim_layer", "pos")}}
     return out
 
 
 def where_text(x) -> str:
     if x["layer"] == x["victim_layer"]:
-        return f"on {x['layer']}, {x['min_gap_mm']:.2f} mm apart at the closest"
+        bare = x.get("no_plane_mm") or 0.0
+        return (f"on {x['layer']}, {x['min_gap_mm']:.2f} mm apart at the closest"
+                + (f" (at least: {bare:.1f} mm of it has no plane above or below)"
+                   if bare >= PLANE_GAP_MM else ""))
     g = x["min_gap_mm"]
     how = f"{g:.2f} mm apart in plan" if g > 0 else "one over the other"
     return (f"from {x['layer']} to {x['victim_layer']} with no plane between, "
@@ -858,7 +872,9 @@ def where_text(x) -> str:
 
 def fix_text(x) -> str:
     if x["layer"] == x["victim_layer"]:
-        return "Space them out (3x the height to the plane) or shorten the run"
+        pour = ("Pour ground under the run, space them out"
+                if (x.get("no_plane_mm") or 0.0) >= PLANE_GAP_MM else "Space them out")
+        return f"{pour} (3x the height to the plane) or shorten the run"
     return ("Put a plane between the two layers, move one sideways, or let them "
             "cross at a right angle")
 
@@ -903,7 +919,9 @@ def blind_runs(net, blind, t_r_ps, budget_of) -> list[str]:
     return [f"{net}: runs along {v} for {b['mm']:.1f} mm ({on}"
             f"{more}) and their crosstalk isn't worked out: "
             + ("the section couldn't be solved" if b["plane"]
-               else "no plane above or below either, so no return path to solve against")]
+               else "no plane above or below either, so no return path to solve against"
+               + (", and it is higher than the figure given for them"
+                  if len(set(b["layers"])) == 1 else ""))]
 
 
 # ------------------------------------------------------------ the check
@@ -1389,19 +1407,21 @@ def classd_aggressors(bg, pcb, cons, lm, power_nets, violations, not_judged) -> 
         for vnet, pin in sorted(classd.input_nets(board, a, is_rail).items()):
             if vnet in ignore or vnet in outs:
                 continue
-            worst, blind = None, {}
+            worst, bare = None, 0.0
             for onet, (oref, volts) in sorted(swing.items()):
+                blind: dict = {}
                 x = classd.coupling(bg, lm, shapes[onet], vnet, guards,
                                     classd.T_RISE_NS * 1000.0, CROSSTALK_GAP_H,
                                     SAMPLE_MM, blind)
+                bare = max(bare, blind.get(vnet, 0.0))
                 if x and (worst is None or x["noise"] * volts > worst["volts"]):
                     worst = {**x, "volts": x["noise"] * volts, "net": onet,
                              "ref": oref, "swing": volts}
-            if blind.get(vnet, 0.0) >= PLANE_GAP_MM:
+            if bare >= PLANE_GAP_MM:
                 not_judged.append(
-                    f"{vnet} (into {a['ref']}'s {pin}): {blind[vnet]:.1f} mm of it beside "
-                    "a class-D output has no pour above or below, so there is no plane "
-                    "to work the coupling out against")
+                    f"{vnet} (into {a['ref']}'s {pin}): {bare:.1f} mm of it beside "
+                    "a class-D output has no pour above or below, so more couples in "
+                    "than the figure given")
             if worst is None:
                 rec["inputs"].append({"net": vnet, "pin": pin, "noise_mv": 0.0})
                 continue

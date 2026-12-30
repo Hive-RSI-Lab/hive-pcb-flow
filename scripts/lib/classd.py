@@ -169,7 +169,8 @@ def coupling(bg, lm, aggressor: dict, victim: str, guards: dict, t_r_ps: float,
     6's formulas, walked along the victim so a poured output counts as well as
     a routed one. `aggressor` and `guards` are {layer: shape}; where a guard
     (a ground or supply pour) lies between the two, nothing couples. `blind`
-    collects victim -> mm in reach with no plane to solve against."""
+    collects victim -> mm in reach with no plane to solve against; those count
+    as if the stackup's neighbour were poured, which is the least it can be."""
     acc = None
     for vt in bg.tracks_of(victim):
         shape = aggressor.get(vt.layer)
@@ -197,7 +198,10 @@ def coupling(bg, lm, aggressor: dict, victim: str, guards: dict, t_r_ps: float,
             if c is None:
                 if blind is not None:
                     blind[victim] = blind.get(victim, 0.0) + dx
-                continue
+                # a floor: with the stackup's own plane poured, less couples
+                c = lm.coupled(vt.layer, vt.width, gap) if planes and not any(planes) else None
+                if c is None:
+                    continue
             if acc is None:
                 acc = {"kb": 0.0, "kf": 0.0, "kb_max": 0.0, "mm": 0.0,
                        "gap": gap, "layer": vt.layer, "pos": (pt.x, pt.y),
