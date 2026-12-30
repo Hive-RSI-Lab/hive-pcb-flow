@@ -1352,6 +1352,22 @@ def test_cot_fb_ripple_with_injection_or_no_row_is_not_an_error(
     assert "fb_ripple" not in recs[0]
 
 
+@pytest.mark.parametrize("prop, number, isat", [
+    ("LCSC", "C83472", 1.3), ("MPN", "SWPA4030S220MT", 1.3),
+    ("LCSC", "C5298292", 12.3), ("MPN", "FAUL1050-6R8MT", 12.3),
+    ("LCSC", "C2849539", 3.0), ("MPN", "PNLS6045-220M", 3.0),
+    ("LCSC", "C834721", None), ("MPN", "SWPA4030S221MT", None)])
+def test_isat_from_an_order_number(tmp_path_factory, prop, number, isat):
+    # PCB-0018-A L201, PCB-0008-B L1 and PCB-0007-A L101 carry only an LCSC
+    # number. One digit more, or the 220 uH part, is another inductor.
+    bg = _mpn_board(tmp_path_factory, f"order_{number}", _lm5158_body(), "L9",
+                    number, prop)
+    _v, (rec,), nj = cv.judge(
+        bg, {"voltages": [{"net": "IN", "voltage": 5.0}]}, TABLE)
+    assert rec.get("isat_a") == isat
+    assert any("states no saturation current" in n for n in nj) == (isat is None)
+
+
 def test_cot_rows_state_their_fb_ripple_minimum():
     cot = [r for r in TABLE if r.get("control") == "cot"]
     assert cot and all(r.get("fb_ripple_min_mv") and r["verified"] is True
