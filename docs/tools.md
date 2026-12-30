@@ -41,7 +41,7 @@ are fetched or found at run time.
 |---|---|---|---|
 | [ngspice](https://ngspice.sourceforge.io/) | 47; KiCad 10 also bundles `libngspice` | BSD-3-Clause | `sim_run`, `sim_board`, `sim_solve` |
 | [Xyce](https://xyce.sandia.gov/) (Sandia) | 7.10 | GPL-3.0 | a second SPICE engine to cross-check ngspice |
-| [openEMS](https://www.openems.de/) + CSXCAD | v0.37.0-rc2 | GPL-3.0 | full-wave 3D FDTD |
+| [openEMS](https://www.openems.de/) + CSXCAD | v0.37.0-rc2; v0.37.0 where it is installed apart | GPL-3.0 | full-wave 3D FDTD |
 | [Palace](https://github.com/awslabs/palace) (AWS) | v0.18.1; v0.20.0 where our own build is installed | Apache-2.0 | full-wave 3D FEM: eigenmode, driven S-parameters, electro- and magnetostatics |
 | [gmsh](https://gmsh.info/) | 4.12.1 | GPL-2.0-or-later | the mesher Palace reads |
 | [FastHenry2](https://www.fastfieldsolvers.com/fasthenry2.htm) | 3.0.1 | see upstream | quasi-static inductance and resistance |
@@ -49,7 +49,7 @@ are fetched or found at run time.
 | [OpenVAF](https://github.com/pascalkuthe/OpenVAF) (reloaded) | 20260616 | see upstream | Verilog-A to OSDI, compact models for ngspice |
 | Ansys HFSS | | commercial | not driven: it needs a licence, which is money and the person's call. Palace and openEMS stand in ([solvers.md](solvers.md)) |
 
-These all come from one place (our own Palace build apart, [solvers.md](solvers.md)): the unpacked [IIC-OSIC-TOOLS](https://github.com/iic-jku/IIC-OSIC-TOOLS)
+These all come from one place (Palace and openEMS can have a newer build apart from it, [solvers.md](solvers.md)): the unpacked [IIC-OSIC-TOOLS](https://github.com/iic-jku/IIC-OSIC-TOOLS)
 image (by Harald Pretl's group at JKU Linz and contributors, mostly Apache-2.0 for the
 image itself; each tool inside keeps its own licence). `scripts/lib/solvers.py` finds the tree
 at `HWDE_EDA_TOOLCHAIN` (or `EDA_TOOLCHAIN`), else the newest `/opt/eda-toolchain/iic-osic-tools-*` or
