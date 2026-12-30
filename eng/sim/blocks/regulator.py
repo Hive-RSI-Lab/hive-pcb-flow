@@ -168,7 +168,9 @@ DCAP2 = {
 PFM = "PFM"
 _NO_CLOCK = {
     "output ripple": "its pulses come as the load needs them, so the "
-                     "data sheet's ripple plot is the one to use",
+                     "data sheet's ripple plot is the one to use. The calc "
+                     "pfm_boost works it out pulse by pulse: 10 and 16 % "
+                     "under two plots of a TPS61040",
     "inductor peak current": "the chip's own current limit sets it, plus what "
                              "the input adds while it turns off; hold the "
                              "inductor's saturation current above that",

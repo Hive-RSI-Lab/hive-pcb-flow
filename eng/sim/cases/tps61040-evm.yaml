@@ -1,0 +1,58 @@
+id: tps61040-evm
+calc: pfm_boost
+title: "TPS61040EVM-001, 18 V at 20 mA, output ripple"
+doc: "TI SLVU065, TPS61040EVM-001 user's guide"
+url: https://www.ti.com/lit/pdf/slvu065
+schematic: "chapter 4, with the parts list"
+plot: "Fig 2-2, 3.6 V in (top) and 4.2 V in (bottom)"
+qualifies: >-
+  Oscilloscope plot of a built evaluation board, with its schematic and parts
+  list in the same guide.
+group: hold
+spec:
+  vin: 3.6
+  vout: 18
+  iout: 0.020
+  l: 10e-6
+  cout: 0.871e-6
+  ipk: 0.4
+  rds: 0.6
+  dcr: 0.23
+  esr: 0.006
+  vd: 0.4
+  r1: 2.21e6
+  r2: 162e3
+  cff: 22e-12
+notes:
+  - >-
+    The same chip, coil, diode and calc as tps61040-ds, with every value entered
+    the same way. The output capacitor is GRM31MR7E105KC01, 1 uF 25 V X7R 1206.
+  - >-
+    THE RULE for reading, written before the plot was opened: highest to lowest
+    of the output trace over a whole number of pulses, the middle of the
+    trace's line, spikes shorter than 50 ns left out and noted.
+  - >-
+    Seen before the prediction, in the guide's text: "output ripple 100 mV
+    typical" in Table 1-1. Nothing was set by it.
+  - >-
+    Read afterwards by a second agent that had not seen the predictions. One pulse a period, no bursts. The pulses come at 348 kHz and 315 kHz; the calc says 312 and 294.
+rows:
+  - key: ripple_3v6
+    kind: ripple
+    metric: ripple_pp_v
+    err: -0.10089
+    blind: 0.071929
+    defn: >-
+      Fig 2-2 top, output peak to peak at 3.6 V in and 20 mA, V
+    meas: 0.08
+    read: "+-0.0015, off the embedded scope image, six periods"
+  - key: ripple_4v2
+    kind: ripple
+    with: {vin: 4.2}
+    metric: ripple_pp_v
+    err: -0.15625
+    blind: 0.076782
+    defn: >-
+      Fig 2-2 bottom, output peak to peak at 4.2 V in and 20 mA, V
+    meas: 0.091
+    read: "+-0.0015, off the embedded scope image, five periods"

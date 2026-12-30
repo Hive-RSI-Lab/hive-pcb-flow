@@ -1,0 +1,70 @@
+id: tps61040-ds
+calc: pfm_boost
+title: "TPS61040 boost without a clock, 18 V, a load step of 1 to 10 mA"
+doc: "TI SLVS413L, TPS61040 data sheet"
+url: https://www.ti.com/lit/ds/symlink/tps61040.pdf
+schematic: "Fig 7-1"
+plot: "Fig 7-3 (load step)"
+qualifies: >-
+  Oscilloscope plot of the typical application in the maker's data sheet, with
+  its schematic and parts in the same section.
+group: hold
+spec:
+  vin: 3.6
+  vout: 18
+  iout: 0.010
+  i_lo: 0.001
+  l: 10e-6
+  cout: 0.871e-6
+  ipk: 0.4
+  rds: 0.6
+  dcr: 0.23
+  esr: 0.006
+  vd: 0.4
+  r1: 2.2e6
+  r2: 160e3
+  cff: 22e-12
+notes:
+  - >-
+    The averaged regulator block has no such mode, so this runs the calc
+    pfm_boost: the sheet's own description, pulse by pulse. The calc was
+    checked against the sheet's equations 3 and 7, not against a plot.
+  - >-
+    cout is the sheet's 1 uF 25 V X7R 1206 at 18 V by the generic curve of
+    scripts/lib/mlcc.py. ipk, the 100 ns delay, the 400 ns off time and rds are
+    the sheet's typical values, dcr the coil's from the EVM guide SLVU065. vd is
+    an MBR0530 at 0.2 to 0.4 A.
+  - >-
+    The figure prints no input voltage. 3.6 V is taken; 2.4 or 4.2 V move the
+    answers by under 4 %.
+  - >-
+    THE RULE for reading, written before the plot was opened. dip: from the
+    middle of the output band before the load rises to the lowest point after.
+    ovs: from the middle of the band at 10 mA to the highest point after the
+    load falls. Spikes shorter than 50 ns are left out. A plot without a scale
+    that can be found is not scored.
+  - >-
+    Seen before the prediction, in the sheet's text: the scale, 100 mV a
+    division.
+  - >-
+    Read afterwards by a second agent that had not seen the predictions. The two releases give 70 and 44 mV, by where in a pulse the load falls; the rule asks for the highest. The dip is no more than the bottom of the ripple at 1 mA: this chip has no loop to wait for. At 10 mA the average is 0.115 V higher than at 1 mA. The time scale is printed 200 mS/div; the slope at 1 mA says microseconds.
+rows:
+  - key: dip
+    kind: step_dv
+    metric: step_dip_v
+    err: 0.0033146
+    blind: 0.050166
+    defn: >-
+      Fig 7-3, 1 to 10 mA: average before the step less the lowest after, V
+    meas: 0.05
+    read: "+-0.006, 47 and 55 mV on two of the three edges; the trigger mark hides the third"
+  - key: ovs
+    kind: step_dv
+    metric: step_ovs_v
+    err: -0.27883
+    blind: 0.050482
+    defn: >-
+      Fig 7-3, 10 to 1 mA: the highest after the release less the average
+      before it, V
+    meas: 0.07
+    read: "+-0.004, the higher of two releases"

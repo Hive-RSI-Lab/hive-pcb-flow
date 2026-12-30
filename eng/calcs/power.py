@@ -88,6 +88,85 @@ def boost(vin_min, vout, iout, fsw, l=None, ripple=0.3, eff=0.9,
     return out
 
 
+@calc("pfm_boost", parent="energy balance of a switched inductor, one pulse "
+      "at a time", source="TI TPS61040 SLVS413L eq 2, 3 and 7")
+def pfm_boost(vin, vout, iout, l, cout, ipk, i_lo=None, t_delay=100e-9,
+              t_off_min=400e-9, t_on_max=6e-6, vd=0.4, rds=0.0, dcr=0.0,
+              esr=0.0, r1=None, r2=None, cff=0.0):
+    """A boost without a clock (TPS61040 style), pulse by pulse.
+
+    The switch closes when the divider's node falls under the reference, opens
+    t_delay after the coil reaches ipk (or after t_on_max) and stays open at
+    least t_off_min. The coil then empties through a diode of vd into cout.
+    cff sits across the divider's upper resistor r1. The comparator has no
+    delay and no hysteresis. Gives the ripple, the pulse rate and the coil's
+    peak at iout; with i_lo, also how far the output leaves its average when
+    the load jumps i_lo -> iout (step_dip_v) and back (step_ovs_v)."""
+    _pos(vin=vin, vout=vout, iout=iout, l=l, cout=cout, ipk=ipk)
+    if vout <= vin:
+        raise ValueError("a boost needs vout > vin")
+    r2 = r2 or 100e3
+    r1 = r1 or 9 * r2
+    div = r2 / (r1 + r2)
+    vref, tau = vout * div, cff * r1 * r2 / (r1 + r2)
+    s = {"v": vout, "x": 0.0, "i": 0.0, "on": False, "t": 0.0, "edge": -1.0,
+         "trip": None}
+
+    def run(load, pulses):
+        """[(t, vout, dt)] over that many pulses, and the coil's peak."""
+        trace, n, top = [], 0, 0.0
+        while n < pulses:
+            i = s["i"]
+            dt = 5e-9 if s["on"] or i > 0 else 20e-9
+            out = 0.0
+            if s["on"]:
+                i += (vin - i * (rds + dcr)) / l * dt
+                if s["trip"] is None and i >= ipk:
+                    s["trip"] = s["t"] + t_delay
+                if (s["trip"] is not None and s["t"] >= s["trip"]
+                        or s["t"] - s["edge"] >= t_on_max):
+                    s.update(on=False, edge=s["t"], trip=None)
+            elif i > 0:
+                out = i
+                i = max(i + (vin - i * dcr - vd - s["v"]) / l * dt, 0.0)
+            s["i"], top = i, max(top, i)
+            s["v"] += (out - load) / cout * dt
+            pin = s["v"] + (out - load) * esr
+            # x is the voltage on cff; the divider's node is what is left
+            if tau:
+                s["x"] += (pin * (1 - div) - s["x"]) / tau * dt
+                node = pin - s["x"]
+            else:
+                node = pin * div
+            s["t"] += dt
+            trace.append((s["t"], pin, dt))
+            if (not s["on"] and node < vref
+                    and s["t"] - s["edge"] >= t_off_min):
+                s.update(on=True, edge=s["t"], trip=None)
+                n += 1
+        return trace, top
+
+    def mean(tr):
+        return sum(v * d for _, v, d in tr) / sum(d for *_, d in tr)
+
+    s["x"] = vout * (1 - div)
+    out = {}
+    if i_lo:
+        run(i_lo, 10)
+        before = mean(run(i_lo, 10)[0])
+        out["step_dip_v"] = before - min(v for _, v, _ in run(iout, 60)[0])
+    else:
+        run(iout, 60)
+    tr, top = run(iout, 40)
+    vs = [v for _, v, _ in tr]
+    out.update(ripple_pp_v=max(vs) - min(vs), il_peak_a=top,
+               fsw_hz=40 / sum(d for *_, d in tr), vout_avg_v=mean(tr))
+    if i_lo:
+        out["step_ovs_v"] = (max(v for _, v, _ in run(i_lo, 10)[0])
+                             - out["vout_avg_v"])
+    return out
+
+
 @calc("comp_type2", parent="type II compensator placed symmetrically about "
       "crossover (k factor)",
       source="TPS54331 SLVS839H eq 16-31")

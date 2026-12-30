@@ -106,6 +106,37 @@ def test_boost_slva372():
     assert r["iout_max_a"] == approx((2.0 - dil / 2) * (1 - d))   # eq 3
 
 
+# -- TI TPS61040 SLVS413L, eq 2, 3 and 7: one pulse of a fixed peak current ----
+
+@pytest.mark.parametrize("vin", [2.4, 3.6, 4.2])
+def test_pfm_boost_agrees_with_the_tps61040s_own_equations(vin):
+    vout, iout, l, c, vd = 18, 0.02, 10e-6, 1e-6, 0.3
+    r = calcs.run("pfm_boost", dict(vin=vin, vout=vout, iout=iout, l=l, cout=c,
+                                    ipk=0.4, vd=vd))
+    ip = 0.4 + vin / l * 100e-9                                      # eq 2
+    fs = 2 * iout * (vout - vin + vd) / (ip ** 2 * l)                # eq 3
+    dv = iout / c * (1 / fs - ip * l / (vout + vd - vin))            # eq 7
+    assert r["il_peak_a"] == approx(ip, 0.02)
+    assert r["fsw_hz"] == approx(fs, 0.05)
+    # eq 7 takes evenly spaced pulses, so without the feed-forward capacitor
+    assert r["ripple_pp_v"] == approx(dv, 0.05)
+
+
+def test_pfm_boost_steps_by_little_more_than_its_ripple():
+    """No loop to wait for: the next pulse comes when the output is low."""
+    r = calcs.run("pfm_boost", dict(vin=3.6, vout=18, iout=0.01, i_lo=0.001,
+                                    l=10e-6, cout=1e-6, ipk=0.4, r1=2.2e6,
+                                    r2=160e3, cff=22e-12))
+    assert 0 < r["step_dip_v"] < r["ripple_pp_v"]
+    assert 0 < r["step_ovs_v"] < r["ripple_pp_v"]
+
+
+def test_pfm_boost_needs_a_higher_output():
+    with pytest.raises(ValueError):
+        calcs.run("pfm_boost", dict(vin=5, vout=3.3, iout=0.01, l=10e-6,
+                                    cout=1e-6, ipk=0.4))
+
+
 # -- NXP UM10204 Rev 7.0, 7.1 ------------------------------------------------
 
 def test_i2c_um10204():
