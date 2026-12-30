@@ -43,6 +43,10 @@ TIMEOUT_S = 300         # a 4-layer board with 400 changes took 28 s on a busy m
 
 MISSING = ("no Kelvin: fetch it with scripts/lib/kelvin_0_2_3/fetch.sh or "
            "point HWDE_KELVIN at a kelvin")
+# Kelvin draws through Vulkan, which a server install often has no driver for
+NO_DRIVER = ("Kelvin found no Vulkan driver to draw with. No graphics card is needed: "
+             "install Mesa's software driver (mesa-vulkan-drivers on Rocky, Fedora, "
+             "Debian and Ubuntu; vulkan-swrast on Arch) and run this again")
 
 
 class DiffError(RuntimeError):
@@ -80,6 +84,9 @@ def compare(exe: Path, name: str, data: bytes, new: Path, png: Path, *,
             cwd=td, capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=TIMEOUT_S)
         drawn = Path(td) / "out.png"
+        if p.returncode and "no GPU adapter" in p.stderr:
+            raise DiffError(f"{NO_DRIVER}. kelvin (exit {p.returncode}): "
+                            f"{p.stderr.strip()[-1500:]}")
         if p.returncode or not drawn.is_file():
             raise DiffError(f"kelvin (exit {p.returncode}): {p.stderr.strip()[-1500:]}")
         found = json.loads(p.stdout)
