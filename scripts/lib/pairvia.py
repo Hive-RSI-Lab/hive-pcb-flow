@@ -9,10 +9,16 @@ part of pcb-flow, so it sits behind a command:
   PCBFLOW_VIA_SURROGATE="/path/python /path/pair_predict.py"
 
 The command reads {"pairs": [{h, er, out, barrel_bot, drill, pad, antipad,
-pitch, oval, z_odd}, ...]} on stdin (mm, dielectrics from the entry side down,
-the exit layer by its KiCad name counted from the entry side, z_odd half the
-pair's impedance_ohm) and prints {"model": id, "pairs": [{"band", "text",
-"notch_ghz", "lo", "hi"}, ...]} in the same order. The line widths are the
+pitch, oval, z_odd, returns, knee_ghz}, ...]} on stdin (mm, dielectrics from
+the entry side down, the exit layer by its KiCad name counted from the entry
+side, z_odd half the pair's impedance_ohm) and prints {"model": id, "pairs":
+[{"band", "text", "notch_ghz", "lo", "hi", "loss_db", "loss_lo", "loss_hi",
+"reflect", "reflect_lo", "reflect_hi", "no_loss"}, ...]} in the same order; all
+but band and text may be missing. `returns` are the through vias on other nets
+with a pour, [[x, y], ...] from the middle of the pair with y along the line
+through its two vias. `knee_ghz` is left out when constraints give no speed.
+loss_db is what the two vias lose at knee_ghz, reflect the share of the voltage
+they send back (0 to 1), no_loss why there is neither. The line widths are the
 command's to work out from z_odd: the board's own are not sent.
 
 The answer is a note, `via_pairs` in the check's report. It never adds a
@@ -31,9 +37,12 @@ import subprocess
 from pathlib import Path
 
 from shapely.geometry import Point
+from viastub import plane_nets
 
 ENV = "PCBFLOW_VIA_SURROGATE"
 MATE_MM = 2.5             # a partner via further off than this is not coupled to the first
+RETURN_MM = 4.0           # a ground via further off than this from both is not sent
+NUMBERS = ("notch_ghz", "lo", "hi", "loss_db", "loss_lo", "loss_hi", "reflect", "reflect_lo", "reflect_hi")
 TIMEOUT_S = 240
 
 
@@ -59,6 +68,22 @@ def mates(ps: list, ns: list) -> tuple[list[tuple], list]:
 def _holes(bg, layer: str, nets: set) -> list:
     """The filled copper of other nets on one layer."""
     return [z.fill_on(layer) for z in bg.zones_of() if z.net not in nets and layer in z.layers]
+
+
+def returns(bg, v, w) -> list[list[float]]:
+    """The ground vias round a pair, nearest first, from its middle: y along the line from w to v, x across it."""
+    pitch = math.dist(v.at, w.at)
+    if not pitch:
+        return []
+    ux, uy = (v.at[0] - w.at[0]) / pitch, (v.at[1] - w.at[1]) / pitch
+    nets = (plane_nets(bg, v) | plane_nets(bg, w)) - {v.net, w.net}
+    got = []
+    for g in bg.vias_of():
+        d = min(math.dist(g.at, v.at), math.dist(g.at, w.at))
+        if g.net in nets and g.kind == "through" and d <= RETURN_MM:
+            x, y = g.at[0] - (v.at[0] + w.at[0]) / 2, g.at[1] - (v.at[1] + w.at[1]) / 2
+            got.append((d, [round(x * uy - y * ux, 4), round(x * ux + y * uy, 4)]))
+    return [xy for _, xy in sorted(got)]
 
 
 def ask(bg, st, p, n, z_odd: float) -> tuple[dict | None, str | None]:
@@ -99,7 +124,7 @@ def ask(bg, st, p, n, z_odd: float) -> tuple[dict | None, str | None]:
     antipad = 2 * statistics.median(gaps) if gaps else v.diameter + 0.2
     return {"h": h, "er": er, "out": out, "barrel_bot": names[-1], "drill": v.drill, "pad": v.diameter,
             "antipad": round(antipad, 4), "pitch": round(pitch, 4), "oval": sum(joined) * 2 > len(joined),
-            "z_odd": z_odd, "antipad_guessed": not gaps}, None
+            "z_odd": z_odd, "returns": returns(bg, v, w), "antipad_guessed": not gaps}, None
 
 
 def answers(cmd: list[str], pairs: list[dict], timeout: float = TIMEOUT_S) -> tuple[str, list[dict]]:
@@ -115,7 +140,8 @@ def answers(cmd: list[str], pairs: list[dict], timeout: float = TIMEOUT_S) -> tu
     try:
         got = json.loads(r.stdout)
         rows = [{"band": str(a["band"]), "text": str(a["text"]),
-                 **{k: float(a[k]) for k in ("notch_ghz", "lo", "hi") if k in a}} for a in got["pairs"]]
+                 **{k: float(a[k]) for k in NUMBERS if k in a},
+                 **({"no_loss": str(a["no_loss"])} if "no_loss" in a else {})} for a in got["pairs"]]
         model = str(got.get("model"))
     except (ValueError, KeyError, TypeError, AttributeError) as e:
         raise ValueError(f"the model's answer is not what pairvia.py describes: {type(e).__name__}: {e}") from None
@@ -146,7 +172,7 @@ def note(bg, st, cons: dict, fast: dict, cmd: list[str], timeout: float = TIMEOU
             if why:
                 left.append({**row, "why": why})
             else:
-                todo.append((row, q))
+                todo.append((row, q if row["knee_ghz"] is None else {**q, "knee_ghz": row["knee_ghz"]}))
     vias = [(r, f["knee"]) for f in fast.values() for r in f["vias"]]
     out = {"pairs": [], "left_out": left, "fast_vias": len(vias), "no_speed": sum(k is None for _, k in vias)}
     if not todo:
