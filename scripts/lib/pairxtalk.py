@@ -327,7 +327,7 @@ def judge(bg, lm, cons, skip, index, heading, solve, reach_h, step_mm) -> tuple:
     for q in pairs:
         if skip(q["p"]) and skip(q["n"]):
             q = {**q, "f_ghz": None}   # its class drives rule 6; it still listens
-        elif q["f_ghz"] is None and not q["sense"]:
+        elif q["f_ghz"] is None and not q["sense"] and len(pairs) > 1:   # one alone has no other
             why = f"{q['rate_mbps']:g} Mb/s says nothing of its edge" if q["rate_mbps"] \
                 else "no data_rate_mbps, t_rise_ns or f_max_ghz"
             not_judged.append(f"{q['p']} and {q['n']}: a declared pair with {why}, so "

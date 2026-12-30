@@ -173,6 +173,11 @@ def test_a_pair_with_no_rate_is_named(tmp_path):
     assert not got.get("not_judged") and "si_pair_crosstalk" not in kinds(got)
 
 
+def test_a_lone_pair_has_nothing_to_couple_into(tmp_path):
+    got = board(tmp_path, pair("A", 10.0), {"diff_pairs": [entry("A", z0_diff_ohm=90)]})
+    assert not got.get("not_judged")
+
+
 def test_an_unrouted_pair_is_named(tmp_path):
     cons = {"diff_pairs": [entry("A"), entry("B")]}
     got = board(tmp_path, pair("A", 10.0), cons)
