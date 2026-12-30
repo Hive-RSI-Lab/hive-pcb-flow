@@ -1345,6 +1345,7 @@ class Grid:
     gave_up: bool = False   # astar stopped at max_nodes, not out of cells
     neck: dict = field(default_factory=dict)   # (k, cell) -> the narrower
     #                          width a track there is cleared for (#924)
+    made: tuple = ()        # what plan_routes built it from, for straighten
 
     def xy(self, i: int, j: int) -> tuple[float, float]:
         return (round(self.x0 + i * self.g, 4), round(self.y0 + j * self.g, 4))
@@ -1929,7 +1930,7 @@ def _astar_c(lib, gr: Grid, target, via_cost, max_nodes, deadline, search_weight
 
 def astar(gr: Grid, target, via_cost: float = 15.0,
           max_nodes: int = 3_000_000, deadline: float | None = None,
-          search_weight: float = 1.0):
+          search_weight: float = 1.0, straight: bool = True):
     """Multi-source search from side A's free cells to side B's.
 
     Nodes are (cell, k); a via (layer change, or a drop into a plane-layer
@@ -1940,14 +1941,16 @@ def astar(gr: Grid, target, via_cost: float = 15.0,
     search_weight > 1 inflates the distance estimate: far fewer nodes on a
     long route across pours (each step there costs several times the
     estimate), for a route that may not be the shortest.
+    straight=False leaves the staircases in, for a caller that unbends later.
     """
+    drawn = unbend if straight else lambda _, path: path
     nx, ny, K = gr.nx, gr.ny, len(gr.layers)
     N = nx * ny
     ti, tj = target
     lib = None if gr.span_moves else _load_astar()
     if lib:
         found, prev = _astar_c(lib, gr, target, via_cost, max_nodes, deadline, search_weight)
-        return unbend(gr, _walk_back(gr, found, prev))
+        return drawn(gr, _walk_back(gr, found, prev))
     # flat per-node arrays: a whole-board grid has ~10M nodes, and dicts of
     # that size cost several GB. A via drop into B's plane (n < 0) is rare,
     # and stays in a dict.
@@ -2045,7 +2048,7 @@ def astar(gr: Grid, target, via_cost: float = 15.0,
                 if ng < drop_dist.get(n2, INF):
                     drop_dist[n2] = ng
                     heapq.heappush(pq, (ng, ng, n2))
-    return unbend(gr, _walk_back(gr, found, prev))
+    return drawn(gr, _walk_back(gr, found, prev))
 
 
 def _walk_back(gr: Grid, found, prev):
@@ -2636,12 +2639,15 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
                                     via=v, **inner_cost)
                     if no_path(gr):
                         break
+                    gr.made = (rr, win, g, w, v, list(obs.guards),
+                               dict(obs.pair_strict))
                     target = (int(round((bx - gr.x0) / g)),
                               int(round((by - gr.y0) / g)))
                     for _ in range(VIA_RETRIES + 1):
                         path = astar(gr, target, via_cost=via_cost_mm / g,
                                      max_nodes=max_nodes, deadline=deadline,
-                                     search_weight=search_weight)
+                                     search_weight=search_weight,
+                                     straight=False)
                         near = path and too_close_via(gr, path, rr)
                         if not near:
                             break
@@ -2686,9 +2692,52 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
 
     def commit(n, job, path, gr, w):
         ops = path_to_ops(gr, path, job["net"], w, rules)
-        job.update(status="routed", ops=ops, width=w,
+        job.update(status="routed", ops=ops, width=w, drawn=(path, gr.made),
                    vias=sum(op["op"] == "add_via" for op in ops))
         obs.added.extend(ops_items(ops, n, bg.copper_layers))
+
+    def straighten(n, job) -> None:
+        """Take the staircases out of a laid route (unbend), on a grid with
+        every other route of the pass in place. Last, since a route drawn
+        straight before the rest were laid can stand in their way: on the
+        FBGA-153 maze that left 52 connections open, not 42. What the search
+        holds a path to holds here too, or the route stays as it was."""
+        path, (rr, win, g, w, v, guards, strict) = job["drawn"]
+        net, held = job["net"], (obs.added, obs.guards, obs.pair_strict)
+        obs.added = [it for it in obs.added if it.conn != n]
+        obs.guards, obs.pair_strict = guards, strict
+        try:
+            gr = build_grid(obs, rr, net, job["side_a"], job["side_b"],
+                            layers, win, g, width=w, via=v, **inner_cost)
+            for k in {q[2] for q in path} - {-1}:
+                # a finer rung's later route may stand nearer than this
+                # grid's margin; the cells the route has are still its own
+                own = bytearray(gr.blk[k])
+                for i, j, at in path:
+                    if at == k:
+                        own[j * gr.nx + i] = 0
+                gr.blk[k] = bytes(own)
+            new = unbend(gr, path)
+            if new == path or too_close_via(gr, new, rr):
+                return
+            # only tracks change. A route laid after a rip-up may stand nearer
+            # its neighbours than the grid's margin: this grid then finds no
+            # span at its via, and path_to_ops would put a through via there
+            ops = path_to_ops(gr, new, net, w, rules)
+            vias = [op for op in job["ops"] if op["op"] == "add_via"]
+            if [op["at"] for op in ops if op["op"] == "add_via"] \
+                    != [op["at"] for op in vias]:
+                return
+            ops = [op for op in ops if op["op"] != "add_via"] + vias
+            if pair_misses(obs, rr, ops, net) \
+                    or pour_cuts(obs, ops, net, rules):
+                return
+            job.update(ops=ops)
+            job.pop("pour_cut", None)
+            held = (obs.added + ops_items(ops, n, bg.copper_layers),
+                    *held[1:])
+        finally:
+            obs.added, obs.guards, obs.pair_strict = held
 
     def after_rip(nets) -> None:
         """Take copper this pass ripped out of the ends of the jobs on nets
@@ -3085,6 +3134,9 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
     else:       # and leave time to say why the rest failed
         now = time.monotonic()
         repair(now + 0.8 * (deadline - now))
+    for n, job in enumerate(todo):
+        if job.get("status") == "routed":
+            straighten(n, job)
     for job in todo:
         if job.get("status") != "failed" or job.get("banned") \
                 or job.get("walled"):
@@ -3102,7 +3154,7 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
                 "that: order_quote --via-fill epoxy says), pass "
                 f"--via-in-pad-refs {','.join(refs)}")
     for j in jobs:
-        for k in ("side_a", "side_b"):
+        for k in ("side_a", "side_b", "drawn"):
             j.pop(k, None)
     if ripped_out is not None:
         ripped_out.extend(sorted(obs.hidden))

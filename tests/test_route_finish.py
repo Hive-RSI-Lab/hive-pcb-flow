@@ -654,6 +654,32 @@ def test_the_search_returns_no_bend_it_does_not_need(engine, monkeypatch):
     assert after < before
 
 
+def test_routes_are_straightened_after_all_are_laid(tmp_path, monkeypatch):
+    """#1665: a route drawn straight before the rest were laid can wall one
+    in. Here it did: straightened as they were found, one stays open."""
+    pts = [(5, 2), (2, 4), (2, 3), (5, 8), (8, 7), (7, 7),
+           (3, 5), (7, 3), (4, 3), (3, 3), (5, 7), (6, 6)]
+    monkeypatch.setattr(rf, "REPAIR_REACH_MM", ())
+
+    def plan():
+        _, jobs = _crowded(tmp_path, pts)
+        _legal(pts, jobs)
+        assert not any("drawn" in j for j in jobs)
+        return (sum(j["status"] != "routed" for j in jobs),
+                sum(len(j.get("ops") or []) for j in jobs))
+
+    left, tracks = plan()
+    assert left == 0
+    real, unbend = rf.astar, rf.unbend
+    monkeypatch.setattr(rf, "unbend", lambda gr, path: path)
+    left, stairs = plan()
+    assert left == 0 and tracks < stairs
+    monkeypatch.setattr(rf, "unbend", unbend)
+    monkeypatch.setattr(rf, "astar", lambda *a, **k: real(
+        *a, **{**k, "straight": True}))
+    assert plan()[0] == 1
+
+
 # ------------------------------------------------------- route_auto hooks
 
 def test_krt_narrow_tracks_on_power_nets_are_found(tmp_path):

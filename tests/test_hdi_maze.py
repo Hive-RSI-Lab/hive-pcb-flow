@@ -74,14 +74,13 @@ MAZES = {
         warnings={"lib_footprint_issues": 2,
                   "silk_over_copper": 2}),
     "wlcsp49_0.4": dict(
-        passes=[{"routed": 48, "failed": 1}, {"failed": 1}],
-        before=49, after=1,
+        passes=[{"routed": 47, "failed": 2}, {"failed": 2}],
+        before=49, after=2,
         warnings={"silk_over_copper": 15,
                   "lib_footprint_issues": 2}),
     "fbga153_0.5": dict(
-        passes=[{"routed": 109, "failed": 44}, {"routed": 2, "failed": 42},
-                {"failed": 42}],
-        before=153, after=42,
+        passes=[{"routed": 116, "failed": 37}, {"failed": 37}],
+        before=153, after=37,
         warnings={"lib_footprint_issues": 2,
                   "silk_over_copper": 2}),
 }
@@ -121,10 +120,12 @@ def test_live_tfbga54_maze_finishes(tmp_path):
 
 
 @pytest.mark.smoke
-def test_live_wlcsp49_maze_stops_at_1_of_49(tmp_path):
-    """Smoke, not test-slow: 9 min on the loaded tower, one run. 98.0 % routed; pass
-    2 gains nothing, so the maze stops there. The 1 left is real work for the
-    escape or the router, not a goal. It was 45/2 routed and 2 left until main's
+def test_live_wlcsp49_maze_stops_at_2_of_49(tmp_path):
+    """Smoke, not test-slow: 9 min on the loaded tower, one run. 95.9 % routed; pass
+    2 gains nothing, so the maze stops there. The 2 left are real work for the
+    escape or the router, not a goal. It was 48/1 routed and 1 left until
+    routes were straightened after all are laid (#1665), which gains more on
+    fbga153 than it loses here; 45/2 routed and 2 left until main's
     routing work of late 2026-12 (re-recorded on 94345174); 45/1 routed and 3 left until the
     router drew straighter paths (2026-12); 42/3 routed and 4 left until
     main's routing work of 2026-12 (#1759; re-recorded on a8dc4fc5); 41/3
@@ -136,12 +137,19 @@ def test_live_wlcsp49_maze_stops_at_1_of_49(tmp_path):
 
 
 @pytest.mark.smoke
-def test_live_fbga153_maze_stops_at_42_of_153(tmp_path):
-    """Smoke, not test-slow: 55 min on the loaded tower, one run. 72.5 % routed;
-    pass 3 gains nothing, so the maze stops there. The 42 left are real work for
-    the escape or the router, not a goal. It was 93/9 routed and 51 left until
-    main's routing work of 2026-12 (#1759; re-recorded on a8dc4fc5); 85/6 and
-    62 left until main's routing work of 2026-11 (#1403)."""
+def test_live_fbga153_maze_stops_at_37_of_153(tmp_path):
+    """Smoke, not test-slow: 90 min on the loaded tower, one run, most of it the
+    repair step. 75.8 % routed; pass 2 gains nothing, so the maze stops there.
+    The 37 left are real work for the escape or the router, not a goal. It was
+    109/44 routed and 42 left until routes were straightened after all are laid
+    (#1665; the 48 left on main in between was never recorded); 93/9 and 51
+    left until main's routing work of 2026-12 (#1759; re-recorded on a8dc4fc5);
+    85/6 and 62 left until main's routing work of 2026-11 (#1403).
+
+    Counts are from a whole run on 2026-12-30. That run also left 6 loose ends
+    of the maze's own, so this test fails at own_ends until a route starts at
+    its stub's end: it starts on the grid, up to 0.05 mm inside the stub, and
+    KiCad calls the first 0.1 mm piece dangling. The router of 4 Dec left 4."""
     _need_tools()
     payload = _maze(tmp_path, "fbga153_0.5", "--no-rip-board")
     _answers(payload, "fbga153_0.5", _kicad_version())
