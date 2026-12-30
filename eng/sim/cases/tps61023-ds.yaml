@@ -58,6 +58,7 @@ rows:
     kind: ripple
     with: {iout: 1.0}
     metric: ripple
+    blind: 0.030083
     scale: 5
     defn: >-
       Fig 8-3, output peak to peak at 1 A without switching spikes, V
@@ -65,6 +66,7 @@ rows:
     kind: step_dv
     with: {iout: 1.5, i_lo: 0.8, slew: 35.0e+3}
     metric: step_dip
+    blind: 0.099841
     scale: 5
     defn: >-
       Fig 8-7, 0.8 to 1.5 A in 20 us: below the full-load level, V
@@ -72,6 +74,7 @@ rows:
     kind: step_dv
     with: {iout: 1.5, i_lo: 0.8, slew: 35.0e+3}
     metric: step_ovs
+    blind: 0.10041
     scale: 5
     defn: >-
       Fig 8-7, 1.5 to 0.8 A in 20 us: above the light-load level, V
