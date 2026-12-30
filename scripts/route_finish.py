@@ -2720,11 +2720,19 @@ def plan_routes(bg: geom.BoardGeom, rules: Rules, pairs: list[dict],
             new = unbend(gr, path)
             if new == path or too_close_via(gr, new, rr):
                 return
+            # only tracks change. A route laid after a rip-up may stand nearer
+            # its neighbours than the grid's margin: this grid then finds no
+            # span at its via, and path_to_ops would put a through via there
             ops = path_to_ops(gr, new, net, w, rules)
+            vias = [op for op in job["ops"] if op["op"] == "add_via"]
+            if [op["at"] for op in ops if op["op"] == "add_via"] \
+                    != [op["at"] for op in vias]:
+                return
+            ops = [op for op in ops if op["op"] != "add_via"] + vias
             if pair_misses(obs, rr, ops, net) \
                     or pour_cuts(obs, ops, net, rules):
                 return
-            job.update(ops=ops, vias=sum(op["op"] == "add_via" for op in ops))
+            job.update(ops=ops)
             job.pop("pour_cut", None)
             held = (obs.added + ops_items(ops, n, bg.copper_layers),
                     *held[1:])

@@ -457,6 +457,29 @@ def test_maze_takes_microvias_on_an_hdi_build(tmp_path):
             "micro", "F.Cu", "In1.Cu", 0.1, 0.25)
 
 
+def test_straightening_keeps_the_vias_a_route_was_laid_with(tmp_path, monkeypatch):
+    """#1665: a route laid after a rip-up may stand nearer its neighbours than
+    the grid's margin. Straightened on a new grid, two here found no span at
+    their via and took a through via, which shorts on an HDI field."""
+    pts = [(-3, -3), (0, 1), (1, -1), (0, -1), (2, 3), (-2, 1), (-2, 2), (2, 0),
+           (3, -2), (1, 0), (3, 3), (-2, -2), (-2, 3), (2, -2), (3, -1), (-3, 2)]
+    balls = [(str(i + 1), x * 0.5, y * 0.5, f"/N{i // 2}")
+             for i, (x, y) in enumerate(pts)]
+    pcb = make_board(tmp_path, balls, 0.3)
+    pcb.with_suffix(".kicad_dru").write_text("(version 1)\n", "utf-8")
+    bg = geom.BoardGeom.from_file(pcb)
+    rules = rf.board_rules(pcb, bg, min_width=0.1)
+    ends = [{"pos": [25 + x, 25 + y], "msg": f"Pad {num} [{net}] of U1 on F.Cu"}
+            for num, x, y, net in balls]
+    pairs = [{"net": balls[i][3], "a": ends[i], "b": ends[i + 1]}
+             for i in range(0, len(balls), 2)]
+    monkeypatch.setattr(rf, "REPAIR_REACH_MM", ())
+    jobs = rf.plan_routes(bg, rules, pairs, ["F.Cu", "In1.Cu"], margin=1.0)
+    vias = [op for j in jobs for op in j.get("ops") or [] if op["op"] == "add_via"]
+    assert any(j.get("ripped") for j in jobs) and vias
+    assert {v.get("kind") for v in vias} == {"micro"}
+
+
 def _maze_width(pcb, sized=False):
     bg = geom.BoardGeom.from_file(pcb)
     rules = rf.board_rules(pcb, bg, min_width=0.2)
