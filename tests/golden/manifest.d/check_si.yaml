@@ -41,3 +41,13 @@ mutants:
     expect:
       kind: classd_aggressor
       net: /AMP_LP
+  si-layer-below-clock:
+    board: usbbuck4
+    script: mutations/si_layer_below_clock.py
+    check: check_si
+    defect: >-
+      a /NRST track on In2 right over MCO's 15.6 mm B.Cu run, a 0.5 ns edge;
+      In2's pour steps back around it, so no plane is left between the two
+    expect:
+      kind: si_crosstalk
+      net: /NRST

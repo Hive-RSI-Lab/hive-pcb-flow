@@ -610,7 +610,8 @@ def pours_beside(bg, lm: LineModel, aggressor: str, analog) -> list[str]:
 def beside(tree, items, pt, ha, reach, wanted, wa=None) -> dict:
     """Net -> (distance to centreline, track) of the nearest track of each
     wanted net within PARALLEL_DEG of heading ha and `reach` edge to edge. With
-    wa (the aggressor's width, one layer) the two may not touch."""
+    wa (the aggressor's width, one layer) the two may not touch. Across layers
+    the reach is wide, so a point past the track's end is not beside it."""
     best: dict = {}
     for j in tree.query(pt.buffer(reach + 0.5)):
         vt = items[int(j)]
@@ -624,6 +625,10 @@ def beside(tree, items, pt, ha, reach, wanted, wa=None) -> dict:
         dang = abs((math.degrees(ha - hv) + 90.0) % 180.0 - 90.0)
         if dang > PARALLEL_DEG:
             continue
+        if wa is None:
+            foot = vt.shape.interpolate(vt.shape.project(pt))
+            if abs((pt.x - foot.x) * math.cos(hv) + (pt.y - foot.y) * math.sin(hv)) > SAMPLE_MM:
+                continue
         if vt.net not in best or gap < best[vt.net][0]:
             best[vt.net] = (gap, dist, vt)
     return best
@@ -714,8 +719,8 @@ def where_text(x) -> str:
         return f"on {x['layer']}, {x['min_gap_mm']:.2f} mm apart at the closest"
     g = x["min_gap_mm"]
     how = f"{g:.2f} mm apart in plan" if g > 0 else "one over the other"
-    return (f"with no plane between them, it on {x['layer']} and the victim on "
-            f"{x['victim_layer']}, {how} at the closest")
+    return (f"from {x['layer']} to {x['victim_layer']} with no plane between, "
+            f"{how} at the closest")
 
 
 def fix_text(x) -> str:

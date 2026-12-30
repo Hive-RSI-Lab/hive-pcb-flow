@@ -357,7 +357,6 @@ check_rf_match:
 
 check_si:
   no_fault:
-    - si_crosstalk
     - si_crosstalk_sim
     - si_impedance_step
     - si_impedance_target
