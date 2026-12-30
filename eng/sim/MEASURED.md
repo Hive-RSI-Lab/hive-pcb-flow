@@ -651,7 +651,7 @@ committed in 1bf0dc4e before it was computed for any case: each output capacitor
 body's inductance by package plus 1 nH for a via, and the capacitors of a bank are in
 parallel (`ripple_l.py`, packages in `ripple_caps.yaml`). It was then tried blind on two
 boards not used before. Both predictions of each, with and without the rule, are in
-81c30ab1, before a second agent who hadn't seen them read the plots.
+81c30ab1 (PR #2519), before a second agent who hadn't seen them read the plots.
 
 | Board | Measured | Without the rule | With the rule |
 |---|---|---|---|
