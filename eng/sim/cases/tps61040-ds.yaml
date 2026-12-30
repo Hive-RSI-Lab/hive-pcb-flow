@@ -46,17 +46,25 @@ notes:
   - >-
     Seen before the prediction, in the sheet's text: the scale, 100 mV a
     division.
+  - >-
+    Read afterwards by a second agent that had not seen the predictions. The two releases give 70 and 44 mV, by where in a pulse the load falls; the rule asks for the highest. The dip is no more than the bottom of the ripple at 1 mA: this chip has no loop to wait for. At 10 mA the average is 0.115 V higher than at 1 mA. The time scale is printed 200 mS/div; the slope at 1 mA says microseconds.
 rows:
   - key: dip
     kind: step_dv
     metric: step_dip_v
+    err: 0.0033146
     blind: 0.050166
     defn: >-
       Fig 7-3, 1 to 10 mA: average before the step less the lowest after, V
+    meas: 0.05
+    read: "+-0.006, 47 and 55 mV on two of the three edges; the trigger mark hides the third"
   - key: ovs
     kind: step_dv
     metric: step_ovs_v
+    err: -0.27883
     blind: 0.050482
     defn: >-
       Fig 7-3, 10 to 1 mA: the highest after the release less the average
       before it, V
+    meas: 0.07
+    read: "+-0.004, the higher of two releases"

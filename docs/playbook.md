@@ -262,7 +262,7 @@ weighed like any other report:
   so its output is found through the diode on its switch pin. A chip without a clock
   (PFM, the TPS61040) gets its output voltage and its place in the power-up order, and
   `not_checked` says where to look up its ripple, inductor peak and most load. For a buck
-  in `reference/buck_load_step.yaml` it says what the datasheet measured, beside its own
+  in `reference/buck_load_step.yaml` or a boost in `boost_load_step.yaml` it says what the datasheet measured, beside its own
   number or under `not_checked`. `reports/sim_blocks.json` gives each
   block's margins; a failed bound is a finding, never a veto (exit 0). So is a board
   with blocks and none of them judged: declare the input rail `skipped` names under

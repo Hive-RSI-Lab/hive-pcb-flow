@@ -1,0 +1,37 @@
+# What a boost's own data sheet measured on a load step, for the boosts on our
+# boards that the bench has no control mode for. sim_blocks prints it under
+# `not_checked`, in place of the number it does not give (eng/sim/MEASURED.md,
+# "The boosts on our own boards"). The fields are those of buck_load_step.yaml,
+# except that dip_v and ovs_v of a chip without a clock (PFM) are from the
+# output's average before the step: it has no settling to measure from.
+# verified: true means the datasheet was read for this row. Add a row only from
+# a datasheet in hand, never from memory.
+regulators:
+  - match: '^TPS61023(?!\d)'
+    mpn: TPS61023
+    doc: TI SLVSF14B
+    plots:
+      - {from_a: 0.8, to_a: 1.5, edge_us: 20, vout: 5, cout_uf: 44, l_uh: 1,
+         dip_v: 0.31, ovs_v: 0.33, where: 'p. 16 Fig 8-7'}
+    source: >-
+      TI SLVSF14B p. 16, Figure 8-7, "Load Transient", VIN = 3.6 V, VOUT = 5 V,
+      800 mA to 1.5 A with 20 us slew rate, the typical application of Figure
+      8-1 (1 uH, 2 x 22 uF). On the load trace the edge takes 11 to 12 us from
+      10 to 90 %. Read to +-15 mV.
+      URL https://www.ti.com/lit/ds/symlink/tps61023.pdf sha256
+      f43af1cd01dfadf049cf71f3d6f86947d9cbe596313c9d8eaec8fe7d7a4f2930
+    verified: true
+  - match: '^TPS61040(?!\d)'
+    mpn: TPS61040
+    doc: TI SLVS413L
+    plots:
+      - {from_a: 0.001, to_a: 0.010, vout: 18, cout_uf: 1, l_uh: 10,
+         dip_v: 0.050, ovs_v: 0.070, where: 'p. 15 Fig 7-3'}
+    source: >-
+      TI SLVS413L p. 15, Figure 7-3, "Load Transient Response", VO = 18 V, 1 mA
+      to 10 mA, the typical application of Figure 7-1 (10 uH, 1 uF). Neither the
+      input voltage nor the load's edge is stated. Both numbers are little more
+      than the output's own ripple. Read to +-6 mV.
+      URL https://www.ti.com/lit/ds/symlink/tps61040.pdf sha256
+      279330d35424cc3bba166755f52de918d296eec19b290ad0f1e19e9161d3b11e
+    verified: true

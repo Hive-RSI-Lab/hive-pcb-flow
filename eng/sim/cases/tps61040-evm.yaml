@@ -34,17 +34,25 @@ notes:
   - >-
     Seen before the prediction, in the guide's text: "output ripple 100 mV
     typical" in Table 1-1. Nothing was set by it.
+  - >-
+    Read afterwards by a second agent that had not seen the predictions. One pulse a period, no bursts. The pulses come at 348 kHz and 315 kHz; the calc says 312 and 294.
 rows:
   - key: ripple_3v6
     kind: ripple
     metric: ripple_pp_v
+    err: -0.10089
     blind: 0.071929
     defn: >-
       Fig 2-2 top, output peak to peak at 3.6 V in and 20 mA, V
+    meas: 0.08
+    read: "+-0.0015, off the embedded scope image, six periods"
   - key: ripple_4v2
     kind: ripple
     with: {vin: 4.2}
     metric: ripple_pp_v
+    err: -0.15625
     blind: 0.076782
     defn: >-
       Fig 2-2 bottom, output peak to peak at 4.2 V in and 20 mA, V
+    meas: 0.091
+    read: "+-0.0015, off the embedded scope image, five periods"

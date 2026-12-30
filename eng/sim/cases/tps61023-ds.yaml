@@ -53,28 +53,43 @@ notes:
     Seen before the prediction, in the sheet's text: the vertical scales, 20
     mV a division on Fig 8-3 and 500 mV on Fig 8-7, and the +-50 mV ripple the
     design example asks for. No plot.
+  - >-
+    Read afterwards by a second agent that had not seen the predictions. The scope's own settings, in the image, agree with the printed scales. The clock is 1.04 MHz and the coil swings 1.00 to 1.99 A. The load's edges are curved and take 11 to 12 us from 10 to 90 %, so faster at first than the caption's 20 us. The output moves under 10 mV for good between the two loads.
 rows:
   - key: ripple
     kind: ripple
     with: {iout: 1.0}
     metric: ripple
+    err: 0.055555
     blind: 0.030083
     scale: 5
     defn: >-
       Fig 8-3, output peak to peak at 1 A without switching spikes, V
+    meas: 0.0285
+    read: "+-0.0015, off the embedded scope image, five periods"
   - key: dip
     kind: step_dv
     with: {iout: 1.5, i_lo: 0.8, slew: 35.0e+3}
     metric: step_dip
+    err: -0.67793
     blind: 0.099841
     scale: 5
     defn: >-
       Fig 8-7, 0.8 to 1.5 A in 20 us: below the full-load level, V
+    meas: 0.31
+    read: "+-0.015, off the embedded scope image"
+    cause: >-
+      The block picks its own network, for a crossover at a tenth of the clock. The real loop is slower: 0.7 A over 0.31 V and this much capacitance is about 35 kHz (0.7 / (2 pi C dv)), a thirtieth of its 1 MHz.
   - key: ovs
     kind: step_dv
     with: {iout: 1.5, i_lo: 0.8, slew: 35.0e+3}
     metric: step_ovs
+    err: -0.69573
     blind: 0.10041
     scale: 5
     defn: >-
       Fig 8-7, 1.5 to 0.8 A in 20 us: above the light-load level, V
+    meas: 0.33
+    read: "+-0.015, off the embedded scope image"
+    cause: >-
+      As the dip.

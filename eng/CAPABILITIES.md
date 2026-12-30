@@ -39,6 +39,7 @@ fixes or generalises the tools the run used.
 | `eng.calcs:led_r` | analog | Ohm's law across a fixed drop | test_eng_calcs.py | Series resistor for a diode at current i: R = (Vs - Vf) / I; with r, the current it gives and the resistor's dissipation. |
 | `eng.calcs:ntc` | analog | voltage divider with a resistance that follows the Beta law | test_eng_calcs.py | NTC (Beta model) in a divider from vref: the node voltage at t_lo, 25 C and t_hi, its slope at each end, and with an ADC the counts per... |
 | `eng.calcs:opamp` | analog | negative feedback around a finite-GBW amplifier | test_eng_calcs.py | Gain from the resistors (non-inverting 1 + Rf/Rg, inverting -Rf/Rg, no Rg a follower), closed-loop bandwidth GBW / noise gain, output... |
+| `eng.calcs:pfm_boost` | power | energy balance of a switched inductor, one pulse at a time | test_eng_calcs.py | A boost without a clock (TPS61040 style), pulse by pulse. |
 | `eng.calcs:rail_input` | power | power balance | test_eng_calcs.py | What a rail draws from the one above: a switcher Pin = Pout / eff, a linear regulator (no eff) Iin = Iout + Iq and drops the rest. |
 | `eng.calcs:rc` | analog | first-order linear system (one time constant) | test_eng_calcs.py | tau = R C, corner 1/(2 pi R C); with fraction, the time to cover that part of a step (-tau ln(1 - fraction)); with f, the gain there. |
 | `eng.calcs:shunt` | analog | Ohm's law and Joule heating | test_eng_calcs.py | Current shunt: drop I R, dissipation I^2 R; with an amplifier gain into a full scale vfs, Ifs = vfs / (gain R) and headroom Ifs/Imax - 1. |
@@ -278,6 +279,7 @@ shared engine; a family of one is a parent with a single case.
 - **design verification by recomputation (a calc sheet rerun against** (1): `eng/ledger`
 - **diode-clamp conduction between power domains (rail state analysis)** (1): `check_backfeed`
 - **energy balance of a switched inductor (eng calc buck/boost)** (1): `check_converter`
+- **energy balance of a switched inductor, one pulse at a time** (1): `eng.calcs:pfm_boost`
 - **eng/ledger.py (the design ledger rerun) over a KiCad netlist.** (1): `check_calcs`
 - **escape routing budget of a ball grid** (1): `lib/bgalib`
 - **Euler-Bernoulli beam bending** (1): `eng.calcs:cantilever`

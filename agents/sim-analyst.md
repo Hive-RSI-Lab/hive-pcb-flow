@@ -131,7 +131,7 @@ add them as the row's `loop`, and leave out what it doesn't print: without them 
 buck's load step comes from a network the bench made up. Judge an LDO's load step by the
 datasheet's plot, never by the bench's number: `assumed` quotes the worst plot for a part in
 `reference/ldo_load_step.yaml`. For any other LDO look the plot up, and add its row with
-every load step the sheet shows. For a buck in `reference/buck_load_step.yaml` the
+every load step the sheet shows. For a buck in `reference/buck_load_step.yaml` or a boost in `boost_load_step.yaml` the
 sheet's worst plot is in the check's `why`, or under `not_checked` for a chip that gets no
 load-step number. `models` says which
 parts ran on a vendor model (fetched by URL into a cache, sha256-pinned in
