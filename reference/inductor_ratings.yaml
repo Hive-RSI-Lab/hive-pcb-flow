@@ -184,3 +184,43 @@ inductors:
       "Isat: DC current at which the inductance drops approximate 30% from
       its value without current".
     verified: true
+  - match: '^(SWPA4030S220M|C83472$)'
+    mpn: Sunlord SWPA4030S220MT (22 uH, 4030; LCSC C83472)
+    isat_a: 1.3
+    isat_condition: 'inductance drops about 30 %, max rating (typ 1.4 A)'
+    source: >-
+      Sunlord SWPA series datasheet revised 2023/06/01 as LCSC serves it for
+      C36414, scanned images read by eye (sha256
+      435da2e32ce68b2df1fe14b42aa26f5e841b281aaf423890a3e8c03912e0e2b0,
+      https://datasheet.lcsc.com/datasheet/pdf/dc27f0913034a1bfb18554ababd47a88.pdf),
+      PDF p. 8: "SWPA4030S220MT 22±20% 0.293 0.225 10 1.30 1.40 1.00 1.20"
+      (DCR max and typ, S.R.F., Isat max and typ, Irms max and typ), p. 16:
+      "Isat: DC current at which the inductance drops approximate 30% from
+      its value without current".
+    verified: true
+  - match: '^(FAUL1050-6R8M|C5298292$)'
+    mpn: cjiang FAUL1050-6R8MT (6.8 uH, 1050; LCSC C5298292)
+    isat_a: 12.3
+    isat_condition: 'inductance drops about 20 %, max rating (typ 14 A at about 30 %)'
+    source: >-
+      cjiang FAUL series datasheet rev 1.0, 2022/8/9, as LCSC serves it for
+      C5298292 (sha256
+      f4329fe8b4d7c90a0f2859044e91de926569b431545cebe26c41177858ecf36a,
+      https://datasheet.lcsc.com/datasheet/pdf/32af2183bdd67e2b3e88428d2f37731f.pdf),
+      PDF p. 16: "FAUL1050-6R8MT 6.8±20% 18.5 12.3 14 8.0 9.0" (DCR max in
+      mΩ, Isat max and typ, Irms max and typ), p. 20: "Isat(Max): DC current
+      at which the inductance drops approximate 20% from its value without
+      current".
+    verified: true
+  - match: '^(PNLS6045-220M|C2849539$)'
+    mpn: DMBJ PNLS6045-220M (22 uH, 6045; LCSC C2849539)
+    isat_a: 3.0
+    isat_condition: 'inductance drops 30 % or less (the sheet gives one figure, not called max or typ)'
+    source: >-
+      Dongguan Zhenbaojia (DMBJ) PNLS series datasheet A2, 2019.12.10, as
+      LCSC serves it for C2849539 (sha256
+      991dfa6e24098d8dbceb5d2240b985345ce89ad213756c20f51106ec3f829872,
+      https://datasheet.lcsc.com/datasheet/pdf/8d2aa281a51950e122ff328a438c7e90.pdf),
+      PDF p. 20: "PNLS6045-220□ 22 125±30% 3" (DCR in mΩ, saturation current
+      in A), p. 4, Rated Current: "ΔL/L×100%≤30%".
+    verified: true
