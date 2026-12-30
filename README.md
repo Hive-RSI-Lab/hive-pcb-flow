@@ -51,7 +51,8 @@ pcb-flow stands on other people's open-source tools: [KiCad](https://www.kicad.o
   out the tests listed as `slow` in `tests/conftest.py` (`SLOW`: the live
   toolchain, whole fixture boards through bench or the gates, intake of a
   whole project); `bin/pcb-flow test-slow` runs those, so run it too on a change
-  to the checks, bench, intake or `check_env`. `bin/pcb-flow test-em` runs the long
+  to the checks, bench, intake or `check_env`. CI runs them daily, in parts side by side
+  (`.github/workflows/slow.yml`), and a failed daily run opens an issue. `bin/pcb-flow test-em` runs the long
   full-wave solves test-slow leaves out (`EM` in `tests/conftest.py`, 80 min
   against test-slow's 17 on a machine at load 45), so run it on a change to `scripts/lib/em*`
   or `scripts/lib/solvers.py`. A test past its limit (15 min, 45 in `em`) fails
