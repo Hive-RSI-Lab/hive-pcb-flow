@@ -252,7 +252,12 @@ Consumers per key (script -> phase):
     // a symbol rate, needed when a part is rated in GBd. connectors: the
     // refs the lane goes through, so `datasheet_extract --screen` can judge
     // them at P3, before there is a netlist
-    "data_rate_mbps": 480, "modulation": "nrz", "connectors": ["J1"]
+    "data_rate_mbps": 480, "modulation": "nrz", "connectors": ["J1"],
+    // crosstalk_db (-30): the most one other declared pair may couple into
+    // this one at that pair's top frequency; all of them together get 4 dB
+    // more (check_si si_pair_crosstalk, #2485). A pair drives when it states
+    // data_rate_mbps from 1000 up, t_rise_ns, rise_ps or f_max_ghz
+    "crosstalk_db": -30
     // from 10000 up, check_diffpair also holds other nets' pours on the
     // pair's own layer clear of it (diffpair_pour_beside, #2166), by three
     // heights to the nearer plane or by pour_gap_mm. "coplanar": true says

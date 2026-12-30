@@ -108,6 +108,15 @@ still shows its length, delay, Z0 and critical length.
     between layers and through the package is not judged, and these formulas
     take a victim matched at both ends: an audio input is not, so its real
     noise is at least this.
+11. CROSSTALK BETWEEN PAIRS (si_pair_crosstalk, lib/pairxtalk.py). Every
+    constraints diff_pairs entry with a rate of 1 Gb/s or more, an edge or an
+    f_max_ghz drives every other declared pair beside it, on its own layer or
+    another it can see. All four wires of each section are solved together
+    (impedance.pair_coupling) and NEXT and FEXT add up along the run at the
+    lane's top frequency (half its symbol rate). Over -30 dB from one
+    neighbour, or -26 dB from all, warns; the listener's crosstalk_db moves
+    both (#2485). `pair_crosstalk` in the report holds every pair's worst
+    neighbours; a declared pair that could not be judged is in not_judged.
 
 CLI: --pcb board.kicad_pcb [--constraints constraints.json] [--out report.json]
      [--xtalk-sim N]. exit 0/1/2 per SPEC section 6.
@@ -143,6 +152,7 @@ import classd  # noqa: E402
 import geom  # noqa: E402
 import impedance  # noqa: E402
 import netconn  # noqa: E402
+import pairxtalk  # noqa: E402
 from checklib import CheckError, violation  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -400,6 +410,18 @@ class LineModel:
         return self._cache[key]
 
     def _cross(self, layer, vlayer, above, below, wa, wv, off) -> dict | None:
+        sec = self.section(above, below)
+        if sec is None:
+            return None
+        under, slabs, top, mask = sec
+        (ya, ta), (yv, tv) = under(layer), under(vlayer)
+        return impedance.lc_layers(round(wa, 4), ya, round(wv, 4), yv, off, ta, tv,
+                                   slabs, top, mask)
+
+    def section(self, above, below) -> tuple | None:
+        """(underside and thickness of a trace on a layer, slabs, top plane's
+        height, mask) between two planes, for impedance.lc_layers and
+        pair_coupling; None when there is no plane on either side."""
         st, ls = self.st, self.st.copper_layers
         if (above is None and below is None) or not st.dielectrics:
             return None
@@ -426,11 +448,9 @@ class LineModel:
                     return round(y0 - t, 6), t
             return round(y0, 6), t
 
-        (ya, ta), (yv, tv) = under(layer), under(vlayer)
         m = impedance.JLC_MASK
-        return impedance.lc_layers(round(wa, 4), ya, round(wv, 4), yv, off, ta, tv,
-                                   tuple(slabs), round(y, 6) if far else None,
-                                   (m["c1"], m["c2"], m["er"]))
+        return (under, tuple(slabs), round(y, 6) if far else None,
+                (m["c1"], m["c2"], m["er"]))
 
 
 # ------------------------------------------------------------ per net
@@ -728,6 +748,32 @@ def fix_text(x) -> str:
         return "Space them out (3x the height to the plane) or shorten the run"
     return ("Put a plane between the two layers, move one sideways, or let them "
             "cross at a right angle")
+
+
+def pair_finding(f) -> dict:
+    """The violation for one of pairxtalk.judge's findings."""
+    v, x = f["victim"], {**f["worst"], "victim_layer": f["worst"]["other_layer"]}
+    nxt, fxt = pairxtalk.db(x["next"]), pairxtalk.db(x["fext"])
+    if f["sum_db"] is None:
+        level = fxt if x["one_way"] else max(nxt, fxt)
+        head = (f"the pair {f['from']['name']} couples {level:.1f} dB into {v['name']} at "
+                f"{x['f_ghz']:.3g} GHz ({f['from']['basis']})")
+    else:
+        level = f["sum_db"]
+        head = (f"{f['count']} pairs together couple {level:.1f} dB into {v['name']}, most "
+                f"of it from {f['from']['name']} at {x['f_ghz']:.3g} GHz")
+    way = "both sent the same way, so FEXT counts" if x["one_way"] else "the larger counts"
+    return violation(
+        SCRIPT, "warning", x["pos"], x["layer"], v["p"], [],
+        f"{head}: NEXT {nxt:.1f} dB, FEXT {fxt:.1f} dB ({way}) over "
+        f"{x['coupled_mm']:.1f} mm {where_text(x)}; the limit is {f['limit_db']:g} dB. "
+        f"{fix_text(x)}",
+        SCRIPT, kind="si_pair_crosstalk", aggressor=f["from"]["p"],
+        next_db=checklib.rnd(nxt, 1), fext_db=checklib.rnd(fxt, 1),
+        level_db=checklib.rnd(level, 1), limit_db=f["limit_db"],
+        at_ghz=checklib.rnd(x["f_ghz"], 2), coupled_mm=checklib.rnd(x["coupled_mm"], 1),
+        min_gap_mm=checklib.rnd(x["min_gap_mm"], 3), victim_layer=x["victim_layer"],
+        same_way=x["one_way"], summed=f["sum_db"] is not None)
 
 
 def blind_runs(net, blind, t_r_ps, budget_of) -> list[str]:
@@ -1120,6 +1166,13 @@ def run(argv=None):
     classd_out = classd_aggressors(bg, args.pcb, cons, lm, power_nets, violations,
                                    not_judged)
 
+    # 11. declared pairs into each other
+    pairs_out, found, unjudged = pairxtalk.judge(
+        bg, lm, cons, lambda n: n in specs, index, _heading,
+        impedance.pair_coupling, CROSSTALK_GAP_H, SAMPLE_MM)
+    violations += [pair_finding(f) for f in found]
+    not_judged += unjudged
+
     # 7. group timing
     groups = list(si.get("groups") or []) or auto_groups(specs)
     by_net = {f["net"]: f for f in nets_out}
@@ -1151,9 +1204,9 @@ def run(argv=None):
 
     payload = checklib.report(SCRIPT, args.pcb, violations, nets=nets_out,
                               groups=group_out, stackup_assumed=bool(bg.stackup.assumed),
-                              crosstalk_sim=sim_out, classd=classd_out,
+                              crosstalk_sim=sim_out, classd=classd_out, pair_crosstalk=pairs_out,
                               not_judged=not_judged,
-                              nothing_to_judge=None if nets_out or classd_out else
+                              nothing_to_judge=None if nets_out or classd_out or pairs_out else
                               "no classified net is routed" if specs else
                               "no net matches a signal class by name or si.nets")
     return payload, args.out

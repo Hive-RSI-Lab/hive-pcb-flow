@@ -51,3 +51,13 @@ mutants:
     expect:
       kind: si_crosstalk
       net: /NRST
+  si-pair-beside-pair:
+    board: usbbuck4
+    script: mutations/si_pair_beside_pair.py
+    check: check_si
+    defect: >-
+      two declared 25.78 Gb/s pairs run 18 mm side by side on F.Cu, 0.2 mm
+      between their near wires; ERC and DRC see four legal tracks
+    expect:
+      kind: si_pair_crosstalk
+      net: /LANE_A_P

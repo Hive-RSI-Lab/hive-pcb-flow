@@ -409,15 +409,68 @@ def lc_layers(w1: float, y1: float, w2: float, y2: float, offset: float, t1: flo
     mid = (min(a0, b0) + max(a1, b1)) / 2
     cond = ((_r(a0 - mid), _r(a1 - mid), _r(y1), _r(y1 + t1)),
             (_r(b0 - mid), _r(b1 - mid), _r(y2), _r(y2 + t2)))
-    masks = ()
-    surface = max(s[1] for s in slabs)
-    if mask and top_plane is None:
-        c1, c2, mer = mask
-        masks = ((-1e3, 1e3, _r(surface), _r(surface + c1), mer),) + tuple(
-            (_r(x0 - c2), _r(x1 + c2), _r(surface), _r(yt + c2), mer)
-            for x0, x1, yb, yt in cond if yb >= surface - 1e-6)
-    return _lc_unequal(cond, tuple((_r(a), _r(b), float(e)) for a, b, e in slabs), masks,
+    return _lc_unequal(cond, tuple((_r(a), _r(b), float(e)) for a, b, e in slabs),
+                       _laid_mask(cond, slabs, top_plane, mask),
                        None if top_plane is None else _r(top_plane))
+
+
+def _laid_mask(cond, slabs, top_plane, mask) -> tuple:
+    """The solder mask over the traces that stand on the last slab in air."""
+    if not mask or top_plane is not None:
+        return ()
+    c1, c2, mer = mask
+    surface = max(s[1] for s in slabs)
+    return ((-1e3, 1e3, _r(surface), _r(surface + c1), mer),) + tuple(
+        (_r(x0 - c2), _r(x1 + c2), _r(surface), _r(yt + c2), mer)
+        for x0, x1, yb, yt in cond if yb >= surface - 1e-6)
+
+
+@functools.lru_cache(maxsize=4096)
+def pair_coupling(lines: tuple, slabs: tuple, top_plane: float | None,
+                  mask: tuple | None = None, fine: bool = True) -> dict:
+    """What one differential pair puts on another, from one field solve of all
+    four wires. lines is ((centre x, width, underside y, thickness), ...) for
+    A+, A-, B+, B-; the rest is as lc_layers. With each pair driven in its
+    differential mode and matched in its own Zdiff,
+        kn = (Cm Z + Lm / Z) / 2     kf = (Cm Z - Lm / Z) / 2     (s/m, signed)
+    where Cm, Lm are the mutual C and L between the two differential modes and
+    Z = sqrt(Za Zb). At w rad/s a run of length l then couples w kf l forward,
+    and w kn l backward until it saturates at kn over the mean delay `tpd` (`sat`).
+
+    The four wires are solved together because each pair's own wires carry
+    most of the return: adding up four two-wire solves reads a pair 0.2 mm
+    away 13 dB too high at the far end. fine=False solves one grid, not two:
+    within about 0.5 dB of the finer answer (Z 4 % low) in a fifth of the time."""
+    if not SOLVER_OK:
+        raise RuntimeError("field solver needs numpy + scipy")
+    lo = min(x - w / 2 for x, w, _, _ in lines)
+    mid = (lo + max(x + w / 2 for x, w, _, _ in lines)) / 2
+    cond = tuple((_r(x - w / 2 - mid), _r(x + w / 2 - mid), _r(y), _r(y + t))
+                 for x, w, y, t in lines)
+    for i, a in enumerate(cond):
+        if a[1] <= a[0] or a[2] <= 0 or (top_plane is not None and a[3] >= top_plane):
+            raise ValueError("a trace must have a width and stand clear of both planes")
+        for b in cond[:i]:
+            if a[0] < b[1] and b[0] < a[1] and a[2] < b[3] and b[2] < a[3]:
+                raise ValueError("two traces touch")
+    unit = [tuple(float(i == j) for j in range(4)) for i in range(4)]
+    dielectric = tuple((_r(a), _r(b), float(e)) for a, b, e in slabs)
+    masks = _laid_mask(cond, slabs, top_plane, mask)
+    top = None if top_plane is None else _r(top_plane)
+    c, air = _section_once(cond, dielectric, masks, top, unit, 1, full=True)
+    if RICHARDSON and fine:
+        c2, air2 = _section_once(cond, dielectric, masks, top, unit, 2, full=True)
+        c, air = 2 * c2 - c, 2 * air2 - air
+    c, ind = c * EPS0, np.linalg.inv(air) / (C0 * C0 * EPS0)
+    a, b = np.array([1.0, -1, 0, 0]), np.array([0, 0, 1.0, -1])
+    ca, cb, cm = a @ c @ a / 4, b @ c @ b / 4, -(a @ c @ b) / 4
+    la, lb, lm = a @ ind @ a, b @ ind @ b, a @ ind @ b
+    za, zb = math.sqrt(la / ca), math.sqrt(lb / cb)
+    z = math.sqrt(za * zb)
+    kn, kf = (cm * z + lm / z) / 2, (cm * z - lm / z) / 2
+    tpd = (math.sqrt(la * ca) + math.sqrt(lb * cb)) / 2
+    return {"za": za, "zb": zb, "kn": float(kn), "kf": float(kf), "tpd": float(tpd),
+            "sat": float(abs(kn) / tpd)}
 
 
 # ============================================================ public helpers

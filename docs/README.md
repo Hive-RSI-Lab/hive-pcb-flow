@@ -634,7 +634,13 @@ between the two (`impedance.lc_layers`, a 2x2 L, C of the two traces between
 the planes really there), and what one net picks up on several layers adds up.
 NEXT and FEXT over the coupled run are held to
 5% of the swing for a digital victim and 1% for an analog one or a crystal
-(`si_crosstalk`). RMII's halves are held to 10% of their 20 ns interval in
+(`si_crosstalk`). Declared `diff_pairs` with a rate of 1 Gb/s or more, an edge
+or an `f_max_ghz` are judged pair to pair instead (`lib/pairxtalk.py`): all four
+wires are solved together, and NEXT and FEXT at the lane's top frequency are
+held to -30 dB each and -26 dB summed (`si_pair_crosstalk`; `crosstalk_db`
+overrides). Pads, vias and connectors aren't in it, so FEXT can read 3 to 6 dB
+under a full-wave solve. A declared pair it can't judge is named in
+`not_judged`. RMII's halves are held to 10% of their 20 ns interval in
 flight-time spread (`si_skew`). The report lists every SI net's length,
 delay, Z0, critical length, termination and worst neighbours, pass or fail.
 `constraints.json` `si` declares, corrects or ignores nets
@@ -653,6 +659,7 @@ plane where tracks on In2 cut it right under them, and lite-main's I2S_DOUT
 0.13 mm from BCLK for 47 mm on a 2-layer board. The planted fault
 `si-unterminated-clock` stretches usbbuck4's MCO past its critical length;
 `si-layer-below-clock` lays a track on the layer next to it.
+`si-pair-beside-pair` runs two 25 Gb/s pairs side by side.
 
 ## Length-matched groups (DDR)
 

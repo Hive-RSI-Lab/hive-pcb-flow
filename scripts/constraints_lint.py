@@ -115,6 +115,8 @@ SECTIONS: dict[str, dict[str, dict[str, str]]] = {
                      # check_ratings + layoutimpl.screen: the connectors the
                      # lane goes through, held to its data rate (#2153)
                      "modulation": "str", "connectors": "str_list",
+                     # check_si: the most one other pair may couple in (#2485)
+                     "crosstalk_db": "num",
                      # check_diffpair: a sense pair's kind, its limits
                      "kind": "str", "coupling_factor": "num",
                      "max_sense_uncoupled_mm": "num", "max_via_asym": "num",
