@@ -629,7 +629,10 @@ its own audio inputs: more than 1% of the input's peak signal coupled in is
 
 Every fast net is also an aggressor: each near-parallel neighbour on its layer
 is solved as a coupled pair (`impedance.coupling`: Bogatin's kb and kf from
-the even and odd modes), and NEXT and FEXT over the coupled run are held to
+the even and odd modes). So is one on another layer wherever no pour lies
+between the two (`impedance.lc_layers`, a 2x2 L, C of the two traces between
+the planes really there), and what one net picks up on several layers adds up.
+NEXT and FEXT over the coupled run are held to
 5% of the swing for a digital victim and 1% for an analog one or a crystal
 (`si_crosstalk`). RMII's halves are held to 10% of their 20 ns interval in
 flight-time spread (`si_skew`). The report lists every SI net's length,
@@ -648,7 +651,8 @@ On the pinned boards it finds core's I2S_BCK (98 mm from the ESP32 to three
 converters with no series resistor), three core B.Cu runs over In2's +3V3
 plane where tracks on In2 cut it right under them, and lite-main's I2S_DOUT
 0.13 mm from BCLK for 47 mm on a 2-layer board. The planted fault
-`si-unterminated-clock` stretches usbbuck4's MCO past its critical length.
+`si-unterminated-clock` stretches usbbuck4's MCO past its critical length;
+`si-layer-below-clock` lays a track on the layer next to it.
 
 ## Length-matched groups (DDR)
 

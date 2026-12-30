@@ -42,7 +42,7 @@ def fp(ref, x, y, value, pads):
             f'{body}  )\n')
 
 
-def board(tmp_path, body, cons=None):
+def board(tmp_path, body, cons=None, planes=None):
     text = f"""(kicad_pcb
   (version 20260206) (generator "test")
   (general (thickness 1.6))
@@ -51,7 +51,7 @@ def board(tmp_path, body, cons=None):
   (setup)
   (gr_rect (start 0 0) (end 120 40) (stroke (width 0.1)) (fill no)
     (layer "Edge.Cuts"))
-{PLANES}{body})
+{PLANES if planes is None else planes}{body})
 """
     p = tmp_path / "b.kicad_pcb"
     p.write_text(text, encoding="utf-8")
@@ -246,6 +246,106 @@ def test_crosstalk_needs_coupling_past_the_budget(tmp_path):
     got = board(tmp_path, base + seg(50, 5, 50, 15, "/GPIO5", layer="F.Cu"),
                 {"si": {"nets": {"/SPI_CLK": {"class": "spi"}}}})
     assert not [v for v in got["violations"] if v["kind"] == "si_crosstalk"]
+
+
+def plane(layer, x0=0, x1=120, net="GND", y0=0, y1=40):
+    pts = f"(xy {x0} {y0}) (xy {x1} {y0}) (xy {x1} {y1}) (xy {x0} {y1})"
+    return (f'  (zone (net "{net}") (layer "{layer}") (polygon (pts {pts}))\n'
+            f'    (filled_polygon (layer "{layer}") (pts {pts})))\n')
+
+
+SPI = {"si": {"nets": {"/SPI_CLK": {"class": "spi"}}}}
+
+
+def two_layers(tmp_path, planes, y=10.0, victim_layer="In1.Cu", xs=(10, 90)):
+    """A clock on F.Cu and a digital net under it on `victim_layer`."""
+    body = (fp("U1", 4, 10, "MCU", [("1", 0, "/SPI_CLK")])
+            + fp("U2", 96, 10, "FLASH", [("1", 0, "/SPI_CLK")])
+            + clock_line("/SPI_CLK", 4, 96)
+            + seg(xs[0], y, xs[1], y, "/GPIO5", layer=victim_layer))
+    got = board(tmp_path, body, SPI, planes)
+    hit = [v for v in got["violations"] if v["kind"] == "si_crosstalk"]
+    rec = [x for n in got["nets"] for x in n.get("crosstalk") or [] if x["victim"] == "/GPIO5"]
+    return got, hit, rec
+
+
+def test_crosstalk_into_the_layer_below(tmp_path):
+    got, hit, _ = two_layers(tmp_path, plane("In2.Cu"))
+    assert hit and hit[0]["net"] == "/GPIO5"
+    assert hit[0]["victim_layer"] == "In1.Cu" and hit[0]["layer"] == "F.Cu"
+    assert hit[0]["min_gap_mm"] < 0 and hit[0]["next_pct"] > 10
+    assert "one over the other" in hit[0]["msg"]
+    assert hit[0]["coupled_mm"] == pytest.approx(80, abs=0.6)
+
+
+def test_crosstalk_past_an_empty_layer(tmp_path):
+    """In1 is in the way but has no pour there, so it hides nothing."""
+    _, _, rec = two_layers(tmp_path, plane("B.Cu"), victim_layer="In2.Cu")
+    assert rec and rec[0]["victim_layer"] == "In2.Cu" and rec[0]["next_pct"] > 1
+
+
+@pytest.mark.parametrize("planes, victim", [
+    (PLANES, "B.Cu"),                                           # planes between
+    (plane("In1.Cu") + plane("B.Cu"), "In2.Cu"),                # one plane between
+])
+def test_a_plane_between_ends_it(tmp_path, planes, victim):
+    _, hit, rec = two_layers(tmp_path, planes, victim_layer=victim)
+    assert not hit and not rec
+
+
+def test_a_plane_over_half_the_run_hides_that_half(tmp_path):
+    """Read at the point, not by layer: a pour over 0-50 mm of In1 leaves 40 mm."""
+    _, _, rec = two_layers(tmp_path, plane("In1.Cu", 0, 50) + plane("B.Cu"),
+                           victim_layer="In2.Cu")
+    assert rec and rec[0]["coupled_mm"] == pytest.approx(40, abs=0.6)
+
+
+def test_layer_coupling_falls_as_one_moves_aside(tmp_path):
+    pct = [two_layers(tmp_path, plane("In2.Cu"), y)[2][0]["next_pct"]
+           for y in (10.0, 10.4, 10.8, 11.6)]
+    assert pct == sorted(pct, reverse=True) and pct[-1] < pct[0] / 4
+
+
+def test_a_pour_over_the_victim_screens_it(tmp_path):
+    """Beside the clock, under a ground pour on the clock's own layer."""
+    y = 11.0
+    open_, _, a = two_layers(tmp_path, plane("In2.Cu"), y)
+    _, _, b = two_layers(tmp_path, plane("In2.Cu") + plane("F.Cu", y0=10.4, y1=12), y)
+    assert a and not b
+
+
+def test_a_crossing_is_not_a_run(tmp_path):
+    body = (fp("U1", 4, 10, "MCU", [("1", 0, "/SPI_CLK")])
+            + fp("U2", 96, 10, "FLASH", [("1", 0, "/SPI_CLK")])
+            + clock_line("/SPI_CLK", 4, 96)
+            + "".join(seg(x, 2, x, 30, "/GPIO5", layer="In1.Cu") for x in (30, 40, 50)))
+    got = board(tmp_path, body, SPI, plane("In2.Cu"))
+    assert "si_crosstalk" not in kinds(got)
+
+
+def test_no_plane_either_side_is_named(tmp_path):
+    got, hit, _ = two_layers(tmp_path, "")
+    assert not hit
+    assert any("/GPIO5" in n and "no plane above or below" in n
+               for n in got.get("not_judged", []))
+    # 5 mm of it can't reach the budget whatever the coupling
+    got, _, _ = two_layers(tmp_path, "", xs=(50, 55))
+    assert not any("/GPIO5" in n for n in got.get("not_judged", []))
+
+
+def test_one_net_on_both_layers_adds_up(tmp_path):
+    def pct(*tracks):
+        body = (fp("U1", 4, 10, "MCU", [("1", 0, "/SPI_CLK")])
+                + fp("U2", 96, 10, "FLASH", [("1", 0, "/SPI_CLK")])
+                + clock_line("/SPI_CLK", 4, 96) + "".join(tracks))
+        got = board(tmp_path, body, SPI, plane("In2.Cu"))
+        return [x for n in got["nets"] for x in n.get("crosstalk") or []][0]
+    side, under = seg(10, 10.6, 90, 10.6, "/GPIO5"), seg(10, 10.5, 90, 10.5, "/GPIO5",
+                                                        layer="In1.Cu")
+    a, b, both = pct(side), pct(under), pct(side, under)
+    assert both["next_pct"] == pytest.approx(a["next_pct"] + b["next_pct"], abs=0.05)
+    assert both["coupled_mm"] == pytest.approx(a["coupled_mm"], abs=0.1)
+    assert both["victim_layer"] == ("In1.Cu" if b["next_pct"] > a["next_pct"] else "F.Cu")
 
 
 @pytest.mark.parametrize("net,mate", [

@@ -7,7 +7,7 @@ for a digital victim, 1% for an analog one or a crystal.
 
 - Emitted by: scripts/check_si.py, scripts/sim_si.py   Gate: verify (warning)
 - Fields: aggressor, net (victim), noise_mv, estimate_mv, budget_mv, margin_mv,
-  over_margin, coupled_mm, pos, layer. `crosstalk_sim` in the report has each
+  over_margin, coupled_mm, pos, layer, victim_layer. `crosstalk_sim` in the report has each
   end's peak, the sections, and which orientation was worst.
 - Model: T lines and coupled sections (2x2 L, C on the stackup); driver
   R_drv + series R behind a linear ramp t_r long; receiver R_in || C_in. No IBIS

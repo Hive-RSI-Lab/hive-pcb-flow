@@ -606,6 +606,23 @@ def test_few_jogs_warn_and_more_fail(tmp_path):
         ("jog", "error")]
 
 
+@pytest.mark.parametrize("layer", ["In1.Cu", "In2.Cu"])
+def test_an_inner_layer_is_scored_like_an_outer_one(tmp_path, layer):
+    """A jog and a square corner on a fast net, buried."""
+    pcb = _board(tmp_path, (
+        _seg((200, 240), (205, 240), uid="j1") + _seg((205, 240), (205.1, 240.1), uid="j2")
+        + _seg((205.1, 240.1), (210, 240.1), uid="j3") + _square(200, 300, "q")
+    ).replace('"B.Cu"', f'"{layer}"').replace('"+5V"', '"SIG"'))
+    pcb.write_text(pcb.read_text(encoding="utf-8").replace(
+        '(0 "F.Cu" signal)', '(0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal)'),
+        encoding="utf-8")
+    cons = tmp_path / "constraints.json"
+    cons.write_text(json.dumps(RF), encoding="utf-8")
+    payload, _ = check_route_style.run(["--pcb", str(pcb), "--constraints", str(cons)])
+    got = {v["style"]: v["layer"] for v in payload["violations"]}
+    assert got["jog"] == layer and got["square"] == layer
+
+
 def test_split_and_width_remnant_flagged_neckdown_kept(tmp_path):
     rem = (_seg((200, 200), (205, 200), 0.2, "r1")
            + _seg((205, 200), (210, 200), 0.201, "r2"))

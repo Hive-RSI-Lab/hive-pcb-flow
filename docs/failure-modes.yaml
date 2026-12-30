@@ -2009,8 +2009,9 @@ modes:
     rule: si_crosstalk
     level: L2
   target_level: L2
-  gap: same-layer edge coupling only, estimated and simulated (si_crosstalk_sim); broadside
-    (adjacent-layer) coupling not modelled
+  gap: tracks on one layer or on two with no pour between, estimated and simulated
+    (si_crosstalk_sim); coupling through a slot in a plane, from a pour's edge, and any
+    third conductor not modelled
   hit_on:
   - lite-main
   sources:

@@ -301,6 +301,27 @@ def test_sections_from_the_copper(tmp_path):
 
 
 @need_fields
+def test_sections_on_two_layers(tmp_path):
+    """The victim runs on In1 under the clock; In1's pour is only at the far end."""
+    text = write_board(tmp_path, two_lines().replace(
+        seg(6.0, 10.35, 94.0, 10.35, "/V"), seg(6.0, 10.35, 94.0, 10.35, "/V", layer="In1.Cu")
+        + "".join(f'(via (at {x} 10.35) (size 0.45) (drill 0.2) (layers "F.Cu" "B.Cu") '
+                  '(net "/V"))\n' for x in (6.0, 94.0))))
+    full, far = "(xy 0 0) (xy 120 0) (xy 120 40) (xy 0 40)", \
+        "(xy 110 0) (xy 120 0) (xy 120 40) (xy 110 40)"
+    text.write_text(text.read_text(encoding="utf-8").replace(full, far, 2), encoding="utf-8")
+    bg = geom.load_board(text)
+    lm = check_si.LineModel(bg)
+    pa = sim_si.NetPath(bg, lm, "/CLK_A", *sim_si.terminal_pads(bg, "/CLK_A"))
+    pv = sim_si.NetPath(bg, lm, "/V", *sim_si.terminal_pads(bg, "/V"))
+    secs = sim_si.coupled_sections(lm, pa, pv, 1e-9)
+    assert [s["victim_layer"] for s in secs] == ["In1.Cu"] * len(secs) and secs
+    assert sum(s["a1"] - s["a0"] for s in secs) == pytest.approx(88.0, abs=1.0)
+    c = secs[0]["lc"]["C"]
+    assert c[0][1] == pytest.approx(c[1][0], rel=1e-3) and c[0][0] != pytest.approx(c[1][1])
+
+
+@need_fields
 def test_merge_averages_lc_by_length():
     x = {"L": [[1.0, 0.2], [0.2, 1.0]], "C": [[2.0, -0.2], [-0.2, 2.0]]}
     y = {"L": [[1.0, 0.4], [0.4, 1.0]], "C": [[2.0, -0.4], [-0.4, 2.0]]}

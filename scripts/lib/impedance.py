@@ -106,8 +106,11 @@ def _axis(breaks, dmin: float, dmax: float, grow: float):
     return np.unique(np.round(np.asarray(pts), 9))
 
 
-def _energy(xs, ys, eps_cell, fixed, volts) -> float:
-    """sum g*dphi^2 (C/eps0 x sum V^2) for one excitation."""
+def _energy(xs, ys, eps_cell, fixed, volts):
+    """sum g*dphi^2 (C/eps0 x sum V^2) for one excitation. A list of
+    excitations shares the one factorisation and gives the matrix of
+    sum g*dphi_i*dphi_j."""
+    many = isinstance(volts, list)
     nx, ny = len(xs), len(ys)
     dx, dy = np.diff(xs), np.diff(ys)
     idx = np.arange(nx * ny).reshape(ny, nx)
@@ -131,8 +134,14 @@ def _energy(xs, ys, eps_cell, fixed, volts) -> float:
                          (np.concatenate([a, b, a, b]), np.concatenate([b, a, a, b]))),
                         shape=(n, n)).tocsr()
     fx = fixed.ravel()
-    phi = np.where(fx, volts.ravel(), 0.0)
     free = ~fx
+    if many:
+        phi = np.stack([np.where(fx, v.ravel(), 0.0) for v in volts], axis=1)
+        rhs = -(lap[free][:, fx] @ phi[fx])
+        phi[free] = spla.splu(lap[free][:, free].tocsc(), permc_spec="MMD_AT_PLUS_A").solve(rhs)
+        d = phi[a] - phi[b]
+        return d.T @ (g[:, None] * d)
+    phi = np.where(fx, volts.ravel(), 0.0)
     rhs = -(lap[free][:, fx] @ phi[fx])
     phi[free] = spla.spsolve(lap[free][:, free].tocsc(), rhs, permc_spec="MMD_AT_PLUS_A")
     return float(np.sum(g * (phi[a] - phi[b]) ** 2))
@@ -141,7 +150,8 @@ def _energy(xs, ys, eps_cell, fixed, volts) -> float:
 def _section_once(conductors, slabs, masks, top_plane, excite, refine, full=False):
     """(C, C_air) in eps0-units per line for one grid resolution. full=True
     meshes both sides of x=0 for a section with no mirror symmetry (two
-    lines of different widths) and returns the raw energy, V' C V.
+    lines of different widths, or on different layers); excite is then a list
+    of excitations and each result the matrix of their energies, Vi' C Vj.
 
     Every cross-section here is mirror-symmetric about x=0 (_traces), so only
     x >= 0 is meshed: the mirror plane is Neumann for a single trace or the
@@ -174,15 +184,24 @@ def _section_once(conductors, slabs, masks, top_plane, excite, refine, full=Fals
     fixed = (gy <= 1e-12) | (gy >= ytop - 1e-12)
     if odd:
         fixed |= gx <= 1e-12
-    volts = np.zeros_like(gx)
     tol = 1e-9
+    if full:
+        volts = [np.zeros_like(gx) for _ in excite]
+        for i, (x0, x1, y0, y1) in enumerate(conductors):
+            inside = (gx >= x0 - tol) & (gx <= x1 + tol) & (gy >= y0 - tol) & (gy <= y1 + tol)
+            fixed |= inside
+            for v, ex in zip(volts, excite):
+                v[inside] = ex[i]
+        return (_energy(xs, ys, eps, fixed, volts),
+                _energy(xs, ys, np.ones_like(eps), fixed, volts))
+    volts = np.zeros_like(gx)
     for (x0, x1, y0, y1), v in zip(conductors, excite):
-        if x1 <= tol and not full:
+        if x1 <= tol:
             continue  # the mirrored half
         inside = (gx >= x0 - tol) & (gx <= x1 + tol) & (gy >= y0 - tol) & (gy <= y1 + tol)
         fixed |= inside
         volts[inside] = v
-    nv = 1.0 if full else sum(v * v for v in excite) / 2.0
+    nv = sum(v * v for v in excite) / 2.0
     return (_energy(xs, ys, eps, fixed, volts) / nv,
             _energy(xs, ys, np.ones_like(eps), fixed, volts) / nv)
 
@@ -308,16 +327,14 @@ def _pair_traces(w1: float, w2: float, s: float, y0: float, t: float):
 
 def _lc_unequal(cond, slabs, masks, top_plane) -> dict:
     """2x2 Maxwell C and L (F/m, H/m) of two lines with no mirror symmetry."""
-    def maxwell(idx):
-        def e(v, refine):
-            return _section_once(cond, slabs, masks, top_plane, v, refine, full=True)[idx]
-        c11, c22, tot = (e(v, 1) for v in ((1.0, 0.0), (0.0, 1.0), (1.0, 1.0)))
-        if RICHARDSON:
-            c11, c22, tot = (2 * e(v, 2) - x for v, x in
-                             (((1.0, 0.0), c11), ((0.0, 1.0), c22), ((1.0, 1.0), tot)))
-        return c11, c22, (tot - c11 - c22) / 2.0
-    c, a = maxwell(0), maxwell(1)
-    return _lc_from_caps(c, a)
+    def solve(refine):
+        return _section_once(cond, slabs, masks, top_plane, [(1.0, 0.0), (0.0, 1.0)],
+                             refine, full=True)
+    c, a = solve(1)
+    if RICHARDSON:
+        c2, a2 = solve(2)
+        c, a = 2 * c2 - c, 2 * a2 - a
+    return _lc_from_caps(*((float(m[0, 0]), float(m[1, 1]), float(m[0, 1])) for m in (c, a)))
 
 
 def _lc_from_caps(c, a) -> dict:
@@ -369,6 +386,40 @@ def lc_stripline(w1: float, w2: float, s: float, h_base: float, h_fill: float, t
     return _lc_unequal(_pair_traces(w1, w2, s, h_base, t), slabs, (), _r(h_base + h_fill))
 
 
+@functools.lru_cache(maxsize=4096)
+def lc_layers(w1: float, y1: float, w2: float, y2: float, offset: float, t1: float,
+              t2: float, slabs: tuple, top_plane: float | None,
+              mask: tuple | None = None) -> dict:
+    """2x2 L, C per metre of two lines on different layers, centres `offset`
+    apart in plan (0 = one straight over the other). The reference plane is
+    y = 0; y1 and y2 are the undersides of the two traces; slabs is
+    ((y0, y1, er), ...) from the plane up, top_plane the second plane's height
+    or None for air above the last slab. mask is (c1, c2, er) as JLC_MASK, laid
+    over a trace that stands on the last slab with air above."""
+    for w, y, t in ((w1, y1, t1), (w2, y2, t2)):
+        if w <= 0 or t <= 0 or y <= 0 or (top_plane is not None and y + t >= top_plane):
+            raise ValueError("a trace must have a width and stand clear of both planes")
+    (lo, lt), (hi, _) = sorted(((y1, t1), (y2, t2)))
+    if hi - lo - lt <= 0:
+        raise ValueError("the two traces touch or share a layer")
+    if not SOLVER_OK:
+        raise RuntimeError("field solver needs numpy + scipy")
+    # x = 0 midway between the outer edges, so both side walls stand as far off
+    a0, a1, b0, b1 = -w1 / 2, w1 / 2, offset - w2 / 2, offset + w2 / 2
+    mid = (min(a0, b0) + max(a1, b1)) / 2
+    cond = ((_r(a0 - mid), _r(a1 - mid), _r(y1), _r(y1 + t1)),
+            (_r(b0 - mid), _r(b1 - mid), _r(y2), _r(y2 + t2)))
+    masks = ()
+    surface = max(s[1] for s in slabs)
+    if mask and top_plane is None:
+        c1, c2, mer = mask
+        masks = ((-1e3, 1e3, _r(surface), _r(surface + c1), mer),) + tuple(
+            (_r(x0 - c2), _r(x1 + c2), _r(surface), _r(yt + c2), mer)
+            for x0, x1, yb, yt in cond if yb >= surface - 1e-6)
+    return _lc_unequal(cond, tuple((_r(a), _r(b), float(e)) for a, b, e in slabs), masks,
+                       None if top_plane is None else _r(top_plane))
+
+
 # ============================================================ public helpers
 
 def microstrip_z0(w: float, h: float, t: float, er: float, method: str | None = None,
@@ -407,6 +458,23 @@ def coupling(res: dict) -> dict:
     kc = (co - ce) / (co + ce)
     kl = (cao - cae) / (cao + cae)
     return {"kC": kc, "kL": kl, "kb": (kc + kl) / 4.0, "kf": (kc - kl) / 2.0}
+
+
+def coupling_lc(lc: dict, aggressor: int = 0) -> dict:
+    """coupling() for two lines that needn't be alike, from their 2x2 L and C.
+    With the victim (2) and the aggressor (1) each matched in its own Z, a step
+    travelling on 1 injects Cm dV/dt and (Lm / Z1) dV/dt per length into 2:
+        kb = (Cm Z2 + Lm / Z1) / (2 (1/v1 + 1/v2))
+        kf = (v1 / 2) (Cm Z2 - Lm / Z1)
+    used as coupling()'s are. For identical lines these are (kC + kL) / 4 and
+    (kC - kL) / 2."""
+    i, j = (0, 1) if aggressor == 0 else (1, 0)
+    li, lj, ci, cj = lc["L"][i][i], lc["L"][j][j], lc["C"][i][i], lc["C"][j][j]
+    cm, lm = -lc["C"][0][1], lc["L"][0][1]
+    zi, zj = math.sqrt(li / ci), math.sqrt(lj / cj)
+    si, sj = math.sqrt(li * ci), math.sqrt(lj * cj)     # s/m
+    return {"kb": (cm * zj + lm / zi) / (2.0 * (si + sj)),
+            "kf": (cm * zj - lm / zi) / (2.0 * si)}
 
 
 def _bisect(f, lo: float, hi: float, tol: float = 1e-4) -> float:

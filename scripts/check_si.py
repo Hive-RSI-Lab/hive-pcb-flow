@@ -45,8 +45,8 @@ interface, and asks of each the questions Johnson's and Bogatin's rules ask:
     with a z0_ohm target over a hatched plane also gets check_return_path's
     hatch_impedance estimate, or its not_judged reason (#1010).
  6. CROSSTALK (si_crosstalk). Each fast net is an aggressor to every other
-    signal net running beside it on the same layer within CROSSTALK_GAP_H x
-    the dielectric height. Along the aggressor every SAMPLE_MM the nearest
+    signal net running beside it within CROSSTALK_GAP_H x the dielectric
+    height, on its own layer or on another. Along the aggressor every SAMPLE_MM the nearest
     near-parallel victim track's edge gap is solved (two-line even/odd field
     solve, lib/impedance.coupling) for Bogatin's kb and kf, and
         NEXT = min(max kb, sum(kb dx) / L_sat),  L_sat = v t_r / 2
@@ -63,6 +63,13 @@ interface, and asks of each the questions Johnson's and Bogatin's rules ask:
     half (pair_of) isn't its victim. Only the aggressor's tracks are worked
     out: an analog net with a track that close to its pour (a converter's
     switch node, declared in si.nets) is named in not_judged.
+    ANOTHER LAYER. A victim on any copper layer the aggressor can see (no
+    pour of either layer, or of one between, at that point) is taken the same
+    way: the two traces at their own heights and sideways offset between the
+    nearest real planes (lib/impedance.lc_layers), and kb, kf for two unlike
+    lines (coupling_lc). A net beside the aggressor on both layers adds up.
+    With no plane on either side there is nothing to solve against, and a run
+    long enough to matter is named in not_judged.
  7. TIMING (si_skew). Nets of one source-synchronous group (RMII TX, RMII
     RX with REF_CLK, I2S) are held to SKEW_UI of their unit interval in
     flight-time spread.
@@ -125,6 +132,7 @@ import re
 import sys
 from pathlib import Path
 
+import shapely
 from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 from shapely.strtree import STRtree
@@ -333,6 +341,97 @@ class LineModel:
         self._cache[key] = out
         return out
 
+    # -- two lines on different layers
+
+    def poured(self, layer, x, y) -> bool:
+        """A pour of any net covers this point of the layer (an unfilled one
+        is read by its outline)."""
+        key = ("pour", layer)
+        if key not in self._cache:
+            u = unary_union([z.fill_on(layer) if z.fills.get(layer)
+                             else Polygon(z.outline).buffer(0)
+                             for z in self.bg.zones_of(layer=layer) if not z.teardrop
+                             and (z.fills.get(layer) or len(z.outline) > 2)])
+            shapely.prepare(u)
+            self._cache[key] = u
+        u = self._cache[key]
+        return not u.is_empty and bool(shapely.contains_xy(u, x, y))
+
+    def window(self, layer, x, y) -> tuple:
+        """(plane above, plane below, [other layers in sight]) of a trace at
+        this point: the nearest pour each way, None when there is none, and the
+        copper layers between that have no pour here."""
+        ls = self.st.copper_layers
+        i, seen, ends = ls.index(layer), [], []
+        for step in (-1, 1):
+            k, end = i + step, None
+            while 0 <= k < len(ls):
+                if self.poured(ls[k], x, y):
+                    end = ls[k]
+                    break
+                seen.append(ls[k])
+                k += step
+            ends.append(end)
+        return ends[0], ends[1], seen
+
+    def cross_reach(self, layer, above, below) -> float:
+        hs = [self.st.height_between(layer, p) for p in (above, below) if p]
+        return CROSSTALK_GAP_H * (min(hs) if hs else self.height(layer))
+
+    def screened(self, layer, vlayer, x, y) -> bool:
+        """At the victim's point a pour on the aggressor's layer, or on one
+        between the two, stands over it."""
+        ls = self.st.copper_layers
+        i, j = ls.index(layer), ls.index(vlayer)
+        return any(self.poured(ls[k], x, y) for k in range(i, j, 1 if j > i else -1))
+
+    def cross_lc(self, layer, vlayer, above, below, wa, wv, offset) -> dict | None:
+        """2x2 L, C per metre of a trace on `layer` and one on `vlayer`, centres
+        `offset` apart in plan, between the planes window() found. None when
+        neither side has a plane or the section can't be solved."""
+        step = GAP_BIN_MM * 2 ** max(0, math.floor(math.log2(max(offset, 1e-3) / 0.5)))
+        off = round(round(offset / step) * step, 4)
+        key = ("cross", layer, vlayer, above, below, round(wa, 4), round(wv, 4), off)
+        if key not in self._cache:
+            try:
+                self._cache[key] = self._cross(layer, vlayer, above, below, wa, wv, off)
+            except (ValueError, RuntimeError, ZeroDivisionError):
+                self._cache[key] = None
+        return self._cache[key]
+
+    def _cross(self, layer, vlayer, above, below, wa, wv, off) -> dict | None:
+        st, ls = self.st, self.st.copper_layers
+        if (above is None and below is None) or not st.dielectrics:
+            return None
+        # walk from the reference plane to the other plane, or to the far face
+        ref, far = (below, above) if below else (above, None)
+        step = -1 if below else 1
+        end = ls.index(far) if far else (0 if step < 0 else len(ls) - 1)
+        y, at, slabs, k = 0.0, {}, [], ls.index(ref)
+        while k != end:
+            h, er, kind = st.side(ls[k], ls[k + step])
+            slabs.append((round(y, 6), round(y + h, 6), er))
+            y += h
+            k += step
+            at[ls[k]] = (y, (h, er, kind), k)
+
+        def under(ly):
+            """The trace's underside: it stands on the dielectric it was etched
+            on (impedance.stripline_sides), so it may hang from the one above."""
+            y0, near, k = at[ly]
+            t = st.copper_thickness.get(ly, 0.035)
+            if 0 <= k + step < len(ls):
+                away = st.side(ly, ls[k + step])
+                if impedance.stripline_sides(near, away)[0] != near[:2]:
+                    return round(y0 - t, 6), t
+            return round(y0, 6), t
+
+        (ya, ta), (yv, tv) = under(layer), under(vlayer)
+        m = impedance.JLC_MASK
+        return impedance.lc_layers(round(wa, 4), ya, round(wv, 4), yv, off, ta, tv,
+                                   tuple(slabs), round(y, 6) if far else None,
+                                   (m["c1"], m["c2"], m["er"]))
+
 
 # ------------------------------------------------------------ per net
 
@@ -508,15 +607,49 @@ def pours_beside(bg, lm: LineModel, aggressor: str, analog) -> list[str]:
     return out
 
 
+def beside(tree, items, pt, ha, reach, wanted, wa=None) -> dict:
+    """Net -> (distance to centreline, track) of the nearest track of each
+    wanted net within PARALLEL_DEG of heading ha and `reach` edge to edge. With
+    wa (the aggressor's width, one layer) the two may not touch. Across layers
+    the reach is wide, so a point past the track's end is not beside it."""
+    best: dict = {}
+    for j in tree.query(pt.buffer(reach + 0.5)):
+        vt = items[int(j)]
+        if not wanted(vt.net):
+            continue
+        dist = vt.shape.distance(pt)
+        gap = dist - ((wa or 0.0) + vt.width) / 2.0
+        if gap > reach or (wa is not None and gap <= 0):
+            continue
+        hv = _seg_heading(vt.shape, pt)
+        dang = abs((math.degrees(ha - hv) + 90.0) % 180.0 - 90.0)
+        if dang > PARALLEL_DEG:
+            continue
+        if wa is None:
+            foot = vt.shape.interpolate(vt.shape.project(pt))
+            if abs((pt.x - foot.x) * math.cos(hv) + (pt.y - foot.y) * math.sin(hv)) > SAMPLE_MM:
+                continue
+        if vt.net not in best or gap < best[vt.net][0]:
+            best[vt.net] = (gap, dist, vt)
+    return best
+
+
 def crosstalk(bg, lm: LineModel, aggressor: str, t_r_ps: float, victims_ok,
-              index) -> dict:
-    """Victim net -> {next, fext, coupled_mm, min_gap_mm, layer, pos}."""
+              index, blind: dict | None = None) -> dict:
+    """Victim net -> {next, fext, coupled_mm, min_gap_mm, layer, victim_layer,
+    pos}. min_gap_mm is edge to edge in plan, so it is negative where one runs
+    over the other. `blind` collects victim -> {mm, layers, pos} of the runs on
+    another layer that have no plane on either side to solve against."""
     acc: dict = {}
+
+    def wanted(net):
+        return net != aggressor and victims_ok(net)
+
     for at in bg.tracks_of(aggressor):
         layer = at.layer
-        tree, items = index.get(layer, (None, []))
-        if tree is None or at.length <= 0:
+        if at.length <= 0:
             continue
+        tree, items = index.get(layer, (None, []))
         h = lm.height(layer)
         reach = CROSSTALK_GAP_H * h + at.width
         v_mm_ps = 1.0 / lm.line(layer, at.width)["tpd_ps_mm"]
@@ -526,45 +659,91 @@ def crosstalk(bg, lm: LineModel, aggressor: str, t_r_ps: float, victims_ok,
             d = (i + 0.5) * dx
             pt = at.shape.interpolate(d)
             ha = _heading(at.shape, d)
-            best: dict = {}
-            for j in tree.query(pt.buffer(reach + 0.5)):
-                vt = items[int(j)]
-                if vt.net == aggressor or not victims_ok(vt.net):
+            here: dict = {}     # victim -> [(kb, kf, gap, its layer)]
+            if tree is not None:
+                for vnet, (gap, _, _) in beside(tree, items, pt, ha, reach, wanted,
+                                                at.width).items():
+                    c = lm.coupled(layer, at.width, gap)
+                    if c is not None:
+                        here.setdefault(vnet, []).append((c["kb"], c["kf"], gap, layer))
+            above, below, seen = lm.window(layer, pt.x, pt.y) if lm.planar else (None, None, [])
+            for vlayer in seen:
+                vtree, vitems = index.get(vlayer, (None, []))
+                if vtree is None:
                     continue
-                dist = vt.shape.distance(pt)
-                gap = dist - (at.width + vt.width) / 2.0
-                if gap <= 0 or gap > reach:
-                    continue
-                hv = _seg_heading(vt.shape, pt)
-                dang = abs((math.degrees(ha - hv) + 90.0) % 180.0 - 90.0)
-                if dang > PARALLEL_DEG:
-                    continue
-                if vt.net not in best or gap < best[vt.net]:
-                    best[vt.net] = gap
-            for vnet, gap in best.items():
-                c = lm.coupled(layer, at.width, gap)
-                if c is None:
-                    continue
+                far = lm.cross_reach(layer, above, below) + at.width
+                for vnet, (_, dist, vt) in beside(vtree, vitems, pt, ha, far, wanted).items():
+                    foot = vt.shape.interpolate(vt.shape.project(pt))
+                    if lm.screened(layer, vlayer, foot.x, foot.y):
+                        continue
+                    lc = lm.cross_lc(layer, vlayer, above, below, at.width, vt.width, dist)
+                    if lc is None:
+                        if blind is not None:
+                            b = blind.setdefault(vnet, {"mm": 0.0, "layers": (layer, vlayer),
+                                                        "pos": (pt.x, pt.y), "v": v_mm_ps,
+                                                        "plane": above or below})
+                            b["mm"] += dx
+                        continue
+                    c = impedance.coupling_lc(lc)
+                    here.setdefault(vnet, []).append(
+                        (c["kb"], c["kf"], dist - (at.width + vt.width) / 2.0, vlayer))
+            for vnet, found in here.items():
                 a = acc.setdefault(vnet, {"kb_dx": 0.0, "kf_dx": 0.0, "kb_max": 0.0,
-                                          "coupled_mm": 0.0, "min_gap_mm": gap,
-                                          "layer": layer, "pos": (pt.x, pt.y),
-                                          "v": v_mm_ps})
-                a["kb_dx"] += c["kb"] * dx
-                a["kf_dx"] += c["kf"] * dx
+                                          "coupled_mm": 0.0, "runs": {}})
+                a["kb_dx"] += sum(f[0] for f in found) * dx
+                a["kf_dx"] += sum(f[1] for f in found) * dx
+                a["kb_max"] = max(a["kb_max"], sum(f[0] for f in found))
                 a["coupled_mm"] += dx
-                if c["kb"] > a["kb_max"]:
-                    a["kb_max"] = c["kb"]
-                if gap < a["min_gap_mm"]:
-                    a.update(min_gap_mm=gap, layer=layer, pos=(pt.x, pt.y), v=v_mm_ps)
+                for kb, _, gap, vlayer in found:
+                    # one layer: the closest place names the finding; two
+                    # layers are a run of their own, named when it couples more
+                    run = a["runs"].setdefault(None if vlayer == layer else (layer, vlayer), {
+                        "kb_dx": 0.0, "min_gap_mm": math.inf})
+                    run["kb_dx"] += kb * dx
+                    if gap < run["min_gap_mm"]:
+                        run.update(min_gap_mm=gap, layer=layer, victim_layer=vlayer,
+                                   pos=(pt.x, pt.y), v=v_mm_ps)
     out = {}
     for vnet, a in acc.items():
-        l_sat = a["v"] * t_r_ps / 2.0
+        run = max(a["runs"].values(), key=lambda q: q["kb_dx"])
+        l_sat = run["v"] * t_r_ps / 2.0
         nxt = min(a["kb_max"], a["kb_dx"] / l_sat)
-        fxt = abs(a["kf_dx"]) / (a["v"] * t_r_ps)
+        fxt = abs(a["kf_dx"]) / (run["v"] * t_r_ps)
         out[vnet] = {"next": nxt, "fext": fxt, "coupled_mm": a["coupled_mm"],
-                     "min_gap_mm": a["min_gap_mm"], "layer": a["layer"],
-                     "pos": a["pos"]}
+                     **{k: run[k] for k in ("min_gap_mm", "layer", "victim_layer", "pos")}}
     return out
+
+
+def where_text(x) -> str:
+    if x["layer"] == x["victim_layer"]:
+        return f"on {x['layer']}, {x['min_gap_mm']:.2f} mm apart at the closest"
+    g = x["min_gap_mm"]
+    how = f"{g:.2f} mm apart in plan" if g > 0 else "one over the other"
+    return (f"from {x['layer']} to {x['victim_layer']} with no plane between, "
+            f"{how} at the closest")
+
+
+def fix_text(x) -> str:
+    if x["layer"] == x["victim_layer"]:
+        return "Space them out (3x the height to the plane) or shorten the run"
+    return ("Put a plane between the two layers, move one sideways, or let them "
+            "cross at a right angle")
+
+
+def blind_runs(net, blind, t_r_ps, budget_of) -> list[str]:
+    """not_judged lines for runs over a victim on another layer with no plane
+    either side. kb can't pass 0.5, so a run too short to reach the budget
+    even then is left out."""
+    long = {v: b for v, b in blind.items()
+            if 0.5 * b["mm"] / (b["v"] * t_r_ps / 2.0) > budget_of(v)}
+    if not long:
+        return []
+    v, b = max(long.items(), key=lambda kv: kv[1]["mm"])
+    more = f", and {len(long) - 1} more" if len(long) > 1 else ""
+    return [f"{net}: runs along {v} for {b['mm']:.1f} mm ({b['layers'][0]} and "
+            f"{b['layers'][1]}{more}) and their crosstalk isn't worked out: "
+            + ("the section between the two layers couldn't be solved" if b["plane"]
+               else "no plane above or below either, so no return path to solve against")]
 
 
 # ------------------------------------------------------------ the check
@@ -885,10 +1064,12 @@ def run(argv=None):
         if spec.get("aggressor", True):
             by_victim: dict = {}
             other_half = pair_of(net, specs)   # coupled on purpose, and it carries the inverse
+            blind: dict = {}
             for swing, edge in drive_states(spec):
+                blind = {}
                 xt = crosstalk(bg, lm, net, float(edge) * 1000.0,
                                lambda v: v != other_half and victim_class(
-                                   v, si, power_nets, specs) != "ignore", index)
+                                   v, si, power_nets, specs) != "ignore", index, blind)
                 for vnet, x in xt.items():
                     vcls = victim_class(vnet, si, power_nets, specs)
                     # shares of this state's swing, the budget too
@@ -898,6 +1079,10 @@ def run(argv=None):
                         {**x, "swing": swing, "t_rise_ns": edge, "victim_class": vcls,
                          "noise": max(x["next"], x["fext"]),
                          "budget": share if ref == swing else share * ref / swing})
+            not_judged += blind_runs(
+                net, blind, min(float(e) for _, e in drive_states(spec)) * 1000.0,
+                lambda v: VICTIM_BUDGET.get(victim_class(v, si, power_nets, specs),
+                                            VICTIM_BUDGET["digital"]))
             for states in by_victim.values():
                 states.sort(key=lambda x: -x["noise"] / x["budget"])
             worst = []
@@ -911,9 +1096,10 @@ def run(argv=None):
                        "fext_pct": checklib.rnd(100 * x["fext"], 2),
                        "noise_mv": checklib.rnd(1000 * swing * noise, 1),
                        "coupled_mm": checklib.rnd(x["coupled_mm"], 1),
-                       "min_gap_mm": checklib.rnd(x["min_gap_mm"], 3)}
+                       "min_gap_mm": checklib.rnd(x["min_gap_mm"], 3),
+                       "victim_layer": x["victim_layer"]}
                 if len(worst) < 5:
-                    worst.append(rec)
+                    worst.append({**rec, "layer": x["layer"]})
                 estimates.append({"aggressor": net, "victim": vnet, "states": states, **x})
                 if noise > budget:
                     in_mv = f" ({1000 * swing * budget:.0f} mV)" if len(states) > 1 else ""
@@ -923,10 +1109,8 @@ def run(argv=None):
                         f"{100 * noise:.1f}% of its {swing:g} V swing "
                         f"(~{1000 * swing * noise:.0f} mV; NEXT {100 * x['next']:.1f}%, "
                         f"FEXT {100 * x['fext']:.1f}%) into {vcls} {vnet} over "
-                        f"{x['coupled_mm']:.1f} mm on {x['layer']}, "
-                        f"{x['min_gap_mm']:.2f} mm apart at the closest; the "
-                        f"budget is {100 * budget:.0f}%{in_mv}. Space them out (3x the "
-                        f"height to the plane) or shorten the run",
+                        f"{x['coupled_mm']:.1f} mm {where_text(x)}; the "
+                        f"budget is {100 * budget:.0f}%{in_mv}. {fix_text(x)}",
                         SCRIPT, kind="si_crosstalk", aggressor=net, **rec,
                         budget_pct=100 * budget))
             facts["crosstalk"] = worst
@@ -1124,8 +1308,8 @@ def simulate_worst(bg, lm, estimates, top, specs, si, power_nets, violations,
                     f"{r['noise_mv']:.0f} mV on {v} at receiver {far[0]}, simulated with "
                     f"the routed terminations (estimate {rec['estimate_mv']:.0f} mV): over "
                     f"the {r['budget_mv']:.0f} mV budget and {over} the "
-                    f"{r['margin_mv']:.0f} mV noise margin. Space them out or shorten "
-                    f"the {r['coupled_mm']:.0f} mm run", SCRIPT, kind="si_crosstalk_sim",
+                    f"{r['margin_mv']:.0f} mV noise margin, {r['coupled_mm']:.0f} mm "
+                    f"coupled {where_text(e)}. {fix_text(e)}", SCRIPT, kind="si_crosstalk_sim",
                     aggressor=a, noise_mv=r["noise_mv"], estimate_mv=rec["estimate_mv"],
                     budget_mv=r["budget_mv"], margin_mv=r["margin_mv"],
                     over_margin=r["over_margin"], coupled_mm=r["coupled_mm"]))
