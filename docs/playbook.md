@@ -554,6 +554,11 @@ Digest + artifact, never raw logs. Message shape:
   quote table) as paths.
 - The specific question(s), each with a recommended answer - or "none: going
   on" when nothing in it is the person's.
+- A schematic or a board in it: run `ignored_list --pro X.kicad_pro` and
+  put its list in the message: the rules this board switches off, each
+  with its reason, the excluded violations, and the parts with no name on
+  the silkscreen. A clean ERC or DRC count says nothing about a rule set
+  to ignore.
 - A parts list or a schematic in it: run `parts_list_check LIST.csv --boards
   N --sch ROOT.kicad_sch` first, on the list as the person will see it (any
   CSV with a refs column and a JLC code column). It reads what JLC can sell

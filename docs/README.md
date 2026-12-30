@@ -74,6 +74,11 @@ page covers how an agent runs it inside the Hive.
 - The price: `pcb-flow price_table --bom fab/BOM.csv --boards N` prints one
   table for the person: each part at JLC's listed price with a link to its
   page, every line that is still an estimate, and every part with no price.
+- Before a schematic or a board goes to the person for a yes: `pcb-flow
+  ignored_list --pro X.kicad_pro` lists every ERC and DRC rule set to
+  ignore (marked when pcb-flow or KiCad sets it on every board), every
+  excluded violation, every `.kicad_dru` rule set to ignore, and every part
+  with no name on the silkscreen. Show the list with the files.
 - Before a parts list or a schematic goes to the person: `pcb-flow
   parts_list_check LIST.csv --boards N --sch ROOT.kicad_sch` reads what JLC
   can sell of each part today (the listed stock can be higher) and compares
