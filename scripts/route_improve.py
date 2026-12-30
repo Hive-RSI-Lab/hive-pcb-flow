@@ -23,9 +23,10 @@ in a long net's short way, which the rounds never do. --detour-seconds caps it
      unless that old copper now runs into the new routes (DRC grows), when
      the round is judged as routed.
   4. Keep the round only if nothing is left unconnected that was connected,
-     no DRC error or warning type grows, no net gains a check_current error
-     (a rail laid with one via where its declared current needs two goes back
-     as in step 3), and the board's quality score rises. Else restore the
+     no DRC error or warning type grows, no net has a new or worse
+     check_current error (a rail laid with one via where its declared current
+     needs two goes back as in step 3; a rail that check can't judge is never
+     ripped), and the board's quality score rises. Else restore the
      board as it was before the round; its nets stay tried.
   5. Stop when --patience rounds in a row gained less than --min-gain (kept
      or not: it stops improving), when no candidate is left, or at
@@ -58,7 +59,6 @@ Contract:
 from __future__ import annotations
 
 import argparse
-import json
 import shutil
 import sys
 from collections import Counter
@@ -68,7 +68,6 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
-import check_current  # noqa: E402
 import check_detours  # noqa: E402
 import checklib  # noqa: E402
 import env  # noqa: E402
@@ -82,6 +81,8 @@ from checklib import CheckError  # noqa: E402
 SCRIPT = "route_improve"
 DEFAULT_CLASSES = ("signal", "power", "high_speed")
 KICAD_CAPS = (199, 499)     # KiCad 10 lists no more than this many of a type
+# types routing doesn't add to, often hundreds on a board: a full list is no harm
+CAP_OK = ("drc:lib_", "drc:silk_", "drc:text_", "drc:footprint", "parity:")
 
 
 def issue_counts(drc: dict) -> dict[str, int]:
@@ -112,6 +113,14 @@ def _open_nets(drc: dict) -> Counter:
                    if v.get("source") == "unconnected")
 
 
+def stopped_counting(drc: dict) -> str | None:
+    """Why KiCad's list can't show a new fault: it is full."""
+    full = sorted(k for k, n in issue_counts(drc).items()
+                  if n in KICAD_CAPS and not k.startswith(CAP_OK)) + (
+        ["unconnected"] if unconnected(drc) in KICAD_CAPS else [])
+    return "KiCad stopped counting: " + ", ".join(full) if full else None
+
+
 def judge_round(before_drc: dict, after_drc: dict, q_before: float,
                 q_after: float) -> str | None:
     """None when the round is kept, else why not."""
@@ -130,10 +139,9 @@ def judge_round(before_drc: dict, after_drc: dict, q_before: float,
     if grew:        # a warning became an error of the same type
         return "DRC errors grew: " + ", ".join(
             f"{k} {b[k]}->{a[k]}" for k in grew)
-    full = sorted(k for k, n in a.items() if n in KICAD_CAPS) + (
-        ["unconnected"] if unconnected(after_drc) in KICAD_CAPS else [])
-    if full:        # it stops there, so a new one wouldn't show
-        return "KiCad stopped counting: " + ", ".join(full)
+    full = stopped_counting(after_drc)
+    if full:
+        return full
     if q_after <= q_before:
         return f"quality {q_before:.4f} -> {q_after:.4f} (no gain)"
     return None
@@ -152,23 +160,6 @@ def not_better(q: dict, q2: dict, after: dict, nets) -> list[str]:
         if n in left or new is None or new <= old:
             out.append(n)
     return out
-
-
-def current_errors(staged: Path, cons) -> Counter:
-    """check_current's errors on each net. A round lays a net at its floor
-    width with single vias: DRC passes that on a rail whose declared current
-    needs two."""
-    if not (cons or {}).get("power"):
-        return Counter()
-    side = staged.with_name("constraints_" + staged.stem + ".json")
-    side.write_text(json.dumps(cons), encoding="utf-8")
-    try:
-        found = check_current.run(["--pcb", str(staged),
-                                   "--constraints", str(side)])[0]
-    finally:
-        side.unlink()
-    return Counter(v.get("net") for v in found["violations"]
-                   if v.get("severity") == "error")
 
 
 def candidates(q: dict, classes, keep: set, tried: set, below: float,
@@ -224,24 +215,20 @@ def improve_staged(cli: Path, staged: Path, cons, pro, *, classes,
 
     drc = _drc()
     q = _score(staged, cons, pro)
-    unread = None
-    try:
-        amps = current_errors(staged, cons)
-    except CheckError as exc:       # a power entry it can't read
-        amps, unread, cons = Counter(), str(exc)[:200], {
-            k: v for k, v in cons.items() if k != "power"}
+    amps = route_detours.currents(staged, cons)
     facts = {"score_before": q["score"], "classes_before": _class_scores(q),
              "unconnected_before": unconnected(drc),
              "issues_before": issue_counts(drc), "rounds": [],
              "classes_touched": list(classes),
-             "current_not_judged": unread}
+             "current_not_judged": amps[1]}
     backup = staged.with_name("preimprove_" + staged.name)
     routed = staged.with_name("rerouted_" + staged.name)
     tried: set = set()
-    keep = set(keep)
+    keep = set(keep) | set(amps[1])     # a thinner one of these wouldn't show
     flat = 0
-    stopped = f"rounds ({rounds})"
-    for i in range(rounds):
+    full = stopped_counting(drc)
+    stopped = full or f"rounds ({rounds})"
+    for i in range(0 if full else rounds):
         nets = candidates(q, classes, keep, tried, below, batch)
         if not nets:
             stopped = "no candidate left"
@@ -255,8 +242,8 @@ def improve_staged(cli: Path, staged: Path, cons, pro, *, classes,
         try:
             after = reroute(staged, drc, nets)
             q2 = _score(staged, cons, pro)
-            amps2 = current_errors(staged, cons)
-            thin = [n for n in nets if amps2[n] > amps[n]]
+            amps2 = route_detours.currents(staged, cons)
+            thin = [n for n in nets if n in route_detours.thinner(amps, amps2)]
             if thin:
                 row["too_thin"] = thin
             same = not_better(q, q2, after, nets)
@@ -273,16 +260,16 @@ def improve_staged(cli: Path, staged: Path, cons, pro, *, classes,
                     back, clash = None, str(exc)[:200]
                 if clash is None:
                     after, q2 = back, _score(staged, cons, pro)
-                    amps2 = current_errors(staged, cons)
+                    amps2 = route_detours.currents(staged, cons)
                     row["restored"] = worse
                 else:
                     shutil.copy2(routed, staged)
                     row["restore_skipped"] = f"{worse}: {clash}"
             why = judge_round(drc, after, q["score"] or 0.0,
                               q2["score"] or 0.0)
-            more = sorted(map(str, amps2 - amps))
+            more = sorted(route_detours.thinner(amps, amps2))
             if why is None and more:
-                why = "too little copper for the current: " + ", ".join(more)
+                why = route_detours.THIN + ", ".join(more)
         except CheckError as exc:
             after, q2, why = None, None, f"reroute failed: {str(exc)[:200]}"
         row["score_after"] = q2["score"] if q2 else None
@@ -365,19 +352,21 @@ def run(argv: list[str] | None = None):
     bg = geom.BoardGeom.from_file(staged)
     refill = bool(bg.zones_of())
     declared = check_detours.declared_nets(cons, bg.nets)
+    kept, free = (route_detours.known(bg, n)
+                  for n in (args.keep_net, args.free_net))
     log = (lambda s: print(s, file=sys.stderr)) if args.verbose else None
     detours = {"tried": 0, "cleared": [], "left": []}
     if args.detour_seconds > 0:
         detours = route_detours.clear_staged(
             cli, staged, cons, pro,
             classes=[c for c in classes if c in route_detours.CLASSES],
-            keep=[*args.keep_net, *declared], free=args.free_net,
+            keep=[*kept, *declared], free=free,
             seconds=args.detour_seconds,
             parity=parity, refill=refill, log=log)
         detours.pop("drc")
     facts = improve_staged(
         cli, staged, cons, pro, classes=classes,
-        keep=[*args.keep_net, *declared],
+        keep=[*kept, *declared],
         batch=args.batch, rounds=args.rounds, min_gain=args.min_gain,
         patience=args.patience, below=args.below, grid=args.grid,
         parity=parity, refill=refill, log=log)

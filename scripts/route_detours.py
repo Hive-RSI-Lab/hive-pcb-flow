@@ -22,8 +22,9 @@ For each net check_detours reports, worst first:
   3. Read the tries that shorten the net and make no other net a finding,
      best first, on a copy: KiCad's DRC with the zones refilled.
      One is kept only when no net comes unconnected, no DRC type grows, the
-     net's finding is gone or milder, no other net has a new or worse one, and
-     the board's route_quality score rises.
+     net's finding is gone or milder, no other net has a new or worse one, the
+     board's route_quality score rises, and no net with a declared current has
+     a new or worse check_current error.
 
 route_improve runs this before its rounds, so a routed board gets it without a
 step of its own. Exit: 0 (the report lists what is `left`), 2 bad input.
@@ -34,6 +35,7 @@ step of its own. Exit: 0 (the report lists what is `left`), 2 bad input.
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import multiprocessing
 import shutil
@@ -52,6 +54,7 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
+import check_current  # noqa: E402
 import check_detours  # noqa: E402
 import checklib  # noqa: E402
 import env  # noqa: E402
@@ -74,6 +77,8 @@ JOBS = 3                        # boxes searched side by side (as place_improve)
 TRIES = 3                       # tries read with KiCad, per net
 SPARE_MM = 1.0                  # of track that joins no pads, for a net to stay
 LATE = "out of time"
+THIN = "too little copper for the current: "
+CURRENT_S = 120.0               # for one check_current run (its own cap is 600)
 SPARE = "it has a loop, a stub or a test via (--free-net moves it anyway)"
 RANK = {None: 0, "warning": 1, "error": 2}
 
@@ -91,12 +96,81 @@ def worst_first(found: dict, classes, keep) -> list[str]:
                                  found[n]["ideal_mm"] - found[n]["length_mm"], n))
 
 
+def known(bg, nets) -> list[str]:
+    """The nets named on the command line; one not on the board is a typo."""
+    bad = sorted(set(nets) - set(bg.nets))
+    if bad:
+        raise CheckError(f"net(s) not on the board: {', '.join(bad)}")
+    return list(nets)
+
+
+def currents(staged: Path, cons) -> tuple[dict, dict]:
+    """check_current's errors, {(net, kind): (how many, the worst one's share
+    of what it needs)}, and {net: why} for the nets it couldn't judge. DRC
+    passes a rail laid too thin, or a pour cut narrow by another net's track."""
+    entries = [e for e in (cons or {}).get("power") or []
+               if isinstance(e, dict) and e.get("net")]
+    unread: dict[str, str] = {}
+    side = staged.with_name("constraints_" + staged.stem + ".json")
+    while entries:
+        side.write_text(json.dumps({**cons, "power": entries}),
+                        encoding="utf-8")
+        try:
+            found = check_current.run([
+                "--pcb", str(staged), "--constraints", str(side),
+                "--time-budget", str(CURRENT_S)])[0]
+            break
+        except CheckError as exc:       # one entry it can't read ends its run
+            bad = {e["net"] for e in entries
+                   if f"power entry {e['net']!r}" in str(exc)} \
+                or {e["net"] for e in entries}
+            unread.update(dict.fromkeys(bad, str(exc)[:200]))
+            entries = [e for e in entries if e["net"] not in bad]
+        finally:
+            side.unlink(missing_ok=True)
+    else:
+        return {}, unread
+    unread.update(dict.fromkeys(
+        found.get("timed_out_nets") or (),
+        f"check_current ran past {CURRENT_S:g} s"))
+    out: dict = {}
+    for v in found["violations"]:
+        if v.get("severity") != "error":
+            continue
+        have = next((v[k] for k in ("neck_mm", "width_mm", "vias")
+                     if v.get(k) is not None), 0.0)
+        need = v.get("required_mm") or v.get("required")
+        key = v.get("net"), v.get("kind")
+        n, share = out.get(key, (0, 1.0))
+        out[key] = n + 1, min(share, have / need if need else 0.0)
+    return out, unread
+
+
+def thinner(before: tuple, after: tuple) -> set[str]:
+    """The nets with less copper for their current than before (`currents` of
+    each side): more errors of a kind, or a worse one."""
+    (was, unread), (now, unread2) = before, after
+    worse = {str(net) for (net, kind), (n, share) in now.items()
+             if net not in unread and (
+                 n > was.get((net, kind), (0, 0))[0]
+                 or share < was[net, kind][1] - .01)}
+    return worse | {str(n) for n in set(unread2) - set(unread)}
+
+
 def spare_mm(bg, net: str) -> float:
     """Track that joins no pads: a dead end, or a loop. Moving the net would
-    lose it, and neither KiCad nor the score would object. A via that joins
-    nothing is a test point: inf."""
+    lose it, and neither KiCad nor the score would object. inf for a via the
+    net doesn't need: one that joins no two layers (a test point), or a
+    second one next to another."""
     tracks, vias = bg.tracks_of(net=net), bg.vias_of(net=net)
     pads = [(p.layers, p.poly) for p in bg.pads_of(net=net)]
+    for i, v in enumerate(vias):
+        on = {t.layer for t in tracks if t.poly.intersects(v.poly)}
+        for layers, poly in pads:
+            on |= set(layers) if poly.intersects(v.poly) else set()
+        if len(on & set(v.layers)) < 2 or any(
+                w.poly.intersects(v.poly) for w in vias[:i]):
+            return math.inf
     spots = [(t.layer, c, t.width / 2 + .001) for t in tracks
              for c in (t.shape.coords[0], t.shape.coords[-1])]
     up: dict = {}
@@ -169,6 +243,7 @@ def spare_mm(bg, net: str) -> float:
         spare += sum(e[2] for e in dead)
         edges = [e for e in edges if e not in dead]
         deg = Counter(n for a, b, _ in edges for n in (a, b))
+    joints, looped = {find(("via", i)) for i in range(len(vias))} - ends, set()
     for e in edges if len(edges) >= len(deg) else ():   # else no loop
         up2: dict = {}
 
@@ -180,7 +255,8 @@ def spare_mm(bg, net: str) -> float:
             up2[root(a)] = root(b)
         if root(e[0]) == root(e[1]):        # its ends are joined without it
             spare += e[2]
-    return spare
+            looped |= {n for n in e[:2] if n in joints}
+    return math.inf if len(looped) > 1 else spare   # two vias share the current
 
 
 def fixed_nets(pcb: Path, bg, rules, q: dict, classes, keep,
@@ -327,7 +403,8 @@ def tries(bg, rules, layers, net, grid, fixed, q, found, deadline,
 
 
 def why_not(net: str, before: dict, after: dict) -> str | None:
-    """None when the reroute of `net` is kept. Each side: {drc, score, found}."""
+    """None when the reroute of `net` is kept, as far as DRC and the score
+    say. Each side: {drc, score, found}."""
     from route_improve import judge_round  # it imports this module
     rank = {side: {n: RANK[v["severity"]] for n, v in s["found"].items()}
             for side, s in (("was", before), ("now", after))}
@@ -361,19 +438,28 @@ def clear_staged(cli: Path, staged: Path, cons, pro, *, classes=CLASSES,
         return bg, q["nets"], {"drc": known, "score": q["score"],
                                "found": findings(bg, cons, pro)}
 
+    from route_improve import stopped_counting  # it imports this module
     bg = geom.BoardGeom.from_file(staged)
     todo = worst_first(findings(bg, cons, pro), classes, set(keep))
     facts: dict = {"tried": len(todo), "cleared": [], "left": []}
     if not todo:
         return {**facts, "drc": drc}
     bg, q, now = read(drc)
+    full = stopped_counting(now["drc"])
+    if full:        # no try could be judged
+        return {**facts, "drc": now["drc"], "left": [
+            {"net": n, "before_mm": now["found"][n]["length_mm"],
+             "ideal_mm": now["found"][n]["ideal_mm"], "reason": full}
+            for n in todo]}
+    amps = currents(staged, cons)
+    facts["current_not_judged"] = amps[1]
     # read once: a search never adds any
     spare = {n for n in q if n not in free and spare_mm(bg, n) > SPARE_MM}
     backup = staged.with_name("predetour_" + staged.name)
     left: dict[str, dict] = {}
 
     def clear(net: str, grid: float) -> bool:
-        nonlocal bg, q, now
+        nonlocal bg, q, now, amps
         old = now["found"][net]
         row = {"net": net, "before_mm": old["length_mm"],
                "ideal_mm": old["ideal_mm"]}
@@ -397,10 +483,15 @@ def clear_staged(cli: Path, staged: Path, cons, pro, *, classes=CLASSES,
                 route_edit.apply_ops(staged, t["ops"])
                 bg2, q2, after = read()
                 reason = why_not(net, now, after)
+                if reason is None:          # the slow check only for a keeper
+                    amps2 = currents(staged, cons)
+                    thin = sorted(thinner(amps, amps2))
+                    if thin:
+                        reason = THIN + ", ".join(thin)
             except CheckError as exc:
                 reason = f"edit refused: {str(exc)[:200]}"
             if reason is None:
-                bg, q, now = bg2, q2, after
+                bg, q, now, amps = bg2, q2, after, amps2
                 row.update(after_mm=q[net]["length_mm"], margin_mm=t["margin"],
                            moved=sorted(n for n in t["grades"] if n != net))
                 facts["cleared"].append(row)
@@ -419,6 +510,8 @@ def clear_staged(cli: Path, staged: Path, cons, pro, *, classes=CLASSES,
         while moved:
             moved = False
             for net in worst_first(now["found"], classes, set(keep)):
+                if net not in now["found"]:     # cleared along with another
+                    continue
                 if time.monotonic() - t0 > seconds:
                     if not left.get(net, {}).get("reason", "").startswith(
                             "it stays"):
@@ -426,7 +519,7 @@ def clear_staged(cli: Path, staged: Path, cons, pro, *, classes=CLASSES,
                             "net": net, "reason": LATE,
                             "before_mm": now["found"][net]["length_mm"],
                             "ideal_mm": now["found"][net]["ideal_mm"]}
-                elif net in now["found"] and clear(net, grid):
+                elif clear(net, grid):
                     moved = True
     facts["left"] = [r for n, r in left.items() if n in now["found"]]
     backup.unlink(missing_ok=True)
@@ -472,8 +565,9 @@ def run(argv: list[str] | None = None):
     facts = clear_staged(
         cli, staged, cons, pro,
         classes=[c for c in args.classes.split(",") if c],
-        keep=[*args.keep_net, *check_detours.declared_nets(cons, bg.nets)],
-        free=args.free_net, seconds=args.seconds, layers=args.layers, jobs=args.jobs,
+        keep=[*known(bg, args.keep_net),
+              *check_detours.declared_nets(cons, bg.nets)],
+        free=known(bg, args.free_net), seconds=args.seconds, layers=args.layers, jobs=args.jobs,
         parity=staged.with_suffix(".kicad_sch").is_file(),
         refill=bool(bg.zones_of()),
         log=lambda s: print(s, file=sys.stderr, flush=True))

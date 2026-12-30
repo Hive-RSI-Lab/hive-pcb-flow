@@ -3,6 +3,7 @@ and the board is left alone when that would cost another net. KiCad's DRC is
 faked; the edits run in its Python (route_edit)."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import signal
@@ -185,11 +186,21 @@ def test_what_fixed_nets_keeps_and_why(tmp_path, monkeypatch):
      + _path([(12, 10), (12, 13), (14, 13), (14, 10)], "SIG", 5), 10),
     (_path([(10, 10), (20, 10)], "SIG", 1) + _via(15, 10, "SIG", 5)
      + _via(18, 10, "SIG", 6) + _path([(15, 10), (18, 10)], "SIG", 7, "B.Cu"),
-     6),
+     float("inf")),
     (_path([(10, 10), (20, 10)], "SIG", 1)
      + _path([(15, 10), (15, 13)], "SIG", 5) + _via(15, 13, "SIG", 7),
      float("inf")),
-], ids=["straight", "via", "stub", "loop", "loop over two layers", "test via"])
+    (_path([(10, 10), (20, 10)], "SIG", 1) + _via(10, 10, "SIG", 7),
+     float("inf")),
+    (_path([(10, 10), (15, 10), (20, 10)], "SIG", 1) + _via(15, 10, "SIG", 7),
+     float("inf")),
+    (_path([(10, 10), (15, 10)], "SIG", 1) + _via(15, 10, "SIG", 5)
+     + _via(15, 10.45, "SIG", 6)
+     + _path([(15, 10), (15, 17), (20, 17)], "SIG", 7, "B.Cu")
+     + _via(20, 17, "SIG", 11) + _path([(20, 17), (20, 10)], "SIG", 12),
+     float("inf")),
+], ids=["straight", "via", "stub", "loop", "loop over two layers", "test via",
+        "test via in a pad", "test via in a track", "doubled via"])
 def test_spare_mm_is_the_track_that_joins_no_pads(tmp_path, body, spare):
     pcb = _board(tmp_path, _pad("U1", 10, 10, "SIG", .6)
                  + _pad("U2", 20, 10, "SIG", .6) + body)
@@ -292,6 +303,120 @@ def test_a_reroute_kicad_faults_is_put_back(tmp_path, monkeypatch):
     assert f["cleared"] == [] and f["drc"] == CLEAN
     assert f["left"][0]["reason"].startswith("DRC grew: ")
     assert pcb.read_bytes() == before
+
+
+RAIL = {"power": [{"net": "OTH", "current_a": 1.0}]}
+
+
+def _current(monkeypatch, *runs):
+    """check_current answers each of these in turn, the last one for ever."""
+    left, seen = list(runs), []
+
+    def run(argv):
+        seen.append(json.loads(Path(argv[3]).read_text(encoding="utf-8")))
+        got = left.pop(0) if len(left) > 1 else left[0]
+        if isinstance(got, Exception):
+            raise got
+        return {"violations": [], **got}, None
+    monkeypatch.setattr(rd.check_current, "run", run)
+    return seen
+
+
+def _neck(mm, net="OTH", severity="error"):
+    return {"net": net, "severity": severity, "kind": "pour_neckdown",
+            "neck_mm": mm, "required_mm": 2.0}
+
+
+@needs_cc
+@pytest.mark.parametrize("after, cleared", [
+    ([_neck(1.0)], True), ([_neck(1.0), _neck(1.9)], False),
+    ([_neck(.5)], False), ([_neck(1.0), _neck(.5, "P", "warning")], True),
+    ([_neck(1.0), _neck(1.5, "P")], False)],
+    ids=["same", "one more", "narrower", "a warning", "another net"])
+def test_a_reroute_that_leaves_a_net_too_little_copper_is_put_back(
+        tmp_path, monkeypatch, after, cleared):
+    """DRC is clean each time: only check_current sees a pour cut narrow."""
+    pcb = _blocked(tmp_path)
+    before = pcb.read_bytes()
+    _current(monkeypatch, {"violations": [_neck(1.0)]}, {"violations": after})
+    monkeypatch.setattr(rd.kc, "run_drc", lambda *a, **k: CLEAN)
+    # GUARD holds the entry: a net with one is a rail, and OTH has to move
+    cons = {"power": [{"net": "GUARD", "current_a": 1.0}]}
+    f = rd.clear_staged(Path("kicad-cli"), pcb, cons, None, refill=False,
+                        layers="F.Cu")
+    assert bool(f["cleared"]) is cleared is (pcb.read_bytes() != before)
+    if not cleared:
+        assert f["left"][0]["reason"].startswith("too little copper for")
+    assert not list(tmp_path.glob("constraints_*"))
+
+
+def test_currents_drops_only_the_entry_it_cannot_read(tmp_path, monkeypatch):
+    bad = rd.CheckError("power entry 'BAD' without \"current_a\"")
+    cons = {"power": [{"net": "BAD"}, *RAIL["power"]], "x": 1}
+    pcb = tmp_path / "b.kicad_pcb"
+    seen = _current(monkeypatch, bad, {
+        "violations": [_neck(1.0)], "timed_out_nets": ["GND"]})
+    found, unread = rd.currents(pcb, cons)
+    assert found == {("OTH", "pour_neckdown"): (1, .5)}
+    assert seen == [cons, {**RAIL, "x": 1}] and set(unread) == {"BAD", "GND"}
+    # no net named in the message: nothing it would say can be trusted
+    _current(monkeypatch, rd.CheckError("no stackup"))
+    assert rd.currents(pcb, RAIL) == ({}, {"OTH": "no stackup"})
+    assert rd.currents(pcb, None) == ({}, {})
+
+
+def test_thinner_reads_how_bad_and_what_was_judged():
+    key, late = ("R", "undersized_track"), {"R": "ran out of time"}
+    was = {key: (3, .5)}
+    assert rd.thinner((was, {}), ({key: (1, .1)}, {})) == {"R"}
+    assert rd.thinner((was, {}), ({key: (1, .5)}, {})) == set()
+    assert rd.thinner((was, {}), ({}, late)) == {"R"}
+    assert rd.thinner(({}, late), (was, {})) == set()
+
+
+@needs_cc
+def test_a_net_cleared_along_with_another_is_not_looked_up_when_time_runs_out(
+        tmp_path, monkeypatch):
+    """SIH, long too, goes through in SIG's box; then the time is up."""
+    pcb = _blocked(tmp_path, extra="".join((
+        _pad("U3", 10, 17, "SIH"), _pad("U4", 22, 17, "SIH"),
+        _path([(10, 17), (5, 17)], "SIH", 41), _via(5, 17, "SIH", 42),
+        _path([(5, 17), (5, 28), (27, 28), (27, 17)], "SIH", 43, "B.Cu"),
+        _via(27, 17, "SIH", 46), _path([(27, 17), (22, 17)], "SIH", 47))))
+    late, now, real = [0.0], rd.time.monotonic, rd.tries
+
+    def tries(*a):
+        found = real(*a)
+        late[0] = 1e6
+        return found
+    monkeypatch.setattr(rd, "tries", tries)
+    monkeypatch.setattr(rd.time, "monotonic", lambda: now() + late[0])
+    f = _clear(monkeypatch, pcb)
+    assert [r["net"] for r in f["cleared"]] == ["SIG"] and f["left"] == []
+    assert "SIH" in f["cleared"][0]["moved"]
+
+
+@needs_cc
+@pytest.mark.parametrize("check, tried", [("clearance", False),
+                                          ("lib_footprint_issues", True)])
+def test_nothing_is_tried_when_kicads_list_is_full(
+        tmp_path, monkeypatch, check, tried):
+    pcb = _blocked(tmp_path)
+    full = {"violations": [{"source": "drc", "check": check, "net": "X",
+                            "severity": "warning"}] * 199,
+            "counts": {"total": 199}}
+    f = _clear(monkeypatch, pcb, drcs=[full] * 20)
+    assert bool(f["cleared"]) is tried
+    if not tried:
+        assert f["left"][0]["reason"] == "KiCad stopped counting: drc:clearance"
+
+
+@pytest.mark.parametrize("script", [rd, route_improve])
+@pytest.mark.parametrize("flag", ["--keep-net", "--free-net"])
+def test_a_misspelled_net_is_an_error(tmp_path, monkeypatch, script, flag):
+    monkeypatch.setattr(rd.env, "find_kicad_cli", lambda: Path("k"))
+    with pytest.raises(rd.CheckError, match="not on the board: SGI"):
+        script.run(["--pcb", str(_blocked(tmp_path)), flag, "SGI"])
 
 
 def test_no_long_net_reads_no_drc(tmp_path, monkeypatch):
