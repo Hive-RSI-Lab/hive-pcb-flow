@@ -117,6 +117,10 @@ refs to parts from the board.
 ## Rules
 - Re-verify stock at selection time via parts_search even for research-phase
   candidates (stock moves).
+- A parts list written for a person (CSV with refs and JLC codes) goes
+  through `scripts/parts_list_check.py LIST.csv --boards N` before it is
+  shown: it flags a part JLC lists but can't sell and prints what to offer,
+  hand soldering first. Don't call the list in stock unless it exits 0.
 - Check stock AT THE VALUE you are about to choose, not after the electrical
   decision: E24 values between the common ones are thinly stocked in the
   higher-power classes (one 6R8 0805 at 1% and >= 250 mW existed at LCSC when
