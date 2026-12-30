@@ -25,6 +25,10 @@ Path(os.environ["FAKE_LOG"]).write_text(json.dumps(
     dict(args=sys.argv[1:], old=Path(old).read_text(), new=Path(new).read_text())))
 if os.environ.get("FAKE_HOW") == "fails":
     sys.exit("bad.kicad_pcb: expected ')'")
+if os.environ.get("FAKE_HOW") == "no driver":
+    print("no GPU device for rendering: no GPU adapter; run without -o for the summary",
+          file=sys.stderr)
+    sys.exit(2)
 if os.environ.get("FAKE_HOW") != "no picture":
     Path("out.png").write_bytes(b"png")
 print("wrote out.png", file=sys.stderr)
@@ -125,7 +129,8 @@ def test_an_old_version_that_is_not_there(board, capsys, old, words):
     assert (rc, got["status"]) == (2, "error") and words in got["error"]
 
 
-@pytest.mark.parametrize("how, words", [("fails", "expected ')'"), ("no picture", "exit 0")])
+@pytest.mark.parametrize("how, words", [("fails", "expected ')'"), ("no picture", "exit 0"),
+                                        ("no driver", "install Mesa's software driver")])
 def test_kelvin_s_own_words_when_it_fails(board, capsys, monkeypatch, how, words):
     monkeypatch.setenv("FAKE_HOW", how)
     rc, got = _run(capsys, "HEAD", board)
