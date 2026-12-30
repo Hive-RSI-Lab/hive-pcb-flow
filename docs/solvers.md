@@ -564,8 +564,13 @@ For differential pairs the check can also print what a trained model expects
 (#1991). Set `PCBFLOW_VIA_SURROGATE` to the model's command, for example
 `"/path/.venv/bin/python /path/via-surrogate/model/pair_predict.py"`, and the
 report gains `via_pairs`: per via pair the frequency its stub blocks, with a
-range, beside the pair's own top frequency; the pairs it left out and why; and
-how many fast vias have no speed in constraints. It is a note and never a
+range, beside the pair's own top frequency; what the two vias lose and reflect
+at that top frequency, each with a range, or why there is no such number; the
+pairs it left out and why; and how many fast vias have no speed in constraints.
+The loss is of the vias alone, into lines of the pair's own impedance: the
+tracks' loss comes on top. Its range is the model's worst miss on pairs it had
+not seen, so a new pair can fall outside it. The ground vias within 4 mm are
+sent along (through vias on nets with a pour); a ground pad with a hole is not. It is a note and never a
 finding: a model that fails or hangs leaves `via_pairs.error`. What the command
 reads and prints is in `scripts/lib/pairvia.py`. It uses the line width that
 gives the pair its `impedance_ohm`, not the board's own tracks.
