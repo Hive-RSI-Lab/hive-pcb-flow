@@ -429,6 +429,10 @@ def test_our_own_makers_part_is_never_called_weaker(
 
 
 IPP = "Current - Peak Pulse (10/1000\u00b5s)"
+VC = "Voltage - Clamping (Max) @ Ipp"
+OUR_7A = {"Peak Pulse Current (Ipp)": "7A@10/1000us"}
+ID, PD = "Current - Continuous Drain(Id)", "Pd - Power Dissipation"
+DK_ID = "Current - Continuous Drain (Id) @ 25\u00b0C"
 
 
 @pytest.mark.parametrize("ours,theirs,weaker", [
@@ -454,7 +458,34 @@ IPP = "Current - Peak Pulse (10/1000\u00b5s)"
     ({"Power(Watts)": "125mW"}, {"Power (Watts)": "0.063W, 1/16W"}, True),
     ({"Power(Watts)": "125mW"}, {}, False),              # nothing said
     ({}, {"Power (Watts)": "0.063W, 1/16W"}, False),
-    ({"Power(Watts)": "-"}, {"Power (Watts)": "-"}, False)])
+    ({"Power(Watts)": "-"}, {"Power (Watts)": "-"}, False),
+    # a clamp is worse when it lets more through, at no more current
+    ({"Clamping Voltage": "20V", **OUR_7A}, {VC: "26V", IPP: "7A"}, True),
+    ({"Clamping Voltage": "20V", **OUR_7A}, {VC: "20.1V", IPP: "7A"}, False),
+    ({"Clamping Voltage": "20V", **OUR_7A}, {VC: "15V", IPP: "7A"}, False),
+    ({"Clamping Voltage": "20V", **OUR_7A}, {VC: "26V", IPP: "12A"}, False),
+    ({"Clamping Voltage": "20V", **OUR_7A}, {VC: "26V"}, False),
+    ({"Clamping Voltage": "20V", "Peak Pulse Current (Ipp)": "7A@8/20us"},
+     {VC: "26V", IPP: "7A"}, False),
+    ({"Current - Collector(Ic)": "600mA"},
+     {"Current - Collector (Ic) (Max)": "200 mA"}, True),
+    ({"Current - Collector(Ic)": "200mA"},
+     {"Current - Collector (Ic) (Max)": "200 mA"}, False),
+    ({"Collector - Emitter Voltage VCEO": "80V"},
+     {"Voltage - Collector Emitter Breakdown (Max)": "40 V"}, True),
+    ({"Pd - Power Dissipation": "350mW"}, {"Power - Max": "200 mW"}, True),
+    # a drain current and power: with the air or the case at 25 C
+    ({ID: "5.7A", PD: "1.4W"}, {DK_ID: "3A (Ta)"}, True),
+    ({ID: "5.7A", PD: "1.4W"}, {DK_ID: "5.8A (Ta)"}, False),
+    ({ID: "5.7A", PD: "1.4W"}, {DK_ID: "3A (Ta), 9A (Tc)"}, True),
+    ({ID: "5.7A", PD: "1.4W"}, {DK_ID: "4A (Tc)"}, True),
+    ({ID: "50A", PD: "60W"}, {DK_ID: "12A (Ta), 50A (Tc)"}, False),
+    ({ID: "50A", PD: "60W"}, {DK_ID: "12A (Ta), 30A (Tc)"}, True),
+    ({ID: "50A", PD: "60W"}, {DK_ID: "12A (Ta)"}, False),
+    ({ID: "5.7A"}, {DK_ID: "3A (Ta)"}, False),
+    ({ID: "5.7A"}, {DK_ID: "3A (Tc)"}, True),
+    ({PD: "1.4W"}, {"Power Dissipation (Max)": "350mW (Ta)"}, True),
+    ({PD: "60W"}, {"Power Dissipation (Max)": "2W (Ta), 60W (Tc)"}, False)])
 def test_a_rating_is_weaker_only_when_both_sides_state_it(
         ours, theirs, weaker):
     assert bool(db._weaker({"parameters": theirs}, ours)) is weaker
