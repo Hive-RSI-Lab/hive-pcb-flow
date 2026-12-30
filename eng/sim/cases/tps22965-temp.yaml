@@ -34,6 +34,7 @@ rows:
     kind: t_start
     with: {temps: [-40]}
     metric: out_rise
+    err: -0.12736
     blind: 0.001987
     meas: 0.002277
     read: 5e-06
@@ -43,6 +44,7 @@ rows:
     kind: t_start
     with: {temps: [25]}
     metric: out_rise
+    err: 0.0015071
     blind: 0.001987
     meas: 0.001984
     read: 5e-06
@@ -52,6 +54,7 @@ rows:
     kind: t_start
     with: {temps: [105]}
     metric: out_rise
+    err: 0.24654
     blind: 0.001987
     meas: 0.001594
     read: 5e-06

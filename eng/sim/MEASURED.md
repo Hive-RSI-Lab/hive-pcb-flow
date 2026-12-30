@@ -1,6 +1,6 @@
 # How far the simulator is from a real circuit
 
-Seventy circuits that TI, Renesas, Diodes, Silergy, onsemi, Linear Technology, Analog Devices, Richtek and Pololu measured and published, predicted by
+Seventy-six circuits that TI, Renesas, Diodes, Silergy, onsemi, Linear Technology, Analog Devices, Richtek and Pololu measured and published, predicted by
 this engine from the schematic alone. (Three more cases have no plot that counts: the guides of the
 TPS54623 and the TPS54318 print another chip's, and the AP63203's doesn't fit its own caption.)
 We have not measured any of them ourselves.
@@ -31,7 +31,7 @@ whether a fast buck does ("Two fast bucks"), and two, whether a report uses the 
 | Boost load-step dip | within 12 % on three boards and about 4 times too deep on the fourth. On the fifth, a TPS55340, the real dip was 1.4 to 1.5 times the block's and the overshoot 1.3 times | keep the limit 1.6 times over the predicted step; a report lists a pass with less under `thin`. Don't size from it |
 | LDO load step | no better than a guess. On eleven parts the real number was anywhere from a fifteenth of the block's to 21 times it. With 1 to 10 uF of ceramic on four small parts the block at its assumed 300 kHz is mostly too deep, 2 to 15 times. On the LP2985 it is 3 to 8 times too shallow, and on four bigger parts mostly too shallow as well: 0.8 to 2.3 times on the three a fix was made from, with the loop speed two of their sheets plot, and 5 and 21 times on the fourth. Two more big parts with tantalums came out anywhere from 3.5 times too deep to 2.3 times too shallow, with the sheet's speed as well (see the three LDO sections) | don't size from it, and don't act on a finding from it before looking at the sheet: use the load-step plot in the part's own data sheet with the nearest output capacitor, step, edge and starting load, then measure the step. A report never passes an LDO's step. A `ugf` read off a sheet's load-step or loop plot didn't make it good enough |
 | Output ripple, without the switching spikes | with the generic DC-bias curve the real one was higher on all seven plots: 1.1 to 1.4 times on three, 1.6 to 2.2 times on three, 5.9 times on the seventh. The makers' curves bring three of them, 1.7, 2.2 and 5.9, to 1.2, 1.5 and 4.8 (see the ripple section). On five chips of ours it was 0.9, 1.0, 1.4, 1.6 and 3.3 times (next section), 1.5 and 2.3 times on the two last bucks, and 1.9 and 2.0 times on the two plots of a second TPS55340 board | keep the limit 2.5 times over the predicted ripple, which covers fourteen of the sixteen, and measure it. The spikes are not in the number: they made the plots 1.0 to 7 times taller |
-| Soft-start time | within 22 % on nine converters of ten when the chip's own time is entered (`tss`), and 35 % long on the tenth, which starts faster than its sheet's typical time. On an eleventh board the input came up slower than the chip starts, and the output followed the input. `sim_blocks.py` takes it from `reference/converter_control.yaml`, which has the bucks on our own boards; a chip that isn't there gets 1 ms, and the report says so. On five eFuse starts: within 11 % on three, 17 % short on one, 30 % long on one whose slew rate came from a table row at another input voltage | 30 %, and take the slew rate at your own input voltage |
+| Soft-start time | within 22 % on nine converters of ten when the chip's own time is entered (`tss`), and 35 % long on the tenth, which starts faster than its sheet's typical time. On an eleventh board the input came up slower than the chip starts, and the output followed the input. `sim_blocks.py` takes it from `reference/converter_control.yaml`, which has the bucks on our own boards; a chip that isn't there gets 1 ms, and the report says so. On five eFuse starts: within 11 % on three, 17 % short on one, 30 % long on one whose slew rate came from a table row at another input voltage | 30 %, and take the slew rate at your own input voltage. Away from 25 C add 20 %: a load switch started that much faster hot and 15 % slower cold (see "Over temperature") |
 | Inrush into the output capacitors (eFuse, load switch) | five starts on four boards, 0.3 to 55 A, all predicted blind: within 10 % on four, 28 % too low on the fifth, for the same slew rate (see the inrush section) | 40 %. The block has no current limit and does not see the short spike when a live supply is plugged in (next row) |
 | A buck's own input current while it soft-starts, its load included | two small TI bucks, 0.13 and 0.17 A, both predicted blind: 9 and 22 % too low. The part above the settled current, which charges the output capacitors, was 1.2 and 1.6 times the block's (see the inrush section) | 40 %, and enter the shortest soft start the sheet allows, since a faster ramp takes more current. Not checked above 0.2 A, or on a chip that starts at its current limit instead of along a ramp. A boost is the next row |
 | A boost's own input current while it soft-starts, its load included | three TI boosts, 1.7 to 5.4 A, all predicted blind: right on one (0.5 %), 85 % too high on one whose figure doesn't fit its own caption, and 66 % too low on one that first charges its output up to the input (see the inrush section) | 40 % for a boost that leaves its output joined to the input when off, on the word of one board. If the chip cuts the output off, don't use it: the first charge-up was 2.7 times the peak of the ramp. Look for it in the sheet's start-up plot |
@@ -40,11 +40,13 @@ whether a fast buck does ("Two fast bucks"), and two, whether a report uses the 
 | Filter and op-amp gain | within 0.1 dB | 0.3 dB |
 | Filter corner | within 10 % | 10 % plus the parts' tolerance |
 | Op-amp noise, 0.1 to 10 Hz | 8 % low with the sheet's 1/f figure (`en_lf_pp`), 69 % low without it | 20 %, and enter the figure |
-| TVS clamp voltage | a little high on two weak cases, both far under the rated current. Near it the model can read low: compare with the sheet's maximum there | 15 % |
+| TVS clamp voltage | a little high on two weak cases, both far under the rated current. Near it the model can read low: compare with the sheet's maximum there. Three TI flat clamps at 35 A, all predicted blind: within 4 % at -40 and 25 C, and 6 to 11 % too high at 125 C (see "Over temperature") | 15 %, from -40 to 125 C |
 | First peak on a line behind an ESD diode, 8 kV contact | four diodes, all predicted blind: the real peak was 0.62 to 0.76 times the block's on three and 2.6 times on the fourth (see the ESD section) | don't rely on it. The peak is the clamp's loop inductance times the current's rise, and the block guesses 1 nH: enter your own (`l_pkg`) |
 | Voltage on that line 30 ns into the strike | the same four: 0.76 to 1.3 times the block's | 30 %, and enter the sheet's TLP voltage at 16 A (`vc`, `ipp`) |
 
-Never checked against a measurement: anything over temperature.
+Over temperature, only two of these have been checked: a clamp's voltage and a load switch's rise
+time ("Over temperature"). Never checked there: every loop, load step, ripple, inrush and filter,
+and a converter's own soft start.
 
 These are few circuits, twenty-two bucks, eleven LDOs, nine boosts (three of them only at start-up) and one to five of each other kind, all from the chip
 makers' own papers. Treat the margins as the best we have, not as limits.
@@ -861,6 +863,43 @@ change from 25 C is compared with the block's, so an error at 25 C isn't counted
 less than half its allowed error at both ends on every part, a report can go on giving one number
 for it. If not, the worst drift found goes on top of the margin.
 
+**The result.** Six TI parts, eighteen numbers, all inside the allowed error, all predicted blind
+and read by someone who had not been told the predictions. Change from the 25 C curve on the same plot:
+
+| Part | What | Plot, cold | Plot, hot | Block, cold | Block, hot | Worst error |
+|---|---|---|---|---|---|---|
+| TVS0500 | clamp voltage at 35 A, -40 and 125 C | -3.8 % | +6.5 % | -6.2 % | +9.5 % | +6 % hot |
+| TVS1400 | the same | -1.4 % | +2.3 % | -6.3 % | +9.7 % | +10 % hot |
+| TVS2200 | the same | -0.5 % | +1.3 % | -6.3 % | +9.7 % | +11 % hot |
+| TPS22918 | rise time at 5 V, -40 and 105 C | -0.8 % | +3.0 % | 0 | 0 | -3 % hot |
+| TPS22810 | rise time at 12 V, -40 and 105 C | +4.3 % | -12.3 % | 0 | 0 | +13 % hot |
+| TPS22965 | rise time at 5 V, -40 and 105 C | +14.8 % | -19.7 % | 0 | 0 | +25 % hot, at the edge |
+
+- **Clamp voltage: one number will do.** No part moves by more than 6.5 %, under half of the 15 %
+  allowed. The block's 1000 ppm/K is too much for all three, so it reads high when hot, on the safe
+  side, and at most 3.5 % low when cold. It stays as it is: three parts of one family are no reason
+  to change it for every clamp.
+- **Rise time: one number won't do.** The TPS22965 moves by more than half of the 25 % allowed at both
+  ends, so by the rule its 20 % goes on top of the margin. The sign can't be guessed: two parts start
+  faster when hot, the third slower. The block still has no drift here.
+- **Inrush follows from it, unmeasured.** A 20 % shorter rise draws about 25 % more current into the
+  same capacitors. The 40 % kept for inrush comes from starts at room temperature only.
+
+What this doesn't show:
+
+- The 25 C rows are easy: the block is given the typical value from the same sheet. The twelve cold
+  and hot rows are the test, so don't read these eighteen hits as the simulator getting better.
+- The three clamps are TI's flat-clamp parts, which hold their voltage with a transistor. An ordinary
+  TVS diode (SMAJ, SMBJ) is a plain avalanche junction and may well drift more. We found no plot of
+  one clamping at several temperatures.
+- Load step over temperature is still unchecked: the only plots found are of LDOs, where the block's
+  load step is no better than a guess at 25 C.
+- A sheet's typical curves come from few parts. They say nothing about the spread between parts.
+
+**A bug this found.** The bench ignored a single temperature: `temps: [85]` ran at 25 C and didn't
+say so. It now runs at 85 C. One older case had asked for that, smaj33a-surge: its error went from
+8 to 13 %, still inside 15 %.
+
 ## Boost loop: the model or the boards?
 
 `python -m eng.sim.switched boost` does the same for the first two boosts, load
@@ -1283,7 +1322,7 @@ change `blind` or widen `allowed.yaml`. The plots were read by eye; each
 number's reading error is in its case file, with the link to the source.
 
 <!-- table -->
-129 of 265 numbers are inside their allowed error now; 100 of the 251 predicted blind were then.
+147 of 283 numbers are inside their allowed error now; 118 of the 269 predicted blind were then.
 
 | case | number | measured | blind | error | now | error | allowed | |
 |---|---|---|---|---|---|---|---|---|
@@ -1373,7 +1412,7 @@ number's reading error is in its case file, with the link to the source.
 | plug-slly019 | v_better_part | 32.67 | 35.08 | +7 % | 35.08 | +7 % | ±10 % | ok |
 | plug-slly019 | v_better_part_c_nom | 32.67 | 36.31 | +11 % | 36.31 | +11 % | ±10 % | MISS |
 | sm6t36ca-surge | v_1000 | 41.05 | 46.22 | +13 % | 46.22 | +13 % | ±15 % | ok |
-| smaj33a-surge | v_8a4 | 42.16 | 50.59 | +20 % | 45.36 | +8 % | ±15 % | ok |
+| smaj33a-surge | v_8a4 | 42.16 | 50.59 | +20 % | 47.63 | +13 % | ±15 % | ok |
 | sy20149-ds | dip | 0.0775 | 0.07532 | -3 % | 0.07917 | +2 % | ±30 % | ok |
 | sy20149-ds | ovs | 0.113 | 0.07608 | -33 % | 0.07946 | -30 % | ±30 % | ok |
 | sy20149-ds | ripple | 0.0042 | 0.001732 | -59 % | 0.001865 | -56 % | ±30 % | MISS |
@@ -1392,6 +1431,15 @@ number's reading error is in its case file, with the link to the source.
 | tpd1e04u04-esd | v_30ns | 7.4 | 7.569 | +2 % | 7.569 | +2 % | ±15 % | ok |
 | tps1641-evm | inrush | 0.3 | 0.3141 | +5 % | 0.3141 | +5 % | ±30 % | ok |
 | tps1641-evm | rise | 0.0173 | 0.0144 | -17 % | 0.0144 | -17 % | ±25 % | ok |
+| tps22810-temp | rise_cold | 0.000483 | 0.0004605 | -5 % | 0.0004605 | -5 % | ±25 % | ok |
+| tps22810-temp | rise_room | 0.000463 | 0.0004605 | -1 % | 0.0004605 | -1 % | ±25 % | ok |
+| tps22810-temp | rise_hot | 0.000406 | 0.0004605 | +13 % | 0.0004605 | +13 % | ±25 % | ok |
+| tps22918-temp | rise_cold | 0.002512 | 0.002543 | +1 % | 0.002543 | +1 % | ±25 % | ok |
+| tps22918-temp | rise_room | 0.002532 | 0.002543 | +0 % | 0.002543 | +0 % | ±25 % | ok |
+| tps22918-temp | rise_hot | 0.002608 | 0.002543 | -3 % | 0.002543 | -3 % | ±25 % | ok |
+| tps22965-temp | rise_cold | 0.002277 | 0.001987 | -13 % | 0.001987 | -13 % | ±25 % | ok |
+| tps22965-temp | rise_room | 0.001984 | 0.001987 | +0 % | 0.001987 | +0 % | ±25 % | ok |
+| tps22965-temp | rise_hot | 0.001594 | 0.001987 | +25 % | 0.001987 | +25 % | ±25 % | ok |
 | tps25210-evm | inrush | 0.485 | 0.35 | -28 % | 0.35 | -28 % | ±30 % | ok |
 | tps25210-evm | rise | 0.00616 | 0.008 | +30 % | 0.008 | +30 % | ±25 % | MISS |
 | tps25980-evm | inrush | 0.89 | 0.9291 | +4 % | 0.9291 | +4 % | ±30 % | ok |
@@ -1552,6 +1600,15 @@ number's reading error is in its case file, with the link to the source.
 | tps7h1111-ds | ovs_half | 0.0355 | 0.0187 | -47 % | 0.0187 | -47 % | ±30 % | MISS |
 | tps7h1121-ds | dip | 0.0325 | 0.06144 | +89 % | 0.06144 | +89 % | ±30 % | MISS |
 | tps7h1121-ds | ovs | 0.016 | 0.05636 | +252 % | 0.05636 | +252 % | ±30 % | MISS |
+| tvs0500-temp | v_cold | 8.62 | 8.655 | +0 % | 8.655 | +0 % | ±15 % | ok |
+| tvs0500-temp | v_room | 8.96 | 9.227 | +3 % | 9.227 | +3 % | ±15 % | ok |
+| tvs0500-temp | v_hot | 9.54 | 10.11 | +6 % | 10.11 | +6 % | ±15 % | ok |
+| tvs1400-temp | v_cold | 17.66 | 17.23 | -2 % | 17.23 | -2 % | ±15 % | ok |
+| tvs1400-temp | v_room | 17.91 | 18.39 | +3 % | 18.39 | +3 % | ±15 % | ok |
+| tvs1400-temp | v_hot | 18.32 | 20.17 | +10 % | 20.17 | +10 % | ±15 % | ok |
+| tvs2200-temp | v_cold | 26.85 | 25.92 | -3 % | 25.92 | -3 % | ±15 % | ok |
+| tvs2200-temp | v_room | 26.98 | 27.66 | +3 % | 27.66 | +3 % | ±15 % | ok |
+| tvs2200-temp | v_hot | 27.33 | 30.34 | +11 % | 30.34 | +11 % | ±15 % | ok |
 
 | kind of number | cases | typical error blind | worst blind | typical now | worst now |
 |---|---|---|---|---|---|
@@ -1566,8 +1623,8 @@ number's reading error is in its case file, with the link to the source.
 | ripple | 16 | 38 % | -83 % | 33 % | -79 % |
 | step_dv | 101 | 71 % | +1430 % | 51 % | +1419 % |
 | t_gap | 3 | 14 % | -60 % | 14 % | -60 % |
-| t_start | 16 | 12 % | -77 % | 12 % | -77 % |
-| v_clamp | 6 | 16 % | +32 % | 12 % | +32 % |
+| t_start | 25 | 11 % | -77 % | 11 % | -77 % |
+| v_clamp | 15 | 6 % | +32 % | 6 % | +32 % |
 | v_esd_peak | 4 | 54 % | -61 % | 54 % | -61 % |
 | v_plug | 32 | 14 % | +65 % | 16 % | +76 % |
 

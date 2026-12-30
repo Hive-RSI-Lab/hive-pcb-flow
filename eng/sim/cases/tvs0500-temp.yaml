@@ -38,6 +38,7 @@ rows:
     kind: v_clamp
     with: {temps: [-40]}
     metric: surge_vline_max
+    err: 0.0040966
     blind: 8.6553
     meas: 8.62
     read: 0.05
@@ -48,6 +49,7 @@ rows:
     kind: v_clamp
     with: {temps: [25]}
     metric: surge_vline_max
+    err: 0.029803
     blind: 9.227
     meas: 8.96
     read: 0.05
@@ -58,6 +60,7 @@ rows:
     kind: v_clamp
     with: {temps: [125]}
     metric: surge_vline_max
+    err: 0.059453
     blind: 10.107
     meas: 9.54
     read: 0.05
