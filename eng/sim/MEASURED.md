@@ -849,6 +849,18 @@ pass a part on that. Use it by hand, as a second look at a fail: run the calc ag
 `r` = 0.2 x sqrt(L / C). If the part fails there too, believe it. If it passes
 only there, measure the board.
 
+## Over temperature
+
+**The rule, written before any plot over temperature was opened.** Every input is the typical value
+at 25 C from the sheet's table. The block then runs at the coldest and hottest temperature the plot
+has, and at 25 C where the plot has it. A clamp's breakdown drifts by the block's own 1000 ppm/K,
+or by the sheet's figure where its table prints one. A start-up time and a load step get no drift
+at all, because the block has none: the prediction is the same number at every temperature.
+Each row is scored with the allowed error its kind already has. Beside that, the plot's own
+change from 25 C is compared with the block's, so an error at 25 C isn't counted as drift. If a kind moves by
+less than half its allowed error at both ends on every part, a report can go on giving one number
+for it. If not, the worst drift found goes on top of the margin.
+
 ## Boost loop: the model or the boards?
 
 `python -m eng.sim.switched boost` does the same for the first two boosts, load
