@@ -1,0 +1,56 @@
+id: tvs0500-temp
+block: protect
+title: "TVS0500 clamping a 35 A surge, -40 to 125 C"
+doc: "TI SLVSED2C"
+url: https://www.ti.com/lit/ds/symlink/tvs0500.pdf
+schematic: "none printed; the part alone on a test board"
+plot: "p7 Fig 2"
+qualifies: >-
+  Data sheet, typical characteristics: the voltage across the part under a
+  35 A 8/20 us surge, one trace per temperature.
+group: hold
+spec:
+  line: line
+  protected: {node: line, vmax: 100}
+  clamps:
+    - {ref: D1, nodes: [line, gnd], vbr: 7.9, it: 1e-3, vc: 9.2, ipp: 43, ipp_wave: "8/20", vrwm: 5}
+  esd: null
+  surge: {kv: 1.47896, z: 42}
+  v_work: 5
+notes:
+  - >-
+    Breakdown and clamp voltage are the typical column of the sheet's table at
+    27 C, the clamp voltage at the highest current it gives one for. The surge
+    is set to put 35 A in the clamp at 25 C.
+  - >-
+    The breakdown drifts by the block's own 1000 ppm/K: the table prints no
+    figure of its own. The sheet also plots breakdown against temperature, and
+    that plot was not looked at and not used.
+  - >-
+    Spec and predictions were committed before the plot was read. It was read
+    by someone who had not been told the predictions.
+rows:
+  - key: v_cold
+    kind: v_clamp
+    with: {temps: [-40]}
+    metric: surge_vline_max
+    blind: 8.6553
+    defn: >-
+      the trace at -40 C: its highest voltage from 2 us after the surge starts
+      on, through the middle of any noise, so a turn-on spike is left out, V
+  - key: v_room
+    kind: v_clamp
+    with: {temps: [25]}
+    metric: surge_vline_max
+    blind: 9.227
+    defn: >-
+      the trace at 25 C: its highest voltage from 2 us after the surge starts
+      on, through the middle of any noise, so a turn-on spike is left out, V
+  - key: v_hot
+    kind: v_clamp
+    with: {temps: [125]}
+    metric: surge_vline_max
+    blind: 10.107
+    defn: >-
+      the trace at 125 C: its highest voltage from 2 us after the surge starts
+      on, through the middle of any noise, so a turn-on spike is left out, V
