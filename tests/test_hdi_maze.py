@@ -144,7 +144,12 @@ def test_live_fbga153_maze_stops_at_37_of_153(tmp_path):
     109/44 routed and 42 left until routes were straightened after all are laid
     (#1665; the 48 left on main in between was never recorded); 93/9 and 51
     left until main's routing work of 2026-12 (#1759; re-recorded on a8dc4fc5);
-    85/6 and 62 left until main's routing work of 2026-11 (#1403)."""
+    85/6 and 62 left until main's routing work of 2026-11 (#1403).
+
+    Counts are from a whole run on 2026-12-30. That run also left 6 loose ends
+    of the maze's own, so this test fails at own_ends until a route starts at
+    its stub's end: it starts on the grid, up to 0.05 mm inside the stub, and
+    KiCad calls the first 0.1 mm piece dangling. The router of 4 Dec left 4."""
     _need_tools()
     payload = _maze(tmp_path, "fbga153_0.5", "--no-rip-board")
     _answers(payload, "fbga153_0.5", _kicad_version())
