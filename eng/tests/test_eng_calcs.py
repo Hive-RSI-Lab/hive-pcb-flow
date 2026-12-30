@@ -383,6 +383,29 @@ def test_holdup_constant_current():
     assert r["c_needed_f"] == approx(833.3e-6)
 
 
+def test_holdup_switching_converter_draws_constant_power():
+    v = dict(c="470u", v_start=20, v_min=12)
+    r = calcs.run("holdup", dict(v, p_load=10, t_need=5e-3))
+    assert r["t_s"] == approx(6.016e-3)             # C (V1^2 - V2^2) / 2P
+    assert r["headroom"] == approx(0.2032)
+    assert r["c_needed_f"] == approx(390.6e-6)
+    # the same 10 W read as its 0.5 A at 20 V says 25% longer
+    assert calcs.run("holdup", dict(v, i_load=0.5))["t_s"] == approx(7.52e-3)
+    # stepped discharge at I = P / V, no closed form
+    vc, t, dt = 20.0, 0.0, 1e-7
+    while vc > 12:
+        vc -= 10 / vc * dt / 470e-6
+        t += dt
+    assert t == approx(r["t_s"], rel=1e-3)
+
+
+@pytest.mark.parametrize("load", [{}, dict(i_load=0.5, p_load=10),
+                                  dict(p_load=0), dict(i_load=0)])
+def test_holdup_takes_exactly_one_positive_load(load):
+    with pytest.raises(ValueError):
+        calcs.run("holdup", dict(c="470u", v_start=20, v_min=12, **load))
+
+
 def test_inrush_resistive_and_ramped():
     r = calcs.run("inrush", dict(c="100u", v=12, r=1.0))
     assert r["i_peak_a"] == approx(12)

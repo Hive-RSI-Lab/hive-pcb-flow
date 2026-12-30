@@ -31,7 +31,7 @@ fixes or generalises the tools the run used.
 | `eng.calcs:fb` | power | voltage divider at a regulated reference node | test_eng_calcs.py | Feedback divider: Vout = Vref (1 + Rtop/Rbot) and its worst-case corners with R and Vref at their tolerance edges. |
 | `eng.calcs:fuse` | protect | thermal rerating of a current limit | test_eng_calcs.py | A fuse runs at no more than 75 % of its rerated rating; a PPTC's hold current at the ambient clears the load by 10 %. |
 | `eng.calcs:gate_drive` | analog | charging a capacitance through a resistance | test_eng_calcs.py | MOSFET gate drive: peak current Vdrive / (Rdrv + Rg + Rg_int); a first-order switching time Qg / (Ipk/2); driver power Qg Vdrive fsw,... |
-| `eng.calcs:holdup` | power | constant-current discharge of a capacitor | test_eng_calcs.py | Time a capacitor alone holds a constant-current load above v_min; with t_need, the headroom t / t_need - 1 and the C it takes. |
+| `eng.calcs:holdup` | power | discharge of a capacitor into a load | test_eng_calcs.py | Time a capacitor alone holds a load above v_min; with t_need, the headroom t / t_need - 1 and the C it takes. |
 | `eng.calcs:hotplug` | protect | step response of a series RLC circuit | test_eng_calcs.py | A cable plugged into a live source steps the input ceramic through the cable's L and R: zeta = (R/2) sqrt(C/L) with R = cable + ESR;... |
 | `eng.calcs:i2c` | digital | RC rise time between logic thresholds plus a sink current limit | test_eng_calcs.py | Pull-up window: Rp(min) = (VDD - VOL)/IOL, Rp(max) = tr / (0.8473 Cb) (Cb in farads). |
 | `eng.calcs:inrush` | power | charging a capacitor (energy and C dV/dt) | test_eng_calcs.py | Through a resistance the peak is V/R and the resistor takes 1/2 C V^2 again; with a controlled ramp t_rise it is C V / t_rise. |
@@ -272,12 +272,12 @@ shared engine; a family of one is a parent with a single case.
 - **conductor temperature rise vs current (IPC-2152)** (1): `check_current`
 - **connectivity across a connector pair (netlist join)** (1): `check_mate_pins`
 - **constant-current charge of a capacitor** (1): `eng.calcs:softstart`
-- **constant-current discharge of a capacitor** (1): `eng.calcs:holdup`
 - **copper connectivity graph and slot width** (1): `check_net_tie`
 - **current balance at a comparator node with switched hysteresis current** (1): `eng.calcs:uvlo`
 - **current gain of a saturated transistor** (1): `eng.calcs:bjt_switch`
 - **design verification by recomputation (a calc sheet rerun against** (1): `eng/ledger`
 - **diode-clamp conduction between power domains (rail state analysis)** (1): `check_backfeed`
+- **discharge of a capacitor into a load** (1): `eng.calcs:holdup`
 - **energy balance of a switched inductor (eng calc buck/boost)** (1): `check_converter`
 - **energy balance of a switched inductor, one pulse at a time** (1): `eng.calcs:pfm_boost`
 - **eng/ledger.py (the design ledger rerun) over a KiCad netlist.** (1): `check_calcs`
