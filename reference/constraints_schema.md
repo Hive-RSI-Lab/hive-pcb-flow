@@ -1101,7 +1101,9 @@ Consumers per key (script -> phase):
   // (without it the Isat checks stay unjudged and say so); vin_max_v the
   // highest input, for the minimum on-time at the narrowest duty; inductor
   // the inductor's ref, to pick this block when two share a topology and
-  // vout_v.
+  // vout_v. A block that names the inductor, or the IC in ref or refs,
+  // matches a rail within 5% of its vout_v (a 12 V design on a rail declared
+  // 12.4 V); one that names neither must state the rail's volts.
   "blocks": [{"topology": "buck", "block": "B3", "name": "U1 AP64350 class",
               "operating_point": {"vin_v": 12, "vout_v": 5, "iout_a": 3,
                                   "pdiss_w": 0.8, "board_layers": 4,

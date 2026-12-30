@@ -246,14 +246,31 @@ def _num(op: dict, key: str) -> float | None:
         v, bool) else None
 
 
-def _block(blocks: list, topology: str, vout: float, ind: str):
-    """The operating point of the block for this converter, {} with none."""
-    found = [b.get("operating_point") or {} for b in blocks
-             if topology in str(b.get("topology", ""))
-             and _num(b.get("operating_point") or {}, "vout_v") == vout]
+def _refs(block: dict) -> set:
+    """The parts a block names in its `ref` or `refs`."""
+    v = [block.get("ref"), *(block["refs"] if isinstance(block.get("refs"), list)
+                             else [block.get("refs")])]
+    return {r for r in v if isinstance(r, str)}
+
+
+def _block(blocks: list, topology: str, vout: float, ind: str, ic: str):
+    """The operating point of the block for this converter, {} with none.
+    A block that names the inductor or the IC may state its design output
+    (12 V) where the rail is declared at the top of its tolerance (12.4 V),
+    so it matches within NAME_TOL; any other must state the rail's volts."""
+    ours = [(b, b.get("operating_point") or {}) for b in blocks
+            if topology in str(b.get("topology", ""))]
+    found = [op for _, op in ours if _num(op, "vout_v") == vout]
     named = [op for op in found if op.get("inductor") == ind]
     if named:
         return named[0]
+    near = [op for b, op in ours
+            if (op.get("inductor") == ind
+                or (ic in _refs(b) and not op.get("inductor")))
+            and (v := _num(op, "vout_v")) is not None
+            and abs(v - vout) <= NAME_TOL * vout]
+    if len(near) == 1:
+        return near[0]
     return found[0] if len(found) == 1 else {}
 
 
@@ -771,7 +788,7 @@ def judge(bg: geom.BoardGeom, cons: dict | None, rows: list[dict],
         ic, topo = rd["ic"], rd["topology"]
         vin, vout, henries, fsw = rd["vin_v"], rd["vout_v"], rd["L_h"], rd["fsw_hz"]
         op = _block(_blocks_at(blocks, vout, rd["vout_basis"]), topo, vout,
-                    ind)
+                    ind, ic)
         row = _row(bg, ic, rows)
         unverified = [r for r in ([row] if row else []) if r.get("verified") is not True]
         fsw_row = cc._fsw_row(bg, ic, cc.fsw_rows())
