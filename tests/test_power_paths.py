@@ -1612,6 +1612,158 @@ def test_a_2_pin_input_beside_a_usb_socket_stays_one(tmp_path):
                {"hotplug": {"inputs": ["J9"]}})
 
 
+# A bench supply's way in: a jack, a hand switch, then the board.
+SWITCHED = [
+    ("J1", "DC jack", "BarrelJack", {"1": ("+VDC", ""), "2": ("GND", "")}),
+    ("SW1", "SPST", "SW_Slide_SPST", {"1": ("+VDC", "A"),
+                                      "2": ("VIN", "B")}),
+    ("C1", "10uF 50V X5R", "C_1206_3216Metric", {"1": ("VIN", ""),
+                                                 "2": ("GND", "")}),
+    ("U1", "XYZ123", "SIP-3", {"1": ("VIN", "VIN"), "2": ("GND", "GND"),
+                               "3": ("+5V", "VOUT")})]
+
+
+def _reach(tmp_path, *instead, volts=None):
+    """(nets a plug-in at J1 charges, contacts closed, contacts left open)
+    on SWITCHED with the rows `instead` put in by ref."""
+    import sim_board
+    rows = {r[0]: r for r in [*SWITCHED, *instead]}
+    b = sim_board.load_board(write_net(tmp_path / "b.net", rows.values()))
+    rails = {n: (v, "test") for n, v in (volts or {"+VDC": 20.0}).items()}
+    model = sim_inrush.with_fuses(
+        b, sim_board.build_model(b, {}, rails), rails)
+    return (sim_inrush.plug_path(b, model, "+VDC")[0], model["contacts"],
+            model["open_contacts"])
+
+
+@pytest.mark.parametrize("ref,value,fp", [
+    ("SW1", "SPST", "SW_Slide_SPST"),
+    ("S1", "KCD1", "Rocker_Panel"),
+    ("JP1", "Jumper_2_Open", "PinHeader_1x02_P2.54mm_Vertical"),
+    ("JP1", "SolderJumper_2_Bridged", "SolderJumper-2_P1.3mm_Bridged")])
+def test_a_plug_in_goes_past_a_hand_switch_or_jumper(tmp_path, ref, value,
+                                                     fp):
+    """layout-test's supply board: the jack's net ended at SW1, so nothing
+    behind the switch was judged."""
+    here = [("SW1", "0", "R_0603", {}), (ref, value, fp, SWITCHED[1][3])]
+    nets, on, left = _reach(tmp_path, *here)
+    assert "VIN" in nets and list(on) == [ref] and left == {}
+
+
+@pytest.mark.parametrize("row,volts,why", [
+    (("SW1", "Tactile", "SW_Push_1P1T", SWITCHED[1][3]), None, None),
+    (("SW1", "TPS22918", "SOT-23-6", {
+        "1": ("+VDC", "VIN"), "2": ("VIN", "VOUT")}), None, None),
+    (("SW1", "SolderJumper_2_Open", "SolderJumper-2_P1.3mm_Open",
+      SWITCHED[1][3]), None, None),
+    (("SW1", "SPDT", "SW_Slide_SPDT", {
+        "1": ("+VDC", "A"), "2": ("VIN", "B"), "3": ("+3V3", "C")}), None,
+     "3 nets"),
+    (("SW1", "SPST", "SW_Slide_SPST", SWITCHED[1][3]),
+     {"+VDC": 20.0, "VIN": 5.0}, "20 V")])
+def test_a_plug_in_stops_at_a_contact_that_feeds_nothing(tmp_path, row,
+                                                         volts, why):
+    """The quiet twins: a push button, a load switch chip, an open solder
+    jumper, a selector, and a contact between rails of different volts."""
+    if "Open" in row[1]:
+        row = ("JP1", *row[1:])
+        nets, on, left = _reach(tmp_path, ("SW1", "0", "R_0603", {}), row,
+                                volts=volts)
+        why = "drawn open"
+    else:
+        nets, on, left = _reach(tmp_path, row, volts=volts)
+    assert "VIN" not in nets and on == {}
+    if why:
+        assert why in left[row[0]]["why"]
+    else:
+        assert left == {}
+
+
+def test_hotplug_judges_a_pin_behind_a_hand_switch(tmp_path):
+    board = [("J1", "Charge dock", "Dock_1x02", {
+        "1": ("+VDC", ""), "2": ("GND", "")}),
+        ("SW1", "SPST", "SW_Slide_SPST", {"1": ("+VDC", "A"),
+                                          "2": ("VBUS", "B")}),
+        *CERAMIC_ENTRY[1:]]
+    rep = _hotplug(tmp_path, board, "--rail", "+VDC=20")
+    (hit,) = [v for v in rep["violations"]
+              if v["kind"] == "hotplug_overvoltage"]
+    assert (hit["refs"], hit["net"]) == (["U1"], "VBUS")
+    assert "SW1 closed" in hit["msg"]
+    assert rep["hotplug"]["contacts_closed"] == ["SW1"]
+
+
+def test_an_input_with_no_known_voltage_is_not_a_pass(tmp_path):
+    """It reported a pass with nothing plugged in and nothing said."""
+    net = write_net(tmp_path / "b.net", [
+        *SWITCHED, ("J3", "Screw terminal", "TerminalBlock_1x02",
+                    SWITCHED[0][3])])
+    rc, rep = _cli("sim_inrush.py", "--net", str(net))
+    assert rc == 0 and rep["violations"] == []
+    said = rep["nothing_to_judge"]
+    assert "J1/J3" in said and "+VDC" in said and "VIN" in said
+    assert said.count("no voltage is known") == 1
+    assert {s["connector"] for s in rep["inputs_skipped"]} == {"J1", "J3"}
+
+
+def test_a_signals_header_is_not_an_input_with_no_voltage(tmp_path):
+    """The quiet twin: a 2-pin header on a sensor line, and one on the rail
+    a regulator makes."""
+    net = write_net(tmp_path / "b.net", [
+        ("J5", "Probe", "Conn_1x02", {"1": ("/SENSE", ""),
+                                      "2": ("GND", "")}),
+        ("J6", "5V out", "Conn_1x02", {"1": ("+5V", ""), "2": ("GND", "")}),
+        ("U2", "MCU", "QFN-32", {"1": ("+5V", "VDD"), "2": ("GND", "GND"),
+                                 "3": ("/SENSE", "IO5")}),
+        SWITCHED[3]])
+    rc, rep = _cli("sim_inrush.py", "--net", str(net))
+    assert rc == 0 and not rep.get("nothing_to_judge"), rep
+    assert "J5" not in {s["connector"] for s in rep["inputs_skipped"]}
+
+
+def _allowed(tmp_path, spec):
+    """CERAMIC_ENTRY less U1, U2 a converter with the extraction `spec`,
+    named in parts.json by `refs` and MPN alone."""
+    d = tmp_path / "parts"
+    d.mkdir(exist_ok=True)
+    (d / "K7812-1000R3.json").write_text(json.dumps({
+        "mpn": "K7812-1000R3", "pinout": [
+            {"pin": "1", "name": "VIN", "type": "power_in"},
+            {"pin": "2", "name": "GND", "type": "ground"}],
+        "abs_max": [spec]}), encoding="utf-8")
+    (d / "parts.json").write_text(json.dumps({"parts": [
+        {"refs": ["U2"], "mpn": "K7812-1000R3"}]}), encoding="utf-8")
+    return _hotplug(tmp_path, [r for r in CERAMIC_ENTRY if r[0] != "U1"],
+                    "--parts", str(d))
+
+
+def test_a_record_named_by_mpn_is_found_and_its_range_warns(tmp_path):
+    """A part with no LCSC number read "no extraction", and one whose maker
+    gives only an allowed range was never judged. Past that range is a
+    warning: what the part stands is not known."""
+    rep = _allowed(tmp_path, {
+        "param": "Recommended input voltage VIN", "value": "16 to 36",
+        "unit": "V"})
+    (hit,) = [v for v in rep["violations"] if v["refs"] == ["U2"]]
+    assert (hit["kind"], hit["severity"]) == ("hotplug_over_allowed",
+                                              "warning")
+    assert hit["rec_max_v"] == 36 and hit["peak_v"] > 36
+    assert "no abs max" in hit["msg"] and "K7812-1000R3.json" in hit["msg"]
+    assert not any(k["ref"] == "U2" and k["what"] == "pin abs max"
+                   for k in rep["known_unknowns"])
+    rep = _allowed(tmp_path, {
+        "param": "Recommended input voltage VIN", "value": "16 to 60",
+        "unit": "V"})
+    assert not [v for v in rep["violations"] if v["refs"] == ["U2"]]
+
+
+def test_an_abs_max_by_mpn_is_still_an_error(tmp_path):
+    rep = _allowed(tmp_path, {
+        "param": "VIN to GND", "value": 36, "unit": "V"})
+    (hit,) = [v for v in rep["violations"] if v["refs"] == ["U2"]]
+    assert (hit["kind"], hit["severity"]) == ("hotplug_overvoltage", "error")
+
+
 def test_a_terminal_on_a_net_the_usb_socket_does_not_feed_stays(tmp_path):
     """A socket the board powers (CC pulled up, or USB-A) feeds nothing, so
     the terminal beside it is the way in."""

@@ -279,12 +279,12 @@ def _mpn_key(mpn: str) -> str:
 
 def load_parts(parts_dir: Path | None, board: dict | None = None,
                unmatched: list | None = None) -> dict[str, dict]:
-    """parts.json rows by refdes, attributes flattened to {name: value}.
-    A row with no `refdes` falls back to its `lcsc`, then its `mpn`: given
-    the board, every comp whose netlist field is the same LCSC number, or the
-    same MPN (case, spaces, dashes, slashes and dots aside), gets the row,
-    unless a refdes row already names that comp (#1260). Such a row that
-    matches no comp goes on `unmatched` as {mpn, why}."""
+    """parts.json rows by refdes (`refdes`, or `refs`), attributes flattened
+    to {name: value}. A row with neither falls back to its `lcsc`, then its
+    `mpn`: given the board, every comp whose netlist field is the same LCSC
+    number, or the same MPN (case, spaces, dashes, slashes and dots aside),
+    gets the row, unless a refdes row already names that comp (#1260).
+    Such a row that matches no comp goes on `unmatched` as {mpn, why}."""
     out: dict[str, dict] = {}
     pj = parts_dir / "parts.json" if parts_dir else None
     if not pj or not pj.is_file():
@@ -298,9 +298,10 @@ def load_parts(parts_dir: Path | None, board: dict | None = None,
                "lcsc": str(p.get("lcsc") or "").strip(),
                "category": p.get("category") or "",
                "role": p.get("role") or ""}
-        for r in p.get("refdes") or []:
+        named = p.get("refdes") or p.get("refs") or []
+        for r in named:
             out[r] = row
-        if not p.get("refdes") and (row["lcsc"] or _mpn_key(row["mpn"])):
+        if not named and (row["lcsc"] or _mpn_key(row["mpn"])):
             loose.append(row)
     if board is None:
         return out

@@ -45,6 +45,16 @@ def text(comp):
                                      comp.get("footprint")) if x)
 
 
+def stays_closed(ref, *names):
+    """Whether switch `ref` holds the position it is put in, going by the
+    names of its symbol, footprint and value: any switch but a push button.
+    A name that doesn't say counts as one that holds."""
+    # library names are dropped: stock footprints live in Button_Switch_*
+    desc = " ".join(str(n or "").split(":")[-1] for n in names)
+    return bool(re.match(r"^SW?\d", ref, re.I)) and (
+        bool(_NOT_PUSH.search(desc)) or not _PUSH.search(desc))
+
+
 def row_for(comp, rows):
     names = [comp.get("value"), comp.get("mpn"),
              (comp.get("libsource") or ("", ""))[1]]
