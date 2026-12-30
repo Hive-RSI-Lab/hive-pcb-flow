@@ -281,6 +281,19 @@ def pytest_configure(config):
     _shard.register(config)
 
 
+def one_of_each(path: list[str]) -> None:
+    """Drop repeats from `path` in place; the first of each stays where it was."""
+    path[:] = dict.fromkeys(path)
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_runtest_teardown(item):
+    # Many scripts put scripts/lib on sys.path each time they run. multiprocessing's fork
+    # server gets sys.path in one argument, and past 128 KB (Linux's limit for one) it
+    # dies unsaid: BrokenPipeError in whichever test starts a worker next.
+    one_of_each(sys.path)
+
+
 @pytest.hookimpl(tryfirst=True)  # before -m deselects by mark
 def pytest_collection_modifyitems(config, items):
     for item in items:

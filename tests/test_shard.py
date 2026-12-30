@@ -52,3 +52,17 @@ def test_a_test_lost_doubled_or_seen_by_one_part_only_fails():
 def test_a_part_that_does_not_exist_is_refused(bad):
     with pytest.raises(ValueError, match="want K/N"):
         _shard.parse(bad)
+
+
+def test_sys_path_keeps_one_of_each_in_order():
+    import conftest
+    path = ["b", "a", "b", "", "a", "c"]
+    same = path
+    conftest.one_of_each(path)
+    assert path == ["b", "a", "", "c"] and path is same
+
+
+@pytest.mark.parametrize("again", [1, 2])
+def test_a_test_that_repeats_sys_path_leaves_no_repeats(again):
+    assert len(sys.path) == len(set(sys.path))
+    sys.path.extend(sys.path * 50)
