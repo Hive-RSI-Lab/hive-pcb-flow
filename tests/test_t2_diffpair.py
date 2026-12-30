@@ -627,6 +627,13 @@ def test_diffpair_pour_is_quiet(tmp_path_factory, name, gap, kw):
     assert _poured_pair(tmp_path_factory, name, gap, **kw) == ([], None)
 
 
+def test_diffpair_flags_a_pour_beside_a_buried_pair(tmp_path_factory):
+    wires = PAIR.replace('"F.Cu"', '"In2.Cu"')
+    (v,), _ = _poured_pair(tmp_path_factory, "buried", 0.1, wires=wires, layer="In2.Cu")
+    assert v["layer"] == "In2.Cu" and v["limit_mm"] == pytest.approx(0.3, abs=1e-3)
+    assert _poured_pair(tmp_path_factory, "apart", 0.1, wires=wires) == ([], None)
+
+
 def test_diffpair_pour_gap_can_ask_for_more(tmp_path_factory):
     (v,), _ = _poured_pair(tmp_path_factory, "more", 0.8, pour_gap_mm=1.0)
     assert v["limit_mm"] == 1.0
