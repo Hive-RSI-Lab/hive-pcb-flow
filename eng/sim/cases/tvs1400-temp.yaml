@@ -29,12 +29,18 @@ notes:
   - >-
     Spec and predictions were committed before the plot was read. It was read
     by someone who had not been told the predictions.
+  - >-
+    Read off the vector traces in the PDF, as the highest 1 us average, and
+    checked against pixels. The traces start 0.06 to 0.09 V above zero before
+    the surge; that is not subtracted.
 rows:
   - key: v_cold
     kind: v_clamp
     with: {temps: [-40]}
     metric: surge_vline_max
     blind: 17.234
+    meas: 17.66
+    read: 0.06
     defn: >-
       the trace at -40 C: its highest voltage from 2 us after the surge starts
       on, through the middle of any noise, so a turn-on spike is left out, V
@@ -43,6 +49,8 @@ rows:
     with: {temps: [25]}
     metric: surge_vline_max
     blind: 18.39
+    meas: 17.91
+    read: 0.06
     defn: >-
       the trace at 25 C: its highest voltage from 2 us after the surge starts
       on, through the middle of any noise, so a turn-on spike is left out, V
@@ -51,6 +59,8 @@ rows:
     with: {temps: [125]}
     metric: surge_vline_max
     blind: 20.17
+    meas: 18.32
+    read: 0.06
     defn: >-
       the trace at 125 C: its highest voltage from 2 us after the surge starts
       on, through the middle of any noise, so a turn-on spike is left out, V
