@@ -76,6 +76,9 @@ PAD = 3.81               # inside a section box
 NEAR = 0.15              # a word closer than this to a wire's middle line prints joined to it
 TITLE_BLOCK = (111.76, 40.64)   # what KiCad's title block takes, bottom right
 PAGE = "@page of {}@"      # stands for a sheet's page number until every sheet is placed
+ON_PAGES = "@pages at {}@"  # the same for the pages a net goes on to, by each sheet's path
+PORT_GAP, PORT_SIZE = 0.8, 1.0      # from a name's end to its page numbers, and their size, mm
+PORT_OVER = 2.8            # how far they may reach into a box's margin (PAD)
 DIRS = {"left": (-1, 0), "right": (1, 0), "up": (0, -1), "down": (0, 1)}
 ROT = {"down": 0, "right": 90, "up": 180, "left": 270}   # first pin at top when 0
 
@@ -423,6 +426,7 @@ class SheetBox(sl.Sym):
         self.mirror = self.mirror0 = None
         self.uuid = str(sr._tok(sr._kid(raw, "uuid")[1]))
         self.is_power = self.is_flag = False
+        self.ways: dict[str, str] = {}           # pin -> the direction its label on the sheet has now
         self.pins = []
         for p in sr._kids(raw, "pin"):
             x, y, a = sr._nums(sr._kid(p, "at"))[:3]
@@ -1674,6 +1678,8 @@ class Section:
                 b = sl.text_box(lb["name"], (x + (k if lb["ang"] == 0 else -k), y), lb["just"])
                 b = (min(b[0], x), b[1] - 0.3, max(b[2], x), b[3] + 0.3)
             out.append(("name", lb["name"], b))
+            if lb.get("pages"):
+                out.append(("name", f"{lb['name']} page numbers", _pages_box(lb)))
         for pw in self.powers:
             out.append(("power", pw["net"].name(), power_box(pw)))
         for t in self.texts:
@@ -1686,13 +1692,37 @@ class Section:
             out.append(("art", None, (min(xs), min(ys), max(xs), max(ys))))
         return out
 
+    def _seat_pages(self):
+        """Put the page numbers a name goes on to after it, or under or over it
+        where something is in the way. With no room at all they are left off."""
+        left, _y0, right, _y1 = self.extent()
+        for lb in self.labels:
+            if not _port_words(lb):
+                continue
+            lb["pages"] = None
+            if self.plan.ports == "off":
+                continue
+            rest = [(b[0] - 0.05, b[1] - 0.05, b[2] + 0.05, b[3] + 0.05) if k == "wire" else b   # a wire's box is flat
+                    for k, _w, b in self.boxes() if k != "art"]
+            for spot in ("beside", "under", "over"):
+                x0, y0, x1, y1 = _pages_box(lb | {"pages": spot})
+                if self.plan.ports == "snug" and (x0 < left - PORT_OVER or x1 > right + PORT_OVER):
+                    continue
+                m = 0.3 if spot == "beside" else 0.05       # under a name the next row is close
+                if not any(min(x1 + 0.45, b[2]) > max(x0 - 0.45, b[0]) and min(y1 + m, b[3]) > max(y0 - m, b[1]) for b in rest):
+                    lb["pages"] = spot
+                    break
+
     def extent(self) -> tuple:
-        bs = [b for _k, _w, b in self.boxes()] or [(0, 0, 0, 0)]
+        bs = [b for _k, _w, b in self.boxes() if not (_w or "").endswith(" page numbers")] or [(0, 0, 0, 0)]
+        bs += [(b[0] + PORT_OVER, b[1], b[2], b[3]) if lb["ang"] else (b[0], b[1], b[2] - PORT_OVER, b[3])
+               for lb in self.labels if lb.get("pages") for b in [_pages_box(lb)]]
         return (min(b[0] for b in bs), min(b[1] for b in bs), max(b[2] for b in bs), max(b[3] for b in bs))
 
     def close(self):
         """Finish the circuit, then set the notes that flow round it."""
         self.finish()
+        self._seat_pages()
         draw = {"note": self._note, "table": self._table, "plot": self._plot, "flow": self._flow}
         bare = not self.parts and not self.texts and not self.shapes
         order = ((self.beside, True), (self.below, False))
@@ -1714,6 +1744,24 @@ class Section:
         self.content_w = x1 - x0
         self.h = y1 - y0 + 2 * PAD + head
         self.natural = (self.w, self.h)
+
+
+def _port_words(lb) -> str:
+    """What stands after a name that leaves the page: the pages it goes on to."""
+    goes = getattr(lb["net"], "goes", None) if lb["kind"] == "hierarchical_label" else None
+    if not goes:
+        return ""
+    return f"p {ON_PAGES.format('|'.join(goes))}" if len(goes) <= 4 else f"{len(goes)} pages"
+
+
+def _pages_box(lb) -> tuple:
+    """Where those words go; every page number has the room of the longest one."""
+    s = re.sub(r"@[^@]*@", lambda m: ", ".join(["0" * lb["net"].digits] * (m[0].count("|") + 1)), _port_words(lb))
+    w, h, d = text_w(s, PORT_SIZE), text_h("0", PORT_SIZE), -1 if lb["ang"] else 1
+    k = sl.PORT_TEXT[lb["kind"]]
+    a = lb["c"][0] * C + d * (k + (text_w(lb["name"]) + PORT_GAP if lb["pages"] == "beside" else 0))
+    y = lb["c"][1] * C - h / 2 + {"beside": 0, "under": 1, "over": -1}[lb["pages"]] * (h / 2 + 1.25)
+    return min(a, a + d * w), y, max(a, a + d * w), y + h
 
 
 ROT_TP = {"up": 0, "left": 90, "down": 180, "right": 270}
@@ -1848,11 +1896,88 @@ def guess_kind(sym, n=None) -> str:
 
 # ------------------------------------------------------------------------ plan
 
+_DRIVES = ("output", "power_out", "tri_state", "open_collector", "open_emitter")
+_LISTENS = ("input", "power_in")
+
+
+def _way(here: str, ends: dict[str, dict]) -> str:
+    """Which way a net goes at the edge of the sheet `here`: a label's shape.
+    ends: sheet -> {"types": its pin types there, "shapes": its labels' shapes}.
+    What the pins can't settle keeps a direction somebody gave it, when the
+    sheets' labels differ; the same "input" on every sheet says nothing."""
+    mine = ends[here]
+    from_ = {k for k, e in ends.items() if e["types"] & set(_DRIVES)}
+    talk = {k for k, e in ends.items() if e["types"] - set(_LISTENS)}
+    if not from_ and len(talk) == 1:             # one side can drive it, the rest only listen
+        from_ = talk
+    if from_ and from_ != set(ends):
+        return "output" if here in from_ else "input"
+    if len(talk) > 1 and all("bidirectional" in ends[k]["types"] for k in talk):
+        return "bidirectional"
+    given = set().union(*(e["shapes"] for e in ends.values()))
+    if len(given) > 1 and len(mine["shapes"]) == 1:
+        return next(iter(mine["shapes"]))
+    return "passive"
+
+
+def link_pages(top: Path, sheets: dict[Path, Page]) -> None:
+    """Give every net that leaves its sheet .goes, the paths of the other sheets
+    with a part on it, and .way, the direction its label points."""
+    root = re.search(r'\(uuid "([^"]+)"\)', sheets[top].text)[1]
+    seats, up = [], {}                           # each time a sheet is used: (path, file)
+
+    def find(a):
+        while up.setdefault(a, a) != a:
+            a = up[a]
+        return a
+
+    def walk(file, path):
+        seats.append((path, file))
+        ports = defaultdict(list)
+        for n in sheets[file].nets:
+            for name, _shape in n.hiers:
+                ports[name].append(n)
+            for name in {g[0] for g in n.globals}:
+                up[find((path, id(n)))] = find(("global", name))
+        for box in sheets[file].boxes:
+            child = file.parent / box.file
+            if child not in sheets:
+                continue
+            below = walk(child, f"{path}/{box.uuid}")
+            for pin in box.pins:
+                n = sheets[file].pin_net.get((box.key(), pin.num))
+                for m in below.get(pin.name, ()) if n is not None else ():
+                    up[find((f"{path}/{box.uuid}", id(m)))] = find((path, id(n)))
+        return ports
+    walk(top, f"/{root}")
+    joined = defaultdict(dict)                   # net over the project -> sheet -> what it finds there
+    for path, file in seats:
+        for n in sheets[file].nets:
+            types = {p.type for s, p in n.pins if not isinstance(s, SheetBox)}
+            if types and (n.hiers or n.globals or any(isinstance(s, SheetBox) for s, _p in n.pins)):
+                e = joined[find((path, id(n)))].setdefault(path, {"types": set(), "shapes": set()})
+                e["types"] |= types
+                e["shapes"] |= {x[1] for x in n.hiers}
+    used = Counter(file for _path, file in seats)
+    for path, file in seats:
+        for n in sheets[file].nets:
+            ends = joined.get(find((path, id(n))), {})
+            if used[file] == 1 and path in ends and len(ends) > 1:     # a sheet used twice goes to other pages each time
+                n.goes = [k for k in ends if k != path]
+                n.digits = len(str(len(seats)))
+                n.way = _way(path, ends)
+    for file, sheet in sheets.items():           # a box's pins point the way the labels inside do
+        for box in sheet.boxes:
+            if used[child := file.parent / box.file] == 1:
+                box.ways = {h[0]: n.way for n in sheets[child].nets if hasattr(n, "way") for h in n.hiers}
+
+
 class Plan:
     """What draw(p) fills in: sections, and how they sit on the page."""
 
-    def __init__(self, sheet: sl.Sheet):
+    def __init__(self, sheet: sl.Sheet, ports: str = "free"):
         self.sheet = sheet
+        self.ports = ports                       # page numbers after names: "free", "snug" (no wider for them) or "off"
         self.syms = {s.key(): s for s in sheet.syms if not s.is_power}
         self.flags = [s for s in sheet.syms if s.is_flag]
         self.sections: dict[str, Section] = {}
@@ -1991,7 +2116,8 @@ class Plan:
         if net.power:
             return "power", net.power[0].value, ""
         if net.hiers:
-            return "hierarchical_label", *net.hiers[0]
+            name, shape = net.hiers[0]
+            return "hierarchical_label", name, getattr(net, "way", shape)
         if net.globals:
             return "global_label", *net.globals[0]
         if net.locals:
@@ -2152,7 +2278,7 @@ class Plan:
         todo = []
         for n in sorted(self.sheet.nets, key=lambda n: (not n.low, n.name() if n.names() else "")):
             rails = dict.fromkeys(s.value for s in n.power)      # a global label named like one is the tag drawn below
-            kinds = [("power", v, "") for v in rails] + [("hierarchical_label", *h) for h in n.hiers] + \
+            kinds = [("power", v, "") for v in rails] + [("hierarchical_label", h[0], getattr(n, "way", h[1])) for h in n.hiers] + \
                     [("global_label", *g) for g in n.globals if g[0] not in rails] + \
                     [("label", v, "") for v in n.locals]
             if len(kinds) > 1 or n.flags or (kinds and not n.pins):
@@ -2570,8 +2696,12 @@ def emit(plan: Plan, drawn: Drawn) -> str:
             just = lb["just"] + (" bottom" if lb["kind"] == "label" else "")
             out.append(f'({lb["kind"]} {q(lb["name"])} {shape}(at {f(x)} {f(y)} {lb["ang"]}) '
                        f'(effects (font (size 1.27 1.27)) (justify {just})) (uuid "{uid("l", lb["name"], lb["c"])}"))')
+            if lb.get("pages"):
+                x0, y0, x1, _y1 = _pages_box(lb)
+                out.append(_text((x1 if lb["ang"] else x0) + ox, y0 + oy, _port_words(lb), PORT_SIZE, False, MUTED,
+                                 "right" if lb["ang"] else "left", False, uid("pages", lb["name"], lb["c"])))
         for pl in s.parts:
-            out.append(_sheet_box(pl, ox, oy) if pl.kind == "sheet" else _instance(plan, pl, ox, oy, stem))
+            out.append(_sheet_box(pl, ox, oy, pl.sym.ways) if pl.kind == "sheet" else _instance(plan, pl, ox, oy, stem))
         for pw in s.powers:
             out.append(_power(pw, ox, oy, stem, drawn.n_pwr, s))
     if plan.heading:
@@ -2652,7 +2782,7 @@ def _instance(plan, pl, ox, oy, stem) -> str:
     return t
 
 
-def _sheet_box(pl, ox, oy) -> str:
+def _sheet_box(pl, ox, oy, ways) -> str:
     """A sheet box at its new place: its id, file and page stay."""
     x0, y0, x1, y1 = (v + o for v, o in zip(pl.box(), (ox, oy, ox, oy)))
     at = {p.name: a for p, a in pl.pins}
@@ -2677,9 +2807,10 @@ def _sheet_box(pl, ox, oy) -> str:
         elif h == "pin":
             m = re.match(r'\(pin\s+"((?:[^"\\]|\\.)*)"\s+(\S+)', form)
             uid = re.search(r'\(uuid "[^"]*"\)', form)[0]
-            p = at[m[1].replace('\\"', '"').replace("\\\\", "\\")]
+            name = m[1].replace('\\"', '"').replace("\\\\", "\\")
+            p = at[name]
             ang, just = (180, "left") if p.dir == "left" else (0, "right")
-            form = (f'(pin "{m[1]}" {m[2]} (at {f(p.x * U + ox)} {f(p.y * U + oy)} {ang}) {uid} '
+            form = (f'(pin "{m[1]}" {ways.get(name, m[2])} (at {f(p.x * U + ox)} {f(p.y * U + oy)} {ang}) {uid} '
                     f"(effects (font (size 1.27 1.27)) (justify {just})))")
         out.append(form)
     return "(sheet " + "\n".join(out) + ")"
@@ -2714,7 +2845,9 @@ def number_pages(texts: dict[Path, str], top: Path) -> dict[Path, int]:
             t = t[:a] + new + t[b:]
         for child, n in pages.items():
             t = t.replace(PAGE.format(os.path.relpath(child, p.parent)), str(n))
-        texts[p] = t
+        seat = {f"{path}/{uid}": n for (path, uid), n in number.items()} | {f"/{root}": 1}
+        texts[p] = re.sub(re.escape(ON_PAGES).replace(r"\{\}", "([^@]*)"),
+                          lambda m: ", ".join(map(str, sorted(seat[k] for k in m[1].split("|")))), t)
     return pages
 
 
@@ -2744,18 +2877,32 @@ def _power(pw, ox, oy, stem, count, sec) -> str:
 
 # ------------------------------------------------------------------------- run
 
-def load(sch: Path, plan_file: Path, draft: bool = False) -> Plan:
-    sheet = Page(sch)
-    plan = Plan(sheet)
-    plan.draft = draft
-    scope = {"__file__": str(plan_file), "__name__": "schem_plan"}
-    exec(compile(plan_file.read_text(encoding="utf-8"), str(plan_file), "exec"), scope)  # noqa: S102
-    if "draw" not in scope:
-        raise PlanError(f"{plan_file.name} has no draw(p)")
-    scope["draw"](plan)
-    plan.complete()
-    plan.arrange()
-    return plan
+def load(sch: Path, plan_file: Path, draft: bool = False, sheet: Page | None = None) -> Plan:
+    sheet = sheet or Page(sch)
+    code = compile(plan_file.read_text(encoding="utf-8"), str(plan_file), "exec")
+
+    def draw(ports):
+        plan = Plan(sheet, ports)
+        plan.draft = draft
+        scope = {"__file__": str(plan_file), "__name__": "schem_plan"}
+        exec(code, scope)  # noqa: S102
+        if "draw" not in scope:
+            raise PlanError(f"{plan_file.name} has no draw(p)")
+        scope["draw"](plan)
+        plan.complete()
+        plan.arrange()
+        return plan
+    if not any(getattr(n, "goes", None) for n in sheet.nets):
+        return draw("free")
+    bare = draw("off")                           # page numbers are not worth a bigger sheet of paper
+    for ports in ("free", "snug"):
+        try:
+            plan = draw(ports)
+        except PlanError:                        # it drew without them, so they made it too big
+            continue
+        if list(PAPERS).index(plan.paper) <= list(PAPERS).index(bare.paper):
+            return plan
+    return bare
 
 
 def _same_parts(a: dict, b: dict) -> list[str]:
@@ -2892,7 +3039,9 @@ def _run(top: Path, plan_file: Path, out_dir: Path | None, png: bool, only: str 
     if left and out_dir is None:
         raise PlanError(f"no plan for {', '.join(left)}: in place, every sheet is drawn at once")
     drawn = Drawn()
-    plans = {p: load(p, v, draft) for p, v in todo.items()}
+    sheets = {p: Page(p) for p in files}
+    link_pages(files[0], sheets)
+    plans = {p: load(p, v, draft, sheets[p]) for p, v in todo.items()}
     texts = {p: p.read_text(encoding="utf-8") for p in files if p not in todo}
     texts.update({p: emit(plan, drawn) for p, plan in plans.items()})
     pages = number_pages(texts, top)
@@ -2919,6 +3068,8 @@ def _run(top: Path, plan_file: Path, out_dir: Path | None, png: bool, only: str 
                       "boxes_mm": {k: [round(v) for v in s.natural] for k, s in plan.sections.items()},
                       "sections": len(plan.sections), "parts": len(plan.claims) - len(plan.sheet.boxes)}
                      for p, plan in plans.items()],
+           "no_room_for_pages": [(f"{p.stem}: " if len(files) > 1 else "") + f"{s.key}: {lb['name']}" for p, plan in plans.items()
+                                 for s in plan.all_sections() for lb in s.labels if "pages" in lb and not lb["pages"]],
            "not_drawn": left, "netlist_changes": diff, "erc_errors": [e0, e1], "erc_new_warnings": more,
            "lint": findings, "written": None}
     if draft:                                    # parts are missing, so the netlist says nothing yet
