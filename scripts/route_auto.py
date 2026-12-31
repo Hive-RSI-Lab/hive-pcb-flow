@@ -73,12 +73,17 @@ Contract:
       [--probe [--probe-passes N]] [--no-krt-finish] [--no-maze-finish]
       [--krt-finish-s S]
       [--keep-escapes] [--keep-stubs] [--finish-s S]
-      [--constraints c.json] [--no-planes]
+      [--constraints c.json] [--no-planes] [--second-jar freerouting-X.jar]
   Freerouting runs single-threaded and sequential, so one board file routes
   the same way every time; a rebuilt board (fresh uuids, another DSN order)
   may not. --tries N also routes N-1 shuffled-order DSNs at the best rung,
   imports each on its own copy, keeps the one DRC grades best and reports
   the spread (facts tries, graded, variance).
+  --second-jar J routes the board as given once more with another Freerouting
+  jar, finishes included, when the first run left nets unrouted, and keeps
+  the better board: fewer unrouted nets, then fewer DRC errors, never one
+  that lost more of the copper you placed. A tie keeps the first (facts
+  second_try). It takes about as long again as the first run, or longer.
   Planes come first (#2102): a board whose planned planes (constraints
   planes, else planes_gen's defaults) aren't poured is refused before the
   DSN export, exit 2, with the net, the layer and the planes_gen command.
@@ -1760,7 +1765,84 @@ def _trimmed_pre(pre: dict, esc: dict, before, after) -> tuple[dict, int]:
         - len(out["vias"]) - len(out["tracks"])
 
 
+def _try_grade(payload: dict) -> tuple[int, int, int]:
+    """What --second-jar compares: placed copper lost, unrouted nets, DRC
+    errors other than the open connections the nets already count."""
+    f = payload["facts"]
+    errors = sum(n for k, n in _err_counts(payload).items()
+                 if not k.startswith("unconnected:"))
+    return len(f["preexisting"]["lost"]), len(f["unrouted_nets"]), errors
+
+
+def _second_try(args, first: dict, given: Path, pcb: Path) -> dict:
+    """Route `given` (the board before the first run) with --second-jar and
+    swap it in when it grades better. Returns the payload of the board kept;
+    a second run that fails leaves the first one's board and says why."""
+    jar = args.second_jar
+    a = _try_grade(first)
+    facts = {"jar": jar.name, "kept": False,
+             "first": dict(zip(("lost", "unrouted", "errors"), a))}
+    args2 = argparse.Namespace(**vars(args))
+    args2.work_dir = str(given.parent / "route")
+    if args2.constraints is None and (pcb.parent / "constraints.json").is_file():
+        args2.constraints = str(pcb.parent / "constraints.json")
+    out = first
+    try:
+        second = _route(args2, given, jar)
+        if "preexisting" not in second["facts"]:   # every rung timed out
+            raise CheckError("no Freerouting rung finished in --timeout-s")
+    except CheckError as e:
+        facts["error"] = str(e)
+        first.setdefault("warnings", []).append(
+            f"the second try with {jar.name} failed, so the first route "
+            f"stays: {e}")
+    else:
+        b = _try_grade(second)
+        facts["second"] = dict(zip(("lost", "unrouted", "errors"), b))
+        if b < a:
+            _swap_in(given, pcb)
+            facts["kept"] = True
+            second["board"] = str(pcb)
+            out = second
+    out["facts"]["second_try"] = facts
+    return out
+
+
 def run(argv: list[str] | None = None):
+    args = _parse(argv)
+    pcb = Path(args.pcb).resolve()
+    if not pcb.is_file():
+        raise CheckError(f"board not found: {pcb}")
+    if args.second_jar:
+        args.second_jar = Path(args.second_jar).resolve()
+        if not args.second_jar.is_file():
+            raise CheckError(f"--second-jar not found: {args.second_jar}")
+
+    if args.probe:
+        facts = route_probe(pcb, passes=args.probe_passes,
+                            timeout_s=min(args.timeout_s, 600),
+                            work_dir=Path(args.work_dir) if args.work_dir else None)
+        payload = {"script": "route_auto", "status": "pass", "board": str(pcb),
+                   "probe": True,
+                   "facts": {k: facts.get(k) for k in
+                             ("completion", "unrouted", "started_unrouted",
+                              "final_score", "session_completed", "timed_out")}}
+        return payload, args.out_report
+
+    if not args.second_jar:
+        return _route(args, pcb), args.out_report
+    # the board as given, kept outside the work dir the first run clears
+    base = Path(args.work_dir).resolve() if args.work_dir \
+        else pcb.parent / "route"
+    given = _stage_board(pcb, _fresh_work_dir(base.with_name(
+        base.name + "_second")))
+    payload = _route(args, pcb)
+    if payload["facts"].get("unrouted_nets"):
+        payload = _second_try(args, payload, given, pcb)
+    return payload, args.out_report
+
+
+def _parse(argv: list[str] | None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--pcb", required=True)
     ap.add_argument("--exclude-classes", default=None,
@@ -1820,6 +1902,10 @@ def run(argv: list[str] | None = None):
     ap.add_argument("--no-planes", action="store_true",
                     help="route although the planned planes aren't poured "
                          "(#2102)")
+    ap.add_argument("--second-jar", default=None,
+                    help="when nets stay unrouted, route the board as given "
+                         "again with this Freerouting jar and keep the "
+                         "better result (facts second_try)")
     args = ap.parse_args(argv)
     if args.krt_finish_s is None:
         args.krt_finish_s = min(args.timeout_s, KRT_FINISH_S)
@@ -1828,23 +1914,14 @@ def run(argv: list[str] | None = None):
                          "skips the pass)")
     global OFFER_SPANS
     OFFER_SPANS = args.offer_spans
+    return args
 
-    pcb = Path(args.pcb).resolve()
-    if not pcb.is_file():
-        raise CheckError(f"board not found: {pcb}")
 
-    if args.probe:
-        facts = route_probe(pcb, passes=args.probe_passes,
-                            timeout_s=min(args.timeout_s, 600),
-                            work_dir=Path(args.work_dir) if args.work_dir else None)
-        payload = {"script": "route_auto", "status": "pass", "board": str(pcb),
-                   "probe": True,
-                   "facts": {k: facts.get(k) for k in
-                             ("completion", "unrouted", "started_unrouted",
-                              "final_score", "session_completed", "timed_out")}}
-        return payload, args.out_report
-
-    cli, bp, java, jar = _tools()
+def _route(args, pcb: Path, jar: Path | None = None) -> dict:
+    """One whole run on `pcb`: the ladder, the finishes and the swap. `jar`
+    is another Freerouting than the one env finds (--second-jar)."""
+    cli, bp, java, found = _tools()
+    jar = jar or found
     # .resolve(): see route_probe - relative work paths break KRT/Freerouting
     work = _fresh_work_dir(Path(args.work_dir).resolve() if args.work_dir
                            else pcb.parent / "route")
@@ -2087,7 +2164,7 @@ def run(argv: list[str] | None = None):
     if not fr_ok and (args.no_krt_finish or env.find_krt() is None):
         if _all_timed_out(rungs):
             return _timeout_report(pcb, rungs, args.timeout_s, work,
-                                   "the KRT fallback is off"), args.out_report
+                                   "the KRT fallback is off")
         if unfinished:
             raise CheckError("every Freerouting session was cut off mid-pass "
                              "and none left the board better than it came "
@@ -2226,7 +2303,7 @@ def run(argv: list[str] | None = None):
             return _timeout_report(
                 pcb, rungs, args.timeout_s, work,
                 "the KRT fallback did not improve the board",
-                krt_finish=finish_facts), args.out_report
+                krt_finish=finish_facts)
         raise CheckError("Freerouting produced nothing usable and the KRT "
                          f"fallback did not improve the board; see {work} "
                          "(board untouched)")
@@ -2302,6 +2379,8 @@ def run(argv: list[str] | None = None):
             "teardrop_necks": td_necks,
             "ses_echo_dups_removed": dedup_facts.get("removed", 0),
             "neckdowns_snapped": dedup_facts.get("neckdowns_snapped", 0),
+            "sub_floor_stripped": dedup_facts.get("sub_floor_stripped", 0),
+            "freerouting_jar": Path(jar).name,
             "fix_restored": dedup_facts.get("fix_restored", []),
             "work_dir": str(work),
         },
@@ -2339,7 +2418,7 @@ def run(argv: list[str] | None = None):
             "them back or confirm they were meant to go"])
     if adjust_request:
         payload["facts"]["placement_adjust_request"] = adjust_request
-    return payload, args.out_report
+    return payload
 
 
 def main(argv: list[str] | None = None) -> int:

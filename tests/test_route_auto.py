@@ -320,6 +320,97 @@ def _copy_board(src: Path, dst_dir: Path) -> Path:
     return dst_dir / src.name
 
 
+# ---------------------------------------------------------------- --second-jar
+
+def _second_jar_run(tmp_path, monkeypatch, outcomes, flag=True):
+    """route_auto.run with _route replaced: each call writes its own text to
+    the board it was given and reports the next outcome, a CheckError or
+    (lost, unrouted, errors). Returns (payload, board text, calls)."""
+    pcb = tmp_path / "b" / "x.kicad_pcb"
+    pcb.parent.mkdir(parents=True)
+    pcb.write_text("given")
+    (pcb.parent / "x.kicad_dru").write_text("rules")
+    (pcb.parent / "constraints.json").write_text("{}")
+    jar = tmp_path / "freerouting-9.9.9.jar"
+    jar.write_text("")
+    calls, left = [], list(outcomes)
+
+    def fake(args, board, with_jar=None):
+        calls.append({"start": board.read_text(), "jar": with_jar,
+                      "constraints": args.constraints, "board": board,
+                      "rules": board.with_suffix(".kicad_dru").is_file()})
+        got = left.pop(0)
+        if isinstance(got, Exception):
+            raise got
+        lost, unrouted, errors = got
+        board.write_text(f"route {len(calls)}")
+        return {"status": "violations", "board": str(board), "violations": [
+                    {"severity": "error", "source": "drc", "check": "c"}
+                    for _ in range(errors)] + [
+                    {"severity": "error", "source": "unconnected",
+                     "check": "unconnected_items"}] * unrouted,
+                "facts": {"unrouted_nets": [f"n{i}" for i in range(unrouted)],
+                          "preexisting": {"lost": [{}] * lost}}}
+
+    monkeypatch.setattr(route_auto, "_route", fake)
+    payload, _ = route_auto.run(
+        ["--pcb", str(pcb)] + (["--second-jar", str(jar)] if flag else []))
+    return payload, pcb.read_text(), calls
+
+
+@pytest.mark.parametrize("first,second,kept", [
+    ((0, 10, 4), (0, 5, 10), True),     # fewer open nets beat more errors
+    ((0, 1, 1), (0, 1, 0), True),       # as many open nets, fewer errors
+    ((0, 1, 0), (0, 1, 1), False),
+    ((0, 2, 0), (0, 2, 0), False),      # a tie keeps the first
+    ((0, 5, 0), (1, 0, 0), False),      # it lost copper placed before
+])
+def test_second_jar_keeps_the_better_board(tmp_path, monkeypatch, first,
+                                           second, kept):
+    payload, text, calls = _second_jar_run(tmp_path, monkeypatch,
+                                           [first, second])
+    # the second run starts from the board as given, with its rules and plan
+    assert [c["start"] for c in calls] == ["given", "given"]
+    assert calls[0]["jar"] is None
+    assert calls[1]["jar"].name == "freerouting-9.9.9.jar"
+    assert calls[1]["rules"]
+    assert calls[1]["constraints"] == str(
+        tmp_path / "b" / "constraints.json")
+    assert text == ("route 2" if kept else "route 1")
+    assert payload["board"] == str(tmp_path / "b" / "x.kicad_pcb")
+    got = payload["facts"]["second_try"]
+    assert got["kept"] is kept
+    assert tuple(got["first"].values()) == first
+    assert tuple(got["second"].values()) == second
+
+
+def test_second_jar_runs_only_when_nets_stay_unrouted(tmp_path, monkeypatch):
+    payload, text, calls = _second_jar_run(tmp_path / "done", monkeypatch,
+                                           [(0, 0, 3)])
+    assert len(calls) == 1 and text == "route 1"
+    assert "second_try" not in payload["facts"]
+    # no flag, no second run
+    _, _, calls = _second_jar_run(tmp_path / "off", monkeypatch,
+                                  [(0, 3, 0)], flag=False)
+    assert len(calls) == 1
+
+
+def test_second_jar_that_fails_leaves_the_first_route(tmp_path, monkeypatch):
+    payload, text, _ = _second_jar_run(
+        tmp_path, monkeypatch, [(0, 3, 0), route_auto.CheckError("no session")])
+    assert text == "route 1"
+    assert payload["facts"]["second_try"]["error"] == "no session"
+    assert "no session" in payload["warnings"][0]
+
+
+def test_second_jar_must_exist(tmp_path):
+    pcb = tmp_path / "x.kicad_pcb"
+    pcb.write_text("given")
+    with pytest.raises(route_auto.CheckError, match="--second-jar not found"):
+        route_auto.run(["--pcb", str(pcb), "--second-jar",
+                        str(tmp_path / "none.jar")])
+
+
 # ---------------------------------------------------------------- smoke: edit
 
 @pytest.mark.smoke
