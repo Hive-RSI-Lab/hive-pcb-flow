@@ -1035,6 +1035,10 @@ a soft-termination capacitor, named in its value or in parts.json.
 `check_brief` (verify suite, #1706) reads the words of requirements.md and of
 the design notes, and compares them with the finished board. It fails
 when a corner the brief wants a mounting hole in has none (`brief_hole_missing`), when
+a corner hole's centre is over 0.2 mm off the edge distance in the brief or no four
+holes stand the "92 x 22 mm apart" it gives (`brief_hole_off`), when a part is on the
+side the brief keeps empty ("every part on the front", "all SMT parts on the top side
+only", `brief_part_side`), when
 the board has fewer of a named part or a channel than asked (`brief_part_count`, with
 the channel parts in `reference/brief_counts.yaml`), when the outline or layer count is
 not what section 5 allows (`brief_fact_off`), and when the notes give a count of bottom

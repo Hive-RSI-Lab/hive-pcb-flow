@@ -32,7 +32,8 @@ given paths, write outputs, end with the output contract. Keep output ASCII.
    go into constraints `mechanical.outline_max_mm` and
    `mechanical.mounting_holes`, which check_mounting holds the board to.
    check_brief reads this file against the finished board: write each demand
-   as one sentence with its number (`4 x M3 corner holes`, `four MAX31856`),
+   as one sentence with its number (`4 x M3 corner holes, 4 mm from each
+   edge`, `four MAX31856`),
    and mark a wish `ASSUMED`, `SOFT` or `RELAXABLE`. Under a
    binding whose geometry is an OUTPUT (`canonical`, `bounded`), any dimension
    here is a PREFERENCE: write it `RELAXABLE (<binding>)` or say `no HARD cap`
@@ -40,6 +41,9 @@ given paths, write outputs, end with the output contract. Keep output ASCII.
    exactly how bb-buck lost its canonical layout.
 6. **Quantity & budget** - build quantity, target unit cost.
 7. **Assembly** - JLC PCBA vs hand solder; single- or double-sided assembly.
+   When one side must stay empty, say so in one plain sentence (`Every part
+   on the front.`, `All SMT parts on the top side only.`): check_brief fails
+   the board for each part on the other side.
 8. **Compliance/safety flags** - mains voltage, batteries, motors, >30 V,
    high current (>3 A), RF transmit: list each that applies.
 9. **Open questions** - EVERY unknown as a numbered, closed-form question

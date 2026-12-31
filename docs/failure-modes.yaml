@@ -4075,7 +4075,7 @@ modes:
   catch: brief facts vs board facts
   coverage:
     script: check_mounting; check_brief
-    rule: outline_over_cap, mounting_pattern_mismatch (declared only); brief_hole_missing, brief_fact_off
+    rule: outline_over_cap, mounting_pattern_mismatch (declared only); brief_hole_missing, brief_hole_off, brief_fact_off
     level: L2
   target_level: L2
   gap: connector positions are not compared (T#312 open)

@@ -30,8 +30,21 @@ Findings:
                      reach is the edge distance the brief gives for the holes
                      plus CORNER_TOL_MM, else CORNER_FRAC of the side, held
                      between CORNER_MIN_MM and CORNER_MM, on both axes.
-                     Without "corner", or with a place given another way (an
-                     inset, coordinates), only the number of holes is judged.
+                     Four holes a distance from "each edge" are corner holes
+                     too. Without "corner", or with a place given another way
+                     (an inset, coordinates), only the number of holes is
+                     judged.
+  brief_hole_off     (error, one per hole, or one for the pattern) the hole is
+                     there, and its centre is more than check_mounting's
+                     HOLE_POS_TOL_MM off the edge distance the brief gives, or
+                     no four holes stand the "92 x 22 mm apart" it gives.
+  brief_part_side    (error) "Every part on the front", "all SMT parts on the
+                     top side only", "no parts on the back" or "PCBA, top side
+                     only", and a part is on the other side. SMT and PCBA hold
+                     only the surface-mount parts. Bare copper (fiducials, test
+                     points), mounting holes and parts marked DNP don't count.
+                     When any other sentence of the brief puts something on
+                     that other side, it is listed and not judged.
   brief_part_count   (error) fewer on the board than the brief asks for: a
                      named part ("four MAX31856"), or a channel or connector
                      of reference/brief_counts.yaml ("4 type-K inputs"). A
@@ -47,7 +60,8 @@ Findings:
                      further apart are two different trips.
 
 More than the brief asks for passes. Counts and holes are read in sections 1, 2
-and 5, or in the whole file when it has none of them.
+and 5, or in the whole file when it has none of them; the parts' side in every
+section.
 
 Requirements are <workspace>/requirements.md, or --requirements. Notes are the
 markdown files named design, notes, handoff or readme in the workspace root and
@@ -129,6 +143,8 @@ _KNOWN = (r"(?:(?:\d+(?:\.\d+)?\s*(?:mm|k?V|m?A|m?W|[kM]?Hz|oz|C)\b"
           r"|input|output|channel)\b"
           r"|(?:on|along)\s+one\s+(?:long\s+|short\s+)?edge\b"
           r"|(?=[A-Z0-9+-]*\d)(?!REV|VER)[A-Z]{2,}[A-Z0-9+-]*(?:-class)?(?![\w-])"
+          r"|H\d+(?:\s*(?:to|through|-|\u2013)\s*H?\d+)?\b"
+          r"|(?:tied|connected)\s+to\s+(?:GND|ground)\b|mm\s+apart\b|apart\b"
           r"|type[\s-]?[KJTNESRB]\b|[KJTNESRB]-type\b|FR-?4\b"
           r"|(?:a|an|the|this|its|own|each|every|all|both|with|and|are|is|at"
           r"|from|for|in|on|over|via|as|of|board|pcb|brief|stated|constraint"
@@ -346,10 +362,14 @@ def after_other(text: str) -> set[tuple[int, str]]:
     return out
 
 
-def in_place(over: dict, line: int, board: bool = False) -> bool:
+def in_place(over: dict, line: int, board: bool = False,
+             drop: re.Pattern | None = None) -> bool:
     """Whether everything above a line is in known words; for what is said of
-    the `board` itself, in words that name no part of it."""
+    the `board` itself, in words that name no part of it. The words of `drop`
+    are known too."""
     heads, leads = over.get(line, ([], []))
+    if drop:
+        heads, leads = ([drop.sub(" ", x) for x in xs] for xs in (heads, leads))
     return all((_ABOVE_BOARD if board else _ABOVE).fullmatch(bare(x).replace("*", " ").strip(" |"))
                or _ASIDE.fullmatch(bare(x)) and not (board and _PART.search(x))
                for x in heads + leads)
@@ -451,10 +471,19 @@ _CORNER = re.compile(
     re.I)
 # the holes' own distance: nothing but these words between them and the number
 _FROM_EDGE = re.compile(
-    r"(?:[\s,(:]|\b(?:HARD|at|in|the|all|each|its|four|4|corners?|board|pcb"
-    r"|cent(?:er|re)s?|cent(?:er|re)d|plated|bare|with|and|are|sit|near)\b)*"
+    r"(?:[\s,(:)]|\b(?:HARD|at|in|the|all|each|its|four|4|corners?|board|pcb"
+    r"|cent(?:er|re)s?|cent(?:er|re)d|plated|bare|with|and|are|sit|near"
+    r"|M?H\d+(?:\s*[-\u2013]\s*M?H?\d+)?|to|through|tied|connected|GND|ground)\b"
+    r"|\(\s*\d+(?:\.\d+)?\s*mm(?:\s+(?:drill|diameter|dia|clearance))?\s*\))*"
     r"(?P<mm>\d+(?:\.\d+)?)\s*mm\s+(?:in\s+)?from\s+"
-    r"(?:(?:each|the|both|every|board)\s+)*edges?\b(?!\s+(?:to|of)\b)", re.I)
+    r"(?P<which>(?:(?:each|the|both|every|board)\s+)*)edges?\b(?!\s+(?:to|of)\b)",
+    re.I)
+_ONE_EACH = re.compile(r"\bone\s+(?:at|in|near|on|per)\s+(?:(?:each|every)\s+)?"
+                       r"corner\b", re.I)
+# how far the four holes stand from each other
+_APART = re.compile(
+    r"(?P<w>\d+(?:\.\d+)?)\s*(?:mm\s*)?[x\u00d7]\s*(?P<h>\d+(?:\.\d+)?)\s*mm\s+"
+    r"apart\b", re.I)
 # any other length or coordinate that may say where the holes go
 _PLACED = re.compile(
     r"\d\s*mm\b(?!\s*(?:drill|diameter|dia\b|keep-?\s?out|clearance|pads?\b"
@@ -472,10 +501,17 @@ def hole_demands(said: str) -> list[dict]:
                 continue
         edge = _FROM_EDGE.match(said, m.end())
         more = said[edge.end() if edge else m.end():]
+        apart = _APART.search(more)
+        # so far from each edge is in a corner, whatever it is called
+        cornered = edge and number(m["n"]) == 4 and (
+            re.search(r"\b(?:each|every|both)\b", edge["which"], re.I)
+            or _ONE_EACH.search(more))
         out.append({"n": number(m["n"]), "screw": re.search(
                         r"\bM(\d(?:\.\d)?)", m[0] + rest[:20], re.I),
-                    "placed": bool(_PLACED.search(more)),
-                    "corner": bool(_CORNER.search(said[m.start():])),
+                    "placed": bool(_PLACED.search(_APART.sub(" ", more))),
+                    "corner": bool(cornered or _CORNER.search(said[m.start():])),
+                    "apart": (float(apart["w"]), float(apart["h"]))
+                    if apart else None,
                     "edge_mm": float(edge["mm"]) if edge else None,
                     "plain": bool(_HOLE_WORDS.fullmatch(
                         (m["m"] or "") + m["what"]))
@@ -533,6 +569,65 @@ def corner_misses(bg, holes: list[dict], edge_mm: float | None) -> list[dict]:
     return out
 
 
+def off_place(bg, holes: list[dict], edge_mm: float) -> list[tuple[dict, str, tuple]]:
+    """(hole, corner, its distances from the two edges) of every corner hole
+    in reach whose centre isn't `edge_mm` from both."""
+    x0, y0, x1, y1 = bg.outline.bounds
+    reach, tol = edge_mm + CORNER_TOL_MM + 1e-6, check_mounting.HOLE_POS_TOL_MM + 1e-6
+    out = []
+    for name, cx, cy in (("top left", x0, y0), ("top right", x1, y0),
+                         ("bottom left", x0, y1), ("bottom right", x1, y1)):
+        far = [(max(abs(dx - edge_mm), abs(dy - edge_mm)), i, (dx, dy))
+               for i, h in enumerate(holes)
+               for dx, dy in [(abs(h["at"][0] - cx), abs(h["at"][1] - cy))]
+               if dx <= reach and dy <= reach]
+        if far and min(far)[0] > tol:
+            _, i, at = min(far)
+            out.append((holes[i], name, at))
+    return out
+
+
+def stands_apart(holes: list[dict], w: float, h: float) -> bool:
+    """Whether four holes stand on a `w` x `h` rectangle, either way round."""
+    tol = check_mounting.HOLE_POS_TOL_MM + 1e-6
+    at = [p["at"] for p in holes]
+
+    def there(x, y):
+        return any(abs(p[0] - x) <= tol and abs(p[1] - y) <= tol for p in at)
+
+    return any(there(x + a, y) and there(x, y + b) and there(x + a, y + b)
+               for a, b in ((w, h), (h, w)) for x, y in at)
+
+
+def judge_places(bg, holes, want, line, said) -> list[dict]:
+    """The holes that are there and not where the brief's numbers put them."""
+    vios = []
+    tol, edge = check_mounting.HOLE_POS_TOL_MM, want["edge_mm"]
+    if want["corner"] and edge:
+        for h, corner, (dx, dy) in off_place(bg, holes, edge):
+            vios.append(checklib.violation(
+                SCRIPT, "error", tuple(h["at"]), None, None,
+                [h["ref"]] if h["ref"] else [],
+                f"requirements.md:{line} puts the holes {edge:g} mm from each "
+                f"edge, and the centre of {h['ref'] or 'the window'} in the "
+                f"{corner} corner is {dx:.2f} mm from the side and {dy:.2f} mm "
+                f"from the {corner.split()[0]} edge (allowed: {tol:g} mm off). "
+                "Move the hole, or ask whoever wrote the brief", SOURCE,
+                kind="brief_hole_off", line=line, corner=corner,
+                wanted=edge, found=[checklib.rnd(dx), checklib.rnd(dy)]))
+    if want["apart"] and want["n"] == 4 and len(holes) >= 4 and not vios \
+            and not stands_apart(holes, *want["apart"]):
+        w, h = want["apart"]
+        vios.append(checklib.violation(
+            SCRIPT, "error", None, None, None,
+            [p["ref"] for p in holes if p["ref"]],
+            f"requirements.md:{line} wants the holes {w:g} x {h:g} mm apart, and "
+            f"no four holes on the board are (allowed: {tol:g} mm off): "
+            f"\"{said[:120]}\"", SOURCE, kind="brief_hole_off", line=line,
+            wanted=[w, h]))
+    return vios
+
+
 def judge_holes(bg, holes, want, line, said) -> tuple[list[dict], str | None]:
     """(findings, why the corners could not be judged)."""
     vios, why = [], None
@@ -570,7 +665,141 @@ def judge_holes(bg, holes, want, line, said) -> tuple[list[dict], str | None]:
                 f"{c['reach'][1]:.1f} mm{at}. Move the hole, or ask whoever "
                 "wrote the brief", SOURCE, kind="brief_hole_missing",
                 line=line, corner=c["corner"]))
+    if not vios:
+        vios += judge_places(bg, holes, want, line, said)
     return vios, why
+
+
+# ------------------------------------------------------------ the parts' side
+
+_FACE = (r"(?P<face>front|top|bottom|back|rear)(?:[\s-]*(?:side|layer|face))?"
+         r"(?:\s+of\s+the\s+(?:board|pcb))?")
+_SMD = r"(?P<smd>SM[DT]|surface[\s-]mount(?:ed)?)"
+_PARTS = r"(?:(?:electronic\s+)?(?:" + _SMD + r"\s+)?(?:parts?|components?))"
+_SITS = (r"(?:(?:is|are|must|shall|be|goes|go|sits?|stays?|placed|mounted|fitted"
+         r"|hard)\s+)*")
+# all that the clause with the demand may say
+_SIDED = [re.compile(p + r"\s*(?:" + _SAID_FIRM + r")?\s*", re.I) for p in (
+    r"(?:every|each|all)\s+(?:the\s+)?" + _PARTS + r"\s+" + _SITS
+    + r"(?:only\s+)?(?:on|at)\s+(?:the\s+)?" + _FACE + r"(?:\s+only)?",
+    _PARTS + r"\s+" + _SITS + r"on\s+(?:the\s+)?" + _FACE + r"\s+only",
+    _PARTS + r"\s+" + _SITS + r"only\s+on\s+(?:the\s+)?" + _FACE,
+    r"(?P<no>no)\s+" + _PARTS + r"\s+" + _SITS + r"(?:on|at)\s+(?:the\s+)?" + _FACE)]
+# "JLCPCB PCBA, top side only": what the fab's machine places
+_PCBA_SIDE = re.compile(_FACE + r"\s+(?:" + _SMD + r"\s+)?only\s*", re.I)
+_PCBA = re.compile(r"\b(?:PCBA|assembly)\b", re.I)
+# known words around such a demand
+_SIDE_WORDS = re.compile(
+    r"\b(?:JLC(?:PCB)?|PCBA|assembly|SM[DT]|economy|standard|single[\s-]sided"
+    r"|front|top|side|hand[\s-]solder(?:ed|ing)?|placement|layout)\b", re.I)
+_SAYS_SIDE = re.compile(
+    r"\b(?:front|top|bottom|back|rear)\b(?!-(?!(?:side|layer|face)\b))"
+    r"|\b(?:single|one|double|two|both)[\s-]side[ds]?\b"
+    r"|\bunderside\b|\bunderneath\s+the\s+(?:board|pcb)\b", re.I)
+_SAYS_PARTS = re.compile(r"\b(?:parts?|components?|SM[DT]|PCBA|assembly|LEDs?"
+                         r"|buttons?|display|screen)\b", re.I)
+_FAR = {"back": re.compile(
+            r"\b(?:bottom|back|rear)\b(?!\s*-?\s*(?:feed|drive|light|EMF|up|to|and"
+            r"\s+forth)\b)|\b(?:double|two|both)[\s-]side[ds]?\b"
+            r"|\bunderside\b|\bunderneath\s+the\s+(?:board|pcb)\b", re.I),
+        "front": re.compile(r"\b(?:front|top)\b|\b(?:double|two|both)"
+                            r"[\s-]side[ds]?\b", re.I)}
+_EMPTY = re.compile(r"\b(?:no|nothing|never|not|without|clear|free|empty|bare)\b",
+                    re.I)
+_COPPER_ONLY = re.compile(r"fiducial|test_?(?:point|pad)|mounting_?hole|net_?tie"
+                          r"|tooling|logo", re.I)
+_NO_PART_REF = re.compile(r"(?:TP|FID|MH|H|REF|LOGO|NT)[\d*]*$", re.I)
+
+
+def side_demand(said: str) -> dict | None:
+    """{far: the side that must stay empty, smd, plain} of a sentence that puts
+    the parts on one side."""
+    parts = clauses(said)
+    for i, (a, z, _) in enumerate(parts):
+        clause = bare(said[a:z])
+        m = next(filter(None, (rx.fullmatch(clause) for rx in _SIDED)), None)
+        smd = m and m["smd"]
+        if not m and any(_PCBA.search(said[b:c]) for b, c, _m in parts[:i]):
+            m = smd = _PCBA_SIDE.fullmatch(clause)
+        if not m:
+            continue
+        near = "front" if m["face"].lower() in ("front", "top") else "back"
+        far = near if m.groupdict().get("no") else \
+            {"front": "back", "back": "front"}[near]
+        return {"far": far, "smd": bool(smd), "plain": not _DOUBT.search(said)
+                and all(_ASIDE.fullmatch(_SIDE_WORDS.sub(" ", bare(said[b:c])).strip())
+                        for j, (b, c, _m) in enumerate(parts) if j != i)}
+    return None
+
+
+def on_side(bg, side: str, smd: bool = False) -> list[str]:
+    """The parts on this side: no bare copper, no holes, nothing left out."""
+    drilled = {p.ref for p in bg.pads_of() if p.drill is not None}
+    padded = {p.ref for p in bg.pads_of()}
+    out = []
+    for p in bg.placements:
+        attrs = set((bg.footprints.get(p["ref"]) or {}).get("attrs") or ())
+        if p["side"] != side or p["ref"] not in padded \
+                or attrs & {"dnp", "board_only", "virtual"} \
+                or {"exclude_from_bom", "exclude_from_pos_files"} <= attrs \
+                or _NO_PART_REF.match(p["ref"]) \
+                or _COPPER_ONLY.search(p["lib"].rpartition(":")[2]):
+            continue
+        if smd and ("through_hole" in attrs or "smd" not in attrs
+                    and p["ref"] in drilled):
+            continue
+        out.append(p["ref"])
+    return sorted(set(out))
+
+
+def judge_sides(bg, text: str, over: dict, astray: set
+                ) -> tuple[list[dict], list[dict], list[str]]:
+    """(findings, the demands judged, what could not be), over every section."""
+    vios, seen, left = [], [], []
+    told: set = set()
+    lines = [(at, said) for at, said in _lines(text, 0) if len(said) <= LONG
+             and _SAYS_SIDE.search(said)]
+    wants = [(at, said, side_demand(said)) for at, said in lines]
+    # the widest demand first: it names every part a narrower one would
+    for at, said, want in sorted(wants, key=lambda w: bool(w[2] and w[2]["smd"])):
+        if not want:
+            if on_side(bg, "back") and _SAYS_PARTS.search(said):
+                left.append(f"requirements.md:{at}: names a side of the board in "
+                            f"words this check can't read: \"{said[:160]}\"")
+            continue
+        refs = on_side(bg, want["far"], want["smd"])
+        if not refs:
+            seen.append({"line": at, "said": said, "empty": want["far"],
+                         "smd": want["smd"]})
+            continue
+        why = None
+        if not (want["plain"] and (at, said) not in astray
+                and in_place(over, at, drop=_SIDE_WORDS)):
+            why = "is no plain demand"
+        elif other := next((n for n, s, w in wants if (n, s) != (at, said)
+                            and _FAR[want["far"]].search(s)
+                            and not _EMPTY.search(s)
+                            and not (w and w["far"] == want["far"])), None):
+            why = f"is not all: line {other} names the {want['far']} too"
+        names = ", ".join(refs[:12]) + (f" and {len(refs) - 12} more"
+                                        if len(refs) > 12 else "")
+        if why:
+            left.append(f"requirements.md:{at}: the parts' side {why}, and the "
+                        f"{want['far']} has {names}: \"{said[:160]}\"")
+            continue
+        seen.append({"line": at, "said": said, "empty": want["far"],
+                     "smd": want["smd"]})
+        if set(refs) <= told:
+            continue
+        told |= set(refs)
+        vios.append(checklib.violation(
+            SCRIPT, "error", tuple(bg.footprints[refs[0]]["at"]),
+            "B.Cu" if want["far"] == "back" else "F.Cu", None, refs,
+            f"requirements.md:{at} says \"{said[:120]}\", and the {want['far']} of "
+            f"the board has {names}. Move {'it' if len(refs) == 1 else 'them'}, or "
+            "ask whoever wrote the brief", SOURCE, kind="brief_part_side",
+            line=at, side=want["far"], found=len(refs)))
+    return vios, seen, left
 
 
 # ----------------------------------------------------------------- counts
@@ -828,9 +1057,11 @@ def unread(said: str, table: list[dict], facts: dict, parts: dict) -> list[str]:
     if not _ANY_NUMBER.search(said):
         return []
     out = []
-    if _TOPICS["mounting holes"].search(said) and not hole_demands(said):
+    held = hole_demands(said)
+    if _TOPICS["mounting holes"].search(said) and not held:
         out.append("mounting holes")
-    out += [k for k in ("outline", "layers") if _TOPICS[k].search(said)
+    size = _APART.sub(" ", said) if held else said
+    out += [k for k in ("outline", "layers") if _TOPICS[k].search(size)
             and k not in facts and not re.match(r"\s*#", said)]
     out += [row["name"] for row in table if row["named"].search(said)
             and not row["rx"].search(said)]
@@ -1043,8 +1274,13 @@ def check(pcb: Path, req: Path | None, notes: list[Path]
             left.append("requirements.md has no numbered section 1, 2 or 5, so "
                         "its size isn't judged")
         seen["mounting_holes"] = [[h["ref"], *h["at"]] for h in holes]
+        found, sides, open_ = judge_sides(bg, text, over, astray)
+        vios += found
+        left += open_
+        seen["part_sides"] = [{k: v for k, v in s.items() if k != "said"}
+                              for s in sides]
         wants: list[dict] = []
-        judged: dict = {}
+        judged: dict = {(s["line"], s["said"]): ["parts' side"] for s in sides}
         for line, said in lines:
             if len(said) > LONG:
                 left.append(f"requirements.md:{line}: too long to read: "
@@ -1097,14 +1333,14 @@ def check(pcb: Path, req: Path | None, notes: list[Path]
                             f"{want['screw'][1]} screw doesn't pass a "
                             f"{min(h['drill_mm'] for h in tight):g} mm hole ("
                             f"{len(tight)} of them)")
-            want["edge_mm"] = next((h["edge_mm"] for h in same
-                                    if h["edge_mm"]), None)
+            for k in ("edge_mm", "apart"):
+                want[k] = next((h[k] for h in same if h[k]), None)
             more, why = judge_holes(bg, holes, want, want["line"], want["text"])
             vios += more
             if why:
                 left.append(f"requirements.md:{want['line']}: corner holes: {why}")
             seen["hole_demand"] = {k: want[k] for k in
-                                   ("n", "corner", "edge_mm", "line")}
+                                   ("n", "corner", "edge_mm", "apart", "line")}
         for line, said in hard_lines(text):
             did = ", ".join(dict.fromkeys(judged.get((line, said), ())))
             left.append(f"requirements.md:{line}"
@@ -1141,7 +1377,7 @@ def run(argv=None):
             raise checklib.CheckError(f"notes not found: {p}")
     vios, seen, left = check(pcb, req if req.is_file() else None, notes)
     judged = vios or seen["counts"] or seen["said"] or seen.get("facts") \
-        or seen.get("hole_demand")
+        or seen.get("hole_demand") or seen.get("part_sides")
     return checklib.report(
         SCRIPT, pcb, vios, checked=[seen], not_judged=left,
         nothing_to_judge=None if judged else

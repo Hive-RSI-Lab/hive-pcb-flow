@@ -775,3 +775,158 @@ def test_too_few_however_the_voltage_is_written_still_fails(line, values):
     parts = {f"U{i}": [v, "SOIC-8"] for i, v in enumerate(values, 2)}
     vios, _, _ = cb.judge_counts(parts, [], 5, line)
     assert [v["kind"] for v in vios] == ["brief_part_count"]
+
+
+# ---------------------------------------------- where the holes are, to 0.2 mm
+
+IN_4 = [(4, 4), (86, 4), (4, 56), (86, 56)]
+HOLES_4 = "Four M3 mounting holes (H1 to H4, tied to GND) 4 mm in from each edge"
+
+
+@pytest.mark.parametrize("line", [
+    HOLES_4 + ": 82 x 52 mm apart.", HOLES_4 + ".",
+    "4 x M3 mounting holes at the corners (4 mm from each edge).",
+    "Four M3 mounting holes (3.2 mm drill), 4 mm from the board edges, "
+    "one in each corner.",
+])
+def test_a_hole_off_the_distance_in_the_brief(tmp_path, line):
+    assert judge(tmp_path, line, sec=5, holes=IN_4)[0] == []
+    # 0.1 mm is drawing slack
+    near = [(4, 4), (85.9, 4), (4, 56), (86, 56)]
+    assert judge(tmp_path, line, sec=5, holes=near)[0] == []
+    for x in (85.5, 86.5):
+        p = make(tmp_path, f"# R\n\n## 5. Size\n\n{line}\n",
+                 holes=[(4, 4), (x, 4), (4, 56), (86, 56)])
+        assert kinds(p) == ["brief_hole_off"]
+        v = p["violations"][0]
+        assert v["severity"] == "error" and v["refs"] == ["H2"]
+        assert v["corner"] == "top right" and "H2" in v["msg"]
+
+
+def test_a_missing_corner_hole_is_said_once(tmp_path):
+    got, _ = judge(tmp_path, HOLES_4 + ": 82 x 52 mm apart.", sec=5,
+                   holes=IN_4[:3] + [(70, 40)])
+    assert got == ["brief_hole_missing"]
+
+
+def test_holes_so_far_apart(tmp_path):
+    line = "Four M3 mounting holes, {} mm apart."
+    for said in ("82 x 52", "52 x 82"):
+        assert judge(tmp_path, line.format(said), sec=5, holes=IN_4)[0] == []
+    # a pattern that isn't in the middle of the board is still the pattern
+    shifted = [(x + 2, y) for x, y in IN_4]
+    assert judge(tmp_path, line.format("82 x 52"), sec=5, holes=shifted)[0] == []
+    # and a fifth hole doesn't break it
+    assert judge(tmp_path, line.format("82 x 52"), sec=5,
+                 holes=[(45, 30)] + IN_4)[0] == []
+    assert judge(tmp_path, line.format("80 x 52"), sec=5,
+                 holes=IN_4)[0] == ["brief_hole_off"]
+
+
+@pytest.mark.parametrize("line", [
+    "Four M3 mounting holes about 4 mm in from each edge.",
+    "Four M3 mounting holes, ~82 x 52 mm apart.",
+    "ASSUMED: four M3 mounting holes 4 mm in from each edge.",
+    "Four M3 mounting holes 4 mm in from each edge preferred.",
+    "Four M3 mounting holes at least 3 mm from each edge.",
+    "Four M3 mounting holes 4 mm from the top edge.",
+    "Four M3 mounting holes on the case, 4 mm in from each edge of the lid.",
+])
+def test_a_hole_distance_that_is_no_plain_demand(tmp_path, line):
+    holes = [(4.6, 4), (86, 4.6), (4, 56), (86, 56)]
+    assert judge(tmp_path, line, sec=5, holes=holes)[0] == []
+
+
+# ------------------------------------------------------------- the parts' side
+
+@pytest.mark.parametrize("line", [
+    "- Every part on the front.", "All parts on the top side.",
+    "All SMT parts on the top side only.", "Parts are on the front only.",
+    "No parts on the back.", "All components must be placed on the top.",
+    "JLCPCB PCBA, top side only.", "No SMD components on the bottom side.",
+    "JLCPCB PCBA, single-sided: all SMT parts on the top side only.",
+    "| Placement | All parts on the front | HARD |",
+])
+@pytest.mark.parametrize("sec", [5, 7])
+def test_a_part_on_the_wrong_side(tmp_path, line, sec):
+    assert judge(tmp_path, line, sec=sec)[0] == []
+    p = make(tmp_path, f"# R\n\n## {sec}. Assembly\n\n{line}\n", back=2)
+    assert kinds(p) == ["brief_part_side"]
+    v = p["violations"][0]
+    assert v["severity"] == "error" and v["refs"] == ["C1", "C2"]
+    assert "C1, C2" in v["msg"] and v["side"] == "back"
+
+
+def test_a_brief_without_numbered_sections_is_read_too(tmp_path):
+    brief = "# R\n\n**The board**\n\n- 90 x 60 mm.\n- Every part on the front.\n"
+    assert kinds(make(tmp_path, brief, back=1)) == ["brief_part_side"]
+    assert make(tmp_path, brief)["violations"] == []
+
+
+def test_the_front_can_be_the_empty_side(tmp_path):
+    p = make(tmp_path, "# R\n\n## 5. Size\n\nAll parts on the back.\n", tc=1, back=1)
+    assert kinds(p) == ["brief_part_side"]
+    assert p["violations"][0]["refs"] == ["U1"]
+
+
+def test_underneath_is_not_always_the_board(tmp_path):
+    got, _ = judge(tmp_path, "All SMT parts on the top side only.\n\nThe question "
+                   "is kept underneath it for the record.", back=1)
+    assert got == ["brief_part_side"]
+    got, left = judge(tmp_path, "All SMT parts on the top side only.\n\nC1 sits "
+                      "underneath the board.", back=1)
+    assert got == [] and any("parts' side" in s for s in left)
+
+
+def test_two_lines_that_say_the_same_give_one_finding(tmp_path):
+    got, _ = judge(tmp_path, "All SMT parts on the top side.\n\n"
+                   "Every part on the front.\n\nNo parts on the back.", back=2)
+    assert got == ["brief_part_side"]
+
+
+@pytest.mark.parametrize("line", [
+    "All parts on the front preferred.", "ASSUMED: all parts on the front.",
+    "Every part on the front except the display.",
+    "Every part on the front where it fits.",
+    "All connectors on the front.", "All tall parts on the front.",
+    "Every part on the front, C1 and C2 on the back.",
+    "Every part on the front.\n\nThe decoupling goes on the back.",
+    "All SMT parts on the top side.\n\nTwo-sided assembly is fine.",
+    "Should every part be on the front?",
+    "If the board is cheap to build, every part on the front.",
+    "The carrier has every part on the front.",
+    "On the old board: every part on the front.",
+])
+def test_a_side_in_doubt_is_listed(tmp_path, line):
+    got, left = judge(tmp_path, line, back=2)
+    assert got == []
+    if "part" in line:
+        assert any("side" in s for s in left)
+    # nothing on the back: nothing to say
+    assert not any("parts' side" in s for s in judge(tmp_path, line)[1])
+
+
+def odd(ref, lib="t:P", attr="", pad="smd rect"):
+    drill = "(drill 0.8)" if pad.startswith("thru") else ""
+    return (f'(footprint "{lib}" (layer "B.Cu") (at 50 50) {attr} '
+            f'(property "Reference" "{ref}") (property "Value" "x") '
+            f'(pad "1" {pad} (at 0 0) (size 1.6 1.6) {drill} (layers "*.Cu") '
+            '(net "Z")))\n')
+
+
+@pytest.mark.parametrize("extra", [
+    odd("TP1"), odd("FID1"), odd("X1", "Fiducial:Fiducial_1mm"),
+    odd("J9", "TestPoint:TestPoint_Pad_D1.0mm"), odd("C9", attr="(attr smd dnp)"),
+    odd("G1", attr="(attr board_only exclude_from_pos_files exclude_from_bom)"),
+    odd("H9", "MountingHole:MountingHole_3.2mm_M3_Pad", pad="thru_hole circle"),
+])
+def test_what_is_no_part_may_be_on_the_back(tmp_path, extra):
+    assert judge(tmp_path, "Every part on the front.", extra=extra)[0] == []
+
+
+def test_a_pin_header_on_the_back_is_no_smd_part(tmp_path):
+    pins = odd("J1", "Connector:PinHeader", "(attr through_hole)",
+               "thru_hole circle")
+    assert judge(tmp_path, "All SMT parts on the top side.", extra=pins)[0] == []
+    assert judge(tmp_path, "Every part on the front.",
+                 extra=pins)[0] == ["brief_part_side"]
