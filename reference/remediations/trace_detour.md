@@ -41,6 +41,9 @@ copper than the shortest 0/45/90 route between its pads.
    `out of time` or `N of M boxes ran past 40 s`, raise `--detour-seconds` (route_detours:
    `--seconds`). `it stays: it has a loop, a stub or a test via` protects copper that may be
    there on purpose. Look at it: if it is a leftover of the router, add `--free-net NET`.
+   `copper that has to stay shuts its short way` is a placement or pour question: go to 3.
+   Then run `route_cleanup.py --snap-only --dejog` with the same arguments: the tracks that
+   made way come out with small sidesteps, which check_route_style counts.
 2. Still long: `route_edit.py` with a `reroute` op on that net and the region its
    shortest route crosses. It rips the signal tracks in the way and puts each back.
 3. Still long: the way is blocked by placement or pin order. Swap pins that may be

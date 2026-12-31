@@ -2846,16 +2846,19 @@ def _stub_graph(bg: geom.BoardGeom, net: str, fills: dict,
     """The net's copper outside its fills, minus the items whose id() is in
     `skip`: (nodes [(layer, part)], root(i), hits(item), tapped roots - the
     parts that touch a same-layer fill)."""
+    def parts(l, items) -> list:
+        cop = geom._union([x.poly for x in items])
+        return [g for g in getattr(cop, "geoms", [cop])
+                if g.geom_type == "Polygon" and not g.is_empty]
+
     nodes = []
     for l in bg.copper_layers:
-        cop = geom._union([x.poly for x in (bg.tracks_of(net, l)
-                                            + bg.pads_of(net, l)
-                                            + bg.vias_of(net, l))
-                           if id(x) not in skip])
-        if cop.is_empty:
-            continue
-        nodes += [(l, g) for g in getattr(cop, "geoms", [cop])
-                  if g.geom_type == "Polygon" and not g.is_empty]
+        every = bg.tracks_of(net, l) + bg.pads_of(net, l) + bg.vias_of(net, l)
+        kept = [x for x in every if id(x) not in skip]
+        # a track is on one layer: the others' copper is the same each call
+        nodes += [(l, g) for g in (
+            parts(l, kept) if len(kept) < len(every)
+            else _memo(bg, ("stub_parts", net, l), lambda: parts(l, every)))]
     parent = list(range(len(nodes)))
 
     def find(i):

@@ -1494,9 +1494,9 @@ couldn't get out. For two vias both routers use the `.kicad_dru`'s own
 alone; a plain floor after it wins again.
 
 When a net is joined but far longer than it has to be (`check_detours`), use
-`pcb-flow route_detours --pcb ... --constraints ...`: the same search, on a box
-round the net's pads, moves the signal tracks that fill its short way. It
-keeps a reroute only when KiCad's DRC gets no worse and no other net comes out
+`pcb-flow route_detours --pcb ... --constraints ...`: the same search, first on
+a strip along the net's new way and then on a box round its pads, moves the
+signal tracks that fill its short way. It keeps a reroute only when KiCad's DRC gets no worse and no other net comes out
 long. `route_improve` runs it first by itself; `docs/route-quality.md` has the
 steps and what it did on three boards.
 
