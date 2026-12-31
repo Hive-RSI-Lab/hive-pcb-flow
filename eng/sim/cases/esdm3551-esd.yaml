@@ -1,0 +1,57 @@
+id: esdm3551-esd
+block: protect
+title: "ESDM3551 clamping an 8 kV contact strike"
+doc: "onsemi ESDM3551/D Rev 7"
+url: https://www.onsemi.com/download/data-sheet/pdf/esdm3551-d.pdf
+schematic: "Fig 12, the ESD test setup (50 ohm cable, scope with a 50 ohm input)"
+plot: "p2 Fig 1"
+qualifies: >-
+  Data sheet: an oscilloscope capture of the voltage across the part under an
+  IEC 61000-4-2 contact discharge of +8 kV.
+group: hold
+spec:
+  line: line
+  protected: {node: line, vmax: 100}
+  clamps:
+    - {ref: D1, nodes: [line, gnd], package: DFN-0201, test_board: true, bidir: true, vbr_min: 5.6, vbr_max: 7.0, it: 1e-3, vc: 7.5, ipp: 16, ipp_wave: "8/20", cj: 21e-12, vrwm: 5.5, tlp: [6.46, 7.46]}
+  parts:
+    - {ref: RSCOPE, kind: R, nodes: [line, gnd], value: 50}
+  esd: {kv: 8}
+  surge: null
+  v_work: 5.0
+  temps: [25]
+notes:
+  - >-
+    The clamp pair is the table's typical 100 ns TLP one, 7.5 V at 16 A.
+  - >-
+    "tlp" is the sheet's 100 ns pulse curve (p3 Fig 7) at 8 A and 16 A,
+    digitised at 330 dpi. The part snaps back from about 7.5 V to 6 V.
+  - >-
+    The capacitance is the sheet's maximum, 21 pF: it gives no typical one.
+  - >-
+    The part comes in 0201 and 0402 and the sheet doesn't say which the plot
+    shows. 0201 is taken, the first it lists.
+  - >-
+    Picked as the first two of a list fixed in the commit of the rule
+    (eng/sim/esd_tlp.py), before the sheet was opened beyond its captions.
+  - >-
+    The rule was committed first, the spec, reading rule and predictions
+    second and the readings third. The plot was read by someone who had not
+    been told the predictions.
+  - >-
+    With the pulse curve instead, predicted in the same commit: 7.3 V at 30 ns
+    and 29.5 V for the first peak.
+rows:
+  - key: v_peak
+    kind: v_esd_peak
+    metric: esd_vline_max
+    blind: 30.755
+    defn: >-
+      the highest voltage of the trace's first spike, from the 0 V baseline, V
+  - key: v_30ns
+    kind: v_clamp
+    metric: esd_vline_30
+    blind: 7.1529
+    defn: >-
+      the trace's voltage 30 ns after its first edge passes a tenth of the
+      first spike, taken through the middle of any ringing, V
