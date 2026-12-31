@@ -712,6 +712,22 @@ def test_silk_legibility(tmp_path_factory):
     assert any(v["kind"] == "silk_illegible" for v in vs)
 
 
+def test_silk_height_floor_is_a_published_figure():
+    """The floor is JLC's absolute minimum, and no other fab asks for more."""
+    ref = Path(check_silk.__file__).resolve().parents[1] / "reference"
+
+    def rows(p):
+        d = yaml.safe_load(p.read_text(encoding="utf-8"))
+        return (d.get("capabilities") or d).get("design_rules", {}).values()
+
+    jlc = list(rows(ref / "jlc_capabilities.yaml"))
+    assert {r.get("abs_min_silk_height_mm") for r in jlc} == {check_silk.MIN_TEXT_H}
+    assert {r["min_silk_height_mm"] for r in jlc} == {1.0}
+    others = [r["min_silk_height_mm"] for p in (ref / "vendors").glob("*.yaml")
+              for r in rows(p) if "min_silk_height_mm" in r]
+    assert others and max(others) <= check_silk.MIN_TEXT_H
+
+
 def test_silk_rotated_refdes_no_false_positive(tmp_path_factory):
     """A vertical refdes tucked beside tiny pads (the rf4 C15 case) must be
     read with the absolute text angle so its box clears the pads."""

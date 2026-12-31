@@ -62,9 +62,15 @@
 #     only) min_via_drill_mm / min_via_diameter_mm.
 #   rules_gen/fabfloors seeds: min_via_drill_mm, min_via_diameter_mm,
 #     outer_copper_oz (inner_copper_oz is descriptive profile metadata).
+#   printed text height: JLC publishes two figures (both pages read
+#     2026-12-31). Its capability page asks for 1.0 mm (min_silk_height_mm).
+#     Its article https://jlcpcb.com/blog/pcb-silkscreen, in a table of
+#     'absolute process capabilities', gives 0.8 mm as the absolute minimum
+#     and 1.0 mm as the recommended height. check_silk's MIN_TEXT_H is
+#     abs_min_silk_height_mm (a test holds the two equal).
 #   consumed by NO code: min_pad_size_mm, min_silk_height_mm,
 #     min_solder_mask_clearance_mm. These and the remaining JLCDFM classes
-#     (silk text height, min pad size, mask-to-copper clearance, copper
+#     (min pad size, mask-to-copper clearance, copper
 #     slivers, acid traps, via-in-pad) are covered by P10's API
 #     DFM audit + the human jlcdfm.com step (V6 resolution, PROGRESS.md) -
 #     do not infer local coverage from a key listed here.
@@ -179,7 +185,8 @@ design_rules:
     min_npth_slot_width_mm: 1.0      # JLC 'Min. Non-Plated Slots 1.0mm'
     min_plated_slot_length_ratio: 2.0  # JLC: slot length at least 2x its width
     min_silk_width_mm: 0.15
-    min_silk_height_mm: 1.0          # ~40 mil legible floor
+    min_silk_height_mm: 1.0
+    abs_min_silk_height_mm: 0.8
     min_solder_mask_dam_mm: 0.1
     min_solder_mask_clearance_mm: 0.05
     min_pad_size_mm: 0.25
@@ -215,6 +222,7 @@ design_rules:
     min_plated_slot_length_ratio: 2.0  # JLC: slot length at least 2x its width
     min_silk_width_mm: 0.15
     min_silk_height_mm: 1.0
+    abs_min_silk_height_mm: 0.8
     min_solder_mask_dam_mm: 0.2      # JLC 2 oz: 'Min. pad spacing: 0.20 mm (any color)' (2026-11-15, #454)
     min_solder_mask_clearance_mm: 0.05
     min_pad_size_mm: 0.25
@@ -250,6 +258,7 @@ design_rules:
     min_plated_slot_length_ratio: 2.0  # JLC: slot length at least 2x its width
     min_silk_width_mm: 0.15
     min_silk_height_mm: 1.0
+    abs_min_silk_height_mm: 0.8
     min_solder_mask_dam_mm: 0.1
     min_solder_mask_clearance_mm: 0.05
     min_pad_size_mm: 0.25
@@ -286,6 +295,7 @@ design_rules:
     min_plated_slot_length_ratio: 2.0  # JLC: slot length at least 2x its width
     min_silk_width_mm: 0.15
     min_silk_height_mm: 1.0
+    abs_min_silk_height_mm: 0.8
     min_solder_mask_dam_mm: 0.2      # JLC 2 oz: 'Min. pad spacing: 0.20 mm (any color)' (2026-11-15, #454)
     min_solder_mask_clearance_mm: 0.05
     min_pad_size_mm: 0.25
@@ -321,6 +331,7 @@ design_rules:
     min_plated_slot_length_ratio: 2.0  # JLC: slot length at least 2x its width
     min_silk_width_mm: 0.15
     min_silk_height_mm: 1.0
+    abs_min_silk_height_mm: 0.8
     min_solder_mask_dam_mm: 0.1
     min_solder_mask_clearance_mm: 0.05
     min_pad_size_mm: 0.25
@@ -385,6 +396,7 @@ design_rules:
     min_hole_to_edge_mm: 0.5
     min_silk_width_mm: 0.15
     min_silk_height_mm: 1.0
+    abs_min_silk_height_mm: 0.8
     min_solder_mask_dam_mm: 0.1
     min_solder_mask_clearance_mm: 0.05
     min_pad_size_mm: 0.25
@@ -403,6 +415,7 @@ design_rules:
     min_hole_to_edge_mm: 0.5
     min_silk_width_mm: 0.15
     min_silk_height_mm: 1.0
+    abs_min_silk_height_mm: 0.8
     min_solder_mask_dam_mm: 0.1
     min_solder_mask_clearance_mm: 0.05
     min_pad_size_mm: 0.25
