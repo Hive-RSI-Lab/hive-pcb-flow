@@ -13,7 +13,7 @@ spec:
   line: line
   protected: {node: line, vmax: 100}
   clamps:
-    - {ref: D1, nodes: [line, gnd], package: SOT-23-6, test_board: true, kind: array, rail: null, vbr_min: 6.5, vbr_max: 8.5, it: 1e-3, vc: 20.7, ipp: 16, ipp_wave: "8/20", cj: 0.8e-12, vrwm: 5.5}
+    - {ref: D1, nodes: [line, gnd], package: SOT-23-6, test_board: true, kind: array, rail: null, vbr_min: 6.5, vbr_max: 8.5, it: 1e-3, vc: 20.7, ipp: 16, ipp_wave: "8/20", cj: 0.8e-12, vrwm: 5.5, tlp: [14.93, 20.89]}
   esd: {kv: 8}
   surge: null
   v_work: 5.0

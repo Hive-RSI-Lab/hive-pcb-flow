@@ -13,7 +13,7 @@ spec:
   line: line
   protected: {node: line, vmax: 100}
   clamps:
-    - {ref: D1, nodes: [line, gnd], package: DFN-0402, test_board: true, vbr_min: 4.5, vbr_max: 7.5, it: 1e-3, vc: 6.8, ipp: 16, cj: 0.9e-12, vrwm: 3.6}
+    - {ref: D1, nodes: [line, gnd], package: DFN-0402, test_board: true, vbr_min: 4.5, vbr_max: 7.5, it: 1e-3, vc: 6.8, ipp: 16, cj: 0.9e-12, vrwm: 3.6, tlp: [5.82, 6.83]}
   esd: {kv: 8}
   surge: null
   v_work: 3.3
