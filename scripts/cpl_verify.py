@@ -1350,11 +1350,13 @@ def polarity_mark(fp: Footprint, model=None) -> dict:
                 "note": "silk polarity mark not judged: " + ASSUMED_NOTE}
     roles = board_roles(fp, model)
     if not {"K", "A"} <= set(roles.values()):
-        # a model may name a diode's pins "+" and "-" (LCSC C8598, B5819W),
-        # where "+" is the anode, not the end a mark goes on
-        roles = board_roles(fp, None)
+        # a diode's pins may be named "+" and "-" by its model (LCSC C8598,
+        # B5819W) or by the symbol, where "+" is the anode, not the end a mark
+        # goes on. The names count before an LED footprint's name does: its
+        # K-on-pad-1 is a guess (LCSC C2296, LED0805-R-RD, has "+" on pad 1)
+        if not (_POLAR_REF.match(fp.ref) and set(roles.values()) == {"+", "-"}):
+            roles = board_roles(fp, None)
         if _POLAR_REF.match(fp.ref) and set(roles.values()) == {"+", "-"}:
-            # the board's pads carry those names too, off the symbol's pins
             roles = {n: "A" if r == "+" else "K" for n, r in roles.items()}
     mark = next((n for n, r in roles.items() if r in ("K", "+")), None)
     other = next((n for n, r in roles.items() if r in ("A", "-")), None)
