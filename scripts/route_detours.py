@@ -36,6 +36,8 @@ The boxes come after every net has had its strips:
      net's finding is gone or milder, no other net has a new or worse one, the
      board's route_quality score rises, and no net with a declared current has
      a new or worse check_current error.
+     When a try cuts a pad off a thermal spoke, the net is searched again with
+     that pad's spokes kept clear, up to HOLDS times.
 
 route_improve runs this before its rounds, so a routed board gets it without a
 step of its own. Exit: 0 (the report lists what is `left`), 2 bad input.

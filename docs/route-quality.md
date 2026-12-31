@@ -107,7 +107,12 @@ tracks again, so this moves only pieces of them:
    A tail the reroute left on a neighbour is cut off first.
    Then check_current reads it: a net moved across a pour can cut it too narrow
    for its declared current, and DRC says nothing. A new error there, or a worse
-   one, puts the reroute back.
+   one, puts the reroute back. A net whose current can't be read in 300 s is
+   named in `current_not_judged`.
+5. When the only way found cuts a pad off one of its thermal spokes, DRC
+   refuses it. The search then runs again with that pad's spokes kept clear, up
+   to three times. Only that pad's: with every pad's spokes kept, a crowded
+   board has no way left.
 
 Strips are tried at a 0.1 mm grid and then at 0.05 mm, then boxes the same way,
 and a net that found no way is tried again after another one has moved, while
@@ -123,21 +128,35 @@ couldn't be checked, with the reason; it is there once a reroute got as far as
 that check. A `--keep-net` or `--free-net` that isn't
 on the board is an error.
 
-What it did on three finished layouts (2026-12-30, on a loaded machine;
-check_detours errors + warnings):
+What it did on three finished layouts (2026-12-31, on a loaded machine;
+check_detours errors + warnings; KiCad's DRC finds 0 before and after):
 
-| Board | Before | After | Time | KiCad DRC |
-|---|---|---|---|---|
-| network switch, 219 routed nets | 6 + 5 | 1 + 0 | 6 to 8 min | 0 before and after |
-| audio core | 3 + 5 | 3 + 4 | 8 min | 0 before and after |
-| the same, two leftover stubs named with `--free-net` | 3 + 5 | 1 + 3 | 6 min | 0 before and after |
-| half-bridge power | 6 + 7 | 6 + 7 | 7 min, stopped by its limit | nothing was changed |
+| Board | Before | After | Time |
+|---|---|---|---|
+| network switch, 219 routed nets | 6 + 5 | 1 + 2 | 10 min |
+| the same, run a second time | 1 + 2 | 0 + 0 | 3.5 min |
+| audio core | 3 + 5 | 2 + 3 | 7 min, stopped by its limit |
+| half-bridge power | 6 + 7 | 5 + 8 | 7 min, stopped by its limit |
 
-On the power board most boxes ran past their 40 s, so it is no help there yet.
-The switch board's check_route_style errors went from 49 to 47 and its warnings
-from 141 to 150: the neighbours get more bends as they make way. On the audio
-core both fell. check_current read the same on every board that changed. The
-time limits are clock time, so a busy machine clears less in the same minutes.
+The half-bridge board gains one net (129 to 97 mm), and more time doesn't help
+it: a 25-minute run gained no other. Its three longest nets (`HTR2`, `ETS_CLR`,
+`I2C_SCL`) were each given up to 240 s at all four prices, and every search
+ended by itself within 135 s with its crossings growing. The two errors left on
+the audio core are nets with leftover stubs, which `--free-net` lets it move.
+
+The neighbours get more bends as they make way (check_route_style on the switch
+50 + 141 to 51 + 156), and `route_cleanup.py --snap-only --dejog` after it
+takes those out, with the ones the router left:
+
+| Board | check_route_style before | After both | Clean-up time |
+|---|---|---|---|
+| network switch | 50 + 141 | 42 + 55 | 12 s |
+| audio core | 70 + 90 | 4 + 49 | 2 min |
+| half-bridge power | 193 + 87 | 15 + 54 | 8 min |
+
+check_detours and DRC read the same after the clean-up, and check_current
+has no more errors or warnings than on the board before. The time limits are clock time, so a
+busy machine clears less in the same minutes.
 
 ## `route_improve.py`: the rounds, and when they stop
 
