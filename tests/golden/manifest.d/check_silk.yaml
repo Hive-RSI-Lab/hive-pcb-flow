@@ -163,3 +163,12 @@ mutants:
     expect:
       kind: silk_polarity_wrong
       ref: J1
+
+  diode-mark-missing:
+    board: usbbuck4
+    script: mutations/diode_mark_missing.py
+    check: check_silk
+    defect: LED D1 has no printed bar at its cathode, only the lines along its sides
+    expect:
+      kind: polarity_mark_missing
+      ref: D1

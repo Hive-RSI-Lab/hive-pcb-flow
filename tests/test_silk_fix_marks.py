@@ -145,3 +145,14 @@ def test_a_mark_that_changed_anyway_is_not_a_pass(fix, monkeypatch):
     payload, _, _ = fix(_part("D1", "X:LED-SMD_L1.6-W0.8", KA, LED), ["cut-a"])
     assert payload["silk_after"] == 0 and payload["status"] == "violations"
     assert [r["ref"] for r in payload["marks_changed"]] == ["D1"]
+
+
+@pytest.mark.parametrize("pads", [KA, BARE], ids=["pads-named", "guessed"])
+def test_a_diodes_bar_stays_when_its_side_lines_lean_the_same_way(fix, pads):
+    """Side lines that reach further at one end don't mark the cathode, so
+    the bar across that end can't go."""
+    sma = {"bar": (-1.7, -0.7, -1.7, 0.7), "side-a": (-1.7, 0.7, 1.0, 0.7),
+           "side-b": (-1.7, -0.7, 1.0, -0.7)}
+    payload, left, _ = fix(_part("D1", "Diode_SMD:D_SMA", pads, sma), ["bar"])
+    assert left == set(sma)
+    assert len(payload["left"]) == 1 and "bar" in payload["left"][0]

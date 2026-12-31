@@ -3245,7 +3245,8 @@ modes:
   catch: polarity cue vs pad function
   coverage:
     script: check_silk
-    rule: silk_polarity_wrong, silk_polarity_conflict, pin1_cue_hidden
+    rule: silk_polarity_wrong, silk_polarity_conflict, polarity_mark_missing,
+      pin1_cue_hidden
     level: L2
   target_level: L2
   gap: a mark under its own part is found on connectors only; one under the

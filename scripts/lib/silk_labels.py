@@ -26,6 +26,12 @@ whether the words are there at all, and where a hand can see them:
  silk_polarity_wrong    (form "text") a "K", "A", "+" or "-" printed on the
                         board beside the pad of the other polarity, or
                         beside the other pole of a two-wire power connector.
+ silk_polarity_wrong    (form "end") a connector whose every pin 1 mark (a
+                        block, dot, arrow or "1") is at the far end of its
+                        rows. A ribbon header fitted to it goes in turned
+                        round, and its key then forces the plug in backwards.
+ polarity_mark_missing  a diode or LED whose silk is the same at both ends,
+                        or isn't there: nothing shows the cathode.
  polarity_unverified    a polarised part whose silk shows no polarity and
                         whose parts.json row has no datasheet to read it in.
  silk_required_missing  a text constraints.json `silk.required` asks for is
@@ -51,7 +57,7 @@ import re
 from dataclasses import replace
 from pathlib import Path
 
-from shapely.geometry import Point
+from shapely.geometry import LineString, Point
 from shapely.ops import unary_union
 
 import matinglib
@@ -63,6 +69,9 @@ KEEP_OUT_MM = 1.0      # a courtyard is this much bigger than what it's for
 CUE_MM = 2.0           # a pin 1 mark sits this near pad 1
 BRACKET_MM = 3.0       # one line of a corner bracket
 CUE_MAX_MM = 2.0       # and is no bigger than this
+END_CUE_MM = 3.0       # a connector's pin 1 block may be this big
+SAME_ROW_MM = 0.5      # pads this close along an axis are in one row
+MIRROR_MM = 0.1        # silk this near its own mirror image marks no end
 CUE_COVERED = 0.25     # a mark with this much of it under a neighbour is hidden
 # copper, holes and drawings: nothing stands on the board there
 NOT_FITTED = re.compile(r"^(AE|TP|FID|FD|MH|H|LOGO|NT|JP|SJ|SB|REF|G)\d*$", re.I)
@@ -642,6 +651,86 @@ def _bracketed(b: Board, ref, pad, others) -> bool:
     return mine > 0 and all(by(o) < mine for o in others)
 
 
+def check_pin1_end(b: Board, cv) -> list[dict]:
+    """Every pin 1 mark of a connector is by the last pins of its rows."""
+    out = []
+    for ref in sorted(b.pads, key=cv._natural):
+        part = b.parts.get(ref)
+        if part is None or not b.h.CONNECTOR_REF.match(ref):
+            continue
+        ends = _row_ends(b.pads[ref])
+        if ends is None:
+            continue
+        first, last = ends
+        marks = _end_marks(b, ref)
+        by = [min(b.pads[ref], key=lambda p: s.geom.distance(p.poly)
+                  if p.number else math.inf) for s in marks]
+        if not marks or any(p not in last for p in by):
+            continue
+        pin = next(p for p in first if p.number == "1")
+        if part.body is not None and _bracketed(
+                b, ref, pin, [p for p in b.pads[ref] if p is not pin
+                              and p.number]):
+            continue
+        at = _at(unary_union([s.geom for s in marks]))
+        far = " and ".join(sorted({p.number for p in last}, key=cv._natural))
+        out.append(violation(
+            SCRIPT, "error", at, f"{part.side}.SilkS", None, [ref],
+            f"{ref} ({part.name}): its pin 1 mark is on the silk at pin "
+            f"{far}'s end, and pin 1 is at the other end. Fitted to the mark "
+            "it goes on turned round, and its cable with it", SCRIPT,
+            kind="silk_polarity_wrong", ref=ref, footprint=part.name,
+            mark="end", mark_at=[rnd(at[0]), rnd(at[1])], pin="1"))
+    return out
+
+
+def _row_ends(pads):
+    """(the pads at pin 1's end, the pads at the other end) of a part in one
+    or two rows; None where it isn't, or pin 1 is not at an end."""
+    pads = [p for p in pads if p.number]
+    first = [p for p in pads if p.number == "1"]
+    if len(first) != 1 or len(pads) < 2:
+        return None
+    xs, ys = [p.center[0] for p in pads], [p.center[1] for p in pads]
+    along = 0 if max(xs) - min(xs) >= max(ys) - min(ys) else 1
+    rows: list[float] = []
+    for v in sorted(p.center[1 - along] for p in pads):
+        if not rows or v - rows[-1] > SAME_ROW_MM:
+            rows.append(v)
+    if len(rows) > 2:
+        return None
+    at = [p.center[along] for p in pads]
+    lo, hi = min(at), max(at)
+    if hi - lo <= 2 * SAME_ROW_MM or len(rows) == 2 and len(pads) < 6:
+        return None
+    ends = [[p for p in pads if abs(p.center[along] - v) <= SAME_ROW_MM]
+            for v in (lo, hi)]
+    if first[0] in ends[1]:
+        ends.reverse()
+    return ends if first[0] in ends[0] else None
+
+
+def _end_marks(b: Board, ref) -> list:
+    """The small shapes and "1"s on the silk that are this part's."""
+    out = []
+    for s in b.silks:
+        if s.side != b.parts[ref].side or s.ref not in (None, "", ref):
+            continue
+        if s.kind == "text":
+            if (s.text or "").strip() not in ("1", "A1"):
+                continue
+        elif s.kind not in ("circle", "poly", "rect") \
+                or _long(s.geom) > END_CUE_MM:
+            continue
+        d = min(s.geom.distance(p.poly) for p in b.pads[ref] if p.number)
+        if d > CUE_MM or s.ref != ref and any(
+                s.geom.distance(g) <= d for r, g in b.copper.items()
+                if r != ref):
+            continue
+        out.append(s)
+    return out
+
+
 # ------------------------------------------------------------ references
 
 def check_refdes_over(b: Board, done: set[str]) -> list[dict]:
@@ -838,7 +927,9 @@ def _cues(b: Board, cv, fp) -> list[tuple[str, str]]:
 
 
 ROUND_CAP = re.compile(r"_BD\d|^CP_|Elec|Tantal|^CASE-[A-E]", re.I)
-TWO_WAY = re.compile(r"\dCA(?![A-Z0-9])|BIDIR", re.I)   # a TVS with no polarity
+# a TVS with no polarity: SMAJ15CA, ESD101-B1, or its parts.json row says so
+TWO_WAY = re.compile(r"\dCA(?![A-Z0-9])|ESD\d+-?B\d|\bBI-?DIR", re.I)
+ONLY_FARADS = re.compile(r"[\d.]+ ?[pn]F", re.I)    # an ESD part's value, no name
 
 
 def check_unverified(b: Board, cv, fact: dict) -> list[dict]:
@@ -874,6 +965,68 @@ def check_unverified(b: Board, cv, fact: dict) -> list[dict]:
         "shows which way they go on. Add the datasheet, or a mark at the "
         "cathode or +", SCRIPT, kind="polarity_unverified",
         ref=bare[0])]
+
+
+def _marks_an_end(b: Board, cv, fp, pads) -> bool:
+    """Anything on the silk that sets one end of a two-pad part apart from
+    the other. The lines along its sides don't, however far each runs: only
+    what is left when the part is turned end for end over itself does."""
+    (ax, ay), (bx, by) = [
+        (sum(p.x for p in ps) / len(ps), sum(p.y for p in ps) / len(ps))
+        for ps in pads]
+    span = math.dist((ax, ay), (bx, by))
+    if span <= 0:
+        return True
+    ux, uy = (bx - ax) / span, (by - ay) / span
+    mx, my = (ax + bx) / 2, (ay + by) / 2
+    ink, turned = [], []
+    for s in fp.own_silk + fp.board_silk:
+        for p, q in zip(s, s[1:]):
+            d = math.dist(p, q)
+            if d == 0 or abs((q[0] - p[0]) * ux + (q[1] - p[1]) * uy) > 0.95 * d:
+                continue
+            ends = [((x - mx) * ux + (y - my) * uy, (y - my) * ux - (x - mx) * uy)
+                    for x, y in (p, q)]
+            ink.append(LineString(ends))
+            turned.append(LineString([(-u, v) for u, v in ends]))
+    if ink and unary_union(ink).difference(
+            unary_union(turned).buffer(MIRROR_MM)).length > MIRROR_MM:
+        return True
+    return any(not re.fullmatch(r"[A-Z0-9 ._/-]{2,}|[BD-JL-Z02-9]",
+                                s.text.strip(), re.I)
+               for s, _x in b.near(b.copper[fp.ref], TEXT_POLARITY_MM,
+                                   b.parts[fp.ref].side))
+
+
+def check_mark_missing(b: Board, cv, fps, done: set[str]) -> list[dict]:
+    """polarity_mark_missing: one finding for each kind of footprint."""
+    bare: dict[tuple, list[str]] = {}
+    for ref in sorted(fps, key=cv._natural):
+        fp, part = fps[ref], b.parts.get(ref)
+        nums = sorted({p.number for p in fp.pads if p.number})
+        if ref in done or part is None or ref not in b.copper \
+                or len(nums) != 2 or not cv._POLAR_REF.match(ref) \
+                or cv.is_keyed(fp) or cv.is_switch(fp):
+            continue
+        said = {p.function for p in fp.pads if p.function}
+        if not {"K", "A"} <= set(cv.board_roles(fp, None).values()) \
+                or said and not cv.pin_roles(cv._pad_functions(fp)):
+            continue                         # a two-way TVS, or not known
+        row = b.rows.get(ref) or {}
+        if TWO_WAY.search(" ".join([part.value, *(str(row.get(k) or "") for k in (
+                "value", "mpn", "description", "attributes"))])):
+            continue
+        if not said and not row and ONLY_FARADS.fullmatch(part.value.strip()):
+            continue                         # it may well block both ways
+        if not _marks_an_end(b, cv, fp, [
+                [p for p in fp.pads if p.number == n] for n in nums]):
+            bare.setdefault((part.side, part.name), []).append(ref)
+    return [violation(
+        SCRIPT, "warning", _at(b.copper[refs[0]]), f"{side}.SilkS", None, refs,
+        f"{', '.join(refs)} ({name}): no cathode mark on the silk, which is "
+        "the same at both ends. Put in backwards it blocks. Print a bar or a "
+        "K at the cathode's end", SCRIPT, kind="polarity_mark_missing",
+        ref=refs[0], footprint=name) for (side, name), refs in bare.items()]
 
 
 # ------------------------------------------------------------ legends
@@ -1203,7 +1356,10 @@ def findings(h, cv, pcb: Path, bg, root, silks, cons, rows, parts_dir,
     out += check_polarity_text(b, cv, fps)
     out += signs
     out += check_conflict(b, cv, fps)
-    out += check_unverified(b, cv, polarity)
+    out += check_pin1_end(b, cv)
+    unread = check_unverified(b, cv, polarity)
+    out += unread
+    out += check_mark_missing(b, cv, fps, {r for v in unread for r in v["refs"]})
     out += check_required(b)
     out += check_legends(b, cv, fps)
     out += check_marking(b, pcb)
