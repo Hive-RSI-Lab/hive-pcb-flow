@@ -219,13 +219,23 @@ doesn't call it), and any vendor's ordering API (JLC's alone is wired, in
 
 `reference/stackups.yaml` carries the stackups PCBWay, OSH Park and AISLER
 publish, next to JLC's: `PCBWAY-4L-1.6-7628`, `PCBWAY-6L-1.6-7628`,
-`PCBWAY-8L-1.6-2116`, `OSHPARK-4L-1.6-FR408HR`, `OSHPARK-6L-1.6-FR408HR`,
+`PCBWAY-6L-1.6-2116`, `PCBWAY-8L-1.6-2116`, `OSHPARK-4L-1.6-FR408HR`,
+`OSHPARK-6L-1.6-FR408HR`,
 `AISLER-4L-1.6-1080`, `AISLER-6L-1.6-2116`, `AISLER-8L-1.6-1080`. Each has
 `vendor: <id>`, so `board_init --stackup <NAME>` and `rules_gen --stackup
 <NAME>` take that vendor's fab floors (`capability_class` reads
 `<vendor>:<layers>layer_<oz>oz`). Floor keys the vendor doesn't publish
 come from JLC's row and are listed in `_floors_from_jlc`. A build with no
 vendor rules (AISLER 8L) is refused. `defaults` stay JLC.
+
+PCBWay has a build for each amount of copper on the inner layers, and its page
+says to take the 70 % one when they are more than 60 % copper, as solid planes
+are. For 6 layers the two builds use different materials, so there are two
+entries: `PCBWAY-6L-1.6-2116` for solid planes and `PCBWAY-6L-1.6-7628` for
+40 to 60 % copper. A 50 ohm outer track drawn for the 7628 build reads 40 ohm
+on the 2116 one, and the other way round it reads 60. For 4 and 8 layers we
+carry the 50 % build, and its 50 ohm tracks read 1 to 2 ohm high on the 70 %
+one. Each entry's note gives the thicknesses.
 
 The impedance tables come from `pcb-flow stackup_rows --stackup <NAME>`. Widths
 under the vendor's min trace are pinned and the gap solved. `unreachable:

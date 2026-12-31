@@ -61,6 +61,7 @@ fixes or generalises the tools the run used.
 | `eng/sim/blocks/sequence` | power | a timed dependency graph of threshold-gated sources | test_sim_blocks_ngspice.py | Sequencing testbench: rails that enable each other, from the input ramp. |
 | `eng/sim/blocks/stage` | analog | a linear R, C, L and op-amp network, driven and read at nodes | test_sim_blocks_ngspice.py | Stage testbench: an op-amp stage or passive filter, small signal. |
 | `eng/sim/deck` | analog, power, safety | rendering a solver input from a template and a parameter point | test_sim_deck_post.py | SPICE deck text: numbers, parameters, temperature, the measure check. |
+| `eng/sim/esd_loop` | safety | validation of a numerical model against measured plots | **none** | Does the diode's package set the first peak of an ESD strike? |
 | `eng/sim/lag` | power | validation of a numerical model against measured plots | **none** | What a measured buck's loop lags by, beyond the simulated one. |
 | `eng/sim/measured` | - (inferred) | validation of a numerical model against published measurements | test_sim_measured.py | The simulator against circuits somebody really measured. |
 | `eng/sim/models` | analog, power, safety | resolving a named artefact via a pinned index to a verified copy | test_sim_models.py | Vendor simulation models: an index, a fetch, a cache, a safety check. |
@@ -100,14 +101,14 @@ fixes or generalises the tools the run used.
 | `check_courtyard` | manufacturing, parts (inferred) | polygon containment | test_checks_s5.py, test_errata_corpus.py +5 | every footprint's courtyard covers its own pads (P8 verify suite). |
 | `check_creepage` | safety (inferred) | spacing tables by working voltage (IPC-2221 / IEC 60664-1) | test_attest.py, test_board_setup.py +12 | same-layer clearance for high-voltage nets (SPEC 6.3, P8). |
 | `check_crystal` | analog, layout | series capacitors plus stray; negative-resistance oscillator start-up | test_check_crystal.py, test_checks_s5.py +2 | does each crystal sit close to the chip it clocks? |
-| `check_current` | layout, power (inferred) | conductor temperature rise vs current (IPC-2152) | test_attest.py, test_check_registry.py +30 | trace width vs current per power net (SPEC 6.3). |
+| `check_current` | layout, power (inferred) | conductor temperature rise vs current (IPC-2152) | test_attest.py, test_check_registry.py +32 | trace width vs current per power net (SPEC 6.3). |
 | `check_ddr_timing` | signal-integrity (inferred) | timing budget (setup/hold against flight time) | test_constraints_consumer_keys.py, test_ddr_timing.py +3 | DDR timing budget from routed flight times (hive-hwde #487). |
 | `check_decoupling` | power (inferred) | loop inductance of a current path | test_checks.py, test_checks_s5.py +5 | decoupling proximity + loop inductance (SPEC 6.3). |
 | `check_detours` | layout | routing geometry quality metrics | test_check_detours.py, test_checks_s5.py +3 | Traces that take the long way round: each net's track against its shortest route. |
 | `check_diffpair` | signal-integrity (inferred) | coupled transmission lines (odd/even mode) | test_bench_scorecard.py, test_checks_s5.py +13 | differential-pair skew / coupling / symmetry (SPEC 6.3). |
 | `check_dru_probe` | layout, manufacturing | mutation testing of a rule set (seed a breach, see it caught) | test_check_dru_probe.py, test_fpwaivers.py +2 | every named rule in the board's .kicad_dru can fire (P8 verify suite; board only; #2003). |
 | `check_ep_paste` | manufacturing (inferred) | solder volume and wetting area (stencil aperture rules) | test_check_ep_paste.py, test_check_wicking.py +3 | solder paste on exposed pads, and paste over holes (P8 verify suite). |
-| `check_esd` | mechanical, safety (inferred) | surge and ESD current paths (clamp first, shortest return) | test_check_esd.py, test_errata_corpus.py +7 | ESD clamps at external connectors: present, first on the line, short to ground (reference/ingest/emc-thermal.md, rules ESD-1..5). |
+| `check_esd` | mechanical, safety (inferred) | surge and ESD current paths (clamp first, shortest return) | test_check_esd.py, test_errata_corpus.py +8 | ESD clamps at external connectors: present, first on the line, short to ground (reference/ingest/emc-thermal.md, rules ESD-1..5). |
 | `check_fp_attr` | layout, parts, rf (inferred) | cross-artifact consistency (one fact, many files) | test_errata_corpus.py, test_fp_attr.py +3 | every placed footprint's placement type (attr) matches its pads (P8 verify suite). |
 | `check_fp_geometry` | parts (inferred) | land pattern from package drawing (IPC-7351) | test_errata_corpus.py, test_fp_geometry.py +3 | each placed footprint's pads against a drawing of the part's land pattern: where each numbered pad sits (pitch, row spacing, pin order,... |
 | `check_fp_package` | parts (inferred) | package identity from part number and drawing | test_check_fp_package.py, test_errata_corpus.py +3 | every part's footprint against the package of the part it names (P8 verify suite). |
@@ -158,7 +159,7 @@ fixes or generalises the tools the run used.
 | `dfm_check` | manufacturing (inferred) | fabrication capability limits (minimum feature rules) | test_assembly.py, test_attest.py +38 | gerber-level DFM against jlc_capabilities.yaml (SPEC P9). |
 | `fp_verify` | parts (inferred) | pin-to-pad mapping against the part record (pinout, ball-grid view) | test_fp_verify_board.py, test_connector_fit.py +5 | footprint pad geometry vs. |
 | `netlist_audit` | requirements (inferred) | requirement completeness lint | test_netlist_audit_pcb.py, test_netlist_audit_precision.py +56 | netlist vs constraints.json cross-check (SPEC P4). |
-| `route_quality` | layout (inferred) | routing geometry quality metrics | test_route_quality.py, test_check_detours.py +1 | how good the routing is, per net class, not only whether it is legal. |
+| `route_quality` | layout (inferred) | routing geometry quality metrics | test_route_quality.py, test_check_detours.py +2 | how good the routing is, per net class, not only whether it is legal. |
 | `schem_compare` | layout, requirements (inferred) | regression testing of a drawing program (same input, old code and new code, compared output) | test_schem_compare.py | did a layout change make any schematic sheet worse? |
 | `schem_lint` | requirements (inferred) | schematic readability metrics | test_schem_lint.py, test_schem_class_d.py +5 | what makes a drawn schematic hard to read, as numbers. |
 
@@ -230,6 +231,7 @@ shared engine; a family of one is a parent with a single case.
 - **stress vs rating derating (each pin, each part)** (3): `abs_max_batch`, `check_ratings`, `lib/diode_vr`
 - **surge and ESD current paths (clamp first, shortest return)** (3): `check_esd`, `check_surge`, `lib/surgelib`
 - **target impedance of a power distribution network** (3): `check_pdn`, `check_pdn_z`, `lib/pdnlib`
+- **validation of a numerical model against measured plots** (3): `eng/sim/esd_loop`, `eng/sim/lag`, `eng/sim/ripple_l`
 - **capacitance vs DC bias of class-II dielectrics** (2): `lib/mlcc`, `mlcc_dcbias`
 - **circuit simulation (SPICE) of a power-entry transient** (2): `lib/pdsource`, `sim_inrush`
 - **copper connectivity graph** (2): `lib/copperpath`, `lib/netconn`
@@ -249,7 +251,6 @@ shared engine; a family of one is a parent with a single case.
 - **timing budget (setup/hold against flight time)** (2): `check_ddr_timing`, `check_length_groups`
 - **transient thermal impedance superposition (Zth)** (2): `lib/soa`, `soa_check`
 - **transmission line reflection and crosstalk** (2): `check_si`, `sim_si`
-- **validation of a numerical model against measured plots** (2): `eng/sim/lag`, `eng/sim/ripple_l`
 - **volt-second balance of a switched inductor** (2): `eng.calcs:boost`, `eng.calcs:buck`
 - **worst case, RSS and Monte Carlo tolerance analysis** (2): `lib/simtol`, `lib/tolerance`
 - **a circuit solver behind the eng.sim Solver interface** (1): `eng/sim/ngspice`
@@ -345,4 +346,4 @@ None.
 
 ## No test names them
 
-`eng/sim/lag`, `eng/sim/ripple_l`, `eng/sim/switched`
+`eng/sim/esd_loop`, `eng/sim/lag`, `eng/sim/ripple_l`, `eng/sim/switched`

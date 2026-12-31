@@ -13,7 +13,7 @@ spec:
   line: line
   protected: {node: line, vmax: 100}
   clamps:
-    - {ref: D1, nodes: [line, gnd], vbr: 7, vbr_min: 6, vbr_max: 8, it: 1e-3, vc: 7.6, ipp: 16, cj: 1e-12, vrwm: 5.5}
+    - {ref: D1, nodes: [line, gnd], package: DFN-0201, test_board: true, vbr: 7, vbr_min: 6, vbr_max: 8, it: 1e-3, vc: 7.6, ipp: 16, cj: 1e-12, vrwm: 5.5}
   esd: {kv: 8}
   surge: null
   v_work: 5.0
@@ -35,14 +35,17 @@ notes:
     The figure prints "Voltage at 30 ns = 9 V". The reader saw that before
     measuring the trace, and the trace agrees. The prediction was committed
     before either was seen.
+  - >-
+    The clamp's package and `test_board` were added after the prediction, when
+    the loop rule went into the block. The blind number is the block's 1 nH.
 rows:
   - key: v_peak
     kind: v_esd_peak
     metric: esd_vline_max
-    err: -0.61229
+    err: -0.79207
     blind: 68.238
     cause: >-
-      Not known. The plot fits a loop of 2.6 nH where the block takes 1,
+      Not known. The plot fits a loop of 2.6 nH where the package gives 0.5,
       and it stays at 33 to 62 V until 12 ns, long after the block's
       spike is over. Either the test board or a slow turn-on of the part
       would do that, and the sheet doesn't describe the board.
@@ -53,7 +56,7 @@ rows:
   - key: v_30ns
     kind: v_clamp
     metric: esd_vline_30
-    err: -0.22393
+    err: -0.20819
     blind: 6.9846
     cause: >-
       Model, in part: the part snaps back, so its 7.6 V at 16 A is under

@@ -13,7 +13,7 @@ spec:
   line: line
   protected: {node: line, vmax: 100}
   clamps:
-    - {ref: D1, nodes: [line, gnd], vbr_min: 4.5, vbr_max: 7.5, it: 1e-3, vc: 6.8, ipp: 16, cj: 0.9e-12, vrwm: 3.6}
+    - {ref: D1, nodes: [line, gnd], package: DFN-0402, test_board: true, vbr_min: 4.5, vbr_max: 7.5, it: 1e-3, vc: 6.8, ipp: 16, cj: 0.9e-12, vrwm: 3.6}
   esd: {kv: 8}
   surge: null
   v_work: 3.3
@@ -31,11 +31,16 @@ notes:
     Spec and reading rule were committed first, the predictions second and
     the readings third. The plot was read by someone who had not been told
     the predictions.
+  - >-
+    The clamp's package and `test_board` were added after the prediction, when
+    the loop rule went into the block. The blind number is the block's 1 nH.
+  - >-
+    The package is DPY (0402); the part also comes in SOD-523.
 rows:
   - key: v_peak
     kind: v_esd_peak
     metric: esd_vline_max
-    err: 0.32391
+    err: -0.059666
     blind: 66.328
     meas: 50.1
     read: 0.3
@@ -44,7 +49,7 @@ rows:
   - key: v_30ns
     kind: v_clamp
     metric: esd_vline_30
-    err: -0.10677
+    err: -0.094352
     blind: 5.9846
     meas: 6.7
     read: 0.4

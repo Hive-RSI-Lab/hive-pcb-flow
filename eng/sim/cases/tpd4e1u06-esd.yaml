@@ -1,0 +1,71 @@
+id: tpd4e1u06-esd
+block: protect
+title: "TPD4E1U06 (SOT-23-6) clamping an 8 kV contact strike"
+doc: "TI SLVSBQ9E"
+url: https://www.ti.com/lit/ds/symlink/tpd4e1u06.pdf
+schematic: "none printed; the part alone on a test board"
+plot: "p6 Fig 5-3"
+qualifies: >-
+  Data sheet: an oscilloscope capture of the voltage across the part under an
+  IEC 61000-4-2 contact discharge of +8 kV.
+group: hold
+spec:
+  line: line
+  protected: {node: line, vmax: 100}
+  clamps:
+    - {ref: D1, nodes: [line, gnd], package: SOT-23-6, test_board: true, kind: array, rail: null, vbr_min: 6.5, vbr_max: 8.5, it: 1e-3, vc: 20.7, ipp: 16, ipp_wave: "8/20", cj: 0.8e-12, vrwm: 5.5}
+  esd: {kv: 8}
+  surge: null
+  v_work: 5.0
+  temps: [25]
+notes:
+  - >-
+    The clamp pair is read off the TLP curve (p6 Fig 5-1), 20.7 V at 16 A,
+    good to 0.5 V. The sheet has no TLP row in its tables.
+  - >-
+    An ESD array with no rail pin, as scripts/sim_blocks.py models this part
+    on our boards.
+  - >-
+    The sheet covers SOT-23-6 (DBV) and SC70-6 (DCK) and doesn't say which
+    the plot shows. DBV is taken: our board files name it more often.
+  - >-
+    The loop inductance (1 nH) and the pin (5 pF) are the block's defaults:
+    the sheet gives neither. What the rule in eng/sim/esd_loop.py says is
+    beside it in MEASURED.md.
+  - >-
+    The rule was committed first, the spec, reading rule and predictions
+    second and the readings third. The plot was read by someone who had not
+    been told the predictions.
+  - >-
+    With the rule instead of 1 nH, predicted in the same commit: 112.0 V for
+    the first peak and 19.5 V at 30 ns.
+  - >-
+    The clamp's package and `test_board` were added after the prediction, when
+    the loop rule went into the block. The blind number is the block's 1 nH.
+rows:
+  - key: v_peak
+    kind: v_esd_peak
+    metric: esd_vline_max
+    err: -0.24338
+    blind: 70.541
+    cause: >-
+      The block's 1 nH. A SOT-23-6 has about 1.3 nH in its own leads, and the
+      rule's 1.6 nH gives 112 V. The plot has a point every 0.5 ns, so the real
+      peak may be higher than the 148 V it draws.
+    meas: 148
+    read: 2
+    defn: >-
+      the highest voltage of the trace's first spike, from the 0 V baseline, V
+  - key: v_30ns
+    kind: v_clamp
+    metric: esd_vline_30
+    err: -0.30415
+    blind: 19.651
+    cause: >-
+      Not known. The sheet's own TLP curve has 20.7 V at 16 A, and this plot
+      shows 28 V at about that current. It is still ringing a little there.
+    meas: 28
+    read: 1.5
+    defn: >-
+      the trace's voltage 30 ns after its first edge passes a tenth of the
+      first spike, taken through the middle of any ringing, V

@@ -99,6 +99,7 @@ from lib import env, mlcc, pdnlib  # noqa: E402
 
 from eng.sim import bench as eng_bench  # noqa: E402
 from eng.sim import blocks as eng_blocks  # noqa: E402
+from eng.sim import esd_loop  # noqa: E402
 from eng.sim.blocks.regulator import PFM, q_of_ramp  # noqa: E402
 from eng.sim.models import ModelStore  # noqa: E402
 from eng.sim.ngspice import NgSpice  # noqa: E402
@@ -1134,6 +1135,13 @@ def _array_rail(bd: Board, comp: dict) -> tuple[dict | None, str]:
             f"capacitor(s), {c * 1e6:.3g} uF, lumped at the pin{far}")
 
 
+def _package(bd: Board, ref: str) -> dict:
+    """The clamp's outline by its footprint, when eng.sim.esd_loop has a lead
+    inductance for it."""
+    pkg = esd_loop.package_of(bd.comps[ref].get("footprint", ""))
+    return {"package": pkg} if pkg else {}
+
+
 def find_protect(bd: Board, skipped: list) -> list[dict]:
     table = surgelib.load_clamp_table()
     esd_rows = _rows("esd_clamps.yaml", "parts")
@@ -1186,7 +1194,7 @@ def find_protect(bd: Board, skipped: list) -> list[dict]:
                                    "(surge_clamps.yaml or the family rule)"})
             continue
         c = {"ref": e["ref"], "nodes": [line, "0"], "vbr": cl["vbr"],
-             "vc": cl["vc"], "bidir": bidir}
+             "vc": cl["vc"], "bidir": bidir, **_package(bd, e["ref"])}
         # the family rule's vc belongs to its 10/1000 us current; paired with
         # the scaled 8/20 one it halves the dynamic resistance
         c.update({"ipp": cl["ipp_1000_a"], "ipp_wave": "10/1000"}
@@ -1219,7 +1227,8 @@ def find_protect(bd: Board, skipped: list) -> list[dict]:
                  "nodes": [n, "0"], "vbr": cl["vbr"], "vc": cl["vc"],
                  "ipp": cl["ipp_a"], "ipp_wave": "8/20", "bidir": False,
                  "kind": "array",
-                 "rail": rail["node"] if rail else None}
+                 "rail": rail["node"] if rail else None,
+                 **_package(bd, ref)}
             if rail:
                 c["v_work"] = rail["v"]
             if cl.get("vrwm"):

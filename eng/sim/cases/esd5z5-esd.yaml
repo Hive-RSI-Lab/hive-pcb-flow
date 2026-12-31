@@ -13,7 +13,7 @@ spec:
   line: line
   protected: {node: line, vmax: 100}
   clamps:
-    - {ref: D1, nodes: [line, gnd], vbr_min: 6.2, it: 1e-3, vc: 11.6, ipp: 5.0, ipp_wave: "8/20", cj: 80e-12, vrwm: 5.0}
+    - {ref: D1, nodes: [line, gnd], package: SOD-523, test_board: true, vbr_min: 6.2, it: 1e-3, vc: 11.6, ipp: 5.0, ipp_wave: "8/20", cj: 80e-12, vrwm: 5.0}
   parts:
     - {ref: RSCOPE, kind: R, nodes: [line, gnd], value: 50}
   esd: {kv: 8}
@@ -36,11 +36,14 @@ notes:
   - >-
     The plot is a scope screen at 1.25 GS/s, 40 ns a division: its time
     axis is good to about 0.8 ns.
+  - >-
+    The clamp's package and `test_board` were added after the prediction, when
+    the loop rule went into the block. The blind number is the block's 1 nH.
 rows:
   - key: v_peak
     kind: v_esd_peak
     metric: esd_vline_max
-    err: 0.60879
+    err: 0.46889
     blind: 60.49
     cause: >-
       Not known. The block's spike is its 1 nH loop times the current's
@@ -54,7 +57,7 @@ rows:
   - key: v_30ns
     kind: v_clamp
     metric: esd_vline_30
-    err: 0.31799
+    err: 0.31957
     blind: 22.274
     cause: >-
       Most likely the clamp pair. The sheet's typical voltage stops at 5
