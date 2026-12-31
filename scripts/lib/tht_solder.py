@@ -38,6 +38,15 @@ note line with its ref and a soldering word. One that speaks of preheat or a
 solid joint also settles the two pour warnings: check_current asks for solid
 or wide spokes on pads carrying amps, so a solid pad can be right.
 
+The rule is IPC-2221A 9.1.3 (May 2003): relief is "only required for holes that
+are subject to soldering in large conductor areas (ground planes, voltage
+planes, thermal planes, etc.)", "to reduce soldering dwell time". It gives no
+size. The one IPC prints is in IPC-2222 10.3 (February 1998): large conductive
+areas "more than a 25.0 mm diameter", LARGE_AREA_MM2, and that clause is about
+blistering, warping and heat shielding, not about a lead's joint. So a piece
+over LARGE_AREA_MM2 is said to be IPC's large area, and HEAVY_POUR_MM2, five
+times stricter, is ours. (Both read as scans on archive.org, 2026-12-31.)
+
 HEAVY_POUR_MM2 was the review's starting figure. On 23 saved boards every
 joined piece was 22 mm2 or 150 mm2 and up, so any limit between gives the same
 findings. A rough heat model (350 C iron, 3 s, 1 oz) has 100 mm2 draw off half
@@ -68,6 +77,7 @@ KIND_HEAVY = "dfm_tht_heavy_pour"
 KINDS = (KIND_OWNER, KIND_SOURCE, KIND_SOLID, KIND_HEAVY)
 
 HEAVY_POUR_MM2 = 100.0
+LARGE_AREA_MM2 = 490.9  # a 25.0 mm circle, IPC-2222 10.3
 TOUCH_MM = 0.05  # a fill this close to a pad is on it (as wire_feed reads it)
 
 MACHINE = ("smt_placed", "tht")
@@ -312,16 +322,18 @@ def check(bg, classes: dict[str, str], records: list[dict] | None,
         fix = ("Use thermal spokes wide enough for the pad's current, or say "
                "in its assembly_notes or the fab notes that it is solid on "
                "purpose or needs preheat")
+        ipc = (" (IPC-2221A 9.1.3 requires relief at a soldered hole in a "
+               "large conductor area)" if big["area"] > LARGE_AREA_MM2 else "")
         kind, msg = (
             (KIND_HEAVY, f"{where} joined solid, one to {big['area']:.0f} "
              f"mm2 of copper on {big['layer']} (over {HEAVY_POUR_MM2:g}) and "
              f"soldered by hand or wave ({cls}): the plane draws off the heat, "
-             f"so the joint is slow to wet and may not fill. {fix}")
+             f"so the joint is slow to wet and may not fill{ipc}. {fix}")
             if heavy else
             (KIND_SOLID, f"{where} joined solid by its zone (connect_pads "
              f"yes) to {big['area']:.0f} mm2 on {big['layer']}, "
              f"and {hand[0]} allows hand or wave "
-             f"soldering (\"{hand[1]}\"). {fix}"))
+             f"soldering (\"{hand[1]}\"){ipc}. {fix}"))
         add(kind, ref, msg, big["pad"], pads=names, layers=sorted(
             {j["layer"] for j in use}), copper_mm2=checklib.rnd(big["area"]))
     facts = {"through_hole_refs": len(pads),

@@ -238,6 +238,15 @@ def test_solid_joint_to_a_large_pour_warns_once(tmp_path):
     assert vs[0]["copper_mm2"] == pytest.approx(189, abs=0.5)
 
 
+def test_a_piece_over_ipcs_large_area_names_the_clause(tmp_path):
+    """IPC-2222 10.3 calls more than a 25.0 mm circle large; under that the
+    100 mm2 limit is ours, and the message doesn't lend it IPC's name."""
+    vs, _ = _run(tmp_path, _part() + _pour(0.5, 0.5, 29.5, 19.5), req=HAND)
+    assert _kinds(vs) == [ts.KIND_HEAVY] and "IPC-2221A 9.1.3" in vs[0]["msg"]
+    vs, _ = _run(tmp_path, _part() + _pour(*LARGE), req=HAND)
+    assert _kinds(vs) == [ts.KIND_HEAVY] and "IPC" not in vs[0]["msg"]
+
+
 def test_a_pad_set_solid_itself_counts_for_the_large_pour(tmp_path):
     vs, _ = _run(tmp_path, _part(zc=" (zone_connect 2)")
                  + _pour(*LARGE, connect=""))
