@@ -2537,8 +2537,10 @@ stackups:
     epsilon_r_assumed: false
     epsilon_r_source: vendor_page
     provenance: {method: vendor_page, source: 'https://www.pcbway.com/multi-layer-laminated-structure.html', verified: '2026-10-31', live_verified: true,
-      note: 'PCBWay''s ''PCB standard stackup'' list, 1.6 mm, finished 1 oz outer (0.5 oz base plated up) / 1 oz inner, inner residual copper 50% (PCBWay
-        also lists 70% and 30% variants: prepreg 0.0070 mm thicker / thinner). Thicknesses are PCBWay''s ''after lamination'' column, DK per material as printed.
+      note: 'PCBWay''s ''PCB standard stackup'' list, 1.6 mm, finished 1 oz outer (0.5 oz base plated up) / 1 oz inner, inner residual copper 50%.
+        Over 60% copper on the inner layers (solid planes), PCBWay''s page says to take its 70% build, structure #1 (read 2026-12-30): the same materials, prepreg
+        0.1855 mm, finished 1.61 mm. The widths below read about 1 ohm high on it. At 40% or less, its 30% build, structure #3: the same materials, prepreg 0.1715 mm.
+        Thicknesses are PCBWay''s ''after lamination'' column, DK per material as printed.
         Loss tangent not published (assumed 0.02).', fab_calculator: 'https://www.pcbway.com/pcb_prototype/impedance_calculator.html (interactive, not read)'}
     layers: 4
     stack_total_mm: 1.527
@@ -2588,8 +2590,11 @@ stackups:
     epsilon_r_assumed: false
     epsilon_r_source: vendor_page
     provenance: {method: vendor_page, source: 'https://www.pcbway.com/multi-layer-laminated-structure.html', verified: '2026-10-31', live_verified: true,
-      note: 'PCBWay''s ''PCB standard stackup'' list, 1.6 mm, finished 1 oz outer (0.5 oz base plated up) / 1 oz inner, inner residual copper 50% (PCBWay
-        also lists 70% and 30% variants: prepreg 0.0070 mm thicker / thinner). Thicknesses are PCBWay''s ''after lamination'' column, DK per material as printed.
+      note: 'PCBWay''s ''PCB standard stackup'' list, 1.6 mm, finished 1 oz outer (0.5 oz base plated up) / 1 oz inner, inner residual copper 50%.
+        Over 60% copper on the inner layers (solid planes), PCBWay''s page says to take its 70% build, structure #1 (read 2026-12-30), and that is ANOTHER build: outer
+        prepreg 2116 RC58% 0.1195 mm (DK 4.45), middle prepreg 7628 0.1750 mm, finished 1.55 mm. The widths below miss on it: se_50 reads about 40 ohm, diff_90 79,
+        diff_100 90, so solve them again for it or ask PCBWay to build structure #2. At 40% or less, its 30% build, structure #24, is another one too: outer prepreg
+        2116 RC58% 0.1055 mm, two plies of 2116 in the middle, 0.2110 mm. Thicknesses are PCBWay''s ''after lamination'' column, DK per material as printed.
         Loss tangent not published (assumed 0.02).'}
     layers: 6
     stack_total_mm: 1.588
@@ -2706,8 +2711,10 @@ stackups:
     epsilon_r_assumed: false
     epsilon_r_source: vendor_page
     provenance: {method: vendor_page, source: 'https://www.pcbway.com/multi-layer-laminated-structure.html', verified: '2026-10-31', live_verified: true,
-      note: 'PCBWay''s ''PCB standard stackup'' list, 1.6 mm, finished 1 oz outer (0.5 oz base plated up) / 1 oz inner, inner residual copper 50% (PCBWay
-        also lists 70% and 30% variants: prepreg 0.0070 mm thicker / thinner). Thicknesses are PCBWay''s ''after lamination'' column, DK per material as printed.
+      note: 'PCBWay''s ''PCB standard stackup'' list, 1.6 mm, finished 1 oz outer (0.5 oz base plated up) / 1 oz inner, inner residual copper 50%.
+        Over 60% copper on the inner layers (solid planes), PCBWay''s page says to take its 70% build, structure #1 (read 2026-12-30): the same materials, outer prepreg
+        0.1195 mm, inner prepreg 0.1750 mm, finished 1.62 mm. The outer widths below read about 2 ohm high on it. At 40% or less, its 30% build, structure #19, is
+        ANOTHER build: outer prepreg 7628 RC46% 0.1715 mm, 0.2 mm cores, 7628 + 3313 between them, 0.2500 mm. Thicknesses are PCBWay''s ''after lamination'' column, DK per material as printed.
         Loss tangent not published (assumed 0.02).'}
     layers: 8
     stack_total_mm: 1.517

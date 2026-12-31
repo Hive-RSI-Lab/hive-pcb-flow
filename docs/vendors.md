@@ -227,6 +227,13 @@ publish, next to JLC's: `PCBWAY-4L-1.6-7628`, `PCBWAY-6L-1.6-7628`,
 come from JLC's row and are listed in `_floors_from_jlc`. A build with no
 vendor rules (AISLER 8L) is refused. `defaults` stay JLC.
 
+The three PCBWay entries are its builds for 50 % copper on the inner layers.
+Its page says to take the 70 % build when they are more than 60 % copper, as
+solid planes are. For 4 and 8 layers that build has the same materials and
+reads 1 to 2 ohm high. For 6 layers it has a thinner outer prepreg, and a
+50 ohm track drawn for our entry reads about 40. Each entry's note gives the
+thicknesses.
+
 The impedance tables come from `pcb-flow stackup_rows --stackup <NAME>`. Widths
 under the vendor's min trace are pinned and the gap solved. `unreachable:
 true` marks a pinned row that still misses its target, such as a 100 ohm
