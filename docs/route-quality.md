@@ -112,10 +112,12 @@ of them:
    nothing comes unconnected, no DRC type grows and the board score rises.
    A tail the reroute left on a neighbour is cut off first, and a reroute that
    still leaves a stub, a loop or a spare via on a net is put back.
-   Then check_current reads it: a net moved across a pour can cut it too narrow
-   for its declared current, and DRC says nothing. A new error there, or a worse
-   one, puts the reroute back. A net whose current can't be read in 300 s is
-   named in `current_not_judged`.
+   When the search is over, check_current reads the board once: a net moved
+   across a pour can cut it too narrow for its declared current, and DRC says
+   nothing. If a net has a new or worse error there, the run finds the reroute
+   that caused it, undoes it with every one kept after it, and searches on
+   while there is time. A net whose current can't be read in 300 s is named in
+   `current_not_judged`.
 5. When the only way found cuts a pad off one of its thermal spokes, DRC
    refuses it. The search then runs again with that pad's spokes kept clear, up
    to three times. Only that pad's: with every pad's spokes kept, a crowded
