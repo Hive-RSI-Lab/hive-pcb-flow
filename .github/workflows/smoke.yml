@@ -2,7 +2,8 @@ name: smoke
 # bin/hwde test-smoke: whole flows on a live KiCad, which ci.yml's per-PR suite leaves out.
 # Every PR, about 10 min here, and daily for what changes without a PR (the tool pins'
 # downloads, the runner). A scheduled failure opens an issue, or adds to the open one:
-# nobody reads a scheduled run's result otherwise (#769).
+# nobody reads a scheduled run's result otherwise (#769). hdi_maze's two live mazes, over an
+# hour together, run daily or by hand (the maze job), not on a PR.
 on:
   schedule:
     - cron: "17 6 * * *"
@@ -27,7 +28,11 @@ jobs:
       - uses: ./.github/actions/hwde-tools
       - name: the smoke tests (bin/hwde test-smoke)
         shell: bash
-        run: bin/hwde test-smoke -rfEXs 2>&1 | tee "$RUNNER_TEMP/smoke.log"
+        run: |
+          bin/hwde test-smoke -rfEXs \
+            --deselect=tests/test_hdi_maze.py::test_live_wlcsp49_maze_stops_at_2_of_49 \
+            --deselect=tests/test_hdi_maze.py::test_live_fbga153_maze_stops_at_37_of_153 \
+            2>&1 | tee "$RUNNER_TEMP/smoke.log"
         env:
           GIT_AUTHOR_NAME: ci
           GIT_AUTHOR_EMAIL: ci@localhost
@@ -42,3 +47,32 @@ jobs:
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           OPEN_ISSUE: ${{ github.event_name == 'schedule' && '1' || '0' }}
         run: .github/report-failure.sh smoke "$RUNNER_TEMP/smoke.log"
+  maze:
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        maze:
+          - test_live_wlcsp49_maze_stops_at_2_of_49
+          - test_live_fbga153_maze_stops_at_37_of_153
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      HIVE_TOOLS: ${{ github.workspace }}/../tools
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hwde-tools
+      - name: one maze (bin/hwde test-smoke)
+        shell: bash
+        run: bin/hwde test-smoke -rfEXs "tests/test_hdi_maze.py::${{ matrix.maze }}" 2>&1 | tee "$RUNNER_TEMP/maze.log"
+      - name: name the failing test, and open an issue for a scheduled run
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          OPEN_ISSUE: ${{ github.event_name == 'schedule' && '1' || '0' }}
+        run: .github/report-failure.sh "smoke ${{ matrix.maze }}" "$RUNNER_TEMP/maze.log"

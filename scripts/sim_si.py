@@ -727,7 +727,8 @@ def available(engine="auto") -> str | None:
     need = ["xyce"] if engine == "xyce" else ["ngspice"] + (["xyce"] if engine == "both" else [])
     for t in need:
         if solvers.tool_path(t) is None:
-            return f"{t} not found (no IIC-OSIC-TOOLS tree)"
+            return f"{t} not found (no IIC-OSIC-TOOLS tree" + (
+                ", and none on PATH)" if t == "ngspice" else ")")
     return None
 
 

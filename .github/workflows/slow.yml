@@ -3,7 +3,7 @@ name: slow
 # SLOW). Daily, in parts side by side: with nothing running them, a PR that changed what they
 # expect left them red on main until somebody happened to run them (#1290, #1921, #2445,
 # #2506). A scheduled failure opens an issue, or adds to the open one. A PR runs them only when
-# it changes this job.
+# it changes this job or the tools it runs on.
 on:
   schedule:
     - cron: "43 8 * * *"
@@ -11,6 +11,7 @@ on:
     paths:
       - .github/workflows/slow.yml
       - .github/report-failure.sh
+      - .github/actions/hwde-tools/**
   workflow_dispatch:
 concurrency:
   group: slow-${{ github.ref }}

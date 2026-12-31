@@ -179,10 +179,15 @@ def own_build(tool: str, root: Path | None = None) -> Path | None:
 
 
 def tool_path(tool: str, root: Path | None = None) -> Path | None:
+    """The program, or None. With no tree at all, the ngspice on PATH (a distribution's
+    package) stands in: it is the one tool here that a machine often has by itself."""
     own = own_build(tool, root)
     if own:
         return own / OWN[tool][2][0]
     t = root or toolchain_root()
+    if t is None and tool == "ngspice":
+        exe = shutil.which(tool)
+        return Path(exe) if exe else None
     if t is None or tool not in TOOLS:
         return None
     p = t / TOOLS[tool][0]
@@ -192,7 +197,8 @@ def tool_path(tool: str, root: Path | None = None) -> Path | None:
 def command(tool: str, args: list[str], root: Path | None = None) -> tuple[list[str], dict]:
     """argv and environment that run `tool args` through the image's loader (an
     own_build() of openEMS too, its own libraries first), or through Palace's
-    own_build() wrapper."""
+    own_build() wrapper. With no tree, the ngspice on PATH runs as it is, with its
+    own init file and code models."""
     own = own_build(tool, root)
     if own and tool == "palace":
         env = {k: v for k, v in os.environ.items() if not k.startswith(("OMPI_MCA_", "PRTE_MCA_", "OPAL_"))}
@@ -201,7 +207,10 @@ def command(tool: str, args: list[str], root: Path | None = None) -> tuple[list[
         return [str(own / OWN_WRAPPER), "--exec", str(own / OWN_PALACE), *args], env
     t = root or toolchain_root()
     if t is None:
-        raise SolverError("no IIC-OSIC-TOOLS tree (set HWDE_EDA_TOOLCHAIN)")
+        exe = tool_path(tool)
+        if exe is None:
+            raise SolverError("no IIC-OSIC-TOOLS tree (set HWDE_EDA_TOOLCHAIN)")
+        return [str(exe), *args], dict(os.environ)
     exe = tool_path(tool, root) if own else tool_path(tool, t)
     if exe is None:
         raise SolverError(f"{tool} not in {t}")
@@ -430,6 +439,6 @@ def version(tool: str, root: Path | None = None) -> str | None:
 def probe(root: Path | None = None) -> dict:
     t = root or toolchain_root()
     return {"toolchain": str(t) if t else None, "fronts": fronts(),
-            "tools": {k: {"kind": KIND[k], "version": version(k, root) if t else None}
+            "tools": {k: {"kind": KIND[k], "version": version(k, root)}
                       for k in TOOLS},
             "codemodels": [p.name for p in codemodels(t)] if t else []}

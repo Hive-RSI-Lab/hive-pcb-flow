@@ -11,6 +11,9 @@ binary through the image's own loader. Nothing is installed, with two exceptions
 - openEMS 0.37.0 and its nf2ff (`OPENEMS_VER`), in `~/tools/versions/openems/0.37.0/root`
   (`bin/` and `lib/`). It runs on the tree's loader, hdf5, vtk and boost.
 
+With no tree on the machine, ngspice is the one on `PATH`, if there is one (Ubuntu's
+`ngspice` package, say), run with its own init file. The other solvers are missing then.
+
 `HIVE_TOOL_PALACE` and `HIVE_TOOL_OPENEMS` pick another: `image` is the tree's, a
 folder is that build. A tree named in `HWDE_EDA_TOOLCHAIN` brings its own.
 
