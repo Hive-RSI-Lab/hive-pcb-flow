@@ -45,10 +45,12 @@ rows:
     err: -0.80325
     blind: 68.238
     cause: >-
-      Not known. The plot fits a loop of 2.6 nH where the package gives 0.5,
-      and it stays at 33 to 62 V until 12 ns, long after the block's
-      spike is over. Either the test board or a slow turn-on of the part
-      would do that, and the sheet doesn't describe the board.
+      Most likely TI's test setup, not proven: the sheet doesn't describe it.
+      It isn't a slow breakdown, because the sheet's -8 kV strike runs
+      through the forward diode and peaks as high (-177 V). It isn't the
+      loop's inductance alone: 2.6 nH gives the peak, but not the 33 to
+      62 V the plot holds until 12 ns. TI's ESD451, another part in the
+      same packages, shows the same peak and the same slow part.
     meas: 176
     read: 1
     defn: >-
