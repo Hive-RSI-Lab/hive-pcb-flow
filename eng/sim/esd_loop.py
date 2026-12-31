@@ -30,6 +30,8 @@ import copy
 import re
 import sys
 
+from eng.sim import esd_tlp
+
 # nH, typical series inductance of one junction in its package. All but the
 # last are Infineon's own rows: ESD112-B1 data sheet table 2-3 (0201 TSSLP-2,
 # 0402 TSLP-2) and BAR64 data sheet p1 (SC79, which is SOD-523, SOT323,
@@ -91,12 +93,14 @@ def with_loop(case: dict, henries: float) -> dict:
 
 def table(solver=None) -> list[dict]:
     """Per case and row: measured (None if not read yet), and [without,
-    with] the rule for the prediction and its error."""
+    with] the rule for the prediction and its error. The sheet's pulse curve
+    (eng.sim.esd_tlp, a later rule) is left out of both."""
     from eng.sim import measured
     out = []
     for c in measured.load_cases():
         if not any(r["kind"] == "v_esd_peak" for r in c["rows"]):
             continue
+        c = esd_tlp.without_curve(c)
         cid, pkg = c["id"], c["spec"]["clamps"][0]["package"]
         nh = loop_l(pkg)
         got = [measured.predict(with_loop(c, x), solver) for x in (1e-9, nh)]

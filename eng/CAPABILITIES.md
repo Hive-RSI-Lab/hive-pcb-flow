@@ -62,6 +62,7 @@ fixes or generalises the tools the run used.
 | `eng/sim/blocks/stage` | analog | a linear R, C, L and op-amp network, driven and read at nodes | test_sim_blocks_ngspice.py | Stage testbench: an op-amp stage or passive filter, small signal. |
 | `eng/sim/deck` | analog, power, safety | rendering a solver input from a template and a parameter point | test_sim_deck_post.py | SPICE deck text: numbers, parameters, temperature, the measure check. |
 | `eng/sim/esd_loop` | safety | validation of a numerical model against measured plots | **none** | Does the diode's package set the first peak of an ESD strike? |
+| `eng/sim/esd_tlp` | safety | validation of a numerical model against measured plots | **none** | Does the diode's own pulse curve set its voltage 30 ns into an ESD strike? |
 | `eng/sim/lag` | power | validation of a numerical model against measured plots | **none** | What a measured buck's loop lags by, beyond the simulated one. |
 | `eng/sim/measured` | - (inferred) | validation of a numerical model against published measurements | test_sim_measured.py | The simulator against circuits somebody really measured. |
 | `eng/sim/models` | analog, power, safety | resolving a named artefact via a pinned index to a verified copy | test_sim_models.py | Vendor simulation models: an index, a fetch, a cache, a safety check. |
@@ -222,6 +223,7 @@ shared engine; a family of one is a parent with a single case.
 - **full-wave field solution (FDTD / FEM)** (5): `lib/emantenna`, `lib/emboard`, `lib/empalace`, `lib/emsolve`, `lib/emvia`
 - **requirement completeness lint** (4): `check_requirements`, `constraints_lint`, `netlist_audit`, `sim_due`
 - **transmission line stub resonance (quarter wave)** (4): `check_via_stubs`, `lib/pairvia`, `lib/singlevia`, `lib/viastub`
+- **validation of a numerical model against measured plots** (4): `eng/sim/esd_loop`, `eng/sim/esd_tlp`, `eng/sim/lag`, `eng/sim/ripple_l`
 - **3D solid intersection** (3): `check_body_clash`, `check_mating`, `check_model_fit`
 - **cross-artifact consistency (one fact, many files)** (3): `check_bom_sync`, `check_brief`, `check_fp_attr`
 - **impedance matching network (Smith chart / ABCD)** (3): `check_rf_match`, `lib/rfmatch`, `rf_synth`
@@ -231,7 +233,6 @@ shared engine; a family of one is a parent with a single case.
 - **stress vs rating derating (each pin, each part)** (3): `abs_max_batch`, `check_ratings`, `lib/diode_vr`
 - **surge and ESD current paths (clamp first, shortest return)** (3): `check_esd`, `check_surge`, `lib/surgelib`
 - **target impedance of a power distribution network** (3): `check_pdn`, `check_pdn_z`, `lib/pdnlib`
-- **validation of a numerical model against measured plots** (3): `eng/sim/esd_loop`, `eng/sim/lag`, `eng/sim/ripple_l`
 - **capacitance vs DC bias of class-II dielectrics** (2): `lib/mlcc`, `mlcc_dcbias`
 - **circuit simulation (SPICE) of a power-entry transient** (2): `lib/pdsource`, `sim_inrush`
 - **copper connectivity graph** (2): `lib/copperpath`, `lib/netconn`
@@ -346,4 +347,4 @@ None.
 
 ## No test names them
 
-`eng/sim/esd_loop`, `eng/sim/lag`, `eng/sim/ripple_l`, `eng/sim/switched`
+`eng/sim/esd_loop`, `eng/sim/esd_tlp`, `eng/sim/lag`, `eng/sim/ripple_l`, `eng/sim/switched`

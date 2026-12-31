@@ -1,0 +1,67 @@
+id: tpd1e10b06-esd
+block: protect
+title: "TPD1E10B06 clamping an 8 kV contact strike"
+doc: "TI SLLSEB1G"
+url: https://www.ti.com/lit/ds/symlink/tpd1e10b06.pdf
+schematic: "none printed; the part alone on a test board"
+plot: "p6 Fig 5-1"
+qualifies: >-
+  Data sheet: an oscilloscope capture of the voltage across the part under an
+  IEC 61000-4-2 contact discharge of +8 kV.
+group: hold
+spec:
+  line: line
+  protected: {node: line, vmax: 100}
+  clamps:
+    - {ref: D1, nodes: [line, gnd], package: DFN-0402, test_board: true, bidir: true, vbr_min: 6, it: 1e-3, vc: 14, ipp: 5, ipp_wave: "8/20", cj: 12e-12, vrwm: 5.5, tlp: [12.97, 16.1]}
+  esd: {kv: 8}
+  surge: null
+  v_work: 5.0
+  temps: [25]
+notes:
+  - >-
+    The table gives clamp voltages as maxima only, so the block's own clamp
+    pair is one: 14 V at 5 A. No breakdown maximum is given, so the block
+    takes 1.05 times the minimum.
+  - >-
+    "tlp" is the sheet's 100 ns pulse curve (p6 Fig 5-3) at 8 A and 16 A,
+    digitised at 330 dpi. The curve doesn't snap back.
+  - >-
+    The part comes in 0402 and SOD-523 and the sheet doesn't say which the
+    plot shows. 0402 is taken, the first it lists.
+  - >-
+    Picked as the first two of a list fixed in the commit of the rule
+    (eng/sim/esd_tlp.py), before the sheet was opened beyond its captions.
+  - >-
+    The rule was committed first, the spec, reading rule and predictions
+    second and the readings third. The plot was read by someone who had not
+    been told the predictions.
+  - >-
+    With the pulse curve instead, predicted in the same commit: 15.9 V at 30 ns
+    and 53.3 V for the first peak.
+  - >-
+    The trace rings from 12.6 to 18.5 V around 30 ns and is in a trough at
+    30 ns itself, 13.1 V. The reading is the middle of that ringing.
+rows:
+  - key: v_peak
+    kind: v_esd_peak
+    metric: esd_vline_max
+    err: -0.33838
+    blind: 64.441
+    meas: 80.5
+    read: 0.7
+    defn: >-
+      the highest voltage of the trace's first spike, from the 0 V baseline, V
+  - key: v_30ns
+    kind: v_clamp
+    metric: esd_vline_30
+    err: 0.046193
+    blind: 31.134
+    cause: >-
+      The clamp pair: the table gives only maxima, 14 V at 5 A, and the block
+      carried that line on to 16 A. The sheet's pulse curve gives 15.9 V.
+    meas: 15.2
+    read: 1.0
+    defn: >-
+      the trace's voltage 30 ns after its first edge passes a tenth of the
+      first spike, taken through the middle of any ringing, V
