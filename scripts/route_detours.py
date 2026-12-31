@@ -101,7 +101,8 @@ PATIENCE = 20                   # rounds a box goes on without a better one
 LATE = "out of time"
 SHUT = "copper that has to stay shuts its short way"
 THIN = "too little copper for the current: "
-CURRENT_S = 120.0               # for one check_current run (its own cap is 600)
+CURRENT_S = 300.0               # for one check_current run (its own cap is 600)
+HOLDS = 3                       # searches of one net, more pads held each time
 SPARE = "it has a loop, a stub or a test via (--free-net moves it anyway)"
 RANK = {None: 0, "warning": 1, "error": 2}
 
@@ -329,11 +330,12 @@ def _track_mm(ops) -> float:
 
 def attempt(bg, rules, layers, net: str, margin: float, grid: float,
             fixed, q: dict, deadline: float,
-            mates=()) -> dict | None:
+            mates=(), spokes=()) -> dict | None:
     """One box: {ops, grades, gain} with the net joined and nothing crossing,
     or None. `grades` is each rerouted net's check_detours severity. `mates`
     are other long nets: one with a pad in the box is searched from the start
-    too, and its copper may move anywhere (None when there is no such net)."""
+    too, and its copper may move anywhere (None when there is no such net).
+    `spokes`: route_spot's, the pads no track may starve."""
     pads = [p.copper_center for p in bg.pads_of(net=net)]
     if not pads:
         return None
@@ -348,7 +350,7 @@ def attempt(bg, rules, layers, net: str, margin: float, grid: float,
     window = box(*unary_union([region, *own]).bounds).buffer(
         1.0, join_style="mitre")
     sp = route_spot.Spot(bg, rules, window.bounds, layers, grid, free, {},
-                         log=lambda s: None, same=True)
+                         log=lambda s: None, same=True, spokes=spokes)
     conf = sp.solve(sorted(nets, key=lambda n: (n != net, n)), ROUNDS, deadline,
                     patience=PATIENCE)
     got = _settle(sp, bg, free, net, conf, q, deadline)
@@ -443,7 +445,7 @@ def strip_ops(sp, bg, stay: dict) -> list[dict]:
 
 
 def open_way(bg, rules, layers, net: str, push: float, grid: float,
-             fixed) -> list[dict]:
+             fixed, spokes=()) -> list[dict]:
     """The net's way when every track that may move yields, at `push` for each
     one crossed: its ops, or [] when the copper that stays leaves none."""
     pads = [p.copper_center for p in bg.pads_of(net=net)]
@@ -454,7 +456,7 @@ def open_way(bg, rules, layers, net: str, push: float, grid: float,
     loose = {it.uuid for it in [*bg._tracks, *bg._vias] if not it.locked
              and (it.net == net or it.net not in fixed)}
     sp = route_spot.Spot(bg, rules, window.bounds, layers, grid, loose, {},
-                         log=lambda s: None, same=True)
+                         log=lambda s: None, same=True, spokes=spokes)
     sp.route(net, push)
     return [] if net in sp.failed else sp.ops[net]
 
@@ -470,7 +472,7 @@ def shut(bg, rules, layers, net: str, grid: float, fixed, q: dict) -> bool:
 
 
 def squeeze(bg, rules, layers, net: str, push: float, grid: float, fixed,
-            q: dict, deadline: float, found=()) -> dict | None:
+            q: dict, deadline: float, found=(), spokes=()) -> dict | None:
     """As `attempt`, for a crowd with no room to lay a whole track again: find
     the net's way as if every movable track would yield, then move only the
     pieces of its neighbours beside that way. A neighbour that can't be laid
@@ -479,7 +481,7 @@ def squeeze(bg, rules, layers, net: str, push: float, grid: float, fixed,
     walls = set(fixed)
     own = sum(t.length for t in bg.tracks_of(net=net) if not t.locked)
     for _ in range(FREEZES):
-        way = open_way(bg, rules, layers, net, push, GRIDS[0], walls)
+        way = open_way(bg, rules, layers, net, push, GRIDS[0], walls, spokes)
         if not way or _track_mm(way) >= own:
             return best
         strip = unary_union([
@@ -489,7 +491,8 @@ def squeeze(bg, rules, layers, net: str, push: float, grid: float, fixed,
         for _ in range(STAGES):
             part, free, stay = cut(bg, strip, net, walls, 2 * grid)
             sp = route_spot.Spot(part, rules, strip.buffer(.5).bounds, layers,
-                                 grid, free, {}, log=lambda s: None, same=True)
+                                 grid, free, {}, log=lambda s: None, same=True,
+                                 spokes=spokes)
             conf = sp.solve([net], STAGE_ROUNDS, deadline, push, even=True)
             if time.monotonic() > deadline or not conf and not sp.failed:
                 break
@@ -530,25 +533,27 @@ _JOB: tuple = ()                # one net's search, read by the forked workers
 
 def _one(spec: tuple) -> dict | str | None:
     size, mates = spec
-    bg, rules, layers, net, grid, fixed, q, deadline, was = _JOB
+    bg, rules, layers, net, grid, fixed, q, deadline, was, spokes = _JOB
     end = min(deadline, time.monotonic() + TRY_S)
     if time.monotonic() >= deadline:
         got = None
     elif mates is None:
         got = squeeze(bg, rules, layers, net, size, grid, fixed, q, end,
-                      was)
+                      was, spokes)
     else:
-        got = attempt(bg, rules, layers, net, size, grid, fixed, q, end, mates)
+        got = attempt(bg, rules, layers, net, size, grid, fixed, q, end, mates,
+                      spokes)
     return got or (LATE if time.monotonic() > end else None)
 
 
 def tries(bg, rules, layers, net, grid, fixed, q, found, deadline,
-          jobs: int = 1, strips: bool = False) -> tuple[list[dict], str]:
+          jobs: int = 1, strips: bool = False,
+          spokes=()) -> tuple[list[dict], str]:
     """The tries worth a DRC, best first, and why there is none. `strips`:
-    squeeze through, in place of the boxes."""
+    squeeze through, in place of the boxes. `spokes`: as `attempt`."""
     global _JOB
     was = {n: v["severity"] for n, v in found.items()}
-    _JOB = (bg, rules, layers, net, grid, fixed, q, deadline, was)
+    _JOB = (bg, rules, layers, net, grid, fixed, q, deadline, was, spokes)
     others = tuple(n for n in sorted(found) if n != net and n not in fixed)
     specs = [(m, mates) for m in MARGINS
              for mates in ((others, ()) if others else ((),))]
@@ -687,9 +692,11 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
     amps = None
     # read once: a search never adds any
     spare = {n for n in q if n not in free and spare_mm(bg, n) > SPARE_MM}
+    from part_repair import layer_names, starved_pads  # as route_improve
     backup = staged.with_name("predetour_" + staged.name)
     left: dict[str, dict] = {}
     closed: set[tuple] = set()
+    held: set[tuple] = set()    # (ref, pad, layer) a try left short of spokes
 
     def judge(net: str, t: dict, row: dict) -> str | None:
         """Read a try on the staged board. None: it is kept."""
@@ -706,6 +713,8 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
                 if n:
                     bg2, q2, after = read(swept)
             reason = why_not(net, now, after)
+            held.update(p[:3] for p in starved_pads(
+                now["drc"], after["drc"], layer_names(bg2)) if p[2])
             if reason is None:          # the slow check only for a keeper
                 amps = amps or first()
                 facts["current_not_judged"] = amps[1]
@@ -746,20 +755,29 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
         if (net, grid) in closed:
             left.setdefault(net, {**row, "reason": SHUT})
             return False
-        try:
-            found, reason = tries(bg, rules, on, net, grid, fixed, q,
-                                  now["found"], t0 + seconds, jobs, strips)
-        except (CheckError, OSError, MemoryError, BrokenProcessPool,
-                subprocess.SubprocessError) as exc:
-            # the search couldn't run (no C compiler, out of memory): the
-            # board is as it was, and route_improve's rounds still can
-            found, reason = [], f"{type(exc).__name__}: {exc}"[:200]
         shutil.copy2(staged, backup)
-        for t in found:
-            reason = judge(net, t, row)
-            if reason is None:
-                return True
-            shutil.copy2(backup, staged)
+        said = None
+        for _ in range(HOLDS):
+            hold = frozenset(held)
+            try:
+                found, reason = tries(bg, rules, on, net, grid, fixed, q,
+                                      now["found"], t0 + seconds, jobs, strips,
+                                      hold)
+            except (CheckError, OSError, MemoryError, BrokenProcessPool,
+                    subprocess.SubprocessError) as exc:
+                # the search couldn't run (no C compiler, out of memory): the
+                # board is as it was, and route_improve's rounds still can
+                found, reason = [], f"{type(exc).__name__}: {exc}"[:200]
+            for t in found:
+                reason = said = judge(net, t, row)
+                if reason is None:
+                    return True
+                shutil.copy2(backup, staged)
+            # a pad KiCad found starved keeps its spokes in the next search
+            if held == hold or time.monotonic() - t0 > seconds:
+                break
+        if said:
+            reason, found = said, [None]
         # what KiCad or a check said of a try beats "no box found ..."
         if net in left and not found and left[net].get("judged"):
             reason = left[net]["reason"]

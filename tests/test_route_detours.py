@@ -307,6 +307,33 @@ def test_a_reroute_kicad_faults_is_put_back(tmp_path, monkeypatch):
     assert pcb.read_bytes() == before
 
 
+@needs_cc
+@pytest.mark.parametrize("mended", [True, False])
+def test_a_pad_a_reroute_starves_keeps_its_spokes_in_the_next_search(
+        tmp_path, monkeypatch, mended):
+    """C334 on the switch board: LED5_1's short way took one of its ground
+    pad's two spokes. Searched again with the pad named, it went round."""
+    bad = {"counts": {"total": 1}, "violations": [{
+        "source": "drc", "check": "starved_thermal", "severity": "error",
+        "net": "GND", "msg": "Thermal relief connection to zone incomplete "
+        "(layer F.Cu; zone min spoke count 2; actual 1)", "items": [
+            {"msg": "Zone [GND] on F.Cu, priority 0", "uuid": _id(90)},
+            {"msg": "Pad 2 [GND] of C334 on F.Cu", "uuid": _id(91)}]}]}
+    asked, tries = [], rd.tries
+    monkeypatch.setattr(rd, "tries", lambda *a: asked.append(a[-1])
+                        or tuple(x[:1] if isinstance(x, list) else x
+                                 for x in tries(*a)))
+    f = _clear(monkeypatch, _blocked(tmp_path),
+               drcs=[CLEAN] + [bad] * (1 if mended else 99))
+    assert asked[:2] == [set(), {("C334", "2", "F.Cu")}]
+    if mended:
+        assert [r["net"] for r in f["cleared"]] == ["SIG"]
+        assert len(asked) == 2
+    else:               # the same pad again: no third search of that kind
+        assert "starved_thermal" in f["left"][0]["reason"]
+        assert len(asked) == 5          # one more, then the 3 other kinds
+
+
 RAIL = {"power": [{"net": "OTH", "current_a": 1.0}]}
 
 
@@ -543,7 +570,7 @@ def test_a_neighbour_the_strip_spoils_is_a_wall_the_next_time(
     walls, way, settle = [], rd.open_way, rd._settle
 
     def open_way(*a):
-        walls.append(set(a[-1]))
+        walls.append(set(a[6]))
         return way(*a)
 
     def spoiled(*a):

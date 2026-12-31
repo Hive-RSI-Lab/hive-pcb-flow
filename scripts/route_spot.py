@@ -68,10 +68,12 @@ def ptr(a):
 
 class Spot:
     def __init__(self, bg, rules, window, layers, grid, movable, opens,
-                 wall_nets=(), via_cost_mm=1.5, log=print, same=False):
+                 wall_nets=(), via_cost_mm=1.5, log=print, same=False,
+                 spokes=()):
         """`same`: a net is laid at the width most of its movable track has
         and at its largest movable via. Else at the narrowest and the via
-        floor, which gets more of them through."""
+        floor, which gets more of them through. `spokes`: the (ref, pad
+        number, layer) whose thermal spokes no route may cut."""
         self.lib = load_c()
         self.rules, self.g, self.log = rules, grid, log
         self.win, self.layers = window, layers
@@ -85,7 +87,7 @@ class Spot:
         self.bg2._tracks = [t for t in bg._tracks if t.uuid not in movable]
         self.bg2._vias = [v for v in bg._vias if v.uuid not in movable]
         self.bg2._union_cache = {}
-        self.obs = rf.Obstacles(self.bg2)
+        self.obs = rf.Obstacles(self.bg2, spokes=spokes)
         self.obs.cells = {}
         self.obs.wall_nets |= set(wall_nets)
         self.items = {}                     # net -> its movable Items now

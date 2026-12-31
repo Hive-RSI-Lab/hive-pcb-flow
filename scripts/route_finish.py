@@ -720,11 +720,12 @@ class Item:
 class Obstacles:
     """The board's copper and holes, indexed for windowed rasterising.
     spokes=True: spokes_near() also gives the thermal spokes a route must
-    leave (#1140); off, it gives none, as before. links=True (the default):
+    leave (#1140); a set of (ref, pad number, layer): those pads' alone; off,
+    it gives none, as before. links=True (the default):
     it also gives the bands where a pour alone joins a via or pad to the
     rest of its net (pour_links, #1311)."""
 
-    def __init__(self, bg: geom.BoardGeom, *, spokes: bool = False,
+    def __init__(self, bg: geom.BoardGeom, *, spokes=False,
                  links: bool = True):
         self.bg = bg
         self.spokes = spokes
@@ -813,7 +814,10 @@ class Obstacles:
 
     def _thermal_index(self):
         if self._spoke_pads is None:
-            self._spoke_pads = thermal_pads(self.bg)
+            self._spoke_pads = [
+                t for t in thermal_pads(self.bg)
+                if isinstance(self.spokes, bool)
+                or (t[0].ref, t[0].number, t[2]) in self.spokes]
             self._spoke_tree = STRtree([
                 box(*p.poly.buffer(gap + mt + sw).bounds)
                 for p, _, _, gap, sw, mt in self._spoke_pads]) \
