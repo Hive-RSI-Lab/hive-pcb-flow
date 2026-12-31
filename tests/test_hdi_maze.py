@@ -355,9 +355,16 @@ def test_a_loose_end_counts_only_when_the_maze_drew_it():
     assert _own_ends(payload, '(segment (uuid "a-1"))') == ["maze"]
 
 
-def test_platforms_workflow_deselects_tests_that_exist():
+@pytest.mark.parametrize("flow", ["platforms.yml", "smoke.yml"])
+def test_a_workflow_deselects_tests_that_exist(flow):
     """A renamed maze left platforms.yml skipping the old name, so its jobs ran
     the live maze and failed."""
-    text = (REPO / ".github" / "workflows" / "platforms.yml").read_text(encoding="utf-8")
+    text = (REPO / ".github" / "workflows" / flow).read_text(encoding="utf-8")
     skipped = re.findall(r"--deselect=tests/test_hdi_maze\.py::(\w+)", text)
     assert skipped and all(name in globals() for name in skipped), skipped
+
+
+def test_the_daily_smoke_run_has_every_maze_its_main_job_leaves_out():
+    text = (REPO / ".github" / "workflows" / "smoke.yml").read_text(encoding="utf-8")
+    skipped = re.findall(r"--deselect=tests/test_hdi_maze\.py::(\w+)", text)
+    assert skipped and sorted(re.findall(r"^ +- (test_\w+)$", text, re.M)) == sorted(skipped)

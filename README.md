@@ -58,7 +58,9 @@ pcb-flow stands on other people's open-source tools: [KiCad](https://www.kicad.o
   or `scripts/lib/solvers.py`. A test past its limit (15 min, 45 in `em`) fails
   by name. `bin/pcb-flow test-smoke` runs the
   `smoke` tests, whole flows on a live KiCad; CI runs them on every PR and
-  daily (`.github/workflows/smoke.yml`), and a failed daily run opens an issue. The test keeps its scratch
+  daily (`.github/workflows/smoke.yml`), and a failed daily run opens an issue. `test_hdi_maze`'s two
+  live mazes, over an hour together, run in the daily one only, so run them by hand on a change to
+  `scripts/route_finish.py` or the router it uses. The test keeps its scratch
   files on `/dev/shm` when it has room and nothing in it fsyncs
   (`HWDE_NO_FSYNC`), because on a loaded disk the suite's file writes, not
   its CPU, set its time; it prints its time and its slowest 15 tests at

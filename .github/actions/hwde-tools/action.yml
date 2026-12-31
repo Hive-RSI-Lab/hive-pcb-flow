@@ -73,6 +73,7 @@ runs:
         grep -q "^export HWDE_FREEROUTING_JAR=" "$RUNNER_TEMP/env.sh"
         grep -q "^export KICAD_SYMBOL_DIR=" "$RUNNER_TEMP/env.sh"
         grep -q "^export HWDE_KRT_DIR=" "$RUNNER_TEMP/env.sh"
-        command -v ngspice xprop
+        command -v ngspice
+        command -v xprop
         . "$RUNNER_TEMP/env.sh"
         "$HWDE_KICAD_CLI" version | grep -x "$KICAD_VERSION"
