@@ -14,8 +14,9 @@ decided one: nine, whether to keep a factor on the output capacitors ("The 77 %"
 below), one, whether a buck takes its chip's own slope ramp ("Buck phase margin"), five,
 whether an LDO takes a loop speed read off its sheet ("LDO load step on five small parts"), two more,
 whether it takes one from its sheet's loop plot ("LDO loop speed from the sheet's own loop plot"), two,
-whether a fast buck does ("Two fast bucks"), and two, whether a report uses the block's D-CAP2 loop
-("A D-CAP2 buck").
+whether a fast buck does ("Two fast bucks"), two, whether a report uses the block's D-CAP2 loop
+("A D-CAP2 buck"), and two, whether an ESD clamp takes its loop from its package ("ESD: the first
+peak and the value at 30 ns").
 
 ## How much margin to keep
 
