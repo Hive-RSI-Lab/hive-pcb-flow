@@ -151,6 +151,9 @@ rules as routing constraints; cite the record id when you apply one.
    those few on their own.
    On a dense board pass `--tries 3`: it keeps the best of three
    differently ordered routes by DRC (facts graded, variance).
+   `--second-jar <freerouting-2.6.0.jar>` routes the board again with
+   another Freerouting when nets stay unrouted, and keeps the better board
+   (facts second_try). It roughly doubles the time or more.
    Anything left unconnected after that: `scripts/route_finish.py --pcb
    <board>` again (it routes from the current DRC; `--nets` to aim it,
    `--dry-run` to see the plan). It reports each connection it could not
