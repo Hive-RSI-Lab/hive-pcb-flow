@@ -703,7 +703,7 @@ def tie_parts(bg, c: dict) -> list[tuple]:
     with the nets that may touch it: those with a pad of the footprint within
     geom.NET_TIE_REACH_MM. DRC lets a net tie's nets cross its copper anywhere,
     but a sense trace run along a shunt bar joins it all the way and reads
-    nothing (check_net_tie's net_tie_crossed)."""
+    nothing (check_tie_path's net_tie_crossed)."""
     parts = [(c["shape"], frozenset())]
     for net in sorted(c["nets"]):
         near = shapely.union_all([

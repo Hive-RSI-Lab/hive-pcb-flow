@@ -1,7 +1,6 @@
 # Seeded faults for check_net_tie: a net-tie footprint whose bridge KRT's
 # writer moved to silkscreen, which KiCad's DRC can't see (#1008); copper a
-# footprint draws with no net, and a net tie's slot the fab can close (#1645);
-# a tied net's track that runs along inside its tie's copper.
+# footprint draws with no net, and a net tie's slot the fab can close (#1645).
 mutants:
   net-tie-open:
     board: blinky2
@@ -42,18 +41,4 @@ mutants:
     expect:
       kind: net_tie_gap
       ref: L1
-      layer: F.Cu
-  net-tie-crossed:
-    board: blinky2
-    script: mutations/net_tie_crossed.py
-    check: check_net_tie
-    defect: >-
-      ROUTER fault: NT1, a 12 x 2 mm copper bar (net tie, /BOOT0 to GND), has
-      a /BOOT0 track along inside the bar to 2 mm from the GND pad, so the nets
-      join there and a sense trace would read almost none of the bar; DRC lets
-      every net of a tie touch the tie's copper
-    expect:
-      kind: net_tie_crossed
-      ref: NT1
-      net: /BOOT0
       layer: F.Cu

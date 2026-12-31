@@ -125,6 +125,7 @@ parents:   # stem -> general parent (law, method or engine), for tools that do n
   check_surge: surge and ESD current paths (clamp first, shortest return)
   check_testpoints: test and debug access (controllability/observability)
   check_thermal: heat conduction and spreading (thermal resistance network)
+  check_tie_path: four-terminal sensing (current path vs sense path)
   check_tombstone: solder surface tension balance on two-terminal parts
   check_transformer: winding polarity and connectivity
   check_usb_phy: interface standard electrical requirements

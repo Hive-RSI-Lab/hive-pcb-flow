@@ -150,6 +150,7 @@ fixes or generalises the tools the run used.
 | `check_surge` | safety (inferred) | surge and ESD current paths (clamp first, shortest return) | test_check_surge.py, test_check_surge_1634.py +5 | IEC 61000-4-5 surge and IEC 61000-4-4 EFT on declared cable ports (hive-hwde #492), and a braking motor's energy on its supply (#1634,... |
 | `check_testpoints` | manufacturing (inferred) | test and debug access (controllability/observability) | test_check_testpoints.py, test_constraints_consumer_keys.py +4 | test-point access and coverage for flying-probe and bed-of-nails (ICT) test, and the Tag-Connect keep-out (P8 verify; board only;... |
 | `check_thermal` | layout, thermal (inferred) | heat conduction and spreading (thermal resistance network) | test_bench_scorecard.py, test_checks_s5.py +19 | dissipation vs copper heatsink area (SPEC 6.3, P8). |
+| `check_tie_path` | layout (inferred) | four-terminal sensing (current path vs sense path) | test_check_tie_path.py, test_false_pass.py +2 | a net of a net tie stays off the tie's own copper past its pad (P8 verify suite). |
 | `check_tombstone` | manufacturing (inferred) | solder surface tension balance on two-terminal parts | test_tombstone.py | tombstone-prone small 2-pad chips (DFA-11; dfm family `tombstone`, hive-pcb-flow #328). |
 | `check_transformer` | power, safety | winding polarity and connectivity | test_check_transformer.py, test_constraints_consumer_keys.py +3 | a transformer's windings are wired as its drawing and the design's topology say: phasing, bridges, and the turns the wiring selects (P8... |
 | `check_usb_phy` | digital, signal-integrity | interface standard electrical requirements | test_check_usb_phy.py, test_design_intent.py +5 | a USB device's D+/D- carry what its own PHY wants, and a USB-C sink's CC pins see one 5.1 k Rd each (P8 verify suite). |
@@ -239,6 +240,7 @@ shared engine; a family of one is a parent with a single case.
 - **coupled transmission lines (odd/even mode)** (2): `check_diffpair`, `lib/coupledline`
 - **fabrication capability limits (minimum feature rules)** (2): `dfm_check`, `lib/castellation`
 - **first-order linear system (one time constant)** (2): `eng.calcs:antialias`, `eng.calcs:rc`
+- **four-terminal sensing (current path vs sense path)** (2): `check_kelvin`, `check_tie_path`
 - **heat conduction and spreading (finite volume)** (2): `lib/boardheat`, `lib/thermalfv`
 - **interface contract checking on a connection graph** (2): `eng/contracts`, `lib/pin_contracts`
 - **keep-out geometry rule on copper layers** (2): `check_antenna`, `check_keepout`
@@ -288,7 +290,6 @@ shared engine; a family of one is a parent with a single case.
 - **escape routing budget of a ball grid** (1): `lib/bgalib`
 - **Euler-Bernoulli beam bending** (1): `eng.calcs:cantilever`
 - **field solver availability and dispatch** (1): `sim_solve`
-- **four-terminal sensing (current path vs sense path)** (1): `check_kelvin`
 - **heat conduction and spreading (thermal resistance network)** (1): `check_thermal`
 - **input coupling RC settling against a DC-detect window (first-order step response)** (1): `check_amp_input`
 - **interface standard electrical requirements** (1): `check_usb_phy`

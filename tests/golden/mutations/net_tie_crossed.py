@@ -5,7 +5,7 @@ ROUTER fault: NT1, a 12 x 2 mm copper bar (a net tie: net_tie_pad_groups
 from its own pad to within 2 mm of the GND pad. The two nets join there and not
 at pad 1: on hc-power a sense trace did this to its shunt bar, so the amplifier
 read 6 % of the drop. DRC lets every net of a tie touch the tie's copper.
-Must be caught by check_net_tie (kind "net_tie_crossed", ref NT1, on F.Cu).
+Must be caught by check_tie_path (kind "net_tie_crossed", ref NT1, on F.Cu).
 """
 import sys
 from pathlib import Path

@@ -768,12 +768,13 @@ GOLDEN_WARNINGS = {
 # and check_keepout since #1608 (its constraints declare no keep-out),
 # and check_amp_input since #1612 (no audio amplifier on it),
 # and check_brief since #1706 (an import brings no requirements.md or notes),
-# and check_inductor_polarity (no chip on it needs its coil one way round).
+# and check_inductor_polarity (no chip on it needs its coil one way round),
+# and check_tie_path (no net tie on it).
 GOLDEN_NOTHING_TO_JUDGE = {
     "check_amp_input", "check_antenna", "check_backfeed", "check_brief", "check_calcs", "check_cap_load", "check_converter", "check_creepage", "check_ddr_timing",
     "check_diffpair", "check_dru_probe", "check_esd", "check_fw", "check_inductor_polarity", "check_isolation", "check_keepout", "check_kelvin",
     "check_length_groups", "check_net_tie", "check_pin_caps", "check_pinouts", "check_rail_budget", "check_rf_match", "check_stackup", "check_surge", "check_thermal",
-    "check_transformer", "check_usb_phy", "check_via_stubs",
+    "check_tie_path", "check_transformer", "check_usb_phy", "check_via_stubs",
 }
 
 
