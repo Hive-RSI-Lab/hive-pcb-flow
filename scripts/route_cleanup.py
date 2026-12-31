@@ -881,28 +881,44 @@ class PairRules:
         self.most = max((k[-1][3] for k in self.rows if k), default=0.0)
         self._items = {id(it.poly): it for it in items}
         self._pcb, self._parts, self._courts = pcb, None, {}
+        self._plans: dict = {}
 
     def need(self, route, net: str, geom_, layer: str, least: float) -> float:
         """The clearance the rules ask between `route` (a geom.Track) and the
         copper `geom_` of `net` on `layer`, where it is above `least`."""
         import route_critical as rc  # noqa: PLC0415 - heavy, lazy
-        it, ask = None, least
-        for kind in self.rows:
-            for mm, on, tree, most in reversed(kind):
+        it, ask = self._items.get(id(geom_)), least
+        for kind in self._asked(route, net, it, layer):
+            for mm, here, tree, most, holds in kind:
                 if most <= ask:
                     break
-                here = _layer_ok(on, layer)
-                if here is False:
-                    continue
-                if it is None:
-                    it = self._items.get(id(geom_)) \
-                        or _piece(net, layer, geom_)
-                holds = rc.dru_rule_holds(tree, route, it, self._scope)
+                if holds is None:
+                    it = it or _piece(net, layer, geom_)
+                    holds = rc.dru_rule_holds(tree, route, it, self._scope)
                 if holds is not False:
                     ask = max(ask, mm)
                 if holds and here:
                     break
         return ask
+
+    def _asked(self, route, net: str, it, layer: str) -> list:
+        """The rules to ask of a pair, last in the file first, as (mm, layer
+        fits, tree, largest mm so far, holds). `holds` is True where the two
+        nets and the kinds of item settle it, None where it takes the copper's
+        place too; a rule they rule out is left out. Kept per pair of nets: a
+        big board asks the same few rules millions of times."""
+        import route_critical as rc  # noqa: PLC0415 - heavy, lazy
+        it = it or _piece(net, layer, None)
+        key = (route.net, it.net, type(it), layer)
+        if key not in self._plans:
+            self._plans[key] = [
+                [(mm, here, tree, most, holds)
+                 for mm, on, tree, most in reversed(kind)
+                 if (here := _layer_ok(on, layer)) is not False
+                 and (holds := rc.dru_rule_holds(tree, route, it, _placeless))
+                 is not False]
+                for kind in self.rows]
+        return self._plans[key]
 
     def _named(self, sel: str) -> list:
         """[(courtyards, sure)] of the parts a footprint selector may name; a
@@ -940,6 +956,15 @@ class PairRules:
                                            fp.fpid if fp else None)
         if sel in ("A", "B"):
             return False
+        # kept on the item, which is asked about again for each piece near it
+        seen = item.__dict__.setdefault("_in_courts", {})
+        key = (self, fn, sel)
+        if key not in seen:
+            seen[key] = self._in_court(fn, sel, item)
+        return seen[key]
+
+    def _in_court(self, fn: str, sel: str, item):
+        """Whether an item meets a courtyard of the parts `sel` names."""
         if sel not in self._courts:
             self._courts[sel] = self._named(sel)
         out = False
@@ -950,6 +975,14 @@ class PairRules:
                         return True
                     out = None
         return out
+
+
+def _placeless(fn: str, sel: str, item) -> bool | None:
+    """PairRules._scope without the item's place or part: only what its kind
+    settles, else None (can't tell yet)."""
+    if fn == "member" and not isinstance(item, geom.Pad):
+        return False
+    return False if fn != "member" and sel in ("A", "B") else None
 
 
 def _layer_ok(rule_layer: str | None, layer: str) -> bool | None:

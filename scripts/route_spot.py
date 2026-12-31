@@ -68,10 +68,13 @@ def ptr(a):
 
 class Spot:
     def __init__(self, bg, rules, window, layers, grid, movable, opens,
-                 wall_nets=(), via_cost_mm=1.5, log=print, same=False):
-        """`same`: a net is laid at the width most of its movable track has
-        and at its largest movable via. Else at the narrowest and the via
-        floor, which gets more of them through."""
+                 wall_nets=(), via_cost_mm=1.5, log=print, same=False,
+                 spokes=()):
+        """`same`: a net is laid at the width most of its track has and at its
+        largest via, over all of the net: the piece that moves may be its
+        narrow one, or have no via. Else at its narrowest movable track and
+        the via floor, which gets more of them through. `spokes`: the (ref, pad
+        number, layer) whose thermal spokes no route may cut."""
         self.lib = load_c()
         self.rules, self.g, self.log = rules, grid, log
         self.win, self.layers = window, layers
@@ -85,7 +88,7 @@ class Spot:
         self.bg2._tracks = [t for t in bg._tracks if t.uuid not in movable]
         self.bg2._vias = [v for v in bg._vias if v.uuid not in movable]
         self.bg2._union_cache = {}
-        self.obs = rf.Obstacles(self.bg2)
+        self.obs = rf.Obstacles(self.bg2, spokes=spokes)
         self.obs.cells = {}
         self.obs.wall_nets |= set(wall_nets)
         self.items = {}                     # net -> its movable Items now
@@ -99,7 +102,7 @@ class Spot:
         self.widths, self.vias = {}, {}
         had = {}                            # net -> {width: mm of it}
         for t in bg._tracks:
-            if t.uuid in movable:
+            if t.uuid in movable or same and t.net in self.moved:
                 ws = had.setdefault(t.net, {})
                 ws[t.width] = ws.get(t.width, 0.0) + t.length
         for net, ws in had.items():
@@ -107,7 +110,7 @@ class Spot:
                 w for w in ws if 2 * sum(mm for x, mm in ws.items() if x >= w)
                 >= sum(ws.values())) if same else min(ws)
         for v in bg._vias if same else ():
-            if v.uuid in movable:
+            if v.net in self.moved:
                 self.vias[v.net] = tuple(map(max, (v.diameter, v.drill),
                                              self.via(v.net)))
         self.bg, self.opens = bg, opens
@@ -378,8 +381,16 @@ class Spot:
                         self.stamp(gr, one, 1.2 * gr.g, step, self.hist, k,
                                    self.ids)
 
-    def solve(self, nets, rounds, deadline):
-        todo, pres, best = list(nets), 0.6, None
+    def solve(self, nets, rounds, deadline, pres=0.6, patience=None,
+              even=False):
+        """`pres`: what crossing another route costs in the first round.
+        `patience`: give up after so many rounds without a better one, or
+        once the crossings spread as no search that ended well has: past 4
+        times the first round's from round 8, or past 300 and 3 times.
+        `even`: a net left unreached counts no more than one still crossing.
+        `last` is what the last round left, the best one or not."""
+        todo, best, since, first = list(nets), None, 0, 0
+        top = max(60.0, 20 * pres)
         for n in range(rounds):
             for net in todo:
                 self.route(net, pres)
@@ -387,16 +398,23 @@ class Spot:
                     break
             conf = self.conflicts()
             hit = Counter(x.net for a, b, _ in conf for x in (a, b))
-            score = (len(self.failed), len(hit), len(conf))
+            score = (len(self.failed) + len(hit), len(conf)) if even else (
+                len(self.failed), len(hit), len(conf))
+            self.last = conf, dict(self.failed)
+            since += 1
             if best is None or score < best[0]:
+                since = 0
                 best = (score, dict(self.ops), dict(self.items),
                         dict(self.failed), conf)
             self.log(f"round {n + 1}: {len(conf)} crossings in {len(hit)} nets,"
                      f" {len(self.failed)} unreached, {len(self.ops)} rerouted")
-            if not conf or time.monotonic() > deadline:
+            first = len(conf) if n == 0 else first
+            if not conf or time.monotonic() > deadline or patience and (
+                    since >= patience or len(conf) > max(300, 3 * first)
+                    or n >= 7 and len(conf) > max(60, 4 * first)):
                 break
             self.note_history(conf, 0.7)
-            pres = min(pres * 1.35, 60.0)
+            pres = min(pres * 1.35, top)
             todo = [x for x, _ in hit.most_common() if x not in ("",)]
             if n % 2:
                 todo.reverse()

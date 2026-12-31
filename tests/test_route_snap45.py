@@ -535,6 +535,26 @@ def test_a_nets_own_rule_holds_for_that_net_only(tmp_path):
     assert _margin(env, 11.0, net="SENSE") == -0.2
 
 
+def test_a_rule_the_nets_settle_is_worked_out_once(tmp_path, monkeypatch):
+    """The half-bridge board has 68 clearance rules, and working each out
+    again for each piece of track took most of the clean-up's 34 minutes."""
+    import route_critical as rc
+    env = _pair_env(tmp_path, FLOOR, (0.6, "A.NetName == 'VCC'", None),
+                    (0.7, "A.NetName == 'SENSE'", None),
+                    (0.8, "A.memberOfFootprint('C1')", None))
+    asked, real = [], rc.dru_rule_holds
+    monkeypatch.setattr(rc, "dru_rule_holds", lambda tree, *a: (
+        asked.append(tree), real(tree, *a))[1])
+    assert _margin(env, 11.0, x=30) == -0.2
+    assert _margin(env, 11.0, x=10) == -0.4        # the part's, not the net's
+    assert _margin(env, 11.0, net="SENSE", x=30) == -0.3
+    first = len(asked)
+    assert _margin(env, 11.0, x=30) == -0.2
+    assert _margin(env, 11.0, x=10) == -0.4
+    # only the rule held to a part is asked again, once per part
+    assert len(asked) - first == 2
+
+
 def test_a_later_rule_waives_an_earlier_one(tmp_path):
     """KiCad takes the last rule that holds, whatever the numbers."""
     high = (0.6, "A.NetName == 'VCC'", None)

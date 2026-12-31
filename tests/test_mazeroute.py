@@ -928,6 +928,10 @@ def test_thermal_spokes_and_keep_outs(tmp_path, mf_path):
     obs = rf.Obstacles(bg, spokes=True)
     near = obs.spokes_near(box(0, 0, 20, 20))
     assert [(n, ly, c) for n, ly, _, c in near] == [("GND", "F.Cu", 0.25)] * 2
+    # a set names the pads whose spokes count
+    for named, n in (({("G1", "1", "F.Cu")}, 2), ({("G1", "1", "B.Cu")}, 0)):
+        obs = rf.Obstacles(bg, spokes=named)
+        assert len(obs.spokes_near(box(0, 0, 20, 20))) == n
 
 
 def test_a_route_leaves_a_thermal_pads_spokes(tmp_path, mf_path):
