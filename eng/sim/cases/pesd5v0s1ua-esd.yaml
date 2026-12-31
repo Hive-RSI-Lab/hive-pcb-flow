@@ -42,12 +42,23 @@ rows:
     kind: v_esd_peak
     metric: esd_vline_max
     blind: 56.511
+    cause: >-
+      The trace is cut off. Four points in a row sit at 40.2 V, the plot beside
+      it stops at the same -40 V and +40 V, and its steps fit an 8-bit scope
+      set to 80 V in all. The real peak is at least 40 V, and the plot can't
+      say how much more, so it scores nothing.
     defn: >-
       the highest voltage of the trace's first spike, from the 0 V baseline, V
   - key: v_30ns
     kind: v_clamp
     metric: esd_vline_30
+    err: 0.6224
     blind: 10.708
+    cause: >-
+      Input, in part: the sheet gives clamp voltages as maxima only (19 V at
+      47 A), and the plot stays at the breakdown voltage at 30 ns.
+    meas: 6.6
+    read: 0.4
     defn: >-
       the trace's voltage 30 ns after its first edge passes a tenth of the
       first spike, taken through the middle of any ringing, V

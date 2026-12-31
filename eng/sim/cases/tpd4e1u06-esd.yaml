@@ -43,13 +43,26 @@ rows:
   - key: v_peak
     kind: v_esd_peak
     metric: esd_vline_max
+    err: -0.52337
     blind: 70.541
+    cause: >-
+      The block's 1 nH. A SOT-23-6 has about 1.3 nH in its own leads, and the
+      rule's 1.6 nH gives 112 V. The plot has a point every 0.5 ns, so the real
+      peak may be higher than the 148 V it draws.
+    meas: 148
+    read: 2
     defn: >-
       the highest voltage of the trace's first spike, from the 0 V baseline, V
   - key: v_30ns
     kind: v_clamp
     metric: esd_vline_30
+    err: -0.29817
     blind: 19.651
+    cause: >-
+      Not known. The sheet's own TLP curve has 20.7 V at 16 A, and this plot
+      shows 28 V at about that current. It is still ringing a little there.
+    meas: 28
+    read: 1.5
     defn: >-
       the trace's voltage 30 ns after its first edge passes a tenth of the
       first spike, taken through the middle of any ringing, V
