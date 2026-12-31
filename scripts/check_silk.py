@@ -109,7 +109,11 @@ CHAR_W = 1.0          # glyph advance per char, x text size (calibrated)
 TEXT_H = 1.6          # bbox height factor, x text size (calibrated)
 COVER_FRAC = 0.5      # silk covering >= this fraction of a pad -> over-pad
 MIN_OVERLAP_MM2 = 0.10
-MIN_TEXT_H = 0.8      # legible silk text height floor (mm)
+# legible silk text height floor (mm): JLC's absolute minimum; it recommends
+# 1.0. https://jlcpcb.com/blog/pcb-silkscreen, read 2026-12-31, held in
+# reference/jlc_capabilities.yaml as abs_min_silk_height_mm. PCBWay and AISLER
+# publish 0.8 too, Seeed less (reference/vendors/).
+MIN_TEXT_H = 0.8
 MIN_TEXT_TH = 0.12    # legible silk stroke thickness floor (mm)
 MISATTR_OWN_MM = 1.0  # refdes farther than this from its own pads: suspect
 MISATTR_NEAR_MM = 1.0  # ... and this close to ANOTHER part's pads: flagged
@@ -598,7 +602,8 @@ def run_checks(bg: geom.BoardGeom, silks: list[Silk]):
             violations.append(violation(
                 SCRIPT, "warning", s.pos, f"{s.side}.SilkS", None, [],
                 f'silk text "{s.text}" is {s.height:.2f} mm tall '
-                f"(< {MIN_TEXT_H} mm min legible height)", SCRIPT,
+                f"(JLC prints {MIN_TEXT_H} mm at least and recommends "
+                "1.0 mm)", SCRIPT,
                 kind="silk_illegible", silk_text=s.text,
                 height_mm=checklib.rnd(s.height)))
         elif s.thickness + 1e-6 < MIN_TEXT_TH:
