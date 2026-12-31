@@ -698,6 +698,23 @@ def pick_island(islands: list[dict], pos, msg: str = "") -> int | None:
 
 # -------------------------------------------------------------- obstacles
 
+def tie_parts(bg, c: dict) -> list[tuple]:
+    """A footprint's copper drawing (an entry of bg.fp_copper) in parts, each
+    with the nets that may touch it: those with a pad of the footprint within
+    geom.NET_TIE_REACH_MM. DRC lets a net tie's nets cross its copper anywhere,
+    but a sense trace run along a shunt bar joins it all the way and reads
+    nothing (check_net_tie's net_tie_crossed)."""
+    parts = [(c["shape"], frozenset())]
+    for net in sorted(c["nets"]):
+        near = shapely.union_all([
+            p.poly for p in bg.pads_of(net, ref=c["ref"])]).buffer(
+                geom.NET_TIE_REACH_MM)
+        parts = [(s, on) for shape, nets in parts for s, on in (
+            (shape.intersection(near), nets | {net}),
+            (shape.difference(near), nets)) if s.area > 1e-6]
+    return parts
+
+
 @dataclass
 class Item:
     net: str
@@ -707,7 +724,7 @@ class Item:
     hole: object = None    # drill extent polygon, or None
     conn: int = -1         # route_finish connection that added it
     uuid: str | None = None  # a board track or via route_finish may rip
-    tied: frozenset = frozenset()  # nets this copper may touch (a net tie's)
+    tied: frozenset = frozenset()  # nets this copper may touch (tie_parts)
     smd: bool = False      # an SMD pad: no via of its own net inside it
     ref: str = ""          # a pad's footprint ref
     number: str = ""       # and its number
@@ -767,8 +784,9 @@ class Obstacles:
                               number=p.number, kind="pad"))
         # DRC sees this copper as netless, so a track through it is a short
         for c in bg.fp_copper:
-            items.append(Item("", frozenset({c["layer"]}), c["shape"], 0.0,
-                              tied=c["nets"]))
+            for shape, nets in tie_parts(bg, c):
+                items.append(Item("", frozenset({c["layer"]}), shape, 0.0,
+                                  tied=nets))
         self.items = items
         self.tree = STRtree([shapely.envelope(
             it.shape if it.hole is None else shapely.union(it.shape, it.hole))

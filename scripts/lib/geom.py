@@ -93,6 +93,13 @@ ZONE_CONNECT_SOLID = 2
 ZONE_CONNECT_THT_THERMAL = 3       # thermal for a through-hole pad, else solid
 
 
+# How far (mm) a net's copper may run onto a net tie's drawn copper past its
+# own pad: route_finish routes no further and check_net_tie fails what does.
+# The most on our boards' 38 ties that work is 0.53 mm (track ends and pour
+# edges, 2026-12-31); hc-power's sense trace ran 37 mm along its shunt bar.
+NET_TIE_REACH_MM = 1.0
+
+
 class GeomError(RuntimeError):
     """A board could not be parsed into usable geometry."""
 
