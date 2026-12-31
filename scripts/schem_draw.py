@@ -1047,8 +1047,11 @@ class Section:
         that pin's tip lands. Call it again with the same ref for another part
         of the same chip (its power pins, a bank): that makes a second unit.
         says={"1": "5 V in"} writes what a pin is for inside the box: for a
-        connector, whose symbol only numbers its pins."""
+        connector, whose symbol only numbers its pins. On the top and the
+        bottom the words stand level at the pin, so keep them short, and
+        says={"5 6 7 8": "V+"} writes them once for pins side by side."""
         says = {str(k): v for k, v in (says or {}).items()}
+        groups = {k: k.split() for k in says}
         sides = {k: v.split() if isinstance(v, str) else list(v) for k, v in
                  (("left", left), ("right", right), ("top", top), ("bottom", bottom))}
         plan = self.plan
@@ -1082,12 +1085,15 @@ class Section:
         plan.used_pins |= {(ref, n) for n in taken}
         nl, nr, nt, nb = (len(placed[k]) for k in ("left", "right", "top", "bottom"))
 
-        lost = sorted(set(says) - taken)
+        lost = sorted({n for g in groups.values() for n in g} - taken)
         if lost:
             raise PlanError(f"{ref}: says= names pins that aren't drawn here: {', '.join(lost)}")
-        upright = [p.num for side in ("top", "bottom") for p in placed[side] if p and p.num in says]
-        if upright:
-            raise PlanError(f"{ref}: says= is for pins on the left and right, not {', '.join(upright)}")
+        ends = {side: [p.num for p in placed[side] if p] for side in ("top", "bottom")}
+        spoken = {side: [k for k, g in groups.items() if set(g) <= set(ends[side])] for side in ends}
+        level = {k for ks in spoken.values() for k in ks}
+        apart = sorted(k for k, g in groups.items() if len(g) > 1 and k not in level)
+        if apart:
+            raise PlanError(f"{ref}: says= takes several pins at once only on the top or the bottom, not {', '.join(apart)}")
 
         def nw(side):
             return max([text_w(plain(p.name)) for p in placed[side] if p is not None and names
@@ -1101,6 +1107,8 @@ class Section:
             width += 0 if width * 2 % 2 == 0 else 1
         head = math.ceil((th + 0.6) / U) if nt and (nl or nr) else 0
         foot = math.ceil((bh + 0.6) / U) if nb and (nl or nr) else 0
+        if level:                # words that lie level need one line, and the names of the pins aren't drawn
+            head, foot = (1 if spoken["top"] else 0), (1 if spoken["bottom"] else 0)
         rows = max(nl, nr) * pitch
         height = max(rows + head + foot, h or 0, 2 if (nl or nr) else 3)
         W, H = width * U, height * U
@@ -1136,8 +1144,14 @@ class Section:
         pl.start = pl.end = pl.pins[0][1] if pl.pins else Pt(ox / U, oy / U)
         pl.size = (width, height)
         self._ic_fields(pl, text, nt, nb)
+        at_x = {p.num: x for p, x, *_ in pins}
+        for side, keys in spoken.items():
+            for k in keys:
+                xs = [at_x[n] for n in groups[k]]
+                self._text(ox + (min(xs) + max(xs)) / 2, oy + (0.9 if side == "top" else H - 0.9 - 1.27), says[k], 1.27, False, INK, "center")
+                self.texts[-1]["inside"] = True
         for p, x, y, _a, _n in pins:
-            if p.num in says:
+            if p.num in says and p.num not in level:
                 on_left = x < 0
                 self._text(ox + (0.9 if on_left else W - 0.9), oy - y - 0.635, says[p.num], 1.27, False, INK,
                            "left" if on_left else "right")

@@ -272,6 +272,17 @@ def test_a_connector_says_what_its_pins_are_for(tmp_path):
         _load(tmp_path, PLAN.replace('right="1 2 3")', 'right="1 2 3", says={"9": "x"})'))
 
 
+def test_words_at_the_top_and_bottom_of_a_chip_lie_level_inside_it(tmp_path):
+    drawn = PLAN.replace('right="1 2 3")', 'top="1 ------ 2", bottom="3", says={"1 2": "V+", "3": "ground"})')
+    assert drawn != PLAN
+    plan = _load(tmp_path, drawn)
+    words = [t["s"] for t in plan.sections["div"].texts]
+    assert words.count("V+") == 1 and words.count("ground") == 1
+    assert not [x for x in plan.lint() if "V+" in x or "ground" in x]
+    with pytest.raises(sd.PlanError, match="only on the top or the bottom, not 1 2"):
+        _load(tmp_path, PLAN.replace('right="1 2 3")', 'right="1 2 3", says={"1 2": "x"})'))
+
+
 def test_a_part_that_is_not_fitted_is_crossed_out(tmp_path):
     s = schlib.Sheet("spare")
     s.add_component("Device:R", "R1", "22R", (101.6, 76.2), fields={"Variant": "DNP"})
