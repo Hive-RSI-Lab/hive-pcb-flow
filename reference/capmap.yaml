@@ -84,7 +84,7 @@ parents:   # stem -> general parent (law, method or engine), for tools that do n
   check_decoupling: loop inductance of a current path
   check_diffpair: coupled transmission lines (odd/even mode)
   check_ep_paste: solder volume and wetting area (stencil aperture rules)
-  check_esd: surge and ESD current paths (clamp first, shortest return)
+  check_esd: surge and ESD current paths (clamp first, on a supply behind its fuse too; shortest return)
   check_fp_attr: cross-artifact consistency (one fact, many files)
   check_fp_geometry: land pattern from package drawing (IPC-7351)
   check_fp_package: package identity from part number and drawing

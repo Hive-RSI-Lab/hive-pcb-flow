@@ -25,3 +25,15 @@ mutants:
     expect:
       kind: esd_header_unclamped
       net: /MCO
+  # The clamp on a supply behind the converter it guards (L60 of layout-test).
+  clamp-after-load:
+    board: usbbuck4
+    script: mutations/clamp_after_load.py
+    check: check_esd
+    defect: >-
+      PLACEMENT fault: VBUS gets a surge clamp at the top of the board, 32 mm
+      of copper from the USB socket, with the converter U2 at 29 mm. DRC and
+      ERC are clean
+    expect:
+      kind: esd_clamp_after_load
+      refs: [D10, U2]

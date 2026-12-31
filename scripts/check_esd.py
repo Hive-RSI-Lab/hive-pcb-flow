@@ -140,6 +140,11 @@ Findings:
                        through pad within GND_VIA_MM (SLVA680 2.4: "one VIA
                        immediately adjacent to the ground pin")
 
+  esd_clamp_after_load warning: on a supply net fed from a connector, through a
+                       fuse, a diode or a switch or straight, an IC is
+                       reached before the clamp, along tracks and pours
+                       (lib/clamp_order.py)
+
   esd_corridor_coupled warning: another net's track runs in the corridor
                        beside the connector-to-clamp stretch (same or
                        adjacent copper layer) and the strike's dI/dt couples
@@ -253,6 +258,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "lib"))
 import checklib  # noqa: E402
+import clamp_order  # noqa: E402
 import emsolve  # noqa: E402
 import engcalc  # noqa: E402
 import geom  # noqa: E402
@@ -2390,6 +2396,28 @@ def check(pcb: Path, constraints: dict | None = None,
         if fact.get("clamp") in two_way:
             fact["clamp_two_way"] = two_way[fact["clamp"]]
     viols += rate_clamps(bg, lines, cfg, constraints or {}, load_esd_clamps())
+    late, order = clamp_order.judge(
+        bg, conns, clamps, sys.modules[__name__],
+        lambda n: n not in exempt and (is_power(n) or is_power(_leaf(n))
+                                       or n in rails))
+    told = {(v.get("net"), r) for v in viols
+            if v["kind"] == "esd_branch_first" for r in v["refs"]}
+    for f in late:
+        clamp, at = f["clamp"], f["entrance"]
+        if (f["net"], clamp.ref) in told:
+            continue        # the same order, said along the track
+        through = " + ".join(f["via"])
+        viols.append(checklib.violation(
+            SCRIPT, "warning", clamp.copper_center, None, f["net"],
+            [clamp.ref, at.ref, *sorted(f["before"])],
+            f"{clamp.ref} is at least {f['clamp_mm']:g} mm of copper from "
+            f"{at.ref}, where {f['net']} comes in ({through}), and "
+            + ", ".join(f"{r} is {d:g} mm" for r, d in
+                        sorted(f["before"].items(), key=lambda x: x[1]))
+            + f" from it: a surge reaches {'them' if len(f['before']) > 1 else 'it'} "
+            f"before the clamp. Move {clamp.ref} next to {at.ref}, ahead of "
+            "the parts it protects", SOURCE, kind="esd_clamp_after_load",
+            clamp_mm=f["clamp_mm"], ics_mm=f["before"]))
     return viols, {"level_kv": level_kv, "di_dt_a_per_s": didt,
                    "connectors": conns, "internal_by_value": skipped,
                    "internal_by_footprint": by_fp,
@@ -2401,6 +2429,7 @@ def check(pcb: Path, constraints: dict | None = None,
                    "tag_connect": tagconnect, "not_judged": not_judged,
                    "clamps": sorted(clamps),
                    "two_way_tvs": sorted(two_way),
+                   "supply_order": order,
                    "lines": lines}
 
 

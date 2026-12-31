@@ -913,3 +913,114 @@ def test_a_plug_in_module_of_unknown_height_is_not_judged_by_outline(tmp_path):
                                name="Module:Arduino_Nano",
                                extra=_tht(NANO) + _fab(-9, -20, 9, 20)))
     assert _kinds(pcb)[2]["not_judged"] == ["U1"]
+
+
+# --------------------------------------------- a soldering iron's way in, L60
+
+def _slot(tmp_path, high, gap, *, hand=True, sides=2, own=0.8):
+    """C1, a 0603 chip, between two walls 20 mm long: `gap` from its centre
+    to each wall's face, `high` tall."""
+    chip = _wrl(tmp_path / "chip.wrl", [(-0.4, -0.8, 0, 0.4, 0.8, own)])
+    wall = _wrl(tmp_path / "wall.wrl", [(-1, -10, 0, 1, 10, high)])
+    c1 = _fp("C1", 50, 50, chip, pad=False, extra="".join(
+        f'(pad "{n}" smd rect (at 0 {y}) (size 0.95 0.8) (layers "F.Cu"))'
+        for n, y in ((1, -0.75), (2, 0.75))))
+    walls = [_fp(f"J{k + 1}", 50 + s * (gap + 1), 50, wall)
+             for k, s in enumerate((-1, 1)[:sides])]
+    pcb = _board(tmp_path, c1, *walls)
+    if hand:
+        (tmp_path / "requirements.md").write_text(
+            "- Hand-soldered: keep room for an iron.\n", encoding="utf-8")
+    viols, facts = cbc.check(pcb)
+    return [v for v in viols if v["kind"] == "body_blocks_iron"
+            and v["refs"][0] == "C1"], facts
+
+
+def test_a_chip_in_a_slot_no_iron_gets_into(tmp_path):
+    found, facts = _slot(tmp_path, 10, 1.0)
+    assert len(found) == 1
+    v = found[0]
+    assert v["severity"] == "warning"
+    assert sorted(v["refs"]) == ["C1", "J1", "J2"]
+    assert "pads 1, 2" in v["msg"]
+    assert facts["iron"]["blocked"] >= 1
+
+
+@pytest.mark.parametrize("high, gap, sides", [
+    (10, 5.0, 2),        # a slot wide enough for the whole shank
+    (1.0, 1.0, 2),       # low neighbours: the tip is thin down there
+    (1.5, 1.0, 2),       # and needs no room round it yet
+    (10, 1.0, 1),        # one wall: the iron comes from the other side
+])
+def test_a_chip_an_iron_gets_to_is_quiet(tmp_path, high, gap, sides):
+    assert _slot(tmp_path, high, gap, sides=sides)[0] == []
+
+
+def test_the_iron_may_touch_the_part_it_solders(tmp_path):
+    """A tall body over the whole pad but its rim, nothing near it: the tip
+    rests on the part's own end."""
+    body = _wrl(tmp_path / "l.wrl", [(-3, -3, 0, 3, 3, 4.5)])
+    low = _wrl(tmp_path / "low.wrl", [(-1, -1, 0, 1, 1, 1.2)])
+    l1 = _fp("L1", 50, 50, body, pad=False, extra="".join(
+        f'(pad "{n}" smd rect (at {x} 0) (size 1.7 5.6) (layers "F.Cu"))'
+        for n, x in ((1, -2.25), (2, 2.25))))
+    pcb = _board(tmp_path, l1, _fp("U1", 56, 53, low), _fp("D1", 56, 47, low))
+    viols, facts = cbc.check(pcb, hand_built=True)
+    assert [v for v in viols if v["kind"] == "body_blocks_iron"] == []
+    assert facts["iron"]["pads_tried"] >= 2
+
+
+def test_a_pad_under_its_own_part_is_not_tried(tmp_path):
+    """A BGA's ball between two tall walls: no iron solders it anyway."""
+    body = _wrl(tmp_path / "bga.wrl", [(-1.5, -4, 0, 1.5, 4, 1.0)])
+    wall = _wrl(tmp_path / "wall.wrl", [(-1, -10, 0, 1, 10, 10)])
+    u1 = _fp("U1", 50, 50, body, pad=False, extra=(
+        '(pad "A1" smd circle (at 1 0) (size 0.4 0.4) (layers "F.Cu"))'))
+    pcb = _board(tmp_path, u1, *(_fp(f"J{k}", x, 50, wall)
+                                 for k, x in ((1, 47.4), (2, 52.6))))
+    viols, _ = cbc.check(pcb, hand_built=True)
+    assert [v for v in viols if v["kind"] == "body_blocks_iron"
+            and "U1" in v["refs"]] == []
+
+
+def test_a_lead_that_covers_its_pad_is_no_body(tmp_path):
+    """A diode's flat lead over all but a sliver of the pad, a header behind it
+    and open sides: the iron rests on the lead (D3 on a flight controller)."""
+    body = _wrl(tmp_path / "sod.wrl", [(-0.9, -0.7, 0, 0.9, 0.7, 1.2),
+                                       (-1.3, -0.4, 0, 1.3, 0.4, 0.2)])
+    wall = _wrl(tmp_path / "wall.wrl", [(-1, -4, 0, 1, 4, 8.6)])
+    d3 = _fp("D3", 50, 50, body, pad=False, extra=(
+        '(pad "2" smd rect (at -1.1 0) (size 0.6 0.5) (layers "F.Cu"))'))
+    pcb = _board(tmp_path, d3, _fp("J27", 47.25, 50, wall))
+    viols, facts = cbc.check(pcb, hand_built=True)
+    assert facts["iron"]["pads_tried"] >= 1
+    assert [v for v in viols if v["kind"] == "body_blocks_iron"
+            and "D3" in v["refs"]] == []
+
+
+def test_a_notch_over_a_covered_pad_is_no_lead(tmp_path):
+    """A coil lies whole over its own pads and its model has a low notch at the
+    edge (L1 on a motor drive): no iron solders that pad, tall parts or not."""
+    coil = _wrl(tmp_path / "coil.wrl", [(-3, -3, 0, 3, 2, 2.0),
+                                        (-3, 2, 0, 3, 3, 0.1)])
+    wide = _wrl(tmp_path / "wide.wrl", [(-6, -1, 0, 6, 1, 8)])
+    deep = _wrl(tmp_path / "deep.wrl", [(-1, -6, 0, 1, 6, 8)])
+    l1 = _fp("L1", 50, 50, coil, pad=False, extra=(
+        '(pad "1" smd rect (at -2.1 0) (size 1.6 5.8) (layers "F.Cu"))'))
+    pcb = _board(tmp_path, l1, _fp("C5", 50, 45.7, wide),
+                 _fp("C6", 45.7, 50, deep))
+    viols, _ = cbc.check(pcb, hand_built=True)
+    assert [v for v in viols if v["kind"] == "body_blocks_iron"
+            and "L1" in v["refs"]] == []
+
+
+def test_a_machine_built_board_has_no_iron_to_try(tmp_path):
+    found, facts = _slot(tmp_path, 10, 1.0, hand=False)
+    assert found == [] and not facts.get("iron", {}).get("blocked")
+
+
+def test_hand_built_flag(tmp_path):
+    _slot(tmp_path, 10, 1.0, hand=False)
+    payload, _ = cbc.run(["--pcb", str(tmp_path / "b.kicad_pcb"),
+                          "--hand-built"])
+    assert "body_blocks_iron" in {v["kind"] for v in payload["violations"]}

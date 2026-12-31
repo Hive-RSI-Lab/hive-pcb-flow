@@ -51,6 +51,14 @@ Findings, one per pair or part, kind:
                     given a standoff) and a part that reaches its underside
                     share material: a neighbour or a part under it is taller
                     than the gap (#1187).
+  body_blocks_iron  warning: a pad soldered by hand that no soldering iron gets
+                    to past the bodies round it. An ordinary long conical tip
+                    is tried from every side and tilt with 0.5 mm of room
+                    round it (lib/iron_reach.py). check_iron_room says which
+                    parts are soldered by hand and measures pad to pad; two
+                    tall parts with a chip in the slot between them pass that.
+                    With --parts, a part with no model stands as high as its
+                    record's `mechanical.height.max_mm`.
   body_over_height  error: a body passes a height limit the enclosure, a shim
                     or a heatsink sets, stated in constraints
                     `mechanical.height_limits` (#1622), one per part and side.
@@ -116,7 +124,7 @@ This check doesn't judge whether the model is the real part: that's
 check_model_fit (model on its pads) and the drawing.
 
 CLI: --pcb board.kicad_pcb [--constraints constraints.json]
-     [--parts DIR] [--model-dir DIR ...] [--out report.json]
+     [--parts DIR] [--model-dir DIR ...] [--hand-built] [--out report.json]
      exit 0 pass / 1 violations / 2 error, per SPEC section 6.
 """
 from __future__ import annotations
@@ -139,6 +147,7 @@ import check_courtyard  # noqa: E402
 import check_model_fit as cmf  # noqa: E402
 import checklib  # noqa: E402
 import geom  # noqa: E402
+import iron_reach  # noqa: E402
 import kc  # noqa: E402
 import modelgeom  # noqa: E402
 import part_records  # noqa: E402
@@ -1104,6 +1113,105 @@ def drawn_edges(pcb: Path, parts: Path | None) -> dict[str, dict]:
     return out
 
 
+def drawn_heights(pcb: Path, parts: Path | None) -> dict[str, float]:
+    """ref -> how high the part stands, from its record's
+    `mechanical.height.max_mm`. Empty without --parts."""
+    if parts is None:
+        return {}
+    parts = parts.parent if parts.is_file() else parts
+    out, lines = {}, part_records.bom_lines(parts)
+    for fp in re.split(r"\n\s*\(footprint ", Path(pcb).read_text(
+            encoding="utf-8", errors="replace"))[1:]:
+        props = dict(re.findall(r'\(property "([^"]*)" "([^"]*)"', fp))
+        f = part_records.record_file(parts, props,
+                                     lines.get(props.get("Reference")))
+        if f is None:
+            continue
+        ext = checklib.load_json(f, f"extraction {f.name}")
+        mech = ext.get("mechanical") if isinstance(ext, dict) else None
+        high = mech.get("height") if isinstance(mech, dict) else None
+        high = high.get("max_mm") if isinstance(high, dict) else None
+        if _num(high) and high > 0:
+            out[props["Reference"]] = float(high)
+    return out
+
+
+def _columns(b: Body, thickness: float, back: bool,
+             flat: float | None) -> tuple:
+    """(x0, y0, heights) of a body over one face of the board, on iron_reach's
+    lattice. `flat`: the height to give an outline that is only a slab."""
+    rasterise(b, iron_reach.CELL)
+    top = b.cells.any(axis=2)
+    n = b.cells.shape[2]
+    if back:
+        z = (np.argmax(b.cells, axis=2) + b.org[2]) * iron_reach.CELL
+        high = -thickness - z
+    else:
+        z = (n - np.argmax(b.cells[:, :, ::-1], axis=2) + b.org[2]) * iron_reach.CELL
+        high = z
+    if flat is not None:
+        high = np.full(top.shape, flat)
+    return b.org[0], b.org[1], np.where(top, high, 0.0)
+
+
+def _parts_json(parts: Path | None) -> Path | None:
+    """parts.json, which says who solders a part, if it is there."""
+    if parts is None or parts.is_file():
+        return parts
+    f = parts / "parts.json"
+    return f if f.is_file() else None
+
+
+def iron_blocked(pcb: Path, bg, solids, thickness: float, heights: dict,
+                 hand_built: bool = False, parts_json: Path | None = None
+                 ) -> tuple[list[dict], dict]:
+    """body_blocks_iron: the pads soldered by hand that no iron gets to past
+    the bodies round them. The parts soldered by hand are check_iron_room's."""
+    import check_iron_room
+    import tht_solder
+    classes, _ = tht_solder.parts_of(pcb, bg, parts_json)
+    hand = check_iron_room.by_hand(bg, classes, tht_solder.papers(pcb),
+                                   hand_built)[0]
+    pads = check_iron_room.iron_pads(bg, hand)
+    if not pads:
+        return [], {}
+    grounds, unknown = {}, set()
+    for side, back in (("F.Cu", False), ("B.Cu", True)):
+        at = np.array([p.center for _, s, p in pads if s == side])
+        cols = {}
+        for b in solids:
+            high = heights.get(b.ref) if b.outline else (
+                -thickness - b.box[2] if back else b.box[5])
+            if b.outline and (b.back != back or high is None):
+                if b.back == back:
+                    unknown.add(b.ref)
+                continue
+            box = (b.box[0], b.box[1], b.box[3], b.box[4])
+            if iron_reach.near_enough(box, high, at):
+                cols[b.ref] = _columns(b, thickness, back,
+                                       high if b.outline else None)
+        if cols:
+            grounds[side] = iron_reach.Ground(cols)
+    rows, facts = iron_reach.judge(pads, grounds)
+    viols = []
+    for r in rows:
+        ref, by, n = r["ref"], r["by"][:3], len(r["pads"])
+        viols.append(checklib.violation(
+            SCRIPT, "warning", r["at"], r["side"], None, [ref, *by],
+            f"{ref}: too little room for a soldering iron at pad{'s' if n > 1 else ''} "
+            f"{', '.join(r['pads'])}: {' and '.join(by)} "
+            f"stand{'s' if len(by) == 1 else ''} too close and too high. An "
+            f"ordinary long conical tip ({iron_reach.TIP_MM:g} mm on a "
+            f"{2 * iron_reach.SHANK_R:g} mm shank) was tried from every side "
+            f"and tilt, with {iron_reach.ROOM_MM:g} mm of room round it from "
+            f"{iron_reach.SLIM_MM:g} mm up the tip. Fix: move {ref} out of the "
+            "slot or leave more room beside it",
+            SCRIPT, kind="body_blocks_iron"))
+    return viols, {"iron": {"hand_parts": len(hand), **facts,
+                            "blocked": len(rows),
+                            "height_unknown": sorted(unknown)}}
+
+
 def allowed_off_board(constraints: dict | None) -> set[str]:
     out = set()
     mech = (constraints or {}).get("mechanical") or {}
@@ -1118,7 +1226,7 @@ def allowed_off_board(constraints: dict | None) -> set[str]:
 
 
 def check(pcb: Path, constraints: dict | None = None, model_dirs=(),
-          parts_dir: Path | None = None):
+          parts_dir: Path | None = None, hand_built: bool = False):
     bg = geom.load_board(pcb)
     thickness = float(bg.thickness or 1.6)
     allow = allowed_pairs(constraints)
@@ -1235,6 +1343,11 @@ def check(pcb: Path, constraints: dict | None = None, model_dirs=(),
     over, limit_rows = over_height(parts, limits, thickness, raised)
     viols += over
 
+    blocked, iron = iron_blocked(
+        pcb, bg, solids, thickness, drawn_heights(pcb, parts_dir),
+        hand_built, _parts_json(parts_dir))
+    viols += blocked
+
     no_model = sorted({*no_model, *why_not})
     by_outline = {b.ref for b in outlines}
     connectors = [r for r in no_model if CONNECTOR_REFS.match(r)]
@@ -1263,7 +1376,7 @@ def check(pcb: Path, constraints: dict | None = None, model_dirs=(),
     no_model = sorted({*no_model, *why_not})
     facts = {k: v for k, v in facts.items() if v}
     return viols, {
-        **facts, "bodies": len(parts), "pairs_compared": len(pairs),
+        **facts, **iron, "bodies": len(parts), "pairs_compared": len(pairs),
         "open_shells": sorted(b.ref for b in parts if not b.sealed),
         "allowed_overlaps": used_allow,
         "tallest_mm": round(max((b.height(thickness) for b in parts),
@@ -1409,6 +1522,9 @@ def run(argv=None):
                     "may overhang that far")
     ap.add_argument("--model-dir", action="append", default=[],
                     help="more *.3dshapes dirs to look a missing model up in")
+    ap.add_argument("--hand-built", action="store_true",
+                    help="every part is soldered by hand, whatever the papers "
+                    "say (body_blocks_iron)")
     ap.add_argument("--out", help="write the JSON report here")
     args = ap.parse_args(argv)
     pcb = Path(args.pcb)
@@ -1417,7 +1533,8 @@ def run(argv=None):
     cons = checklib.load_json(args.constraints, "constraints") \
         if args.constraints else None
     viols, facts = check(pcb, cons, args.model_dir,
-                         Path(args.parts) if args.parts else None)
+                         Path(args.parts) if args.parts else None,
+                         args.hand_built)
     return checklib.report(SCRIPT, pcb, viols, **facts,
                            nothing_to_judge=None if facts.get("bodies")
                            or facts.get("judged_by_outline") else

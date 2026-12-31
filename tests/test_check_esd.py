@@ -2196,3 +2196,92 @@ def test_a_rails_pull_up_does_not_lead_to_the_signals_clamp(
     _, kinds = _run(_pcb(tmp_path, j + u + r + d))
     assert ("esd_behind_series" in kinds) is behind, kinds
     assert ("esd_unclamped" in kinds) is not behind, kinds
+
+
+# ------------------------------------------------ the clamp on a supply, L60
+
+def _fed(tmp_path, clamp_x, *, clamp="SMAJ16A", j2="", f1=True, extra="",
+            u_x=30):
+    """J1 -> F1 -> +12V along y 10: F1 comes out at x 12, U1 at u_x, the clamp
+    at clamp_x. GND is a pour on the back."""
+    first = "VIN" if f1 else "+12V"
+    body = _fp("J1", "DC jack", "5 10", [("1", 0, 0, first),
+                                         ("2", 0, 3, "GND")])
+    if f1:
+        body += _fp("F1", "2A", "10 10", [("1", 0, 0, "VIN"),
+                                          ("2", 2, 0, "+12V")])
+        body += _seg(5, 10, 10, 10, "VIN") + _seg(12, 10, 50, 10, "+12V")
+    else:
+        body += _seg(5, 10, 50, 10, "+12V")
+    body += _fp("U1", "buck", f"{u_x} 10", [("1", 0, 0, "+12V"),
+                                            ("2", 0, 3, "GND")])
+    body += _fp("D1", clamp, f"{clamp_x} 10", [("1", 0, 0, "+12V"),
+                                               ("2", 0, 2, "GND")])
+    body += _via(clamp_x, 13) + _seg(clamp_x, 12, clamp_x, 13, "GND")
+    pcb = _pcb(tmp_path, body + j2 + extra + _gnd_plane())
+    payload, kinds = _run(pcb)
+    return ([v for v in payload["violations"]
+             if v["kind"] == "esd_clamp_after_load"],
+            {f["net"]: f for f in payload["checked"][0]["supply_order"]})
+
+
+def test_supply_clamp_behind_the_fuse_and_the_converter(tmp_path):
+    late, order = _fed(tmp_path, 45)
+    assert len(late) == 1
+    v = late[0]
+    assert (v["severity"], v["net"]) == ("warning", "+12V")
+    assert v["refs"] == ["D1", "F1", "U1"]
+    assert v["clamp_mm"] == pytest.approx(33, abs=1.1)
+    assert v["ics_mm"]["U1"] == pytest.approx(18, abs=1.1)
+    assert order["+12V"]["via"] == ["J1", "F1"]
+
+
+@pytest.mark.parametrize("x, found", [(16, 0), (31, 0), (34, 1)])
+def test_supply_clamp_ahead_or_level_is_quiet(tmp_path, x, found):
+    """Ahead of U1 (at 30), a tie within 2 mm, and just behind."""
+    late, order = _fed(tmp_path, x)
+    assert len(late) == found
+    assert order["+12V"]["clamp"] == "D1"
+
+
+def test_a_second_clamp_ahead_settles_it(tmp_path):
+    front = _fp("D2", "SMAJ16A", "15 10", [("1", 0, 0, "+12V"),
+                                           ("2", 0, 2, "GND")])
+    late, order = _fed(tmp_path, 45, extra=front)
+    assert late == [] and order["+12V"]["clamp"] == "D2"
+
+
+def test_an_array_for_data_lines_is_not_the_one_to_move(tmp_path):
+    """Its supply pin is on +12V too, but it stands by its own connector."""
+    line = _fp("U9", "sensor", "55 20", [("1", 0, 0, "DATA")])
+    pcb_extra = line + _seg(45, 20, 55, 20, "DATA")
+    late, order = _fed(tmp_path, 50, extra=pcb_extra)
+    assert len(late) == 1       # a plain clamp there is flagged
+    array = _fp("D3", "USBLC6-2", "45 10", [
+        ("1", 0, 0, "+12V"), ("2", 0, 2, "GND"), ("3", 0, 10, "DATA")])
+    late, order = _fed(tmp_path, 16, extra=pcb_extra + array)
+    assert late == []
+
+
+def test_a_supply_made_on_the_board_is_passed_over(tmp_path):
+    """L1 from U1's switching node makes +12V, which leaves by J1: the clamp by
+    the converter is no fault."""
+    sw = (_fp("L1", "10uH", "40 20", [("1", 0, 0, "SW"), ("2", 5, 0, "+12V")])
+          + _fp("U2", "boost", "35 20", [("1", 0, 0, "SW")])
+          + _seg(35, 20, 40, 20, "SW") + _seg(45, 20, 45, 10, "+12V"))
+    late, order = _fed(tmp_path, 45, extra=sw)
+    assert late == []
+    assert order["+12V"]["not_judged"] == "made on the board (L1)"
+
+
+def test_supply_that_feeds_a_filter_coil_is_not_made_by_it(tmp_path):
+    """A coil with a capacitor behind it filters +12V for U2: U2 sits on its
+    far side like a converter would, and +12V still comes in at J1."""
+    flt = (_fp("L1", "10uH", "40 20", [("1", 0, 0, "VF"), ("2", 5, 0, "+12V")])
+           + _fp("U2", "module", "35 20", [("1", 0, 0, "VF"),
+                                           ("2", 0, 3, "GND")])
+           + _fp("C1", "10uF", "37 23", [("1", 0, 0, "VF"),
+                                         ("2", 2, 0, "GND")])
+           + _seg(35, 20, 40, 20, "VF") + _seg(45, 20, 45, 10, "+12V"))
+    late, order = _fed(tmp_path, 45, extra=flt)
+    assert len(late) == 1, order

@@ -109,7 +109,7 @@ fixes or generalises the tools the run used.
 | `check_diffpair` | signal-integrity (inferred) | coupled transmission lines (odd/even mode) | test_bench_scorecard.py, test_checks_s5.py +13 | differential-pair skew / coupling / symmetry (SPEC 6.3). |
 | `check_dru_probe` | layout, manufacturing | mutation testing of a rule set (seed a breach, see it caught) | test_check_dru_probe.py, test_fpwaivers.py +2 | every named rule in the board's .kicad_dru can fire (P8 verify suite; board only; #2003). |
 | `check_ep_paste` | manufacturing (inferred) | solder volume and wetting area (stencil aperture rules) | test_check_ep_paste.py, test_check_wicking.py +3 | solder paste on exposed pads, and paste over holes (P8 verify suite). |
-| `check_esd` | mechanical, safety (inferred) | surge and ESD current paths (clamp first, shortest return) | test_check_esd.py, test_errata_corpus.py +8 | ESD clamps at external connectors: present, first on the line, short to ground (reference/ingest/emc-thermal.md, rules ESD-1..5). |
+| `check_esd` | mechanical, safety (inferred) | surge and ESD current paths (clamp first, on a supply behind its fuse too; shortest return) | test_check_esd.py, test_errata_corpus.py +8 | ESD clamps at external connectors: present, first on the line, short to ground (reference/ingest/emc-thermal.md, rules ESD-1..5). |
 | `check_fp_attr` | layout, parts, rf (inferred) | cross-artifact consistency (one fact, many files) | test_errata_corpus.py, test_fp_attr.py +3 | every placed footprint's placement type (attr) matches its pads (P8 verify suite). |
 | `check_fp_geometry` | parts (inferred) | land pattern from package drawing (IPC-7351) | test_errata_corpus.py, test_fp_geometry.py +3 | each placed footprint's pads against a drawing of the part's land pattern: where each numbered pad sits (pitch, row spacing, pin order,... |
 | `check_fp_package` | parts (inferred) | package identity from part number and drawing | test_check_fp_package.py, test_errata_corpus.py +3 | every part's footprint against the package of the part it names (P8 verify suite). |
@@ -232,7 +232,6 @@ shared engine; a family of one is a parent with a single case.
 - **solder volume and wetting area (stencil aperture rules)** (3): `check_ep_paste`, `check_paste`, `check_wicking`
 - **spacing tables by working voltage (IPC-2221 / IEC 60664-1)** (3): `check_creepage`, `check_isolation`, `lib/isotables`
 - **stress vs rating derating (each pin, each part)** (3): `abs_max_batch`, `check_ratings`, `lib/diode_vr`
-- **surge and ESD current paths (clamp first, shortest return)** (3): `check_esd`, `check_surge`, `lib/surgelib`
 - **target impedance of a power distribution network** (3): `check_pdn`, `check_pdn_z`, `lib/pdnlib`
 - **capacitance vs DC bias of class-II dielectrics** (2): `lib/mlcc`, `mlcc_dcbias`
 - **circuit simulation (SPICE) of a power-entry transient** (2): `lib/pdsource`, `sim_inrush`
@@ -250,6 +249,7 @@ shared engine; a family of one is a parent with a single case.
 - **resistive network solve (DC current flow in copper)** (2): `check_irdrop`, `check_power_path`
 - **series capacitors plus stray; negative-resistance oscillator start-up** (2): `check_crystal`, `eng.calcs:crystal`
 - **stackup as a manufacturable layer build** (2): `check_stackup`, `check_vias`
+- **surge and ESD current paths (clamp first, shortest return)** (2): `check_surge`, `lib/surgelib`
 - **test and debug access (controllability/observability)** (2): `check_observability`, `check_testpoints`
 - **timing budget (setup/hold against flight time)** (2): `check_ddr_timing`, `check_length_groups`
 - **transient thermal impedance superposition (Zth)** (2): `lib/soa`, `soa_check`
@@ -329,6 +329,7 @@ shared engine; a family of one is a parent with a single case.
 - **solder surface tension balance on two-terminal parts** (1): `check_tombstone`
 - **steady-state heat flow through a thermal resistance** (1): `eng.calcs:thermal`
 - **step response of a series RLC circuit** (1): `eng.calcs:hotplug`
+- **surge and ESD current paths (clamp first, on a supply behind its fuse too; shortest return)** (1): `check_esd`
 - **thermal rerating of a current limit** (1): `eng.calcs:fuse`
 - **torque-tension relation with a nut factor** (1): `eng.calcs:bolt_preload`
 - **total cost of ownership (unit price plus fixed per-order costs** (1): `check_parts_cost`
