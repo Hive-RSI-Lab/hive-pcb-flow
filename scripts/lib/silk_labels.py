@@ -83,6 +83,8 @@ MIRROR_MM = 0.1        # silk this near its own mirror image marks no end
 CUE_COVERED = 0.25     # a mark with this much of it under a neighbour is hidden
 # copper, holes and drawings: nothing stands on the board there
 NOT_FITTED = re.compile(r"^(AE|TP|FID|FD|MH|H|LOGO|NT|JP|SJ|SB|REF|G)\d*$", re.I)
+# a tooling hole or a heatsink's land: nobody places a part there
+COPPER_ONLY = {"board_only", "exclude_from_bom"}
 TEXT_POLARITY_MM = 2.0  # a "K" or "+" this near a part's pad is that part's
 REQUIRED_MM = 10.0     # silk.required text sits this near its ref's pads
 HAZARD_MM = 10.0
@@ -1253,8 +1255,10 @@ def check_names(b: Board, cv, off: list[dict]) -> list[dict]:
     printed = {s.text.strip() for s in b.silks if s.kind == "text" and s.text}
     fitted, bare = 0, []
     for ref in b.parts:
-        if not b.pads.get(ref) or not re.search(r"\d", ref) \
-                or not _fitted(b, ref):
+        if not b.pads.get(ref) or not re.fullmatch(r"[A-Z]+\d+[A-Z]?", ref,
+                                                   re.I) \
+                or not _fitted(b, ref) or COPPER_ONLY & set(
+                    (b.bg.footprints.get(ref) or {}).get("attrs") or ()):
             continue
         fitted += 1
         if ref not in why or ref in printed:
@@ -1267,10 +1271,11 @@ def check_names(b: Board, cv, off: list[dict]) -> list[dict]:
     if not bare or len(bare) > NAMELESS_SHARE * fitted:
         return []
     bare.sort(key=cv._natural)
+    reasons = " or ".join(sorted({why[r] for r in bare}))
     return [violation(
         SCRIPT, "warning", _at(b.copper[bare[0]]), None, None, bare,
         f"{', '.join(bare)}: no reference printed ("
-        f"{', '.join(why[r] for r in bare)}), on a board that prints the other "
+        f"{reasons}), on a board that prints the other "
         f"{fitted - len(bare)}. Whoever builds or mends it can't tell which "
         "part goes there. Show it beside the part",
         SCRIPT, kind="refdes_missing", ref=bare[0], why=[why[r] for r in bare])]

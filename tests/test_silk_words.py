@@ -509,6 +509,14 @@ def test_one_name_in_a_handful_is_no_oversight(look):
     assert not look("rf4", kind="refdes_missing", edit=_hide("U1"))
 
 
-def test_a_part_that_is_not_fitted_needs_no_name(look):
+@pytest.mark.parametrize("attr", ["dnp", "board_only", "exclude_from_bom"])
+def test_a_part_that_is_not_fitted_needs_no_name(look, attr):
+    """A tooling hole or a heatsink's land is no part to place."""
     assert not look("blinky2", kind="refdes_missing", edit=_hide(
-        "R1", change=lambda b: b.replace("(attr smd)", "(attr smd dnp)", 1)))
+        "R1", change=lambda b: b.replace("(attr smd)", f"(attr smd {attr})", 1)))
+
+
+def test_a_simulation_terminal_needs_no_name(look):
+    """TL2_N, a copy's 50 ohm end, is no reference of a part."""
+    assert not look("blinky2", kind="refdes_missing", edit=_hide(
+        "R1", change=lambda b: b.replace('"R1"', '"TL2_N"')))
