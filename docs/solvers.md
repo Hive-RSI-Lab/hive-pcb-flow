@@ -627,6 +627,30 @@ Read these before relying on a number:
   S21 = S12 = sqrt(S21 S12) and says how much that took out (`imbalance`), and power lost
   uses the product. A via's two ports are alike and its S is reciprocal to the digit, so
   neither changes it.
+  On a board deck the same kind of miss was the reading (next bullet). That was not tried
+  on a launch, whose far side has other loads.
+- **When a board deck misses reciprocity, read the ports' own ends before you doubt the
+  solve.** `sim_solve board` reads V and I on each port's feed strip and takes them for all
+  the power that crosses there. A strip nobody gave a port, or a wave wider than the
+  current loop, carries some past it, and S21 and S12 miss by different amounts. Every
+  port now also has voltage probes across its own 50 ohm end, where a sound solve is
+  reciprocal whatever the feeds do, and `reciprocity` in the result has both scores
+  (`emboard.terminal_s`; it needs every port driven). On a network card's sockets
+  (P370, 99 is acceptable):
+
+  | deck | on the strips | at the ends |
+  |---|---|---|
+  | SFP, coarse | 99.060 | 99.995 |
+  | SFP, fine | 98.816 | 99.994 |
+  | QSFP, coarse, 8 ports | 97.809 | 99.989 |
+
+  Record length, mesh and loss were not the cause. On the QSFP deck three narrow wires beside
+  the lanes carried most of what was missing. The run and `--deck-only` now
+  name each such strip (`loose`): give it a port. A sound solve doesn't make S right: its
+  terms are still off by about the miss, so take that off the margins. The verdict is
+  still read on S as the strips give it.
+  Both scores need a record that has died out: an open strip with no loss beside a 4 mm pair
+  rang to the step limit and left 95.997 on the strips and 98.10 at the ends.
 - A thru's S11 at 50 ohm hangs on what the deck's line reads, more than on the launch.
   Two launches and 6 mm of ideal line read -21 dB worst to 4.4 GHz at Z 54, -25 at Z 50.
 - The excess against the deck's own Zc depends on the jack's plane when that Zc is not

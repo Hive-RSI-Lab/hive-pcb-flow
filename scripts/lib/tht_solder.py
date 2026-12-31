@@ -171,18 +171,30 @@ def notes_by_ref(refs, records: list[dict], docs: dict[str, str]
     return {r: " / ".join(t) for r, t in out.items()}
 
 
+# Smallest hole that takes a lead. The finest leads on our boards and pinned
+# ones are a USB4085's, in 0.40 mm holes; a thermal via's hole is 0.2-0.3 mm.
+MIN_LEAD_HOLE_MM = 0.35
+
+
 def tht_pads(bg) -> dict[str, list]:
-    """ref -> its plated through-hole pads that take a lead: a hole inside an
-    SMD pad of the same number and part is a thermal via, not a lead."""
+    """ref -> its plated through-hole pads that take a lead. Two kinds are
+    thermal vias, not leads: a hole inside an SMD pad of the same number and
+    part, and a hole too small for a lead on the net of one of the part's SMD
+    pads (an ESP32-C3-WROOM-02 numbers its vias apart from the pads)."""
     smd: dict[tuple, list] = {}
+    smd_nets: set[tuple] = set()
     for p in bg.pads_of():
         if p.kind == "smd":
             smd.setdefault((p.ref, p.number), []).append(p)
+            if p.net:
+                smd_nets.add((p.ref, p.net))
     out: dict[str, list] = {}
     for p in bg.pads_of():
         if p.kind != "thru_hole" or p.castellated or not p.drill:
             continue
         if any(s.poly.intersects(p.poly) for s in smd.get((p.ref, p.number), ())):
+            continue
+        if max(p.drill) < MIN_LEAD_HOLE_MM and (p.ref, p.net) in smd_nets:
             continue
         out.setdefault(p.ref, []).append(p)
     return out

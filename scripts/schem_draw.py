@@ -67,6 +67,8 @@ FRAME = (120, 134, 156)  # section boxes
 OUT = (200, 40, 40)      # the cross on a part that isn't fitted
 SERIES = ((24, 78, 142), (200, 80, 30), (30, 130, 90), (140, 60, 140))
 PAPERS = {"A4": (297, 210), "A3": (420, 297), "A2": (594, 420), "A1": (841, 594), "A0": (1189, 841)}
+UPRIGHT = {f"{n} portrait": (h, w) for n, (w, h) in PAPERS.items()}      # p.upright(): each as wide as the next size down is
+SIZES = {**PAPERS, **UPRIGHT}
 MARGIN = 15.24           # page edge to the first box: outside KiCad's frame
 GAP = 3.81               # between section boxes
 STRETCH = 12.0           # mm a box in a stack may grow to end level with its neighbour
@@ -1045,8 +1047,11 @@ class Section:
         that pin's tip lands. Call it again with the same ref for another part
         of the same chip (its power pins, a bank): that makes a second unit.
         says={"1": "5 V in"} writes what a pin is for inside the box: for a
-        connector, whose symbol only numbers its pins."""
+        connector, whose symbol only numbers its pins. On the top and the
+        bottom the words stand level at the pin, so keep them short, and
+        says={"5 6 7 8": "V+"} writes them once for pins side by side."""
         says = {str(k): v for k, v in (says or {}).items()}
+        groups = {k: k.split() for k in says}
         sides = {k: v.split() if isinstance(v, str) else list(v) for k, v in
                  (("left", left), ("right", right), ("top", top), ("bottom", bottom))}
         plan = self.plan
@@ -1080,12 +1085,15 @@ class Section:
         plan.used_pins |= {(ref, n) for n in taken}
         nl, nr, nt, nb = (len(placed[k]) for k in ("left", "right", "top", "bottom"))
 
-        lost = sorted(set(says) - taken)
+        lost = sorted({n for g in groups.values() for n in g} - taken)
         if lost:
             raise PlanError(f"{ref}: says= names pins that aren't drawn here: {', '.join(lost)}")
-        upright = [p.num for side in ("top", "bottom") for p in placed[side] if p and p.num in says]
-        if upright:
-            raise PlanError(f"{ref}: says= is for pins on the left and right, not {', '.join(upright)}")
+        ends = {side: [p.num for p in placed[side] if p] for side in ("top", "bottom")}
+        spoken = {side: [k for k, g in groups.items() if set(g) <= set(ends[side])] for side in ends}
+        level = {k for ks in spoken.values() for k in ks}
+        apart = sorted(k for k, g in groups.items() if len(g) > 1 and k not in level)
+        if apart:
+            raise PlanError(f"{ref}: says= takes several pins at once only on the top or the bottom, not {', '.join(apart)}")
 
         def nw(side):
             return max([text_w(plain(p.name)) for p in placed[side] if p is not None and names
@@ -1099,6 +1107,8 @@ class Section:
             width += 0 if width * 2 % 2 == 0 else 1
         head = math.ceil((th + 0.6) / U) if nt and (nl or nr) else 0
         foot = math.ceil((bh + 0.6) / U) if nb and (nl or nr) else 0
+        if level:                # words that lie level need one line, and the names of the pins aren't drawn
+            head, foot = (1 if spoken["top"] else 0), (1 if spoken["bottom"] else 0)
         rows = max(nl, nr) * pitch
         height = max(rows + head + foot, h or 0, 2 if (nl or nr) else 3)
         W, H = width * U, height * U
@@ -1134,8 +1144,14 @@ class Section:
         pl.start = pl.end = pl.pins[0][1] if pl.pins else Pt(ox / U, oy / U)
         pl.size = (width, height)
         self._ic_fields(pl, text, nt, nb)
+        at_x = {p.num: x for p, x, *_ in pins}
+        for side, keys in spoken.items():
+            for k in keys:
+                xs = [at_x[n] for n in groups[k]]
+                self._text(ox + (min(xs) + max(xs)) / 2, oy + (0.9 if side == "top" else H - 0.9 - 1.27), says[k], 1.27, False, INK, "center")
+                self.texts[-1]["inside"] = True
         for p, x, y, _a, _n in pins:
-            if p.num in says:
+            if p.num in says and p.num not in level:
                 on_left = x < 0
                 self._text(ox + (0.9 if on_left else W - 0.9), oy - y - 0.635, says[p.num], 1.27, False, INK,
                            "left" if on_left else "right")
@@ -1987,6 +2003,7 @@ class Plan:
         self.heading = self.sub = None
         self.about_sec = None
         self.paper = None
+        self.papers = PAPERS                     # what arrange() may pick from
         self.draft = False                       # a picture of what is placed so far
         self.todo: list[str] = []                # what a draft still lacks
         self.over = ""                           # what would put it on the next smaller paper
@@ -2032,6 +2049,12 @@ class Plan:
         Power flags box, which sits at the foot of the page when no row names
         it (or beside a row, when that saves a paper size)."""
         self.order = [list(r) for r in rows]
+
+    def upright(self):
+        """Turn the paper on its short side: an A2 is then as wide as a level A3,
+        so its text is as big on a screen, and the reader scrolls down. For a
+        sheet too full for A3 whose own net names keep it from being split."""
+        self.papers = UPRIGHT
 
     def anodes(self, **pins):
         """p.anodes(D1="2"): which pin is the anode, for diodes whose symbols
@@ -2173,7 +2196,7 @@ class Plan:
         i = names.index(self.paper)
         if not i:
             return ""
-        w, h = (d - 2 * MARGIN for d in PAPERS[names[i - 1]])
+        w, h = (d - 2 * MARGIN for d in SIZES[names[i - 1]])
         miss = min(((max(0.0, a - w), max(0.0, b - h)) for a, b, _fh in map(needs, (False, True) if self.order else (False,))), key=sum)
         if miss[0] > w * 0.15 or miss[1] > h * 0.15:
             return ""
@@ -2361,7 +2384,7 @@ class Plan:
                     put(i, x, y, z[0] + extra, h)
                     x += z[0] + extra + GAP
         head = 12.0 if self.heading else 0.0
-        names = [self.paper] if self.paper else list(PAPERS)
+        names = [self.paper] if self.paper else list(self.papers)
 
         def fit(order):
             """Sizes, foot boxes, needs() and the smallest page for one way to order the rows."""
@@ -2376,7 +2399,7 @@ class Plan:
                 fh, fw = (max(foot_h, sizes[-1][1] + 3.0), sizes[-1][0] + GAP + foot_w) if low else (foot_h, foot_w)
                 return max([z[0] for z in up] + [fw]), head + sum(z[1] + GAP for z in up) + fh, fh
             tries = [(n, low, *needs(low)) for n in names for low in ((False, True) if order else (False,))]
-            pick = next((t for t in tries if PAPERS[t[0]][0] - 2 * MARGIN >= t[2] and PAPERS[t[0]][1] - 2 * MARGIN >= t[3]), None)
+            pick = next((t for t in tries if SIZES[t[0]][0] - 2 * MARGIN >= t[2] and SIZES[t[0]][1] - 2 * MARGIN >= t[3]), None)
             return sizes, foot_items, foot_w, needs, pick
 
         sizes, foot_items, foot_w, needs, pick = fit(self.order)
@@ -2398,7 +2421,7 @@ class Plan:
         self.paper, low, need_w, need_h, foot_h = pick
         self.need = (math.ceil(need_w + 2 * MARGIN), math.ceil(need_h + 2 * MARGIN))      # paper, margins and all
         self.over = self._just_over(names, needs)
-        pw, ph = PAPERS[self.paper]
+        pw, ph = SIZES[self.paper]
         x, y, inner = MARGIN, MARGIN + head, pw - 2 * MARGIN
         wide = max([z[0] for z in sizes[:len(sizes) - (1 if low else 0)]] + [0.0])
         if wide < WIDEN * inner:                 # rows end level with the widest one, not with the page
@@ -2434,7 +2457,7 @@ class Plan:
 
     def lint(self) -> list[str]:
         out = []
-        pw, ph = PAPERS[self.paper]
+        pw, ph = SIZES[self.paper]
         block = (pw - MARGIN + 5.0 - TITLE_BLOCK[0], ph - MARGIN + 5.0 - TITLE_BLOCK[1])
         pages = {s.key: s.page for s in self.all_sections()}
         for k, (x, y, w, h) in pages.items():
@@ -2652,7 +2675,8 @@ def emit(plan: Plan, drawn: Drawn) -> str:
     out = [f'(kicad_sch\n(version 20250114)\n(generator "eeschema")\n(generator_version "9.0")']
     keep = {h: sh.text[a:b] for h, a, b in sh.top_forms}
     out.append(keep["uuid"])
-    out.append(f'(paper "{plan.paper}")')
+    size, _, turned = plan.paper.partition(" ")
+    out.append(f'(paper "{size}"{" " + turned if turned else ""})')
     if "title_block" in keep:
         out.append(re.sub(r'\(title "(?:[^"\\]|\\.)*"\)', lambda m: f"(title {q(plan.heading)})" if plan.heading else m[0],
                           keep["title_block"], count=1))
@@ -2900,7 +2924,7 @@ def load(sch: Path, plan_file: Path, draft: bool = False, sheet: Page | None = N
             plan = draw(ports)
         except PlanError:                        # it drew without them, so they made it too big
             continue
-        if list(PAPERS).index(plan.paper) <= list(PAPERS).index(bare.paper):
+        if list(SIZES).index(plan.paper) <= list(SIZES).index(bare.paper):
             return plan
     return bare
 

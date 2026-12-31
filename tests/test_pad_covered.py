@@ -100,6 +100,19 @@ def test_pads_that_take_no_solder_are_quiet(tmp_path, fp):
     assert got == []
 
 
+@pytest.mark.parametrize("drill,want", [
+    (0.3, []), (0.4, [("warning", ["U1"], "28")])])
+def test_a_modules_heat_via_with_its_own_number_is_no_lead(
+        tmp_path, drill, want):
+    """oasis's ESP32-C3-WROOM-02: vias 28-39 beside GND pads 19-27. A 0.40 mm
+    hole takes a lead (USB4085)."""
+    via = (f'    (pad "28" thru_hole circle (at 13.5 10) (size 0.6 0.6) '
+           f'(drill {drill}) (layers "*.Cu") (net "N"))\n')
+    mod = _fp("U1", [_smd(1, SMDS[0]), _smd(2, SMDS[1]), via])
+    got, _ = _judge(tmp_path, [HDR, mod], [*HOLES, *SMDS, (13.5, 10)], HOLES)
+    assert got == want
+
+
 def test_copper_art_is_quiet(tmp_path):
     got, _ = _judge(tmp_path, [HDR, CAP], HOLES, HOLES)
     assert got == []

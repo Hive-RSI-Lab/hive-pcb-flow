@@ -120,6 +120,16 @@ p keys (SI units; * = required):
                   maximum of the parts on it; default 1.1 v)}]
     parts       R / C / L between nodes (series resistors, ferrites as L,
                 filter caps), as in eng.sim.blocks.stage
+    strike      {"node"* (the connector's side), "parts"* (the series R / L
+                from it to the line, caps on it), "at" (the connector's
+                name)}: ESD is run there with the parts holding, and on the
+                line with them arced over. A resistor's body can arc over
+                at a strike's kilovolts, so a pin bound passes only if it
+                passes arced over too, is a finding only if it fails even
+                with them holding, and is reported in between
+    esd_report  why the strike is more than the line can see (a jack's own
+                transformer before it): a failed ESD bound on the pin is
+                reported with it, not a finding
     esd         {"kv": 8} or None to skip; surge {"kv": 0.5, "z": 2} or None
     v_work      the line's highest working voltage: the clamp's vrwm must
                 stand it off
@@ -143,7 +153,10 @@ when the charge's split is not known), and <clamp>_esd_margin_kv (its rated
 level less the test level) and <clamp>_standoff = vrwm - v_work; with r_on
 ranged, esdhi_vpin_p, esdhi_vpin_n, esdhi_iic_pk, esdhi_iic_tlp, esdhi_iic_t100
 and esdhi_iic_tend are the same at the range's high end (the esd_ ones are at
-its low end). Bounds: under surge vpin within [vmin, vmax] and the pin's diode
+its low end). With a strike node, esdup_ and esduphi_ are the pin's measures
+with the parts before the clamp holding, esdup_<part>_vpk the peak across each,
+and esdarc_ and esdheld_ the pin's worst arced over and best holding, which its
+bounds are judged on. Bounds: under surge vpin within [vmin, vmax] and the pin's diode
 current under i_max; under ESD, with r_on given or ranged, esd_iic_tlp under
 the pin's 100 ns TLP current (and esd_iic_t100 under it and esd_iic_tend under
 TLP_RISING, each reported when not), esd_iic_pk under its VF-TLP current when
@@ -270,7 +283,7 @@ def _pin_lim(prot) -> tuple[float, str, bool]:
                  f"{lim:.3g} A, for its 100 ns TLP It2"), hsrc == "assumed"
 
 
-def _esd_pin_bounds(prot, dd, across, ends_of) -> list[dict]:
+def _esd_pin_bounds(prot, dd, across, ends_of, name) -> list[dict]:
     """The protected pin's ESD current bounds, like with like (SEED): the
     strike's second peak against its 100 ns TLP current, the first peak
     against its VF-TLP current when given."""
@@ -279,12 +292,12 @@ def _esd_pin_bounds(prot, dd, across, ends_of) -> list[dict]:
     if assumed:
         dd.assumed.append("protected pin HBM 2 kV: its 100 ns TLP It2 "
                           "taken as the HBM peak, 1.33 A")
-    out = [{"measure": "esd_iic_tlp", "max": lim,
+    out = [{"measure": name("iic_tlp"), "max": lim,
             "why": across(f"esd: current into the protected pin's own "
                           f"diodes over the strike's second peak ({win}), "
                           f"under {what}"),
-            **ends_of("esdhi_iic_tlp")},
-           {"measure": "esd_iic_t100", "max": lim,
+            **ends_of("iic_tlp")},
+           {"measure": name("iic_t100"), "max": lim,
             "report": f"the pin's current over {win} carries more I2t "
                       f"than a {TLP_WIDTH * 1e9:g} ns pulse at the limit: "
                       f"a pulse wider than the TLP's, which needs somewhat "
@@ -293,8 +306,8 @@ def _esd_pin_bounds(prot, dd, across, ends_of) -> list[dict]:
             "why": across(f"esd: the pin's current over {win} as the "
                           f"{TLP_WIDTH * 1e9:g} ns rectangle of its I2t, "
                           f"under {what}"),
-            **ends_of("esdhi_iic_t100")},
-           {"measure": "esd_iic_tend", "max": TLP_RISING,
+            **ends_of("iic_t100")},
+           {"measure": name("iic_tend"), "max": TLP_RISING,
             # it guards the window max only: a tail still falling at the
             # run's end may yet add I2t, which 400 ns leaves negligible
             "report": f"the pin's current is still rising at the run's "
@@ -303,7 +316,7 @@ def _esd_pin_bounds(prot, dd, across, ends_of) -> list[dict]:
             "why": across("esd: the pin's current past its peak by the "
                           "run's end (its current there over its "
                           f"largest from {win})"),
-            **ends_of("esdhi_iic_tend")}]
+            **ends_of("iic_tend")}]
     vf = prot.get("vf_it2_a")
     if vf is None:
         dd.assumed.append("protected pin's ESD first peak (~1 ns): no "
@@ -311,20 +324,20 @@ def _esd_pin_bounds(prot, dd, across, ends_of) -> list[dict]:
                           "limit, a pass under it and reported over it "
                           "(give vf_it2_a from its VF-TLP curve)")
         out.append({
-            "measure": "esd_iic_pk", "max": lim,
+            "measure": name("iic_pk"), "max": lim,
             "report": "the first peak is over the pin's 100 ns limit; "
                       "a ~1 ns pulse fails it at a higher current, by "
                       "how much its HBM rating does not say (give "
                       "vf_it2_a from its VF-TLP curve)",
             "why": across(f"esd: peak current into the protected pin's "
                           f"own diodes (~1 ns first peak), under {what}"),
-            **ends_of("esdhi_iic_pk")})
+            **ends_of("iic_pk")})
         return out
-    out.append({"measure": "esd_iic_pk", "max": float(vf),
+    out.append({"measure": name("iic_pk"), "max": float(vf),
                 "why": across(f"esd: peak current into the protected pin's "
                               f"own diodes, under its VF-TLP failure "
                               f"current {float(vf):g} A"),
-                **ends_of("esdhi_iic_pk")})
+                **ends_of("iic_pk")})
     return out
 
 
@@ -560,6 +573,52 @@ def _rails(p, nd, dd, params, tol) -> tuple[list[str], list[dict]]:
     return lines, out
 
 
+def _held(src, up_lines, up_ser, body, tran, n_pin, rons, pin, lim) -> dict:
+    """The strike at the connector's side of the series parts before the
+    clamp, those parts holding, at each r_on (rons, one or two): esdup_ and
+    esduphi_ measures, the peak across each part, and each pin measure at
+    its worst arced over (esdarc_, from the runs on the clamp) and its best
+    holding (esdheld_)."""
+    out, volts = [], {}
+    names = ("esdup", "esduphi")[:len(rons)]
+    arc = ("esd", "esdhi")[:len(rons)]
+    meas = ["iic_pk", "iic_tlp", "iic_t100", "iic_tend"] if pin else []
+    for s, ron in zip(names, rons):
+        for pol, sign in (("p", 1), ("n", -1)):
+            agg = "MAX" if sign > 0 else "MIN"
+            m = [f".param pol={sign}", f".param ron_ic={float(ron):g}", src,
+                 *up_lines, body, tran,
+                 f".meas tran {s}_vpin_{pol} {agg} v({n_pin})"]
+            if s == "esdup":
+                m += [f".meas tran esdup_{ident(r).lower()}_v{pol} {agg} "
+                      f"par('v({a})-v({b})')" for r, a, b in up_ser]
+            post = []
+            if pin:
+                m += _tlp_meas(s, pol, agg)
+            if sign < 0:
+                if pin:
+                    post += [{"expr": f"max({s}_iic_p, -{s}_iic_n)",
+                              "name": f"{s}_iic_pk"}, *_tlp_post(s, lim)]
+                if s == "esdup":
+                    for r, *_ in up_ser:
+                        i = ident(r).lower()
+                        volts[r] = f"esdup_{i}_vpk"
+                        post.append({"expr": f"max(esdup_{i}_vp, "
+                                             f"-esdup_{i}_vn)",
+                                     "name": volts[r]})
+            out.append({"name": f"{s}_{pol}", "deck": "\n".join(m),
+                        "vectors": [], "post": post, "timeout": 60})
+    for x, worst, best in [("vpin_p", "max", "min"), ("vpin_n", "min", "max"),
+                           *((x, "max", "min") for x in meas)]:
+        for new, fn, runs in (("esdarc", worst, arc), ("esdheld", best,
+                                                       names)):
+            args = [f"{r}_{x}" for r in runs]
+            out[-1]["post"].append({
+                "expr": f"{fn}({', '.join(args)})" if len(args) > 1
+                else args[0], "name": f"{new}_{x}"})
+    return {"analyses": out, "volts": volts}
+
+
 def bench(p: dict) -> dict:
     dd = Defaults(p)
     prot = dict(p["protected"])
@@ -583,6 +642,18 @@ def bench(p: dict) -> dict:
     if not infos:
         raise ValueError("a protection bench needs clamps")
     n_line, n_pin = nd(p["line"]), nd(prot["node"])
+    up = p.get("strike")
+    n_up, up_lines = None, []
+    if up and p.get("esd", True):
+        n_up = nd(up["node"])
+        up_lines = passives(up["parts"], nd, dd, params, tol, tc)
+        up_ser = [(x["ref"], *(nd(y) for y in x["nodes"]))
+                  for x in up["parts"]
+                  if "0" not in {nd(y) for y in x["nodes"]}]
+        if n_up in ("0", n_line) or not up_ser:
+            raise ValueError("strike needs a node of its own and series "
+                             "parts from it to the line")
+        up_refs = ", ".join(r for r, *_ in up_ser)
     if "0" in (n_line, n_pin):
         raise ValueError("line and protected node must not be ground")
     cin = prot.get("c")
@@ -663,6 +734,7 @@ def bench(p: dict) -> dict:
     analyses = []
     bounds = []
     surge_body = body
+    held = {}  # the ESD source at the connector's side of the series parts
     for s, (src, tran) in stims.items():
         body = surge_body
         for a, b in on_curve if s == "esd" else ():
@@ -725,16 +797,41 @@ def bench(p: dict) -> dict:
                                  "deck": "\n".join(hi), "vectors": [],
                                  "post": hpost, "timeout": 60})
         ranged = s == "esd" and bool(ends)
+        if s == "esd" and up_lines:
+            held = _held(src.replace(f" {n_line} ", f" {n_up} "), up_lines,
+                         up_ser, body, tran, n_pin,
+                         ends or (r_on if r_on is not None else 1.0,),
+                         rail is not None, _pin_lim(prot)[0])
+            analyses += held["analyses"]
         judged = s == "surge" or (rail is not None
                                   and (r_on is not None or ranged))
 
+        two = s == "esd" and bool(held)
+
+        def name(meas):
+            return f"esdarc_{meas}" if two else f"{s}_{meas}"
+
         def ends_of(meas):
-            return ({"ends": {"measure": meas, "what": src_ends,
+            if two:
+                return {"ends": {
+                    "measure": f"esdheld_{meas}",
+                    "what": f"{up_refs} between {up.get('at') or up['node']} "
+                            "and the clamp, arced over or holding" + (
+                                f"; each at the {src_ends} end that is worse "
+                                "arced over and kinder holding" if ranged
+                                else ""),
+                    "at": [f"{up_refs} arced over (the whole strike on the "
+                           "clamp)", f"{up_refs} holding"]}}
+            return ({"ends": {"measure": f"esdhi_{meas}", "what": src_ends,
                               "at": [f"r_on {ends[0]:g} ohm",
                                      f"r_on {ends[1]:g} ohm"]}}
                     if ranged else {})
 
         def across(why):  # the verdict names the range it assumed
+            if two:
+                return (f"{why}; judged with {up_refs} arced over and with "
+                        f"{up_refs} holding" + (f", over {src_ends}"
+                                                if ranged else ""))
             return f"{why}; judged at both ends of {src_ends}" \
                 if ranged else why
         if s == "esd":
@@ -743,22 +840,22 @@ def bench(p: dict) -> dict:
         else:
             vhi, vlo = vmax, vmin
         if vhi is not None:
-            bounds.append({"measure": f"{s}_vpin_p", "max": float(vhi),
+            bounds.append({"measure": name("vpin_p"), "max": float(vhi),
                            "why": across(f"{s}: protected node under its "
                                          + ("ESD limit" if s == "esd" else
                                             "absolute maximum")),
-                           **ends_of("esdhi_vpin_p")})
+                           **ends_of("vpin_p")})
         elif s == "surge":
             dd.assumed.append("protected vmax not given: the clamp voltage "
                               "is reported, not judged")
         if vlo is not None:
-            bounds.append({"measure": f"{s}_vpin_n", "min": float(vlo),
+            bounds.append({"measure": name("vpin_n"), "min": float(vlo),
                            "why": across(f"{s}: protected node above its "
                                          + ("ESD limit" if s == "esd" else
                                             "absolute minimum")),
-                           **ends_of("esdhi_vpin_n")})
+                           **ends_of("vpin_n")})
         if rail is not None and judged and s == "esd":
-            bounds += _esd_pin_bounds(prot, dd, across, ends_of)
+            bounds += _esd_pin_bounds(prot, dd, across, ends_of, name)
         elif rail is not None and judged:
             imax = prot.get("i_max")
             if imax is None:
@@ -768,6 +865,9 @@ def bench(p: dict) -> dict:
             bounds.append({"measure": "surge_iic_pk", "max": imax,
                            "why": "surge: current into the protected "
                                   "pin's own diodes"})
+        if s == "esd" and p.get("esd_report"):
+            for b in bounds:  # this strike is more than the line can see
+                b.setdefault("report", p["esd_report"])
         for rl in rails:
             # the strike's charge splits between this rail and the
             # protected pin's own diodes: the sim's split is only as good
@@ -843,4 +943,6 @@ def bench(p: dict) -> dict:
         "tol": tol, "tc": tc, "temps": p.get("temps", [-40, 85]),
         "tolerance": p.get("tolerance", {"analysis": "wca"}),
         "bounds": bounds, "models": models, "assumed": dd.assumed,
+        **({"upstream": {"at": up.get("at") or up["node"],
+                         "measures": held["volts"]}} if held else {}),
     }

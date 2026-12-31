@@ -146,6 +146,14 @@ def test_a_page_just_over_a_paper_size_says_by_how_much(tmp_path):
     assert plan.over.startswith("A4 if it were ") and plan.over.endswith(" mm narrower")
 
 
+def test_an_upright_page_swaps_the_sides_and_says_so_in_the_file(tmp_path):
+    text = PLAN.replace("def draw(p):\n", "def draw(p):\n    p.upright()\n", 1)
+    level, plan = _load(tmp_path), _load(tmp_path, text)
+    assert (level.paper, plan.paper) == ("A4", "A4 portrait") and plan.lint() == []
+    assert sd.SIZES["A2 portrait"] == (420, 594) and "A4 portrait" not in sd.PAPERS
+    assert '(paper "A4" portrait)' in sd.emit(plan, sd.Drawn())
+
+
 def test_every_missing_thing_is_named_at_once(tmp_path):
     text = PLAN.replace('["R1", "R2"], gap=2', '["R1"]').replace('right="1 2 3"', 'right="1 2"')
     with pytest.raises(sd.PlanError, match="not drawn: R2; J1: pins not placed: 3"):
@@ -262,6 +270,17 @@ def test_a_connector_says_what_its_pins_are_for(tmp_path):
     assert "5 V in" in words and "ground" in words and plan.lint() == []
     with pytest.raises(sd.PlanError, match="aren't drawn here: 9"):
         _load(tmp_path, PLAN.replace('right="1 2 3")', 'right="1 2 3", says={"9": "x"})'))
+
+
+def test_words_at_the_top_and_bottom_of_a_chip_lie_level_inside_it(tmp_path):
+    drawn = PLAN.replace('right="1 2 3")', 'top="1 ------ 2", bottom="3", says={"1 2": "V+", "3": "ground"})')
+    assert drawn != PLAN
+    plan = _load(tmp_path, drawn)
+    words = [t["s"] for t in plan.sections["div"].texts]
+    assert words.count("V+") == 1 and words.count("ground") == 1
+    assert not [x for x in plan.lint() if "V+" in x or "ground" in x]
+    with pytest.raises(sd.PlanError, match="only on the top or the bottom, not 1 2"):
+        _load(tmp_path, PLAN.replace('right="1 2 3")', 'right="1 2 3", says={"1 2": "x"})'))
 
 
 def test_a_part_that_is_not_fitted_is_crossed_out(tmp_path):

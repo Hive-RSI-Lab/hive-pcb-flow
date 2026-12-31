@@ -1272,6 +1272,151 @@ def test_our_boards_clamps_have_their_own_sheet_s_ratings():
                                               code) is None
 
 
+ESD_ROW = [{"match": "PESD5V0S1BA", "vrwm": 5.0, "vbr": 6.0, "vc": 15,
+            "ipp_a": 6, "verified": True}]
+
+
+def _struck(tmp_path, monkeypatch, comps: list, clamp_net: str = "/SIG",
+            ic_net: str = "/SIG", cons=None) -> dict:
+    """find_protect's block for D1 on clamp_net, with U1's RXD on ic_net and
+    these other parts."""
+    monkeypatch.setattr(
+        sim_blocks.surgelib, "load_clamp_table", lambda *_a: [
+            {**r, "_m": re.compile(r["match"], re.I)} for r in ESD_ROW])
+    tmp_path.mkdir(exist_ok=True)
+    board = sim_blocks.sb.load_board(write_net(tmp_path / "t.net", [
+        ("D1", "PESD5V0S1BA", "D_SOD-323", {
+            "1": (clamp_net, "K"), "2": ("GND", "A")}),
+        ("U1", "CH340B", "SOIC-16", {
+            "5": (ic_net, "RXD"), "16": ("+5V", "VCC"), "1": ("GND", "GND")}),
+        *comps]))
+    parts = sim_blocks.sb.load_parts(None, board, [])
+    rails = sim_blocks.sb.resolve_rails(board, parts, None, None, {})
+    (out,) = sim_blocks.find_protect(
+        sim_blocks.Board(board, parts, cons, rails), [])
+    return out
+
+
+def _conn(ref: str, net: str, name="Conn_01x02", fp="PinHeader_1x02"):
+    return (ref, name, fp, {"1": (net, ""), "2": ("GND", "")})
+
+
+def _r(ref: str, a: str, b: str, ohm="1k"):
+    return (ref, ohm, "R_0603_1608Metric", {"1": (a, ""), "2": (b, "")})
+
+
+def test_a_resistor_before_the_clamp_is_struck_at_the_connector(
+        tmp_path, monkeypatch):
+    """J4 - 1 k - clamp - pin: the strike enters at J4. A pull-up to a rail
+    with a connector on it is no way in, a jumper is wire, and the path of
+    least resistance is taken."""
+    b = _struck(tmp_path / "a", monkeypatch, [
+        _conn("J4", "/OUT"), _r("R1", "/OUT", "/SIG"),
+        _r("R2", "+5V", "/SIG", "100"), _conn("J1", "+5V"),
+        _r("R3", "/FAR", "/SIG", "10k"), _conn("J5", "/FAR")])
+    st = b["p"]["strike"]
+    assert (st["node"], st["at"]) == ("/OUT", "J4")
+    assert [(x["ref"], x["value"], x["nodes"]) for x in st["parts"]] == \
+        [("R1", 1000.0, ["/OUT", "/SIG"])]
+    assert any("R1 between J4 and D1" in n for n in b["notes"])
+    # through a jumper, the strike still lands on the resistor's far side
+    b = _struck(tmp_path / "b", monkeypatch, [
+        _conn("J4", "/X"), _r("R9", "/X", "/OUT", "0"),
+        _r("R1", "/OUT", "/SIG")])
+    st = b["p"]["strike"]
+    assert [x["ref"] for x in st["parts"]] == ["R1"]
+    assert st["parts"][0]["nodes"] == [st["node"], "/SIG"]
+
+
+def test_a_line_with_no_series_part_is_struck_as_before(tmp_path,
+                                                        monkeypatch):
+    """The connector on the clamp's own net, or only a jumper before it: no
+    strike node, so the bench is the one it was. The resistor from the clamp
+    to the pin is on the other side and stays there."""
+    for i, comps in enumerate((
+            [_conn("J4", "/SIG")],
+            [_conn("J4", "/OUT"), _r("R1", "/OUT", "/SIG", "0")])):
+        b = _struck(tmp_path / str(i), monkeypatch, comps)
+        assert not {"strike", "esd_report"} & set(b["p"]), b["p"]
+        assert not any("no connector" in n for n in b["notes"])
+    b = _struck(tmp_path / "pin", monkeypatch, [
+        _conn("J4", "/SIG"), _r("R1", "/SIG", "/PIN")], ic_net="/PIN")
+    assert not {"strike", "esd_report"} & set(b["p"])
+    assert [x["ref"] for x in b["p"]["parts"]] == ["R1"]
+
+
+def test_a_line_with_no_connector_says_so(tmp_path, monkeypatch):
+    """Neither the resistor down to the pin nor a crystal named X is one."""
+    b = _struck(tmp_path, monkeypatch, [
+        _r("R1", "/SIG", "/PIN"), _conn("J4", "/PIN"),
+        ("X1", "16MHz", "Crystal_SMD_3225", {
+            "1": ("/SIG", ""), "2": ("GND", "")})], ic_net="/PIN")
+    assert not {"strike", "esd_report"} & set(b["p"])
+    assert any("no connector found on /SIG" in n for n in b["notes"])
+
+
+def test_a_jack_s_transformer_or_a_nearer_clamp_is_reported(
+        tmp_path, monkeypatch):
+    """A magjack's pair is behind its own transformer, so a fail there is no
+    finding; its LED lead is not behind it. A second clamp at the connector
+    takes the strike first."""
+    jack = ("J1", "HR911105A", "RJ45_HanRun_HR911105A", {
+        "1": ("/TXP", "TD+"), "2": ("/TXN", "TD-"), "9": ("/LED", "LED"),
+        "8": ("GND", "GND")})
+    b = _struck(tmp_path / "a", monkeypatch, [jack], "/TXP", "/TXP")
+    assert "J1's own transformer" in b["p"]["esd_report"]
+    b = _struck(tmp_path / "b", monkeypatch, [jack], "/LED", "/LED")
+    assert "esd_report" not in b["p"]
+    both = [_conn("J4", "/OUT"), _r("R1", "/OUT", "/SIG"),
+            ("D2", "PESD5V0S1BA", "D_SOD-323", {
+                "1": ("/OUT", "K"), "2": ("GND", "A")})]
+    tmp_path.joinpath("c").mkdir()
+    board = sim_blocks.sb.load_board(write_net(tmp_path / "c" / "t.net", [
+        ("D1", "PESD5V0S1BA", "D_SOD-323", {
+            "1": ("/SIG", "K"), "2": ("GND", "A")}),
+        ("U1", "CH340B", "SOIC-16", {
+            "5": ("/SIG", "RXD"), "16": ("+5V", "VCC"),
+            "1": ("GND", "GND")}), *both]))
+    parts = sim_blocks.sb.load_parts(None, board, [])
+    rails = sim_blocks.sb.resolve_rails(board, parts, None, None, {})
+    by = {o["id"]: o["p"] for o in sim_blocks.find_protect(
+        sim_blocks.Board(board, parts, None, rails), [])}
+    assert "D2 on /OUT" in by["prot:D1:/SIG"]["esd_report"]
+    assert not {"strike", "esd_report"} & set(by["prot:D2:/OUT"])
+
+
+def test_a_pin_is_judged_with_the_resistor_arced_over_and_holding(
+        tmp_path, monkeypatch):
+    """1 k before the clamp: the runs on the clamp are the ones a board
+    without it gets, the runs at J4 put kilovolts across R1 and far less
+    into the pin, and a verdict that turns on R1 holding is reported."""
+    from eng.sim.bench import run_bench
+    from eng.sim.blocks import protect
+    bare = _struck(tmp_path / "a", monkeypatch, [_conn("J4", "/SIG")])
+    res = _struck(tmp_path / "b", monkeypatch, [
+        _conn("J4", "/OUT"), _r("R1", "/OUT", "/SIG")])
+    specs = [protect.bench(b["p"]) for b in (bare, res)]
+    names = [{a["name"] for a in s["analyses"]} for s in specs]
+    assert names[1] - names[0] == {"esdup_p", "esdup_n", "esduphi_p",
+                                   "esduphi_n"} and names[0] < names[1]
+    r0, r1 = (run_bench(s) for s in specs)
+    n0, n1 = ({m: v["nom"] for m, v in r["spread"].items()}
+              for r in (r0, r1))
+    same = [m for m in n0 if m.startswith(("esd_", "esdhi_"))]
+    assert same and all(n1[m] == pytest.approx(n0[m]) for m in same)
+    assert n1["esdarc_iic_tlp"] == pytest.approx(
+        max(n0["esd_iic_tlp"], n0["esdhi_iic_tlp"]))
+    assert n1["esdheld_iic_tlp"] < 0.2 * n1["esdarc_iic_tlp"]
+    assert 5e3 < n1["esdup_r1_vpk"] < 9.3e3
+    (ch,) = [c for c in r1["reported_checks"]
+             if c["measure"] == "esdarc_iic_tlp"]
+    assert "fails at R1 arced over" in ch["note"]
+    said = sim_blocks._upstream_volts({**r1, "id": "x"},
+                                      specs[1]["upstream"])
+    assert said["at"] == "J4" and said["volts"]["R1"] > 5e3
+    assert "kV across R1 while it holds" in ch["note"]
+
+
 def test_an_esd_array_steers_into_its_rail_and_its_caps(tmp_path):
     """U2's VBUS pin on +5V: each I/O line is a block whose clamp is the
     array, with +5V and its 10.1 uF as the rail it pumps. U1's VCC is on
