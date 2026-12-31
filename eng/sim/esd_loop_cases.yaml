@@ -7,3 +7,5 @@ cases:
   tpd1e04u04-esd: "0402"
   esd5z5-esd: "SOD-523"
   esd441-esd: "0201"        # DPL, named by the figure
+  pesd5v0s1ua-esd: "SOD-323"  # its only package
+  tpd4e1u06-esd: "SOT-23-6"   # DBV; the sheet also covers SC70-6

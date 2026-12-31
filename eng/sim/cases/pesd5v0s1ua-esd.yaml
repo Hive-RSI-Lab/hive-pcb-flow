@@ -1,0 +1,53 @@
+id: pesd5v0s1ua-esd
+block: protect
+title: "PESD5V0S1UA (SOD-323) clamping an 8 kV strike"
+doc: "Nexperia PESD5V0S1UA v.2, 24 May 2023"
+url: https://assets.nexperia.com/documents/data-sheet/PESD5V0S1UA.pdf
+schematic: "p6 Fig 8, the ESD test setup (IEC network, 450 ohm in series, 50 ohm cable, 10x attenuator, 4 GHz scope)"
+plot: "p6 Fig 8, clamped +8 kV"
+qualifies: >-
+  Data sheet: an oscilloscope capture of the voltage across the part under an
+  8 kV pulse of the IEC 61000-4-2 network. The caption doesn't say contact;
+  the drawing has the tester wired straight to the part.
+group: hold
+spec:
+  line: line
+  protected: {node: line, vmax: 100}
+  clamps:
+    - {ref: D1, nodes: [line, gnd], vbr: 6.8, vbr_min: 6.2, vbr_max: 7.3, it: 5e-3, vc: 19, ipp: 47, ipp_wave: "8/20", cj: 480e-12, vrwm: 5.0}
+  esd: {kv: 8}
+  surge: null
+  v_work: 5.0
+  temps: [25]
+notes:
+  - >-
+    The sheet gives clamp voltages as maxima only, so the clamp pair is one:
+    19 V at 47 A. Its pairs at 25 A and 47 A give the same resistance.
+  - >-
+    The loop inductance (1 nH) and the pin (5 pF) are the block's defaults:
+    the sheet gives neither. What the rule in eng/sim/esd_loop.py says is
+    beside it in MEASURED.md.
+  - >-
+    The 450 ohm probe is left out: at the predicted peaks it takes under 1 %
+    of the strike's current.
+  - >-
+    The rule was committed first, the spec, reading rule and predictions
+    second and the readings third. The plot was read by someone who had not
+    been told the predictions.
+  - >-
+    With the rule instead of 1 nH, predicted in the same commit: 132.2 V for
+    the first peak and 10.4 V at 30 ns.
+rows:
+  - key: v_peak
+    kind: v_esd_peak
+    metric: esd_vline_max
+    blind: 56.511
+    defn: >-
+      the highest voltage of the trace's first spike, from the 0 V baseline, V
+  - key: v_30ns
+    kind: v_clamp
+    metric: esd_vline_30
+    blind: 10.708
+    defn: >-
+      the trace's voltage 30 ns after its first edge passes a tenth of the
+      first spike, taken through the middle of any ringing, V
