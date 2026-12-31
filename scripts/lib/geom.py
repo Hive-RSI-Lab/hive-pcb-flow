@@ -175,6 +175,15 @@ def _num_of(n, *names):
     return None
 
 
+def _hatch_of(fill) -> Optional[tuple[float, float]]:
+    """(line, gap) of a zone's `(fill ... (mode hatch))`; None for solid."""
+    mode = _kid(fill, "mode") if fill is not None else None
+    if mode is None or "hatch" not in [_tok(x) for x in mode[1:]] + _strs(mode):
+        return None
+    return (_num_of(fill, "hatch_thickness") or 1.0,
+            _num_of(fill, "hatch_gap") or 1.5)
+
+
 def _thermal_of(n) -> dict:
     """A pad's or footprint's own zone connection and thermal overrides
     (Pad.zone_connect ...): None where it does not say. KiCad 7 renamed
@@ -414,6 +423,9 @@ class Zone:
     thermal_gap: Optional[float] = None
     spoke_width: Optional[float] = None
     min_thickness: Optional[float] = None
+    # `(fill ... (mode hatch) (hatch_thickness x) (hatch_gap y))`: (line, gap)
+    # of a fill drawn as a grid; None for solid copper.
+    hatch: Optional[tuple[float, float]] = None
     uuid: Optional[str] = None  # see Track.uuid
 
     @property
@@ -1297,6 +1309,7 @@ class BoardGeom:
                                     if fnode is not None else None,
                                     min_thickness=_num_of(zone,
                                                           "min_thickness"),
+                                    hatch=_hatch_of(fnode),
                                     uuid=_uuid_of(zone)))
             zid += 1
 

@@ -71,6 +71,8 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
   wide_track  lib/wide_track.py: a track over 1.2 times the narrow side of
            the pad it runs into, on a part of 0.5 mm pitch or finer
            (dfm_track_over_pad, warning, one per part) (#1659)
+  hatched_plane  lib/hatched_plane.py over the BOARD file: a plane filled as a
+           grid on a rigid board (dfm_hatched_plane, warning)
   panel    lib/panel_lint.py over the package's panel.json, when it has one:
            rails under 5 mm, no V-score and no tabs, a tab under JLC's width,
            a V-score on a side that isn't straight (dfm_panel, warning)
@@ -242,6 +244,7 @@ import check_tombstone  # noqa: E402
 import class_fit  # noqa: E402
 import dead_island  # noqa: E402
 import export_parity  # noqa: E402
+import hatched_plane  # noqa: E402
 import panel_lint  # noqa: E402
 import pour_edge  # noqa: E402
 import tht_solder  # noqa: E402
@@ -2578,6 +2581,7 @@ DFM_FAMILIES = {
     "parity": (export_parity.KIND,),
     "acid_trap": (acid_trap.KIND,),
     "wide_track": (wide_track.KIND,),
+    "hatched_plane": (hatched_plane.KIND,),
     "panel": (panel_lint.KIND,),
 }
 
@@ -2753,6 +2757,8 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
                 bg, fab, _floors(rules, "min_trace_width_mm")[0] or 0.0))
         if "wide_track" not in skip:
             _add(vios, facts, wide_track.check(bg))
+        if "hatched_plane" not in skip:
+            _add(vios, facts, hatched_plane.check(bg))
         if "castellation" not in skip and "castellated" not in caps:
             # a vendor that publishes no castellation rules: nothing to
             # measure against, so a castellated board can't pass there
@@ -2891,7 +2897,7 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
         for fam in ("copper", "drill", "silk", "castellation", "zone_fill",
                     "teardrop", "tombstone", "iron_room", "dead_island",
                     "tht_solder", "pour_edge", "class_fit", "parity", "acid_trap",
-                    "wide_track", "panel"):
+                    "wide_track", "hatched_plane", "panel"):
             if fam in skip:
                 skipped_cov[fam] = "skipped via --skip"
         if zone_fill_skipped:
@@ -3024,7 +3030,7 @@ def main(argv: list[str] | None = None) -> int:
                          "copper,drill,silk,castellation,zone_fill,"
                          "netlist,placement,teardrop,tombstone,"
                          "iron_room,dead_island,tht_solder,pour_edge,class_fit,"
-                         "parity,acid_trap,wide_track,panel")
+                         "parity,acid_trap,wide_track,hatched_plane,panel")
     ap.add_argument("--strict", action="store_true",
                     help="release mode (codex C7): any sub-check family that "
                          "could not run (open outline, no netlist, no "

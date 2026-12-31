@@ -89,6 +89,34 @@ def test_one_name_short_names_the_pin_left(look):
     assert v["pins"] == ["4"] and v["nets"] == ["GND"]
 
 
+@pytest.mark.parametrize("words,layer,found", [
+    ("+5V 1A   +3V3 0.5A", "B.SilkS", 1), ("+5V 1A   +3V3 0.5A", "F.SilkS", 1),
+    ("+5V 1A", "B.SilkS", 0), ("5V IN", "F.SilkS", 0),
+    ("+5V 1A   +24V 1A", "B.SilkS", 0)],
+    ids=["back", "front", "its-own-supply", "a-title", "24-v-not-on-the-board"])
+def test_a_line_of_ratings_does_not_name_a_pin(look, words, layer, found):
+    """J1 carries +5V and GND, and the board has a +3V3 too: a line with both
+    supplies is about the board."""
+    got = look("blinky2", ("GND", (106.0, 107.0)), (words, (103.0, 107.6), layer),
+               kind="pin_labels_missing")
+    assert [v["pins"] for v in got if v["ref"] == "J1"] == [["1"]] * found
+
+
+def _j1_pin_2_on(net):
+    def edit(text):
+        start, end = mutlib.footprint_block(text, "J1")
+        block = text[start:end]
+        assert '"GND"' in block
+        return text[:start] + block.replace('"GND"', f'"{net}"') + text[end:]
+    return edit
+
+
+@pytest.mark.parametrize("net,found", [("+3V3", 1), ("+5V", 0), ("SPARE", 0)])
+def test_two_supplies_with_no_ground_need_their_names(look, net, found):
+    got = look("blinky2", kind="pin_labels_missing", edit=_j1_pin_2_on(net))
+    assert [v["pins"] for v in got if v["ref"] == "J1"] == [["1", "2"]] * found
+
+
 @pytest.mark.parametrize("token,net,named", [
     ("+", "+12V", True), ("-", "GND", True), ("TX", "/MCU_TX", True),
     ("GND", "+12V", False), ("+", "GND", False), ("RX", "/MCU_TX", False),
@@ -316,6 +344,38 @@ def test_a_connectors_word_is_not_the_leds(look, word, at, found):
     assert len(got) == found and all(v["refs"] == ["D1"] for v in got)
 
 
+@pytest.mark.parametrize("ink,found", [
+    ((("+3V3", (142, 113.1)),), 1),
+    ((("+3V3", (142, 113.1)), ("+3V3", (142, 114.4))), 0),
+    ((("+3V3", (142, 113.1)), ("PWR", (142, 118))), 0)],
+    ids=["the-pins", "one-for-each", "its-own-word"])
+def test_a_pins_name_is_not_the_leds_too(look, ink, found):
+    """D1, 4 mm below J2, is lit from the +3V3 on J2's pin 1. The word at
+    y 113.1 is 1.2 mm from J2's pads and 1.7 mm from D1."""
+    def edit(text):
+        return mutlib.edit_footprint(
+            text, "D1", "(at 131.5 129.5 180)", "(at 142 116 180)", "move D1"
+            ).replace('(net "/LED")', '(net "+3V3")')
+    got = look("blinky2", *ink, kind="led_legend_missing", edit=edit)
+    assert [v["ref"] for v in got] == ["D1"] * found
+
+
+@pytest.mark.parametrize("word,found", [
+    ("U1 HOT", 1), ("D1 HOT", 0), ("HOT", 0), ("U9 HOT", 0)],
+    ids=["another-parts", "its-own", "a-word", "no-such-part"])
+def test_a_word_about_another_part_is_not_the_leds(look, word, found):
+    assert len(look("blinky2", (word, (131.5, 132.5)),
+                    kind="led_legend_missing")) == found
+
+
+@pytest.mark.parametrize("words,found", [
+    ("+5V", 1), ("-5V", 0), ("+5V OK", 0), ("+5V -5V", 0)])
+def test_another_supplys_name_alone_is_no_legend(look, words, found):
+    """D1 is lit from -5V."""
+    assert len(look("blinky2", (words, (131.5, 132.5)),
+                    kind="led_legend_missing", edit=_lit_from("-5V"))) == found
+
+
 def _lit_from(net):
     """D1 is lit from this net through R2. The board has a +5V too."""
     def edit(text):
@@ -410,3 +470,53 @@ def test_a_low_voltage_board_needs_no_warning(look):
 def test_a_reference_beside_its_own_part_is_quiet(look):
     got = look("blinky2", kind="silk_misattributed")
     assert not [v for v in got if v.get("form") == "over"]
+
+
+# ------------------------------------------------------------ parts' own names
+
+def _hide(*refs, change=lambda block: block):
+    """These parts' references are hidden."""
+    def edit(text):
+        for ref in refs:
+            start, end = mutlib.footprint_block(text, ref)
+            block = text[start:end]
+            i = block.index('(property "Reference"')
+            j = block.index("(layer", i)
+            block = change(block[:j] + "(hide yes) " + block[j:])
+            text = text[:start] + block + text[end:]
+        return text
+    return edit
+
+
+def test_one_part_without_its_name_is_flagged(look):
+    assert not look("blinky2", kind="refdes_missing")
+    v, = look("blinky2", kind="refdes_missing", edit=_hide("R1"))
+    assert (v["severity"], v["refs"], v["why"]) == ("warning", ["R1"], ["hidden"])
+
+
+def test_a_name_printed_as_plain_text_will_do(look):
+    assert not look("blinky2", ("R1", (131.5, 140.0)), kind="refdes_missing",
+                    edit=_hide("R1"))
+
+
+def test_a_board_that_prints_few_names_did_it_on_purpose(look):
+    refs = [r for r in ("C1", "C2", "C3", "R1", "R2", "D1")]
+    assert not look("blinky2", kind="refdes_missing", edit=_hide(*refs))
+
+
+def test_one_name_in_a_handful_is_no_oversight(look):
+    """rf4 has 8 parts: one hidden is more than a tenth."""
+    assert not look("rf4", kind="refdes_missing", edit=_hide("U1"))
+
+
+@pytest.mark.parametrize("attr", ["dnp", "board_only", "exclude_from_bom"])
+def test_a_part_that_is_not_fitted_needs_no_name(look, attr):
+    """A tooling hole or a heatsink's land is no part to place."""
+    assert not look("blinky2", kind="refdes_missing", edit=_hide(
+        "R1", change=lambda b: b.replace("(attr smd)", f"(attr smd {attr})", 1)))
+
+
+def test_a_simulation_terminal_needs_no_name(look):
+    """TL2_N, a copy's 50 ohm end, is no reference of a part."""
+    assert not look("blinky2", kind="refdes_missing", edit=_hide(
+        "R1", change=lambda b: b.replace('"R1"', '"TL2_N"')))

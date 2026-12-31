@@ -1670,7 +1670,8 @@ modes:
     level: L2
   target_level: L2
   gap: 2L coplanar FP; short fan-in land misread (T#235); hatch read as
-    solid copper (cell pitch, not its impedance; #870)
+    solid copper (cell pitch, not its impedance, T#870), though a grid over a
+    quarter of a rigid board is told by dfm_check's dfm_hatched_plane
   hit_on:
   - esp32c3-node
   - usbbuck4
@@ -2692,10 +2693,11 @@ modes:
   catch: nearest-pad rule
   coverage:
     script: check_silk
-    rule: silk_misattributed
+    rule: silk_misattributed, refdes_missing
     level: L2
   target_level: L3
-  gap: silk_place only sometimes fixes (T#238); 26 on one board
+  gap: silk_place only sometimes fixes (T#238), 26 on one board; a name that
+    isn't printed is told only when a tenth of the parts or fewer lack one
   hit_on:
   - sbuck-5v3a
   - rp2040-mini

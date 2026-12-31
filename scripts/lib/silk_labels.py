@@ -7,7 +7,9 @@ whether the words are there at all, and where a hand can see them:
                         JST, pin header) with a rail and a ground, a debug
                         pin, or three or more named nets, and pins no text
                         within LABEL_MM names. Text under the part's own body
-                        does not count. A pin's own number beside it does.
+                        does not count, nor one that also names a supply the
+                        board has and the connector doesn't: that is a line of
+                        ratings. A pin's own number beside it does.
  power_polarity_unmarked a two-wire power connector (one supply, one ground)
                         with nothing visible at it that says which wire is
                         +: no +, -, supply name or ground name nearer its own
@@ -39,9 +41,15 @@ whether the words are there at all, and where a hand can see them:
  led_legend_missing     indicator LEDs and switches with nothing but a
                         reference beside them. A word on the other side of
                         the board doesn't count, nor one that sits by a
-                        connector and names nothing the LED is wired to.
+                        connector and names nothing the LED is wired to, one
+                        that names a connector's pin and stands nearer the
+                        pin, one with another part's reference in it ("U3
+                        HOT"), or only the name of a supply the LED isn't lit
+                        from.
  led_legend_other_rail  an LED lit from one supply has another supply's name
                         nearer it than its own: +12V beside the -12V light.
+ refdes_missing         a few parts have no reference on the silk, on a board
+                        that prints nearly all of them.
  board_marking_missing  no board name, or no revision, on the board.
  hazard_marking_missing a bare test point, or a part in constraints.json
                         `silk.hazard_refs`, at 48 V or more with no warning
@@ -75,6 +83,8 @@ MIRROR_MM = 0.1        # silk this near its own mirror image marks no end
 CUE_COVERED = 0.25     # a mark with this much of it under a neighbour is hidden
 # copper, holes and drawings: nothing stands on the board there
 NOT_FITTED = re.compile(r"^(AE|TP|FID|FD|MH|H|LOGO|NT|JP|SJ|SB|REF|G)\d*$", re.I)
+# a tooling hole or a heatsink's land: nobody places a part there
+COPPER_ONLY = {"board_only", "exclude_from_bom"}
 TEXT_POLARITY_MM = 2.0  # a "K" or "+" this near a part's pad is that part's
 REQUIRED_MM = 10.0     # silk.required text sits this near its ref's pads
 HAZARD_MM = 10.0
@@ -82,6 +92,7 @@ HAZARD_V = 48.0
 SHOCK_V = 60.0         # above 60 V DC is no longer safe to touch
 MAX_PINS = 20          # more poles than this take a pinout, not labels
 MAX_LEDS = 16          # more LEDs than this are an array, not indicators
+NAMELESS_SHARE = 0.1   # more parts than this with no name were left so on purpose
 OWNED_MM = 1.0         # a word this much nearer a connector is the connector's
 CONNECTOR = re.compile(r"^(J|P|CN|CON|X)\d")
 # its light comes out on the other side, so its word may be there
@@ -235,6 +246,8 @@ class Board:
         self.texts = [(s, h._block(s)) for s in silks
                       if s.kind == "text" and s.text
                       and s.text.strip() not in self.parts]
+        self.supplies = {_supply(h, p.net) for ps in self.pads.values()
+                         for p in ps if p.net} - {None}
         silk = self.cons.get("silk")
         self.silk = silk if isinstance(silk, dict) else {}
 
@@ -342,7 +355,8 @@ def needed(b: Board, ref) -> tuple[dict, str]:
     ground = any(GROUND.match(v) for v in lasts.values())
     rail = any(RAIL.match(v) and not GROUND.match(v) for v in lasts.values())
     debug = any(DEBUG.search(v) for v in lasts.values())
-    if ground and rail:
+    volts = {_supply(b.h, n) for n in named.values()} - {None}
+    if ground and rail or len(volts) > 1:
         return named, "power can go in the wrong way round"
     if debug:
         return named, "the debug lines can go on the wrong pins"
@@ -358,6 +372,14 @@ def _telling(h, labels, want) -> set[str]:
     return {t for s, _x in labels for t in _tokens(s.text)
             if sum(names_pin(h, t, n) for n in nets) == 1
             or any(h._names(t, n) for n in nets)}
+
+
+def _other_supply(b: Board, text, nets) -> bool:
+    """The text names one of these supplies and also one that is elsewhere on
+    the board: "+12V 1A  +5V 0.5A" by a connector with no +5V."""
+    said = {_supply(b.h, t) for t in _tokens(text)} - {None}
+    own = {_supply(b.h, n) for n in nets}
+    return bool(said & own and (said - own) & b.supplies)
 
 
 def _labels(b: Board, ref):
@@ -394,7 +416,9 @@ def _pins(b: Board, ref):
     want, risk = needed(b, ref)
     if not want:
         return None
-    labels = _labels(b, ref)
+    nets = {p.net for p in pads if p.net}
+    labels = [(s, x) for s, x in _labels(b, ref)
+              if not _other_supply(b, s.text, nets)]
     tokens = _telling(b.h, labels, want)
     left = {}
     for num, net in want.items():
@@ -568,14 +592,19 @@ def _named(b: Board, ref, pad) -> bool:
         for t in _tokens(s.text))
 
 
+def _fitted(b: Board, ref) -> bool:
+    """A part stands on the board there."""
+    return not NOT_FITTED.match(ref) and "dnp" not in (
+        (b.bg.footprints.get(ref) or {}).get("attrs") or ())
+
+
 def _covers(b: Board) -> dict:
     """{ref: (side, the board a fitted part covers)}: the hull of its body and
     its pads, since a chip part stands over the gap between its pads."""
     out = {}
     for ref, copper in b.copper.items():
         part = b.parts.get(ref)
-        if part is None or NOT_FITTED.match(ref) or "dnp" in (
-                (b.bg.footprints.get(ref) or {}).get("attrs") or ()):
+        if part is None or not _fitted(b, ref):
             continue
         out[ref] = (part.side, unary_union(
             [g for g in (part.body, copper) if g is not None]).convex_hull)
@@ -1091,6 +1120,30 @@ def _is_a_connectors(b: Board, ref, s, box) -> bool:
                    for t in _tokens(s.text) for n in _shows(b, ref))
 
 
+def _is_a_pins(b: Board, ref, s, box) -> bool:
+    """The word names a pin of a connector and stands nearer the connector:
+    +5V between a header and a light. A light it nearly touches keeps it."""
+    mine = box.distance(b.copper[ref])
+    return mine > OWNED_MM and any(
+        CONNECTOR.match(r) and r in b.parts and g.distance(box) < mine
+        and any(names_pin(b.h, t, p.net) for t in _tokens(s.text)
+                for p in b.pads[r] if b.h._named(p.net))
+        for r, g in b.copper.items())
+
+
+def _about_another(b: Board, ref, text) -> bool:
+    """The words name another part ("U3 HOT"), or no more than a supply this
+    light isn't lit from."""
+    words = _tokens(text)
+    if any(w in b.parts and w != ref for w in words):
+        return True
+    own = _lit_from(b, ref)
+    said = [_supply(b.h, w) for w in words]
+    return own is not None and own not in said and any(
+        v in b.supplies for v in said) and not any(
+        v is None and re.search(r"[A-Z]{2,}", w) for v, w in zip(said, words))
+
+
 def _supply(h, name) -> float | None:
     """The volts a net or a word names (+3V3, 3.3V, -12V), else None. A bare
     number is a pin's number."""
@@ -1179,8 +1232,11 @@ def check_legends(b: Board, cv, fps) -> list[dict]:
     for ref in sorted(leds + keys, key=cv._natural):
         # a key may be marked A or +; beside an LED those are its polarity
         word = r"[A-Z0-9+<>-]" if ref in keys else r"[A-Z]{2,}|\d+V"
+        light = ref in leds
         if not any(re.search(word, s.text, re.I)
                    and not _is_a_connectors(b, ref, s, x)
+                   and not (light and (_is_a_pins(b, ref, s, x)
+                                       or _about_another(b, ref, s.text)))
                    for s, x in words(ref)):
             bare.append(ref)
     if not bare:
@@ -1190,6 +1246,39 @@ def check_legends(b: Board, cv, fps) -> list[dict]:
         f"{', '.join(bare)}: no silk word within {b.h.LABEL_MM:g} mm says what "
         "the light shows or the button does. Print one (PWR, FAULT, RESET)",
         SCRIPT, kind="led_legend_missing", ref=bare[0])]
+
+
+def check_names(b: Board, cv, off: list[dict]) -> list[dict]:
+    """refdes_missing. `off` is check_silk's refdes_off_silk. A connector,
+    switch or light with a word beside it is named by that word."""
+    why = {d["ref"]: d["why"] for d in off}
+    printed = {s.text.strip() for s in b.silks if s.kind == "text" and s.text}
+    fitted, bare = 0, []
+    for ref in b.parts:
+        if not b.pads.get(ref) or not re.fullmatch(r"[A-Z]+\d+[A-Z]?", ref,
+                                                   re.I) \
+                or not _fitted(b, ref) or COPPER_ONLY & set(
+                    (b.bg.footprints.get(ref) or {}).get("attrs") or ()):
+            continue
+        fitted += 1
+        if ref not in why or ref in printed:
+            continue
+        if re.match(r"^(J|P|CN|CON|X|S|SW|BTN|D|LED|DS|BT)\d", ref) and any(
+                re.search(r"[A-Z]{2,}|\d+V", s.text, re.I)
+                for s, _x in _labels(b, ref)):
+            continue
+        bare.append(ref)
+    if not bare or len(bare) > NAMELESS_SHARE * fitted:
+        return []
+    bare.sort(key=cv._natural)
+    reasons = " or ".join(sorted({why[r] for r in bare}))
+    return [violation(
+        SCRIPT, "warning", _at(b.copper[bare[0]]), None, None, bare,
+        f"{', '.join(bare)}: no reference printed ("
+        f"{reasons}), on a board that prints the other "
+        f"{fitted - len(bare)}. Whoever builds or mends it can't tell which "
+        "part goes there. Show it beside the part",
+        SCRIPT, kind="refdes_missing", ref=bare[0], why=[why[r] for r in bare])]
 
 
 def _all_text(b: Board) -> str:
@@ -1362,6 +1451,7 @@ def findings(h, cv, pcb: Path, bg, root, silks, cons, rows, parts_dir,
     out += check_mark_missing(b, cv, fps, {r for v in unread for r in v["refs"]})
     out += check_required(b)
     out += check_legends(b, cv, fps)
+    out += check_names(b, cv, h.refdes_off_silk(root))
     out += check_marking(b, pcb)
     out += check_hazard(b, pcb)
     gone = unknown_refs(b)

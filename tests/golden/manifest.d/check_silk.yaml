@@ -115,6 +115,15 @@ mutants:
       kind: led_legend_other_rail
       ref: D1
 
+  one-part-has-no-name:
+    board: blinky2
+    script: mutations/one_part_has_no_name.py
+    check: check_silk
+    defect: R1's reference is hidden on a board that prints all the others
+    expect:
+      kind: refdes_missing
+      ref: R1
+
   board-has-no-name:
     board: rf4
     script: mutations/board_has_no_name.py
