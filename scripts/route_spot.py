@@ -70,9 +70,10 @@ class Spot:
     def __init__(self, bg, rules, window, layers, grid, movable, opens,
                  wall_nets=(), via_cost_mm=1.5, log=print, same=False,
                  spokes=()):
-        """`same`: a net is laid at the width most of its movable track has
-        and at its largest movable via. Else at the narrowest and the via
-        floor, which gets more of them through. `spokes`: the (ref, pad
+        """`same`: a net is laid at the width most of its track has and at its
+        largest via, over all of the net: the piece that moves may be its
+        narrow one, or have no via. Else at its narrowest movable track and
+        the via floor, which gets more of them through. `spokes`: the (ref, pad
         number, layer) whose thermal spokes no route may cut."""
         self.lib = load_c()
         self.rules, self.g, self.log = rules, grid, log
@@ -101,7 +102,7 @@ class Spot:
         self.widths, self.vias = {}, {}
         had = {}                            # net -> {width: mm of it}
         for t in bg._tracks:
-            if t.uuid in movable:
+            if t.uuid in movable or same and t.net in self.moved:
                 ws = had.setdefault(t.net, {})
                 ws[t.width] = ws.get(t.width, 0.0) + t.length
         for net, ws in had.items():
@@ -109,7 +110,7 @@ class Spot:
                 w for w in ws if 2 * sum(mm for x, mm in ws.items() if x >= w)
                 >= sum(ws.values())) if same else min(ws)
         for v in bg._vias if same else ():
-            if v.uuid in movable:
+            if v.net in self.moved:
                 self.vias[v.net] = tuple(map(max, (v.diameter, v.drill),
                                              self.via(v.net)))
         self.bg, self.opens = bg, opens

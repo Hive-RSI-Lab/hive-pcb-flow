@@ -70,7 +70,7 @@ second.
 tracks again, so this moves only pieces of them:
 
 1. Find the net's way as if every track that may move would yield, at a price
-   for each one crossed (four prices, 0.3 to 15 mm). If the net would be no
+   for crossing one (four prices, from 0.3 to 15 times the usual). If the net would be no
    better even with all of them gone, `left` says `copper that has to stay shuts
    its short way`, and neither search is run.
 2. Cut the neighbours' tracks 2 mm either side of that way. The pieces inside
@@ -92,7 +92,8 @@ tracks again, so this moves only pieces of them:
    reroute would delete it. When it is only a leftover of the router, name the
    net with `--free-net NET`.
    A moved net is laid at the width most of its track has, with its largest
-   via. A short wide piece at one pin doesn't set the width of the rest.
+   via, both read over the whole net even when only a piece of it moves. A
+   short wide piece at one pin doesn't set the width of the rest.
 2. Search the net and those tracks together (route_spot's negotiated search)
    until nothing crosses, once from this net alone and once from all the long
    nets with a pad in the box, since the first one cleared can take the way the
@@ -104,7 +105,8 @@ tracks again, so this moves only pieces of them:
 4. Read the best three with KiCad's DRC, zones refilled. One is kept only when
    the net's finding is gone or milder, no other net has a new or worse one,
    nothing comes unconnected, no DRC type grows and the board score rises.
-   A tail the reroute left on a neighbour is cut off first.
+   A tail the reroute left on a neighbour is cut off first, and a reroute that
+   still leaves a stub, a loop or a spare via on a net is put back.
    Then check_current reads it: a net moved across a pour can cut it too narrow
    for its declared current, and DRC says nothing. A new error there, or a worse
    one, puts the reroute back. A net whose current can't be read in 300 s is
@@ -114,7 +116,8 @@ tracks again, so this moves only pieces of them:
    to three times. Only that pad's: with every pad's spokes kept, a crowded
    board has no way left.
 
-Strips are tried at a 0.1 mm grid and then at 0.05 mm, then boxes the same way,
+Strips are tried at a 0.1 mm grid and then at 0.05 mm (the way itself is always
+looked for at 0.1 mm), then boxes the same way,
 and a net that found no way is tried again after another one has moved, while
 there is time.
 

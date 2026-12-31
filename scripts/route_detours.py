@@ -89,7 +89,7 @@ GRIDS = (0.1, 0.05)             # mm; the fine one for what the coarse one left
 TRY_S = 40.0                    # for one box, so one net can't use all the time
 EDGE = 0.35                     # mm a moving piece stays inside its box
 ROUNDS = 40                     # of negotiation in one try
-PUSH = (0.3, 1.0, 4.0, 15.0)    # what crossing a track costs, for a strip
+PUSH = (0.3, 1.0, 4.0, 15.0)    # times the price of crossing a track, for a strip
 REACH = 2.0                     # mm either side of the new way, for a strip
 STAGES = 8                      # times a strip grows where it is stuck
 STAGE_ROUNDS = 10
@@ -101,6 +101,7 @@ TRIES = 3                       # tries read with KiCad, per net
 SPARE_MM = 1.0                  # of track that joins no pads, for a net to stay
 PATIENCE = 20                   # rounds a box goes on without a better one
 LATE = "out of time"
+STUB = "leaves track or a via that joins no pads: "
 SHUT = "copper that has to stay shuts its short way"
 THIN = "too little copper for the current: "
 CURRENT_S = 300.0               # for one check_current run (its own cap is 600)
@@ -715,6 +716,11 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
                 if n:
                     bg2, q2, after = read(swept)
             reason = why_not(net, now, after)
+            # a project may ignore KiCad's dangling checks
+            if reason is None and (ends := sorted(
+                    n for n in t["grades"] if spare_mm(bg2, n)
+                    > max(SPARE_MM, spare_mm(bg, n)))):
+                reason = STUB + ", ".join(ends)
             held.update(p[:3] for p in starved_pads(
                 now["drc"], after["drc"], layer_names(bg2)) if p[2])
             if reason is None:          # the slow check only for a keeper
@@ -833,7 +839,8 @@ def run(argv: list[str] | None = None):
     ap.add_argument("--layers", default="auto")
     ap.add_argument("--seconds", type=float, default=600.0,
                     help="start no new search after this long; the up to "
-                         "three tries it found are still read with KiCad")
+                         "three tries it found are still read with KiCad and "
+                         "check_current, minutes more on a big power board")
     ap.add_argument("--jobs", type=int, default=JOBS,
                     help="boxes searched side by side")
     ap.add_argument("--dry-run", action="store_true",

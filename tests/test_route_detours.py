@@ -561,6 +561,57 @@ def test_a_strip_moves_only_the_piece_beside_the_new_way(tmp_path, monkeypatch):
 
 
 @needs_cc
+def test_a_strip_lays_a_piece_at_the_width_most_of_its_net_has(
+        tmp_path, monkeypatch):
+    """OTH is 0.5 mm wide but for the piece in SIG's way."""
+    pcb = _blocked(tmp_path, swap=(
+        _path([(16, 8), (16, 22)], "OTH", 8),
+        _seg(16, 8, 16, 13.4, .5, "F.Cu", "OTH", _id(8))
+        + _seg(16, 13.4, 16, 16, .2, "F.Cu", "OTH", _id(20))
+        + _seg(16, 16, 16, 22, .5, "F.Cu", "OTH", _id(21))))
+    monkeypatch.setattr(rd, "attempt", None)
+    f = _clear(monkeypatch, pcb)
+    assert f["cleared"][0]["moved"] == ["OTH"]
+    bg = geom.BoardGeom.from_file(pcb)
+    thin = sum(t.length for t in bg.tracks_of(net="OTH") if t.width < .5)
+    assert thin <= 2.6                                  # no more than it had
+
+
+def test_a_piece_with_no_via_in_it_gets_its_nets_via_size(tmp_path):
+    pcb = _blocked(tmp_path, extra=_via(16, 22, "OTH", 30).replace(
+        "size 0.6", "size 1.0").replace("drill 0.3", "drill 0.5"))
+    bg = geom.BoardGeom.from_file(pcb)
+
+    def via(same):
+        return rs.Spot(bg, rf.board_rules(pcb, bg), (2, 2, 28, 28), ["F.Cu"],
+                       0.1, {_id(8)}, {}, log=lambda s: None,
+                       same=same).via("OTH")
+    assert via(True) == (1.0, 0.5)
+    assert via(False) == rf.board_rules(pcb, bg).via_floor
+
+
+@needs_cc
+def test_a_stub_a_reroute_leaves_puts_it_back_when_kicad_is_told_to_ignore_it(
+        tmp_path, monkeypatch):
+    """KiCad's report stays clean: the project ignores its dangling checks."""
+    pcb = _blocked(tmp_path)
+    was = pcb.read_text(encoding="utf-8")
+    ops = rd.strip_ops
+
+    def stub(*a):
+        return [*ops(*a), {"op": "add_track", "start": [16, 22],
+                           "end": [16, 24], "width": .2, "layer": "B.Cu",
+                           "net": "OTH"},
+                {"op": "add_via", "at": [16, 22], "size": .6, "drill": .3,
+                 "net": "OTH"}]
+    monkeypatch.setattr(rd, "strip_ops", stub)
+    monkeypatch.setattr(rd, "attempt", lambda *a, **k: None)
+    f = _clear(monkeypatch, pcb)
+    assert f["cleared"] == [] and f["left"][0]["reason"] == rd.STUB + "OTH"
+    assert pcb.read_text(encoding="utf-8") == was
+
+
+@needs_cc
 def test_a_neighbour_the_strip_spoils_is_a_wall_the_next_time(
         tmp_path, monkeypatch):
     """The first strip leaves OTH a finding. The next goes past it; there is
