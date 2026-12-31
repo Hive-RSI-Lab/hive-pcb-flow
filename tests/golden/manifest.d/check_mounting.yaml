@@ -1,6 +1,6 @@
 # Seeded faults for check_mounting (no mounting holes, issue #1088; size cap,
 # hole pattern and copper under a screw's washer, issue #1593; a big ceramic
-# capacitor where the board bends, issue #1644).
+# capacitor where the board bends, issue #1644; a pin's hole with no plating).
 mutants:
   board-no-mounting-holes:
     board: blinky2
@@ -82,3 +82,15 @@ mutants:
       kind: plated_hole_no_net
       ref: H1
       pos: [105.0, 136.0]
+  pin-hole-not-plated:
+    board: blinky2
+    script: mutations/pin_hole_not_plated.py
+    check: check_mounting
+    defect: >-
+      FOOTPRINT fault: the ground pin's hole of a 4-pin header keeps its copper
+      rings but isn't plated; KiCad drops the pad's number and net, so its DRC
+      has no net to miss
+    expect:
+      kind: pin_hole_not_plated
+      ref: J2
+      pos: [138.88, 110.5]

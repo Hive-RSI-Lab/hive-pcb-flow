@@ -328,20 +328,64 @@ def test_copper_that_a_washer_may_touch_is_quiet(tmp_path):
     for name, items in {
         "ground": (_hole(10, 10), _track(12.5, 5, 12.5, 15, net="GND")),
         "own": (_hole(10, 10, extra_pad=ring), _track(10, 10, 30, 10)),
-        "clear": (_hole(10, 10), _track(13.4, 5, 13.4, 15)),
+        "clear": (_hole(10, 10), _track(13.7, 5, 13.7, 15)),
         "part": (_hole(10, 10), _part(16, 10)),
     }.items():
         assert _check(_board(tmp_path, 40, 30, *items, name=name))[0] == [], \
             name
 
 
+def test_the_screw_sets_the_washer(tmp_path):
+    # the track's edge is 3.3 mm from the centre: outside one drill diameter,
+    # under an M3 washer (7 mm wide, ISO 7089)
+    track = _track(13.4, 5, 13.4, 15)
+    (v,) = _found(_board(tmp_path, 40, 30, _hole(10, 10), track))
+    assert v["kind"] == "copper_under_washer"
+    assert v["washer_radius_mm"] == 3.5 and "M3 washer" in v["radius_from"]
+    plain = _board(tmp_path, 40, 30, _hole(10, 10, lib="x:hole"), track)
+    assert _check(plain)[0] == []        # nobody says which screw
+    assert _check(plain, _mech(screws=[{"size": "M3", "refs": ["H1"]}]))[0] \
+        == ["copper_under_washer"]
+    brief = tmp_path / "requirements.md"
+    brief.write_text("One M3 mounting hole (H1).\n")
+    (v,) = check_mounting.check(plain, None, None, brief)[0]
+    assert v["kind"] == "copper_under_washer"
+
+
+def _terminal(kind="np_thru_hole", size=2.4, net="", layers='"*.Cu" "*.Mask"',
+              ref="J3", other='(net "N1")') -> str:
+    pad = '(pad "{}" {} circle (at {} 0) (size {} {}) (drill 1.35) (layers {}) {})'
+    return (f'(footprint "x:Terminal" (layer "F.Cu") (at 20 15)\n'
+            f' (property "Reference" "{ref}" (at 0 -3 0) (layer "F.SilkS"))\n '
+            + pad.format("", kind, 0, size, size, layers, net) + "\n "
+            + pad.format("2", "thru_hole", 5, 2.4, 2.4, '"*.Cu" "*.Mask"', other)
+            + ")\n")
+
+
+def test_a_pin_hole_with_no_plating_is_an_error(tmp_path):
+    (v,) = _found(_board(tmp_path, 40, 30, _terminal()))
+    assert v["kind"] == "pin_hole_not_plated" and v["severity"] == "error"
+    assert v["refs"] == ["J3"] and v["pos"] == [20.0, 15.0]
+
+
+@pytest.mark.parametrize("fields", [
+    {"size": 1.35},                          # a locating peg: no copper ring
+    {"kind": "thru_hole", "net": '(net "N1")'},
+    {"layers": '"B.Cu" "B.Mask"'},           # a one-sided board's pad
+    {"other": ""},                           # a part wired to nothing
+])
+def test_a_hole_that_needs_no_plating_is_quiet(tmp_path, fields):
+    kinds, _ = _check(_board(tmp_path, 40, 30, _terminal(**fields)))
+    assert "pin_hole_not_plated" not in kinds
+
+
 def test_a_keepout_rect_sets_the_washer(tmp_path):
-    pcb = _board(tmp_path, 40, 30, _hole(10, 10), _track(13.4, 5, 13.4, 15))
+    pcb = _board(tmp_path, 40, 30, _hole(10, 10), _track(13.7, 5, 13.7, 15))
 
     def kinds(rect, **words):
         return _check(pcb, {"placement": {"keepouts": [
             {"rect": rect, **words}]}})[0]
-    assert _check(pcb)[0] == []                             # 3.3 mm away
+    assert _check(pcb)[0] == []                             # 3.6 mm away
     assert kinds([6, 6, 14, 14]) == ["copper_under_washer"]  # centred, r 4
     # named, in a frame of its own
     assert kinds([106, 106, 114, 114], name="H1 screw head") \
