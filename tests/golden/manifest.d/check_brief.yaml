@@ -12,6 +12,27 @@ mutants:
       kind: brief_hole_missing
       ref: H4
       pos: [150.0, 140.0]
+  brief-hole-off-place:
+    board: blinky2
+    script: mutations/brief_hole_off_place.py
+    check: check_brief
+    defect: >-
+      MECHANICAL fault: the brief puts the four holes 3.5 mm in from each edge
+      and the top right one is 0.5 mm nearer to the side; KiCad's DRC passes it
+    expect:
+      kind: brief_hole_off
+      ref: H2
+      pos: [147.0, 103.5]
+  brief-part-back:
+    board: blinky2
+    script: mutations/brief_part_back.py
+    check: check_brief
+    defect: >-
+      PLACEMENT fault: the brief wants every part on the front and the LED D1
+      is on the back
+    expect:
+      kind: brief_part_side
+      ref: D1
   brief-part-short:
     board: blinky2
     script: mutations/brief_part_short.py
