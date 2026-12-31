@@ -188,6 +188,36 @@ def test_vendor_stackups_present():
                 f"{name}: no stripline rows"
 
 
+# PCBWay's 1.6 mm, 1 oz / 1 oz builds for other inner copper, from
+# pcbway.com/multi-layer-laminated-structure.html on 2026-12-30:
+# (its structure number, inner copper %, outer prepreg, its thickness in mm)
+PCBWAY_COPPER_BUILDS = {
+    "PCBWAY-4L-1.6-7628": [(1, 70, "7628", 0.1855), (3, 30, "7628", 0.1715)],
+    "PCBWAY-6L-1.6-7628": [(1, 70, "2116", 0.1195), (24, 30, "2116", 0.1055)],
+    "PCBWAY-8L-1.6-2116": [(1, 70, "2116", 0.1195), (19, 30, "7628", 0.1715)],
+}
+
+
+@pytest.mark.parametrize("name", sorted(PCBWAY_COPPER_BUILDS))
+def test_pcbway_note_gives_the_other_copper_builds(name):
+    """The notes said the 70 % and 30 % builds only move the prepreg by
+    0.007 mm. On 6 layers the 70 % one has another outer prepreg, and a
+    50 ohm track drawn for ours reads about 40 on it."""
+    s = VENDOR_STACKS[name]
+    note = s["provenance"]["note"]
+    ours = s["stack"][1]["material"]
+    for number, pct, prepreg, mm in PCBWAY_COPPER_BUILDS[name]:
+        said = re.search(rf"its {pct}% build, structure #{number}\b(.*?)"
+                         r"(?=its \d+% build|Thicknesses are)", note, re.S)
+        assert said, f"{name}: no {pct}% build, structure #{number}"
+        assert f"{mm:.4f} mm" in said[1], f"{name} {pct}%: {mm} mm missing"
+        if prepreg in ours:
+            assert "same materials" in said[1], f"{name} {pct}%"
+        else:
+            assert "another" in said[1].lower() and prepreg in said[1], \
+                f"{name} {pct}%: doesn't say the outer prepreg is {prepreg}"
+
+
 @pytest.mark.skipif(not imp.SOLVER_OK, reason="field solver needs numpy/scipy")
 @pytest.mark.parametrize("name", sorted(VENDOR_STACKS))
 def test_vendor_stackup_rows_regenerate(name):
