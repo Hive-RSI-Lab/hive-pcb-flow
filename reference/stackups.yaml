@@ -2593,7 +2593,7 @@ stackups:
       note: 'PCBWay''s ''PCB standard stackup'' list, 1.6 mm, finished 1 oz outer (0.5 oz base plated up) / 1 oz inner, inner residual copper 50%.
         Over 60% copper on the inner layers (solid planes), PCBWay''s page says to take its 70% build, structure #1 (read 2026-12-30), and that is ANOTHER build: outer
         prepreg 2116 RC58% 0.1195 mm (DK 4.45), middle prepreg 7628 0.1750 mm, finished 1.55 mm. The widths below miss on it: se_50 reads about 40 ohm, diff_90 79,
-        diff_100 90, so solve them again for it or ask PCBWay to build structure #2. At 40% or less, its 30% build, structure #24, is another one too: outer prepreg
+        diff_100 90, so take PCBWAY-6L-1.6-2116 for it, or ask PCBWay to build structure #2. At 40% or less, its 30% build, structure #24, is another one too: outer prepreg
         2116 RC58% 0.1055 mm, two plies of 2116 in the middle, 0.2110 mm. Thicknesses are PCBWay''s ''after lamination'' column, DK per material as printed.
         Loss tangent not published (assumed 0.02).'}
     layers: 6
@@ -2699,6 +2699,119 @@ stackups:
       gap_solved: true
       z_ohm: 97.4
       unreachable: true
+  PCBWAY-6L-1.6-2116:
+    description: 'PCBWay 6-layer 1.6 mm, 1 oz outer / 1 oz inner, 2116 outer prepreg, 7628 middle prepreg, 0.5 mm cores (PCBWay structure #1, residual copper 70%,
+      for solid inner planes).'
+    vendor: pcbway
+    available: true
+    thickness_mm: 1.6
+    finished_allowance_mm: 0.1
+    copper_finish: HASL
+    dielectric_constraints: true
+    epsilon_r_assumed: false
+    epsilon_r_source: vendor_page
+    provenance: {method: vendor_page, source: 'https://www.pcbway.com/multi-layer-laminated-structure.html', verified: '2026-12-30', live_verified: true,
+      note: 'PCBWay''s ''PCB standard stackup'' list, 1.6 mm, structure #1 (read 2026-12-30), finished 1 oz outer (0.5 oz base plated up) / 1 oz inner, inner
+        residual copper 70%. PCBWay''s page says to take it when the inner layers are over 60% copper (solid planes); at 40 to 60% take PCBWAY-6L-1.6-7628,
+        the 50% build. Finished 1.55 mm, not 1.6. Thicknesses are PCBWay''s ''after lamination'' column, DK per material as printed. Loss tangent not published (assumed
+        0.02).'}
+    layers: 6
+    stack_total_mm: 1.484
+    finished_thickness_mm: 1.55
+    stack:
+    - {name: F.Cu, type: copper, thickness_mm: 0.035, copper_oz: 1.0}
+    - {name: dielectric 1, type: prepreg, thickness_mm: 0.1195, material: FR4 2116 RC58%, epsilon_r: 4.45, loss_tangent: 0.02}
+    - {name: In1.Cu, type: copper, thickness_mm: 0.035, copper_oz: 1.0}
+    - {name: dielectric 2, type: core, thickness_mm: 0.43, material: FR4 core 0.5mm with Cu, epsilon_r: 4.6, loss_tangent: 0.02}
+    - {name: In2.Cu, type: copper, thickness_mm: 0.035, copper_oz: 1.0}
+    - {name: dielectric 3, type: prepreg, thickness_mm: 0.175, material: FR4 7628 RC46%, epsilon_r: 4.74, loss_tangent: 0.02}
+    - {name: In3.Cu, type: copper, thickness_mm: 0.035, copper_oz: 1.0}
+    - {name: dielectric 4, type: core, thickness_mm: 0.43, material: FR4 core 0.5mm with Cu, epsilon_r: 4.6, loss_tangent: 0.02}
+    - {name: In4.Cu, type: copper, thickness_mm: 0.035, copper_oz: 1.0}
+    - {name: dielectric 5, type: prepreg, thickness_mm: 0.1195, material: FR4 2116 RC58%, epsilon_r: 4.45, loss_tangent: 0.02}
+    - {name: B.Cu, type: copper, thickness_mm: 0.035, copper_oz: 1.0}
+    controlled_impedance:
+    - profile: se_50
+      kind: single
+      impedance_ohm: 50
+      layer: outer
+      reference: nearest_plane
+      width_mm: 0.1809
+      closed_form: {width_mm: 0.1785}
+    - profile: diff_90
+      kind: diff
+      impedance_ohm: 90
+      layer: outer
+      reference: nearest_plane
+      width_mm: 0.1532
+      gap_mm: 0.1524
+      closed_form: {width_mm: 0.1642, gap_mm: 0.1524}
+      note: USB 2.0 / ULPI
+    - profile: diff_100
+      kind: diff
+      impedance_ohm: 100
+      layer: outer
+      reference: nearest_plane
+      width_mm: 0.127
+      gap_mm: 0.1784
+      gap_solved: true
+      z_ohm: 100.0
+      closed_form: {width_mm: 0.133, gap_mm: 0.1524}
+      note: Ethernet / LVDS / general 100R
+    - profile: se_50
+      kind: single
+      impedance_ohm: 50
+      layer: In2.Cu
+      reference: [In1.Cu, In3.Cu]
+      model: stripline
+      width_mm: 0.1328
+    - profile: diff_90
+      kind: diff
+      impedance_ohm: 90
+      layer: In2.Cu
+      reference: [In1.Cu, In3.Cu]
+      model: stripline
+      width_mm: 0.127
+      gap_mm: 0.2304
+      gap_solved: true
+      z_ohm: 90.0
+    - profile: diff_100
+      kind: diff
+      impedance_ohm: 100
+      layer: In2.Cu
+      reference: [In1.Cu, In3.Cu]
+      model: stripline
+      width_mm: 0.127
+      gap_mm: 0.5704
+      gap_solved: true
+      z_ohm: 100.0
+    - profile: se_50
+      kind: single
+      impedance_ohm: 50
+      layer: In3.Cu
+      reference: [In2.Cu, In4.Cu]
+      model: stripline
+      width_mm: 0.1328
+    - profile: diff_90
+      kind: diff
+      impedance_ohm: 90
+      layer: In3.Cu
+      reference: [In2.Cu, In4.Cu]
+      model: stripline
+      width_mm: 0.127
+      gap_mm: 0.2304
+      gap_solved: true
+      z_ohm: 90.0
+    - profile: diff_100
+      kind: diff
+      impedance_ohm: 100
+      layer: In3.Cu
+      reference: [In2.Cu, In4.Cu]
+      model: stripline
+      width_mm: 0.127
+      gap_mm: 0.5704
+      gap_solved: true
+      z_ohm: 100.0
   PCBWAY-8L-1.6-2116:
     description: 'PCBWay 8-layer 1.6 mm, 1 oz outer / 1 oz inner, 2116 outer prepreg, 7628 inner prepreg, 0.3 mm cores (PCBWay structure #2, residual copper
       50%).'

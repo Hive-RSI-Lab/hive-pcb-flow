@@ -73,9 +73,16 @@ def test_stackups_yaml_valid():
         # JLC's high-frequency line states FINISHED thickness (mask and
         # plating included), so those entries carry the allowance explicitly
         slack = float(s.get("finished_allowance_mm", 0.0))
+        # The allowance runs from the lamination to the thickness the fab says
+        # it finishes at, which can sit under the ordered one (PCBWay's 6L
+        # structure #1: 1.55 for a 1.6 mm order).
+        finished = float(s.get("finished_thickness_mm", s["thickness_mm"]))
+        assert abs(finished - s["thickness_mm"]) / s["thickness_mm"] < 0.05, \
+            f"{name}: ordered {s['thickness_mm']}, finished {finished}"
         assert abs(total - s["thickness_mm"]) / s["thickness_mm"] < 0.05 \
-            or 0 <= s["thickness_mm"] - total <= slack, \
-            f"{name}: nominal {s['thickness_mm']} vs lamination {total}"
+            or 0 <= finished - total <= slack, \
+            f"{name}: ordered {s['thickness_mm']}, finished {finished}, " \
+            f"lamination {total}"
         for ci in s.get("controlled_impedance", []):
             assert ci["width_mm"] > 0
             if ci["kind"] == "diff":
@@ -216,6 +223,27 @@ def test_pcbway_note_gives_the_other_copper_builds(name):
         else:
             assert "another" in said[1].lower() and prepreg in said[1], \
                 f"{name} {pct}%: doesn't say the outer prepreg is {prepreg}"
+
+
+@pytest.mark.skipif(not imp.SOLVER_OK, reason="field solver needs numpy/scipy")
+def test_pcbway_6l_has_a_build_for_solid_planes():
+    """The 7628 entry is for 50 % inner copper. The one for solid planes is
+    PCBWay's structure #1, and the two aren't interchangeable."""
+    half, solid = (VENDOR_STACKS[n] for n in ("PCBWAY-6L-1.6-7628",
+                                              "PCBWAY-6L-1.6-2116"))
+    assert "take PCBWAY-6L-1.6-2116" in half["provenance"]["note"]
+    assert [ly["thickness_mm"] for ly in solid["stack"]
+            if ly["type"] != "copper"] == [0.1195, 0.43, 0.175, 0.43, 0.1195]
+
+    def z50(widths_of, built_as):
+        w = next(r["width_mm"] for r in widths_of["controlled_impedance"]
+                 if r["layer"] == "outer" and r["profile"] == "se_50")
+        h, er, oz = rules_gen.outer_microstrip_params(built_as)
+        return imp.microstrip_z0(w, h, imp.CU_OZ_MM[oz], er)
+
+    assert z50(solid, solid) == pytest.approx(50, abs=1)
+    assert z50(half, solid) == pytest.approx(40, abs=1)
+    assert z50(solid, half) == pytest.approx(60.6, abs=1)
 
 
 @pytest.mark.skipif(not imp.SOLVER_OK, reason="field solver needs numpy/scipy")
