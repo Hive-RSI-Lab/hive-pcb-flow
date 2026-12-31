@@ -231,14 +231,38 @@ def test_a_net_tie_bridge_is_a_wall_to_other_nets(tmp_path):
         assert seg.distance(wall) >= op["width"] / 2 + 0.15 - 1e-6
 
 
-def test_a_net_tie_bridge_does_not_block_its_own_nets(tmp_path):
-    body = _pad("U1", 5, 15, "SIG") + _pad("U2", 25, 15, "SIG")
+def test_a_net_tie_bridge_lets_its_own_nets_reach_their_pads(tmp_path):
+    # NT1's pad 1 (SIG) stands at (15, 21), its bridge runs up to pad 2
+    body = _pad("U1", 5, 21, "SIG") + _tie("NT1", "15 11 90", "SIG", "GND")
+    pcb = _board(tmp_path, body)
+    _, jobs = _plan(pcb, [_pair("SIG", (5, 21), (15, 21))], via_cost_mm=30, margin=8)
+    assert jobs[0]["status"] == "routed" and jobs[0]["vias"] == 0
+    assert sum(math.dist(op["start"], op["end"]) for op in _tracks(jobs[0])) < 11
+
+
+def test_a_net_tie_bridge_is_a_wall_to_its_own_nets_past_their_pads(tmp_path):
+    # hc-power: a sense trace ran along inside its shunt bar, which DRC allows
+    body = _pad("U1", 5, 11, "SIG") + _pad("U2", 25, 11, "SIG")
     body += _tie("NT1", "15 11 90", "SIG", "GND")
     pcb = _board(tmp_path, body)
-    _, jobs = _plan(pcb, [_pair("SIG", (5, 15), (25, 15))], via_cost_mm=30, margin=8)
+    bg = geom.BoardGeom.from_file(pcb)
+    wall = bg.fp_copper[0]["shape"]
+    _, jobs = _plan(pcb, [_pair("SIG", (5, 11), (25, 11))], via_cost_mm=30, margin=12)
     assert jobs[0]["status"] == "routed"
-    assert jobs[0]["vias"] == 0
-    assert sum(math.dist(op["start"], op["end"]) for op in _tracks(jobs[0])) < 21
+    pad = next(p for p in bg.pads_of("SIG", ref="NT1")).poly
+    for op in _tracks(jobs[0], "F.Cu"):
+        on = LineString([op["start"], op["end"]]).buffer(op["width"] / 2).intersection(wall)
+        assert on.is_empty or pad.hausdorff_distance(on) < 2
+
+
+def test_tie_parts_frees_each_net_near_its_own_pads(tmp_path):
+    pcb = _board(tmp_path, _tie("NT1", "15 11", "SIG", "GND"))
+    bg = geom.BoardGeom.from_file(pcb)
+    parts = {nets: shape for shape, nets in rf.tie_parts(bg, bg.fp_copper[0])}
+    assert set(parts) == {frozenset(), frozenset({"SIG"}), frozenset({"GND"})}
+    assert parts[frozenset({"SIG"})].bounds[2] == pytest.approx(5 + 0.25 + 1, abs=0.01)
+    assert sum(s.area for s in parts.values()) == pytest.approx(
+        bg.fp_copper[0]["shape"].area)
 
 
 def test_no_via_in_an_own_smd_pad(tmp_path):

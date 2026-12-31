@@ -1,0 +1,7 @@
+# check_tie_path: a tied net's track, via or pour that lands on its net tie's
+# drawn copper past the net's own pad. DRC lets every net of a tie touch that
+# copper, so hc-power's sense trace ran inside its shunt bar. Board only, and
+# it needs the routed copper (check_net_tie judges the tie before layout).
+name: check_tie_path
+needs: []
+args: []

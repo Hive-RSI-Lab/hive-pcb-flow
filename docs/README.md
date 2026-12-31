@@ -1194,6 +1194,16 @@ with that copper or without it.
   clearance check compare separate pieces, so neither measures it. Edges
   count as a slot when the way between them along the outline is over 3
   times that clearance. The fault is in the footprint: widen the slot there.
+- `net_tie_crossed` (`check_tie_path`, on the routed board) is a tied net's track, via or pour that
+  lands on the tie's drawn copper more than 1 mm from the net's own pad. DRC
+  lets every net of a tie touch that copper anywhere, so it passes. It is an
+  error where the copper is nearer another net's pad than its own, else a
+  warning. The hit: on hc-power the sense trace from one end of a 40 mm shunt
+  bar ran along inside the bar and left it by the other end, so the amplifier
+  would have read about 6 % of the drop. Run the trace round the bar, or past
+  it on a layer the bar doesn't use. `route_finish`, and the scripts that
+  route on its map, hold each net off its tie's copper past the same 1 mm;
+  Freerouting gets the copper as a keepout.
 - A fab's E-test knows a net by its IPC-D-356 name, and kicad-cli names the
   nets of a tie apart, so the tester reads the tie's copper as a short and
   fails a good board. `fab_export` gives the nets of each tie one name where
@@ -1218,6 +1228,7 @@ Planted fault `net-tie-open`: blinky2 gains a jumper strapping /BOOT0 to GND
 with its bridge on F.SilkS. `etched-copper-no-net` is the same jumper with
 its bridge on copper and no `net_tie_pad_groups`, and `net-tie-gap` a printed
 hairpin with a 0.10 mm slot on a 2-layer board, where the fab needs 0.127 mm.
+`net-tie-crossed` is a copper bar with a track of its own net along inside it.
 
 ## A chip's own capacitors
 

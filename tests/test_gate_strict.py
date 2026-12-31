@@ -1009,7 +1009,7 @@ def test_verify_all_strict_with_declared_na_passes(tmp_path, monkeypatch,
                   "check_kelvin", "check_keepout", "check_transformer",
                   "check_inductor_polarity",
                   "check_stackup", "check_body_clash", "check_current",
-                  "check_thermal", "check_net_tie", "check_pin_caps", "check_pinouts",
+                  "check_thermal", "check_net_tie", "check_tie_path", "check_pin_caps", "check_pinouts",
                   "check_mounting", "mlcc_dcbias", "check_rail_budget", "check_backfeed",
                   "check_calcs", "check_fw", "check_dru_probe", "check_brief",
                   "check_crystal", "netlist_audit", "fp_verify"]

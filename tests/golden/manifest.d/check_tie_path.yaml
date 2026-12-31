@@ -1,0 +1,17 @@
+# Seeded fault for check_tie_path: a tied net's track that runs along inside
+# its tie's copper, which KiCad's DRC allows.
+mutants:
+  net-tie-crossed:
+    board: blinky2
+    script: mutations/net_tie_crossed.py
+    check: check_tie_path
+    defect: >-
+      ROUTER fault: NT1, a 12 x 2 mm copper bar (net tie, /BOOT0 to GND), has
+      a /BOOT0 track along inside the bar to 2 mm from the GND pad, so the nets
+      join there and a sense trace would read almost none of the bar; DRC lets
+      every net of a tie touch the tie's copper
+    expect:
+      kind: net_tie_crossed
+      ref: NT1
+      net: /BOOT0
+      layer: F.Cu

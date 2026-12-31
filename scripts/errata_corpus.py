@@ -1003,8 +1003,8 @@ REGISTRY_RUNNERS = (
     "check_model_paths",
     "check_net_tie", "check_pin_caps", "check_power_path", "check_rail_budget",
     "check_reset_drive", "check_rf_match", "check_si", "check_stackup",
-    "check_surge", "check_transformer", "check_usb_phy", "check_via_stubs",
-    "check_vias", "mlcc_dcbias")
+    "check_surge", "check_tie_path", "check_transformer", "check_usb_phy",
+    "check_via_stubs", "check_vias", "mlcc_dcbias")
 
 # checks.d checks the sweep leaves out, each with the issue that says why:
 # check_testpoints reads level-shifted signals named *_3V3 as power rails,
