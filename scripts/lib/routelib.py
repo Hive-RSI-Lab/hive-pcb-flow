@@ -124,9 +124,11 @@ DEFAULT_LADDER = [
 # With clearance violations the suffix is "(N unrouted and M violations)";
 # missing that form reported 250 unrouted as completion 1.0.
 _PASS_RE = re.compile(
-    r"Auto-router pass #(\d+).*?score of (\d+(?:\.\d+)?)(?: \((\d+) unrouted(?: and \d+ violations?)?\))?")
+    r"Auto-rout(?:er|ing) pass #(\d+).*?score (?:of )?(\d+(?:\.\d+)?)(?: \((\d+) unrouted(?: and \d+ violations?)?\))?")
+# 2.6 logs "Auto-routing pass #1 ... with score 926.94" and "Auto-routing
+# stage completed" for 2.2-2.5's "Auto-router pass", "session completed"
 _SESSION_RE = re.compile(
-    r"Auto-router session completed( with timeout)?: started with (\d+) "
+    r"Auto-rout(?:er session|ing stage) completed( with timeout)?: started with (\d+) "
     r"unrouted nets"
     r".*?final score: (\d+(?:\.\d+)?)(?: \((\d+) unrouted(?: and \d+ violations?)?\))?")
 
