@@ -9,3 +9,4 @@ cases:
   esd441-esd: "0201"        # DPL, named by the figure
   pesd5v0s1ua-esd: "SOD-323"  # its only package
   tpd4e1u06-esd: "SOT-23-6"   # DBV; the sheet also covers SC70-6
+  esd1lin24-esd: "SOD-323"    # DYF, its only package

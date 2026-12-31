@@ -1,0 +1,53 @@
+id: esd1lin24-esd
+block: protect
+title: "ESD1LIN24-Q1 (SOD-323) clamping an 8 kV strike"
+doc: "TI SLVSGS4D"
+url: https://www.ti.com/lit/ds/symlink/esd1lin24-q1.pdf
+schematic: "none printed; the part alone on a test board"
+plot: "p8 Fig 5-9"
+qualifies: >-
+  Data sheet: an oscilloscope capture of the voltage across the part, "+8kV
+  Clamped IEC Waveform". The caption doesn't say contact.
+group: hold
+spec:
+  line: line
+  protected: {node: line, vmax: 100}
+  clamps:
+    - {ref: D1, nodes: [line, gnd], bidir: true, vbr_min: 25.5, vbr_max: 35.5, it: 10e-3, vc: 40, ipp: 16, cj: 2.3e-12, vrwm: 24}
+  esd: {kv: 8}
+  surge: null
+  v_work: 5.0
+  temps: [25]
+notes:
+  - >-
+    Taken in place of the PESD5V0S1UA, whose first peak is cut off on its
+    plot. Five sheets were put in a fixed order first and this was number
+    one; the reader checked that its spike isn't cut off and gave no voltage.
+  - >-
+    The clamp pair is the table's 100 ns TLP one, 40 V at 16 A. The text of
+    the same sheet says 37.7 V.
+  - >-
+    The loop inductance (1 nH) and the pin (5 pF) are the block's defaults:
+    the sheet gives neither. What the rule in eng/sim/esd_loop.py says is
+    beside it in MEASURED.md.
+  - >-
+    The rule was committed first, the spec, reading rule and predictions
+    second and the readings third. The plot was read by someone who had not
+    been told the predictions.
+  - >-
+    With the rule instead of 1 nH, predicted in the same commit: 186.5 V for
+    the first peak and 34.8 V at 30 ns.
+rows:
+  - key: v_peak
+    kind: v_esd_peak
+    metric: esd_vline_max
+    blind: 111.55
+    defn: >-
+      the highest voltage of the trace's first spike, from the 0 V baseline, V
+  - key: v_30ns
+    kind: v_clamp
+    metric: esd_vline_30
+    blind: 35.135
+    defn: >-
+      the trace's voltage 30 ns after its first edge passes a tenth of the
+      first spike, taken through the middle of any ringing, V
