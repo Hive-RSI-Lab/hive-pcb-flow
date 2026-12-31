@@ -36,6 +36,10 @@ A tall and thin tip exists for this (Hakko draws T12-C08 "For narrow pitch with
 tall chips around"), and so do hot air and soldering the chip before its
 neighbours. So it is a warning.
 
+The point isn't put under the part's own body. What stands no more than LEAD_MM
+over the pad is a lead, and the iron rests on it (a judgement: on the boards
+looked at, leads stood 0 to 0.5 mm over their pads and bodies 1.6 mm or more).
+
 Not judged: a pad that lies whole under the part's own body (a BGA's, an
 exposed pad: no iron solders those), a pad the own body covers from every side,
 a neighbour with no model and no height in its record, the hand and the
@@ -57,6 +61,7 @@ CELL = 0.1
 ROOM_MM = 0.5         # free space round the iron, see above
 POINT_MM = 1.0        # this much of the tip may touch the part itself
 SLIM_MM = 3.0         # this far up the tip the free space is whole
+LEAD_MM = 0.5         # what stands no higher over a pad is a lead, not a body
 
 IRON_FROM = "https://media.onlinecomponents.com/productfiles/mf-hak/" \
             "pgurl_series_t12l.pdf"
@@ -111,13 +116,14 @@ class Ground:
             self.who[at][more] = n
 
     def under(self, ref: str, x: float, y: float) -> bool:
-        """Does the body of `ref` stand over (x, y)?"""
+        """Does the body of `ref` stand over (x, y)? Its flat lead doesn't
+        count: the iron rests on that."""
         if ref not in self.columns:
             return False
         x0, y0, h = self.columns[ref]
         ix, iy = (math.floor(v / CELL) - o for v, o in ((x, x0), (y, y0)))
         return 0 <= ix < h.shape[0] and 0 <= iy < h.shape[1] \
-            and bool(h[ix, iy] > 0)
+            and bool(h[ix, iy] > LEAD_MM)
 
     def hits(self, pts: np.ndarray, x: float, y: float) -> set[str]:
         """The parts that an iron held at (x, y) touches."""

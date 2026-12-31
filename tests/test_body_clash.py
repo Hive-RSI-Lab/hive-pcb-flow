@@ -983,6 +983,21 @@ def test_a_pad_under_its_own_part_is_not_tried(tmp_path):
             and "U1" in v["refs"]] == []
 
 
+def test_a_lead_that_covers_its_pad_is_no_body(tmp_path):
+    """A diode's flat lead over all but a sliver of the pad, a header behind it
+    and open sides: the iron rests on the lead (D3 on a flight controller)."""
+    body = _wrl(tmp_path / "sod.wrl", [(-0.9, -0.7, 0, 0.9, 0.7, 1.2),
+                                       (-1.3, -0.4, 0, 1.3, 0.4, 0.2)])
+    wall = _wrl(tmp_path / "wall.wrl", [(-1, -4, 0, 1, 4, 8.6)])
+    d3 = _fp("D3", 50, 50, body, pad=False, extra=(
+        '(pad "2" smd rect (at -1.1 0) (size 0.6 0.5) (layers "F.Cu"))'))
+    pcb = _board(tmp_path, d3, _fp("J27", 47.25, 50, wall))
+    viols, facts = cbc.check(pcb, hand_built=True)
+    assert facts["iron"]["pads_tried"] >= 1
+    assert [v for v in viols if v["kind"] == "body_blocks_iron"
+            and "D3" in v["refs"]] == []
+
+
 def test_a_machine_built_board_has_no_iron_to_try(tmp_path):
     found, facts = _slot(tmp_path, 10, 1.0, hand=False)
     assert found == [] and not facts.get("iron", {}).get("blocked")
