@@ -2287,6 +2287,23 @@ def test_a_models_plus_and_minus_do_not_fail_a_diodes_bar_at_its_cathode():
     assert cv.silk_mark(fp, model)["state"] != "wrong"
 
 
+@pytest.mark.parametrize("cut,state", [(1, "ok"), (-1, "wrong")])
+def test_a_models_plus_and_minus_outrank_the_guess_from_an_leds_name(cut, state):
+    """C2296 (LED0805-R-RD) names pad 1 "+", its anode, and cuts the outline's
+    corners at pad 2. The footprint's name alone guesses pad 1 = K, and hive-pulse's
+    D1, the right way round, failed as reversed."""
+    model = easyeda.parse(C2286)
+    model.package = "LED0805-R-RD"
+    model.pin_names.update({"1": "+", "2": "-"})
+    fp = _kfp("D1", [("1", -1.05, 0.0), ("2", 1.05, 0.0)],
+              name="aiee:LED0805-R-RD")
+    x = cut
+    fp.own_silk = [[(-1.7 * x, -0.9), (1.3 * x, -0.9), (1.7 * x, -0.5),
+                    (1.7 * x, 0.5), (1.3 * x, 0.9), (-1.7 * x, 0.9),
+                    (-1.7 * x, -0.9)]]
+    assert cv.silk_mark(fp, model)["state"] == state
+
+
 @pytest.mark.parametrize("ref,sx,state", [
     ("D5", 1, "ok"), ("D5", -1, "wrong"), ("C5", 1, "wrong"), ("C5", -1, "ok")])
 def test_a_diodes_plus_and_minus_pads_put_the_bar_at_minus(ref, sx, state):
