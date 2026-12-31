@@ -46,6 +46,7 @@ rows:
   - key: v_peak
     kind: v_esd_peak
     metric: esd_vline_max
+    err: -0.33838
     blind: 64.441
     meas: 80.5
     read: 0.7
@@ -54,7 +55,11 @@ rows:
   - key: v_30ns
     kind: v_clamp
     metric: esd_vline_30
+    err: 0.046193
     blind: 31.134
+    cause: >-
+      The clamp pair: the table gives only maxima, 14 V at 5 A, and the block
+      carried that line on to 16 A. The sheet's pulse curve gives 15.9 V.
     meas: 15.2
     read: 1.0
     defn: >-

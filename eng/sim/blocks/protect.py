@@ -104,7 +104,11 @@ p keys (SI units; * = required):
                   as eng.sim.esd_loop names it, with "loop_mm" (0) of track
                   shared with the line and "loop_vias" (1) to ground; no
                   package: 1 nH), "esd_kv" (its rated contact level),
-                  "tc_ppm" (1000: breakdown rises about 0.1 %/K);
+                  "tc_ppm" (1000: breakdown rises about 0.1 %/K),
+                  "tlp" ([V at 8 A, V at 16 A] read off its sheet's 100 ns
+                  pulse curve, or "tlp_v16" and "r_dyn" from the table: the
+                  ESD runs follow it, a snapback included, and surge keeps
+                  vc and ipp; see eng.sim.esd_tlp);
                   kind "array": an ESD array's I/O line, nodes [line,
                   ground], "rail" (its VBUS node; None: open), "rs_steer"
                   (0.5 ohm, each steering diode), cj split between them}]
@@ -157,7 +161,7 @@ from __future__ import annotations
 import math
 import re
 
-from eng.sim import esd_loop
+from eng.sim import esd_loop, esd_tlp
 from eng.sim.blocks._common import Defaults, Net, ident, passives, tol_entry
 
 # IEC 61000-4-2 Ed.2 Annex B, at 4 kV: i(t) = I1/k1 h(t/t1) e^(-t/t2) +
@@ -420,9 +424,9 @@ def _clamp(c, nd, dd, params, tol, tc) -> tuple[list[str], dict]:
     if lpk is None and ruled:
         lpk = ruled[0]
         dd.assumed.append(f"{c['ref']} l_pkg = {1e9 * lpk:.2g} nH ({ruled[1]}"
-                          "). A line's first ESD peak was within a third of "
-                          "the block's on five data sheets and five times it "
-                          "on a sixth (eng/sim/MEASURED.md)")
+                          "). A line's first ESD peak was 0.7 to 1.5 times "
+                          "the block's on seven data sheets and five times it "
+                          "on an eighth (eng/sim/MEASURED.md)")
     elif lpk is None:
         lpk = 1e-9
         dd.assumed.append(f"{c['ref']} l_pkg = 1 nH (package, trace and "
@@ -452,6 +456,22 @@ def _clamp(c, nd, dd, params, tol, tc) -> tuple[list[str], dict]:
         lines.append(f"D{r} {a} {r}_s dc_{r}")
     info = {"ref": c["ref"], "r": r, "bidir": bidir, "vbr": vbr, "rd": rd}
     return lines, info
+
+
+def _esd_lines(c, lines, info, nd):
+    """The clamp's lines for the ESD runs: moved onto its sheet's pulse
+    curve when it gives one, with the breakdown's tolerance and temperature
+    carried over. Surge, far slower, keeps vc and ipp."""
+    on = esd_tlp.on_curve(c)
+    if on is c:
+        return lines
+    par: dict = {}
+    new, ninfo = _clamp(on, nd, Defaults({}), par, {}, {})
+    r = info["r"]
+    shift = par[f"vbr_{r}"] - info["vbr"]
+    info["curve"] = esd_tlp.points(c)
+    return [ln.replace(f"vbr_{r}", f"vbr_{r}+({shift:.6g})")
+            .replace(f"rd_{r}", f"{par[f'rd_{r}']:.6g}") for ln in new]
 
 
 def _array(c, r, line, gnd, nd, it, cj, rs_s, vbr, rd):
@@ -553,9 +573,12 @@ def bench(p: dict) -> dict:
     rlines, rails = _rails(p, nd, dd, params, tol)
     lines += rlines
     infos = []
+    on_curve = []  # (a clamp's lines, the same for the ESD runs)
     for c in p.get("clamps") or []:
         cl, info = _clamp(c, nd, dd, params, tol, tc)
         lines += cl
+        on_curve.append(("\n".join(cl),
+                         "\n".join(_esd_lines(c, cl, info, nd))))
         infos.append((c, info))
     if not infos:
         raise ValueError("a protection bench needs clamps")
@@ -639,7 +662,11 @@ def bench(p: dict) -> dict:
         raise ValueError("no stimulus: give esd or surge")
     analyses = []
     bounds = []
+    surge_body = body
     for s, (src, tran) in stims.items():
+        body = surge_body
+        for a, b in on_curve if s == "esd" else ():
+            body = body.replace(a, b)
         for pol, sign in (("p", 1), ("n", -1)):
             ron = (r_on if r_on is not None else ends[0]
                    if ends and s == "esd" else 1.0)
@@ -805,7 +832,10 @@ def bench(p: dict) -> dict:
                         f"{i['rd']:.3g} ohm"
                         + (", bidirectional" if i["bidir"] else "")
                         + (f", steering diodes RS {i['rs_steer']:g} ohm"
-                           if i.get("array") else "")}
+                           if i.get("array") else "")
+                        + ("; under ESD on its pulse curve, {:.4g} V at 8 A "
+                           "and {:.4g} V at 16 A".format(*i["curve"])
+                           if i.get("curve") else "")}
               for c, i in infos]
     return {
         "id": p.get("id", f"{p.get('ref') or infos[0][0]['ref']}:protect"),

@@ -48,6 +48,7 @@ rows:
   - key: v_peak
     kind: v_esd_peak
     metric: esd_vline_max
+    err: -0.15279
     blind: 30.755
     meas: 34.8
     read: 0.3
@@ -56,7 +57,11 @@ rows:
   - key: v_30ns
     kind: v_clamp
     metric: esd_vline_30
+    err: -0.13997
     blind: 7.1529
+    cause: >-
+      The part snaps back and the block had no resistance for it. The pulse
+      curve gives 7.3 V, still 14 % low. At 40 ns the plot is at 8.0 V.
     meas: 8.5
     read: 0.4
     defn: >-

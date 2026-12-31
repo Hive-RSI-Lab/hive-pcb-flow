@@ -21,8 +21,8 @@ spec:
 notes:
   - >-
     The clamp pair is the 100 ns TLP one, 7.6 V at 16 A. It is under the
-    breakdown maximum because the part snaps back, which the block does not
-    model: it takes 1 milliohm.
+    breakdown maximum because the part snaps back. The block took
+    1 milliohm for it until it followed the sheet's pulse curve ("tlp").
   - >-
     Every number in the spec is the sheet's typical column at the highest
     current it gives one for. The loop inductance (1 nH) and the pin (5 pF)
@@ -42,7 +42,7 @@ rows:
   - key: v_peak
     kind: v_esd_peak
     metric: esd_vline_max
-    err: -0.79207
+    err: -0.80325
     blind: 68.238
     cause: >-
       Not known. The plot fits a loop of 2.6 nH where the package gives 0.5,
@@ -56,13 +56,12 @@ rows:
   - key: v_30ns
     kind: v_clamp
     metric: esd_vline_30
-    err: -0.20819
+    err: -0.18333
     blind: 6.9846
     cause: >-
-      Model, in part: the part snaps back, so its 7.6 V at 16 A is under
-      its breakdown maximum, and the block falls back to the 7 V
-      breakdown with no resistance. The rest is not known: the plot is
-      1.4 V above the sheet's own 7.6 V at that current.
+      Not known. The block took 7 V with no resistance until it followed the
+      sheet's pulse curve. The curve has 7.5 V at 16 A, and this plot is
+      1.5 V above it.
     meas: 9.0
     read: 1
     defn: >-

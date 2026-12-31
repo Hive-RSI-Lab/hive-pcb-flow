@@ -21,9 +21,9 @@ The rule, committed before it was computed for any new diode:
 Five of the first seven diodes have a curve. Their strike plots were known
 when this was written, so they can't test it.
 
-It goes into the block only if the 30 ns voltage of both new diodes comes
-within the allowed error (cases/allowed.yaml, v_clamp). MEASURED.md has the
-numbers.
+It was to go into the block only if the 30 ns voltage of both new diodes came
+within the allowed error (cases/allowed.yaml, v_clamp). Both did, so
+blocks/protect.py uses it for the ESD runs. MEASURED.md has the numbers.
 """
 from __future__ import annotations
 
@@ -87,10 +87,13 @@ def on_curve(clamp: dict) -> dict:
     return c
 
 
-def with_curve(case: dict) -> dict:
-    """The case with every clamp on its sheet's pulse curve."""
+def without_curve(case: dict) -> dict:
+    """The case with every clamp on its two table numbers, as the block took
+    it before the rule."""
     c = copy.deepcopy(case)
-    c["spec"]["clamps"] = [on_curve(x) for x in c["spec"]["clamps"]]
+    for x in c["spec"]["clamps"]:
+        for k in ("tlp", "tlp_v16", "r_dyn"):
+            x.pop(k, None)
     return c
 
 
@@ -102,7 +105,7 @@ def table(solver=None) -> list[dict]:
     for c in measured.load_cases():
         if not any(r["metric"] == "esd_vline_30" for r in c["rows"]):
             continue
-        got = [measured.predict(x, solver) for x in (c, with_curve(c))]
+        got = [measured.predict(x, solver) for x in (without_curve(c), c)]
         for r in c["rows"]:
             v = [g[r["key"]] for g in got]
             m = r.get("meas")

@@ -21,7 +21,7 @@ spec:
 notes:
   - >-
     The clamp pair is the 100 ns TLP one, 8.9 V at 16 A. The part snaps
-    back, which the block does not model.
+    back, which the block follows since it reads the sheet's pulse curve ("tlp").
   - >-
     Every number in the spec is the sheet's typical column at the highest
     current it gives one for. The loop inductance (1 nH) and the pin (5 pF)
@@ -40,7 +40,7 @@ rows:
   - key: v_peak
     kind: v_esd_peak
     metric: esd_vline_max
-    err: 0.043491
+    err: -0.0088703
     blind: 66.982
     cause: >-
       Input: the loop inductance. The block's default is 1 nH and the
@@ -52,7 +52,7 @@ rows:
   - key: v_30ns
     kind: v_clamp
     metric: esd_vline_30
-    err: 0.034109
+    err: 0.11803
     blind: 7.5686
     meas: 7.4
     read: 0.2

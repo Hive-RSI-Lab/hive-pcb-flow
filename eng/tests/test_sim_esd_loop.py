@@ -50,7 +50,7 @@ def test_a_clamps_loop_comes_from_its_package():
 
 
 @needs_ngspice
-def test_1_nh_is_every_esd_cases_blind_number_and_the_rule_is_the_block():
+def test_1_nh_is_every_esd_cases_blind_number_until_the_rule():
     got = {(r["case"], r["row"]): r for r in esd_loop.table()}
     want = {(c["id"], r["key"]): r for c in measured.load_cases()
             for r in c["rows"] if r["kind"] == "v_esd_peak"}
@@ -60,5 +60,3 @@ def test_1_nh_is_every_esd_cases_blind_number_and_the_rule_is_the_block():
     for k, r in want.items():
         assert got[k]["sim"][k[0] in later] == \
             pytest.approx(r["blind"], rel=3e-3)
-        if r.get("err") is not None:
-            assert got[k]["err"][1] == pytest.approx(r["err"], abs=2e-3)
