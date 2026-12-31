@@ -229,9 +229,10 @@ def write_via_fill_note(pcb: Path, out_dir: Path) -> tuple[Path, dict] | None:
     stopped = order_quote.board_via_fill_stopped(pcb)
     if stopped:
         lines += [f"**Read this first.** {stopped}", ""]
-    lines += ["Order option: select **via fill / plugged vias (epoxy filled, "
-              "capped)** on the quote page. Standard tented vias drain paste "
-              "from these joints.", ""]
+    lines += [f"Order option{' at JLC, once it sells it again' if stopped else ''}: "
+              "select **via fill, epoxy filled and capped** on the quote page. "
+              "A plugged via has no cap, so don't pick that. Standard tented "
+              "vias drain paste from these joints.", ""]
     if f["in_pad"]:
         lines += ["| Ref | Pad | x (mm) | y (mm) | Filled in board |", "|---|---|---|---|---|"]
         lines += [f"| {e['ref']} | {e['pad']} | {e['at'][0]} | {e['at'][1]} | "

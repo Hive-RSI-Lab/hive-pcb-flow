@@ -139,6 +139,17 @@ def test_stopped_fill_names_the_day_and_the_pages_own_words():
     assert order_quote.via_fill_stopped(_stopped_fill.table(()), 4) is None
 
 
+def test_stopped_fill_sends_nobody_to_an_option_that_is_off_too():
+    """On 2 layers the page has copper paste greyed out as well, so the way
+    out is another fab. On 4 layers copper paste is still for sale."""
+    t = _stopped_fill.table((2, 4))
+    two, four = (order_quote.via_fill_stopped(t, n) for n in (2, 4))
+    assert _stopped_fill.INSTEAD in two and "2026-12-30" in two
+    assert "copper paste" not in two.lower()
+    assert "price 'Copper paste Filled & Capped'" in four
+    assert _stopped_fill.INSTEAD not in four
+
+
 @pytest.mark.parametrize("fills,layers,want", [
     (["epoxy"], (2, 4), ["via_fill_stopped"]),
     (["none", "epoxy"], (2, 4), ["via_fill_stopped"]),

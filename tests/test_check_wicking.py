@@ -377,7 +377,12 @@ def test_a_via_in_pad_says_when_the_fab_stopped_filling(tmp_path, monkeypatch,
     note = fab_export.write_via_fill_note(pcb, tmp_path)[0].read_text()
     assert (_stopped_fill.SAYS in note) is warned
     assert ("Read this first" in note) is warned
-    assert "Order option: select **via fill" in note
+    assert (_stopped_fill.INSTEAD in note) is warned
+    assert "copper paste" not in note.lower()
+    assert ("Order option at JLC, once it sells it again: select **via fill, "
+            "epoxy filled and capped**" in note) is warned
+    assert ("Order option: select **via fill, epoxy filled and capped**"
+            in note) is not warned
 
 
 def test_no_word_on_filling_for_a_board_with_no_via_in_a_pad(tmp_path,
