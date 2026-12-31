@@ -1,0 +1,9 @@
+# The package each measured ESD case was taken on, for eng/sim/esd_loop.py.
+# TPD1E04U04 comes in 0402 and 0201 and its sheet doesn't say which one the
+# plot shows: 0402 is the package it was first sold in (0201 came with a
+# later revision, says the revision history of SLVSDG4B).
+cases:
+  esd321-esd: "0402"        # DPY; its other package is SOD-523
+  tpd1e04u04-esd: "0402"
+  esd5z5-esd: "SOD-523"
+  esd441-esd: "0201"        # DPL, named by the figure
