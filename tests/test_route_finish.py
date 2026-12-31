@@ -904,7 +904,7 @@ def test_c_search_finds_the_same_path_as_python(monkeypatch):
     """route_astar.c is only a faster astar: same nodes, costs and tie-breaks."""
     if rf._load_astar() is None:
         pytest.skip("no C compiler")
-    nx, ny, K = 60, 40, 2
+    nx, ny, K = 60, 40, 3
     for seed in range(20):
         rng = np.random.default_rng(seed)
         blk = [(rng.random((ny, nx)) < 0.25) for _ in range(K)]
@@ -918,7 +918,7 @@ def test_c_search_finds_the_same_path_as_python(monkeypatch):
             return x.ravel().astype(np.uint8).tobytes()
         zero = bytes(nx * ny)
         gr = types.SimpleNamespace(
-            nx=nx, ny=ny, layers=["F.Cu", "B.Cu"], span_moves=None, gave_up=False,
+            nx=nx, ny=ny, layers=["F.Cu", "In1.Cu", "B.Cu"], span_moves=None, gave_up=False,
             blk=[by(b) for b in blk], vblk=by(rng.random((ny, nx)) < 0.3),
             cost=[array("d", (1.0 + rng.random((ny, nx))).ravel().tobytes()) for _ in range(K)],
             in_a=[by(x) for x in in_a], in_b=[by(x) for x in in_b],

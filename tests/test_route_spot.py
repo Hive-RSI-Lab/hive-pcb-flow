@@ -151,3 +151,32 @@ def test_a_search_whose_crossings_spread_is_given_up(
     left = sp.solve(["A"], 30, rs.time.monotonic() + 60, patience=patience)
     assert len(seen) == rounds
     assert len(left) == min(counts[:len(seen)])     # the best round's
+
+
+NO_TRACKS = """  (zone (layers {layers}) (name "quiet") (hatch edge 0.5)
+    (keepout (tracks not_allowed) (vias {vias}) (pads allowed)
+      (copperpour allowed) (footprints allowed))
+    (polygon (pts (xy 3 3) (xy 27 3) (xy 27 27) (xy 3 27))))
+"""
+
+
+@needs_cc
+@pytest.mark.parametrize("vias, failed", [("allowed", {}), ("not_allowed", {"SIG": 1})])
+def test_a_via_goes_through_a_layer_that_only_bans_tracks(tmp_path, vias, failed):
+    """hw-lab hc-power: with an inner layer added to the search, no via could
+    stand in the area where that layer bans tracks, so more layers gave fewer
+    ways out."""
+    pcb = _board(tmp_path, "".join((
+        _pad("U1", 10, 15, "SIG"), _pad("U2", 22, 15, "SIG"),
+        _seg(16, 1, 16, 29, .2, "F.Cu", "OTH", "wall"),
+        NO_TRACKS.format(layers='"In1.Cu"', vias=vias))))
+    pcb.write_text(pcb.read_text(encoding="utf-8").replace(
+        '(2 "B.Cu" signal)', '(4 "In1.Cu" signal) (2 "B.Cu" signal)'), encoding="utf-8")
+    bg = geom.BoardGeom.from_file(pcb)
+    opens = {"SIG": [_pair("SIG", (10, 15), (22, 15))]}
+    sp = rs.Spot(bg, rf.board_rules(pcb, bg), box(4, 4, 26, 26).bounds,
+                 ["F.Cu", "In1.Cu", "B.Cu"], 0.1, set(), opens, log=lambda s: None)
+    sp.solve(["SIG"], 5, float("inf"))
+    assert sp.failed == failed
+    assert {o["layer"] for o in sp.ops["SIG"] if o["op"] == "add_track"} == (
+        set() if failed else {"F.Cu", "B.Cu"})

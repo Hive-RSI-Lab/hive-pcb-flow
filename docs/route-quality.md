@@ -62,12 +62,17 @@ with 12 vias and 87 bends.
 ## `route_detours.py`: a long net whose short way is full
 
 route_improve runs this first (`--detour-seconds 0` leaves it out), because its
-rounds never move another net's copper. It has two ways to look, and every net
-check_detours reports gets the first, worst net first, before any gets the
-second.
+rounds never move another net's copper. It has three ways to look. The nets
+check_detours gives as errors get the first way, then the second, worst net
+first. The warnings get the same two after them, and the third way comes last,
+for all.
 
-**A strip along the new way.** On a crowded board there is no room to lay whole
-tracks again, so this moves only pieces of them:
+**The net alone.** The whole net is laid again, up to 14 mm outside its pads,
+and nothing else moves. Seconds a net.
+
+**A strip along the new way.** On a crowded board the neighbours have to make
+way, and there is no room to lay whole tracks again, so this moves only pieces
+of them:
 
 1. Find the net's way as if every track that may move would yield, at a price
    for crossing one (four prices, from 0.3 to 15 times the usual). If the net would be no
@@ -107,28 +112,44 @@ tracks again, so this moves only pieces of them:
    nothing comes unconnected, no DRC type grows and the board score rises.
    A tail the reroute left on a neighbour is cut off first, and a reroute that
    still leaves a stub, a loop or a spare via on a net is put back.
-   Then check_current reads it: a net moved across a pour can cut it too narrow
-   for its declared current, and DRC says nothing. A new error there, or a worse
-   one, puts the reroute back. A net whose current can't be read in 300 s is
-   named in `current_not_judged`.
+   When the search is over, check_current reads the board once: a net moved
+   across a pour can cut it too narrow for its declared current, and DRC says
+   nothing. If a net has a new or worse error there, the run finds the reroute
+   that caused it, undoes it with every one kept after it, and searches on
+   while there is time. A net whose current can't be read in 300 s is named in
+   `current_not_judged`.
 5. When the only way found cuts a pad off one of its thermal spokes, DRC
    refuses it. The search then runs again with that pad's spokes kept clear, up
    to three times. Only that pad's: with every pad's spokes kept, a crowded
    board has no way left.
 
-Strips are tried at a 0.1 mm grid and then at 0.05 mm (the way itself is always
-looked for at 0.1 mm), then boxes the same way,
-and a net that found no way is tried again after another one has moved, while
-there is time.
+Each way is tried at a 0.1 mm grid and then at 0.05 mm (a strip's way is always
+looked for at 0.1 mm). A net that found no way is tried again after another one
+has moved, while there is time.
 
-Both searches stay off an inner layer the board file types `power`. When such a
-layer already carries track, `layers_left_out` names it with its mm: a way may
-be free there. `route_detours --layers F.Cu,In1.Cu,B.Cu` opens it; run
-check_return_path afterwards, since a track cuts the plane it is laid in.
+**An inner `power` layer.** Every search stays off an inner layer the board
+file types `power`. One is opened by itself, for the net alone and again for
+strips, when the net is still an error without it and all of these hold:
+
+- the layer carries track already;
+- `constraints.json` has a `planes` list, and no entry in it is on that layer;
+- `--layers` isn't given.
+
+A try with the layer open is kept only when check_return_path has no new or
+worse finding, on top of the readings in step 4. The net's row in `cleared`
+has `opened`, and `layers_opened` gives the mm of track the layer has now. It
+doesn't run check_si, which reads fast nets the constraints don't list: verify
+does, later.
+
+A `power` layer with track that isn't opened is named in `layers_left_out`
+with its mm: a way may be free there. `route_detours --layers
+F.Cu,In1.Cu,B.Cu` opens it; run check_return_path afterwards, since a track
+cuts the plane it is laid in.
 
 `left` gives the reason for each net check_detours still reports: `it stays:
 ...` (its own copper is on the list in step 1), `no box found a short way`,
-`no strip found a short way`, `out of time` or `N of M boxes ran past 40 s` (more `--seconds` may help), or
+`no strip found a short way`, `no short way with its neighbours held still`,
+`out of time` or `N of M boxes ran past 40 s` (more `--seconds` may help), or
 what was wrong with the last try read. `KiCad stopped counting: ...` is a board
 with 199 or 499 faults of one type: KiCad lists no more, so a new one wouldn't
 show and nothing is tried. `current_not_judged` names the nets whose current
@@ -141,30 +162,31 @@ check_detours errors + warnings; KiCad's DRC finds 0 before and after):
 
 | Board | Before | After | Time |
 |---|---|---|---|
-| network switch, 219 routed nets | 6 + 5 | 0 + 1 | 10 min |
-| the same, run a second time | 0 + 1 | 0 + 0 | 1 min |
-| audio core | 3 + 5 | 2 + 3 | 9 min |
-| half-bridge power | 6 + 7 | 5 + 8 | 7 min, stopped by its limit |
+| network switch, 219 routed nets | 6 + 5 | 0 + 0 | 10 min |
+| audio core | 3 + 5 | 2 + 3 | 8 min |
+| half-bridge power | 6 + 7 | 2 + 10 | 12 min, stopped by its limit |
 
-The half-bridge board gains one net (129 to 90 mm), and more time didn't help
-it in an earlier run: 25 minutes gained no other. Its three longest nets (`HTR2`, `ETS_CLR`,
-`I2C_SCL`) were each given up to 240 s at all four prices, and every search
-ended by itself within 135 s with its crossings growing. The two errors left on
-the audio core are nets with leftover stubs, which `--free-net` lets it move.
+On the half-bridge four nets came out shorter with no neighbour moved: `HTR2`
+183 to 58 mm, `ETS_CLR` 186 to 118, `NTC3` 129 to 90, `HTRP3` 57 to 51. The
+first three use the inner `power` layer. They were errors and are warnings
+now, which is where the 10 comes from. The two errors left there are half of a
+matched pair and a net with a leftover stub. The two left on the audio core
+are nets with leftover stubs, which `--free-net` lets it move.
 
 The neighbours get more bends as they make way (check_route_style on the switch
-50 + 141 to 49 + 156), and `route_cleanup.py --snap-only --dejog` after it
+50 + 141 to 48 + 153), and `route_cleanup.py --snap-only --dejog` after it
 takes those out, with the ones the router left:
 
 | Board | check_route_style before | After both | Clean-up time |
 |---|---|---|---|
 | network switch | 50 + 141 | 42 + 55 | 12 s |
-| audio core | 70 + 90 | 4 + 47 | 2 min |
-| half-bridge power | 193 + 87 | 15 + 53 | 8 min |
+| audio core | 70 + 90 | 3 + 48 | 2 min |
+| half-bridge power (an earlier reroute, no inner layer) | 193 + 87 | 15 + 53 | 8 min |
 
-check_detours and DRC read the same after the clean-up, and check_current
-has no more errors or warnings than on the board before. The time limits are clock time, so a
-busy machine clears less in the same minutes.
+DRC reads the same after the clean-up, and check_current has no more errors or
+warnings than on the board before. check_detours can gain a finding at its
+limit: on the switch one 20.37 mm net grew 0.03 mm and is a warning again. The
+time limits are clock time, so a busy machine clears less in the same minutes.
 
 ## `route_improve.py`: the rounds, and when they stop
 

@@ -2841,24 +2841,52 @@ def block_sides(bg: geom.BoardGeom, net: str, track, sources,
     return [set().union(*(f[0] for f in rest))]
 
 
+def _stub_groups(bg: geom.BoardGeom, net: str, layer: str) -> list[tuple]:
+    """The net's tracks, pads and vias on a layer in groups that touch, each
+    (items, the ids of them, the parts their copper makes). Groups share no
+    part, so leaving an item out changes the parts of its own group alone."""
+    items = (bg.tracks_of(net, layer) + bg.pads_of(net, layer)
+             + bg.vias_of(net, layer))
+    parent = list(range(len(items)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    polys = [x.poly for x in items]
+    if polys:
+        for a, b in STRtree(polys).query(polys, predicate="intersects").T:
+            parent[find(int(a))] = find(int(b))
+    groups: dict[int, list] = {}
+    for i, x in enumerate(items):
+        groups.setdefault(find(i), []).append(x)
+    return [(g, {id(x) for x in g}, _stub_parts(g)) for g in groups.values()]
+
+
+def _stub_parts(items: list) -> list:
+    cop = geom._union([x.poly for x in items])
+    return [g for g in getattr(cop, "geoms", [cop])
+            if g.geom_type == "Polygon" and not g.is_empty]
+
+
 def _stub_graph(bg: geom.BoardGeom, net: str, fills: dict,
                 skip: frozenset = frozenset()):
     """The net's copper outside its fills, minus the items whose id() is in
-    `skip`: (nodes [(layer, part)], root(i), hits(item), tapped roots - the
-    parts that touch a same-layer fill)."""
-    def parts(l, items) -> list:
-        cop = geom._union([x.poly for x in items])
-        return [g for g in getattr(cop, "geoms", [cop])
-                if g.geom_type == "Polygon" and not g.is_empty]
-
-    nodes = []
+    `skip`: (nodes [(layer, part)], root(i), at(shape, layers) - the parts
+    there, tapped roots - the parts that touch a same-layer fill)."""
+    nodes, taps = [], []
     for l in bg.copper_layers:
-        every = bg.tracks_of(net, l) + bg.pads_of(net, l) + bg.vias_of(net, l)
-        kept = [x for x in every if id(x) not in skip]
-        # a track is on one layer: the others' copper is the same each call
-        nodes += [(l, g) for g in (
-            parts(l, kept) if len(kept) < len(every)
-            else _memo(bg, ("stub_parts", net, l), lambda: parts(l, every)))]
+        def touch(parts, on=l) -> list[bool]:
+            return [on in fills and g.intersects(fills[on]) for g in parts]
+        for items, ids, parts, on_fill in _memo(
+                bg, ("stub_groups", net, l), lambda on=l: [
+                    (*g, touch(g[2], on)) for g in _stub_groups(bg, net, on)]):
+            if ids & skip:
+                parts = _stub_parts([x for x in items if id(x) not in skip])
+                on_fill = touch(parts)
+            nodes += [(l, g) for g in parts]
+            taps += on_fill
     parent = list(range(len(nodes)))
 
     def find(i):
@@ -2868,22 +2896,20 @@ def _stub_graph(bg: geom.BoardGeom, net: str, fills: dict,
         return i
     tree = STRtree([g for _, g in nodes]) if nodes else None
 
-    def hits(item) -> list[int]:
-        if tree is None:
-            return []
-        layers = getattr(item, "layers", None) or (item.layer,)
-        return [int(i) for i in tree.query(item.poly, predicate="intersects")
-                if nodes[int(i)][0] in layers]
+    def at(shape, layers) -> list[int]:
+        return [] if tree is None else [
+            int(i) for i in tree.query(shape, predicate="intersects")
+            if nodes[int(i)][0] in layers]
     links = [x for x in bg.vias_of(net) if id(x) not in skip]
     links += [x for x in bg.pads_of(net) if id(x) not in skip
               and x.drill is not None and len(x.layers) > 1]
-    for it in links:
-        h = hits(it)
-        for i in h[1:]:
-            parent[find(i)] = find(h[0])
-    tapped = {find(i) for i, (l, part) in enumerate(nodes)
-              if l in fills and part.intersects(fills[l])}
-    return nodes, find, hits, tapped
+    first: dict[int, int] = {}      # link: a part it hits, all in one query
+    for k, i in (tree.query([x.poly for x in links], predicate="intersects").T
+                 if links and nodes else ()):
+        if nodes[i][0] in links[k].layers:
+            parent[find(int(i))] = find(first.setdefault(int(k), int(i)))
+    tapped = {find(i) for i, on in enumerate(taps) if on}
+    return nodes, find, at, tapped
 
 
 def _places(shapes: list) -> int:
@@ -2912,12 +2938,11 @@ def stub_refs(bg: geom.BoardGeom, net: str, items: list):
     track = items[0] if isinstance(items[0], geom.Track) else None
     if track is not None and covered_by_own_copper(bg, net, track, fills):
         return "covered"
-    nodes, find, hits, tapped = _stub_graph(
+    nodes, find, at, tapped = _stub_graph(
         bg, net, fills, frozenset(id(x) for x in items))
 
     def roots(shape, layers) -> set:
-        return {find(i) for i, (l, part) in enumerate(nodes)
-                if l in layers and part.intersects(shape)}
+        return {find(i) for i in at(shape, layers)}
 
     def taps(rs) -> list:
         return [part.intersection(fills[l]) for i, (l, part) in enumerate(nodes)
@@ -2947,7 +2972,7 @@ def stub_refs(bg: geom.BoardGeom, net: str, items: list):
         if _places(own + taps(fed & tapped)) != 1:
             return None                  # a parallel path through the plane
     return sorted({p.ref for p in bg.pads_of(net)
-                   if any(find(i) in fed for i in hits(p))})
+                   if any(find(i) in fed for i in at(p.poly, p.layers))})
 
 
 CONNECTOR_REF = re.compile(r"(?:J|P|CN|USB|TB|BT)\d+")

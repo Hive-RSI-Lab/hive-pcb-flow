@@ -113,14 +113,10 @@ int spot_route(int nx, int ny, int K, const uint8_t *blk, const uint8_t *vblk,
     Heap h = {0};
     int rc = 1;
     float *dist = malloc(total * sizeof(float));
-    uint8_t *via = malloc(N);
-    if (!dist || !via) { rc = 4; goto done; }
+    if (!dist) { rc = 4; goto done; }
     for (int64_t n = 0; n < total; n++) dist[n] = INFINITY;
-    for (int64_t c = 0; c < N; c++) {
-        via[c] = !vblk[c];
-        for (int k = 0; k < K && via[c]; k++)
-            if (blk[k * N + c]) via[c] = 0;
-    }
+    /* A via needs a free cell only on the two layers it joins: vblk has what
+     * its barrel must miss on the others, where a no-track area may allow it. */
 #define HX(I) ((I) < bx[0] ? bx[0] - (I) : (I) > bx[2] ? (I) - bx[2] : 0)
 #define HY(J) ((J) < bx[1] ? bx[1] - (J) : (J) > bx[3] ? (J) - bx[3] : 0)
 #define PUSH(G, NN, I, J) do { int hx = HX(I), hy = HY(J); \
@@ -135,8 +131,9 @@ int spot_route(int nx, int ny, int K, const uint8_t *blk, const uint8_t *vblk,
             }
     if (src_pl)
         for (int64_t c = 0; c < N; c++)
-            if (src_pl[c] && via[c])
+            if (src_pl[c] && !vblk[c])
                 for (int k = 0; k < K; k++) {
+                    if (blk[k * N + c]) continue;
                     float g = (float)via_cost + vcost[c];
                     if (g < dist[k * N + c]) {
                         dist[k * N + c] = g;
@@ -169,11 +166,11 @@ int spot_route(int nx, int ny, int K, const uint8_t *blk, const uint8_t *vblk,
                 PUSH(ng, (int32_t)n2, ii, jj);
             }
         }
-        if (via[c] && !near_own_via(prev, N, nx, e.n, hh)) {
+        if (!vblk[c] && !near_own_via(prev, N, nx, e.n, hh)) {
             float ng = e.g + (float)via_cost + vcost[c];
             for (int k2 = 0; k2 < K; k2++) {
                 int64_t n2 = k2 * N + c;
-                if (k2 != k && ng < dist[n2]) {
+                if (k2 != k && !blk[n2] && ng < dist[n2]) {
                     dist[n2] = ng;
                     prev[n2] = e.n;
                     PUSH(ng, (int32_t)n2, i, j);
@@ -185,6 +182,5 @@ int spot_route(int nx, int ny, int K, const uint8_t *blk, const uint8_t *vblk,
 done:
     free(h.a);
     free(dist);
-    free(via);
     return rc;
 }
