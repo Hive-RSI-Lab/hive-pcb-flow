@@ -718,6 +718,7 @@ def board_study(pcb, region, ports, parts=None, f_max=6e9, f_min=None, points=20
             (d / "where.json").write_text(json.dumps(where, indent=1) + "\n")
             decks.append({"excite": e, "dir": str(d), "cells": where["cells"], "mesh": where["mesh"]})
         return {"script": SCRIPT, "cmd": "board", "decks": decks, "ports": where["ports"],
+                "loose": where["loose"],
                 "convergence": None, "note": DECK_ONLY_NOTE.format(refine),
                 "as_built": eb.as_built(geo, where["ports"], G.load_board(pcb).stackup, pairs, openings)}
     if converge:
@@ -1420,6 +1421,10 @@ def main(argv=None) -> int:
                 print(f"port {p['x']},{p['y']},{p['dir']}: {p['layer']} over {p['ref']} "
                       f"(h {p['h']}, er {p['er']}), net {p['net']}, w {p['w']}")
             _print_as_built(res["as_built"], sys.stdout)
+            if res.get("loose"):
+                from lib import emboard as eb
+                print("no port reads these strips beside the feeds, and power on them is not counted: "
+                      + eb.loose_text(res["loose"]))
             for d in res.get("decks", []):
                 print(f"deck port{d['excite']}: {d['cells']} cells {d['mesh']} -> {d['dir']}")
             for w_ in res.get("loss", {}).get("warnings", []):
@@ -1442,6 +1447,9 @@ def main(argv=None) -> int:
         if not args.json or not q["ok"]:
             print(sparam.summary({**q, "file": args.touchstone or "board"}),
                   file=sys.stdout if q["ok"] else sys.stderr)
+        why = (res.get("reciprocity") or {}).get("message")
+        if why:
+            print(why, file=sys.stderr)
         cc = res.get("cross_check")
         if cc and not args.json:
             print(f"cross-check {' against '.join(cc['solvers'])}: {'AGREE' if cc['ok'] else 'DISAGREE'} "

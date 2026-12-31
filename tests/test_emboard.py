@@ -96,9 +96,9 @@ def stub_coupon(path: Path, w=2.853, h=1.53, er=4.5, length=10.0, stub=16.07) ->
     return [reg[0], reg[1], reg[2], y1 + 6]
 
 
-def pair_coupon(path: Path, w=0.2718, s=0.20, h=0.2444, er=3.91, length=8.0, ymid=2.0):
+def pair_coupon(path: Path, w=0.2718, s=0.20, h=0.2444, er=3.91, length=8.0, ymid=2.0, extra=""):
     """A bare edge-coupled pair (nets P and N) on F.Cu over a filled B.Cu
-    ground. Returns the region and the two lines' y."""
+    ground, with whatever `extra` adds. Returns the region and the two lines' y."""
     yp, yn = ymid + (w + s) / 2, ymid - (w + s) / 2
     y1 = 2 * ymid
     fill = f'(pts (xy -10 0) (xy {length + 10} 0) (xy {length + 10} {y1}) (xy -10 {y1}))'
@@ -108,9 +108,10 @@ def pair_coupon(path: Path, w=0.2718, s=0.20, h=0.2444, er=3.91, length=8.0, ymi
   (setup (stackup (layer "F.Cu" (type "copper") (thickness 0.035))
     (layer "dielectric 1" (type "core") (thickness {h}) (material "FR4") (epsilon_r {er}))
     (layer "B.Cu" (type "copper") (thickness 0.035))))
-  (net 0 "") (net 1 "P") (net 2 "GND") (net 3 "N")
+  (net 0 "") (net 1 "P") (net 2 "GND") (net 3 "N") (net 4 "AUX")
   (segment (start 0 {yp}) (end {length} {yp}) (width {w}) (layer "F.Cu") (net 1))
   (segment (start 0 {yn}) (end {length} {yn}) (width {w}) (layer "F.Cu") (net 3))
+  {extra}
   (zone (net 2) (net_name "GND") (layer "B.Cu") (hatch edge 0.5)
     (connect_pads (clearance 0.2)) (min_thickness 0.2)
     (fill yes) (polygon {fill})
@@ -1171,6 +1172,123 @@ def test_live_board_coupled_pair_reads_its_modes(tmp_path):
     q = sparam.check(res["freqs"], res["S"])
     assert q["ok"], sparam.summary(q)
     assert miss(one["S"])[0] > 5
+    r = res["reciprocity"]                          # the ports' own ends, from the same two runs (#2515)
+    assert r["terminals"] > 99.95 and r["worst_terminals"] < 2e-3, r
+    assert r["source"] is None and res["loose"] == [], r
+
+
+# ---------------- reciprocity at the ports' own terminals (#2515)
+
+# a narrow net 0.15 mm beside the pair's P line: too narrow to be stitched as
+# ground, and nobody gave it a port
+AUX_Y = 2.0 + 0.10 + 0.2718 + 0.15 + 0.055
+AUX = f'(segment (start 0 {AUX_Y}) (end 8 {AUX_Y}) (width 0.11) (layer "F.Cu") (net 4))'
+PAIR_PORTS = ["0,2.2359,-x", "0,1.7641,-x", "8,2.2359,+x", "8,1.7641,+x"]
+
+
+def _box(csx, name):
+    (prop,) = [p for p in ET.fromstring(csx.xml()).iter() if p.get("Name") == name]
+    return prop, [{a: float(q.get(a.upper())) for a in "xyz"} for q in (prop.find(".//P1"), prop.find(".//P2"))]
+
+
+def test_every_port_has_probes_across_its_own_end(tmp_path):
+    """Each runs from the reference to the strip on the port sheet's plane, one
+    a mesh line across the strip, and their weights make one mean voltage."""
+    pcb = tmp_path / "p.kicad_pcb"
+    csx, where = eb.deck(eb.extract(pcb, pair_coupon(pcb)[0]), PAIR_PORTS, 20e9)
+    for k, p in enumerate(where["ports"]):
+        _, sheet = _box(csx, f"port{k}")
+        total, ys = 0.0, []
+        for j in range(p["terminal_probes"]):
+            prop, (a, b) = _box(csx, f"p{k}t{j}")
+            total += float(prop.get("Weight"))
+            assert a["x"] == b["x"] == sheet[0]["x"] and a["y"] == b["y"]
+            assert sorted((a["z"], b["z"])) == sorted(q["z"] for q in sheet)
+            ys.append(a["y"])
+        assert abs(total) == pytest.approx(1.0) and len(set(ys)) == len(ys) >= 3
+        # on the metal, and to the mesh line nearest each edge (a third of a cell in)
+        for got, edge in ((min(ys), p["y"] - p["w"] / 2), (max(ys), p["y"] + p["w"] / 2)):
+            assert abs(got - p["y"]) <= p["w"] / 2 + 1e-6 and abs(got - edge) < 0.1 * p["w"]
+
+
+def test_a_strip_beside_a_feed_with_no_port_is_named_once(tmp_path):
+    pcb = tmp_path / "p.kicad_pcb"
+    geo = eb.extract(pcb, pair_coupon(pcb, extra=AUX)[0])
+    _, where = eb.deck(geo, PAIR_PORTS, 20e9)
+    assert [(s["net"], s["x"], s["port"]) for s in where["loose"]] == [("AUX", 0.0, 0), ("AUX", 8.0, 2)]
+    assert where["loose"][0]["w"] == pytest.approx(0.11, abs=1e-3)
+    assert where["loose"][0]["gap"] == pytest.approx(0.15, abs=1e-3)
+    # given a port at one end, only the other end is loose; a port's own net
+    # crossing the edge where it has no port is loose too
+    _, where = eb.deck(geo, PAIR_PORTS + [f"0,{AUX_Y},-x"], 20e9)
+    assert [(s["net"], s["x"]) for s in where["loose"]] == [("AUX", 8.0)]
+    _, where = eb.deck(geo, PAIR_PORTS[1:] + [f"0,{AUX_Y},-x", f"8,{AUX_Y},+x"], 20e9)
+    assert [(s["net"], s["x"]) for s in where["loose"]] == [("P", 0.0)]
+    _, where = eb.deck(eb.extract(pcb, pair_coupon(pcb)[0]), PAIR_PORTS, 20e9)
+    assert where["loose"] == []
+
+
+def test_ground_beside_a_feed_is_not_a_strip_without_a_port(cpwg4):
+    assert _deck(cpwg4)[1]["loose"] == []
+
+
+def _lines_and_volts(n_f=40):
+    """Two coupled lines' reciprocal S and what the ports' ends read of it with
+    sources of unequal strength and a pulse's spectrum: volts[e][k][f]."""
+    import numpy as np
+    f = np.linspace(1e9, 20e9, n_f)
+    S = np.zeros((n_f, 4, 4), complex)
+    for (a, b), mag, tau in (((0, 1), .02, 9e-12), ((2, 3), .02, 9e-12), ((0, 2), .9, 50e-12),
+                             ((1, 3), .88, 51e-12), ((0, 3), .05, 52e-12), ((1, 2), .05, 52e-12)):
+        S[:, a, b] = S[:, b, a] = mag * np.exp(-2j * math.pi * f * tau)
+    spectrum = np.exp(-((f - 10e9) / 9e9) ** 2)
+    K = [1.0, 1.31, 0.83, 1.12]
+    v = [[K[e] * spectrum * ((k == e) + S[:, k, e]) for k in range(4)] for e in range(4)]
+    return f, S, v
+
+
+def test_a_miss_the_terminals_do_not_have_is_the_reading():
+    _, S, v = _lines_and_volts()
+    r = eb.reciprocity(v, S)
+    assert r["strips"] == pytest.approx(100) and r["terminals"] == pytest.approx(100, abs=1e-6)
+    assert r["source"] is None and "message" not in r
+    off = S.copy()
+    off[:, 2, 0] *= 0.95        # the strip at port 2 misses 5% of the wave that comes out
+    aux = {"net": "AUX", "layer": "F.Cu", "w": 0.11, "gap": 0.15, "port": 2, "x": 8, "y": 2.6}
+    r = eb.reciprocity(v, off, [aux])
+    assert r["strips"] < 99.9 and r["worst_strips"] == pytest.approx(0.045, abs=1e-4)
+    assert r["worst_terminals"] < 1e-9 and r["source"] == "reading"
+    assert "the solve is sound" in r["message"] and "AUX (0.11 mm on F.Cu at 8,2.6, 0.15 mm from port 2)" in r["message"]
+
+
+def test_a_miss_at_the_terminals_too_is_the_solve():
+    """One term 5% down between the ends: a source's strength is one constant for
+    all of its port's terms, so the fit can't take it for that."""
+    _, S, v = _lines_and_volts()
+    off = S.copy()
+    off[:, 2, 0] *= 0.95
+    v[0][3] = v[0][3] * 1.5
+    v[0][2] = v[0][2] * 0.95
+    r = eb.reciprocity(v, off)
+    assert r["source"] == "solve" and "look at the solve" in r["message"] and r["worst_terminals"] > 0.01
+
+
+def test_no_terminal_reading_without_every_port_or_its_probes(tmp_path):
+    _, S, v = _lines_and_volts()
+    assert eb.reciprocity(v[:1], S) is None
+    assert eb.reciprocity([[None] * 4] + v[1:], S) is None
+    old = {"ports": [{}]}       # a deck from before it had the probes
+    assert eb.read_terminal(tmp_path, old, 0, [1e9]) is None
+    assert eb.read_terminal(tmp_path, {"ports": [{"terminal_probes": 2}]}, 0, [1e9]) is None
+
+
+def test_cli_board_names_a_strip_with_no_port(tmp_path, capsys):
+    pcb = tmp_path / "p.kicad_pcb"
+    reg = pair_coupon(pcb, extra=AUX)[0]
+    rc = sim_solve.main(["board", "--pcb", str(pcb), "--region", ",".join(map(str, reg)), "--f-max", "20e9",
+                         *(a for p in PAIR_PORTS for a in ("--port", p)), "--deck-only", str(tmp_path / "d")])
+    out = capsys.readouterr().out
+    assert rc == 0 and "no port reads these strips beside the feeds" in out and "AUX (0.11 mm on F.Cu at 0," in out
 
 
 def test_a_split_keeps_the_merge_step():

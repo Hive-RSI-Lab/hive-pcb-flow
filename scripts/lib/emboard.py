@@ -699,6 +699,7 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
     stitch = []         # (x, y, top, bot) PEC posts along the feed's coplanar ground
     port_nets = {p.net for p in ports}
     dfeed = min(coarse, lam_min / 30 / refine, feed_len / 24 / refine)
+    loose = {}          # (dir, plane, layer, lo, hi) -> a strip beside a feed that no port reads
     for k, p in enumerate(ports):
         window = max(6 * p.w, 10 * stack.gap(p.layer, p.ref), 3.0)
         e, s = p.plane, p.sign
@@ -718,11 +719,21 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
                             and lo <= p.lo and hi >= p.hi
                             and (k not in opposite or abs(dz) < stack.gap(p.layer, opposite[k]))):
                         opposite[k] = layer
+                    grounded = layer == p.layer and net not in port_nets and hi - lo > 0.2
+                    if layer == p.layer and not grounded and not any(
+                            q.dir == p.dir and q.layer == layer and abs(q.plane - e) < 1e-6
+                            and lo - 1e-6 <= q.across <= hi + 1e-6 for q in ports):
+                        gap = max(lo - p.hi, p.lo - hi)
+                        at = (p.dir, round(e, 6), layer, round(lo, 6), round(hi, 6))
+                        if at not in loose or gap < loose[at]["gap"]:
+                            loose[at] = {"net": net, "layer": layer, "w": round(hi - lo, 4), "port": k,
+                                         "gap": round(gap, 4),
+                                         **dict(zip("xy", (e, round((lo + hi) / 2, 4)) if p.axis == 0
+                                                    else (round((lo + hi) / 2, 4), e)))}
                     # Coplanar ground only: another port's net (a pair's
                     # partner, the next lane) is a signal, and a post on it
                     # shorts that line to the plane.
-                    if (layer == p.layer and net not in port_nets
-                            and hi - lo > 0.2):
+                    if grounded:
                         near = hi if hi <= p.lo else lo
                         cpos = (near - min(0.4, (hi - lo) / 2) if near == hi
                                 else near + min(0.4, (hi - lo) / 2))
@@ -874,8 +885,8 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
 
     # ports: a 50 ohm end one cell in from each feed's end, the probes
     csx.fdtd["NumberOfTimesteps"] = record_steps(lines, f_max, stack.er_max())
-    where = {"ports": [], "excite": excite, "region": list(region), "fine": fine,
-             "feed_len": feed_len, "floor": floor,
+    where = {"ports": [], "loose": list(loose.values()), "excite": excite, "region": list(region),
+             "fine": fine, "feed_len": feed_len, "floor": floor,
              "mesh": [len(lines["x"]), len(lines["y"]), len(lines["z"])],
              "cells": len(lines["x"]) * len(lines["y"]) * len(lines["z"])}
     for k, p in enumerate(ports):
@@ -892,6 +903,14 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
             v = [0, 0, -1 if zsig > zref else 1]
             csx.box(csx.excitation(f"src{k}", v), pa, pb, prio=5)
         csx.box(csx.lumped(f"port{k}", 2, ZREF), pa, pb, prio=5)
+        # the voltage at the end's own terminals (`terminal_s`): a probe on each
+        # line across it, weighted by the width of sheet that line stands for
+        tls = sorted(tl)
+        on = [i for i, q in enumerate(tls) if p.lo - 1e-6 <= q <= p.hi + 1e-6]
+        share = [(tls[min(i + 1, len(tls) - 1)] - tls[max(i - 1, 0)]) / 2 for i in on]
+        for j, i in enumerate(on):
+            csx.probe(f"p{k}t{j}", 0, (1.0 if zsig > zref else -1.0) * share[j] / sum(share))
+            csx.box(f"p{k}t{j}", pt(end, tls[i], min(zsig, zref)), pt(end, tls[i], max(zsig, zref)))
         # voltage probes on three feed lines `span` cells apart around the
         # feed's middle; current probes on the dual lines between them
         feed_ls = [q for q in al if (q - e) * s > 3 * dfeed and (e + s * (feed_len - 3 * dfeed) - q) * s > 0]
@@ -936,7 +955,7 @@ def deck(geo: dict, ports, f_max: float, excite: int = 0, *, fine: float | None 
             csx.probe(f"p{k}i{j}", 1)
             csx.box(f"p{k}i{j}", pt(q, lo_d, z_lo), pt(q, hi_d, z_hi))
         where["ports"].append({"x": p.x, "y": p.y, "dir": p.dir, "layer": p.layer, "ref": p.ref,
-                               "net": p.net, "w": p.w, "dist": dist,
+                               "net": p.net, "w": p.w, "dist": dist, "terminal_probes": len(on),
                                "h": round(stack.gap(p.layer, p.ref), 6),
                                "er": round(stack.er_between(p.layer, p.ref), 4),
                                **voltage, **_feed_section(stack, p)})
@@ -955,6 +974,96 @@ def read_feed(sim: Path, k: int, freqs, port=None) -> tuple[list, list]:
     if w:
         us = [[(1 - w) * a + w * b for a, b in zip(u, read("v", j))] for j, u in enumerate(us)]
     return us, [read("i", j) for j in range(2)]
+
+
+def read_terminal(sim: Path, where: dict, k: int, freqs):
+    """The voltage across port k's own 50 ohm end, or None where the run has no
+    probes on it (a deck written before it had them)."""
+    n = where["ports"][k].get("terminal_probes", 0)
+    if not n or not all((sim / f"p{k}t{j}").exists() for j in range(n)):
+        return None
+    return [sum(v) for v in zip(*(em.dft(*em.read_probe(sim / f"p{k}t{j}"), freqs) for j in range(n)))]
+
+
+def terminal_s(volts, S):
+    """The transmission terms of S (per frequency, n x n) as the ports' own
+    terminals have them, its diagonal zero, to read reciprocity from.
+
+    volts[e][k]: the voltage across port k's 50 ohm end with port e driven. The
+    ends are part of the solved structure, so between them a reciprocal solve
+    is reciprocal whatever the feeds do: volts[a][b] / K_a = volts[b][a] / K_b,
+    K_e a real constant, the strength of port e's source in its cells. The K
+    are fitted over all pairs and the band. The size of each term is S's own, so a
+    miss here is on the scale of S's. It says nothing about match or loss."""
+    import numpy as np
+    v, S = np.asarray(volts, dtype=complex), np.asarray(S, dtype=complex)
+    n = len(v)
+    own = np.abs(v[range(n), range(n)])
+    v = v / np.maximum(own.mean(axis=0), 1e-300)    # the pulse's spectrum
+    eye = np.eye(n)
+    # A pair that barely couples says little about its K: the weak rows hold it
+    # near its own terminal's level.
+    rows, rhs = list(1e-3 * eye), list(1e-3 * np.log(np.abs(v[range(n), range(n)]).mean(axis=1)))
+    for a in range(n):
+        for b in range(a + 1, n):
+            x, y = v[a, b], v[b, a]
+            c = abs((x * y.conj()).real.sum()) / max((np.abs(y) ** 2).sum(), 1e-300)
+            w = (np.abs(x) * np.abs(y)).sum() if c > 0 else 0.0
+            rows.append(w * (eye[a] - eye[b]))
+            rhs.append(w * np.log(c) if c > 0 else 0.0)
+    K = np.exp(np.linalg.lstsq(np.array(rows), np.array(rhs), rcond=None)[0])
+    out = np.zeros_like(S)
+    for a in range(n):
+        for b in range(a + 1, n):
+            x, y = v[a, b] / K[a], v[b, a] / K[b]
+            size = (np.abs(S[:, b, a]) + np.abs(S[:, a, b])) / 2
+            scale = size / np.maximum((np.abs(x) + np.abs(y)) / 2, 1e-300)
+            out[:, b, a], out[:, a, b] = x * scale, y * scale
+    return out
+
+
+def reciprocity(volts, S, loose=()) -> dict | None:
+    """P370 reciprocity (%) of S as read on the feed strips and of the solve at
+    the ports' own terminals, the worst |S_ij - S_ji| of each, and where a miss
+    `sparam.check` fails comes from: `source` "reading" (the terminals agree, so
+    the solve is sound and V and I on the strips miss power that passes beside
+    them) or "solve". None without every port driven and its terminal read."""
+    import numpy as np
+
+    from . import sparam
+    S = np.asarray(S, dtype=complex)
+    n = S.shape[1]
+    if n < 2 or len(volts) != n or any(v is None for row in volts for v in row):
+        return None
+
+    def read(s):
+        return (sparam.p370_metrics(s)["reciprocity"], float(np.abs(s - s.transpose(0, 2, 1)).max()))
+    need = next(v for v, name in sparam.LEVELS_PR if name == "acceptable")
+    tol = sparam.DEFAULT_TOLS["reciprocity_tol"]
+    (strips, worst), (ends, worst_ends) = read(S), read(terminal_s(volts, S))
+    out = {"strips": round(float(strips), 4), "terminals": round(float(ends), 4),
+           "worst_strips": round(worst, 6), "worst_terminals": round(worst_ends, 6), "source": None}
+    if strips > need and worst <= tol:
+        return out
+    said = (f"reciprocity is {strips:.2f}% read on the feed strips and {ends:.2f}% at the ports' own terminals "
+            f"(worst |S_ij - S_ji| {worst:.4f} and {worst_ends:.4f}): ")
+    if ends > need and worst_ends <= tol and worst_ends < worst / 2:
+        out["source"] = "reading"
+        out["message"] = said + ("the solve is sound, and V and I on the strips miss power that passes beside "
+                                 "them. S is off by about that much")
+        if loose:
+            out["message"] += ". Give a port to " + loose_text(loose)
+    else:
+        out["source"] = "solve"
+        out["message"] = said + ("the reading does not explain it, so look at the solve (the record's length, "
+                                 "the mesh)")
+    return out
+
+
+def loose_text(loose) -> str:
+    """The strips beside the feeds that have no port, nearest first."""
+    return "; ".join(f"{s['net'] or 'no net'} ({s['w']:g} mm on {s['layer']} at {s['x']:g},{s['y']:g}, "
+                     f"{s['gap']:g} mm from port {s['port']})" for s in sorted(loose, key=lambda s: s["gap"]))
 
 
 def _feed_weight(read):
@@ -1294,7 +1403,7 @@ def study(geo: dict, ports, f_max: float, f_min: float | None = None, points: in
                                                    else list(range(n)))
     f_min = f_min or f_max / 20
     freqs = [f_min + (f_max - f_min) * i / (points - 1) for i in range(points)]
-    runs, info, where, reads = {}, [], None, {}
+    runs, info, where, reads, volts = {}, [], None, {}, {}
     for e in excites:
         csx, where = deck(geo, ports, f_max, e, **kw)
         ctx = tempfile.TemporaryDirectory(prefix="hwde-emboard-") if not keep else None
@@ -1308,6 +1417,7 @@ def study(geo: dict, ports, f_max: float, f_min: float | None = None, points: in
         else:
             tail = run_until_quiet(csx, where, work, steps_max or STEPS_MAX)
         reads[e] = [read_feed(work, k, freqs, where["ports"][k]) for k in range(n)]
+        volts[e] = [read_terminal(work, where, k, freqs) for k in range(n)]
         info.append({"excite": e, "cells": where["cells"], "mesh": where["mesh"],
                      "steps": csx.fdtd["NumberOfTimesteps"], "tail": tail,
                      "rang_down": tail is None or tail <= TAIL_MAX,
@@ -1347,6 +1457,8 @@ def study(geo: dict, ports, f_max: float, f_min: float | None = None, points: in
     S = sparams(runs, n, symmetric)
     return {"freqs": freqs, "S": S, "ports": where["ports"], "runs": info,
             "region": where["region"], "fine": where["fine"], "floor": where["floor"],
+            "loose": where["loose"],
+            "reciprocity": reciprocity([volts[e] for e in sorted(volts)], S, where["loose"]),
             "feeds": [{"z_rms": round(ln["z_rms"], 3), "eps_rms": round(ln["eps_rms"], 4)}
                       for ln in lines]}
 
