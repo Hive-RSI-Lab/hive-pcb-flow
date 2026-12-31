@@ -240,7 +240,12 @@ weighed like any other report:
 - `scripts/sim_blocks.py --workspace <ws>`: one bench per functional
   block, read from the netlist: regulators (start-up, load step, loop
   phase margin), op-amp stages and filters (gain, bandwidth, noise),
-  clamps (IEC 61000-4-5 surge, 61000-4-2 ESD) and power sequencing. An ESD
+  clamps (IEC 61000-4-5 surge, 61000-4-2 ESD) and power sequencing. A supply
+  clamp gets the surge its connector states in constraints
+  `surge.ports.<ref>`: `cable_m` (the longest cable; none up to 30 m for a DC
+  port), `level_kv`, or `no_surge` with the reason. With nothing stated the
+  surge is reported, not judged, and `surge_ports` in the report names the
+  connector and the missing fact. An ESD
   strike lands at the connector, behind the series R or L before the clamp.
   `esd_upstream` gives the kilovolts each of those parts sees. A small chip
   resistor can arc over at that, so a pin passes only if it also passes with

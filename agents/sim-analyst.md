@@ -118,7 +118,11 @@ tolerance and temperature, and writes `reports/sim_blocks.json`. Read its
 `findings`. Each one is a margin with the corner that set it, for the
 design agent to weigh, not a veto. Read its `assumed` lists too: every
 value the board did not state (a switching frequency, a surge level) is a
-default there, and pinning it is part of your job. Start with `undecided`:
+default there, and pinning it is part of your job. `surge_ports` lists each
+supply clamp's connectors: for one marked "not stated", find the longest cable
+in the board's documents and write it as `surge.ports.<ref>.cable_m`, or
+`no_surge` with the reason and where it is written. Never guess one: leave it
+reported and ask. Start with `undecided`:
 those are the verdicts a missing input could turn over (a load step's edge,
 an LDO's loop bandwidth, a converter's enable delay). Then `not_checked`:
 what the bench has no model for, such as the load step of a buck that isn't

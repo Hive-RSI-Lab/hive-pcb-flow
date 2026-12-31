@@ -13,6 +13,15 @@
 # eft: IEC 61000-4-4 burst, 5/50 ns, 50 ohm generator.
 # min_cable_m: the level applies only above this cable length (or outdoor).
 #   0 = always.
+#   30 m for a DC port: Spilma's and SAMD's guides to 61000-6-1/-6-2 treat a
+#   DC port that isn't on a DC distribution network as a signal port, with a
+#   surge test only above 30 m, and give 3 m as the burst (EFT) limit.
+#   A product with its own AC adapter is surge-tested on the adapter's mains
+#   side. An ATIS deck (Maytum, "Decouplers, Couplers and Back-Filters")
+#   reads 61000-6-2:2005 as surging DC inputs above 3 m. So a port on a DC
+#   network shared with other equipment needs its own level_kv.
+#   https://www.spilma.com/en/guides/surge-burst-iec-61000-4-5-4-4-test
+#   https://samd-solutions.de/wissen/emv-industrie-en-61000-6/en.html
 # verified: false = typed from memory of the standard, not re-read (the IEC
 # texts are paid; none is on the tower). The review that relies on a row
 # checks the standard and flips it.
