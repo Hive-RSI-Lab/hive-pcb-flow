@@ -139,6 +139,23 @@ def test_ripple_of_a_buck_is_the_closed_form(esr):
     assert got == pytest.approx(want, rel=0.01)
 
 
+def test_a_capacitors_inductance_adds_the_step_it_makes():
+    # a big capacitor with no ESR: what is left is esl * vin / l, square
+    a = ("buck", 12, 3.3, 5, 3.3e-6, 500e3, 1.0, 0.0)
+    assert post.ripple_pp(*a, esl=1e-9) == pytest.approx(12e-9 / 3.3e-6, rel=0.01)
+    # two banks alike are one bank of twice the capacitance, half the rest
+    got = post.ripple_pp(*a[:6], 20e-6, 4e-3, 20e-6, 4e-3, esl=2e-9, esl_fast=2e-9)
+    assert got == pytest.approx(
+        post.ripple_pp(*a[:6], 40e-6, 2e-3, esl=1e-9), rel=1e-6)
+
+
+def test_a_boosts_current_jump_makes_no_spike():
+    a = ("boost", 5, 12, 1, 4.7e-6, 600e3, 20e-6, 2e-3)
+    # the jump is over 2 A: a spike would be many times the 1 nH slope step
+    assert post.ripple_pp(*a, esl=1e-9) == pytest.approx(
+        post.ripple_pp(*a), abs=1.1e-9 * 7 / 4.7e-6)
+
+
 def test_ripple_falls_with_ceramics_and_is_none_without_steady_current():
     a = ("buck", 12, 3.3, 5, 3.3e-6, 500e3, 100e-6, 0.02)
     assert post.ripple_pp(*a, 50e-6, 2e-3) < 0.5 * post.ripple_pp(*a)

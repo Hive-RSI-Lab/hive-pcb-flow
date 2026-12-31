@@ -190,11 +190,15 @@ def band_rms(freq: list[float], density: list[float]) -> float:
 
 def ripple_pp(top: str, vin: float, vout: float, iout: float, l: float,
               fsw: float, cout: float, esr: float, cfast: float = 0.0,
-              esr_fast: float = 0.0, n: int = 2048) -> float | None:
+              esr_fast: float = 0.0, n: int = 2048, esl: float = 0.0,
+              esl_fast: float = 0.0) -> float | None:
     """Peak-to-peak output ripple of a buck or boost in volts: the steady
     current into the output capacitors over one cycle, times their impedance
     at each harmonic. Ideal switches, so no switching spikes (they come from
-    layout inductance). None when the inductor current reaches zero, where
+    layout inductance). `esl` and `esl_fast` are the banks' own inductance:
+    it adds a step wherever the current's slope changes, and the impulse it
+    makes where the current itself jumps (a boost) is a spike, left out. The
+    regulator block passes none. None when the inductor current reaches zero, where
     the duty is no longer the one used here."""
     boost = top == "boost"
     duty = 1 - vin / vout if boost else vout / vin
@@ -212,8 +216,17 @@ def ripple_pp(top: str, vin: float, vout: float, iout: float, l: float,
     if boost:
         i = np.where(on, 0.0, i)
     s = 2j * np.pi * fsw * np.arange(1, n // 2 + 1)
-    y = s * cout / (1 + s * cout * esr)
+    y = 1 / (1 / (s * cout) + esr + s * esl)
+    par = 1 / esl if esl else np.inf
     if cfast:
-        y = y + s * cfast / (1 + s * cfast * esr_fast)
+        y = y + 1 / (1 / (s * cfast) + esr_fast + s * esl_fast)
+        par += 1 / esl_fast if esl_fast else np.inf
+    # the inductance left at high frequency is taken out of the impedance and
+    # put back as L di/dt between the edges, so a jump makes no spike
+    lhf = 1 / par
     ac = np.fft.rfft(i)
-    return float(np.ptp(np.fft.irfft(np.concatenate([[0], ac[1:] / y]), n)))
+    v = np.fft.irfft(np.concatenate([[0], ac[1:] * (1 / y - s * lhf)]), n)
+    if lhf:
+        fall = -di * fsw / (1 - duty)
+        v = v + lhf * np.where(on, 0.0 if boost else di * fsw / duty, fall)
+    return float(np.ptp(v))

@@ -69,6 +69,35 @@ def test_copper_that_stays_is_a_wall_and_is_named(tmp_path):
     assert any(k.startswith("OTH") for k in sp.boxed("SIG", reach=5.0))
 
 
+@needs_cc
+def test_a_net_that_ends_by_a_via_into_its_plane_is_joined(tmp_path):
+    """The search reports that end by a flag; unread, the net was never
+    joined and route() searched on for ever. A search starts from the net's
+    biggest piece, here the pad."""
+    pcb = _board(tmp_path, _pad("U1", 10, 15, "SIG", size=3.0)
+                 + _seg(18, 15, 20, 15, .6, "B.Cu", "SIG", "p1"))
+    bg = geom.BoardGeom.from_file(pcb)
+    sp = rs.Spot(bg, rf.board_rules(pcb, bg), box(2, 2, 28, 28).bounds,
+                 ["F.Cu"], 0.1, set(),
+                 {"SIG": [_pair("SIG", (10, 15), (18, 15),
+                                bmsg="Track [SIG] on B.Cu, length 2 mm")]},
+                 log=lambda s: None)
+    lib, calls = sp.lib, []
+
+    class Lib:                              # fails instead of hanging
+        spot_stamp = lib.spot_stamp
+
+        @staticmethod
+        def spot_route(*a):
+            calls.append(1)
+            assert len(calls) < 5, "the net is never joined"
+            return lib.spot_route(*a)
+    sp.lib = Lib
+    assert sp.solve(["SIG"], 5, float("inf")) == [] and not sp.failed
+    via, = [o for o in sp.ops["SIG"] if o["op"] == "add_via"]
+    assert Point(via["at"]).distance(bg.tracks_of(net="SIG")[0].shape) < 0.31
+
+
 def test_window_opens_wants_both_ends_inside():
     drc = {"violations": [
         {"source": "unconnected", "net": net,

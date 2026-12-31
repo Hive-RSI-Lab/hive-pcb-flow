@@ -21,6 +21,7 @@ import ctypes
 import dataclasses
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -67,7 +68,10 @@ def ptr(a):
 
 class Spot:
     def __init__(self, bg, rules, window, layers, grid, movable, opens,
-                 wall_nets=(), via_cost_mm=1.5, log=print):
+                 wall_nets=(), via_cost_mm=1.5, log=print, same=False):
+        """`same`: a net is laid at the width most of its movable track has
+        and at its largest movable via. Else at the narrowest and the via
+        floor, which gets more of them through."""
         self.lib = load_c()
         self.rules, self.g, self.log = rules, grid, log
         self.win, self.layers = window, layers
@@ -82,18 +86,30 @@ class Spot:
         self.bg2._vias = [v for v in bg._vias if v.uuid not in movable]
         self.bg2._union_cache = {}
         self.obs = rf.Obstacles(self.bg2)
+        self.obs.cells = {}
         self.obs.wall_nets |= set(wall_nets)
         self.items = {}                     # net -> its movable Items now
         for it in rf.Obstacles(bg, links=False).items:
             if it.uuid in movable:
                 self.items.setdefault(it.net, []).append(it)
+        self.was = dict(self.items)         # and before anything moved
         self.ops = {}                       # net -> ops, once rerouted
         self.failed = {}
-        self.grids, self.terms = {}, {}
-        self.widths = {}
+        self.grids, self.terms, self.ends = {}, {}, {}
+        self.widths, self.vias = {}, {}
+        had = {}                            # net -> {width: mm of it}
         for t in bg._tracks:
             if t.uuid in movable:
-                self.widths[t.net] = min(t.width, self.widths.get(t.net, 9))
+                ws = had.setdefault(t.net, {})
+                ws[t.width] = ws.get(t.width, 0.0) + t.length
+        for net, ws in had.items():
+            self.widths[net] = max(
+                w for w in ws if 2 * sum(mm for x, mm in ws.items() if x >= w)
+                >= sum(ws.values())) if same else min(ws)
+        for v in bg._vias if same else ():
+            if v.uuid in movable:
+                self.vias[v.net] = tuple(map(max, (v.diameter, v.drill),
+                                             self.via(v.net)))
         self.bg, self.opens = bg, opens
         self.hist = None
         self.ids = 0
@@ -103,11 +119,15 @@ class Spot:
         """What the net has in the window now, or its floor."""
         return max(self.rules.width_floor(net), self.widths.get(net, 0.0))
 
+    def via(self, net):
+        """The via it is laid with: (size, drill)."""
+        return self.vias.get(net, self.rules.via_floor)
+
     def grid(self, net):
         if net not in self.grids:
             gr = rf.build_grid(self.obs, self.rules, net, {}, {}, self.layers,
                                self.win, self.g, width=self.width(net),
-                               via=self.rules.via_floor)
+                               via=self.via(net))
             K, N = len(gr.layers), gr.nx * gr.ny
             blk = np.frombuffer(b"".join(gr.blk), np.uint8).copy()
             cost = np.concatenate([np.frombuffer(c, np.float64)
@@ -178,7 +198,7 @@ class Spot:
         """(for a track centre, for a via centre) off another net's item."""
         ru = self.rules
         c = ru.clr(net, it.net)
-        vs, vd = ru.via_floor
+        vs, vd = self.via(net)
         t = it.half + w / 2 + c
         v = it.half + max(vs / 2 + c, vd / 2 + ru.hole_clearance + ru.margin)
         if it.hole is not None:
@@ -209,9 +229,12 @@ class Spot:
         view = dataclasses.replace(
             gr, cost=[cost[k * N:(k + 1) * N] for k in range(K)])
         ops, bad = [], 0
-        hh = self.rules.h2h() + self.rules.via_floor[1] + self.rules.margin
-        for group in self.terminals(net):
-            left = [self.cells(gr, isl) for isl in group]
+        hh = self.rules.h2h() + self.via(net)[1] + self.rules.margin
+        if net not in self.ends:
+            self.ends[net] = [[self.cells(gr, isl) for isl in group]
+                              for group in self.terminals(net)]
+        for left in self.ends[net]:
+            left = list(left)
             left.sort(key=lambda a: -int(a.sum()))
             seen = [a for a in left if a.any()]
             bad += len(left) - len(seen)
@@ -239,7 +262,7 @@ class Spot:
                 if rc:
                     bad += len(left)
                     break
-                end = found.value
+                end = -2 - found.value if drop.value else found.value
                 path = rf._walk_back(gr, end, prev.tolist())
                 if end < 0:                 # through a via into its plane
                     end = K * N + (-2 - end) % N
@@ -298,8 +321,9 @@ class Spot:
             ptr(arr), ptr(self.mark[len(gr.layers)]), self.ids)
 
     # ----------------------------------------------------------- conflicts
-    def conflicts(self):
-        """[(item, item)] of two nets too close, at least one rerouted."""
+    def conflicts(self, only=None):
+        """[(item, item)] of two nets too close, at least one rerouted (and
+        one of them `only`, when named)."""
         its = [it for v in self.items.values() for it in v]
         if not its:
             return []
@@ -307,9 +331,11 @@ class Spot:
         ru, out = self.rules, []
         far = max(it.half for it in its) + 1.0
         for i, a in enumerate(its):
+            if only is not None and a.net != only:
+                continue
             for j in tree.query(a.shape.buffer(a.half + far)):
                 b = its[j]
-                if j <= i or a.net == b.net or not (
+                if (j <= i and only is None) or a.net == b.net or not (
                         a.net in self.ops or b.net in self.ops):
                     continue
                 d = a.shape.distance(b.shape)
@@ -376,6 +402,56 @@ class Spot:
                 todo.reverse()
         _, self.ops, self.items, self.failed, conf = best
         return conf
+
+
+def _ops_mm(ops, via_mm):
+    """What a route costs: its track, and each via as so many mm."""
+    return sum(math.dist(o["start"], o["end"]) if o["op"] == "add_track"
+               else via_mm for o in ops)
+
+
+def tighten(sp, bg, movable, keep, deadline, passes=3):
+    """Shorten what a clean solve() left. A search ends as soon as nothing
+    crosses, with neighbours pushed further than they had to be. Each rerouted
+    net in turn takes its old copper back where that now fits, else a new
+    route when it is shorter and still crosses nothing. `keep` nets never go
+    back to the old copper."""
+    via_mm = sp.via_steps * sp.g
+    sp.hist[:] = 0
+    sp.vhist[:] = 0
+    lifted = {}
+    for t in bg.tracks_of():
+        if t.uuid in movable:
+            lifted[t.net] = lifted.get(t.net, 0.0) + t.length
+    for v in bg.vias_of():
+        if v.uuid in movable:
+            lifted[v.net] = lifted.get(v.net, 0.0) + via_mm
+    for _ in range(passes):
+        better = False
+        for net in sorted(sp.ops, key=lambda n: (
+                n not in keep, lifted.get(n, 0) - _ops_mm(sp.ops[n], via_mm))):
+            if time.monotonic() > deadline:
+                return
+            ops, items = sp.ops[net], sp.items[net]
+            mm = _ops_mm(ops, via_mm)
+            if net not in keep and lifted.get(net, 0) <= mm + 0.01:
+                _put_back(sp, net)
+                sp.ops[net] = []        # conflicts() reads rerouted nets only
+                clean = not sp.conflicts(net)
+                del sp.ops[net]
+                if clean:
+                    better = True
+                    continue
+                sp.ops[net], sp.items[net] = ops, items
+            sp.route(net, 1e3)
+            if net in sp.failed or _ops_mm(sp.ops[net], via_mm) > mm - 0.05 \
+                    or sp.conflicts(net):
+                sp.failed.pop(net, None)
+                sp.ops[net], sp.items[net] = ops, items
+            else:
+                better = True
+        if not better:
+            return
 
 
 def window_opens(drc, window, nets):
@@ -455,14 +531,14 @@ def run(argv=None):
         log(f"no way out: {net} ({bad} pieces), beside {sp.boxed(net)}")
         stuck[net] = bad
         if bad >= len(opens.get(net, [])):
-            _put_back(sp, net, bg, movable)
+            _put_back(sp, net)
     conf = sp.conflicts()
     while conf:
         hit = Counter(x.net for a, b, _ in conf for x in (a, b)
                       if x.net in sp.ops)
         net = max(hit, key=lambda n: (hit[n] + 100 * (n in opens), n))
         log(f"put back: {net} ({hit[net]} crossings)")
-        _put_back(sp, net, bg, movable)
+        _put_back(sp, net)
         conf = sp.conflicts()
     jobs = [{"net": n, "status": "routed", "ops": o, "a": None, "b": None}
             for n, o in sp.ops.items() if o]
@@ -496,11 +572,10 @@ def run(argv=None):
              "facts": {**facts, "work_dir": str(work)}}, args.out_report)
 
 
-def _put_back(sp, net, bg, movable):
+def _put_back(sp, net):
     sp.ops.pop(net, None)
     sp.failed.pop(net, None)
-    sp.items[net] = [it for it in rf.Obstacles(bg, links=False).items
-                     if it.uuid in movable and it.net == net]
+    sp.items[net] = sp.was.get(net, [])
 
 
 def main(argv=None) -> int:

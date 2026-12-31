@@ -1493,6 +1493,13 @@ couldn't get out. For two vias both routers use the `.kicad_dru`'s own
 `hole_to_hole` figure when a rule holds `A.Type == 'via' && B.Type == 'via'`
 alone; a plain floor after it wins again.
 
+When a net is joined but far longer than it has to be (`check_detours`), use
+`pcb-flow route_detours --pcb ... --constraints ...`: the same search, on a box
+round the net's pads, moves the signal tracks that fill its short way. It
+keeps a reroute only when KiCad's DRC gets no worse and no other net comes out
+long. `route_improve` runs it first by itself; `docs/route-quality.md` has the
+steps and what it did on three boards.
+
 When a single `route_finish` run can't finish in the time you have, or stalls
 on the same failures, use `pcb-flow route_close --pcb ... --budget 3600` with the
 same routing options, and no loop of your own. It runs `route_finish` in chunks
