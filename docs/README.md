@@ -914,7 +914,10 @@ INA186 drives its 10 nF filter through 1 kohm: no findings.
 now; it joins the verify suite once its findings on the pinned boards are
 judged) checks that every line leaving the board through a connector reaches
 a TVS / ESD clamp first, with no via or branch before it, the clamp near the
-pin and a ground via at its ground pad. It also prints an L·dI/dt estimate
+pin and a ground via at its ground pad. On a supply it walks on through a fuse,
+a diode or a switch, and warns when an IC stands before the clamp along the
+copper (`esd_clamp_after_load`; a supply made on the board is passed over, and
+2 mm either way is a tie). It also prints an L·dI/dt estimate
 of the overshoot for each line, and for each connector-to-clamp stretch what
 runs beside it in a corridor (same or adjacent layer): the volts the strike
 couples in (M·dI/dt, Grover's partial mutual, by images over a ground plane)
@@ -982,7 +985,11 @@ largest closed outline on its footprint's Fab layer, at the board only, for
 sticks out higher up stay unknown. A part with neither is listed in
 `not_judged`: a board with few models is hardly judged, so read that list. A
 `.wrl` that isn't there is read from the `.step` or `.stp` of its name
-(`read_from_step`), unless that one stands off the part's pads. The
+(`read_from_step`), unless that one stands off the part's pads. On a board or a
+part soldered by hand (as `check_iron_room` decides, or `--hand-built`) it tries
+the shape of a long conical iron tip on each pad, from every side, and warns
+when the bodies round it leave no way in (`body_blocks_iron`; the tip, the 0.5 mm
+of room and their sources are in `scripts/lib/iron_reach.py`). The
 visual half is `agents/mech-reviewer.md` with `render.py --views mech`.
 
 `check_silk` reads what the board says as well as where the ink lies (#1599). It

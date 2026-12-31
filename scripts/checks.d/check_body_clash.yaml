@@ -4,7 +4,8 @@
 # a part whose drawing puts its front past the PCB edge (the extraction's
 # mechanical.edge.overhang_mm) is held to that overhang, not to the outline.
 # Constraints mechanical.height_limits (a lid, shim or heatsink, per side or
-# zone) hold every body's height (#1622).
+# zone) hold every body's height (#1622). On a board soldered by hand it also
+# asks whether an iron gets to each pad past the bodies (body_blocks_iron).
 name: check_body_clash
 needs: []
 args: []

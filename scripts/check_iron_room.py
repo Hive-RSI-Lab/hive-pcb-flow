@@ -31,7 +31,9 @@ do solder closer than this, so it is a warning and the gap is in the message.
 Two pads on one net count too: a bridge there does no harm, but the tip still
 melts the neighbour's joint.
 
-Not judged: a tall part standing in the iron's way, room for tweezers, and
+A tall part standing in the iron's way is check_body_clash's body_blocks_iron.
+
+Not judged: room for tweezers, and
 two through-hole parts against each other (the pins of one 2.54 mm header sit
 0.84 mm apart and are soldered by hand every day).
 
@@ -164,11 +166,10 @@ def close_pairs(bg, refs, hand, room: float = ROOM_MM) -> dict[tuple, dict]:
     return out
 
 
-def check(bg, classes: dict[str, str], docs: dict[str, str],
-          hand_built: bool = False, check: str = SCRIPT, source: str = SOURCE
-          ) -> tuple[list[dict], dict]:
-    """-> (violations, facts) for a geom.BoardGeom; dfm_check runs it as family
-    `iron_room`. `classes`: ref -> assembly class (tht_solder.parts_of)."""
+def by_hand(bg, classes: dict[str, str], docs: dict[str, str],
+            hand_built: bool = False) -> tuple[set, set, bool, tuple | None]:
+    """-> (the parts soldered by hand, all the parts fitted, is that the whole
+    board, (paper, sentence) that says so)."""
     fitted = {r for r, fp in bg.footprints.items()
               if classes.get(r) in tht_solder.FITTED
               and "dnp" not in fp.get("attrs", ())
@@ -177,6 +178,15 @@ def check(bg, classes: dict[str, str], docs: dict[str, str],
     whole = hand_built or said is not None
     hand = fitted if whole else {r for r in fitted
                                  if classes[r] in tht_solder.BENCH}
+    return hand, fitted, whole, said
+
+
+def check(bg, classes: dict[str, str], docs: dict[str, str],
+          hand_built: bool = False, check: str = SCRIPT, source: str = SOURCE
+          ) -> tuple[list[dict], dict]:
+    """-> (violations, facts) for a geom.BoardGeom; dfm_check runs it as family
+    `iron_room`. `classes`: ref -> assembly class (tht_solder.parts_of)."""
+    hand, fitted, whole, said = by_hand(bg, classes, docs, hand_built)
     facts = {"iron_room": {
         "hand_built": whole, "said": said[1] if said else None,
         "hand_parts": len(hand), "room_mm": ROOM_MM, "room_from": ROOM_FROM}}

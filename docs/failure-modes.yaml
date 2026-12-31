@@ -1645,6 +1645,20 @@ modes:
   - pd-trigger
   sources:
   - B:PCB-0003-A
+- id: PROT-17
+  category: PROT
+  mode: Surge clamp on a supply input stands behind the parts it protects
+  shows: the converters take the front of a plug-in or cable surge
+  catch: along the copper from where the supply comes in, the clamp first
+  coverage:
+    script: check_esd
+    rule: esd_clamp_after_load
+    level: L2
+  target_level: L2
+  gap: only ICs count as protected; a supply made on the board is passed over
+  hit_on: []
+  sources:
+  - '2026-12-31'
 - id: EMC-01
   category: EMC
   mode: Signal crosses a plane gap or loses its return corridor
@@ -3379,14 +3393,16 @@ modes:
   category: DFA
   mode: No room for a soldering iron on a hand-built board
   shows: bridges, or a neighbour's joint melted or knocked off
-  catch: pad-to-pad gap between parts where one is soldered by hand
+  catch: pad-to-pad gap between parts where one is soldered by hand; an iron's
+    shape tried on each pad past the 3D bodies round it
   coverage:
-    script: check_iron_room (dfm family iron_room)
-    rule: dfm_iron_room
+    script: check_iron_room (dfm family iron_room); check_body_clash
+    rule: dfm_iron_room; body_blocks_iron
     level: L2
   target_level: L2
-  gap: a whole board is read as hand-built only where its papers say so; a tall
-    part in the iron's way and room for tweezers are not looked at
+  gap: a whole board is read as hand-built only where its papers say so; a
+    neighbour with no 3D model and no height in its record, and room for
+    tweezers, are not looked at
   hit_on: []
   sources:
   - '2026-12-26'

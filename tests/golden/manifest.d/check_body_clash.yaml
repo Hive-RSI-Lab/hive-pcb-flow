@@ -50,3 +50,14 @@ mutants:
     expect:
       kind: stack_height_model
       refs: [J1]
+  no-way-in-for-iron:
+    board: blinky2
+    script: mutations/no_way_in_for_iron.py
+    check: check_body_clash
+    defect: >-
+      LIBRARY fault: the parts either side of C9 gain 8.5 mm tall bodies on a
+      board soldered by hand, so no iron gets to C9. Pads and courtyards don't
+      change, and pad to pad there is room
+    expect:
+      kind: body_blocks_iron
+      refs: [C9, R2]
