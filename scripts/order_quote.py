@@ -95,17 +95,27 @@ def via_fill_stopped(pricing: dict, layers: int,
     """What to tell whoever wants epoxy-filled, capped vias (POFV) on a board
     of this many layers while the fab has stopped selling them (options.
     via_fill_epoxy_stopped: layers, seen, says), else None. A stop is a dated
-    sighting of the order page, so callers warn with it and never refuse."""
+    sighting of the order page, so callers warn with it and never refuse.
+    Where the page has its other capped fill off too (no_capped_vias), the way
+    out it names is another fab, not that fill."""
     stop = (pricing.get("options") or {}).get("via_fill_epoxy_stopped") or {}
     if material != fabmaterial.FR4 \
             or layers not in {int(n) for n in stop.get("layers") or []}:
         return None
+    none = stop.get("no_capped_vias") or {}
+    if layers in {int(n) for n in none.get("layers") or []}:
+        also = (f"On {none['seen']} it had its other filled and capped option "
+                "greyed out for them too. ")
+        out = f"or have another fab make the board. {none['instead']}"
+    else:
+        also = ""
+        out = ("or price 'Copper paste Filled & Capped' on the page, which "
+               "costs far more.")
     return (f"JLC doesn't sell epoxy-filled vias on {layers}-layer boards "
             f"right now. Its order page said on {stop['seen']}: "
-            f"\"{stop['says']}\" Look at the page again before you act on this. "
-            "While it is off, move the vias out of the pads (check_wicking "
-            "lists them), or price 'Copper paste Filled & Capped' on the page, "
-            "which costs far more.")
+            f"\"{stop['says']}\" {also}Look at the page again before you act on "
+            "this. While it is off, move the vias out of the pads "
+            f"(check_wicking lists them), {out}")
 
 
 def board_via_fill_stopped(pcb: Path) -> str | None:

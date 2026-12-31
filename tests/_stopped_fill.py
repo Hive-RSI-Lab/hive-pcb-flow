@@ -9,6 +9,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SAYS = "Epoxy Filled & Capped is temporarily unavailable (planted)."
+INSTEAD = "Otherfab (planted): tick 'All vias filled and capped'."
 
 
 def table(layers=(2, 4)) -> dict:
@@ -18,7 +19,9 @@ def table(layers=(2, 4)) -> dict:
     t["options"].pop("via_fill_epoxy_stopped", None)
     if layers:
         t["options"]["via_fill_epoxy_stopped"] = {
-            "layers": list(layers), "seen": "2026-12-27", "says": SAYS}
+            "layers": list(layers), "seen": "2026-12-27", "says": SAYS,
+            "no_capped_vias": {"layers": [2], "seen": "2026-12-30",
+                               "instead": INSTEAD}}
     return t
 
 
