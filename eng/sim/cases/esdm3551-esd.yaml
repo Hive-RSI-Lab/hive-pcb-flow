@@ -41,17 +41,24 @@ notes:
   - >-
     With the pulse curve instead, predicted in the same commit: 7.3 V at 30 ns
     and 29.5 V for the first peak.
+  - >-
+    Both readings are from the trace's own level before the strike, 0.33 V
+    under the printed 0. From the printed 0 the 30 ns one is 8.2 V.
 rows:
   - key: v_peak
     kind: v_esd_peak
     metric: esd_vline_max
     blind: 30.755
+    meas: 34.8
+    read: 0.3
     defn: >-
       the highest voltage of the trace's first spike, from the 0 V baseline, V
   - key: v_30ns
     kind: v_clamp
     metric: esd_vline_30
     blind: 7.1529
+    meas: 8.5
+    read: 0.4
     defn: >-
       the trace's voltage 30 ns after its first edge passes a tenth of the
       first spike, taken through the middle of any ringing, V
