@@ -553,6 +553,42 @@ def test_a_reroute_that_leaves_a_net_too_little_copper_is_put_back(
     assert not list(tmp_path.glob("constraints_*"))
 
 
+@needs_cc
+@pytest.mark.parametrize("bad, stay", [
+    ("", ["SIG", "SIH", "SIJ"]), ("SIG", ["SIH", "SIJ"]),
+    ("SIH", ["SIG", "SIJ"]), ("SIJ", ["SIG", "SIH"])])
+def test_only_the_reroute_that_starves_a_rail_is_undone(
+        tmp_path, monkeypatch, bad, stay):
+    """Three nets with a long way round and nothing in the short one. The
+    currents are read once when all is well."""
+    pcb = _blocked(tmp_path, extra="".join(
+        _pad(f"U{y}", 40, y, net) + _pad(f"V{y}", 52, y, net) + _path(
+            [(40, y), (40, y + 9), (52, y + 9), (52, y)], net, 40 + y)
+        for y, net in ((2, "SIH"), (15, "SIJ"))))
+    pcb.write_text(pcb.read_text(encoding="utf-8").replace(
+        "(end 30.0 30.0)", "(end 60 30)"), encoding="utf-8")
+    monkeypatch.setattr(rd.kc, "run_drc", lambda *a, **k: CLEAN)
+    now, read = _nets, []
+
+    def currents(board, cons):
+        short = bad and now(board)[bad]["length_mm"] < 20
+        read.append(short)
+        return ({("P", "pour_neckdown"): (1, .5)} if short else {}), {}
+    monkeypatch.setattr(rd, "currents", currents)
+    cons = {"power": [{"net": "GUARD", "current_a": 1.0}]}
+    f = rd.clear_staged(Path("kicad-cli"), pcb, cons, None, refill=False,
+                        layers="F.Cu")
+    assert sorted(r["net"] for r in f["cleared"]) == stay
+    assert sorted(n for n in ("SIG", "SIH", "SIJ")
+                  if now(pcb)[n]["length_mm"] < 20) == stay
+    assert [r["net"] for r in f["left"]] == [bad] * bool(bad)
+    if bad:
+        assert f["left"][0]["reason"] == rd.THIN + "P"
+    else:
+        assert read == [""]     # the board as it was is another process's
+    assert not list(tmp_path.glob("detours_*"))
+
+
 @pytest.mark.parametrize("dies", [False, True])
 def test_the_first_reading_of_the_currents_is_of_the_board_as_it_was(
         tmp_path, monkeypatch, dies):

@@ -41,10 +41,13 @@ The errors get all of that before the warnings, and the boxes come after:
      best first, on a copy: KiCad's DRC with the zones refilled.
      One is kept only when no net comes unconnected, no DRC type grows, the
      net's finding is gone or milder, no other net has a new or worse one, the
-     board's route_quality score rises, and no net with a declared current has
-     a new or worse check_current error.
+     board's route_quality score rises.
      When a try cuts a pad off a thermal spoke, the net is searched again with
      that pad's spokes kept clear, up to HOLDS times.
+
+check_current reads the board last: it takes minutes on a big power board. When
+a net with a declared current has a new or worse error, the reroute that did it
+and those after it are undone, and the search goes on while there is time.
 
 route_improve runs this before its rounds, so a routed board gets it without a
 step of its own. Exit: 0 (the report lists what is `left`), 2 bad input.
@@ -64,6 +67,7 @@ import multiprocessing
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
@@ -673,9 +677,10 @@ def clear_staged(cli: Path, staged: Path, cons, pro, *, classes=CLASSES,
              "ideal_mm": now["found"][n]["ideal_mm"], "reason": full}
             for n in todo]}
     # minutes on a board with big pours, so it runs beside the first searches
-    with first_currents(staged, cons) as first:
+    with first_currents(staged, cons) as first, tempfile.TemporaryDirectory(
+            prefix="detours_", dir=staged.parent) as tmp:
         return _clear(cli, staged, cons, facts, read, (bg, q, now), first,
-                      classes, keep, free, t0, seconds, parity, refill,
+                      Path(tmp), classes, keep, free, t0, seconds, parity, refill,
                       layers, jobs, log)
 
 
@@ -733,18 +738,23 @@ def spare_layers(cons, tracked) -> list[str]:
     return [layer for layer in tracked if layer not in named]
 
 
-def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
+def _clear(cli, staged, cons, facts: dict, read, start: tuple, first, tmp,
            classes, keep, free, t0: float, seconds: float, parity: bool,
            refill: bool, layers: str, jobs: int, log) -> dict:
     """clear_staged's searches. `start`: what `read` gave; `first`: see
-    first_currents."""
+    first_currents. `tmp`: a directory for its copies of the board."""
     import route_edit
     bg, q, now = start
     amps = None
     # read once: a search never adds any
     spare = {n for n in q if n not in free and spare_mm(bg, n) > SPARE_MM}
     from part_repair import layer_names, starved_pads  # as route_improve
-    backup = staged.with_name("predetour_" + staged.name)
+    backup = tmp / "backup.kicad_pcb"
+    # for each reroute in facts["cleared"]: the board before it, the net, the
+    # way it was found and the try. check_current has passed the first `sure`
+    kept: list[tuple] = []
+    sure = 0
+    refused: dict[str, str] = {}    # a try it didn't pass, and why
     off = tracked_planes(bg, layers)
     extra = spare_layers(cons, off) if layers in ("", "auto") else []
     legs: Counter | None = None     # `returns` of the board as it is
@@ -757,9 +767,53 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
     closed: set[tuple] = set()
     held: set[tuple] = set()    # (ref, pad, layer) a try left short of spokes
 
-    def judge(net: str, t: dict, row: dict, opened: bool) -> str | None:
+    def key(t: dict) -> str:
+        return json.dumps(t["ops"], sort_keys=True, default=str)
+
+    def settle() -> bool:
+        """check_current on the board as it is. It takes minutes on a big
+        power board, so it reads the reroutes together, and only when one of
+        them left a net too little copper looks for which. True: that one and
+        those after it are undone."""
+        nonlocal bg, q, now, amps, legs, sure
+        cleared = facts["cleared"]
+        if len(cleared) == sure:
+            return False
+        amps = amps or first()
+        facts["current_not_judged"] = amps[1]
+
+        def thin(n: int) -> list[str]:
+            if n < len(kept):
+                shutil.copy2(kept[n][0], staged)
+            return sorted(thinner(amps, currents(staged, cons)))
+        bad = len(cleared)
+        if not (worse := thin(bad)):
+            sure = bad
+            return False
+        while bad - sure > 1:
+            mid = (sure + bad) // 2
+            if w := thin(mid):
+                bad, worse = mid, w
+            else:
+                sure = mid
+        before, net, way, tried = kept[sure]
+        shutil.copy2(before, staged)
+        bg, q, now = read()
+        legs = None
+        refused[tried] = reason = THIN + ", ".join(worse)
+        left[net] = {**{k: cleared[sure][k] for k in (
+            "net", "before_mm", "ideal_mm")}, "reason": reason, "judged": True}
+        log(f"{net}: put back, with {len(cleared) - sure - 1} after it "
+            f"({reason})")
+        del cleared[sure:], kept[sure:]
+        # what was tried on a board that is gone is tried again
+        for k in [k for k, n in seen.items() if n > sure or k == (net, way)]:
+            del seen[k]
+        return True
+
+    def judge(net: str, t: dict, row: dict, way: tuple) -> str | None:
         """Read a try on the staged board. None: it is kept."""
-        nonlocal bg, q, now, amps, legs
+        nonlocal bg, q, now, legs
         legs2 = None
         try:
             route_edit.apply_ops(staged, t["ops"])
@@ -780,34 +834,31 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
                 reason = STUB + ", ".join(ends)
             held.update(p[:3] for p in starved_pads(
                 now["drc"], after["drc"], layer_names(bg2)) if p[2])
-            if reason is None and opened:
+            if reason is None and way[2]:
                 legs2 = returns(staged, cons)
                 if new := sorted(f"{kind} on {n}" for n, kind in legs2 - legs):
                     reason = CUTS + ", ".join(new)
-            if reason is None:          # the slow check only for a keeper
-                amps = amps or first()
-                facts["current_not_judged"] = amps[1]
-                amps2 = currents(staged, cons)
-                thin = sorted(thinner(amps, amps2))
-                if thin:
-                    reason = THIN + ", ".join(thin)
         except CheckError as exc:
             reason = f"edit refused: {str(exc)[:200]}"
         if reason is None:
-            bg, q, now, amps, legs = bg2, q2, after, amps2, legs2
-            if opened and (used := sorted({o["layer"] for o in t["ops"]
+            bg, q, now, legs = bg2, q2, after, legs2
+            if way[2] and (used := sorted({o["layer"] for o in t["ops"]
                                if o["op"] == "add_track"} & set(extra))):
                 row["opened"] = used
             row.update(after_mm=q[net]["length_mm"], margin_mm=t["margin"],
                        moved=sorted(n for n in t["grades"] if n != net))
+            before = tmp / f"before{len(kept)}.kicad_pcb"
+            shutil.copy2(backup, before)
+            kept.append((before, net, way, key(t)))
             facts["cleared"].append(row)
             log(f"{net}: {row['before_mm']:.1f} -> {row['after_mm']:.1f} mm"
                 f" ({len(row['moved'])} neighbours moved)")
             return None
         return reason
 
-    def clear(net: str, kind: str, grid: float, opened: bool) -> bool:
+    def clear(net: str, way: tuple) -> bool:
         nonlocal legs
+        kind, grid, opened = way
         old = now["found"][net]
         row = {"net": net, "before_mm": old["length_mm"],
                "ideal_mm": old["ideal_mm"]}
@@ -846,7 +897,7 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
                 # board is as it was, and route_improve's rounds still can
                 found, reason = [], f"{type(exc).__name__}: {exc}"[:200]
             for t in found:
-                reason = said = judge(net, t, row, opened)
+                reason = said = refused.get(key(t)) or judge(net, t, row, way)
                 if reason is None:
                     return True
                 shutil.copy2(backup, staged)
@@ -873,33 +924,33 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
     turns += [("warning", w) for _, w in turns if not w[2]]
     turns += [(None, (BOX, g, False)) for g in GRIDS]
     seen: dict[tuple, int] = {}
-    moved = True
-    while moved:
-        moved = False
+    again = True
+    while again:
+        again = False
         for severity, way in turns:
             for net in worst_first(now["found"], classes, set(keep)):
-                kept = len(facts["cleared"])
-                if net not in now["found"] or seen.get((net, way)) == kept:
+                n = len(facts["cleared"])
+                if net not in now["found"] or seen.get((net, way)) == n:
                     continue    # cleared with another, or nothing is new
                 if severity not in (None, now["found"][net]["severity"]):
                     continue
-                seen[net, way] = kept
+                seen[net, way] = n
                 if time.monotonic() - t0 > seconds:
                     if not left.get(net, {}).get("reason", "").startswith(
-                            "it stays"):
+                            ("it stays", THIN)):
                         left[net] = {
                             "net": net, "reason": LATE,
                             "before_mm": now["found"][net]["length_mm"],
                             "ideal_mm": now["found"][net]["ideal_mm"]}
-                elif clear(net, *way):
-                    moved = True
+                elif clear(net, way):
+                    again = True
+        again = again or settle()
     facts["left"] = [{k: v for k, v in r.items() if k != "judged"}
                      for n, r in left.items() if n in now["found"]]
     if used := {k for r in facts["cleared"] for k in r.get("opened", ())}:
         facts["layers_opened"] = {
             k: round(sum(t.length for t in bg.tracks_of(layer=k)), 1)
             for k in sorted(used)}
-    backup.unlink(missing_ok=True)
     return {**facts, "drc": now["drc"],
             "seconds": round(time.monotonic() - t0, 1)}
 
@@ -918,8 +969,9 @@ def run(argv: list[str] | None = None):
     ap.add_argument("--layers", default="auto")
     ap.add_argument("--seconds", type=float, default=600.0,
                     help="start no new search after this long; the up to "
-                         "three tries it found are still read with KiCad and "
-                         "check_current, minutes more on a big power board")
+                         "three tries it found are still read with KiCad, and "
+                         "check_current reads the board at the end, minutes "
+                         "more on a big power board")
     ap.add_argument("--jobs", type=int, default=JOBS,
                     help="boxes searched side by side")
     ap.add_argument("--dry-run", action="store_true",
