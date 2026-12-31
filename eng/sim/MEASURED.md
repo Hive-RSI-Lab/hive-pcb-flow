@@ -805,7 +805,7 @@ ESD321 and the ESD441 snap back, which the block doesn't model, and it reads 9 %
 TPD4E1U06 it reads 30 % low, and we don't know why.
 
 Rule committed in 965e7df3, the predictions in 8c46119a and ec9506bb, the readings after each
-(PR_NUMBER).
+(PR 2522).
 
 ## Plugging in a live supply: the capacitor shrinks as it rings
 
