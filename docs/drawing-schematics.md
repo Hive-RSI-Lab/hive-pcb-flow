@@ -71,6 +71,11 @@ drawn from a plan alone.
   plan (a note beside instead of below, a smaller gap), don't take the bigger page.
   `fits` also says when the bottom quarter or more of a page is empty. `boxes_mm`
   gives the size each section needs, to plan the rows with.
+- **Upright A2 instead of a level one.** A sheet too full for A3 can stay in one
+  piece: `p.upright()` turns the paper, and an A2 is then 420 mm wide, like an A3.
+  Its text is as big on a screen and the reader scrolls down. Keep each row under
+  389 mm. Split the sheet instead when no net name of its own would change: a
+  name like `/meas/NTC1` holds the sheet's name, and the board file uses it.
 - **Look early.** `--draft --out-dir DIR --png` draws what is placed so far and
   lists everything still missing under `draft`.
 - **A red cross is a part nobody fits.** KiCad draws it. Say what it is in the

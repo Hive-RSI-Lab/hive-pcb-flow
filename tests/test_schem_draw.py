@@ -146,6 +146,14 @@ def test_a_page_just_over_a_paper_size_says_by_how_much(tmp_path):
     assert plan.over.startswith("A4 if it were ") and plan.over.endswith(" mm narrower")
 
 
+def test_an_upright_page_swaps_the_sides_and_says_so_in_the_file(tmp_path):
+    text = PLAN.replace("def draw(p):\n", "def draw(p):\n    p.upright()\n", 1)
+    level, plan = _load(tmp_path), _load(tmp_path, text)
+    assert (level.paper, plan.paper) == ("A4", "A4 portrait") and plan.lint() == []
+    assert sd.SIZES["A2 portrait"] == (420, 594) and "A4 portrait" not in sd.PAPERS
+    assert '(paper "A4" portrait)' in sd.emit(plan, sd.Drawn())
+
+
 def test_every_missing_thing_is_named_at_once(tmp_path):
     text = PLAN.replace('["R1", "R2"], gap=2', '["R1"]').replace('right="1 2 3"', 'right="1 2"')
     with pytest.raises(sd.PlanError, match="not drawn: R2; J1: pins not placed: 3"):
