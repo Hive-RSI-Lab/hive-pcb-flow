@@ -14,7 +14,7 @@ spec:
   line: line
   protected: {node: line, vmax: 100}
   clamps:
-    - {ref: D1, nodes: [line, gnd], vbr: 6.8, vbr_min: 6.2, vbr_max: 7.3, it: 5e-3, vc: 19, ipp: 47, ipp_wave: "8/20", cj: 480e-12, vrwm: 5.0}
+    - {ref: D1, nodes: [line, gnd], package: SOD-323, test_board: true, vbr: 6.8, vbr_min: 6.2, vbr_max: 7.3, it: 5e-3, vc: 19, ipp: 47, ipp_wave: "8/20", cj: 480e-12, vrwm: 5.0}
   esd: {kv: 8}
   surge: null
   v_work: 5.0
@@ -37,6 +37,9 @@ notes:
   - >-
     With the rule instead of 1 nH, predicted in the same commit: 132.2 V for
     the first peak and 10.4 V at 30 ns.
+  - >-
+    The clamp's package and `test_board` were added after the prediction, when
+    the loop rule went into the block. The blind number is the block's 1 nH.
 rows:
   - key: v_peak
     kind: v_esd_peak
@@ -52,7 +55,7 @@ rows:
   - key: v_30ns
     kind: v_clamp
     metric: esd_vline_30
-    err: 0.6224
+    err: 0.5759
     blind: 10.708
     cause: >-
       Input, in part: the sheet gives clamp voltages as maxima only (19 V at

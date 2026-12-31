@@ -13,7 +13,7 @@ spec:
   line: line
   protected: {node: line, vmax: 100}
   clamps:
-    - {ref: D1, nodes: [line, gnd], bidir: true, vbr_min: 25.5, vbr_max: 35.5, it: 10e-3, vc: 40, ipp: 16, cj: 2.3e-12, vrwm: 24}
+    - {ref: D1, nodes: [line, gnd], package: SOD-323, test_board: true, bidir: true, vbr_min: 25.5, vbr_max: 35.5, it: 10e-3, vc: 40, ipp: 16, cj: 2.3e-12, vrwm: 24}
   esd: {kv: 8}
   surge: null
   v_work: 5.0
@@ -37,17 +37,31 @@ notes:
   - >-
     With the rule instead of 1 nH, predicted in the same commit: 186.5 V for
     the first peak and 34.8 V at 30 ns.
+  - >-
+    Both readings are from the flat trace before the strike, which the figure
+    draws 6.7 V under its 0 V line. The image has a pixel per ns, so a flat
+    top of up to 2 ns could hide in it. Another capture in the same sheet
+    (p13 Fig 7-2, part not named) isn't cut off, and peaks at 181 V.
+  - >-
+    The clamp's package and `test_board` were added after the prediction, when
+    the loop rule went into the block. The blind number is the block's 1 nH.
 rows:
   - key: v_peak
     kind: v_esd_peak
     metric: esd_vline_max
+    err: 0.13373
     blind: 111.55
+    meas: 164.5
+    read: 1.5
     defn: >-
       the highest voltage of the trace's first spike, from the 0 V baseline, V
   - key: v_30ns
     kind: v_clamp
     metric: esd_vline_30
+    err: 0.055403
     blind: 35.135
+    meas: 33
+    read: 2
     defn: >-
       the trace's voltage 30 ns after its first edge passes a tenth of the
       first spike, taken through the middle of any ringing, V

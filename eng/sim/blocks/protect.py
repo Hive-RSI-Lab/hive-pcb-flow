@@ -100,7 +100,10 @@ p keys (SI units; * = required):
                   (the pulse rating vc is given at), "ipp_wave" ("8/20", or
                   "10/1000": rd and ipp are converted), "cj", "bidir", "vrwm",
                   "v_work" (the voltage it stands off, default p's),
-                  "l_pkg" (1 nH), "esd_kv" (its rated contact level),
+                  "l_pkg" (the loop, H; default from "package", the outline
+                  as eng.sim.esd_loop names it, with "loop_mm" (0) of track
+                  shared with the line and "loop_vias" (1) to ground; no
+                  package: 1 nH), "esd_kv" (its rated contact level),
                   "tc_ppm" (1000: breakdown rises about 0.1 %/K);
                   kind "array": an ESD array's I/O line, nodes [line,
                   ground], "rail" (its VBUS node; None: open), "rs_steer"
@@ -154,6 +157,7 @@ from __future__ import annotations
 import math
 import re
 
+from eng.sim import esd_loop
 from eng.sim.blocks._common import Defaults, Net, ident, passives, tol_entry
 
 # IEC 61000-4-2 Ed.2 Annex B, at 4 kV: i(t) = I1/k1 h(t/t1) e^(-t/t2) +
@@ -412,8 +416,14 @@ def _clamp(c, nd, dd, params, tol, tc) -> tuple[list[str], dict]:
     cj = float(c.get("cj") or 0)
     if not c.get("cj"):
         dd.assumed.append(f"{c['ref']} cj = 0 (none given)")
-    lpk = c.get("l_pkg")
-    if lpk is None:
+    lpk, ruled = c.get("l_pkg"), esd_loop.clamp_l(c)
+    if lpk is None and ruled:
+        lpk = ruled[0]
+        dd.assumed.append(f"{c['ref']} l_pkg = {1e9 * lpk:.2g} nH ({ruled[1]}"
+                          "). A line's first ESD peak was within a third of "
+                          "the block's on five data sheets and five times it "
+                          "on a sixth (eng/sim/MEASURED.md)")
+    elif lpk is None:
         lpk = 1e-9
         dd.assumed.append(f"{c['ref']} l_pkg = 1 nH (package, trace and "
                           "via to ground)")

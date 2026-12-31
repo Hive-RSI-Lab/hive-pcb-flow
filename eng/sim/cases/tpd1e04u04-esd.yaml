@@ -13,7 +13,7 @@ spec:
   line: line
   protected: {node: line, vmax: 100}
   clamps:
-    - {ref: D1, nodes: [line, gnd], vbr: 6.2, vbr_min: 4.5, vbr_max: 7.5, it: 1e-3, vc: 8.9, ipp: 16, cj: 0.5e-12, vrwm: 3.6}
+    - {ref: D1, nodes: [line, gnd], package: DFN-0402, test_board: true, vbr: 6.2, vbr_min: 4.5, vbr_max: 7.5, it: 1e-3, vc: 8.9, ipp: 16, cj: 0.5e-12, vrwm: 3.6}
   esd: {kv: 8}
   surge: null
   v_work: 3.3
@@ -30,11 +30,17 @@ notes:
     Spec and reading rule were committed first, the predictions second and
     the readings third. The plot was read by someone who had not been told
     the predictions.
+  - >-
+    The clamp's package and `test_board` were added after the prediction, when
+    the loop rule went into the block. The blind number is the block's 1 nH.
+  - >-
+    The part comes in 0402 and 0201 and the sheet doesn't say which the plot
+    shows. 0402 is taken, the package it was first sold in (SLVSDG4B).
 rows:
   - key: v_peak
     kind: v_esd_peak
     metric: esd_vline_max
-    err: 0.46249
+    err: 0.043491
     blind: 66.982
     cause: >-
       Input: the loop inductance. The block's default is 1 nH and the
@@ -46,7 +52,7 @@ rows:
   - key: v_30ns
     kind: v_clamp
     metric: esd_vline_30
-    err: 0.022779
+    err: 0.034109
     blind: 7.5686
     meas: 7.4
     read: 0.2

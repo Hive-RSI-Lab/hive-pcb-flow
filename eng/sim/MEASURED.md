@@ -1,6 +1,6 @@
 # How far the simulator is from a real circuit
 
-Eighty-one circuits that TI, Renesas, Diodes, Silergy, onsemi, Linear Technology, Analog Devices, Richtek and Pololu measured and published, predicted by
+Eighty-four circuits that TI, Renesas, Nexperia, Diodes, Silergy, onsemi, Linear Technology, Analog Devices, Richtek and Pololu measured and published, predicted by
 this engine from the schematic alone. (Three more cases have no plot that counts: the guides of the
 TPS54623 and the TPS54318 print another chip's, and the AP63203's doesn't fit its own caption.)
 We have not measured any of them ourselves.
@@ -41,8 +41,8 @@ whether a fast buck does ("Two fast bucks"), and two, whether a report uses the 
 | Filter corner | within 10 % | 10 % plus the parts' tolerance |
 | Op-amp noise, 0.1 to 10 Hz | 8 % low with the sheet's 1/f figure (`en_lf_pp`), 69 % low without it | 20 %, and enter the figure |
 | TVS clamp voltage | a little high on two weak cases, both far under the rated current. Near it the model can read low: compare with the sheet's maximum there. Three TI flat clamps at 35 A, all predicted blind: within 4 % at -40 and 25 C, and 6 to 11 % too high at 125 C (see "Over temperature") | 15 %, from -40 to 125 C |
-| First peak on a line behind an ESD diode, 8 kV contact | four diodes, all predicted blind: the real peak was 0.62 to 0.76 times the block's on three and 2.6 times on the fourth (see the ESD section) | don't rely on it. The peak is the clamp's loop inductance times the current's rise, and the block guesses 1 nH: enter your own (`l_pkg`) |
-| Voltage on that line 30 ns into the strike | the same four: 0.76 to 1.3 times the block's | 30 %, and enter the sheet's TLP voltage at 16 A (`vc`, `ipp`) |
+| First peak on a line behind an ESD diode, 8 kV strike | six diodes. With the loop taken from the diode's package the real peak was 0.68 to 1.32 times the block's on five and 4.8 times on the sixth (see the ESD section). On a board the loop also has your own track and via, never measured | 35 %, and don't rely on it alone: one in six was far off. The peak is the loop's inductance times the current's rise. Give the clamp's `package` and `loop_mm`, or your own `l_pkg` |
+| Voltage on that line 30 ns into the strike | seven diodes: 0.63 to 1.4 times the block's | 45 %, and enter the sheet's TLP voltage at 16 A (`vc`, `ipp`) |
 
 Over temperature, only two of these have been checked: a clamp's voltage and a load switch's rise
 time ("Over temperature"). Never checked there: every loop, load step, ripple, inrush and filter,
@@ -763,27 +763,49 @@ all three. Only the TPS61288 is a clean check of the ramp, and most of its peak 
 
 ## ESD: the first peak and the value at 30 ns
 
-Four data sheets print a scope capture of the line behind their diode under an 8 kV contact
-strike (IEC 61000-4-2). The clamp's numbers went in as the sheet's typical column has them. The
-block's own defaults, 1 nH in the clamp's loop and 5 pF on the pin, stayed. A second agent read the
-plots after the predictions were committed, and wasn't told them.
+Seven data sheets print a scope capture of the line behind their diode under an 8 kV strike
+(IEC 61000-4-2). The clamp's numbers went in as the sheet has them. Someone else read the plots
+after the predictions were committed, and wasn't told them.
 
-| | ESD5Z5.0 | ESD321 | TPD1E04U04 | ESD441 |
-|---|---|---|---|---|
-| first peak, block | 60 V | 66 V | 67 V | 68 V |
-| the same, plot | 38 V | 50 V | 46 V | 176 V |
-| loop that fits the plot's peak | 0.28 nH | 0.76 nH | 0.67 nH | 2.6 nH |
-| at 30 ns, block | 22.3 V | 6.0 V | 7.6 V | 7.0 V |
-| the same, plot | 16.9 V | 6.7 V | 7.4 V | 9.0 V |
+The block used to guess 1 nH for the clamp's loop. Now it takes the loop from the diode's package:
+the lead inductance its maker or another maker publishes for that outline, plus the board. On a
+data sheet's test board that is 0.3 nH, the middle of what the first four plots left over. On our
+own boards it is 1 nH per mm of shared track and 1.2 nH for the via to ground. `python -m
+eng.sim.esd_loop` prints both ways.
 
-The block gives nearly the same peak for all four, because it is mostly the 1 nH. The plots differ
-nearly five times. No sheet describes its test board or probe, so we can't say how much of a peak
-is the part and how much is the board. The default stays at 1 nH: the four fits lie on both sides of it.
+| First peak | Package | Loop | Plot | With 1 nH | With the package |
+|---|---|---|---|---|---|
+| ESD321 | 0402 | 0.7 nH | 50 V | 66 V, +32 % | 47 V, -6 % |
+| TPD1E04U04 | 0402 | 0.7 nH | 46 V | 67 V, +46 % MISS | 48 V, +4 % |
+| ESD5Z5.0 | SOD-523 | 0.9 nH | 38 V | 60 V, +61 % MISS | 55 V, +47 % MISS |
+| ESD441 | 0201 | 0.5 nH | 176 V | 68 V, -61 % MISS | 37 V, -79 % MISS |
+| TPD4E1U06, new | SOT-23-6 | 1.6 nH | 148 V | 71 V, -52 % MISS | 112 V, -24 % |
+| ESD1LIN24-Q1, new | SOD-323 | 2.1 nH | 164.5 V | 112 V, -32 % | 187 V, +13 % |
+| PESD5V0S1UA, new | SOD-323 | 2.1 nH | over 40 V | 57 V | 132 V |
 
-The 30 ns value is better: within 11 % on the ESD321 and the TPD1E04U04. The ESD5Z5.0's sheet
-stops at 5 A, and a straight line from there to 16 A reads 32 % high. The ESD321's and the ESD441's
-voltage at 16 A is under their highest breakdown, because they snap back. The block has no snapback
-and reads 0.6 to 0.8 V under the voltage it was given: 11 % under the plot on the ESD321, 22 % on the ESD441.
+**First peaks inside ±40 %: 2 of 6 with 1 nH, 4 of 6 with the package.** The first four can't test
+the rule, because its 0.3 nH came from them. The two new ones can: 1 of 2 before, 2 of 2 after.
+
+The PESD5V0S1UA's plot is cut off at 40 V, the end of its scope's range. It scores nothing, and we
+saw that only after its prediction was committed. The ESD1LIN24-Q1 took its place: the first of five
+sheets put in a fixed order before anyone opened them, checked only for a cut-off spike. The rule
+had to bring both new peaks inside to go into the block, and that is met with the replacement.
+
+What to keep in mind:
+
+- The ESD441 got worse. Its peak is 4.8 times the block's, and we don't know why. Its plot stays at
+  33 to 62 V for 12 ns, so a slow turn-on would fit.
+- The TPD4E1U06's sheet doesn't say which of its two packages the plot shows. SOT-23-6 was taken.
+- Two sheets, for the PESD5V0S1UA and the ESD1LIN24-Q1, don't say the strike was a contact one.
+- Packages without a published figure (SMA, SMB, SOD-123, SOT-23-5 and others) stay at 1 nH.
+
+The 30 ns value hardly depends on the loop: 3 of 7 are inside ±15 % either way. The PESD5V0S1UA's
+and the ESD5Z5.0's sheets give no typical voltage at 16 A, and the block reads 58 % and 32 % high. The
+ESD321 and the ESD441 snap back, which the block doesn't model, and it reads 9 % and 21 % low. For the
+TPD4E1U06 it reads 30 % low, and we don't know why.
+
+Rule committed in 965e7df3, the predictions in 8c46119a and ec9506bb, the readings after each
+(PR_NUMBER).
 
 ## Plugging in a live supply: the capacitor shrinks as it rings
 
@@ -1422,7 +1444,7 @@ change `blind` or widen `allowed.yaml`. The plots were read by eye; each
 number's reading error is in its case file, with the link to the source.
 
 <!-- table -->
-154 of 292 numbers are inside their allowed error now; 125 of the 278 predicted blind were then.
+158 of 297 numbers are inside their allowed error now; 127 of the 283 predicted blind were then.
 
 | case | number | measured | blind | error | now | error | allowed | |
 |---|---|---|---|---|---|---|---|---|
@@ -1434,12 +1456,14 @@ number's reading error is in its case file, with the link to the source.
 | ap63356-ds | ovs | 0.165 | 0.1094 | -34 % | 0.1798 | +9 % | ±30 % | ok |
 | ap63356-ds | ripple | 0.0125 | 0.007647 | -39 % | 0.007647 | -39 % | ±30 % | MISS |
 | ap63356-ds | t_ss | 0.00345 | 0.003602 | +4 % | 0.003619 | +5 % | ±25 % | ok |
-| esd321-esd | v_peak | 50.1 | 66.33 | +32 % | 66.33 | +32 % | ±40 % | ok |
-| esd321-esd | v_30ns | 6.7 | 5.985 | -11 % | 5.985 | -11 % | ±15 % | ok |
-| esd441-esd | v_peak | 176 | 68.24 | -61 % | 68.24 | -61 % | ±40 % | MISS |
-| esd441-esd | v_30ns | 9 | 6.985 | -22 % | 6.985 | -22 % | ±15 % | MISS |
-| esd5z5-esd | v_peak | 37.6 | 60.49 | +61 % | 60.49 | +61 % | ±40 % | MISS |
-| esd5z5-esd | v_30ns | 16.9 | 22.27 | +32 % | 22.27 | +32 % | ±15 % | MISS |
+| esd1lin24-esd | v_peak | 164.5 | 111.5 | -32 % | 186.5 | +13 % | ±40 % | ok |
+| esd1lin24-esd | v_30ns | 33 | 35.13 | +6 % | 34.83 | +6 % | ±15 % | ok |
+| esd321-esd | v_peak | 50.1 | 66.33 | +32 % | 47.11 | -6 % | ±40 % | ok |
+| esd321-esd | v_30ns | 6.7 | 5.985 | -11 % | 6.068 | -9 % | ±15 % | ok |
+| esd441-esd | v_peak | 176 | 68.24 | -61 % | 36.6 | -79 % | ±40 % | MISS |
+| esd441-esd | v_30ns | 9 | 6.985 | -22 % | 7.126 | -21 % | ±15 % | MISS |
+| esd5z5-esd | v_peak | 37.6 | 60.49 | +61 % | 55.23 | +47 % | ±40 % | MISS |
+| esd5z5-esd | v_30ns | 16.9 | 22.27 | +32 % | 22.3 | +32 % | ±15 % | MISS |
 | isl75051a-evm | dip_220u | 0.067 | 0.005647 | -92 % | 0.02866 | -57 % | ±30 % | MISS |
 | isl75051a-evm | ovs_220u | 0.045 | 0.00565 | -87 % | 0.02653 | -41 % | ±30 % | MISS |
 | isl75051a-evm | dip_47u | 0.087 | 0.02558 | -71 % | 0.06594 | -24 % | ±30 % | ok |
@@ -1479,6 +1503,7 @@ number's reading error is in its case file, with the link to the source.
 | opa827-noise-filter | f_lo | 0.1035 | 0.09948 | -4 % | 0.09948 | -4 % | ±10 % | ok |
 | opa827-noise-filter | f_hi | 9.7 | 9.96 | +3 % | 9.96 | +3 % | ±10 % | ok |
 | opa827-noise-pp | vn_pp | 0.027 | 0.008349 | -69 % | 0.02477 | -8 % | ±20 % | ok |
+| pesd5v0s1ua-esd | v_30ns | 6.6 | 10.71 | +62 % | 10.4 | +58 % | ±15 % | MISS |
 | plug-0j16 | v_peak | 39.6 | 22.09 | -44 % | 22.09 | -44 % | ±10 % | MISS |
 | plug-0j16 | v_peak_c_nom | 39.6 | 30.01 | -24 % | 30.01 | -24 % | ±10 % | MISS |
 | plug-adi-aftermarket | v_1u | 40 | 44.94 | +12 % | 44.94 | +12 % | ±10 % | MISS |
@@ -1527,8 +1552,10 @@ number's reading error is in its case file, with the link to the source.
 | tlv755p-ds | ovs | 0.072 | 0.2643 | +267 % | 0.2624 | +264 % | ±30 % | MISS |
 | tlv9062-sallen-key | g_100 | 0 | -0.0004547 | -0.0 | -0.0004547 | -0.0 | ±0.3 | ok |
 | tlv9062-sallen-key | f_hi | 1086 | 997.7 | -8 % | 997.7 | -8 % | ±10 % | ok |
-| tpd1e04u04-esd | v_peak | 45.8 | 66.98 | +46 % | 66.98 | +46 % | ±40 % | MISS |
-| tpd1e04u04-esd | v_30ns | 7.4 | 7.569 | +2 % | 7.569 | +2 % | ±15 % | ok |
+| tpd1e04u04-esd | v_peak | 45.8 | 66.98 | +46 % | 47.79 | +4 % | ±40 % | ok |
+| tpd1e04u04-esd | v_30ns | 7.4 | 7.569 | +2 % | 7.652 | +3 % | ±15 % | ok |
+| tpd4e1u06-esd | v_peak | 148 | 70.54 | -52 % | 112 | -24 % | ±40 % | ok |
+| tpd4e1u06-esd | v_30ns | 28 | 19.65 | -30 % | 19.48 | -30 % | ±15 % | MISS |
 | tps1641-evm | inrush | 0.3 | 0.3141 | +5 % | 0.3141 | +5 % | ±30 % | ok |
 | tps1641-evm | rise | 0.0173 | 0.0144 | -17 % | 0.0144 | -17 % | ±25 % | ok |
 | tps22810-temp | rise_cold | 0.000483 | 0.0004605 | -5 % | 0.0004605 | -5 % | ±25 % | ok |
@@ -1733,8 +1760,8 @@ number's reading error is in its case file, with the link to the source.
 | step_dv | 105 | 70 % | +1430 % | 51 % | +1419 % |
 | t_gap | 3 | 14 % | -60 % | 14 % | -60 % |
 | t_start | 25 | 11 % | -77 % | 11 % | -77 % |
-| v_clamp | 15 | 6 % | +32 % | 6 % | +32 % |
-| v_esd_peak | 4 | 54 % | -61 % | 54 % | -61 % |
+| v_clamp | 18 | 8 % | +62 % | 8 % | +58 % |
+| v_esd_peak | 6 | 49 % | -61 % | 19 % | -79 % |
 | v_plug | 32 | 14 % | +65 % | 16 % | +76 % |
 
 ## Why the misses
@@ -1743,7 +1770,7 @@ number's reading error is in its case file, with the link to the source.
 - **ap63356-ds** dip: The sheet's loop is slower than the chip's, or its gm is higher than the 0.3 mS printed for an outside network: with 0.42 mS the block gives this dip. Not known which. The step is too deep on this plot, so a report errs on the safe side. blind, the bench's own network, was inside on this row and outside on the overshoot.
 - **ap63356-ds** ovs: What blind missed by, 34 %: the network the bench designs is faster than this chip's loop. With the sheet's loop it is inside.
 - **ap63356-ds** ripple: Not known. The sheet names no size or rating for its output capacitors. 25 V 1206 parts were taken, with 0.799 left at 5 V. As 10 V 0805 parts they would keep 0.49: the block then gives 0.0123 V here, and the dip hardly moves (0.183 V). The AP63200, with the same assumption, is 30 % low as well.
-- **esd441-esd** v_peak: Not known. The plot fits a loop of 2.6 nH where the block takes 1, and it stays at 33 to 62 V until 12 ns, long after the block's spike is over. Either the test board or a slow turn-on of the part would do that, and the sheet doesn't describe the board.
+- **esd441-esd** v_peak: Not known. The plot fits a loop of 2.6 nH where the package gives 0.5, and it stays at 33 to 62 V until 12 ns, long after the block's spike is over. Either the test board or a slow turn-on of the part would do that, and the sheet doesn't describe the board.
 - **esd441-esd** v_30ns: Model, in part: the part snaps back, so its 7.6 V at 16 A is under its breakdown maximum, and the block falls back to the 7 V breakdown with no resistance. The rest is not known: the plot is 1.4 V above the sheet's own 7.6 V at that current.
 - **esd5z5-esd** v_peak: Not known. The block's spike is its 1 nH loop times the current's rise, and 0.28 nH would give the plot's. But the scope took a sample every 0.8 ns, about as long as the spike's edge, so the real peak can be higher than the one drawn.
 - **esd5z5-esd** v_30ns: Most likely the clamp pair. The sheet's typical voltage stops at 5 A, for an 8/20 us pulse, and the block carries that line on to the 16 A of a strike at 30 ns, where the part has less resistance: the plot fits about 0.6 ohm where the pair gives 1.0. Not proven, as the sheet has no curve at 16 A.
@@ -1757,6 +1784,7 @@ number's reading error is in its case file, with the link to the source.
 - **lp2985-ds** dip_150m, ovs_150m, dip_150m_nobyp, ovs_150m_nobyp: Model: a report takes 300 kHz as the loop speed of any LDO, and this chip is much slower: the plot read first fits 54 kHz. So the real dip is 7.6 times the block's and the real overshoot 3.3 times. This is the unsafe side.
 - **lp5907-ds** dip: Model: a report takes 300 kHz as the loop speed of any LDO, and this chip is faster on a 1 uF output. The table's row, 40 mV for a 10 us edge, fits 397 kHz, and that still gives a dip 2.2 times the real one here. The plot doesn't state its edge; 1 A/us is assumed.
 - **opa827-noise-pp** vn_pp: Model: the op-amp had only its flat noise. The block now takes the sheet's 0.1 to 10 Hz peak-to-peak noise as en_lf_pp, and says so when it is missing.
+- **pesd5v0s1ua-esd** v_30ns: Input, in part: the sheet gives clamp voltages as maxima only (19 V at 47 A), and the plot stays at the breakdown voltage at 30 ns.
 - **plug-0j16** v_peak: The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher: this peak is 3.3 times the supply. The `_c_nom` row has the shrinking.
 - **plug-0j16** v_peak_c_nom: The capacitor shrinks far more than the generic curve says. The ring's 10.7 us and the assumed 1.83 uH need about 1.6 uF at 12 V, where the curve gives 6. The note gives no rating or dielectric.
 - **plug-adi-aftermarket** v_1u, v_1u_c_nom: The real circuit loses more: the ring dies at 0.15 of critical damping, and the guessed wire gives 0.04. The inductance is a guess too: the ring's 12.2 us says about 4.5 uH with this capacitor.
@@ -1784,6 +1812,8 @@ number's reading error is in its case file, with the link to the source.
 - **sy8089a1-ds** dip, ovs, dip_1a, ovs_1a: The chip answers faster than the network the bench designs for it. The maker gives no loop values, and its figure shows no load edge. At 0.2 A/us, about as fast as the plot's inductor current moves, and with the 22 pF put back, the block gives 0.116 V from 0.2 A and 0.070 V from 0 A, still 1.6 to 2.9 times too deep. The rest is not explained.
 - **tlv755p-ds** dip, ovs: Model: a report takes 300 kHz as the loop speed of any LDO, and this chip is faster on a 1 uF output: the block's dip is 8.5 times the real one and its overshoot 3.7 times. The real overshoot is also 2.3 times the real dip, and the block gives both the same.
 - **tpd1e04u04-esd** v_peak: Input: the loop inductance. The block's default is 1 nH and the plot fits 0.67. The sheet doesn't describe the test board.
+- **tpd4e1u06-esd** v_peak: The block's 1 nH. A SOT-23-6 has about 1.3 nH in its own leads, and the rule's 1.6 nH gives 112 V. The plot has a point every 0.5 ns, so the real peak may be higher than the 148 V it draws.
+- **tpd4e1u06-esd** v_30ns: Not known. The sheet's own TLP curve has 20.7 V at 16 A, and this plot shows 28 V at about that current. It is still ringing a little there.
 - **tps25210-evm** rise: Input: the slew rate. The rule took the data sheet's table, 0.5 V/ms, stated at 2.7 V in. The board rose at about 0.64 V/ms, close to the 0.61 that the sheet's equation gives; with that the rise is 6 % long and the current 12 % low. The prediction stays as frozen.
 - **tps43061-evm** ripple_9v: Input: the output capacitance. The repo's generic DC-bias curve leaves 28 of the 40 uF fitted; the data sheet's own design example takes 22 uF for the same four capacitors. With 22 the block gives 0.052 V here (-20 %) and the other five numbers stay inside, with 20.6 kHz, 63.5 deg and 12.9 dB. The crossover alone fits about 23 uF, the ripple about 17. The parts list names no maker, so no curve settles it.
 - **tps54218-evm** fc: the 0.77 assumed for the capacitors' small-ripple loss, since taken out: with the DC-bias loss alone the block gave 45.1 kHz. The chip's own slope ramp, which it takes now, makes that 37.9, 16 % low (MEASURED.md, the slope ramp).

@@ -13,7 +13,7 @@ spec:
   line: line
   protected: {node: line, vmax: 100}
   clamps:
-    - {ref: D1, nodes: [line, gnd], kind: array, rail: null, vbr_min: 6.5, vbr_max: 8.5, it: 1e-3, vc: 20.7, ipp: 16, ipp_wave: "8/20", cj: 0.8e-12, vrwm: 5.5}
+    - {ref: D1, nodes: [line, gnd], package: SOT-23-6, test_board: true, kind: array, rail: null, vbr_min: 6.5, vbr_max: 8.5, it: 1e-3, vc: 20.7, ipp: 16, ipp_wave: "8/20", cj: 0.8e-12, vrwm: 5.5}
   esd: {kv: 8}
   surge: null
   v_work: 5.0
@@ -39,11 +39,14 @@ notes:
   - >-
     With the rule instead of 1 nH, predicted in the same commit: 112.0 V for
     the first peak and 19.5 V at 30 ns.
+  - >-
+    The clamp's package and `test_board` were added after the prediction, when
+    the loop rule went into the block. The blind number is the block's 1 nH.
 rows:
   - key: v_peak
     kind: v_esd_peak
     metric: esd_vline_max
-    err: -0.52337
+    err: -0.24338
     blind: 70.541
     cause: >-
       The block's 1 nH. A SOT-23-6 has about 1.3 nH in its own leads, and the
@@ -56,7 +59,7 @@ rows:
   - key: v_30ns
     kind: v_clamp
     metric: esd_vline_30
-    err: -0.29817
+    err: -0.30415
     blind: 19.651
     cause: >-
       Not known. The sheet's own TLP curve has 20.7 V at 16 A, and this plot
