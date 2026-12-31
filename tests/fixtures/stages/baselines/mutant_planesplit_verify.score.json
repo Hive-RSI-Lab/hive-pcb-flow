@@ -61,6 +61,7 @@
    "check_straps": 0,
    "check_surge": 0,
    "check_testpoints": 0,
+   "check_tie_path": 0,
    "check_transformer": 0,
    "check_usb_phy": 0,
    "check_via_stubs": 0,
@@ -104,7 +105,7 @@
  },
  "e2e": null,
  "_baseline": {
-  "created": "2026-12-26",
+  "created": "2026-12-31",
   "kicad_version": null
  }
 }
