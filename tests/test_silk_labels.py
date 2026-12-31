@@ -104,6 +104,111 @@ def test_text_far_from_any_connector_is_ignored():
     assert cs.check_label_nets(_header(), [_text("DIO", 12.54, 40.0)]) == []
 
 
+def _screw_terminals():
+    """J6 and J3 on layout-test run 4: two 3.6 mm screw terminals side by
+    side, their labels in one line 4 mm above the pads, outside the bodies.
+    The lights' resistors stand between, nearer the labels than the pads."""
+    pads = [_Pad("J6", "1", "+5V", 153.6, 126.1), _Pad("J6", "2", "GND", 157.2, 126.1),
+            _Pad("J3", "1", "+12V", 162.35, 126.1), _Pad("J3", "2", "-12V", 165.97, 126.1)]
+    for ref, x, near, far in (("R3", 154.6, "GND", "Net-(D4-K)"),
+                              ("R1", 160.6, "Net-(D2-K)", "GND"),
+                              ("R2", 166.8, "-12V", "Net-(D3-K)")):
+        pads += [_Pad(ref, "1", near, x, 120.9, 0.3),
+                 _Pad(ref, "2", far, x + 1.6, 120.9, 0.3)]
+    return _Board(pads)
+
+
+def _row(words, xs, y=122.05):
+    return [_text(w, x, y) for w, x in zip(words, xs)]
+
+
+TERMINAL_X = (153.6, 157.16, 162.4, 165.96)
+
+
+def test_supply_labels_swapped_above_a_screw_terminal_fire():
+    v = cs.check_label_nets(_screw_terminals(), _row(
+        ("+5V", "GND", "-12V", "+12V"), TERMINAL_X))
+    assert sorted((h["silk_text"], h["refs"], h["pin"], h["named_pin"])
+                  for h in v) == [("+12V", ["J3"], "2", "1"),
+                                  ("-12V", ["J3"], "1", "2")]
+    assert all(h["kind"] == "pin_label_wrong" and h["form"] == "row" for h in v)
+
+
+def test_supply_labels_right_above_a_screw_terminal_are_quiet():
+    assert cs.check_label_nets(_screw_terminals(), _row(
+        ("+5V", "GND", "+12V", "-12V"), TERMINAL_X)) == []
+
+
+def test_ground_and_supply_swapped_fire():
+    v = cs.check_label_nets(_screw_terminals(), _row(
+        ("GND", "+5V", "+12V", "-12V"), TERMINAL_X))
+    assert sorted(h["silk_text"] for h in v) == ["+5V", "GND"]
+
+
+def test_a_supply_title_alone_is_not_a_pin_label():
+    # one "-12V" over the terminal, even off its middle, says what it is for
+    assert cs.check_label_nets(_screw_terminals(), _row(("-12V",), (163.0,))) == []
+
+
+def test_two_words_by_one_pin_are_not_a_row_of_labels():
+    assert cs.check_label_nets(_screw_terminals(), _row(
+        ("-12V", "+12V"), (161.9, 162.9))) == []
+
+
+def test_the_names_of_lights_beside_a_terminal_are_the_lights():
+    # each name is nearer an LED or test point than the terminal: not its pins'
+    for a, b in (("D1", "D2"), ("TP1", "TP2")):
+        board = _screw_terminals()
+        board._pads += [_Pad(a, "1", "-12V", 162.4, 120.9, 0.4),
+                        _Pad(b, "1", "+12V", 165.96, 120.9, 0.4)]
+        assert cs.check_label_nets(board, _row(("-12V", "+12V"), (162.4, 165.96))) == []
+
+
+def test_far_signal_labels_stay_unjudged():
+    pads = [_Pad("J1", "1", "/TX", 10.0, 20.0), _Pad("J1", "2", "/RX", 13.6, 20.0)]
+    assert cs.check_label_nets(_Board(pads), _row(("RX", "TX"), (10.0, 13.6), 16.0)) == []
+
+
+def _eurorack(words, y=16.0, xs=(10.0, 15.08, 17.62, 20.16)):
+    """A 2 x 5 header lying along x, -12V to +12V, labels above the row of
+    even pins: each names its column, whichever row the net is on."""
+    top = ("-12V", "GND", "GND", "+5V", "+12V")
+    low = ("-12V", "GND", "GND", "GND", "+12V")
+    pads = [_Pad("J5", str(2 * i + 1 + r), n, 10.0 + 2.54 * i, 20.0 + 2.54 * r)
+            for r, nets in enumerate((low, top)) for i, n in enumerate(nets)]
+    return cs.check_label_nets(_Board(pads), _row(words, xs, y))
+
+
+def test_a_two_row_headers_labels_name_their_column():
+    assert _eurorack(("-12V", "GND", "+5V", "+12V")) == []
+    v = _eurorack(("+12V", "GND", "+5V", "-12V"))
+    assert sorted(h["silk_text"] for h in v) == ["+12V", "-12V"]
+
+
+def test_a_far_label_a_little_off_its_pin_is_no_call():
+    # run 4's J8: "-12V" 1.6 mm along from its pins, 0.95 from the ground's
+    assert _eurorack(("-12V", "GND", "+5V", "+12V"), xs=(11.6, 15.08, 17.62, 20.16)) == []
+
+
+@pytest.mark.parametrize("words,wrong", [(("+5V", "GND"), 0), (("GND", "+5V"), 2)])
+def test_names_past_the_two_ends_of_a_row(words, wrong):
+    # PCB-0012's J1: a name 3.9 mm past each end pin, in line with the pins
+    pads = [_Pad("J1", "1", "+5V", 10.0, 20.0), _Pad("J1", "2", "GND", 15.1, 20.0)]
+    v = cs.check_label_nets(_Board(pads), _row(words, (6.1, 19.0), 20.0))
+    assert len(v) == wrong
+
+
+def test_a_list_of_supplies_past_one_end_is_not_a_row_of_labels():
+    pads = [_Pad("J1", "1", "+5V", 10.0, 20.0), _Pad("J1", "2", "GND", 15.1, 20.0)]
+    assert cs.check_label_nets(_Board(pads), _row(("+5V", "GND"), (19.2, 21.0), 20.0)) == []
+
+
+def test_labels_on_the_other_side_of_the_board_are_no_row_with_these():
+    a, b = _row(("-12V", "+12V"), (162.4, 165.96))
+    b.side = "B"
+    assert cs.check_label_nets(_screw_terminals(), [a, b]) == []
+
+
 @pytest.mark.parametrize("word,net", [
     ("+12", "+12V"), ("12V", "/pwr/+12V"), ("3V3", "+3.3V"), ("3.3", "+3V3"),
     ("G", "GND"), ("0V", "GND"), ("~{RST}", "/RST"),

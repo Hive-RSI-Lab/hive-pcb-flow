@@ -39,8 +39,14 @@ One concern: silkscreen that will not assemble or read.
    the row (errata corpus sizif-2: rev C's "+12 / G / G / +5" for +12V,
    VCC, +9V, GND, +5V). A one-word label within PIN_LABEL_MM of a pin
    and nearest one it doesn't name, while it names another pin of the part
-   LABEL_SLACK_MM or more farther off, is the per-pin form. Names compare by _norm (3V3 = +3.3V, G = GND,
-   CLK on SWCLK); unnamed nets (Net-(...)) are never named.
+   LABEL_SLACK_MM or more farther off, is the per-pin form. Beyond
+   PIN_LABEL_MM (a screw terminal's body stands between), a supply's or
+   ground's name by the wrong pin is wrong too when it is one of two or
+   more in a line along the pins, each at its own pin (form "row"). A name
+   off its pin but not yet at another (half a pitch of slack) is no call; one
+   name alone may be the connector's title and isn't judged. Names compare
+   by _norm (3V3 = +3.3V, G = GND, CLK on SWCLK); unnamed nets (Net-(...))
+   are never named.
    A two-column legend (two words a line, class 10) by a header with two
    rows of pins must put each word over its own column, the first word on
    the reader's left; on the bottom side the reader is below, so the
@@ -87,7 +93,7 @@ from pathlib import Path
 
 import sexpdata
 from shapely import affinity
-from shapely.geometry import LineString, Point, Polygon, box
+from shapely.geometry import LineString, MultiPoint, Point, Polygon, box
 from shapely.ops import unary_union
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -648,6 +654,7 @@ def check_pin_labels(bg: geom.BoardGeom, silks: list[Silk]) -> list[dict]:
 GND_NAMES = {"G", "GND", "GROUND", "0V", "VSS"}
 LABEL_SLACK_MM = 0.5  # a label this much nearer another pin is that pin's
 PIN_LABEL_MM = 1.5    # a one-word pin label sits this close to its pin's pad
+UNNAMED_PART = re.compile(r"^(?:R|C|L|FB|RN|Q|H|MH|FID)\d")  # no supply's name is theirs
 ROW_ACROSS_MM = 1.0   # pads within this of one line (across it) are one row
 
 
@@ -746,11 +753,12 @@ def _stack_owner(g, conns: dict, lines: list[str]) -> str | None:
 
 def check_label_nets(bg: geom.BoardGeom, silks: list[Silk]) -> list[dict]:
     """pin_label_wrong (#1028, errata corpus sizif-2): silk beside a
-    connector names its pins, and a name sits on the wrong pin. Two forms:
+    connector names its pins, and a name sits on the wrong pin. Three forms:
     a stacked label (one name per line, read down the text) whose names
     don't follow the pins in order down the row, and a one-word label
     nearest a pin whose net it doesn't name while another pin's net is the
-    one it names. A label is judged only when it reads as one: at least two
+    one it names. Farther off, a row of supply names is read the same way
+    (_supply_rows). A label is judged only when it reads as one: at least two
     of a stack's lines, and half of them, name a net of the connector."""
     out = []
     all_pads = [p for p in bg.pads_of() if p.ref]
@@ -761,6 +769,7 @@ def check_label_nets(bg: geom.BoardGeom, silks: list[Silk]) -> list[dict]:
     refs = {p.ref for p in all_pads}
     texts = [s for s in silks if s.kind == "text" and s.text
              and s.text.strip() not in refs]
+    words = {}                               # (ref, side): its one-word labels
     for s in texts:
         g = _block(s)
         lines = [ln.strip() for ln in s.text.split("\n")]
@@ -770,6 +779,10 @@ def check_label_nets(bg: geom.BoardGeom, silks: list[Silk]) -> list[dict]:
             if v:
                 out.append(v)
             continue
+        if len(lines) == 1:
+            far = _supply_owner(s, g, conns, all_pads)
+            if far and _supply_pins(conns[far], lines[0]):
+                words.setdefault((far, s.side), []).append(s)
         ref = (_stack_owner(g, conns, lines) if len(lines) >= 2
                else _label_owner(g, conns, all_pads))
         if ref is None:
@@ -781,6 +794,105 @@ def check_label_nets(bg: geom.BoardGeom, silks: list[Silk]) -> list[dict]:
             v = _single(s, ref, pads, lines[0])
         if v:
             out.append(v)
+    told = {(v["pos"][0], v["pos"][1]) for v in out if v["form"] == "pin"}
+    for (ref, _side), labels in words.items():
+        out.extend(v for v in _supply_rows(ref, conns[ref], labels)
+                   if tuple(v["pos"]) not in told)
+    return out
+
+
+def _supply_owner(s, g, conns: dict, all_pads) -> str | None:
+    """The connector whose pin a supply's name may label: the nearest one
+    within LABEL_MM. A resistor or capacitor standing between them doesn't
+    take the name, but a light, a test point or a fuse does."""
+    near = {ref: min(g.distance(p.poly) for p in pads)
+            for ref, pads in conns.items()}
+    ref = min(near, key=near.get, default=None)
+    if ref is None or near[ref] > LABEL_MM:
+        return None
+    for p in all_pads:
+        if (p.ref not in conns and not UNNAMED_PART.match(p.ref)
+                and any(ly.startswith(s.side) for ly in
+                        getattr(p, "layers", None) or (s.side,))
+                and g.distance(p.poly) < near[ref]):
+            return None
+    return ref
+
+
+def _is_supply(net) -> bool:
+    last = silk_labels._last(net)
+    return bool(silk_labels.GROUND.match(last) or silk_labels.RAIL.match(last)
+                or silk_labels._supply(sys.modules[__name__], net) is not None)
+
+
+def _supply_pins(pads, word) -> list:
+    """The pins on a supply or ground that a one-word label names."""
+    if not word or " " in word:
+        return []
+    return [p for p in pads if _is_supply(p.net) and _names(word, p.net)]
+
+
+def _supply_rows(ref, pads, labels) -> list[dict]:
+    """A screw terminal's or shrouded header's body keeps its labels farther
+    than PIN_LABEL_MM from the pads. There a supply's name counts as a pin
+    label when it is one of a row of them: two at least, in one line along
+    the pins, each at its own pin. One name alone is taken for the
+    connector's title. Of a header with two rows of pins, a label names its
+    column."""
+    if len(labels) < 2:
+        return []
+    out = []
+    hull = MultiPoint([p.center for p in pads]).minimum_rotated_rectangle
+    if hull.geom_type == "Point":
+        return []
+    ends = list(hull.exterior.coords if hull.geom_type == "Polygon"
+                else hull.coords)
+    a = math.atan2(ends[1][1] - ends[0][1], ends[1][0] - ends[0][0])
+    pts = [_pin_end(s, pads) for s in labels]
+    for turn in (a, a + math.pi / 2.0):
+        ux, uy = math.cos(turn), math.sin(turn)
+        cols = []                            # [place along the row, pins]
+        for at, p in sorted(((p.center[0] * ux + p.center[1] * uy, p)
+                             for p in pads), key=lambda t: t[0]):
+            if cols and at - cols[-1][0] < LABEL_SLACK_MM:
+                cols[-1][1].append(p)
+            else:
+                cols.append((at, [p]))
+        if len(cols) < 2:
+            continue
+        pitch = min(b[0] - c[0] for c, b in zip(cols, cols[1:]))
+        spots = []                           # (label, along, across, column)
+        for s, pt in zip(labels, pts):
+            at = pt.x * ux + pt.y * uy
+            i = min(range(len(cols)), key=lambda k: abs(at - cols[k][0]))
+            past_end = not cols[0][0] <= at <= cols[-1][0]
+            if past_end or abs(at - cols[i][0]) <= pitch / 2.0:
+                spots.append((s, at, pt.y * ux - pt.x * uy, i))
+        for s, at, off, i in spots:
+            row = [o for o in spots if o[0] is not s
+                   and abs(o[2] - off) <= ROW_ACROSS_MM]
+            if not row or any(o[3] == i for o in row):
+                continue
+            here = [p for p in cols[i][1] if _named(p.net)]
+            if not here or any(_names(s.text.strip(), p.net) for p in here):
+                continue
+            hits = _supply_pins(pads, s.text.strip())
+            along = lambda p: abs(p.center[0] * ux + p.center[1] * uy - at)  # noqa: E731
+            best = min(hits, key=along)
+            if along(best) - abs(at - cols[i][0]) < max(LABEL_SLACK_MM,
+                                                        pitch / 2.0):
+                continue                     # off its pin, but not at another
+            near = min(here, key=lambda p: s.geom.distance(p.poly))
+            out.append(violation(
+                SCRIPT, "warning", s.pos, f"{s.side}.SilkS", near.net, [ref],
+                f"silk label \"{s.text.strip()}\" stands by {ref} pin "
+                f"{near.number} ({near.net}) in a row of supply names, but "
+                f"names pin {best.number}'s net ({best.net}). Wired to the "
+                "silk, a supply goes on the wrong pin", SCRIPT,
+                kind="pin_label_wrong", silk_text=s.text, form="row",
+                pin=near.number, named_pin=best.number))
+        if out:
+            break
     return out
 
 

@@ -997,6 +997,10 @@ any part's with a quarter or more of it under the part next to it
 within 10 mm (`hazard_marking_missing`; an error above 60 V). `silk.required`
 lists text the brief or a waiver asks for, and `silk.hazard_refs` adds parts to
 the voltage rule (`reference/constraints_schema.md`).
+A name printed beside the wrong connector pin is `pin_label_wrong`, a warning. A
+supply's or ground's name counts up to 5 mm from the pins, past a screw terminal's
+body and the small resistors in between, when two or more stand in a line along
+the pins. One name alone may be the connector's title and isn't judged.
 A word on the other side of the board, or one that stands by a connector and
 names nothing the LED is wired to, isn't the LED's label. An LED lit from one
 supply with another supply's name nearer it than its own, `+12V` beside the -12 V
