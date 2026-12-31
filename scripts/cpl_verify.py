@@ -1444,8 +1444,11 @@ def polarity_mark(fp: Footprint, model=None) -> dict:
                 "why": (f"its silk is drawn toward pad {other}, the board's "
                         f"{roles[other]} pad, not pad {mark} (centre "
                         f"{_pts([where])})")}
-    if lead >= POLAR_MARK_SHARE:
+    if lead >= POLAR_MARK_SHARE and any(
+            abs((b[0] - a[0]) * ux + (b[1] - a[1]) * uy) <= 0.95 * math.dist(a, b)
+            for a, b in segs):
         return {**row, "state": "ok", "off": []}
+    # only the lines along its sides, which run further at one end: no mark
     return unclear
 
 

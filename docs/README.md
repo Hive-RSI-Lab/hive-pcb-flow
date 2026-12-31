@@ -991,12 +991,16 @@ aren't printed (`pin_labels_missing`, `led_legend_missing`,
 `board_marking_missing`), and when a reference sits on a neighbouring part
 (`silk_misattributed`). It checks each diode's and LED's mark against the pad it
 stands by (`silk_polarity_wrong`, an error; `silk_polarity_conflict` when two
-marks disagree) and finds a connector's pin 1 mark that the fitted part hides, or
+marks disagree), warns when a diode's or LED's two ends are printed alike, so
+nothing says which is the cathode (`polarity_mark_missing`; a two-way clamp needs
+no mark), and finds a connector's pin 1 mark that the fitted part hides, or
 any part's with a quarter or more of it under the part next to it
 (`pin1_cue_hidden`). Bare metal at 48 V or more needs its volts, HV or DANGER
 within 10 mm (`hazard_marking_missing`; an error above 60 V). `silk.required`
 lists text the brief or a waiver asks for, and `silk.hazard_refs` adds parts to
 the voltage rule (`reference/constraints_schema.md`).
+A one- or two-row connector whose every pin 1 mark stands at the far end's pins is
+`silk_polarity_wrong` too: a cable plugged in by that mark goes in backwards.
 A name printed beside the wrong connector pin is `pin_label_wrong`, a warning. A
 supply's or ground's name counts up to 5 mm from the pins, past a screw terminal's
 body and the small resistors in between, when two or more stand in a line along

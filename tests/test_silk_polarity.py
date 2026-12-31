@@ -9,6 +9,7 @@ decimal point), are not_judged with why, never a finding.
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -300,3 +301,134 @@ def test_a_rectifiers_plus_by_its_anode_leaves_it_to_the_band(tmp_path):
         pcb = _board(tmp_path, _fp("D1", "X:SOD123", SOD,
                                    _plus(1.65) + _lines(SOD_BAND, sx=sx)))
         assert _polarity(pcb)[0] == want
+
+
+# ------------------------------------------------------------ no mark at all
+
+SIDES = [(-3.08, -1.36, 1.9, -1.36), (-3.08, 1.36, 1.9, 1.36)]
+BOTH_ENDS = SOD_BAND + [(2.36, -1, 2.36, 1)]
+
+
+def _valued(fp, value):
+    return fp.replace("(property", f'(property "Value" "{value}" (at 0 4) '
+                      '(layer "F.Fab")) (property', 1)
+
+
+def _found(pcb, kind):
+    payload, _ = cs.run(["--pcb", str(pcb)])
+    return [v for v in payload["violations"] if v["kind"] == kind], payload
+
+
+@pytest.mark.parametrize("silk", [SIDES, BOTH_ENDS, []],
+                         ids=["side_lines", "closed_box", "no_silk"])
+def test_a_diode_whose_two_ends_look_alike_has_no_mark(silk, tmp_path):
+    """The planted fault (#layout-test): SIDES run further at the cathode, and
+    were read as its mark."""
+    pcb = _board(tmp_path, _fp("D1", "Diode_SMD:D_SOD-128", SOD, _lines(silk)))
+    (v,), payload = _found(pcb, "polarity_mark_missing")
+    assert v["severity"] == "warning" and v["refs"] == ["D1"]
+    assert payload["polarity_marks"]["ok"] == 0
+
+
+@pytest.mark.parametrize("more", [
+    _lines(SOD_BAND), _lines(BOTH_ENDS) + _dot(-2.9, 0),
+    _lines(SIDES) + '(fp_text user "K" (at -3.4 0) (layer "F.SilkS") '
+    '(effects (font (size 1 1) (thickness 0.15))))',
+], ids=["band", "dot", "letter"])
+def test_a_band_a_dot_or_a_letter_is_a_mark(more, tmp_path):
+    pcb = _board(tmp_path, _fp("D1", "Diode_SMD:D_SOD-128", SOD, more))
+    assert _found(pcb, "polarity_mark_missing")[0] == []
+
+
+GLYPH = [(0.51, 0.41, -0.51, 0), (0.51, -0.41, 0.51, 0.41), (-0.51, 0, 0.51, -0.41),
+         (-0.51, -0.51, -0.51, 0.51), (-0.76, 0, 0.76, 0)]
+
+
+def test_a_small_diode_symbol_is_a_mark(tmp_path):
+    """EasyEDA's SOD-123F: turned end for end it still nearly covers itself."""
+    pcb = _board(tmp_path, _fp("D1", "aiee:SOD-123F", SOD, _lines(SIDES + GLYPH)))
+    assert _found(pcb, "polarity_mark_missing")[0] == []
+
+
+NO_NAMES = [("1", -1.65, 0), ("2", 1.65, 0)]
+
+
+@pytest.mark.parametrize("pads, value", [
+    ([("1", -1.65, 0, "A1"), ("2", 1.65, 0, "A2")], "X"), (SOD, "SMAJ15CA"),
+    (SOD, "TPESD101-B1-02ELS"), (NO_NAMES, "0.4pF")])
+def test_a_two_way_clamp_needs_no_mark(pads, value, tmp_path):
+    fp = _fp("D1", "Diode_SMD:D_SMA", pads, _lines(SIDES))
+    assert _found(_board(tmp_path, _valued(fp, value)),
+                  "polarity_mark_missing")[0] == []
+
+
+def test_a_one_way_clamp_does(tmp_path):
+    for pads in (SOD, NO_NAMES):
+        fp = _fp("D1", "Diode_SMD:D_SMA", pads, _lines(SIDES))
+        assert _found(_board(tmp_path, _valued(fp, "SMAJ15A")),
+                      "polarity_mark_missing")[0]
+
+
+def test_a_parts_row_that_says_both_ways_is_read(tmp_path):
+    pcb = _board(tmp_path, _fp("D1", "Diode_SMD:D_SOD-882", SOD, ""))
+    rows = {"parts": [{"refs": ["D1"], "mpn": "PESD5V0F1BL", "attributes": [
+        {"name": "Polarity", "value": "Bidirectional"}]}]}
+    (tmp_path / "parts").mkdir()
+    (tmp_path / "parts" / "parts.json").write_text(json.dumps(rows))
+    payload, _ = cs.run(["--pcb", str(pcb), "--parts", str(tmp_path / "parts")])
+    assert not [v for v in payload["violations"]
+                if v["kind"] == "polarity_mark_missing"]
+
+
+def test_one_finding_for_each_kind_of_footprint(tmp_path):
+    fps = [_fp(f"D{i}", "Diode_SMD:D_SOD-128", SOD, "", y=5 + 7 * i)
+           for i in (1, 2, 3)]
+    (v,), _ = _found(_board(tmp_path, *fps), "polarity_mark_missing")
+    assert v["refs"] == ["D1", "D2", "D3"]
+
+
+# ------------------------------------------- a connector's pin 1 end
+
+def _header(silk, ref="J7", rows=8, wide=2):
+    """Pin 1 at the origin, the rows running down, 2.54 mm apart. The odd pins
+    stand 0.2 mm out of line, as a footprint that grips its pins has them."""
+    pads = [(str(wide * r + c + 1), 2.54 * c + (0.2 if r % 2 else 0), 2.54 * r)
+            for r in range(rows) for c in range(wide)]
+    return _fp(ref, f"X:IDC_{wide}x{rows}", pads, silk, size=(1.7, 1.7), y=8.0)
+
+
+def _block(x, y, w=2.35, h=1.88):
+    pts = " ".join(f"(xy {x + a * w / 2} {y + b * h / 2})"
+                   for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1)))
+    return (f'(fp_poly (pts {pts}) (stroke (width 0.1)) (fill solid) '
+            f'(layer "F.SilkS"))')
+
+
+END = 7 * 2.54
+
+
+@pytest.mark.parametrize("silk", [
+    _block(-2.4, END) + _block(5, END), _dot(-1.5, END),
+    '(fp_text user "1" (at -1.8 17.78) (layer "F.SilkS") '
+    '(effects (font (size 1 1) (thickness 0.15))))'],
+    ids=["blocks", "dot", "number"])
+def test_pin_1_marks_at_the_last_pins_are_an_error(silk, tmp_path):
+    """The planted fault: J7's two blocks printed at pins 15 and 16."""
+    (v,), _ = _found(_board(tmp_path, _header(silk)), KIND)
+    assert (v["severity"], v["refs"], v["mark"]) == ("error", ["J7"], "end")
+    assert "pin 15 and 16's end" in v["msg"]
+
+
+@pytest.mark.parametrize("silk", [
+    _block(-2.4, 0) + _block(5, 0), _block(-2.4, 0) + _block(-2.4, END),
+    _dot(-1.5, 3 * 2.54), ""],
+    ids=["at_pin_1", "at_both_ends", "mid_row", "none"])
+def test_marks_that_do_not_name_the_far_end_are_quiet(silk, tmp_path):
+    assert _found(_board(tmp_path, _header(silk)), KIND)[0] == []
+
+
+def test_a_neighbours_dot_is_not_the_headers(tmp_path):
+    """D1's own dot is beside J7's last pin, and says nothing about J7."""
+    led = _fp("D1", "X:SOD123", SOD, _lines(SOD_BAND) + _dot(-2.9, 0),
+              x=16.0, y=8 + END)
+    assert _found(_board(tmp_path, _header(""), led), KIND)[0] == []
