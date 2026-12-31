@@ -62,9 +62,10 @@ with 12 vias and 87 bends.
 ## `route_detours.py`: a long net whose short way is full
 
 route_improve runs this first (`--detour-seconds 0` leaves it out), because its
-rounds never move another net's copper. It has three ways to look. Every net
-check_detours reports gets the first two together, worst net first, before any
-gets the third.
+rounds never move another net's copper. It has three ways to look. The nets
+check_detours gives as errors get the first way, then the second, worst net
+first. The warnings get the same two after them, and the third way comes last,
+for all.
 
 **The net alone.** The whole net is laid again, up to 14 mm outside its pads,
 and nothing else moves. Seconds a net.
@@ -120,14 +121,13 @@ of them:
    to three times. Only that pad's: with every pad's spokes kept, a crowded
    board has no way left.
 
-The net alone and strips are tried at a 0.1 mm grid and then at 0.05 mm (a
-strip's way is always looked for at 0.1 mm), then boxes the same way,
-and a net that found no way is tried again after another one has moved, while
-there is time.
+Each way is tried at a 0.1 mm grid and then at 0.05 mm (a strip's way is always
+looked for at 0.1 mm). A net that found no way is tried again after another one
+has moved, while there is time.
 
 **An inner `power` layer.** Every search stays off an inner layer the board
-file types `power`. One is opened by itself for a net that is still an error
-after the net alone and strips, before the boxes, when all of these hold:
+file types `power`. One is opened by itself, for the net alone and again for
+strips, when the net is still an error without it and all of these hold:
 
 - the layer carries track already;
 - `constraints.json` has a `planes` list, and no entry in it is on that layer;
@@ -146,7 +146,8 @@ cuts the plane it is laid in.
 
 `left` gives the reason for each net check_detours still reports: `it stays:
 ...` (its own copper is on the list in step 1), `no box found a short way`,
-`no strip found a short way`, `out of time` or `N of M boxes ran past 40 s` (more `--seconds` may help), or
+`no strip found a short way`, `no short way with its neighbours held still`,
+`out of time` or `N of M boxes ran past 40 s` (more `--seconds` may help), or
 what was wrong with the last try read. `KiCad stopped counting: ...` is a board
 with 199 or 499 faults of one type: KiCad lists no more, so a new one wouldn't
 show and nothing is tried. `current_not_judged` names the nets whose current
