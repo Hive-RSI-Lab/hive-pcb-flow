@@ -37,11 +37,12 @@ tall chips around"), and so do hot air and soldering the chip before its
 neighbours. So it is a warning.
 
 The point isn't put under the part's own body. What stands no more than LEAD_MM
-over the pad is a lead, and the iron rests on it (a judgement: on the boards
-looked at, leads stood 0 to 0.5 mm over their pads and bodies 1.6 mm or more).
+over a pad that shows is a lead, and the iron rests on it (a judgement: on the
+boards looked at, leads stood 0 to 0.5 mm over their pads and bodies 1.6 mm or
+more).
 
-Not judged: a pad that lies whole under the part's own body (a BGA's, an
-exposed pad: no iron solders those), a pad the own body covers from every side,
+Not judged: a pad that its own part covers whole (a BGA's, an exposed pad, a
+coil's: no iron solders those), a pad the own body covers from every side,
 a neighbour with no model and no height in its record, the hand and the
 iron's handle, and the space for tweezers.
 """
@@ -115,15 +116,14 @@ class Ground:
             self.high[at][more] = h[more]
             self.who[at][more] = n
 
-    def under(self, ref: str, x: float, y: float) -> bool:
-        """Does the body of `ref` stand over (x, y)? Its flat lead doesn't
-        count: the iron rests on that."""
+    def over(self, ref: str, x: float, y: float) -> float:
+        """How high `ref` itself stands over (x, y); 0 where it doesn't."""
         if ref not in self.columns:
-            return False
+            return 0.0
         x0, y0, h = self.columns[ref]
         ix, iy = (math.floor(v / CELL) - o for v, o in ((x, x0), (y, y0)))
-        return 0 <= ix < h.shape[0] and 0 <= iy < h.shape[1] \
-            and bool(h[ix, iy] > LEAD_MM)
+        inside = 0 <= ix < h.shape[0] and 0 <= iy < h.shape[1]
+        return float(h[ix, iy]) if inside else 0.0
 
     def hits(self, pts: np.ndarray, x: float, y: float) -> set[str]:
         """The parts that an iron held at (x, y) touches."""
@@ -151,9 +151,13 @@ def shut_out(ground: Ground, ref: str, poly, iron, own: bool = True
     the middle of its pad, and the iron leans on it."""
     blame: dict[str, int] = {}
     free_of_own = False
-    for x, y in _spots(poly):
-        if own and ground.under(ref, x, y):
-            continue
+    spots = _spots(poly)
+    if own:
+        over = [ground.over(ref, x, y) for x, y in spots]
+        if all(over):
+            return []
+        spots = [at for at, h in zip(spots, over) if h <= LEAD_MM]
+    for x, y in spots:
         for bare, roomy in reversed(iron):  # upright first: free most often
             hit = ground.hits(roomy, x, y)
             if ref in hit and not (own and ref in ground.hits(bare, x, y)):

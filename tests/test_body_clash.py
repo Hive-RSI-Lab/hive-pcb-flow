@@ -998,6 +998,22 @@ def test_a_lead_that_covers_its_pad_is_no_body(tmp_path):
             and "D3" in v["refs"]] == []
 
 
+def test_a_notch_over_a_covered_pad_is_no_lead(tmp_path):
+    """A coil lies whole over its own pads and its model has a low notch at the
+    edge (L1 on a motor drive): no iron solders that pad, tall parts or not."""
+    coil = _wrl(tmp_path / "coil.wrl", [(-3, -3, 0, 3, 2, 2.0),
+                                        (-3, 2, 0, 3, 3, 0.1)])
+    wide = _wrl(tmp_path / "wide.wrl", [(-6, -1, 0, 6, 1, 8)])
+    deep = _wrl(tmp_path / "deep.wrl", [(-1, -6, 0, 1, 6, 8)])
+    l1 = _fp("L1", 50, 50, coil, pad=False, extra=(
+        '(pad "1" smd rect (at -2.1 0) (size 1.6 5.8) (layers "F.Cu"))'))
+    pcb = _board(tmp_path, l1, _fp("C5", 50, 45.7, wide),
+                 _fp("C6", 45.7, 50, deep))
+    viols, _ = cbc.check(pcb, hand_built=True)
+    assert [v for v in viols if v["kind"] == "body_blocks_iron"
+            and "L1" in v["refs"]] == []
+
+
 def test_a_machine_built_board_has_no_iron_to_try(tmp_path):
     found, facts = _slot(tmp_path, 10, 1.0, hand=False)
     assert found == [] and not facts.get("iron", {}).get("blocked")
