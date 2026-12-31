@@ -130,7 +130,8 @@ _CONNECT_VALUES = {"solid", "thermal"}
 HOLE_EDGE_GAP = 0.5     # mm drill edge-to-edge floor (KiCad hole_to_hole)
 EP_OWN_ARRAY = 4        # existing thru-hole items in the land -> skip grid
 VIA_PAD_GAP = 0.2       # mm copper gap a thermal via keeps to another net's
-                        # pad on a layer the EP is not on
+                        # pad, or a footprint's drawn copper, on a layer the
+                        # EP is not on
 
 
 # ------------------------------------------------------------------ planning
@@ -792,6 +793,24 @@ def _other_layer_pads(bg: geom.BoardGeom, ep) -> list:
     return out
 
 
+def _other_layer_drawn(bg: geom.BoardGeom, ep) -> list[dict]:
+    """Copper footprints draw (a logo, a printed coil) on a layer the EP is
+    not on. DRC reads it as netless whatever net its footprint's pads carry,
+    so any via through it is a short (orangecrab: a B.Cu WSON EP behind the
+    F.Cu logo, 2 shorts). Copper text is not read (geom has no outline for
+    it), and a polygon drawn on the board itself takes the via's net."""
+    return [c for c in bg.fp_copper if c["layer"] not in ep.layers]
+
+
+def _hit_names(clash: list[str], drawn: list[str]) -> str:
+    """What the dropped grid points would short, for the pad's note: refs
+    whose pads are in the way, refs whose drawn copper is."""
+    return " or ".join(
+        f"{what} on another layer ({', '.join(sorted(set(refs)))})"
+        for what, refs in (("another net's pad", clash),
+                           ("a footprint's drawn copper", drawn)) if refs)
+
+
 def thermal_via_ops(bg: geom.BoardGeom, plane_nets: set[str], *,
                     ep_min_mm2: float = EP_MIN_MM2, size: float = VIA_SIZE_MM,
                     drill: float = VIA_DRILL_MM,
@@ -869,29 +888,31 @@ def thermal_via_ops(bg: geom.BoardGeom, plane_nets: set[str], *,
                              "note": "pad inside a rule area that forbids "
                                      "vias; grid skipped"})
                 continue
-        clash, dropped = [], 0
+        clash, drawn, dropped = [], [], 0
         if pts:
             near = ep.poly.buffer(size / 2.0 + 1.0)
-            others = [p for p in _other_layer_pads(bg, ep)
-                      if p.poly.intersects(near)]
+            others = [(p.poly, max(VIA_PAD_GAP, p.clearance or 0.0), p.ref,
+                       clash) for p in _other_layer_pads(bg, ep)]
+            others += [(c["shape"], VIA_PAD_GAP, c["ref"], drawn)
+                       for c in _other_layer_drawn(bg, ep)]
+            others = [o for o in others if o[0].intersects(near)]
             if others:
                 kept = []
                 for p in pts:
-                    hit = [o for o in others
-                           if o.poly.distance(Point(p)) < size / 2.0 + max(
-                               VIA_PAD_GAP, o.clearance or 0.0) - 1e-9]
+                    hit = [(ref, into) for poly, gap, ref, into in others
+                           if poly.distance(Point(p)) < size / 2.0 + gap - 1e-9]
+                    for ref, into in hit:
+                        into.append(ref)
                     if hit:
-                        clash.extend(o.ref for o in hit)
                         dropped += 1
                     else:
                         kept.append(p)
-                if clash and not kept:
+                if dropped and not kept:
                     pads.append({"ref": ep.ref, "pad": ep.number,
                                  "net": ep.net, "vias": 0,
-                                 "note": "every grid point lands on another "
-                                         "net's pad on another layer ("
-                                         + ", ".join(sorted(set(clash)))
-                                         + "); grid skipped"})
+                                 "note": "every grid point lands on "
+                                         + _hit_names(clash, drawn)
+                                         + "; grid skipped"})
                     continue
                 pts = kept
         if not pts:
@@ -909,10 +930,9 @@ def thermal_via_ops(bg: geom.BoardGeom, plane_nets: set[str], *,
                          "here wick the joint (check_wicking); order them "
                          "filled and capped, where the fab sells that "
                          "(order_quote --via-fill epoxy says), or tented")
-        if clash:
+        if dropped:
             notes.append(f"{dropped} grid point(s) dropped where a via "
-                         "would short another net's pad on another layer ("
-                         + ", ".join(sorted(set(clash))) + ")")
+                         "would short " + _hit_names(clash, drawn))
         if want and len(pts) < want:
             notes.append(f"grid fits {len(pts)} vias, under "
                          f"constraints.thermal min_vias {want}")
