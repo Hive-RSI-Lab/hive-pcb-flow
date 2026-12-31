@@ -46,8 +46,31 @@ INFO  Auto-router pass #2 on board 'bbb' was completed in 9 seconds with the sco
 INFO  Auto-router session completed: started with 40 unrouted nets, completed in 140 seconds, final score: 120.00 (7 unrouted), using 100 total CPU seconds
 """
 
+# 2.6.0 on pinned/digits-v1, cut to the lines around the routing stage
+FR_LOG_26 = """
+INFO  Freerouting v2.6.0 (build-date: 2026-11-25)
+INFO  [X] Auto-routing stage started on board 'f74e' with baseline score 433.79 for 31 unrouted items.
+INFO  [X] Auto-routing pass #1 on board 'f74e' was completed in 1.82 seconds with score 926.94 (4 unrouted and 0 violations), using 0.82 CPU seconds
+INFO  [X] Auto-routing pass #2 on board '1052' was completed in 0.85 seconds with score 963.47 (2 unrouted and 0 violations), using 1.10 CPU seconds
+INFO  [X] Auto-routing stage completed: started with 36 unrouted nets, completed in 4.53 seconds, final score: 963.47 (2 unrouted and 0 violations), using 1.41 total CPU seconds
+INFO  [X] Optimizer pass #1 on board '415f' was completed in 7.74 seconds with the score of 723.95 (0 unrouted and 0 violations).
+"""
+
 
 # ---------------------------------------------------------------- pure: parse
+
+def test_parse_fr_log_reads_the_2_6_wording():
+    """2.6 renamed the pass and session lines; unread, every finished run
+    counted as cut off mid-pass and its session was refused."""
+    facts = routelib.parse_fr_log(FR_LOG_26)
+    assert facts["session_completed"] and not facts["job_timeout_hit"]
+    assert (facts["started_unrouted"], facts["unrouted"]) == (36, 2)
+    assert facts["final_score"] == pytest.approx(963.47)
+    assert [p["unrouted"] for p in facts["passes"]] == [4, 2]
+    late = routelib.parse_fr_log(FR_LOG_26.replace(
+        "stage completed:", "stage completed with timeout:"))
+    assert late["job_timeout_hit"] and late["unrouted"] == 2
+
 
 def test_parse_fr_log_unrouted_with_violations():
     log = FR_LOG_PARTIAL.replace("(7 unrouted)",

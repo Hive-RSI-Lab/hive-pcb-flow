@@ -338,6 +338,10 @@ What moved where:
   at the job timeout with no SES reports `route_session_unwritten`, not
   `route_timeout`, since more time would not help (#1565,
   `tests/test_route_auto.py`, `tests/test_fr_fixed_overlap.py`).
+- Freerouting 2.6 renamed its log lines ("Auto-routing pass", "Auto-routing
+  stage completed"). `parse_fr_log` in `scripts/lib/routelib.py` reads both
+  wordings; before, every finished 2.6 run counted as cut off mid-pass and its
+  session could be refused.
 - Freerouting 2.2.4's queue thread loops with no pause while a job runs, so
   every route used one core for nothing, and its router recounts every net
   after every item for a trace message. The overlay now patches
