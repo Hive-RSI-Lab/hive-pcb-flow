@@ -843,7 +843,7 @@ What to keep in mind:
   numbers.
 
 The rule was committed in 50a3e1c7 with the list the new diodes were taken from in order, both
-predictions in 9a3ecb2d, and the readings after that (PR PRNUM). Someone else read the plots and
+predictions in 9a3ecb2d, and the readings after that (PR 2526). Someone else read the plots and
 wasn't told the predictions.
 
 ## Plugging in a live supply: the capacitor shrinks as it rings
