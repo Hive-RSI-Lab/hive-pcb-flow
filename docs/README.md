@@ -1017,8 +1017,11 @@ connector's biggest is left out. USB connectors and `mating_pairs` are left out.
 whether it fits its case. It warns when a board big enough to need screws has no
 place for one (`no_mounting_holes`), and when copper on a net other than ground
 or the hole's own lies under a screw's head or washer (`copper_under_washer`): a
-washer is one drill diameter in radius unless a `placement.keepouts` rect that
-names the hole says otherwise. It warns too when a plated mounting hole, or a
+washer is as wide as ISO 7089 makes it for the hole's screw (7 mm for an M3), or
+one drill diameter in radius when no one names the screw, unless a
+`placement.keepouts` rect that names the hole says otherwise. It fails when a
+part's pin sits in a hole with a copper ring on both sides and no plating
+(`pin_hole_not_plated`): KiCad drops that pad's net, so its DRC sees nothing. It warns too when a plated mounting hole, or a
 connector's metal shell pin, is on no net (`plated_hole_no_net`, #1775), unless
 `mechanical.floating_holes` says why. An open signal pin is only counted. And it warns
 when a mounting hole is smaller than ISO 273's fine clearance for its screw

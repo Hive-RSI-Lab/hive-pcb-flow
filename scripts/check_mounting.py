@@ -40,7 +40,10 @@ Findings:
                      the hole's own: a screw through the mask shorts it to
                      the case. The washer's radius is half the short side of
                      a placement.keepouts rect that names the hole or is
-                     centred on it, else one drill diameter.
+                     centred on it, else a plain washer's (ISO 7089, an M3's
+                     is 7 mm wide) when the hole's screw is known as for
+                     screw_hole_tight and that is more, else one drill
+                     diameter.
   screw_hole_tight   (warning, one per screw size and drill) a mounting hole
                      smaller than ISO 273's fine series gives its screw (M2
                      2.2, M2.5 2.7, M3 3.2, M4 4.3, M5 5.3 mm): the screw
@@ -97,6 +100,11 @@ mechanical pads: no number, or one like MP, SH1, S2, TAB. A numbered pin left
 open is the schematic's business and is only counted in the facts, as
 `open_pins`. Constraints `mechanical.floating_holes`: {refs: [...], why:
 "..."} says those parts' holes are meant to float.
+
+A part's pin whose hole has a copper ring on both sides and no plating
+(np_thru_hole) is a pin_hole_not_plated error, one per part: KiCad drops such
+a pad's number and net, so its DRC has nothing to miss. A locating peg's hole
+has no ring. 1014 saved boards have no such pad, mounting holes included.
 
 Board size is the outline's bounding box and area (the largest Edge.Cuts
 face). Thresholds: MIN_AREA_MM2 2500 (a 50 x 50 mm board) or a long side of
@@ -159,6 +167,10 @@ KEEPOUT_CENTRE_MM = 0.5  # a keepout rect centred this near is the hole's
 # ISO 273:1979, fine series: the smallest clearance hole for each screw, mm
 ISO273_FINE_MM = {"M2": 2.2, "M2.5": 2.7, "M3": 3.2, "M3.5": 3.7, "M4": 4.3,
                   "M5": 5.3}
+# ISO 7089 (plain washer, normal series): its outer diameter for each screw, mm
+ISO7089_OD_MM = {"M2": 5.0, "M2.5": 6.0, "M3": 7.0, "M3.5": 8.0, "M4": 9.0,
+                 "M5": 10.0}
+PIN_RING_MM = 0.1       # copper round an unplated hole: a pin's pad, not a peg
 SCREW_TOL_MM = 0.05     # a drill this much under the table still passes
 _SCREW = re.compile(r"(?<![A-Za-z0-9])M(2\.5|3\.5|[2-5])(?:\.0)?"
                     r"(?=$|[^A-Za-z0-9.]|x\d)", re.I)
@@ -227,6 +239,32 @@ def plated_no_net(bg, constraints: dict | None
             "constraints mechanical.floating_holes {refs, why}",
             SOURCE, kind="plated_hole_no_net", pads=names, holes=len(pads)))
     return out, {"plated_pads": n, "open_pins": opened}
+
+
+def pins_not_plated(bg, holes: list[dict]) -> list[dict]:
+    """pin_hole_not_plated: one per part with such pins."""
+    screws = {h["ref"] for h in holes if h["ref"]}
+    wired = {p.ref for p in bg.pads_of() if p.net}
+    bare: dict[str, list] = {}
+    for p in bg.pads_of():
+        if p.kind != "np_thru_hole" or p.drill is None or p.ref in screws \
+                or p.ref not in wired \
+                or not {"F.Cu", "B.Cu"} <= set(p.layers):
+            continue
+        # a slot's long side lies along the pad's
+        if min(a - b for a, b in zip(sorted(p.size), sorted(p.drill))) / 2 \
+                >= PIN_RING_MM - 1e-6:
+            bare.setdefault(p.ref, []).append(p)
+    return [checklib.violation(
+        SCRIPT, "error", tuple(checklib.rnd(c) for c in pads[0].center), None,
+        None, [ref],
+        f"{ref}: {len(pads)} pin hole(s) with a copper ring on both sides and "
+        "no plating, so the two sides aren't joined and the pin is on no net. "
+        "Make it a plated through-hole pad with its number and net back, or, "
+        "if it is a locating peg, take the copper ring off", SOURCE,
+        kind="pin_hole_not_plated", holes=[
+            [checklib.rnd(c) for c in p.center] for p in pads])
+        for ref, pads in sorted(bare.items())]
 
 
 def declared_screws(constraints: dict | None) -> dict[str, str]:
@@ -467,8 +505,9 @@ def pattern_mismatch(bg, pattern: dict) -> list[dict]:
     return out
 
 
-def washer_radius(hole: dict, constraints: dict | None) -> tuple[float, str]:
-    """(radius mm, where it came from) of the metal round a hole's screw."""
+def washer_radius(hole: dict, constraints: dict | None,
+                  screw: str | None = None) -> tuple[float, str]:
+    """(radius mm, where it came from) of the metal round a hole's SCREW."""
     d = hole["drill_mm"]
     placement = (constraints or {}).get("placement")
     kos = placement.get("keepouts") if isinstance(placement, dict) else None
@@ -486,16 +525,20 @@ def washer_radius(hole: dict, constraints: dict | None) -> tuple[float, str]:
         if (named or math.dist(mid, hole["at"]) <= KEEPOUT_CENTRE_MM) \
                 and d / 2 < r <= KEEPOUT_MAX_DRILLS * d:
             return r, "keepout"
+    if screw and ISO7089_OD_MM[screw] / 2 > d:
+        return ISO7089_OD_MM[screw] / 2, f"an {screw} washer, ISO 7089"
     return d, "one drill diameter"
 
 
-def under_washers(bg, holes: list[dict], constraints: dict | None
-                  ) -> list[dict]:
+def under_washers(bg, holes: list[dict], constraints: dict | None,
+                  brief: Path | None = None) -> list[dict]:
     """copper_under_washer: one per hole and net, the deeper side's."""
     from shapely.geometry import Point  # noqa: PLC0415
+    said, asked = declared_screws(constraints), brief_screws(brief)
     out = []
     for hole in holes:
-        r, how = washer_radius(hole, constraints)
+        screw = screw_of(bg, hole, said, asked)
+        r, how = washer_radius(hole, constraints, screw and screw[0])
         at = Point(hole["at"])
         # a hole's own nets: its pad's, wherever under the washer it is
         own = {p.net for p in bg.pads_of(ref=hole["ref"]) if p.net} \
@@ -803,11 +846,12 @@ def check(pcb: Path, constraints: dict | None = None,
     out = over_cap(bg, cap) if cap else []
     if pattern:
         out += pattern_mismatch(bg, pattern)
-    out += under_washers(bg, holes, constraints)
+    out += under_washers(bg, holes, constraints, brief)
     out += tight_holes(bg, holes, constraints, brief)
     loose, plated = plated_no_net(bg, constraints)
     seen.update(plated)
     out += loose
+    out += pins_not_plated(bg, holes)
     flex = flex_zone.find(bg, holes, part_texts(bg, parts))
     seen["flex_parts"] = [
         {k: row[k] for k in ("ref", "what", "chip", "soft", "edge_mm",
