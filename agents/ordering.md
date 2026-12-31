@@ -107,7 +107,8 @@ scripts with the repo venv python; JSON out, exit 0/1/2. Keep output ASCII.
   last read, December 2026). The quote, `fab/VIA-FILL.md`, `check_wicking` and
   the order step then carry a dated `via_fill_stopped` warning. Look at the
   page before you act on it, and move the vias out of the pads if it is still
-  off.
+  off. On 2 layers JLC's copper paste option was off too, so the warning names
+  the fab that did sell them (`no_capped_vias` in `reference/jlc_pricing.yaml`).
   Unfilled via-in-pad goes out tented, named in the order remark.
 - Castellation comes from the BOARD's pads too. A quote that disagrees makes
   the package `not_order_ready` (CASTELLATED MISMATCH) - re-quote.

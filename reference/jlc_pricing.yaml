@@ -117,6 +117,17 @@ options:
     says: >-
       Due to current capacity constraints, Epoxy Filled & Capped is temporarily
       unavailable for 2- and 4-layer FR4 PCBs until further notice.
+    # The layer counts where the page greys out "Copper paste Filled & Capped"
+    # as well, so JLC sells no capped vias at all, and who did that day. On 4
+    # layers it could still be picked on 2026-12-30, for 339.10 more.
+    no_capped_vias:
+      layers: [2]
+      seen: "2026-12-30"
+      instead: >-
+        PCBWay sold filled and capped vias on 2 layers that day: on its
+        Standard PCB quote page open the advanced options and tick "All vias
+        filled with resin and capped". Its "Plugged vias with solder mask" has
+        no cap, so don't pick that.
   # "Castellated Holes: Yes" adder, per order, when the board has any
   # castellated pad (lib/castellation.py counts them). JLC publishes NO fixed
   # price for it - it is computed per quote - so this is ONE reported quote
