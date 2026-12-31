@@ -428,6 +428,50 @@ def test_our_own_makers_part_is_never_called_weaker(
     assert "WEAKER" not in row["Notes"]
 
 
+def _packed(pn, maker, start, price, stock=900):
+    hit = _sold("TL431", pn, maker)
+    hit["QuantityAvailable"] = stock
+    hit["ProductVariations"][0]["StandardPricing"] = [
+        {"BreakQuantity": start, "UnitPrice": price}]
+    return hit
+
+
+@pytest.mark.parametrize("sold,pn,note", [
+    # precision-daq's SMAJ5.0A: MDD's own only by the 5000
+    ([("MDD-ND", "UMW", 5000, 0.1598), ("LF-ND", "Littelfuse", 1, 0.48)],
+     "LF-ND", "ours is UMW's, sold from 5000 up for $799.00"),
+    # a small minimum of our own part is bought
+    ([("OWN-ND", "UMW", 10, 0.26), ("LF-ND", "Littelfuse", 1, 0.48)],
+     "OWN-ND", "MINIMUM ORDER 10"),
+    # the other maker has none, or sells reels too
+    ([("OWN-ND", "UMW", 5000, 0.16), ("LF-ND", "Littelfuse", 1, 0.48, 0)],
+     "OWN-ND", "MINIMUM ORDER 5000"),
+    ([("OWN-ND", "UMW", 5000, 0.16), ("LF-ND", "Littelfuse", 3000, 0.1)],
+     "OWN-ND", "MINIMUM ORDER 5000"),
+    # electrometer's 1N4148WS: of others' parts, not the 12000 reel
+    ([("REEL-ND", "MDD", 12000, 0.0686), ("GONE-ND", "EVVO", 1, 0.1, 0),
+      ("CUT-ND", "Huixin", 1, 0.11)], "CUT-ND", "this is Huixin's"),
+])
+def test_a_reel_is_not_bought_for_one_part(
+        tmp_path, no_keys, monkeypatch, sold, pn, note):
+    _, row, _ = _u3(tmp_path, monkeypatch, [_packed(*s) for s in sold])
+    assert row["Digi-Key Part Number"] == pn
+    assert note in row["Notes"]
+
+
+def test_a_weaker_part_never_replaces_our_own_reel(
+        tmp_path, no_keys, monkeypatch):
+    weak = _packed("LF-ND", "Littelfuse", 1, 0.48)
+    weak["Parameters"].append({"ParameterText": "Power - Peak Pulse",
+                               "ValueText": "150W"})
+    _, row, _ = _u3(tmp_path, monkeypatch,
+                    [_packed("OWN-ND", "UMW", 5000, 0.16), weak],
+                    attributes=[{"name": "Peak Pulse Power Dissipation (Ppp)",
+                                 "value": "400W"}])
+    assert row["Digi-Key Part Number"] == "OWN-ND"
+    assert "MINIMUM ORDER 5000" in row["Notes"]
+
+
 IPP = "Current - Peak Pulse (10/1000\u00b5s)"
 VC = "Voltage - Clamping (Max) @ Ipp"
 OUR_7A = {"Peak Pulse Current (Ipp)": "7A@10/1000us"}
