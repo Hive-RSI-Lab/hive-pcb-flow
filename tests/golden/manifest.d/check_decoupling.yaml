@@ -10,3 +10,13 @@ mutants:
     expect:
       kind: filter_cap_past_pin
       ref: C97
+  cap-ground-long-way:
+    board: usbbuck4
+    script: mutations/cap_ground_long_way.py
+    check: check_decoupling
+    defect: >-
+      C96's ground pad reaches its via through 8.5 mm of 0.2 mm track; the via
+      is 2.5 mm off in a straight line and the rail side is fine
+    expect:
+      kind: gnd_stub_long
+      ref: C96

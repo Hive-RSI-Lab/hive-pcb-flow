@@ -26,26 +26,26 @@ def _u(k):
     return f"aaaa0097-dead-beef-0097-{k:012d}"
 
 
-def _prop(name, value, k):
+def _prop(name, value, k, uid):
     return (f'\t\t(property "{name}" "{value}"\n\t\t\t(at 0 0 0)\n'
             f'\t\t\t(layer "F.Fab")\n\t\t\t(hide yes)\n'
-            f'\t\t\t(uuid "{_u(k)}")\n\t\t)\n')
+            f'\t\t\t(uuid "{uid(k)}")\n\t\t)\n')
 
 
-def footprints():
+def footprints(table=PARTS, uid=_u):
     out = []
-    for i, (ref, (x, value, pads)) in enumerate(PARTS.items(), 1):
+    for i, (ref, (x, value, pads)) in enumerate(table.items(), 1):
         k = i * 100
         out.append(
             f'\t(footprint "t:{ref}"\n\t\t(layer "F.Cu")\n'
-            f'\t\t(uuid "{_u(k)}")\n\t\t(at {x} 141)\n'
-            + _prop("Reference", ref, k + 1) + _prop("Value", value, k + 2)
-            + mutlib.footprint_fields(_u(k + 90)[:35])
+            f'\t\t(uuid "{uid(k)}")\n\t\t(at {x} 141)\n'
+            + _prop("Reference", ref, k + 1, uid) + _prop("Value", value, k + 2, uid)
+            + mutlib.footprint_fields(uid(k + 90)[:35])
             + "".join(
                 f'\t\t(pad "{num}" smd rect\n\t\t\t(at 0 {y - 141})\n'
                 '\t\t\t(size 0.5 0.5)\n'
                 '\t\t\t(layers "F.Cu" "F.Mask" "F.Paste")\n'
-                f'\t\t\t(net "{net}")\n\t\t\t(uuid "{_u(k + 10 + j)}")\n\t\t)\n'
+                f'\t\t\t(net "{net}")\n\t\t\t(uuid "{uid(k + 10 + j)}")\n\t\t)\n'
                 for j, (num, y, net) in enumerate(pads))
             + '\t)\n')
     return "".join(out)

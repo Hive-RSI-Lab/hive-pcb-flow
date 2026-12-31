@@ -82,6 +82,15 @@ Per association:
    when the inductor's far side is a switch node or ground (a converter's own
    inductor), and when the three pads share no one piece of copper on a layer.
 
+ - Ground stub (kind=gnd_stub_long, a warning): the cap's ground pad is over
+   GND_STUB_WARN_MM from any ground via, or a via is near but the copper to it
+   goes a long way round (a 0.2 mm track 14 mm long, its via 4 mm off in plan;
+   #layout-test cap_loop). The second is the shortest line over the pad's own
+   layer (copperpath.nearest_mm) to a ground via, a plated ground pin or the
+   IC's own ground pad, looked for up to GND_LEG_REACH_MM. It stays out of the
+   loop estimate: most of such a line is pour on most boards, far less
+   inductive per mm than NH_PER_MM.
+
 CLI: --pcb board.kicad_pcb --metadata decoupling.json [--out report.json]
      exit 0/1/2 per SPEC section 6.
 """
@@ -109,6 +118,7 @@ SCRIPT = "check_decoupling"
 NH_PER_MM = 0.7        # trace inductance heuristic (kicad-happy DC-003)
 NH_PER_VIA = 1.0       # spec: via ~1 nH
 GND_STUB_WARN_MM = 5.0 # cap ground pad this far from any ground via -> warning
+GND_LEG_REACH_MM = 25.0  # past this the copper to a via is just "over 25 mm"
 DETOUR_RATIO = 2.0     # ground copper / plan distance that counts as a detour
 PAST_SHARE = 1 / 3     # filter cap: less of its branch than this before the pin
 PAST_MIN_MM = 2.0      # and more than this past it (~1.4 nH, a ceramic's own ESL)
@@ -186,6 +196,27 @@ def nearest_via_mm(bg: geom.BoardGeom, net: str, center) -> float | None:
     ds = [math.hypot(v.at[0] - center[0], v.at[1] - center[1])
           for v in bg.vias_of(net)]
     return min(ds) if ds else None
+
+
+def ground_leg(bg: geom.BoardGeom, gnd: str, pads, ic: str) -> float | None:
+    """mm of copper from the cap's ground pad to where the return can leave its
+    layer or reach the IC: a ground via, a plated ground pin or the IC's own
+    ground pad. The best of the cap's ground pads. All of it is on the pad's
+    own layer, since a change of layer takes a via. None when nothing on that
+    layer is joined to the pad."""
+    legs = []
+    for pad in pads:
+        if len(pad.layers) > 1:
+            return 0.0
+        for layer in pad.layers:
+            ends = [v.at for v in bg.vias_of(gnd) if v.spans(layer)]
+            ends += [p.copper_center for p in bg.pads_of(net=gnd)
+                     if p.ref != pad.ref and layer in p.layers
+                     and (p.ref == ic or len(p.layers) > 1)]
+            legs.append(copperpath.nearest_mm(bg.net_copper(gnd, layer),
+                                              pad.copper_center, ends,
+                                              GND_LEG_REACH_MM))
+    return min((x for x in legs if x is not None), default=None)
 
 
 def sev_for(value: float, warn: float, error: float) -> str | None:
@@ -484,11 +515,25 @@ def check_association(bg: geom.BoardGeom, a: dict, reg_groups: dict | None = Non
             **{**common, "kind": "decoupler_ground_copper",
                "copper_mm": checklib.rnd(ground[0]),
                "plan_mm": checklib.rnd(ground[2]), "limit_mm": gnd_limit}))
+    # a net without a single via has its return on this layer by design
+    leg_copper = (ground_leg(bg, gnd, gnd_pads, ic)
+                  if nearest_via_mm(bg, gnd, (0, 0)) is not None else None)
+    stub = None
     if gnd_pads and gnd_leg > GND_STUB_WARN_MM:
+        stub = (f"{cap} ground pad is {gnd_leg:.1f} mm from the "
+                f"nearest {gnd} via (> {GND_STUB_WARN_MM} mm return stub)")
+    elif leg_copper is not None and leg_copper > GND_STUB_WARN_MM:
+        far = (f"over {GND_LEG_REACH_MM:g}" if leg_copper == math.inf
+               else f"{leg_copper:.1f}")
+        stub = (f"{cap}'s ground pad runs through {far} mm of {gnd} copper "
+                f"before it meets a via, a plated pin or {ic}'s ground pad "
+                f"(limit {GND_STUB_WARN_MM} mm), though a {gnd} via is "
+                f"{gnd_leg:.1f} mm away in a straight line. Fix: a {gnd} via "
+                f"beside the pad")
+    if stub:
         violations.append(violation(
             SCRIPT, "warning", gnd_pads[0].center, gnd_pads[0].layers[0],
-            gnd, [cap], f"{cap} ground pad is {gnd_leg:.1f} mm from the "
-            f"nearest {gnd} via (> {GND_STUB_WARN_MM} mm return stub)",
+            gnd, [cap], stub,
             SCRIPT, **{**common, "kind": "gnd_stub_long"}))
 
     facts = {"cap": cap, "pin": f"{ic}.{pin}", "rail": rail, "class": cls,
@@ -497,6 +542,8 @@ def check_association(bg: geom.BoardGeom, a: dict, reg_groups: dict | None = Non
              "copper_mm": None if copper_mm is None else checklib.rnd(copper_mm),
              "gnd_copper_mm": checklib.rnd(ground[0]) if ground else None,
              "gnd_leg_mm": checklib.rnd(gnd_leg),
+             "gnd_leg_copper_mm": (None if leg_copper in (None, math.inf)
+                                   else checklib.rnd(leg_copper)),
              "vias_in_loop": rail_vias + 1,
              "loop_nh": checklib.rnd(loop_nh)}
     if copper is None and paths is not None and joined:

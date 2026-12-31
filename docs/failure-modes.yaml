@@ -1038,7 +1038,7 @@ modes:
   category: PI
   mode: Decoupling cap with long GND stub
   shows: HF bypass lost
-  catch: stub <= 5 mm to GND via
+  catch: stub <= 5 mm to GND via, in a straight line and along the copper
   coverage:
     script: check_decoupling
     rule: gnd_stub_long

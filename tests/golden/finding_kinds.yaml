@@ -126,7 +126,6 @@ check_decoupling:
     - decoupler_copper
     - decoupler_ground_copper
     - decoupler_loop
-    - gnd_stub_long
     - metadata_mismatch
     - reg_input_hot_loop
     - reg_input_no_hf
