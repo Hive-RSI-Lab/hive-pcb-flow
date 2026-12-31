@@ -185,6 +185,11 @@ class Board:
         return [c["value"], c.get("mpn", ""),
                 (self.parts.get(ref) or {}).get("mpn", "")]
 
+    def lcsc(self, ref: str) -> str:
+        """The part's LCSC code, from the netlist or parts.json."""
+        return self.comps[ref].get("lcsc") or \
+            (self.parts.get(ref) or {}).get("lcsc") or ""
+
     def pin_net(self, c: dict, rx) -> str | None:
         for p in c["pins"].values():
             if any(rx.match(f) for f in p["fn"]):
@@ -1050,6 +1055,15 @@ BIDIR_WORDS = re.compile(r"\bbi-?dir", re.I)      # "bidirectional", "Bi-Dir"
 BIDIR_ATTR = re.compile(r"^bi(?:-?dir|\b)", re.I)   # "Bi", not "Bipolar"
 
 
+def _clamp_row(rows: list[dict], texts, lcsc: str = "") -> dict | None:
+    """esd_clamps.yaml's row for a part, as check_esd takes it: a row for its
+    own LCSC code first, else a maker row; never another code's row."""
+    hit = [r for r in rows
+           if any(t and re.search(r["match"], t, re.I) for t in texts)]
+    return next((r for r in hit if lcsc and r.get("lcsc") == lcsc),
+                next((r for r in hit if not r.get("lcsc")), None))
+
+
 def _bidir(texts, bom: dict | None = None, erow: dict | None = None) -> bool:
     """Bidirectional from the part number, the ESD table's polarity, or the
     parts row's own Polarity / Type / Direction or description. Part-number
@@ -1146,9 +1160,11 @@ def find_protect(bd: Board, skipped: list) -> list[dict]:
     table = surgelib.load_clamp_table()
     esd_rows = _rows("esd_clamps.yaml", "parts")
     found = []
+    single: set = set()  # two-pin clamps: judged here, never as an array
     for e in bd.model["elems"]:
         if e["kind"] != "D" or e.get("type") not in ("tvs", "zener"):
             continue
+        single.add(e["ref"])
         if e["a"] in bd.gnd:
             line = e["k"]
         elif e["k"] in bd.gnd:
@@ -1156,7 +1172,8 @@ def find_protect(bd: Board, skipped: list) -> list[dict]:
         else:
             continue
         texts = bd.texts(e["ref"])
-        bidir = _bidir(texts, bd.parts.get(e["ref"]), _row(esd_rows, *texts))
+        bidir = _bidir(texts, bd.parts.get(e["ref"]),
+                       _clamp_row(esd_rows, texts, bd.lcsc(e["ref"])))
         if not bidir and line == e["a"]:
             v = bd.volts(line)
             # both pins named: with one name the other is guessed by KiCad's
@@ -1187,14 +1204,15 @@ def find_protect(bd: Board, skipped: list) -> list[dict]:
                                        "orientation (or that it is "
                                        "bidirectional)"})
             continue
-        cl = surgelib.find_clamp(texts, table, None)
+        cl = surgelib.find_clamp(texts, table, None, bd.lcsc(e["ref"]))
         if cl is None:
             skipped.append({"kind": "protect", "ref": e["ref"],
                             "why": f"{bd.mpn(e['ref'])}: no clamp ratings "
                                    "(surge_clamps.yaml or the family rule)"})
             continue
         c = {"ref": e["ref"], "nodes": [line, "0"], "vbr": cl["vbr"],
-             "vc": cl["vc"], "bidir": bidir, **_package(bd, e["ref"])}
+             "vc": cl["vc"], "bidir": bidir, **_package(bd, e["ref"]),
+             **cl.get("curve", {})}
         # the family rule's vc belongs to its 10/1000 us current; paired with
         # the scaled 8/20 one it halves the dynamic resistance
         c.update({"ipp": cl["ipp_1000_a"], "ipp_wave": "10/1000"}
@@ -1207,11 +1225,11 @@ def find_protect(bd: Board, skipped: list) -> list[dict]:
     for ref in sorted(bd.comps, key=sb._natural):
         comp = bd.comps[ref]
         texts = bd.texts(ref)
-        if comp["kind"] not in ("U", "IC", "D") or \
+        if ref in single or comp["kind"] not in ("U", "IC", "D") or \
                 not any(ESD_ARRAY.search(t or "") for t in texts):
             continue
-        cl = surgelib.find_clamp(texts, table, None)
-        erow = _row(esd_rows, *texts)
+        cl = surgelib.find_clamp(texts, table, None, bd.lcsc(ref))
+        erow = _clamp_row(esd_rows, texts, bd.lcsc(ref))
         if cl is None:
             skipped.append({"kind": "protect", "ref": ref,
                             "why": f"{bd.mpn(ref)}: ESD array with no "
@@ -1228,7 +1246,7 @@ def find_protect(bd: Board, skipped: list) -> list[dict]:
                  "ipp": cl["ipp_a"], "ipp_wave": "8/20", "bidir": False,
                  "kind": "array",
                  "rail": rail["node"] if rail else None,
-                 **_package(bd, ref)}
+                 **_package(bd, ref), **cl.get("curve", {})}
             if rail:
                 c["v_work"] = rail["v"]
             if cl.get("vrwm"):

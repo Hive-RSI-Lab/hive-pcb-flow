@@ -1189,6 +1189,89 @@ def _usblc6_board(tmp_path, vbus: str, extra: list = (), u1=None,
     return out, skipped
 
 
+def _clamp_board(tmp_path, lcsc: str, rows: list, monkeypatch) -> list:
+    """D1 (two pins, both ways) on /SIG and U2 (a USB array) on /DM, both
+    with this LCSC code, against these surge_clamps.yaml rows."""
+    table = [{**r, "_m": re.compile(r["match"], re.I)} for r in rows]
+    monkeypatch.setattr(sim_blocks.surgelib, "load_clamp_table",
+                        lambda *_a: table)
+    b = [
+        ("D1", "PESD5V0S1BA", "D_SOD-323", {
+            "1": ("/SIG", "K"), "2": ("GND", "A")}),
+        ("U2", "USBLC6-2SC6", "SOT-23-6", {
+            "1": ("/DM", "I/O1"), "2": ("GND", "GND"),
+            "5": ("+5V", "VBUS")}),
+        ("U1", "CH340B", "SOIC-16", {
+            "5": ("/SIG", "RXD"), "6": ("/DM", "UD-"), "16": ("+5V", "VCC"),
+            "1": ("GND", "GND")}),
+    ]
+    tmp_path.mkdir(exist_ok=True)
+    net = write_net(tmp_path / "t.net", b)
+    board = sim_blocks.sb.load_board(net)
+    (tmp_path / "parts.json").write_text(json.dumps({"parts": [
+        {"refdes": ["D1", "U2"], "lcsc": lcsc}]}), encoding="utf-8")
+    parts = sim_blocks.sb.load_parts(tmp_path, board, [])
+    rails = sim_blocks.sb.resolve_rails(board, parts, None, None, {})
+    out = sim_blocks.find_protect(
+        sim_blocks.Board(board, parts, None, rails), [])
+    return [c for o in out for c in o["p"]["clamps"]], out
+
+
+def test_a_board_s_clamp_reaches_the_block_with_its_pulse_curve(
+        tmp_path, monkeypatch):
+    """A row's curve arrives on both kinds of clamp, once per line, and the
+    block's ESD run is on it; a row without one leaves the clamp as it was."""
+    from eng.sim.blocks import protect
+    base = {"vrwm": 5.0, "vbr": 6.0, "vc": 15, "ipp_a": 6, "verified": True}
+    curve = [{**base, "match": "PESD5V0S1BA", "tlp": [9.0, 11.0]},
+             {**base, "match": "USBLC6-2", "tlp_v16": 14.0, "r_dyn": 0.4}]
+    cl, out = _clamp_board(tmp_path / "a", "C1", curve, monkeypatch)
+    assert [(c["nodes"][0], c.get("kind")) for c in cl] == \
+        [("/SIG", None), ("/DM", "array")]
+    assert cl[0]["tlp"] == [9.0, 11.0] and cl[0]["bidir"]
+    assert (cl[1]["tlp_v16"], cl[1]["r_dyn"]) == (14.0, 0.4)
+    cl0, out0 = _clamp_board(
+        tmp_path / "b", "C1", [{k: v for k, v in r.items() if k not in (
+            "tlp", "tlp_v16", "r_dyn")} for r in curve], monkeypatch)
+    assert not any(k in c for c in cl0 for k in ("tlp", "tlp_v16", "r_dyn"))
+    for c, o, o0, want in zip(cl, out, out0, ((9.0, 11.0), (10.8, 14.0))):
+        assert protect.esd_tlp.points(c) == pytest.approx(want)
+        assert protect.bench(o["p"]) != protect.bench(o0["p"])
+
+
+def test_a_clamp_s_own_lcsc_row_goes_first_and_another_s_is_never_used(
+        tmp_path, monkeypatch):
+    base = {"vrwm": 5.0, "ipp_a": 6, "vc": 15, "match": "PESD5V0S1BA"}
+    rows = [{**base, "vbr": 6.0}, {**base, "vbr": 7.0, "lcsc": "C2"},
+            {**base, "vbr": 8.0, "lcsc": "C1"}]
+
+    def vbr(name, code, use):
+        cl, _ = _clamp_board(tmp_path / name, code, use, monkeypatch)
+        return [c["vbr"] for c in cl]
+    assert vbr("a", "C1", rows) == [8.0]
+    assert vbr("b", "C3", rows) == [6.0]
+    assert vbr("c", "C3", rows[1:]) == []
+
+
+def test_our_boards_clamps_have_their_own_sheet_s_ratings():
+    """Volts and amps from each maker's sheet, by LCSC code."""
+    table = sim_blocks.surgelib.load_clamp_table()
+    for name, code, vc, amps in (
+            ("PESD5V0S1BA-ES", "C5180216", 12, 12),
+            ("PESD3V3L1BA", "C2687129", 24, 20),
+            ("TPD4E1U06DBVR", "C19829453", 14, 3),
+            ("USBLC6-2SC6", "C2687116", 15, 6),
+            ("USBLC6-2SC6", "C7519", 17, 5)):
+        cl = sim_blocks.surgelib.find_clamp([name], table, None, code)
+        assert (cl["vc"], cl["ipp_a"]) == (vc, amps), name
+    # its sheet gives no clamping voltage; the other's breaks down and
+    # clamps at the same 7 V
+    for name, code in (("PESD5V0U2BT", "C2905622"),
+                       ("PESD5V0S1BA", "C2827694")):
+        assert sim_blocks.surgelib.find_clamp([name], table, None,
+                                              code) is None
+
+
 def test_an_esd_array_steers_into_its_rail_and_its_caps(tmp_path):
     """U2's VBUS pin on +5V: each I/O line is a block whose clamp is the
     array, with +5V and its 10.1 uF as the rail it pumps. U1's VCC is on

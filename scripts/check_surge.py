@@ -157,6 +157,13 @@ def _texts(fp: dict, part: dict | None) -> list[str]:
     return [t for t in ((part or {}).get("mpn"), fp.get("value")) if t]
 
 
+def _lcsc(fp: dict, part: dict | None) -> str:
+    """The part's LCSC code, from the footprint or parts.json."""
+    props = fp.get("props") or {}
+    return str(props.get("LCSC") or props.get("LCSC Part")
+               or (part or {}).get("lcsc") or "").strip()
+
+
 def load_parts(parts_dir: Path | None) -> dict:
     """ref -> parts.json entry."""
     pj = parts_dir / "parts.json" if parts_dir else None
@@ -865,7 +872,8 @@ def check(pcb: Path, constraints: dict | None = None,
     def ratings(ref):
         if ref not in models:
             models[ref] = surgelib.find_clamp(
-                _texts(fps[ref], parts.get(ref)), table, overrides.get(ref))
+                _texts(fps[ref], parts.get(ref)), table, overrides.get(ref),
+                _lcsc(fps[ref], parts.get(ref)))
         return models[ref]
 
     ctx = {"bg": bg, "ports": ports, "clamps": clamps, "parts": parts,
