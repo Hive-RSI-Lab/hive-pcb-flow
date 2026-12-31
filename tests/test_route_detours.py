@@ -249,6 +249,17 @@ def test_the_zones_are_filled_again_before_a_verdict(tmp_path, monkeypatch):
     assert calls == [True, False, True, False]
 
 
+def test_a_plane_with_track_on_it_is_named(tmp_path):
+    pcb = _board(tmp_path, _seg(4, 4, 14, 4, 0.2, "In1.Cu", "SIG"))
+    pcb.write_text(pcb.read_text(encoding="utf-8").replace(
+        '(2 "B.Cu" signal)',
+        '(4 "In1.Cu" power) (6 "In2.Cu" power) (2 "B.Cu" signal)'),
+        encoding="utf-8")
+    bg = geom.BoardGeom.from_file(pcb)
+    assert rd.tracked_planes(bg, "auto") == {"In1.Cu": 10.0}
+    assert rd.tracked_planes(bg, ",".join(bg.copper_layers)) == {}
+
+
 @needs_cc
 def test_a_dry_run_leaves_the_board(tmp_path, monkeypatch):
     pcb = _blocked(tmp_path)
