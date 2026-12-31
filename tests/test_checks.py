@@ -608,6 +608,71 @@ def test_decoupling_ground_walk_finds_a_split_ground_net(tmp_path_factory):
     assert v["net"] == "GND_D1"
 
 
+def _ground_stub(tmp_path_factory, name, cap_x, tracks):
+    """C9 with no via beside it: `tracks` lead its ground pad to one."""
+    body = DECAP_BODY.format(cx=cap_x, p1x=cap_x - 0.4, gvx=cap_x + 1.0)
+    via = next(ln for ln in body.splitlines(True) if "(via " in ln)
+    segs = "".join(
+        f'  (segment (start {a}) (end {b}) (width 0.2) (layer "F.Cu") (net "GND"))\n'
+        for a, b in tracks)
+    return _board(tmp_path_factory, name, body.replace(via, segs + via.replace(
+        f"(at {cap_x + 1.0} 5)", "(at 12 5)")))
+
+
+LONG_WAY = [("8.4 5", "8.4 1"), ("8.4 1", "12 1"), ("12 1", "12 5")]
+
+
+def test_decoupling_ground_pad_far_from_its_via_along_the_copper(
+        tmp_path_factory):
+    """#layout-test cap_loop: a via 3.6 mm off in plan, 11.6 mm of track away."""
+    bg = _ground_stub(tmp_path_factory, "gndstub", 8.0, LONG_WAY)
+    vs, facts = check_decoupling.check_association(bg, dict(META), None, {})
+    v = next(v for v in vs if v["kind"] == "gnd_stub_long")
+    assert v["severity"] == "warning" and v["refs"][0] == "C9"
+    assert "beside the pad" in v["msg"] and "3.6 mm away" in v["msg"]
+    assert facts["gnd_leg_copper_mm"] == pytest.approx(11.6, abs=0.6)
+    # the loop estimate keeps the plan distance: 0.7 nH/mm is a track's figure
+    assert facts["gnd_leg_mm"] == pytest.approx(3.6)
+    # straight to the same via: nothing to say
+    bg = _ground_stub(tmp_path_factory, "gndstubok", 8.0, [("8.4 5", "12 5")])
+    vs, facts = check_decoupling.check_association(bg, dict(META), None, {})
+    assert not [v for v in vs if v["kind"] == "gnd_stub_long"]
+    assert facts["gnd_leg_copper_mm"] == pytest.approx(3.6)
+    # home-fab adapter C102: a one-layer ground net has no via to be far from
+    body = DECAP_BODY.format(cx=8.0, p1x=7.6, gvx=9.0)
+    via = next(ln for ln in body.splitlines(True) if "(via " in ln)
+    ends = '  (footprint "t:J" (at 8.4 9)\n    (layer "F.Cu")\n' \
+        '    (property "Reference" "J1" (at 0 0 0))\n' \
+        '    (pad "1" thru_hole circle (at 0 0) (size 1.6 1.6) (drill 1)' \
+        ' (layers "*.Cu") (net "GND")))\n' \
+        '  (segment (start 8.4 5) (end 14 5) (width 0.2) (layer "F.Cu") (net "GND"))\n' \
+        '  (segment (start 14 5) (end 14 9) (width 0.2) (layer "F.Cu") (net "GND"))\n' \
+        '  (segment (start 14 9) (end 8.4 9) (width 0.2) (layer "F.Cu") (net "GND"))\n'
+    bg = _board(tmp_path_factory, "novia", body.replace(via, ends))
+    vs, facts = check_decoupling.check_association(bg, dict(META), None, {})
+    assert not [v for v in vs if v["kind"] == "gnd_stub_long"]
+    assert facts["gnd_leg_copper_mm"] is None
+
+
+def test_nearest_mm_follows_copper_and_joins_a_pour_partway():
+    from shapely.geometry import LineString, box
+    from shapely.ops import unary_union
+    near = copperpath.nearest_mm
+    track = LineString([(0, 0), (10, 0)]).buffer(0.1)
+    # a pour crosses the track at x 2..3 and holds a via at (2.5, 2)
+    copper = unary_union([track, box(2, -1, 3, 3)])
+    assert near(copper, (0, 0), [(10, 0), (2.5, 2)], 25) == pytest.approx(
+        math.hypot(2, 0.1) + math.hypot(0.5, 1.9), abs=0.06)
+    # a slot in the pour: the straight line leaves copper, so it goes round
+    slab = box(-5, -10, 15, 5).difference(box(4, -8, 5, 5))
+    got = near(slab, (0, 0), [(8, 0)], 60)
+    assert got == pytest.approx(math.hypot(4, 8) + 1 + math.hypot(3, 8), abs=0.15)
+    assert near(slab, (0, 0), [(8, 0)], 10) == math.inf    # past its reach
+    # other copper, or a start that is off the copper
+    assert near(track, (0, 0), [(5, 5)], 25) is None
+    assert near(track, (0, 5), [(5, 0)], 25) is None
+
+
 POUR = """  (zone (net "VDD") (layer "B.Cu")
     (polygon (pts (xy 0 0) (xy 20 0) (xy 20 10) (xy 0 10)))
 {fills})

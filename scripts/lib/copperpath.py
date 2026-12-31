@@ -242,3 +242,39 @@ def geodesic_mm(copper, a, b) -> float | None:
                 best[v] = nd
                 heapq.heappush(heap, (nd + math.dist(xy, b), nd, v))
     return None
+
+
+def nearest_mm(copper, a, ends, reach: float) -> float | None:
+    """The shortest line from `a` to any of the points `ends` that stays on
+    `copper`: math.inf when it is over `reach`, None when the piece `a` is on
+    holds none of them. It looks in a disc round `a` and widens it: a line no
+    longer than the disc's radius can't leave it, so what it finds there is
+    the shortest there is."""
+    pa = Point(a)
+    piece = next((g for g in getattr(copper, "geoms", [copper])
+                  if g.covers(pa)), None)
+    if piece is None:
+        return None
+    near = prep(piece)
+    ends = sorted((math.dist(a, e), tuple(e)) for e in ends
+                  if near.covers(Point(e)))
+    if not ends:
+        return None
+    r = min(reach, 6.0)
+    while True:
+        part = piece.intersection(pa.buffer(r))
+        inside = prep(part)
+        # a straight line that stays on copper settles all the ends beyond it
+        best = next((d for d, e in ends if d <= r
+                     and inside.covers(LineString([a, e]))), None)
+        for d, e in ends:
+            if d > r or (best is not None and d >= best):
+                break
+            mm = geodesic_mm(part, a, e)
+            if mm is not None and (best is None or mm < best):
+                best = mm
+        if best is not None and best <= r:
+            return best
+        if r >= reach:
+            return math.inf
+        r = min(2 * r, reach)

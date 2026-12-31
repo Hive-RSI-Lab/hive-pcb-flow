@@ -1257,6 +1257,13 @@ the pin-to-capacitor length or more, or when the capacitor is within 2 mm of
 that branch. Both numbers are ours, not a datasheet's. Planted fault
 `filter-cap-past-pin`.
 
+Its `gnd_stub_long` (a warning) wants a ground via, a plated ground pin or the
+chip's own ground pad within 5 mm of the capacitor's ground pad. It measures
+the straight line to the nearest via and the shortest way over the copper of
+the pad's own layer, so a via 2 mm off behind a gap in the pour doesn't pass.
+A ground net with no via at all is left alone. The 5 mm is ours. Planted fault
+`cap-ground-long-way`.
+
 Kind `pin_cap_return` (a warning) is about where a driver's supply capacitor
 returns to. An LM3409's VCC capacitor goes to VIN, but with a FET of more than
 30 nC of gate charge it goes to CSN, or the gate current trips the peak
