@@ -7,8 +7,10 @@ which never moves another net, finds the same long way back. Here the net and
 the tracks in its short way are searched together (route_spot's negotiated
 congestion), so the neighbours shift and the net goes through.
 
-For each net check_detours reports, worst first, a strip and then boxes. The
-strip is for a crowd with no room to lay a whole track again:
+For each net check_detours reports, worst first, the net alone and strips, and
+then boxes. Alone: the whole net is laid again and nothing else moves. The
+strip is for a crowd that has to make way, with no room to lay whole tracks
+again:
 
   a. Find the net's way as if every track that may move would yield, at each
      price of PUSH for one it crosses. If the net is no better even then, the
@@ -17,6 +19,11 @@ strip is for a crowd with no room to lay a whole track again:
      pieces inside move; it grows where the search is stuck.
   c. A neighbour that still can't be laid, or comes out a finding, is a wall
      and the way is looked for again, up to FREEZES times.
+
+A net still an error after that gets both once more with an inner `power` layer
+opened, when that layer carries track already and the constraints' `planes`
+list doesn't name it. Such a try is kept only when check_return_path finds
+nothing new or worse either.
 
 The boxes come after every net has had its strips:
 
@@ -72,6 +79,7 @@ sys.path.insert(0, str(SCRIPTS / "lib"))
 
 import check_current  # noqa: E402
 import check_detours  # noqa: E402
+import check_return_path  # noqa: E402
 import checklib  # noqa: E402
 import env  # noqa: E402
 import geom  # noqa: E402
@@ -104,6 +112,8 @@ LATE = "out of time"
 STUB = "leaves track or a via that joins no pads: "
 SHUT = "copper that has to stay shuts its short way"
 THIN = "too little copper for the current: "
+CUTS = "cuts a return path: "
+ALONE, STRIP, BOX = "alone", "strip", "box"     # the kinds of search
 CURRENT_S = 300.0               # for one check_current run (its own cap is 600)
 HOLDS = 3                       # searches of one net, more pads held each time
 SPARE = "it has a loop, a stub or a test via (--free-net moves it anyway)"
@@ -182,6 +192,22 @@ def thinner(before: tuple, after: tuple) -> set[str]:
                  n > was.get((net, kind), (0, 0))[0]
                  or share < was[net, kind][1] - .01)}
     return worse | {str(n) for n in set(unread2) - set(unread)}
+
+
+def returns(staged: Path, cons) -> Counter:
+    """check_return_path's findings, {(net, kind): how many}; an error counts
+    twice, so one that got worse shows. DRC says nothing of a plane that a
+    track cuts under another net."""
+    side = staged.with_name("constraints_" + staged.stem + ".json")
+    side.write_text(json.dumps(cons or {}), encoding="utf-8")
+    try:
+        found = check_return_path.run(
+            ["--pcb", str(staged), "--constraints", str(side)])[0]
+    finally:
+        side.unlink(missing_ok=True)
+    return Counter(key for v in found["violations"]
+                   for key in [(str(v.get("net")), str(v.get("kind")))] * (
+                       2 if v.get("severity") == "error" else 1))
 
 
 def spare_mm(bg, net: str) -> float:
@@ -535,15 +561,17 @@ _JOB: tuple = ()                # one net's search, read by the forked workers
 
 
 def _one(spec: tuple) -> dict | str | None:
-    size, mates = spec
+    kind, size, mates = spec
     bg, rules, layers, net, grid, fixed, q, deadline, was, spokes = _JOB
     end = min(deadline, time.monotonic() + TRY_S)
     if time.monotonic() >= deadline:
         got = None
-    elif mates is None:
+    elif kind == STRIP:
         got = squeeze(bg, rules, layers, net, size, grid, fixed, q, end,
                       was, spokes)
     else:
+        if kind == ALONE:
+            fixed = {it.net for it in [*bg._tracks, *bg._vias]} - {net}
         got = attempt(bg, rules, layers, net, size, grid, fixed, q, end, mates,
                       spokes)
     return got or (LATE if time.monotonic() > end else None)
@@ -553,15 +581,16 @@ def tries(bg, rules, layers, net, grid, fixed, q, found, deadline,
           jobs: int = 1, strips: bool = False,
           spokes=()) -> tuple[list[dict], str]:
     """The tries worth a DRC, best first, and why there is none. `strips`:
-    squeeze through, in place of the boxes. `spokes`: as `attempt`."""
+    the net alone and squeezed through, in place of the boxes. `spokes`: as
+    `attempt`."""
     global _JOB
     was = {n: v["severity"] for n, v in found.items()}
     _JOB = (bg, rules, layers, net, grid, fixed, q, deadline, was, spokes)
     others = tuple(n for n in sorted(found) if n != net and n not in fixed)
-    specs = [(m, mates) for m in MARGINS
+    specs = [(BOX, m, mates) for m in MARGINS
              for mates in ((others, ()) if others else ((),))]
     if strips:
-        specs = [(push, None) for push in PUSH]
+        specs = [(ALONE, MARGINS[-1], ()), *((STRIP, p, ()) for p in PUSH)]
     if jobs > 1:
         # not a Pool: its map() waits for ever for a worker the kernel killed
         with ProcessPoolExecutor(
@@ -694,6 +723,16 @@ def tracked_planes(bg, layers: str) -> dict[str, float]:
     return {layer: round(n, 1) for layer, n in mm.items() if n >= 1}
 
 
+def spare_layers(cons, tracked) -> list[str]:
+    """Those of `tracked_planes` a long net may still use: the constraints say
+    which layers are planes, and this isn't one. No list says nothing."""
+    planes = (cons or {}).get("planes")
+    if not isinstance(planes, list):
+        return []
+    named = {p.get("layer") for p in planes if isinstance(p, dict)}
+    return [layer for layer in tracked if layer not in named]
+
+
 def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
            classes, keep, free, t0: float, seconds: float, parity: bool,
            refill: bool, layers: str, jobs: int, log) -> dict:
@@ -706,7 +745,10 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
     spare = {n for n in q if n not in free and spare_mm(bg, n) > SPARE_MM}
     from part_repair import layer_names, starved_pads  # as route_improve
     backup = staged.with_name("predetour_" + staged.name)
-    if off := tracked_planes(bg, layers):
+    off = tracked_planes(bg, layers)
+    extra = spare_layers(cons, off) if layers in ("", "auto") else []
+    legs: Counter | None = None     # `returns` of the board as it is
+    if off := {k: mm for k, mm in off.items() if k not in extra}:
         facts["layers_left_out"] = off
         log("not routed on, though tracked: " + ", ".join(
             f"{layer} ({n:g} mm)" for layer, n in off.items())
@@ -715,9 +757,10 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
     closed: set[tuple] = set()
     held: set[tuple] = set()    # (ref, pad, layer) a try left short of spokes
 
-    def judge(net: str, t: dict, row: dict) -> str | None:
+    def judge(net: str, t: dict, row: dict, opened: bool) -> str | None:
         """Read a try on the staged board. None: it is kept."""
-        nonlocal bg, q, now, amps
+        nonlocal bg, q, now, amps, legs
+        legs2 = None
         try:
             route_edit.apply_ops(staged, t["ops"])
             bg2, q2, after = read()
@@ -737,6 +780,10 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
                 reason = STUB + ", ".join(ends)
             held.update(p[:3] for p in starved_pads(
                 now["drc"], after["drc"], layer_names(bg2)) if p[2])
+            if reason is None and opened:
+                legs2 = returns(staged, cons)
+                if new := sorted(f"{kind} on {n}" for n, kind in legs2 - legs):
+                    reason = CUTS + ", ".join(new)
             if reason is None:          # the slow check only for a keeper
                 amps = amps or first()
                 facts["current_not_judged"] = amps[1]
@@ -747,7 +794,10 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
         except CheckError as exc:
             reason = f"edit refused: {str(exc)[:200]}"
         if reason is None:
-            bg, q, now, amps = bg2, q2, after, amps2
+            bg, q, now, amps, legs = bg2, q2, after, amps2, legs2
+            if opened and (used := sorted({o["layer"] for o in t["ops"]
+                               if o["op"] == "add_track"} & set(extra))):
+                row["opened"] = used
             row.update(after_mm=q[net]["length_mm"], margin_mm=t["margin"],
                        moved=sorted(n for n in t["grades"] if n != net))
             facts["cleared"].append(row)
@@ -756,27 +806,32 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
             return None
         return reason
 
-    def clear(net: str, grid: float, strips: bool) -> bool:
+    def clear(net: str, strips: bool, grid: float, opened: bool) -> bool:
+        nonlocal legs
         old = now["found"][net]
         row = {"net": net, "before_mm": old["length_mm"],
                "ideal_mm": old["ideal_mm"]}
         rules = rf.board_rules(staged, bg, min_width=0.127, margin=0.01)
         on = rf.routable_layers(bg, layers)
+        if opened:
+            on = [x for x in bg.copper_layers if x in on or x in extra]
         fixed = fixed_nets(staged, bg, rules, q, classes, keep, on, spare)
         if net in fixed:
             left[net] = {**row, "reason": f"it stays: {fixed[net]}"}
             return False
         try:
-            if (net, grid) not in closed and shut(
+            if (net, grid, opened) not in closed and shut(
                     bg, rules, on, net, grid, fixed, q):
-                closed.add((net, grid))
+                closed.add((net, grid, opened))
                 log(f"{net}: {SHUT} at a {grid:g} mm grid")
         except (CheckError, OSError, MemoryError,
                 subprocess.SubprocessError):
             pass                            # the tries below say why
-        if (net, grid) in closed:
+        if (net, grid, opened) in closed:
             left.setdefault(net, {**row, "reason": SHUT})
             return False
+        if opened and legs is None:
+            legs = returns(staged, cons)
         shutil.copy2(staged, backup)
         said = None
         for _ in range(HOLDS):
@@ -791,7 +846,7 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
                 # board is as it was, and route_improve's rounds still can
                 found, reason = [], f"{type(exc).__name__}: {exc}"[:200]
             for t in found:
-                reason = said = judge(net, t, row)
+                reason = said = judge(net, t, row, opened)
                 if reason is None:
                     return True
                 shutil.copy2(backup, staged)
@@ -811,18 +866,23 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
 
     # The strips are quick, so every net gets them before a box is searched. A
     # net that found no way is tried again once another one has moved.
-    ways = [(s, g) for s in (True, False) for g in GRIDS]
+    # The boxes come last: on a crowded board they take all the time there is.
+    ways = [(True, g, False) for g in GRIDS]
+    ways += [(True, g, True) for g in GRIDS if extra]
+    ways += [(False, g, False) for g in GRIDS]
     seen: dict[tuple, int] = {}
     moved = True
     while moved:
         moved = False
-        for strips, grid in ways:
+        for way in ways:
+            strips, grid, opened = way
             for net in worst_first(now["found"], classes, set(keep)):
                 kept = len(facts["cleared"])
-                if net not in now["found"] or \
-                        seen.get((net, strips, grid)) == kept:
+                if net not in now["found"] or seen.get((net, way)) == kept:
                     continue    # cleared with another, or nothing is new
-                seen[net, strips, grid] = kept
+                if opened and now["found"][net]["severity"] != "error":
+                    continue    # a plane isn't cut for a warning
+                seen[net, way] = kept
                 if time.monotonic() - t0 > seconds:
                     if not left.get(net, {}).get("reason", "").startswith(
                             "it stays"):
@@ -830,10 +890,14 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
                             "net": net, "reason": LATE,
                             "before_mm": now["found"][net]["length_mm"],
                             "ideal_mm": now["found"][net]["ideal_mm"]}
-                elif clear(net, grid, strips):
+                elif clear(net, *way):
                     moved = True
     facts["left"] = [{k: v for k, v in r.items() if k != "judged"}
                      for n, r in left.items() if n in now["found"]]
+    if used := {k for r in facts["cleared"] for k in r.get("opened", ())}:
+        facts["layers_opened"] = {
+            k: round(sum(t.length for t in bg.tracks_of(layer=k)), 1)
+            for k in sorted(used)}
     backup.unlink(missing_ok=True)
     return {**facts, "drc": now["drc"],
             "seconds": round(time.monotonic() - t0, 1)}

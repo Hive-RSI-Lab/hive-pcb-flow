@@ -1358,7 +1358,7 @@ class Grid:
     g: float
     layers: list            # routable layer names, index = k
     blk: list               # per k: bytes, 1 = no track centre here
-    vblk: bytes             # 1 = no via centre here
+    vblk: bytes             # 1 = no through via centre here, whatever its layers
     via: tuple              # (size, drill) the via mask was built for
     cost: list              # per k: list of float step multipliers
     in_a: list              # per k: bytes, cell inside side A's copper
@@ -1891,10 +1891,11 @@ def free_regions(gr: Grid) -> tuple:
             if x and y:
                 parent[find(x)] = find(y)
 
-    through = (cells(gr.vblk) == 0) & np.logical_and.reduce(free)
+    through = cells(gr.vblk) == 0
     if through.any():
-        for k in range(1, K):
-            join(0, k, through)
+        for k in range(K):
+            for k2 in range(k + 1, K):
+                join(k, k2, through)
     for k, moves in enumerate(gr.span_moves or []):
         for k2, _span, mask, clear in moves:
             if k2 > k:
@@ -1997,11 +1998,6 @@ def astar(gr: Grid, target, via_cost: float = 15.0,
         di, dj = abs(c % nx - ti), abs(c // nx - tj)
         return search_weight * (max(di, dj) + (math.sqrt(2) - 1) * min(di, dj))
 
-    def via_ok(c):
-        if gr.vblk[c]:
-            return False
-        return not any(gr.blk[k][c] for k in range(K))
-
     START = -1
     for k in range(K):
         ina, blk = gr.in_a[k], gr.blk[k]
@@ -2012,8 +2008,10 @@ def astar(gr: Grid, target, via_cost: float = 15.0,
                 prev[n] = START
                 heapq.heappush(pq, (h(c), 0.0, n))
     for c in range(N):
-        if gr.a_plane[c] and via_ok(c):
+        if gr.a_plane[c] and not gr.vblk[c]:
             for k in range(K):
+                if gr.blk[k][c]:
+                    continue
                 n = k * N + c
                 if via_cost < dist[n]:
                     dist[n] = via_cost
@@ -2066,9 +2064,9 @@ def astar(gr: Grid, target, via_cost: float = 15.0,
                     dist[n2] = ng
                     prev[n2] = n
                     heapq.heappush(pq, (ng + h(c), ng, n2))
-        if via_ok(c):
+        if not gr.vblk[c]:
             for k2 in range(K):
-                if k2 == k:
+                if k2 == k or gr.blk[k2][c]:
                     continue
                 n2 = k2 * N + c
                 ng = gcost + via_cost

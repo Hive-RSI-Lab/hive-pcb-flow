@@ -141,6 +141,19 @@ def _kid(n, name: str):
     return None
 
 
+def _area_poly(zone):
+    """The area a (zone ...) node draws. KiCad writes the outline as the first
+    (polygon ...) and every cut-out as one more, and a cut-out may reach past
+    the outline (a track's way out of the area)."""
+    rings = [_pts(_kid(p, "pts")) for p in _kids(zone, "polygon")
+             if _kid(p, "pts") is not None]
+    if not rings or len(rings[0]) < 3:
+        return Polygon()
+    area = Polygon(rings[0])
+    holes = [Polygon(r).buffer(0) for r in rings[1:] if len(r) >= 3]
+    return area.buffer(0).difference(unary_union(holes)) if holes else area
+
+
 def _nums(n) -> list[float]:
     """Positional numeric args of a node, e.g. (at 1 2 90) -> [1.0, 2.0, 90.0]."""
     return [float(x) for x in n[1:] if isinstance(x, (int, float))]
@@ -1224,13 +1237,10 @@ class BoardGeom:
 
     def _rule_area(self, zone) -> dict:
         name_node = _kid(zone, "name")
-        poly_node = _kid(zone, "polygon")
-        pts = (_pts(_kid(poly_node, "pts"))
-               if poly_node is not None and _kid(poly_node, "pts") else [])
         return {
             "name": _strs(name_node)[0] if name_node and _strs(name_node) else "",
             "layers": self._zone_layers(zone),
-            "outline": Polygon(pts) if len(pts) >= 3 else Polygon(),
+            "outline": _area_poly(zone),
             # Keepout flags ({"footprints": "not_allowed", ...}); not
             # serialised. A rule area that only scopes a rule has all
             # of them "allowed".

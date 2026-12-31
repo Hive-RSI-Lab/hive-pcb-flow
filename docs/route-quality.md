@@ -62,12 +62,16 @@ with 12 vias and 87 bends.
 ## `route_detours.py`: a long net whose short way is full
 
 route_improve runs this first (`--detour-seconds 0` leaves it out), because its
-rounds never move another net's copper. It has two ways to look, and every net
-check_detours reports gets the first, worst net first, before any gets the
-second.
+rounds never move another net's copper. It has three ways to look. Every net
+check_detours reports gets the first two together, worst net first, before any
+gets the third.
 
-**A strip along the new way.** On a crowded board there is no room to lay whole
-tracks again, so this moves only pieces of them:
+**The net alone.** The whole net is laid again, up to 14 mm outside its pads,
+and nothing else moves. Seconds a net.
+
+**A strip along the new way.** On a crowded board the neighbours have to make
+way, and there is no room to lay whole tracks again, so this moves only pieces
+of them:
 
 1. Find the net's way as if every track that may move would yield, at a price
    for crossing one (four prices, from 0.3 to 15 times the usual). If the net would be no
@@ -116,15 +120,29 @@ tracks again, so this moves only pieces of them:
    to three times. Only that pad's: with every pad's spokes kept, a crowded
    board has no way left.
 
-Strips are tried at a 0.1 mm grid and then at 0.05 mm (the way itself is always
-looked for at 0.1 mm), then boxes the same way,
+The net alone and strips are tried at a 0.1 mm grid and then at 0.05 mm (a
+strip's way is always looked for at 0.1 mm), then boxes the same way,
 and a net that found no way is tried again after another one has moved, while
 there is time.
 
-Both searches stay off an inner layer the board file types `power`. When such a
-layer already carries track, `layers_left_out` names it with its mm: a way may
-be free there. `route_detours --layers F.Cu,In1.Cu,B.Cu` opens it; run
-check_return_path afterwards, since a track cuts the plane it is laid in.
+**An inner `power` layer.** Every search stays off an inner layer the board
+file types `power`. One is opened by itself for a net that is still an error
+after the net alone and strips, before the boxes, when all of these hold:
+
+- the layer carries track already;
+- `constraints.json` has a `planes` list, and no entry in it is on that layer;
+- `--layers` isn't given.
+
+A try with the layer open is kept only when check_return_path has no new or
+worse finding, on top of the readings in step 4. The net's row in `cleared`
+has `opened`, and `layers_opened` gives the mm of track the layer has now. It
+doesn't run check_si, which reads fast nets the constraints don't list: verify
+does, later.
+
+A `power` layer with track that isn't opened is named in `layers_left_out`
+with its mm: a way may be free there. `route_detours --layers
+F.Cu,In1.Cu,B.Cu` opens it; run check_return_path afterwards, since a track
+cuts the plane it is laid in.
 
 `left` gives the reason for each net check_detours still reports: `it stays:
 ...` (its own copper is on the list in step 1), `no box found a short way`,

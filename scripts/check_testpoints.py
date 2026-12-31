@@ -188,19 +188,18 @@ def _keepout_areas(fp, fx, fy, fa) -> list[dict]:
     out = []
     for z in _kids(fp, "zone"):
         ko = _kid(z, "keepout")
-        poly = _kid(z, "polygon")
-        if ko is None or poly is None:
+        if ko is None:
             continue
         flags = {str(_tok(k[0])): str(_tok(k[1])) for k in ko[1:]
                  if geom._is_node(k) and len(k) > 1}
-        pts = geom._pts(_kid(poly, "pts") or poly)
-        if len(pts) < 3:
+        area = geom._area_poly(z)
+        if area.is_empty:
             continue
         lay = _kid(z, "layer")
         lays = _kid(z, "layers")
         layers = (_strs(lay) if lay is not None else
                   _strs(lays) if lays is not None else [])
-        out.append({"poly": _place(Polygon(pts), fx, fy, fa),
+        out.append({"poly": _place(area, fx, fy, fa),
                     "vias": flags.get("vias") != "allowed",
                     "tracks": flags.get("tracks") != "allowed",
                     "layers": layers})

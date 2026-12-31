@@ -79,14 +79,10 @@ int route_astar(int nx, int ny, int K, const uint8_t **blk, const uint8_t *vblk,
     Heap h = {0};
     int rc = EXHAUSTED;
     double *dist = malloc(total * sizeof(double));
-    uint8_t *via = malloc(N);
-    if (!dist || !via) { rc = NOMEM; goto done; }
+    if (!dist) { rc = NOMEM; goto done; }
     for (int64_t n = 0; n < total; n++) dist[n] = INFINITY;
-    for (int64_t c = 0; c < N; c++) {
-        via[c] = !vblk[c];
-        for (int k = 0; k < K && via[c]; k++)
-            if (blk[k][c]) via[c] = 0;
-    }
+    /* A via needs a free cell only on the two layers it joins: vblk has what
+     * its barrel must miss on the others, where a no-track area may allow it. */
 #define H(C) (weight * (fmax(abs((int)((C) % nx) - ti), abs((int)((C) / nx) - tj)) \
              + (DIAG - 1) * fmin(abs((int)((C) % nx) - ti), abs((int)((C) / nx) - tj))))
     for (int k = 0; k < K; k++)
@@ -98,8 +94,9 @@ int route_astar(int nx, int ny, int K, const uint8_t **blk, const uint8_t *vblk,
                 PUSH(H(c), 0.0, (int32_t)n);
             }
     for (int64_t c = 0; c < N; c++)
-        if (a_plane[c] && via[c])
+        if (a_plane[c] && !vblk[c])
             for (int k = 0; k < K; k++) {
+                if (blk[k][c]) continue;
                 int64_t n = k * N + c;
                 if (via_cost < dist[n]) {
                     dist[n] = via_cost;
@@ -136,10 +133,10 @@ int route_astar(int nx, int ny, int K, const uint8_t **blk, const uint8_t *vblk,
                 PUSH(ng + H(c2), ng, (int32_t)n2);
             }
         }
-        if (via[c]) {
+        if (!vblk[c]) {
             double ng = e.g + via_cost;
             for (int k2 = 0; k2 < K; k2++) {
-                if (k2 == k) continue;
+                if (k2 == k || blk[k2][c]) continue;
                 int64_t n2 = k2 * N + c;
                 if (ng < dist[n2]) {
                     dist[n2] = ng;
@@ -154,6 +151,5 @@ int route_astar(int nx, int ny, int K, const uint8_t **blk, const uint8_t *vblk,
 done:
     free(h.a);
     free(dist);
-    free(via);
     return rc;
 }

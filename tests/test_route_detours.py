@@ -9,6 +9,7 @@ import shutil
 import signal
 import sys
 import uuid
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -258,6 +259,100 @@ def test_a_plane_with_track_on_it_is_named(tmp_path):
     bg = geom.BoardGeom.from_file(pcb)
     assert rd.tracked_planes(bg, "auto") == {"In1.Cu": 10.0}
     assert rd.tracked_planes(bg, ",".join(bg.copper_layers)) == {}
+
+
+def _walled(tmp_path):
+    """SIG as in _blocked, OTH kept, and walls on both sides that leave only
+    the way it has. In1.Cu and In2.Cu are typed power, and In1.Cu has a track
+    on it."""
+    pcb = _blocked(tmp_path, extra=(
+        _path([(16, 4), (16, 29.4)], "GUARD", 20, "B.Cu")
+        + _path([(5, 5), (27, 5)], "GUARD", 21, "B.Cu")
+        + _path([(5, 5), (27, 5)], "GUARD", 22)
+        + _path([(2, 28), (8, 28)], "GUARD", 23, "In1.Cu")))
+    pcb.write_text(pcb.read_text(encoding="utf-8").replace(
+        '(2 "B.Cu" signal)',
+        '(4 "In1.Cu" power) (6 "In2.Cu" power) (2 "B.Cu" signal)'),
+        encoding="utf-8")
+    return pcb
+
+
+@needs_cc
+@pytest.mark.parametrize("planes, after, layers, opened", [
+    ([], {}, "auto", True),
+    (None, {}, "auto", False),
+    ([{"net": "GND", "layer": "In1.Cu"}], {}, "auto", False),
+    ([], {("CLK", "corridor_void"): 1}, "auto", False),
+    ([], {}, "F.Cu,B.Cu", False),
+], ids=["free", "no list", "a named plane", "cuts a return path",
+        "layers named"])
+def test_an_inner_power_layer_with_track_is_opened_when_nothing_else_helps(
+        tmp_path, monkeypatch, planes, after, layers, opened):
+    pcb = _walled(tmp_path)
+    was = pcb.read_bytes()
+    monkeypatch.setattr(rd.kc, "run_drc", lambda *a, **k: CLEAN)
+    said = iter([Counter()] + [Counter(after)] * 20)
+    monkeypatch.setattr(rd, "returns", lambda *a: next(said))
+    f = rd.clear_staged(Path("k"), pcb, None if planes is None
+                        else {"planes": planes}, None, refill=False,
+                        keep=["OTH"], jobs=1, layers=layers)
+    if opened:
+        row, = f["cleared"]
+        assert row["net"] == "SIG" and row["after_mm"] < 14
+        assert row["opened"] == ["In1.Cu"] and row["moved"] == []
+        assert 6 < f["layers_opened"]["In1.Cu"] < 20
+        assert "layers_left_out" not in f
+    else:
+        assert f["cleared"] == [] and pcb.read_bytes() == was
+        reason = f["left"][0]["reason"]
+        assert reason.startswith(rd.CUTS) == bool(after), reason
+
+
+def test_a_plane_is_not_cut_for_a_warning(tmp_path, monkeypatch):
+    pcb, on = _walled(tmp_path), []
+    monkeypatch.setattr(rd.kc, "run_drc", lambda *a, **k: CLEAN)
+    monkeypatch.setattr(rd, "shut", lambda *a: False)
+    monkeypatch.setattr(rd, "tries", lambda bg, rules, layers, *a: on.append(
+        tuple(layers)) or ([], "none"))
+    monkeypatch.setattr(rd, "returns", lambda *a: Counter())
+    found = rd.findings
+
+    def clear(severity):
+        monkeypatch.setattr(rd, "findings", lambda *a: {
+            n: {**v, "severity": severity} for n, v in found(*a).items()})
+        on.clear()
+        rd.clear_staged(Path("k"), pcb, {"planes": []}, None, refill=False)
+        return set(on)
+    assert clear("warning") == {("F.Cu", "B.Cu")}
+    assert clear("error") == {("F.Cu", "B.Cu"), ("F.Cu", "In1.Cu", "B.Cu")}
+
+
+def test_returns_counts_an_error_twice(tmp_path, monkeypatch):
+    v = [{"net": "A", "kind": "k", "severity": "error"},
+         {"net": "B", "kind": "k", "severity": "warning"}]
+    monkeypatch.setattr(rd.check_return_path, "run",
+                        lambda argv: ({"violations": v}, None))
+    now = rd.returns(tmp_path / "b.kicad_pcb", None)
+    v[0] = {**v[0], "severity": "warning"}
+    assert not rd.returns(tmp_path / "b.kicad_pcb", None) - now
+    assert now == {("A", "k"): 2, ("B", "k"): 1}
+    assert not list(tmp_path.iterdir())
+
+
+@needs_cc
+def test_a_whole_net_is_laid_again_with_its_neighbours_held_still(
+        tmp_path, monkeypatch):
+    """Without GUARD's tracks there is a way round OTH, so OTH stays put."""
+    pcb = _blocked(tmp_path, swap=(_path([(16, .6), (16, 7)], "GUARD", 9), ""))
+    monkeypatch.setattr(rd, "PUSH", ())     # no strips
+    monkeypatch.setattr(rd, "MARGINS", rd.MARGINS[-1:])
+    monkeypatch.setattr(rd, "attempt", lambda *a, _f=rd.attempt, **k: _f(
+        *a, **k) if set(a[6]) >= {"OTH", "GUARD"} else None)
+    f = _clear(monkeypatch, pcb, jobs=1)
+    row, = f["cleared"]
+    assert row["moved"] == [] and row["after_mm"] < 35
+    bg = geom.BoardGeom.from_file(pcb)
+    assert [t.uuid for t in bg.tracks_of(net="OTH")] == [_id(8)]
 
 
 @needs_cc

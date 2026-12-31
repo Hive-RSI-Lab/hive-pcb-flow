@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from shapely.geometry import Point
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
@@ -128,6 +129,23 @@ def test_rule_area_excluded_from_zones_and_freshness(syn):
     assert ra["layers"] == ("In2.Cu",)
     assert ra["outline"].area == pytest.approx(4.0, abs=1e-9)
     assert [z.zone_id for z in syn.unfilled_zones()] == [1]  # only the In1 zone
+
+
+def test_a_rule_area_is_read_with_its_cut_outs(tmp_path):
+    # KiCad: the first (polygon) is the outline, each further one a hole.
+    # The second hole reaches past the outline, as a track's way out does.
+    p = tmp_path / "holes.kicad_pcb"
+    ring = "(polygon (pts (xy 0 0) (xy 2 0) (xy 2 2) (xy 0 2)))"
+    assert ring + ")\n)" in SYN4
+    p.write_text(SYN4.replace(ring + ")\n)", ring + """
+    (polygon (pts (xy 0.5 0.5) (xy 1 0.5) (xy 1 1) (xy 0.5 1)))
+    (polygon (pts (xy 1.5 1.5) (xy 3 1.5) (xy 3 1.7) (xy 1.5 1.7))))
+)"""), encoding="utf-8")
+    area = geom.BoardGeom.from_file(p).rule_areas[0]["outline"]
+    assert area.area == pytest.approx(4 - 0.25 - 0.1, abs=1e-9)
+    assert not area.contains(Point(0.75, 0.75))
+    assert not area.contains(Point(1.8, 1.6))
+    assert area.contains(Point(0.2, 0.2))
 
 
 def test_flipped_footprint_pads_are_literal(syn):
@@ -833,9 +851,9 @@ def test_kicad6_refs_in_every_reader(tmp_path):
     # the readers outside BoardGeom that key on refs read KiCad 6's fp_text
     # too: each one read every part of such a board as "?" or skipped it
     import castellation
-    from lib import edasrc
     import check_testpoints
     import vendor
+    from lib import edasrc
     p = tmp_path / "k6.kicad_pcb"
     p.write_text(_kicad6(SYN4), encoding="utf-8")
     fps = geom._kids(geom.sexpdata.loads(p.read_text()), "footprint")
