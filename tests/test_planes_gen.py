@@ -534,6 +534,53 @@ def test_thermal_grid_skips_when_every_point_hits_another_net(tmp_path):
     assert "U3" in pads[0]["note"]
 
 
+def _drawn(layer: str, x0: float, y0: float, x1: float, y1: float) -> str:
+    return (f'    (fp_poly (pts (xy {x0} {y0}) (xy {x1} {y0}) (xy {x1} {y1})'
+            f' (xy {x0} {y1})) (stroke (width 0) (type solid)) (fill yes)'
+            f' (layer "{layer}"))\n')
+
+
+def test_thermal_grid_keeps_off_drawn_copper_on_other_layers(tmp_path):
+    """A copper logo behind an EP is netless copper to DRC, so a via through
+    it is a short (orangecrab at front limit 0.70: U9's EP behind the logo).
+    Pads of the EP's own net in the drawing's footprint don't change that.
+    Silk, and drawn copper on the EP's own layer beside it, cost nothing."""
+    ep = _pad("9", 0, 0, "GND", 4, 4) + _ring()
+    body = _fp("U1", 20, 20, ep)
+    body += _fp("G1", 20, 20, _drawn("B.Cu", 0.9, -2, 2, 2))
+    body += _fp("U2", 45, 20, ep)
+    body += _fp("G2", 45, 20, _drawn("B.SilkS", -2, -2, 2, 2)
+                + _drawn("F.Cu", 2.2, -1, 2.4, 1))
+    body += _fp("U3", 20, 32, ep)
+    body += _fp("G3", 20, 32, _drawn("B.Cu", -2, -2, 2, 2)
+                + _pad("1", 0, 2.5, "GND", layers='"B.Cu"'))
+    bg = _bg(tmp_path, body=body)
+    ops, pads = planes_gen.thermal_via_ops(bg, {"GND"})
+    by = {p["ref"]: p for p in pads}
+    assert by["U1"]["vias"] == 6
+    assert by["U1"]["note"] == ("3 grid point(s) dropped where a via would "
+                                "short a footprint's drawn copper on another "
+                                "layer (G1)")
+    assert not any(o["at"][0] == 21.2 for o in ops)
+    assert by["U2"]["vias"] == 9 and "note" not in by["U2"]
+    assert by["U3"]["vias"] == 0
+    assert "drawn copper on another layer (G3); grid skipped" in \
+        by["U3"]["note"]
+
+
+def test_thermal_grid_names_pads_and_drawn_copper_apart(tmp_path):
+    body = _fp("U1", 20, 20, _pad("9", 0, 0, "GND", 4, 4) + _ring())
+    body += _fp("U3", 20, 20, _pad("A1", 0, 0, "SIG", 0.4, 0.4,
+                                   layers='"B.Cu"'))
+    body += _fp("G1", 20, 20, _drawn("B.Cu", 0.9, -2, 2, 2))
+    ops, pads = planes_gen.thermal_via_ops(_bg(tmp_path, body=body), {"GND"})
+    assert len(ops) == pads[0]["vias"] == 5
+    assert pads[0]["note"] == (
+        "4 grid point(s) dropped where a via would short another net's pad "
+        "on another layer (U3) or a footprint's drawn copper on another "
+        "layer (G1)")
+
+
 def test_thermal_grid_measures_custom_pads_by_their_copper(tmp_path):
     """#435: a custom pad with a 0.005 mm anchor and ~7 mm2 of primitives
     (LMG2100R044 PGND) is an exposed pad by its polygon, not its anchor."""
