@@ -136,26 +136,26 @@ check_detours errors + warnings; KiCad's DRC finds 0 before and after):
 
 | Board | Before | After | Time |
 |---|---|---|---|
-| network switch, 219 routed nets | 6 + 5 | 1 + 2 | 10 min |
-| the same, run a second time | 1 + 2 | 0 + 0 | 3.5 min |
-| audio core | 3 + 5 | 2 + 3 | 7 min, stopped by its limit |
+| network switch, 219 routed nets | 6 + 5 | 0 + 1 | 10 min |
+| the same, run a second time | 0 + 1 | 0 + 0 | 1 min |
+| audio core | 3 + 5 | 2 + 3 | 9 min |
 | half-bridge power | 6 + 7 | 5 + 8 | 7 min, stopped by its limit |
 
-The half-bridge board gains one net (129 to 97 mm), and more time doesn't help
-it: a 25-minute run gained no other. Its three longest nets (`HTR2`, `ETS_CLR`,
+The half-bridge board gains one net (129 to 90 mm), and more time didn't help
+it in an earlier run: 25 minutes gained no other. Its three longest nets (`HTR2`, `ETS_CLR`,
 `I2C_SCL`) were each given up to 240 s at all four prices, and every search
 ended by itself within 135 s with its crossings growing. The two errors left on
 the audio core are nets with leftover stubs, which `--free-net` lets it move.
 
 The neighbours get more bends as they make way (check_route_style on the switch
-50 + 141 to 51 + 156), and `route_cleanup.py --snap-only --dejog` after it
+50 + 141 to 49 + 156), and `route_cleanup.py --snap-only --dejog` after it
 takes those out, with the ones the router left:
 
 | Board | check_route_style before | After both | Clean-up time |
 |---|---|---|---|
 | network switch | 50 + 141 | 42 + 55 | 12 s |
-| audio core | 70 + 90 | 4 + 49 | 2 min |
-| half-bridge power | 193 + 87 | 15 + 54 | 8 min |
+| audio core | 70 + 90 | 4 + 47 | 2 min |
+| half-bridge power | 193 + 87 | 15 + 53 | 8 min |
 
 check_detours and DRC read the same after the clean-up, and check_current
 has no more errors or warnings than on the board before. The time limits are clock time, so a
