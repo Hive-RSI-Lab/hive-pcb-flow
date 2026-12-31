@@ -1012,8 +1012,16 @@ A name printed beside the wrong connector pin is `pin_label_wrong`, a warning. A
 supply's or ground's name counts up to 5 mm from the pins, past a screw terminal's
 body and the small resistors in between, when two or more stand in a line along
 the pins. One name alone may be the connector's title and isn't judged.
+A line of ratings that also names a supply the connector doesn't carry
+(`+12V 1A  +5V 0.5A`) names no pin. A connector with two supplies and no ground
+needs its pins named too.
+When a tenth of the parts or fewer have no reference on the silk, on a board that
+prints the others, they were forgotten: `refdes_missing`, a warning. A connector,
+switch or light with a word beside it, and a part that isn't fitted, need none.
 A word on the other side of the board, or one that stands by a connector and
-names nothing the LED is wired to, isn't the LED's label. An LED lit from one
+names nothing the LED is wired to, isn't the LED's label. Nor is a connector
+pin's own name, a word with another part's reference in it, or the lone name of
+a supply the LED isn't lit from. An LED lit from one
 supply with another supply's name nearer it than its own, `+12V` beside the -12 V
 light, gets `led_legend_other_rail`.
 A connector or battery holder with one supply and one ground on it needs a mark

@@ -1,0 +1,13 @@
+# Seeded fault for dfm_check's hatched_plane (a plane drawn as a grid).
+mutants:
+  plane-drawn-as-a-grid:
+    board: blinky2
+    script: mutations/plane_drawn_as_a_grid.py
+    check: dfm_check
+    defect: >-
+      the GND plane on B.Cu is KiCad's hatched fill, 0.25 mm lines with 1 mm
+      gaps, so 36% of the copper is left (KiCad's DRC passes it)
+    expect:
+      kind: dfm_hatched_plane
+      net: GND
+    notes: scored in tests/test_hatched_plane.py, as dfm_check runs outside the verify suite
