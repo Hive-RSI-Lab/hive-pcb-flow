@@ -76,6 +76,13 @@ def _clear(monkeypatch, pcb, drcs=(), **kw):
                            layers="F.Cu", **kw)
 
 
+def _no_box(monkeypatch):
+    """The boxes come after the strips. The net alone finds nothing here."""
+    def attempt(bg, rules, layers, net, margin, grid, fixed, *a):
+        assert "OTH" in fixed, "a box was searched"
+    monkeypatch.setattr(rd, "attempt", attempt)
+
+
 def _nets(pcb):
     return rq.score_board(geom.BoardGeom.from_file(pcb), None)["nets"]
 
@@ -308,6 +315,27 @@ def test_an_inner_power_layer_with_track_is_opened_when_nothing_else_helps(
         assert reason.startswith(rd.CUTS) == bool(after), reason
 
 
+def test_an_error_has_had_every_quick_search_before_a_warning_has_one(
+        tmp_path, monkeypatch):
+    asked, long = [], {"net_class": "signal", "length_mm": 40, "ideal_mm": 9}
+    monkeypatch.setattr(rd.kc, "run_drc", lambda *a, **k: CLEAN)
+    monkeypatch.setattr(rd, "shut", lambda *a: False)
+    monkeypatch.setattr(rd, "returns", lambda *a: Counter())
+    monkeypatch.setattr(rd, "findings", lambda *a: {
+        "OTH": {**long, "severity": "warning"},
+        "SIG": {**long, "severity": "error"}})
+    monkeypatch.setattr(rd, "tries", lambda bg, rules, layers, net, grid, *a:
+                        asked.append((net, a[-2], len(layers))) or ([], "none"))
+    rd.clear_staged(Path("k"), _walled(tmp_path), {"planes": []}, None,
+                    refill=False)
+    each = [x for x in asked if x[1] != rd.BOX]
+    assert asked[:len(each)] == each        # the boxes come last
+    twice = [(k, n) for k in (rd.ALONE, rd.STRIP) for n in (2, 3)
+             for _ in rd.GRIDS]
+    assert each == [("SIG", *x) for x in twice] + [
+        ("OTH", *x) for x in twice if x[1] == 2]
+
+
 def test_a_plane_is_not_cut_for_a_warning(tmp_path, monkeypatch):
     pcb, on = _walled(tmp_path), []
     monkeypatch.setattr(rd.kc, "run_drc", lambda *a, **k: CLEAN)
@@ -425,10 +453,14 @@ def test_a_pad_a_reroute_starves_keeps_its_spokes_in_the_next_search(
         "(layer F.Cu; zone min spoke count 2; actual 1)", "items": [
             {"msg": "Zone [GND] on F.Cu, priority 0", "uuid": _id(90)},
             {"msg": "Pad 2 [GND] of C334 on F.Cu", "uuid": _id(91)}]}]}
-    asked, tries = [], rd.tries
-    monkeypatch.setattr(rd, "tries", lambda *a: asked.append(a[-1])
-                        or tuple(x[:1] if isinstance(x, list) else x
-                                 for x in tries(*a)))
+    asked, real = [], rd.tries
+
+    def tries(*a):
+        found, why = real(*a)
+        if found:
+            asked.append(a[-1])
+        return found[:1], why
+    monkeypatch.setattr(rd, "tries", tries)
     f = _clear(monkeypatch, _blocked(tmp_path),
                drcs=[CLEAN] + [bad] * (1 if mended else 99))
     assert asked[:2] == [set(), {("C334", "2", "F.Cu")}]
@@ -651,7 +683,7 @@ def test_only_a_try_that_costs_no_other_net_is_offered(
 def test_a_strip_moves_only_the_piece_beside_the_new_way(tmp_path, monkeypatch):
     """OTH's track is 14 mm; what lies over REACH from SIG's way stays."""
     pcb = _blocked(tmp_path)
-    monkeypatch.setattr(rd, "attempt", None)            # the boxes come after
+    _no_box(monkeypatch)
     f = _clear(monkeypatch, pcb)
     assert [r["net"] for r in f["cleared"]] == ["SIG"] and not f["left"]
     assert f["cleared"][0]["moved"] == ["OTH"]
@@ -675,7 +707,7 @@ def test_a_strip_lays_a_piece_at_the_width_most_of_its_net_has(
         _seg(16, 8, 16, 13.4, .5, "F.Cu", "OTH", _id(8))
         + _seg(16, 13.4, 16, 16, .2, "F.Cu", "OTH", _id(20))
         + _seg(16, 16, 16, 22, .5, "F.Cu", "OTH", _id(21))))
-    monkeypatch.setattr(rd, "attempt", None)
+    _no_box(monkeypatch)
     f = _clear(monkeypatch, pcb)
     assert f["cleared"][0]["moved"] == ["OTH"]
     bg = geom.BoardGeom.from_file(pcb)

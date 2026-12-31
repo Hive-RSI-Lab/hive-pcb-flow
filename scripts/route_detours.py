@@ -7,7 +7,7 @@ which never moves another net, finds the same long way back. Here the net and
 the tracks in its short way are searched together (route_spot's negotiated
 congestion), so the neighbours shift and the net goes through.
 
-For each net check_detours reports, worst first, the net alone and strips, and
+For each net check_detours reports, worst first, the net alone, then strips,
 then boxes. Alone: the whole net is laid again and nothing else moves. The
 strip is for a crowd that has to make way, with no room to lay whole tracks
 again:
@@ -20,12 +20,12 @@ again:
   c. A neighbour that still can't be laid, or comes out a finding, is a wall
      and the way is looked for again, up to FREEZES times.
 
-A net still an error after that gets both once more with an inner `power` layer
-opened, when that layer carries track already and the constraints' `planes`
+A net check_detours gives as an error gets both with an inner `power` layer
+opened too, when that layer carries track already and the constraints' `planes`
 list doesn't name it. Such a try is kept only when check_return_path finds
 nothing new or worse either.
 
-The boxes come after every net has had its strips:
+The errors get all of that before the warnings, and the boxes come after:
 
   1. Take the box round its pads, grown by each of MARGINS mm in turn. The net's
      own tracks may move anywhere; another net's only when they lie wholly in
@@ -114,6 +114,7 @@ SHUT = "copper that has to stay shuts its short way"
 THIN = "too little copper for the current: "
 CUTS = "cuts a return path: "
 ALONE, STRIP, BOX = "alone", "strip", "box"     # the kinds of search
+NAMES = {ALONE: "searches of the net alone", STRIP: "strips", BOX: "boxes"}
 CURRENT_S = 300.0               # for one check_current run (its own cap is 600)
 HOLDS = 3                       # searches of one net, more pads held each time
 SPARE = "it has a loop, a stub or a test via (--free-net moves it anyway)"
@@ -578,20 +579,19 @@ def _one(spec: tuple) -> dict | str | None:
 
 
 def tries(bg, rules, layers, net, grid, fixed, q, found, deadline,
-          jobs: int = 1, strips: bool = False,
+          jobs: int = 1, kind: str = BOX,
           spokes=()) -> tuple[list[dict], str]:
-    """The tries worth a DRC, best first, and why there is none. `strips`:
-    the net alone and squeezed through, in place of the boxes. `spokes`: as
-    `attempt`."""
+    """The tries worth a DRC, best first, and why there is none. `kind`: the
+    net ALONE, squeezed through (STRIP) or in boxes. `spokes`: as `attempt`."""
     global _JOB
     was = {n: v["severity"] for n, v in found.items()}
     _JOB = (bg, rules, layers, net, grid, fixed, q, deadline, was, spokes)
     others = tuple(n for n in sorted(found) if n != net and n not in fixed)
-    specs = [(BOX, m, mates) for m in MARGINS
-             for mates in ((others, ()) if others else ((),))]
-    if strips:
-        specs = [(ALONE, MARGINS[-1], ()), *((STRIP, p, ()) for p in PUSH)]
-    if jobs > 1:
+    specs = {ALONE: [(ALONE, MARGINS[-1], ())],
+             STRIP: [(STRIP, p, ()) for p in PUSH],
+             BOX: [(BOX, m, mates) for m in MARGINS
+                   for mates in ((others, ()) if others else ((),))]}[kind]
+    if jobs > 1:    # a lone one too: the kernel may kill it for its memory
         # not a Pool: its map() waits for ever for a worker the kernel killed
         with ProcessPoolExecutor(
                 jobs, multiprocessing.get_context("fork")) as pool:
@@ -599,11 +599,11 @@ def tries(bg, rules, layers, net, grid, fixed, q, found, deadline,
     else:
         got = [_one(x) for x in specs]
     late = got.count(LATE)
-    kind = "strip" if strips else "box"
-    why = f"no {kind} found a short way"
+    why = "no short way with its neighbours held still" if kind == ALONE \
+        else f"no {kind} found a short way"
     if late:
         why = LATE if time.monotonic() > deadline else \
-            f"{late} of {len(specs)} {kind}{'es' if kind == 'box' else 's'} ran past {TRY_S:g} s"
+            f"{late} of {len(specs)} {NAMES[kind]} ran past {TRY_S:g} s"
     got = [t for t in got if t != LATE]
     out = []
     for t in got:
@@ -806,7 +806,7 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
             return None
         return reason
 
-    def clear(net: str, strips: bool, grid: float, opened: bool) -> bool:
+    def clear(net: str, kind: str, grid: float, opened: bool) -> bool:
         nonlocal legs
         old = now["found"][net]
         row = {"net": net, "before_mm": old["length_mm"],
@@ -838,7 +838,7 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
             hold = frozenset(held)
             try:
                 found, reason = tries(bg, rules, on, net, grid, fixed, q,
-                                      now["found"], t0 + seconds, jobs, strips,
+                                      now["found"], t0 + seconds, jobs, kind,
                                       hold)
             except (CheckError, OSError, MemoryError, BrokenProcessPool,
                     subprocess.SubprocessError) as exc:
@@ -864,24 +864,25 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
             f"({reason})")
         return False
 
-    # The strips are quick, so every net gets them before a box is searched. A
-    # net that found no way is tried again once another one has moved.
-    # The boxes come last: on a crowded board they take all the time there is.
-    ways = [(True, g, False) for g in GRIDS]
-    ways += [(True, g, True) for g in GRIDS if extra]
-    ways += [(False, g, False) for g in GRIDS]
+    # The net alone takes seconds, a strip up to a minute, and on a crowded
+    # board the boxes take all the time there is. An error gets the first two,
+    # inner layers too, before a warning gets anything. A net that found no
+    # way is tried again once another has moved.
+    turns = [("error", (kind, g, o)) for kind in (ALONE, STRIP)
+             for o in ((False, True) if extra else (False,)) for g in GRIDS]
+    turns += [("warning", w) for _, w in turns if not w[2]]
+    turns += [(None, (BOX, g, False)) for g in GRIDS]
     seen: dict[tuple, int] = {}
     moved = True
     while moved:
         moved = False
-        for way in ways:
-            strips, grid, opened = way
+        for severity, way in turns:
             for net in worst_first(now["found"], classes, set(keep)):
                 kept = len(facts["cleared"])
                 if net not in now["found"] or seen.get((net, way)) == kept:
                     continue    # cleared with another, or nothing is new
-                if opened and now["found"][net]["severity"] != "error":
-                    continue    # a plane isn't cut for a warning
+                if severity not in (None, now["found"][net]["severity"]):
+                    continue
                 seen[net, way] = kept
                 if time.monotonic() - t0 > seconds:
                     if not left.get(net, {}).get("reason", "").startswith(
