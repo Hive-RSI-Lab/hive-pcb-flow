@@ -42,7 +42,7 @@ peak and the value at 30 ns"), and two, whether it follows its sheet's pulse cur
 | Filter corner | within 10 % | 10 % plus the parts' tolerance |
 | Op-amp noise, 0.1 to 10 Hz | 8 % low with the sheet's 1/f figure (`en_lf_pp`), 69 % low without it | 20 %, and enter the figure |
 | TVS clamp voltage | a little high on two weak cases, both far under the rated current. Near it the model can read low: compare with the sheet's maximum there. Three TI flat clamps at 35 A, all predicted blind: within 4 % at -40 and 25 C, and 6 to 11 % too high at 125 C (see "Over temperature") | 15 %, from -40 to 125 C |
-| First peak on a line behind an ESD diode, 8 kV strike | eight diodes. The real peak was 0.68 to 1.51 times the block's on seven and 5.1 times on the eighth (see the ESD section). On a board the loop also has your own track and via, never measured | 55 %, and don't rely on it alone: one in eight was far off. The peak is the loop's inductance times the current's rise. Give the clamp's `package` and `loop_mm`, or your own `l_pkg` |
+| First peak on a line behind an ESD diode, 8 kV strike | eight diodes. The real peak was 0.68 to 1.51 times the block's on seven. The eighth, the ESD441, was 5.1 times, most likely from TI's test setup (see the ESD section). On a board the loop also has your own track and via, never measured | 55 %. It covers seven of the eight, not the ESD441. Don't rely on the peak alone. The peak is the loop's inductance times the current's rise. Give the clamp's `package` and `loop_mm`, or your own `l_pkg` |
 | Voltage on that line 30 ns into the strike | nine diodes. Seven with their sheet's pulse curve entered: 0.89 to 1.37 times the block's, five of them within 15 %. Two sheets without one: 0.63 and 0.76 times | 40 %, and enter `tlp`, the sheet's 100 ns pulse curve at 8 A and 16 A. Without it a table's maximum can give twice the real voltage |
 
 Over temperature, only two of these have been checked: a clamp's voltage and a load switch's rise
@@ -794,8 +794,8 @@ had to bring both new peaks inside to go into the block, and that is met with th
 
 What to keep in mind:
 
-- The ESD441 got worse. Its peak is 4.8 times the block's, and we don't know why. Its plot stays at
-  33 to 62 V for 12 ns, so a slow turn-on would fit.
+- The ESD441 got worse. Its peak is 4.8 times the block's. "The ESD441's first peak" below says what
+  that can and can't be.
 - The TPD4E1U06's sheet doesn't say which of its two packages the plot shows. SOT-23-6 was taken.
 - Two sheets, for the PESD5V0S1UA and the ESD1LIN24-Q1, don't say the strike was a contact one.
 - Packages without a published figure (SMA, SMB, SOD-123, SOT-23-5 and others) stay at 1 nH.
@@ -845,6 +845,55 @@ What to keep in mind:
 The rule was committed in 50a3e1c7 with the list the new diodes were taken from in order, both
 predictions in 9a3ecb2d, and the readings after that (PR 2526). Someone else read the plots and
 wasn't told the predictions.
+
+### The ESD441's first peak: both polarities compared
+
+All nine sheets also plot a -8 kV strike. On a one-way diode that strike runs through the forward
+diode, at a few volts, and nothing has to break down. So a slow breakdown would show on the + strike
+only. Each value is counted from its own trace's level before the strike, so a few differ by up to
+2 V from the table above.
+
+| Diode | Works | First peak, + / - | 30 ns, + / - |
+|---|---|---|---|
+| ESD441 | one way | 176 / -177 V | 9.0 / -3.1 V |
+| ESD321 | one way | 50 / -51 V | 6.7 / -4.8 V |
+| TPD1E04U04 | one way | 46 / -40 V | 7.6 / -4.4 V |
+| TPD4E1U06 | one way | 146 / -142 V | 27 / -13 V |
+| ESD5Z5.0 | one way | 38 / -31 V | not compared |
+| TPD1E10B06 | both ways | 81 / -81 V | 15.6 / -16.2 V |
+| ESD1LIN24-Q1 | both ways | 165 / -157 V | 33 / -34 V |
+| ESDM3551 | both ways | 34.5 / -35 V | not compared |
+| PESD5V0S1UA | one way | both cut off at 40 V | not compared |
+
+**The two peaks are within 5 % of each other on six of the eight that can be read.** On the
+TPD1E04U04 the - peak is 13 % smaller, and on the ESD5Z5.0 17 %, on a scope that took a sample every
+0.8 ns. That is what a loop's inductance gives: it doesn't care which way the current goes.
+
+What the ESD441's peak can't be:
+
+- **A slow breakdown or snapback.** The - strike peaks as high. From 4 to 11 ns the two traces are
+  also alike, 42 V and -36 V on average, though 30 ns in they are 9 V and -3 V.
+- **The loop inductance alone.** With 2.6 nH the block does reach 175 V. But then it swings to -32 V
+  at 2 ns and is between 7 and 16 V from 4 to 11 ns, where the plot stays at 33 to 62 V.
+- **Something in this one die.** TI's ESD451 is a different part, one that works both ways, in the
+  same two packages. Its sheet shows 170 / -171 V and the same 36 to 39 V from 4 to 11 ns.
+
+What is left is what the two parts share: the package, or TI's test board, probe and cable. The
+package would need five times its published inductance, and still wouldn't give the slow part. **So
+the test setup is the most likely cause.** That isn't proven: neither sheet describes the setup.
+Other TI sheets don't settle it. The ESD411, ESD501 and ESD601 (2024 to 2026) peak at 175 to 242 V
+too, four older ones at 27 to 106 V, and the ESD341 (2022) in between at 103 / -114 V.
+
+The two packages on each sheet don't count as two measurements. The ESD441's plots for DPL and DPY
+have the same small wiggles (they correlate at 0.90 and 0.99, against 0.04 and -0.22 between the
+ESD441 and the ESD451), so TI seems to print one capture twice. The same goes for the ESD451.
+
+For a board: the block's peak for an ESD441 leaves out whatever this is. If the line can't take
+176 V for a nanosecond, measure it.
+
+This was a comparison made after the readings, so it adds no scored rows. The traces came from the
+plots' own drawing data on the ESD441, ESD451, ESD321, TPD1E04U04 and TPD4E1U06, and from pixels on the
+others.
 
 ## Plugging in a live supply: the capacitor shrinks as it rings
 
@@ -1813,7 +1862,7 @@ number's reading error is in its case file, with the link to the source.
 - **ap63356-ds** dip: The sheet's loop is slower than the chip's, or its gm is higher than the 0.3 mS printed for an outside network: with 0.42 mS the block gives this dip. Not known which. The step is too deep on this plot, so a report errs on the safe side. blind, the bench's own network, was inside on this row and outside on the overshoot.
 - **ap63356-ds** ovs: What blind missed by, 34 %: the network the bench designs is faster than this chip's loop. With the sheet's loop it is inside.
 - **ap63356-ds** ripple: Not known. The sheet names no size or rating for its output capacitors. 25 V 1206 parts were taken, with 0.799 left at 5 V. As 10 V 0805 parts they would keep 0.49: the block then gives 0.0123 V here, and the dip hardly moves (0.183 V). The AP63200, with the same assumption, is 30 % low as well.
-- **esd441-esd** v_peak: Not known. The plot fits a loop of 2.6 nH where the package gives 0.5, and it stays at 33 to 62 V until 12 ns, long after the block's spike is over. Either the test board or a slow turn-on of the part would do that, and the sheet doesn't describe the board.
+- **esd441-esd** v_peak: Most likely TI's test setup, not proven: the sheet doesn't describe it. It isn't a slow breakdown, because the sheet's -8 kV strike runs through the forward diode and peaks as high (-177 V). It isn't the loop's inductance alone: 2.6 nH gives the peak, but not the 33 to 62 V the plot holds until 12 ns. TI's ESD451, another part in the same packages, shows the same peak and the same slow part.
 - **esd441-esd** v_30ns: Not known. The block took 7 V with no resistance until it followed the sheet's pulse curve. The curve has 7.5 V at 16 A, and this plot is 1.5 V above it.
 - **esd5z5-esd** v_peak: Not known. The block's spike is its 1 nH loop times the current's rise, and 0.28 nH would give the plot's. But the scope took a sample every 0.8 ns, about as long as the spike's edge, so the real peak can be higher than the one drawn.
 - **esd5z5-esd** v_30ns: Most likely the clamp pair. The sheet's typical voltage stops at 5 A, for an 8/20 us pulse, and the block carries that line on to the 16 A of a strike at 30 ns, where the part has less resistance: the plot fits about 0.6 ohm where the pair gives 1.0. Not proven, as the sheet has no curve at 16 A.
