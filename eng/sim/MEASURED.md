@@ -839,12 +839,40 @@ What to keep in mind:
   34 % (TPD4E1U06). We don't know why. The ESDM3551's and the ESD441's curves snap back.
 - First peaks are inside ±40 % on 6 of 8 either way. The curve makes the TPD1E10B06's worse, from
   20 % to 34 % low.
-- No clamp on our own boards has its curve entered yet, so their reports still use the table's two
-  numbers.
+- No clamp on our own boards has a curve to enter (see the next heading), so their reports use the
+  table's numbers.
 
 The rule was committed in 50a3e1c7 with the list the new diodes were taken from in order, both
 predictions in 9a3ecb2d, and the readings after that (PR 2526). Someone else read the plots and
 wasn't told the predictions.
+
+### The clamps on our own boards: none has a pulse curve
+
+Our boards carry five clamp names from seven sheets, because most are second sources sold under the
+original's name. Someone else looked at every figure on all seven, on 2026-12-31. None has a 100 ns
+pulse curve, or a plot of an 8 kV contact strike, so there is no curve to enter and no new case to
+predict.
+
+| Part | On | Maker's sheet | Its clamping numbers, 8/20 us | In the simulator |
+|---|---|---|---|---|
+| PESD5V0S1BA-ES, C5180216 | PCB-0018-A | ElecSuper Rev-1.5 | 12 V max at 12 A | yes, new |
+| PESD5V0S1BA, C2827694 | PCB-0022-A | Tech Public | 7 V at 10 A, 9 V at 20 A, both typical | no: it also gives 7 V as the typical breakdown at 1 mA |
+| PESD5V0U2BT, C2905622 | PCB-0015-B, PCB-0020-B | Tech Public | none | no: nothing to go by |
+| USBLC6-2SC6, C7519 | PCB-0020-A, PCB-0020-B, PCB-0022-A | ST DS4260 Rev 7 | 17 V max at 5 A | yes |
+| USBLC6-2SC6, C2687116 | PCB-0002-A | UMW Nov.2024 | 15 V max at 6 A | yes; it had ST's numbers before |
+| PESD3V3L1BA, C2687129 | PCB-0004-A | UMW Jan.2025 | 24 V max at 20 A | yes, new |
+| TPD4E1U06DBVR, C19829453 | PCB-0004-A | Tech Public | 14 V max at 3 A | yes, new |
+
+- TI's TPD4E1U06 has a pulse curve and a case above. The part on PCB-0004-A is another maker's, so
+  it doesn't get TI's curve. `reference/surge_clamps.yaml` matches by LCSC code first for that reason.
+- UMW's PESD3V3L1BA sheet plots clamping voltage against current, but for 8/20 us pulses. That is
+  not a pulse curve in this sense.
+- ST's strike plots are 15 kV through air. Nexperia's, for the original PESD5V0S1BA and PESD3V3L1BA,
+  are 1 kV.
+- Most of these numbers are maxima, so the 30 ns voltage in a report is likely too high, as the
+  TPD1E10B06's was. Nobody has measured one of these seven parts.
+- If a sheet with a curve turns up, or another part is fitted, put `tlp` in its row:
+  `sim_blocks.py` passes it on.
 
 ### The ESD441's first peak: both polarities compared
 

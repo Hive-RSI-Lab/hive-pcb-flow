@@ -185,23 +185,43 @@ def family_clamp(text: str) -> dict | None:
                       f"{VC_PER_VRWM} x Vrwm; 8/20 rating = t^-0.5 estimate"}
 
 
+CURVE_KEYS = ("tlp", "tlp_v16", "r_dyn")  # as eng.sim.esd_tlp reads them
+
+
+def clamp_table_row(texts: list[str], table: list[dict],
+                    lcsc: str | None = None) -> dict | None:
+    """The table's row for a part: a row for its own LCSC code first, else a
+    maker row (no lcsc). A row for another LCSC code is never used: the same
+    name is sold by several makers whose clamps differ."""
+    hit = [r for r in table if any(r["_m"].search(t or "") for t in texts)]
+    for r in hit:
+        if lcsc and str(r.get("lcsc") or "") == str(lcsc).strip():
+            return r
+    return next((r for r in hit if not r.get("lcsc")), None)
+
+
 def find_clamp(texts: list[str], table: list[dict],
-               override: dict | None = None) -> dict | None:
-    """Ratings for a clamp: constraints override, then the table, then the
-    family rule; None when nothing says."""
+               override: dict | None = None,
+               lcsc: str | None = None) -> dict | None:
+    """Ratings for a clamp: constraints override, then the table (its LCSC
+    row first), then the family rule; None when nothing says. "curve" holds
+    the row's 100 ns pulse curve when its sheet has one."""
     if override:
         return clamp_model(float(override["vbr"]), float(override["vc"]),
                            float(override["ipp_a"]),
                            override.get("ppk_w"), override.get("vrwm"),
                            "constraints surge.clamps")
-    for r in table:
-        if any(r["_m"].search(t or "") for t in texts):
-            return clamp_model(float(r["vbr"]), float(r["vc"]),
-                               float(r["ipp_a"]), r.get("ppk_w"),
-                               r.get("vrwm"),
-                               "reference/surge_clamps.yaml: "
-                               f"{r.get('source', '')}"
-                               + ("" if r.get("verified") else ", not re-read"))
+    r = clamp_table_row(texts, table, lcsc)
+    if r:
+        out = clamp_model(float(r["vbr"]), float(r["vc"]), float(r["ipp_a"]),
+                          r.get("ppk_w"), r.get("vrwm"),
+                          "reference/surge_clamps.yaml: "
+                          f"{r.get('source', '')}"
+                          + ("" if r.get("verified") else ", not re-read"))
+        curve = {k: r[k] for k in CURVE_KEYS if r.get(k) is not None}
+        if curve:
+            out["curve"] = curve
+        return out
     for t in texts:
         c = family_clamp(t)
         if c:

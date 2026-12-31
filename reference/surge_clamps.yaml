@@ -5,6 +5,13 @@
 # match: regex on the part's value / MPN (case-insensitive). vrwm, vbr
 # (typical or the middle of the range), vc at ipp_a. ppk_w optional.
 # verified: false = typed from memory of the datasheet, not re-read.
+# lcsc: the row holds only for that LCSC code, as in esd_clamps.yaml: a second
+# source under the same name has its own sheet and its own numbers. An LCSC
+# row is taken first, then a maker row (no lcsc); never another code's row.
+# tlp: [V at 8 A, V at 16 A] read off the sheet's 100 ns pulse curve, line to
+# ground; or tlp_v16 and r_dyn from its table. sim_blocks passes them to the
+# protect block, whose ESD runs then follow the curve (eng.sim.esd_tlp). Never
+# from an 8/20 us plot, and never from another maker's sheet.
 # Constraints surge.clamps.<ref> overrides a row.
 parts:
   # The family rule guesses these two's currents too high (198 and 296 A).
@@ -24,13 +31,47 @@ parts:
     ppk_w: 4000
     source: ST SMBJ datasheet electrical characteristics table, Vcl 14.4 V at 275 A 8/20 us
     verified: true
+  # No pulse curve on any of the sheets below (all figures looked at,
+  # 2026-12-31).
+  - match: 'USBLC6-2'
+    lcsc: C2687116
+    vrwm: 5.0
+    vbr: 6.0
+    vc: 15
+    ipp_a: 6
+    source: UMW USBLC6-2SC6 datasheet Nov.2024, VBR 6 V min, VC 15 V max at 6 A 8/20 us
+    verified: true
+  - match: 'PESD5V0S1BA'
+    lcsc: C5180216
+    vrwm: 5.0
+    vbr: 5.5
+    vc: 12
+    ipp_a: 12
+    source: ElecSuper PESD5V0S1BA-ES datasheet Rev-1.5, VBR 5.5 V min, VC 12 V max at 12 A 8/20 us
+    verified: true
+  - match: 'PESD3V3L1BA'
+    lcsc: C2687129
+    vrwm: 3.3
+    vbr: 4.0
+    vc: 24
+    ipp_a: 20
+    source: UMW PESD3V3L1BA datasheet Jan.2025, VBR 4 V min, VC 24 V max at 20 A 8/20 us
+    verified: true
+  - match: 'TPD4E1U06'
+    lcsc: C19829453
+    vrwm: 5.5
+    vbr: 7.5
+    vc: 14
+    ipp_a: 3
+    source: Tech Public TPD4E1U06DBVR datasheet, VBR 6.5 to 8.5 V, VC 14 V max at 3 A 8/20 us
+    verified: true
   - match: 'USBLC6-[24]'
     vrwm: 5.25
     vbr: 6.1
     vc: 17
     ipp_a: 5
-    source: ST USBLC6-2/-4 datasheet, Ipp 5 A 8/20 us, Vcl 17 V at 5 A
-    verified: false
+    source: ST USBLC6-2 datasheet DS4260 Rev 7, VBR 6.1 V (p4), VCL 17 V max at 5 A 8/20 us
+    verified: true
   - match: 'SRV05-4'
     vrwm: 5
     vbr: 6.0
