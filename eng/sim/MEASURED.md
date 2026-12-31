@@ -874,6 +874,36 @@ predict.
 - If a sheet with a curve turns up, or another part is fitted, put `tlp` in its row:
   `sim_blocks.py` passes it on.
 
+### Where the strike lands on our own boards
+
+`sim_blocks.py` used to put the 8 kV strike straight on the clamp. It now walks back through the
+series R or L to the connector and strikes there. On PCB-0004-A that took away nine findings about
+the current into a pin. None of the nine is a pass: the report still lists each one, because the
+simulator can't settle it.
+
+| Clamp | Line | Before the clamp | Pin's second peak, limit 1.33 A | Now |
+|---|---|---|---|---|
+| D31 | /mcu/ENABLE_M | R103, 1 k, from J4 | 10.1 A arced over, 0.66 A holding | reported |
+| D32 | /mcu/FAULT_M | R104, 1 k, from J4 | the same | reported |
+| D40 | /ID_ADC | R135, 1 k, from J4 | the same | reported |
+| D41 | /ADC0 | R136, 1 k, from J4 | the same | reported |
+| D42 | /ADC1 | R137, 1 k, from J4 | the same | reported |
+| D10 | /ETH_TXP, /ETH_TXN, /ETH_RXP, /ETH_RXN | the transformer inside J1 | 12.6 A, all of the strike on the board's side | reported |
+
+- **The five 1 k lines** stay in the report because the strike puts up to 8.5 kV across the 0603
+  resistor. None of the sheets read here says a 0603 holds that. If it arcs over, the pin sees the
+  whole strike. A line passes only if its pin is fine both ways. A part rated for the pulse, or a
+  clamp on J4's side of the resistor, would settle it.
+- **D10's four lines** stay because nobody publishes how much of a strike crosses the transformer.
+  12.6 A is the most it could be. The current that does cross has to be measured at J1.
+- The 1.33 A limit is itself assumed, from a 2 kV HBM rating.
+- On the other boards with an ESD clamp, no series part sits between a connector and its clamp, so
+  their strikes are unchanged. Where no connector is found the report says so. Only resistors,
+  inductors and ferrites are walked, so a connector behind a fuse, a diode or a transistor counts as
+  not found.
+- This is a change in where our boards are struck. The cases above already strike the diode where the
+  data sheet's test does, so no score moves. Nobody has measured a strike on one of our boards.
+
 ### The ESD441's first peak: both polarities compared
 
 All nine sheets also plot a -8 kV strike. On a one-way diode that strike runs through the forward

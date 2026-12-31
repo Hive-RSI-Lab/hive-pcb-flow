@@ -34,6 +34,11 @@ reads the board), run side by side through eng.sim.bench, and land in
      "thin"?: [checks that pass, but by less than the model's own error on
      measured boards (eng/sim/MEASURED.md): not findings; "want" is the
      value that covers it],
+     "esd_upstream"?: [{"block", "at" (the connector), "volts": {part: the
+     peak across it}}: series parts between a connector and its clamp, and
+     what an ESD strike puts across each while it holds. A small chip
+     resistor may arc over at less, so a pin check passes only if it also
+     passes with them arced over],
      "undecided"?: [checks whose verdict turns on an input the board does
      not state (a load's edge, an LDO's loop bandwidth, a switcher's
      compensation or its amp's gm, a converter's enable delay): "input", the default "taken", "ok" with it and its
@@ -66,7 +71,9 @@ What it finds:
                opamp_drive.yaml or a vendor model in spice_models.yaml):
                its R/C/L network out to the ICs or connectors that drive it
     protect    a TVS or zener to ground, and each I/O line of an ESD array,
-               with the series parts up to the IC pin it guards
+               with the series parts up to the IC pin it guards, struck at
+               its connector: behind the series R or L before the clamp
+               when that is where the connector is
     sequence   two or more regulators from one input, their enables read
                from the netlist (own input, divider, RC, power good)
 """
@@ -89,6 +96,7 @@ for _p in (str(ROOT), str(SCRIPTS), str(SCRIPTS / "lib")):
 import yaml  # noqa: E402
 
 import check_current  # noqa: E402
+import check_esd  # noqa: E402
 import check_ldo_esr as ldo_esr  # noqa: E402
 import checklib  # noqa: E402
 import engcalc  # noqa: E402
@@ -136,6 +144,7 @@ ESD_ARRAY = re.compile(r"USBLC6|PESD\d|TPD\d|SRV05|RCLAMP|ESDA|IP4220|"
 EN_PIN_TH = 1.2       # an EN pin's rising threshold when nothing says
 STAGE_MAX_PARTS = 60  # a stage bigger than this is not one block
 PROTECT_HOPS = 3
+WIRE_OHM = 0.01       # a series resistor up to this is a jumper: wire
 DEFAULT_FSW = 500e3
 DEFAULT_TSS = 1e-3    # the regulator bench's own, for a switcher
 
@@ -1040,6 +1049,108 @@ def _protected(bd: Board, line: str, clamp_ref: str):
     return line, None, False, []
 
 
+def _connectors(bd: Board, net: str) -> list[str]:
+    """The connectors with a pin on net, a crystal named X left out."""
+    return sorted({r for r, _pin in bd.pins_on.get(net, [])
+                   if check_esd.CONNECTOR_RE.match(r)
+                   and not any(check_esd.CRYSTAL_RE.search(t or "") for t in (
+                       bd.comps[r]["value"], bd.comps[r].get("footprint")))},
+                  key=sb._natural)
+
+
+def _upstream(bd: Board, line: str, clamp_ref: str, path: list) -> dict | None:
+    """Where a strike enters a line with no connector on it: the connector
+    behind the series R/L before the clamp, up to PROTECT_HOPS of them ->
+    {"node", "refs" (the connectors), "parts" (renumbered so a jumper is
+    wire), "ohm"}, the path of least resistance when there are several (the
+    most current). Never through a supply (a pull-up is no way in), except
+    along a supply line itself, where only a jumper, an inductor or a ferrite
+    is; never down the path to the IC."""
+    power = line in bd.rails
+    ahead = {id(e) for e in path}
+    seen, q, hits = {line}, deque([(line, line, 0, 0.0, [])]), []
+    while q:
+        n, at, hops, ohm, parts = q.popleft()
+        refs = _connectors(bd, n)
+        if refs:
+            hits.append({"node": at, "refs": refs, "parts": parts,
+                         "ohm": ohm, "net": n})
+            continue
+        for e in bd.on.get(n, []):
+            if e["kind"] not in ("R", "L") or id(e) in ahead:
+                continue
+            o = sb._other(e, n)
+            if o in seen or o in bd.gnd or (
+                    e["kind"] == "R" and e["value"] > 1.0 if power
+                    else bd.volts(o) is not None):
+                continue
+            wire = e["kind"] == "R" and e["value"] <= WIRE_OHM
+            if hops >= PROTECT_HOPS and not wire:
+                continue
+            seen.add(o)
+            q.append((o, at if wire else o, hops + (not wire), ohm + (
+                e["value"] if e["kind"] == "R" else 0.0),
+                parts if wire else parts + [
+                    {"ref": e["ref"], "kind": e["kind"], "nodes": [o, at],
+                     "value": e["value"]}]))
+    return min(hits, key=lambda h: h["ohm"]) if hits else None
+
+
+def _barrier(bd: Board, net: str, refs: list[str]) -> str | None:
+    """The jack whose own isolation transformer is between the cable and
+    this net (check_esd's rule: a declared pair, or TXP / TXN by name; its
+    LED leads and supply taps are not). None when another connector is on
+    the net too: that one is struck directly."""
+    named = set(((bd.cons or {}).get("esd") or {}).get("barriers") or [])
+    if net in bd.rails or not refs or not all(
+            r in named or any(check_esd.BARRIER_RE.search(t or "") for t in (
+                *bd.texts(r), bd.comps[r].get("footprint"))) for r in refs):
+        return None
+    pairs = check_esd.declared_nets(bd.cons)[0]
+    on = {p["net"] for r in refs for p in bd.comps[r]["pins"].values()
+          if p["net"]}
+    return refs[0] if net in pairs | check_esd.named_pairs(on) else None
+
+
+def _strike(bd: Board, line: str, ref: str, series: list,
+            clamped: dict) -> tuple[dict, list[str]]:
+    """Where the ESD strike enters this clamp's line -> (keys for the
+    block's p, notes)."""
+    up, note = None, []
+    refs = _connectors(bd, line)
+    if not refs:
+        up = _upstream(bd, line, ref, series)
+        if up is None:
+            return {}, [f"no connector found on {line}, nor behind a series R or L "
+                        f"within {PROTECT_HOPS} parts of it: struck at the "
+                        "clamp itself, which may be more than it ever sees"]
+        refs = up["refs"]
+    net, keys = (up["net"] if up else line), {}
+    jack = _barrier(bd, net, refs)
+    if jack:
+        keys["esd_report"] = (
+            f"{jack}'s own transformer is between the cable and {net}, and "
+            "what of a strike crosses it is not published: this is the whole "
+            "strike on the board side of it, the most it could be")
+    if up and up["parts"]:
+        names = ", ".join(x["ref"] for x in up["parts"])
+        caps = [{"ref": c["ref"], "kind": "C", "nodes": [
+            "0" if n in bd.gnd else up["node"] for n in c["nets"]],
+            "value": c["value"]} for c in bd.caps_to_ground(net)
+            if not bd.same(net, line)][:4]
+        keys["strike"] = {"node": up["node"], "at": "/".join(refs),
+                          "parts": up["parts"] + caps}
+        note.append(f"{line}: {names} between {'/'.join(refs)} and {ref}, so "
+                    f"the ESD strike is run at {'/'.join(refs)} with "
+                    f"{names} holding, and on {ref} with {names} arced over")
+        other = sorted(set(clamped.get(net, ())) - {ref}, key=sb._natural)
+        if other and "esd_report" not in keys:
+            keys["esd_report"] = (f"{', '.join(other)} on {net}, on the "
+                                  "connector's side, would take most of the "
+                                  "strike and is not in this block")
+    return keys, note
+
+
 # part-number families; an optional SZ (onsemi automotive) prefix
 _P = r"^(?:SZ)?"
 BIDIR = [re.compile(r"^[A-Z0-9.]*\d(?:\.\d+)?CA", re.I),  # SMAJ12CA, SMBJ5.0CAHE3
@@ -1260,6 +1371,9 @@ def find_protect(bd: Board, skipped: list) -> list[dict]:
                 f"{cl['source']}); " + rnote], rail))
     out = []
     seen_ids = set()
+    clamped: dict = {}
+    for ref, line, *_ in found:
+        clamped.setdefault(line, []).append(ref)
     for ref, line, clamps, notes, arail in found:
         node, ic, supply, series = _protected(bd, line, ref)
         v_line = bd.volts(line)
@@ -1299,6 +1413,12 @@ def find_protect(bd: Board, skipped: list) -> list[dict]:
                          "port fed by a cable under 3 m")
         if v_line:
             p["v_work"] = v_line
+        keys, more = _strike(bd, line, ref, series, clamped)
+        p.update(keys)
+        notes += more
+        if power and "strike" in p:
+            notes.append(f"the surge is run at {ref} itself: the parts "
+                         "before it are not counted")
         out.append({"ref": ref, "id": bid, "p": p, "notes": notes})
     return out
 
@@ -1467,6 +1587,29 @@ def collect(bd: Board, store: ModelStore) -> tuple[list, list, list]:
     return specs, skipped, models
 
 
+def _upstream_volts(res: dict, up: dict | None) -> dict | None:
+    """The peak voltage an ESD strike puts across each series part before a
+    clamp, for the report; said in the notes of the block's ESD checks too,
+    since their verdict leans on it."""
+    if not up:
+        return None
+    v = {r: ((res.get("spread") or {}).get(m) or {}).get("max")
+         for r, m in up["measures"].items()}
+    v = {r: round(x) for r, x in v.items() if x is not None}
+    if v:
+        said = " and ".join(f"{x / 1000:.2g} kV across {r}"
+                            for r, x in v.items())
+        said = (f"the strike puts {said} while it holds; a small chip "
+                "resistor can arc over at less")
+        res.setdefault("assumed", []).append(said)
+        for ch in (res.get("reported_checks") or []) + (
+                res.get("checks") or []):
+            if "arced over" in str((ch.get("ends") or {}).get("what")) and \
+                    ch.get("note"):
+                ch["note"] += "; " + said
+    return {"block": res["id"], "at": up["at"], "volts": v}
+
+
 def _judged(res: dict) -> bool:
     """Whether a block's bench judged a bound. "reported" covers two cases:
     every bound was reported (nothing judged), or some were and the rest
@@ -1500,8 +1643,12 @@ def run(a) -> tuple[dict, str | None]:
     ws = Path(a.workspace) if a.workspace else inp["net"].parent.parent
     deck_dir = ws / "reports" / "sim_blocks"
     blocks, findings, reported, thin = [], [], [], []
-    undecided, not_checked = [], []
+    undecided, not_checked, upstream = [], [], []
+    before = {s["id"]: s.get("upstream") for s in specs}
     for res in results:
+        up = _upstream_volts(res, before.get(res["id"]))
+        if up:
+            upstream.append(up)
         decks = res.pop("decks", None) or {}
         res.pop("runs", None)
         if decks:
@@ -1574,6 +1721,7 @@ def run(a) -> tuple[dict, str | None]:
            "workers": a.workers, "findings": findings,
            **({"reported": reported} if reported else {}),
            **({"thin": thin} if thin else {}),
+           **({"esd_upstream": upstream} if upstream else {}),
            **({"undecided": undecided} if undecided else {}),
            **({"not_checked": not_checked} if not_checked else {}),
            "blocks": blocks,

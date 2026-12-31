@@ -47,7 +47,8 @@ corner that set it, not a veto. Every default a block fills in is listed in
   only if both ends pass and is a finding only if both fail; a straddle
   goes to `reported_checks`, its note naming the failed end, and the
   result is `reported`, not `pass`. The bound's `why` names the range and
-  its source. An end whose measure did not come back is a finding.
+  its source. An end whose measure did not come back is a finding. A series
+  part before a clamp is judged the same way: arced over, and holding.
 - **What a block has no model for is said.** The buck block is averaged peak
   current mode. Given another `control` it checks start-up, steady volts and
   ripple only, and returns the load step, the loop and the start-up overshoot

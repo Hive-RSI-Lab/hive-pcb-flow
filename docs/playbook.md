@@ -240,7 +240,11 @@ weighed like any other report:
 - `scripts/sim_blocks.py --workspace <ws>`: one bench per functional
   block, read from the netlist: regulators (start-up, load step, loop
   phase margin), op-amp stages and filters (gain, bandwidth, noise),
-  clamps (IEC 61000-4-5 surge, 61000-4-2 ESD) and power sequencing. Worst
+  clamps (IEC 61000-4-5 surge, 61000-4-2 ESD) and power sequencing. An ESD
+  strike lands at the connector, behind the series R or L before the clamp.
+  `esd_upstream` gives the kilovolts each of those parts sees. A small chip
+  resistor can arc over at that, so a pin passes only if it also passes with
+  the part arced over; if only holding saves it, it is reported. Worst
   case or Monte Carlo over tolerance and temperature, all in parallel, in
   seconds. A vendor model is used where `reference/spice_models.yaml` has
   one, and its absence is said. A tantalum, electrolytic or polymer output
