@@ -436,9 +436,18 @@ def supply_poles(b: Board, ref) -> dict:
     return {} if ref in mates else {"+": rail[0], "-": ground[0]}
 
 
+def _contacts(b: Board, ref, net) -> list:
+    """The pads that carry a pole. A plug's mounting legs are often tied to
+    ground too (an XT60's two legs), and a "+" may well sit by one: a pad
+    under half the size of the part's biggest is a leg, not the pole."""
+    big = max(p.poly.area for p in b.pads[ref])
+    on = [p for p in b.pads[ref] if p.net == net]
+    return [p for p in on if p.poly.area >= 0.5 * big] or on
+
+
 def _nearer(b: Board, ref, at, net, other) -> bool:
     """Is a mark LABEL_SLACK_MM nearer a pad on `net` than one on `other`?"""
-    near = {n: min(math.dist(at, p.center) for p in b.pads[ref] if p.net == n)
+    near = {n: min(math.dist(at, p.center) for p in _contacts(b, ref, n))
             for n in (net, other)}
     return near[other] - near[net] >= b.h.LABEL_SLACK_MM - 1e-6
 

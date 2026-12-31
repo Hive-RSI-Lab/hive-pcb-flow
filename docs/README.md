@@ -1009,8 +1009,9 @@ A connector or battery holder with one supply and one ground on it needs a mark
 that says which wire is + (`power_polarity_unmarked`, a warning, #1595): a `+`, a
 `-`, or either net's name, in sight and nearer its own pad than the other. Pole
 numbers aren't one, and a plug with a key is asked too, because its cable can be
-made backwards. A `+` or `-` by the other pole is `silk_polarity_wrong`. USB
-connectors and `mating_pairs` are left out.
+made backwards. A `+` or `-` by the other pole is `silk_polarity_wrong`. A
+mounting leg tied to ground isn't a pole: a pad under half the size of the
+connector's biggest is left out. USB connectors and `mating_pairs` are left out.
 
 `check_mounting` (verify suite, #1088, #1593, #1644) asks how the board is held and
 whether it fits its case. It warns when a board big enough to need screws has no

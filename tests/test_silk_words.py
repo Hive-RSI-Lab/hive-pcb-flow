@@ -270,6 +270,19 @@ def test_a_sign_by_the_other_pole_is_an_error(look, word, x, wrong):
     assert not _unmarked(look, (word, (x, 106.0)))
 
 
+@pytest.mark.parametrize("size,wrong", [(0.9, False), (1.7, True)],
+                         ids=["a-leg", "a-second-minus-pin"])
+def test_a_plus_beside_a_mounting_leg_is_not_wrong(look, size, wrong):
+    """hc-power's J1, an XT60: its "+" stands by the + pin, and nearer still to
+    a leg tied to ground. J1's own pins are 1.7 mm."""
+    leg = (f'(pad "3" thru_hole circle (at -3.7 -0.8) (size {size} {size}) '
+           '(drill 0.5) (layers "*.Cu" "*.Mask") (net "GND"))\n')
+    got = look("blinky2", *NUMBERS, ("+", (102.8, 106.0)),
+               kind="silk_polarity_wrong",
+               edit=_j1('(descr "Through', leg + '(descr "Through'))
+    assert [v["ref"] for v in got] == ["J1"] * wrong
+
+
 # ------------------------------------------------------------ legends
 
 @pytest.mark.parametrize("ink,found", [
