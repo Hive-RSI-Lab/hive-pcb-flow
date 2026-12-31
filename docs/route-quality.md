@@ -121,6 +121,11 @@ looked for at 0.1 mm), then boxes the same way,
 and a net that found no way is tried again after another one has moved, while
 there is time.
 
+Both searches stay off an inner layer the board file types `power`. When such a
+layer already carries track, `layers_left_out` names it with its mm: a way may
+be free there. `route_detours --layers F.Cu,In1.Cu,B.Cu` opens it; run
+check_return_path afterwards, since a track cuts the plane it is laid in.
+
 `left` gives the reason for each net check_detours still reports: `it stays:
 ...` (its own copper is on the list in step 1), `no box found a short way`,
 `no strip found a short way`, `out of time` or `N of M boxes ran past 40 s` (more `--seconds` may help), or

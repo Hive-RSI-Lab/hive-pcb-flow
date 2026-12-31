@@ -685,6 +685,15 @@ def first_currents(staged: Path, cons):
         shutil.rmtree(own, ignore_errors=True)
 
 
+def tracked_planes(bg, layers: str) -> dict[str, float]:
+    """Inner layers this run keeps off though they carry track already, with
+    the mm on each: the board file calls them power, and someone routed there."""
+    on = set(rf.routable_layers(bg, layers))
+    mm = {layer: sum(t.length for t in bg.tracks_of(layer=layer))
+          for layer in bg.copper_layers[1:-1] if layer not in on}
+    return {layer: round(n, 1) for layer, n in mm.items() if n >= 1}
+
+
 def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
            classes, keep, free, t0: float, seconds: float, parity: bool,
            refill: bool, layers: str, jobs: int, log) -> dict:
@@ -697,6 +706,11 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
     spare = {n for n in q if n not in free and spare_mm(bg, n) > SPARE_MM}
     from part_repair import layer_names, starved_pads  # as route_improve
     backup = staged.with_name("predetour_" + staged.name)
+    if off := tracked_planes(bg, layers):
+        facts["layers_left_out"] = off
+        log("not routed on, though tracked: " + ", ".join(
+            f"{layer} ({n:g} mm)" for layer, n in off.items())
+            + "; route_detours --layers can open them")
     left: dict[str, dict] = {}
     closed: set[tuple] = set()
     held: set[tuple] = set()    # (ref, pad, layer) a try left short of spokes
