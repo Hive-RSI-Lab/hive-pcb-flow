@@ -49,7 +49,10 @@ parts.json and Digi-Key's parameters both state a rating in _RATINGS (surge
 power and current, voltages, rectified, drain and collector current, power) and
 theirs is lower, or their clamp lets more voltage through at no more current,
 Notes and a warning say WEAKER with both figures. Of several other makers, one
-that isn't weaker is taken first. No WEAKER isn't a pass: a rating either side
+that isn't weaker is taken first, and of those one with stock that sells as few
+as the build needs. Our maker's part is passed over the same way when it only
+comes on a reel (MDD's SMAJ5.0A: 5000 for $799) that costs over $10 more than
+another maker's: Notes then say what ours would cost. No WEAKER isn't a pass: a rating either side
 leaves out, or states for another surge shape or temperature point (the air or
 the case at 25 C), is not compared, nor is a transistor's on-resistance.
 One number can name two bodies too: Digi-Key's TL431 from EVVO is a leaded
@@ -473,15 +476,29 @@ def _weaker(hit: dict, ours: dict[str, str]) -> str:
     return "; ".join(low)
 
 
+# What a reel of our own maker's part may cost above another maker's few.
+_REEL_EXTRA_USD = 10.0
+
+
+def _few(hit: dict, qty: int) -> bool:
+    """Whether it can be bought now without buying more than `qty`."""
+    _, unit, buy = _best_pack(hit, qty)
+    return unit is not None and buy <= qty and (hit.get("stock") or 0) >= qty
+
+
 def _pick(hits: list[dict], mpn: str, maker: str = "",
           table: list[dict] | None = None, footprint: str = "",
-          ratings: dict[str, str] | None = None) -> dict | None:
+          ratings: dict[str, str] | None = None, qty: int = 1
+          ) -> dict | None:
     """The hit with this very part number, else None. A keyword search
     answers with something near when it lacks the part (a cable tie for "10m"),
     so any other hit is another part, never a substitute to buy unseen.
 
     Of several, the first from `maker`, else the first that isn't weaker than
-    `ratings`, else the first with `weaker` saying how; the hit's `makers`
+    `ratings`, else the first with `weaker` saying how. Of equals, one that
+    sells `qty` from stock goes first. It also goes before `maker`'s own when
+    that is only sold in a quantity costing _REEL_EXTRA_USD more; `reel` then
+    holds what ours is sold from and costs. The hit's `makers`
     lists every maker selling the number and `ours` is True, False or None
     (one of the two makers is unknown). A hit in a package that isn't the
     footprint's is passed over; when all are, the hit has `wrong_package`."""
@@ -500,14 +517,20 @@ def _pick(hits: list[dict], mpn: str, maker: str = "",
     table = table or []
     hit = next((h for h in own if maker and h.get("manufacturer")
                 and same_maker(maker, h["manufacturer"], table)), None)
-    weaker = ""
-    if hit:
-        ours = True
-    else:
-        low = [_weaker(h, ratings or {}) for h in own]
-        hit, weaker = min(zip(own, low), key=lambda o: bool(o[1]))
-        ours = False if maker and hit.get("manufacturer") else None
-    return {**hit, "makers": makers, "ours": ours, "weaker": weaker}
+    others = [(h, _weaker(h, ratings or {})) for h in own if h is not hit]
+    best, weaker = min(others, default=(None, ""),
+                       key=lambda o: (bool(o[1]), not _few(o[0], qty)))
+    if hit is None:
+        return {**best, "makers": makers, "weaker": weaker,
+                "ours": False if maker and best.get("manufacturer") else None}
+    _, unit, buy = _best_pack(hit, qty)
+    if (best and best.get("manufacturer") and not weaker and _few(best, qty)
+            and unit is not None and buy > qty):
+        few = _best_pack(best, qty)
+        if unit * buy > few[1] * few[2] + _REEL_EXTRA_USD:
+            return {**best, "makers": makers, "ours": False, "weaker": "",
+                    "reel": (buy, round(unit * buy, 2))}
+    return {**hit, "makers": makers, "ours": True, "weaker": ""}
 
 
 class _NoAnswer(Exception):
@@ -527,7 +550,7 @@ def _refused(resp: dict) -> _NoAnswer:
 
 def _search(provider: str, client, mpn: str, maker: str = "",
             table: list[dict] | None = None, footprint: str = "",
-            ratings: dict[str, str] | None = None
+            ratings: dict[str, str] | None = None, qty: int = 1
             ) -> tuple[dict | None, str]:
     """(normalized hit with this MPN | None, why there is none). Raises
     _NoAnswer when the distributor didn't say."""
@@ -550,7 +573,7 @@ def _search(provider: str, client, mpn: str, maker: str = "",
             raise _NoAnswer(str(errs)[:200]) if errs else _refused(resp)
         hits = [distributors.normalize_mouser(p) for p in
                 (body.get("SearchResults") or {}).get("Parts") or []]
-    hit = _pick(hits, mpn, maker, table, footprint, ratings)
+    hit = _pick(hits, mpn, maker, table, footprint, ratings, qty)
     if hit:
         return hit, ""
     near = next((h["mpn"] for h in hits if h.get("mpn")), None)
@@ -583,7 +606,7 @@ def price_lines(provider: str, lines: list[dict], transport=None
                 hit, err = _search(provider, client, line["mpn"],
                                    line["manufacturer"], table,
                                    line.get("footprint", ""),
-                                   line.get("attributes"))
+                                   line.get("attributes"), line["qty"])
             except _NoAnswer as exc:
                 out[i] = {"not_looked_up": str(exc)}
                 if exc.limit:
@@ -623,7 +646,7 @@ def price_lines(provider: str, lines: list[dict], transport=None
             out[i] = {"pn": pn,
                       "manufacturer": hit.get("manufacturer") or "",
                       "makers": hit["makers"], "ours": hit["ours"],
-                      "weaker": hit["weaker"],
+                      "weaker": hit["weaker"], "reel": hit.get("reel"),
                       "stock": hit.get("stock"), "unit": unit, "buy_qty": buy,
                       "ext": round(unit * buy, 4) if unit is not None else None}
         if limit:
@@ -653,7 +676,9 @@ def _notes(line: dict, priced: dict) -> str:
         notes.append(f"NOT LOOKED UP: {priced['not_looked_up']}")
     if priced.get("ours") is False:
         notes.append(f"OTHER MAKER: this is {priced['manufacturer']}'s, "
-                     f"ours is {line['manufacturer']}'s")
+                     f"ours is {line['manufacturer']}'s"
+                     + ("" if not priced.get("reel") else
+                        ", sold from {} up for ${:.2f}".format(*priced["reel"])))
     elif len(priced.get("makers", [])) > 1 and not line["manufacturer"]:
         notes.append("MAKER NOT CHECKED: sold under this number by "
                      + ", ".join(priced["makers"]))
