@@ -1,0 +1,14 @@
+# Seeded fault for dfm_check's pad_covered (a lead's pad under solder mask).
+mutants:
+  tht-pad-covered:
+    board: blinky2
+    script: mutations/tht_pad_covered.py
+    check: dfm_check
+    defect: >-
+      ASSEMBLY fault: J1 pad 2 (GND) has solder mask over it on both sides,
+      so the header's lead can't be soldered; it has no paste, so
+      dfm_pad_tented can't see it (KiCad's DRC passes it)
+    expect:
+      kind: dfm_pad_covered
+      ref: J1
+    notes: scored in tests/test_pad_covered.py, as dfm_check runs outside the verify suite

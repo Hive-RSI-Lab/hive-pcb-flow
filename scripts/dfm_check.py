@@ -78,6 +78,10 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
   mask     silk_over_pad (silk ink inside a mask opening = unprintable/
            unsolderable), solder-mask dam between openings
   silk     min silk stroke width
+           pads against the BOARD file: a lead's pad with no mask opening on
+           either side (dfm_pad_covered, error), one closed on the side the
+           iron comes from only, or a bare SMD pad with neither opening nor
+           paste beside open ones (warning)
   paste    paste aperture with NO mask opening (tented SMD pad - the stencil
            deposits paste on mask and the part cannot be soldered; a classic
            wrong-layer/footprint export defect)
@@ -1822,7 +1826,7 @@ def check_mask_dam(fab, rules, vios: list, by_color: dict | None = None,
                 count=len(thin), **shade))
 
 
-def check_pad_tented(fab, vios: list) -> None:
+def check_pad_tented(fab, vios: list, bg=None) -> None:
     """A solder-PASTE aperture whose pad has no solder-mask opening: the pad
     is tented under mask, the stencil deposits paste ON the mask, and the
     part cannot be soldered (JLCDFM's 'pad covered by solder mask' class -
@@ -1845,12 +1849,101 @@ def check_pad_tented(fab, vios: list) -> None:
             if not comp.intersection(openings).is_empty:
                 continue
             pt = comp.representative_point()
+            hit = _pad_at(bg, pt.x, pt.y, side) if bg is not None else None
             vios.append(checklib.violation(
-                CHECK, "error", (pt.x, pt.y), f"{side}.Paste", None, [],
-                f"solder-paste aperture ({comp.area:.4f} mm2) with no "
+                CHECK, "error", (pt.x, pt.y), f"{side}.Paste",
+                hit.net if hit else None, [hit.ref] if hit else [],
+                (f"{hit.ref} pad {hit.number}: " if hit else "")
+                + f"solder-paste aperture ({comp.area:.4f} mm2) with no "
                 f"solder-mask opening on {side} - pad is tented and cannot "
                 f"be assembled", SOURCE, kind="dfm_pad_tented",
                 paste_mm2=checklib.rnd(comp.area)))
+
+
+def check_pad_covered(bg, fab, vios: list) -> str | None:
+    """A pad that takes solder with none of its copper open in the mask, where
+    check_pad_tented sees nothing because the pad has no paste.
+
+    Through-hole: a lead's pad open on neither side is an error; open only on
+    the side its part's body covers is a warning, the iron or the wave comes
+    from the other side. SMD: a pad with no opening and no paste, on a part
+    whose other pads are open, is a warning: its paste was taken off too.
+
+    Left alone: holes, test points and fiducials by name, net ties, pads with
+    no net, a pad whose number has another open pad on the part (a second
+    land, a heatsink's vias), custom shapes (printed antennas) and a part with
+    no open pad at all when it is all SMD (copper art).
+
+    Returns why it judged nothing, or None. Openings that miss most of the
+    board's pads are a package drawn from another origin, not a board of
+    covered pads."""
+    if fab.mask("F") is None and fab.mask("B") is None:
+        return "pad_covered: no solder-mask layer in the package"
+    import ledgerlib
+    opened = {s: (fab.mask(s).union() if fab.mask(s) else Point().buffer(0))
+              for s in ("F", "B")}
+    pasted = {s: (fab.paste(s).union() if fab.paste(s) else Point().buffer(0))
+              for s in ("F", "B")}
+    layer = {"F": "F.Cu", "B": "B.Cu"}
+
+    def bare(pad, side) -> bool:
+        ring = pad.poly
+        if pad.drill:
+            ring = ring.difference(pad.drill_poly)
+        return (pad.on(layer[side]) and not ring.is_empty and
+                ring.intersection(opened[side]).area >= 0.05 * ring.area)
+
+    pads = [p for p in bg.pads_of() if p.kind in ("smd", "thru_hole")]
+    sides = {id(p): [s for s in ("F", "B") if bare(p, s)] for p in pads}
+    if sum(1 for p in pads if sides[id(p)]) < 0.5 * len(pads):
+        return ("pad_covered: over half of the board's pads have no mask "
+                "opening on them, so the package may be drawn from another "
+                "origin")
+    by_ref: dict[str, list] = {}
+    for p in pads:
+        by_ref.setdefault(p.ref, []).append(p)
+    leads = tht_solder.tht_pads(bg)
+    back = {pl["ref"] for pl in bg.placements if pl["side"] == "back"}
+    for ref, own in sorted(by_ref.items()):
+        fp = bg.footprints.get(ref) or {}
+        if (not ref or ledgerlib.NO_CODE_REF.match(ref)
+                or "nettie" in str(fp.get("lib", "")).lower()):
+            continue
+        body, far = ("B", "F") if ref in back else ("F", "B")
+        lead_ids = {id(p) for p in leads.get(ref, ())}
+        for p in own:
+            if not p.net or p.custom is not None:
+                continue
+            twin = [q for q in own if q is not p and q.number == p.number]
+            if id(p) in lead_ids:
+                if far in sides[id(p)]:
+                    continue
+                if sides[id(p)]:
+                    sev, what = "warning", (
+                        f"is open in the solder mask only on {layer[body]}, "
+                        f"under its own part: the solder has to go in from "
+                        f"{layer[far]}")
+                else:
+                    sev, what = "error", ("has solder mask over it on both "
+                                          "sides, so its lead can't be "
+                                          "soldered")
+            elif p.kind == "smd":
+                side = next((s for s in ("F", "B") if p.on(layer[s])), None)
+                if (side is None or sides[id(p)]
+                        or p.poly.intersects(pasted[side])
+                        or any(sides[id(q)] for q in twin)
+                        or not any(sides[id(q)] for q in own)):
+                    continue
+                sev, what = "warning", (
+                    "has solder mask over it and no paste, and the part's "
+                    "other pads are open: it can't be soldered")
+            else:
+                continue
+            vios.append(checklib.violation(
+                CHECK, sev, p.center, None, p.net, [ref],
+                f"{ref} pad {p.number} ({p.net}) {what}", SOURCE,
+                kind="dfm_pad_covered", pad=str(p.number)))
+    return None
 
 
 # ----------------------------------------------------------- CPL polarity
@@ -2462,7 +2555,7 @@ DFM_FAMILIES = {
               "dfm_slot_size"),
     "hole_to_edge": ("dfm_hole_to_edge",),
     "silk": ("dfm_silk_width", "dfm_silk_over_pad", "dfm_mask_dam",
-             "dfm_pad_tented"),
+             "dfm_pad_tented", "dfm_pad_covered"),
     "polarity": ("cpl_polarity",),
     "placement": ("cpl_rotation", "cpl_no_model", "cpl_fetch_failed",
                   "cpl_offset", "cpl_bottom_preview", "cpl_footprint_basis",
@@ -2684,7 +2777,10 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
             check_mask_dam(fab, rules, vios,
                            (caps.get("board") or {}).get(
                                "solder_mask_dam_by_color_mm"), mask_color)
-            check_pad_tented(fab, vios)
+            check_pad_tented(fab, vios, bg)
+            why = check_pad_covered(bg, fab, vios)
+            if why:
+                facts.setdefault("not_judged", []).append(why)
 
         netlist_skipped = None
         if "netlist" in skip:
