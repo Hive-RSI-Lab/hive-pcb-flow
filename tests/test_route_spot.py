@@ -127,3 +127,27 @@ def test_no_via_rule_or_a_later_floor_keeps_the_general_spacing():
     one_net = VIA_DRU.replace("B.Type == 'via'",
                               "B.Type == 'via' && A.NetName == 'SIG'")
     assert rf.dru_via_hole_to_hole(one_net) is None
+
+
+@pytest.mark.parametrize("counts, patience, rounds", [
+    ([20, 81], 20, 8),              # over 4 times the first from round 8 on
+    ([20, 79], 20, 21),             # not quite: it runs out of patience
+    ([10, 301, 5], 20, 2),          # past 300, at once
+    ([150, 440], 20, 21),           # past 300, but it began high
+    ([20, 81], None, 30)])          # no patience given: every round
+def test_a_search_whose_crossings_spread_is_given_up(
+        tmp_path, monkeypatch, counts, patience, rounds):
+    sp = rs.Spot.__new__(rs.Spot)
+    sp.ops, sp.items, sp.failed, sp.log = {}, {}, {}, lambda s: None
+    one = type("Item", (), {"net": "A"})()
+    seen = []
+
+    def conflicts():
+        seen.append(1)
+        return [(one, one, .1)] * counts[min(len(seen), len(counts)) - 1]
+    monkeypatch.setattr(sp, "route", lambda net, pres: None)
+    monkeypatch.setattr(sp, "note_history", lambda conf, by: None)
+    monkeypatch.setattr(sp, "conflicts", conflicts)
+    left = sp.solve(["A"], 30, rs.time.monotonic() + 60, patience=patience)
+    assert len(seen) == rounds
+    assert len(left) == min(counts[:len(seen)])     # the best round's

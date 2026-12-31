@@ -62,8 +62,24 @@ with 12 vias and 87 bends.
 ## `route_detours.py`: a long net whose short way is full
 
 route_improve runs this first (`--detour-seconds 0` leaves it out), because its
-rounds never move another net's copper. For each net check_detours reports,
-worst first:
+rounds never move another net's copper. It has two ways to look, and every net
+check_detours reports gets the first, worst net first, before any gets the
+second.
+
+**A strip along the new way.** On a crowded board there is no room to lay whole
+tracks again, so this moves only pieces of them:
+
+1. Find the net's way as if every track that may move would yield, at a price
+   for each one crossed (four prices, 0.3 to 15 mm). If the net would be no
+   better even with all of them gone, `left` says `copper that has to stay shuts
+   its short way`, and neither search is run.
+2. Cut the neighbours' tracks 2 mm either side of that way. The pieces inside
+   move, the rest stays where it is. The strip grows only at the spots where
+   the search is stuck.
+3. A neighbour that can't be laid again, or comes out a finding, counts as a
+   wall, and the way is looked for again, up to three times.
+
+**A box round the pads.**
 
 1. Take boxes round the net's pads, 4 to 14 mm wider than they are. The
    signal and high_speed tracks wholly inside may move. Power, poured, paired,
@@ -82,6 +98,8 @@ worst first:
    nets with a pad in the box, since the first one cleared can take the way the
    next one needs. Then tighten: a neighbour takes its old copper back
    where it still fits, or a shorter new route.
+   A search is given up after 20 rounds with no better one, or when its
+   crossings spread: past 4 times the first round's by round 8, or past 300.
 3. Drop a result that makes any other net a finding, or a worse one.
 4. Read the best three with KiCad's DRC, zones refilled. One is kept only when
    the net's finding is gone or milder, no other net has a new or worse one,
@@ -91,16 +109,18 @@ worst first:
    for its declared current, and DRC says nothing. A new error there, or a worse
    one, puts the reroute back.
 
-A net that found no way is tried again after another one has moved, and what
-is left at the end is tried on a finer grid while there is time.
+Strips are tried at a 0.1 mm grid and then at 0.05 mm, then boxes the same way,
+and a net that found no way is tried again after another one has moved, while
+there is time.
 
 `left` gives the reason for each net check_detours still reports: `it stays:
 ...` (its own copper is on the list in step 1), `no box found a short way`,
-`out of time` or `N of M boxes ran past 40 s` (more `--seconds` may help), or
+`no strip found a short way`, `out of time` or `N of M boxes ran past 40 s` (more `--seconds` may help), or
 what was wrong with the last try read. `KiCad stopped counting: ...` is a board
 with 199 or 499 faults of one type: KiCad lists no more, so a new one wouldn't
 show and nothing is tried. `current_not_judged` names the nets whose current
-couldn't be checked, with the reason. A `--keep-net` or `--free-net` that isn't
+couldn't be checked, with the reason; it is there once a reroute got as far as
+that check. A `--keep-net` or `--free-net` that isn't
 on the board is an error.
 
 What it did on three finished layouts (2026-12-30, on a loaded machine;

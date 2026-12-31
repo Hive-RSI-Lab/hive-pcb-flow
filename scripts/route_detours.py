@@ -7,7 +7,18 @@ which never moves another net, finds the same long way back. Here the net and
 the tracks in its short way are searched together (route_spot's negotiated
 congestion), so the neighbours shift and the net goes through.
 
-For each net check_detours reports, worst first:
+For each net check_detours reports, worst first, a strip and then boxes. The
+strip is for a crowd with no room to lay a whole track again:
+
+  a. Find the net's way as if every track that may move would yield, at each
+     price of PUSH for one it crosses. If the net is no better even then, the
+     copper that stays shuts its way and nothing more is tried.
+  b. Cut its neighbours' tracks REACH mm either side of that way. Only the
+     pieces inside move; it grows where the search is stuck.
+  c. A neighbour that still can't be laid, or comes out a finding, is a wall
+     and the way is looked for again, up to FREEZES times.
+
+The boxes come after every net has had its strips:
 
   1. Take the box round its pads, grown by each of MARGINS mm in turn. The net's
      own tracks may move anywhere; another net's only when they lie wholly in
@@ -35,6 +46,9 @@ step of its own. Exit: 0 (the report lists what is `left`), 2 bad input.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import copy
+import dataclasses
 import json
 import math
 import multiprocessing
@@ -47,7 +61,7 @@ from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
-from shapely.geometry import MultiPoint, Point, box
+from shapely.geometry import LineString, MultiPoint, Point, box
 from shapely.ops import unary_union
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -73,10 +87,19 @@ GRIDS = (0.1, 0.05)             # mm; the fine one for what the coarse one left
 TRY_S = 40.0                    # for one box, so one net can't use all the time
 EDGE = 0.35                     # mm a moving piece stays inside its box
 ROUNDS = 40                     # of negotiation in one try
+PUSH = (0.3, 1.0, 4.0, 15.0)    # what crossing a track costs, for a strip
+REACH = 2.0                     # mm either side of the new way, for a strip
+STAGES = 8                      # times a strip grows where it is stuck
+STAGE_ROUNDS = 10
+ISLAND = 30.0                   # mm round a piece a strip may grow about
+SPREADS = 60                    # crossings in a grown strip: it won't settle
+FREEZES = 3                     # times neighbours that can't yield are walls
 JOBS = 3                        # boxes searched side by side (as place_improve)
 TRIES = 3                       # tries read with KiCad, per net
 SPARE_MM = 1.0                  # of track that joins no pads, for a net to stay
+PATIENCE = 20                   # rounds a box goes on without a better one
 LATE = "out of time"
+SHUT = "copper that has to stay shuts its short way"
 THIN = "too little copper for the current: "
 CURRENT_S = 120.0               # for one check_current run (its own cap is 600)
 SPARE = "it has a loop, a stub or a test via (--free-net moves it anyway)"
@@ -326,7 +349,18 @@ def attempt(bg, rules, layers, net: str, margin: float, grid: float,
         1.0, join_style="mitre")
     sp = route_spot.Spot(bg, rules, window.bounds, layers, grid, free, {},
                          log=lambda s: None, same=True)
-    conf = sp.solve(sorted(nets, key=lambda n: (n != net, n)), ROUNDS, deadline)
+    conf = sp.solve(sorted(nets, key=lambda n: (n != net, n)), ROUNDS, deadline,
+                    patience=PATIENCE)
+    got = _settle(sp, bg, free, net, conf, q, deadline)
+    return got and {**got, "margin": margin, "grid": grid, "ops": [
+        o for ops in sp.ops.values() for o in ops] + [
+            {"op": "remove", "uuid": u}
+            for n in sp.ops for u in sp.moved.get(n, [])]}
+
+
+def _settle(sp, bg, free, net: str, conf, q: dict, deadline) -> dict | None:
+    """What a search is worth once every neighbour it couldn't lay is back as
+    it was: {grades, gain}, or None when the net itself isn't through."""
     for other in [n for n in sp.failed if n != net]:
         route_spot._put_back(sp, other)
         conf = sp.conflicts()
@@ -351,33 +385,175 @@ def attempt(bg, rules, layers, net: str, margin: float, grid: float,
         ideal = q[n]["ideal_mm"]
         grades[n] = check_detours.grade(q[n]["length_mm"] + grown, ideal) \
             if ideal else None
-    return {"grades": grades, "gain": gain, "margin": margin, "grid": grid,
-            "ops": [o for ops in sp.ops.values() for o in ops]
-            + [{"op": "remove", "uuid": u}
-               for n in sp.ops for u in sp.moved.get(n, [])]}
+    return {"grades": grades, "gain": gain}
+
+
+def cut(bg, strip, net: str, fixed, scrap: float) -> tuple:
+    """The board with its movable neighbours' tracks cut at the strip's edge:
+    (board, uuids that may move, {track uuid: its pieces that stay}). A piece
+    under `scrap` mm outside is too short to join again, so it moves too."""
+    out, free, stay = [], set(), {}
+    for t in bg._tracks:
+        if t.net == net and not t.locked:
+            free.add(t.uuid)
+        if (t.locked or t.net == net or t.net in fixed
+                or not t.shape.intersects(strip)):
+            out.append(t)
+            continue
+        if len(t.shape.coords) > 2:         # an arc moves whole or not at all
+            out.append(t)
+            if strip.contains(t.shape):
+                free.add(t.uuid)
+            continue
+        pieces = [(g, ins) for part, ins in (
+            (t.shape.intersection(strip), True),
+            (t.shape.difference(strip), False))
+            for g in getattr(part, "geoms", [part])
+            if g.geom_type == "LineString" and g.length > 1e-6]
+        if len(pieces) == 1 and not pieces[0][1]:
+            out.append(t)
+            continue
+        stay[t.uuid] = []
+        for i, (g, ins) in enumerate(pieces):
+            one = dataclasses.replace(t, shape=g, uuid=f"{t.uuid}#{i}")
+            out.append(one)
+            if ins or g.length < scrap:
+                free.add(one.uuid)
+            else:
+                stay[t.uuid].append(one)
+    inner = strip.buffer(-EDGE)
+    free |= {v.uuid for v in bg._vias if not v.locked and (
+        v.net == net or v.net not in fixed and inner.contains(Point(v.at)))}
+    new = copy.copy(bg)
+    new._tracks, new._union_cache = out, {}
+    return new, free, stay
+
+
+def strip_ops(sp, bg, stay: dict) -> list[dict]:
+    """The edit a strip's search made, on the uncut board: a track it cut goes
+    whole, and its pieces outside the strip come back."""
+    ops = [o for new in sp.ops.values() for o in new]
+    for u in sorted({u.split("#")[0] for n in sp.ops
+                     for u in sp.moved.get(n, [])}):
+        ops.append({"op": "remove", "uuid": u})
+        ops += [{"op": "add_track", "start": list(p.shape.coords[0]),
+                 "end": list(p.shape.coords[-1]), "width": p.width,
+                 "layer": p.layer, "net": p.net} for p in stay.get(u, ())]
+    return ops
+
+
+def open_way(bg, rules, layers, net: str, push: float, grid: float,
+             fixed) -> list[dict]:
+    """The net's way when every track that may move yields, at `push` for each
+    one crossed: its ops, or [] when the copper that stays leaves none."""
+    pads = [p.copper_center for p in bg.pads_of(net=net)]
+    if not pads:
+        return []
+    window = box(*MultiPoint(pads).bounds).buffer(MARGINS[-1],
+                                                  join_style="mitre")
+    loose = {it.uuid for it in [*bg._tracks, *bg._vias] if not it.locked
+             and (it.net == net or it.net not in fixed)}
+    sp = route_spot.Spot(bg, rules, window.bounds, layers, grid, loose, {},
+                         log=lambda s: None, same=True)
+    sp.route(net, push)
+    return [] if net in sp.failed else sp.ops[net]
+
+
+def shut(bg, rules, layers, net: str, grid: float, fixed, q: dict) -> bool:
+    """No search can help: even with every movable track gone the net is no
+    better than now."""
+    way = open_way(bg, rules, layers, net, 0.0, grid, fixed)
+    kept = sum(t.length for t in bg.tracks_of(net=net) if t.locked)
+    ideal = q[net]["ideal_mm"]
+    return not way or RANK[check_detours.grade(_track_mm(way) + kept, ideal)] \
+        >= RANK[check_detours.grade(q[net]["length_mm"], ideal)]
+
+
+def squeeze(bg, rules, layers, net: str, push: float, grid: float, fixed,
+            q: dict, deadline: float, found=()) -> dict | None:
+    """As `attempt`, for a crowd with no room to lay a whole track again: find
+    the net's way as if every movable track would yield, then move only the
+    pieces of its neighbours beside that way. A neighbour that can't be laid
+    again, or comes out a worse finding than in `found`, is a wall next time."""
+    best = None
+    walls = set(fixed)
+    own = sum(t.length for t in bg.tracks_of(net=net) if not t.locked)
+    for _ in range(FREEZES):
+        way = open_way(bg, rules, layers, net, push, GRIDS[0], walls)
+        if not way or _track_mm(way) >= own:
+            return best
+        strip = unary_union([
+            LineString([o["start"], o["end"]]) if o["op"] == "add_track"
+            else Point(o["at"]) for o in way]).buffer(REACH)
+        seen: list = []
+        for _ in range(STAGES):
+            part, free, stay = cut(bg, strip, net, walls, 2 * grid)
+            sp = route_spot.Spot(part, rules, strip.buffer(.5).bounds, layers,
+                                 grid, free, {}, log=lambda s: None, same=True)
+            conf = sp.solve([net], STAGE_ROUNDS, deadline, push, even=True)
+            if time.monotonic() > deadline or not conf and not sp.failed:
+                break
+            crossing, unreached = sp.last
+            if seen and len(crossing) > SPREADS:
+                return best
+            seen.append((len(conf), {x.net for a, b, _ in conf
+                                     for x in (a, b)} | set(sp.failed)))
+            if len(seen) > 2 and seen[-1] == seen[-2] == seen[-3]:
+                break
+            # more room, but only at the spots where it is stuck
+            at = [a.shape.intersection(b.shape.buffer(need))
+                  for a, b, need in crossing]
+            for n in unreached:
+                for group in sp.terminals(n):
+                    small = min(group, key=lambda o: sum(
+                        p.area for ps in o.values() for p in ps))
+                    at += [p for ps in small.values() for p in ps
+                           if p.length < ISLAND]
+            strip = unary_union([strip, *(g.buffer(REACH) for g in at
+                                          if not g.is_empty)])
+        stuck = set(sp.failed) | {x.net for a, b, _ in conf for x in (a, b)}
+        got = _settle(sp, part, free, net, conf, q, deadline)
+        if got:
+            stuck = {n for n, g in got["grades"].items() if n != net
+                     and RANK[g] > RANK[dict(found).get(n)]}
+            if best is None or not stuck:
+                best = {**got, "margin": REACH, "grid": grid,
+                        "ops": strip_ops(sp, bg, stay)}
+        if stuck <= {net} or time.monotonic() > deadline:
+            return best
+        walls |= stuck - {net}
+    return best
 
 
 _JOB: tuple = ()                # one net's search, read by the forked workers
 
 
 def _one(spec: tuple) -> dict | str | None:
-    margin, mates = spec
-    bg, rules, layers, net, grid, fixed, q, deadline = _JOB
+    size, mates = spec
+    bg, rules, layers, net, grid, fixed, q, deadline, was = _JOB
     end = min(deadline, time.monotonic() + TRY_S)
-    got = attempt(bg, rules, layers, net, margin, grid, fixed, q, end, mates) \
-        if time.monotonic() < deadline else None
+    if time.monotonic() >= deadline:
+        got = None
+    elif mates is None:
+        got = squeeze(bg, rules, layers, net, size, grid, fixed, q, end,
+                      was)
+    else:
+        got = attempt(bg, rules, layers, net, size, grid, fixed, q, end, mates)
     return got or (LATE if time.monotonic() > end else None)
 
 
 def tries(bg, rules, layers, net, grid, fixed, q, found, deadline,
-          jobs: int = 1) -> tuple[list[dict], str]:
-    """The tries worth a DRC, best first, and why there is none."""
+          jobs: int = 1, strips: bool = False) -> tuple[list[dict], str]:
+    """The tries worth a DRC, best first, and why there is none. `strips`:
+    squeeze through, in place of the boxes."""
     global _JOB
     was = {n: v["severity"] for n, v in found.items()}
-    _JOB = (bg, rules, layers, net, grid, fixed, q, deadline)
+    _JOB = (bg, rules, layers, net, grid, fixed, q, deadline, was)
     others = tuple(n for n in sorted(found) if n != net and n not in fixed)
     specs = [(m, mates) for m in MARGINS
              for mates in ((others, ()) if others else ((),))]
+    if strips:
+        specs = [(push, None) for push in PUSH]
     if jobs > 1:
         # not a Pool: its map() waits for ever for a worker the kernel killed
         with ProcessPoolExecutor(
@@ -386,10 +562,11 @@ def tries(bg, rules, layers, net, grid, fixed, q, found, deadline,
     else:
         got = [_one(x) for x in specs]
     late = got.count(LATE)
-    why = "no box found a short way"
+    kind = "strip" if strips else "box"
+    why = f"no {kind} found a short way"
     if late:
         why = LATE if time.monotonic() > deadline else \
-            f"{late} of {len(specs)} boxes ran past {TRY_S:g} s"
+            f"{late} of {len(specs)} {kind}{'es' if kind == 'box' else 's'} ran past {TRY_S:g} s"
     got = [t for t in got if t != LATE]
     out = []
     for t in got:
@@ -431,7 +608,6 @@ def clear_staged(cli: Path, staged: Path, cons, pro, *, classes=CLASSES,
                  refill: bool = True, layers: str = "auto", drc=None,
                  jobs: int = JOBS, log=None) -> dict:
     """The pass on a staged board, in place."""
-    import route_edit
     t0 = time.monotonic()
     log = log or (lambda s: None)
 
@@ -459,15 +635,97 @@ def clear_staged(cli: Path, staged: Path, cons, pro, *, classes=CLASSES,
             {"net": n, "before_mm": now["found"][n]["length_mm"],
              "ideal_mm": now["found"][n]["ideal_mm"], "reason": full}
             for n in todo]}
-    amps = currents(staged, cons)
-    facts["current_not_judged"] = amps[1]
+    # minutes on a board with big pours, so it runs beside the first searches
+    with first_currents(staged, cons) as first:
+        return _clear(cli, staged, cons, facts, read, (bg, q, now), first,
+                      classes, keep, free, t0, seconds, parity, refill,
+                      layers, jobs, log)
+
+
+@contextlib.contextmanager
+def first_currents(staged: Path, cons):
+    """A call that gives `currents` of the board as it is now, read on a copy
+    of its own in another process."""
+    if not (cons or {}).get("power"):
+        yield lambda: ({}, {})
+        return
+    own = staged.parent / "first_currents"
+    own.mkdir(exist_ok=True)
+    for f in staged.parent.glob(staged.stem + ".*"):
+        if f.is_file():
+            shutil.copy2(f, own / f.name)
+    # a bare process and a pipe: an executor's threads and the forks that the
+    # searches make don't go together
+    fork = multiprocessing.get_context("fork")
+    out, back = fork.Pipe(duplex=False)
+    job = fork.Process(daemon=True, target=lambda: back.send(
+        currents(own / staged.name, cons)))
+    job.start()
+    back.close()
+
+    def first() -> tuple:
+        try:
+            return out.recv()
+        except EOFError:                # killed: out of memory, most likely
+            return currents(own / staged.name, cons)
+    try:
+        yield first
+    finally:
+        job.terminate()                 # nothing asked for it, or it is done
+        job.join()
+        out.close()
+        shutil.rmtree(own, ignore_errors=True)
+
+
+def _clear(cli, staged, cons, facts: dict, read, start: tuple, first,
+           classes, keep, free, t0: float, seconds: float, parity: bool,
+           refill: bool, layers: str, jobs: int, log) -> dict:
+    """clear_staged's searches. `start`: what `read` gave; `first`: see
+    first_currents."""
+    import route_edit
+    bg, q, now = start
+    amps = None
     # read once: a search never adds any
     spare = {n for n in q if n not in free and spare_mm(bg, n) > SPARE_MM}
     backup = staged.with_name("predetour_" + staged.name)
     left: dict[str, dict] = {}
+    closed: set[tuple] = set()
 
-    def clear(net: str, grid: float) -> bool:
+    def judge(net: str, t: dict, row: dict) -> str | None:
+        """Read a try on the staged board. None: it is kept."""
         nonlocal bg, q, now, amps
+        try:
+            route_edit.apply_ops(staged, t["ops"])
+            bg2, q2, after = read()
+            loose = loose_ends(now["drc"], after["drc"]) & set(t["grades"])
+            if loose:
+                # joined on its body, a kept track leaves its old tail
+                n, swept = rf.sweep_dangling(
+                    cli, staged, loose, after["drc"], parity=parity,
+                    refill=refill, facts={})
+                if n:
+                    bg2, q2, after = read(swept)
+            reason = why_not(net, now, after)
+            if reason is None:          # the slow check only for a keeper
+                amps = amps or first()
+                facts["current_not_judged"] = amps[1]
+                amps2 = currents(staged, cons)
+                thin = sorted(thinner(amps, amps2))
+                if thin:
+                    reason = THIN + ", ".join(thin)
+        except CheckError as exc:
+            reason = f"edit refused: {str(exc)[:200]}"
+        if reason is None:
+            bg, q, now, amps = bg2, q2, after, amps2
+            row.update(after_mm=q[net]["length_mm"], margin_mm=t["margin"],
+                       moved=sorted(n for n in t["grades"] if n != net))
+            facts["cleared"].append(row)
+            log(f"{net}: {row['before_mm']:.1f} -> {row['after_mm']:.1f} mm"
+                f" ({len(row['moved'])} neighbours moved)")
+            return None
+        return reason
+
+    def clear(net: str, grid: float, strips: bool) -> bool:
         old = now["found"][net]
         row = {"net": net, "before_mm": old["length_mm"],
                "ideal_mm": old["ideal_mm"]}
@@ -478,8 +736,19 @@ def clear_staged(cli: Path, staged: Path, cons, pro, *, classes=CLASSES,
             left[net] = {**row, "reason": f"it stays: {fixed[net]}"}
             return False
         try:
+            if (net, grid) not in closed and shut(
+                    bg, rules, on, net, grid, fixed, q):
+                closed.add((net, grid))
+                log(f"{net}: {SHUT} at a {grid:g} mm grid")
+        except (CheckError, OSError, MemoryError,
+                subprocess.SubprocessError):
+            pass                            # the tries below say why
+        if (net, grid) in closed:
+            left.setdefault(net, {**row, "reason": SHUT})
+            return False
+        try:
             found, reason = tries(bg, rules, on, net, grid, fixed, q,
-                                  now["found"], t0 + seconds, jobs)
+                                  now["found"], t0 + seconds, jobs, strips)
         except (CheckError, OSError, MemoryError, BrokenProcessPool,
                 subprocess.SubprocessError) as exc:
             # the search couldn't run (no C compiler, out of memory): the
@@ -487,47 +756,33 @@ def clear_staged(cli: Path, staged: Path, cons, pro, *, classes=CLASSES,
             found, reason = [], f"{type(exc).__name__}: {exc}"[:200]
         shutil.copy2(staged, backup)
         for t in found:
-            try:
-                route_edit.apply_ops(staged, t["ops"])
-                bg2, q2, after = read()
-                loose = loose_ends(now["drc"], after["drc"]) & set(t["grades"])
-                if loose:
-                    # joined on its body, a kept track leaves its old tail
-                    n, swept = rf.sweep_dangling(
-                        cli, staged, loose, after["drc"], parity=parity,
-                        refill=refill, facts={})
-                    if n:
-                        bg2, q2, after = read(swept)
-                reason = why_not(net, now, after)
-                if reason is None:          # the slow check only for a keeper
-                    amps2 = currents(staged, cons)
-                    thin = sorted(thinner(amps, amps2))
-                    if thin:
-                        reason = THIN + ", ".join(thin)
-            except CheckError as exc:
-                reason = f"edit refused: {str(exc)[:200]}"
+            reason = judge(net, t, row)
             if reason is None:
-                bg, q, now, amps = bg2, q2, after, amps2
-                row.update(after_mm=q[net]["length_mm"], margin_mm=t["margin"],
-                           moved=sorted(n for n in t["grades"] if n != net))
-                facts["cleared"].append(row)
-                log(f"{net}: {row['before_mm']:.1f} -> {row['after_mm']:.1f} mm"
-                    f" ({len(row['moved'])} neighbours moved)")
                 return True
             shutil.copy2(backup, staged)
-        left[net] = {**row, "reason": reason}
+        # what KiCad or a check said of a try beats "no box found ..."
+        if net in left and not found and left[net].get("judged"):
+            reason = left[net]["reason"]
+            found = [None]
+        left[net] = {**row, "reason": reason, "judged": bool(found)}
         log(f"{net}: still {row['before_mm']:.1f} mm at a {grid:g} mm grid "
             f"({reason})")
         return False
 
-    # A net that found no way is tried again once another one has moved.
-    for grid in GRIDS:
-        moved = True
-        while moved:
-            moved = False
+    # The strips are quick, so every net gets them before a box is searched. A
+    # net that found no way is tried again once another one has moved.
+    ways = [(s, g) for s in (True, False) for g in GRIDS]
+    seen: dict[tuple, int] = {}
+    moved = True
+    while moved:
+        moved = False
+        for strips, grid in ways:
             for net in worst_first(now["found"], classes, set(keep)):
-                if net not in now["found"]:     # cleared along with another
-                    continue
+                kept = len(facts["cleared"])
+                if net not in now["found"] or \
+                        seen.get((net, strips, grid)) == kept:
+                    continue    # cleared with another, or nothing is new
+                seen[net, strips, grid] = kept
                 if time.monotonic() - t0 > seconds:
                     if not left.get(net, {}).get("reason", "").startswith(
                             "it stays"):
@@ -535,9 +790,10 @@ def clear_staged(cli: Path, staged: Path, cons, pro, *, classes=CLASSES,
                             "net": net, "reason": LATE,
                             "before_mm": now["found"][net]["length_mm"],
                             "ideal_mm": now["found"][net]["ideal_mm"]}
-                elif clear(net, grid):
+                elif clear(net, grid, strips):
                     moved = True
-    facts["left"] = [r for n, r in left.items() if n in now["found"]]
+    facts["left"] = [{k: v for k, v in r.items() if k != "judged"}
+                     for n, r in left.items() if n in now["found"]]
     backup.unlink(missing_ok=True)
     return {**facts, "drc": now["drc"],
             "seconds": round(time.monotonic() - t0, 1)}

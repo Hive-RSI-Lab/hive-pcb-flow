@@ -101,7 +101,7 @@ def test_a_net_named_to_keep_is_a_wall(tmp_path, monkeypatch):
     before = pcb.read_bytes()
     f = _clear(monkeypatch, pcb, keep=("OTH",))
     assert f["cleared"] == [] and f["left"][0]["net"] == "SIG"
-    assert f["left"][0]["reason"] == "no box found a short way"
+    assert f["left"][0]["reason"] == rd.SHUT
     assert pcb.read_bytes() == before
 
 
@@ -128,7 +128,7 @@ def test_copper_that_has_to_stay_is_a_wall(tmp_path, monkeypatch, board):
     before = pcb.read_bytes()
     f = _clear(monkeypatch, pcb)
     assert f["cleared"] == [] and pcb.read_bytes() == before
-    assert f["left"][0]["reason"] == "no box found a short way"
+    assert f["left"][0]["reason"] == rd.SHUT
 
 
 @needs_cc
@@ -218,6 +218,7 @@ def test_a_moved_neighbour_keeps_the_width_most_of_it_has(
         _path([(16, 8), (16, 10)], "OTH", 8),
         _path([(16, 10), (16, y)], "OTH", 20).replace("width 0.2", "width 0.5"),
         _path([(16, y), (16, 20), (16, 22)], "OTH", 21)))))
+    monkeypatch.setattr(rd, "PUSH", ())     # a strip moves only a piece
     f = _clear(monkeypatch, pcb)
     assert f["cleared"][0]["moved"] == ["OTH"]
     laid = [t for t in geom.BoardGeom.from_file(pcb).tracks_of(net="OTH")
@@ -271,6 +272,7 @@ def test_a_search_that_cannot_run_is_reported_and_ends(
     pcb = _blocked(tmp_path)
     before = pcb.read_bytes()
     monkeypatch.setattr(rd, "attempt", attempt)
+    monkeypatch.setattr(rd, "squeeze", attempt)
     f = _clear(monkeypatch, pcb, jobs=2)
     assert f["cleared"] == [] and pcb.read_bytes() == before
     assert f["left"][0]["reason"].startswith(
@@ -341,10 +343,14 @@ def test_a_tail_a_moved_neighbour_leaves_is_cut_off(
 
 
 def _current(monkeypatch, *runs):
-    """check_current answers each of these in turn, the last one for ever."""
+    """check_current answers each of these in turn, the last one for ever.
+    clear_staged reads the first in a process of its own, beside the search."""
     left, seen = list(runs), []
 
     def run(argv):
+        if (Path(argv[1]).parent / "first_currents").is_dir() \
+                and len(left) == len(runs) > 1:
+            left.pop(0)
         seen.append(json.loads(Path(argv[3]).read_text(encoding="utf-8")))
         got = left.pop(0) if len(left) > 1 else left[0]
         if isinstance(got, Exception):
@@ -382,6 +388,25 @@ def test_a_reroute_that_leaves_a_net_too_little_copper_is_put_back(
     assert not list(tmp_path.glob("constraints_*"))
 
 
+@pytest.mark.parametrize("dies", [False, True])
+def test_the_first_reading_of_the_currents_is_of_the_board_as_it_was(
+        tmp_path, monkeypatch, dies):
+    pcb = _blocked(tmp_path)
+    was, parent = pcb.read_bytes(), os.getpid()
+
+    def currents(board, cons):
+        if dies and os.getpid() != parent:
+            os._exit(9)
+        return {"as it was": board.read_bytes() == was}, {}
+    monkeypatch.setattr(rd, "currents", currents)
+    with rd.first_currents(pcb, RAIL) as first:
+        pcb.write_bytes(b"rerouted")
+        assert first() == ({"as it was": True}, {})
+    assert not (tmp_path / "first_currents").exists()
+    with rd.first_currents(pcb, None) as first:
+        assert first() == ({}, {})
+
+
 def test_currents_drops_only_the_entry_it_cannot_read(tmp_path, monkeypatch):
     bad = rd.CheckError("power entry 'BAD' without \"current_a\"")
     cons = {"power": [{"net": "BAD"}, *RAIL["power"]], "x": 1}
@@ -415,11 +440,12 @@ def test_a_net_cleared_along_with_another_is_not_looked_up_when_time_runs_out(
         _path([(10, 17), (5, 17)], "SIH", 41), _via(5, 17, "SIH", 42),
         _path([(5, 17), (5, 28), (27, 28), (27, 17)], "SIH", 43, "B.Cu"),
         _via(27, 17, "SIH", 46), _path([(27, 17), (22, 17)], "SIH", 47))))
+    monkeypatch.setattr(rd, "PUSH", ())     # a strip takes SIG alone
     late, now, real = [0.0], rd.time.monotonic, rd.tries
 
     def tries(*a):
         found = real(*a)
-        late[0] = 1e6
+        late[0] = 1e6 if found[0] else 0.0
         return found
     monkeypatch.setattr(rd, "tries", tries)
     monkeypatch.setattr(rd.time, "monotonic", lambda: now() + late[0])
@@ -453,6 +479,17 @@ def test_a_misspelled_net_is_an_error(tmp_path, monkeypatch, script, flag):
         script.run(["--pcb", str(_blocked(tmp_path)), flag, "SGI"])
 
 
+@needs_cc
+def test_what_kicad_said_of_a_strip_outlasts_the_boxes_that_found_none(
+        tmp_path, monkeypatch):
+    pcb = _blocked(tmp_path)
+    monkeypatch.setattr(rd, "attempt", lambda *a: None)
+    monkeypatch.setattr(rd, "why_not", lambda *a: "KiCad said no")
+    f = _clear(monkeypatch, pcb)
+    (row,) = f["left"]
+    assert row["reason"] == "KiCad said no" and "judged" not in row
+
+
 def test_no_long_net_reads_no_drc(tmp_path, monkeypatch):
     pcb = _board(tmp_path, _pad("U1", 10, 15, "SIG") + _pad("U2", 22, 15, "SIG")
                  + _path([(10, 15), (22, 15)], "SIG", 1))
@@ -475,6 +512,73 @@ def test_only_a_try_that_costs_no_other_net_is_offered(
     got, _why = rd.tries(None, None, None, "SIG", 0.1, {}, {},
                          {"SIG": {"severity": "error"}}, float("inf"))
     assert bool(got) is offered and len(got) <= rd.TRIES
+
+
+@needs_cc
+def test_a_strip_moves_only_the_piece_beside_the_new_way(tmp_path, monkeypatch):
+    """OTH's track is 14 mm; what lies over REACH from SIG's way stays."""
+    pcb = _blocked(tmp_path)
+    monkeypatch.setattr(rd, "attempt", None)            # the boxes come after
+    f = _clear(monkeypatch, pcb)
+    assert [r["net"] for r in f["cleared"]] == ["SIG"] and not f["left"]
+    assert f["cleared"][0]["moved"] == ["OTH"]
+    bg = geom.BoardGeom.from_file(pcb)
+    assert len(rf.net_islands(bg, "OTH")) == len(rf.net_islands(bg, "SIG")) == 1
+    kept = [t for t in bg.tracks_of(net="OTH")
+            if {x for x, _ in t.shape.coords} == {16.0}]
+    way = [t.shape for t in bg.tracks_of(net="SIG")]
+    ends = sorted(y for t in kept for _, y in t.shape.coords)
+    assert ends[0] == 8 and ends[-1] == 22
+    assert all(min(w.distance(t.shape) for w in way) > 0 for t in kept)
+    assert sum(t.length for t in kept) > 8              # of the 14
+
+
+@needs_cc
+def test_a_neighbour_the_strip_spoils_is_a_wall_the_next_time(
+        tmp_path, monkeypatch):
+    """The first strip leaves OTH a finding. The next goes past it; there is
+    no way there, so the first stays the best it has."""
+    pcb = _blocked(tmp_path)
+    bg, rules, q, fixed = _job(pcb)
+    walls, way, settle = [], rd.open_way, rd._settle
+
+    def open_way(*a):
+        walls.append(set(a[-1]))
+        return way(*a)
+
+    def spoiled(*a):
+        got = settle(*a)
+        return {**got, "grades": {**got["grades"], "OTH": "error"}}
+    monkeypatch.setattr(rd, "open_way", open_way)
+    monkeypatch.setattr(rd, "_settle", spoiled)
+
+    def one(found):
+        walls.clear()
+        return rd.squeeze(bg, rules, ["F.Cu"], "SIG", 4.0, 0.1, fixed, q,
+                          rd.time.monotonic() + 60, found)
+    got = one({"SIG": "error"})
+    assert got["grades"]["SIG"] is None and got["ops"]
+    assert len(walls) == 2 and walls[1] - walls[0] == {"OTH"}
+    # as long before as after is no harm done, so the first is enough
+    assert one({"SIG": "error", "OTH": "error"}) and len(walls) == 1
+
+
+def test_cut_splits_tracks_at_the_edge_and_loses_none(tmp_path):
+    pcb = _blocked(tmp_path)
+    bg = geom.BoardGeom.from_file(pcb)
+    strip = box(8, 13, 24, 17)
+    new, free, stay = rd.cut(bg, strip, "SIG", {"GUARD"}, 0.2)
+    (track,) = bg.tracks_of(net="OTH")
+    assert sorted(t.length for t in new.tracks_of(net="OTH")) == [4, 5, 5]
+    assert [p.length for p in stay[track.uuid]] == [5, 5]
+    assert {p.uuid for p in stay[track.uuid]}.isdisjoint(free)
+    assert {t.uuid for t in bg.tracks_of(net="SIG")} <= free
+    assert not free & {t.uuid for t in bg.tracks_of(net="GUARD")}
+    assert bg.tracks_of(net="OTH") == [track]           # the board itself
+    # under `scrap` outside is no piece to join again, so it moves too
+    _, free, stay = rd.cut(bg, box(8, 8.1, 24, 17), "SIG", {"GUARD"}, 0.2)
+    assert [p.length for p in stay[track.uuid]] == [5] and len(
+        [u for u in free if u.startswith(track.uuid)]) == 2
 
 
 def _job(pcb):
