@@ -488,6 +488,14 @@ def test_a_row_places_the_power_flags(tmp_path):
     assert plan.aux.page[0] == plan.sections["div"].page[0] and plan.lint() == []
 
 
+def test_the_plan_sets_how_many_flags_stand_in_a_row(tmp_path):
+    each = [_load(tmp_path, PLAN + f"    p.flag_rows(across={n})\n").aux for n in (1, 9)]
+    lines = [{w["c"][1] for w in aux.powers} for aux in each]
+    assert len(lines[0]) > 1 and len(lines[1]) == 1
+    with pytest.raises(sd.PlanError):
+        _load(tmp_path, PLAN + "    p.flag_rows(across=0)\n")
+
+
 def test_a_row_that_names_flags_a_sheet_does_not_need_is_fine(tmp_path):
     s = schlib.Sheet("none")
     s.add_component("Device:R", "R1", "1k", (76.2, 76.2))

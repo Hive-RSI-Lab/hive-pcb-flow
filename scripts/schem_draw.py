@@ -2004,6 +2004,7 @@ class Plan:
         self.about_sec = None
         self.paper = None
         self.papers = PAPERS                     # what arrange() may pick from
+        self.flags_across = None                 # nets in each row of the Power flags box
         self.draft = False                       # a picture of what is placed so far
         self.todo: list[str] = []                # what a draft still lacks
         self.over = ""                           # what would put it on the next smaller paper
@@ -2049,6 +2050,13 @@ class Plan:
         Power flags box, which sits at the foot of the page when no row names
         it (or beside a row, when that saves a paper size)."""
         self.order = [list(r) for r in rows]
+
+    def flag_rows(self, across):
+        """How many nets stand in each row of the Power flags box. A sheet with many
+        supplies gets a flat box from 4 or 5; without this it has two or three to a row."""
+        if across < 1:
+            raise PlanError("flag_rows(across=) needs 1 or more")
+        self.flags_across = across
 
     def upright(self):
         """Turn the paper on its short side: an A2 is then as wide as a level A3,
@@ -2308,10 +2316,10 @@ class Plan:
                 todo.append((n, kinds if len(kinds) > 1 else kinds[:1]))
         if not todo:
             return
-        s = self.aux = Section(self, "power flags" if "flags" in self.sections else "flags", "Power flags", "Tell the rule check where power enters")
+        s = self.aux = Section(self, "power flags" if "flags" in self.sections else "flags", "Power flags", "Tell the rule check that these nets have power")
         x, y = 0.0, 0.0
-        for n, kinds in todo:
-            if x > FLAG_ROW:
+        for count, (n, kinds) in enumerate(todo):
+            if count and (count % self.flags_across == 0 if self.flags_across else x > FLAG_ROW):
                 x, y = 0.0, y + 5
             wide = max([text_w(k[1]) for k in kinds] + [text_w("PWR_FLAG") if n.flags else 0]) / U + 1
             half = text_w("PWR_FLAG") / 2 / U        # it is centred on the flag, so half of it reaches back to the name
