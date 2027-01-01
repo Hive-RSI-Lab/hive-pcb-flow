@@ -25,6 +25,7 @@ GOLDEN = REPO / "tests" / "golden"
 
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
+import check_route_style as crs  # noqa: E402
 import env  # noqa: E402
 import geom  # noqa: E402
 import kc  # noqa: E402
@@ -656,6 +657,21 @@ def test_refs_via_reaches_out_to_the_other_layers_pour(tmp_path):
     vias = _vias(payload)
     assert len(vias) == 1
     assert box(12, 1, 29, 29).covers(Point(vias[0]["at"]))
+
+
+def test_refs_track_to_the_via_runs_straight_or_at_45(tmp_path):
+    """The first clear spot lies 22.5 degrees off the pad. One slanted track
+    there is check_route_style's own error, so it is drawn in two pieces."""
+    pcb = _own_pour_board(tmp_path, (12, 10.8, 29, 29))
+    payload, _ = stitch_vias.run(
+        ["--pcb", str(pcb), "--dry-run", "--refs", "C1"])
+    via = tuple(_vias(payload)[0]["at"])
+    assert crs.off_angle((10, 10), via)
+    legs = [(tuple(op["start"]), tuple(op["end"])) for op in payload["ops"]
+            if op["op"] == "add_track"]
+    assert [legs[0][0], legs[1][1]] == [(10, 10), via]
+    assert legs[0][1] == legs[1][0]
+    assert not any(crs.off_angle(a, b) for a, b in legs)
 
 
 @pytest.mark.parametrize("far", [None, (22, 1, 29, 29)])
