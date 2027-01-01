@@ -897,12 +897,32 @@ simulator can't settle it.
 - **D10's four lines** stay because nobody publishes how much of a strike crosses the transformer.
   12.6 A is the most it could be. The current that does cross has to be measured at J1.
 - The 1.33 A limit is itself assumed, from a 2 kV HBM rating.
-- On the other boards with an ESD clamp, no series part sits between a connector and its clamp, so
-  their strikes are unchanged. Where no connector is found the report says so. Only resistors,
-  inductors and ferrites are walked, so a connector behind a fuse, a diode or a transistor counts as
-  not found.
+- On the other boards, no resistor, inductor or ferrite sits between a connector and its clamp,
+  apart from the two 33 ohm ones below, so their strikes are unchanged.
 - This is a change in where our boards are struck. The cases above already strike the diode where the
   data sheet's test does, so no score moves. Nobody has measured a strike on one of our boards.
+
+Eight clamps used to have no connector in the report, because the walk stopped at a fuse, a diode or
+a transistor. It now goes through those three. The simulator has no model of a fuse, a diode or a
+transistor under a strike, so it treats each as wire: the clamp gets the most it could see. The
+report's `esd_ports` names the connector and every part on the way, and says which were taken as wire.
+
+| Clamp | Line | Connector | On the way | Taken as wire | Strike now |
+|---|---|---|---|---|---|
+| PCB-0004-A D1 | V48_RAW | J1 | bridge D2 | D2 | on the clamp, as before |
+| PCB-0015-B D1 | +5V | J1 | fuse F1 | F1 | on the clamp, as before |
+| PCB-0018-A D101 | VM | none | transistor Q101, then the solder pad TP101 | - | on the clamp, as before |
+| PCB-0022-A D6 | VIN_FUSE | J1 | fuse F1 | F1 | on the clamp, as before |
+| PCB-0023-A D2 | VIN | J1, J2 | diode D1, fuse F1 | both | on the clamp, as before |
+| PCB-0023-A D7 | /data/DOUT_CL | J2 | R18, 33 ohm, then PTC F2 | F2 | at J2, with R18 holding and arced over |
+| PCB-0024-A D2 | VIN | J1, J2 | diode D1, fuse F1 | both | on the clamp, as before |
+| PCB-0024-A D32 | /data/DOUT_CL | J2 | R33, 33 ohm, then PTC F30 | F30 | at J2, with R33 holding and arced over |
+
+- PCB-0018-A has no connector for its motor supply. The wires are soldered to TP101, so the report
+  names the pad.
+- The strike puts about 1.0 kV across R18 and across R33 while they hold.
+- No check on these six boards changed its verdict: the same findings and the same reported checks
+  are there as before.
 
 ### Which ports get a surge on our own boards
 

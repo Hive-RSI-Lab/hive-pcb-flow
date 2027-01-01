@@ -122,7 +122,9 @@ default there, and pinning it is part of your job. `surge_ports` lists each
 supply clamp's connectors: for one marked "not stated", find the longest cable
 in the board's documents and write it as `surge.ports.<ref>.cable_m`, or
 `no_surge` with the reason and where it is written. Never guess one: leave it
-reported and ask. Start with `undecided`:
+reported and ask. `esd_ports` does the same for each clamp's ESD strike: when
+its `at` is empty, read its "why" and check the netlist for the way in. Start
+with `undecided`:
 those are the verdicts a missing input could turn over (a load step's edge,
 an LDO's loop bandwidth, a converter's enable delay). Then `not_checked`:
 what the bench has no model for, such as the load step of a buck that isn't
