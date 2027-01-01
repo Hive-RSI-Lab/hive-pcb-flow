@@ -6,7 +6,7 @@
  "metrics": {
   "track_mm": 386.09,
   "track_count": 105,
-  "via_count": 36
+  "via_count": 35
  },
  "metrics_live": {
   "drc_errors": 0,
@@ -18,17 +18,17 @@
  },
  "penalties": {
   "track_mm": 386.09,
-  "via_count": 36.0,
+  "via_count": 35.0,
   "incompletion_pct": 0.0,
   "drc_errors": 0.0,
   "drc_warnings": 0.0
  },
- "composite": 92.54,
+ "composite": 92.64,
  "composite_inputs": "full",
  "known_answer": null,
  "e2e": null,
  "_baseline": {
-  "created": "2026-12-28",
+  "created": "2027-01-01",
   "kicad_version": "10.0.9"
  }
 }
