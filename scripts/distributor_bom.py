@@ -82,21 +82,29 @@ of 1000 lookups a day) says NOT LOOKED UP in Notes: its blank columns don't
 say the distributor lacks the part. At a 429 the lookups stop, and every line
 left says so too. Rebuild the list once the limit resets (00:00 UTC).
 Missing keys, a failed lookup or a transport error never fail the fab step.
+Run again within 6 hours on the same lines, the files stay as they are and
+nothing is looked up, and a warning says when they were made; a changed line,
+an edited file or a line with no answer looks everything up again, and so does
+--refresh-prices. Use that right before an order: stock changes by the hour.
+With --no-price-lookup such files stay whatever their age.
 
 CLI (read-only on its input; writes only into --out-dir):
   distributor_bom.py --bom-full fab/BOM-full.csv --out-dir DIR
                      [--ws-name NAME] [--parts-dir parts/] [--boards N]
-                     [--no-price-lookup] [--out report.json]
+                     [--no-price-lookup] [--refresh-prices]
+                     [--out report.json]
 Exit 0 written (warnings on stderr) / 2 error.
 """
 from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import re
 import sys
 import unicodedata
+from datetime import datetime, timezone
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -105,6 +113,10 @@ sys.path.insert(0, str(SCRIPTS / "lib"))
 import distributors  # noqa: E402
 import dsresolve  # noqa: E402
 import pkgname  # noqa: E402
+
+# a list made from the same lines this recently stays as it is: each rebuild
+# would otherwise use one of the key's 1,000 searches a day per line
+KEEP_HOURS = 6
 
 DIGIKEY_FIELDS = ["Digi-Key Part Number", "Manufacturer Name",
                   "Manufacturer Part Number", "Customer Reference",
@@ -544,7 +556,9 @@ class _NoAnswer(Exception):
 
 def _refused(resp: dict) -> _NoAnswer:
     if resp.get("status") == 429:
-        return _NoAnswer("HTTP 429, lookup limit reached", limit=True)
+        until = resp.get("resets")
+        return _NoAnswer("HTTP 429, lookup limit reached"
+                         + (f" until {until}" if until else ""), limit=True)
     return _NoAnswer(f"HTTP {resp.get('status')}")
 
 
@@ -769,16 +783,77 @@ def no_stock(lines: list[dict], priced: dict[str, dict | None]) -> list[dict]:
     return out
 
 
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def _asked(lines: list[dict], boards: int) -> str:
+    """What a list is made from: its lines, the boards it is for, the
+    distributors with a key, and this script. One change asks again."""
+    return _sha(json.dumps(
+        [lines, boards, [distributors.missing_credentials(p)
+                         for p in distributors.PROVIDERS],
+         _sha(Path(__file__).read_bytes())],
+        sort_keys=True, default=str).encode())
+
+
+def _as_made(cost_path: Path, paths: dict[str, Path], asked: str,
+             any_age: bool = False) -> dict | None:
+    """The cost file of a list that can stay as it is: same lines, looked up
+    less than KEEP_HOURS ago (or `any_age`) with every line answered, files
+    untouched."""
+    try:
+        cost = json.loads(cost_path.read_text(encoding="utf-8"))
+        made = cost["made"]
+        age = (datetime.now(timezone.utc)
+               - datetime.fromisoformat(made["at"])).total_seconds()
+        if (made["asked"] == asked
+                and (any_age or 0 <= age < KEEP_HOURS * 3600)
+                and not any(cost[p].get("not_looked_up") for p in paths)
+                # a lookup that failed outright is tried again
+                and all(cost[p]["looked_up"]
+                        or distributors.missing_credentials(p) for p in paths)
+                and all(_sha(f.read_bytes()) == made["files"][p]
+                        for p, f in paths.items())):
+            return cost
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
+
+
 def write(bom_full: list[dict], out_dir: Path, ws_name: str,
           parts_dir: Path | None = None, boards: int = 1,
-          lookup_prices: bool = True, transport=None) -> dict:
+          lookup_prices: bool = True, transport=None,
+          refresh: bool = False) -> dict:
     """Write the two distributor BOMs (and the cost file when priced).
-    Returns a report dict whose `warnings` the caller prints on stderr."""
+    Returns a report dict whose `warnings` the caller prints on stderr. A list
+    made from the same lines a short while ago is left alone (`kept`: when it
+    was made) unless `refresh`."""
     if boards < 1:
         raise ValueError(f"boards must be >= 1, got {boards}")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     lines = build_lines(bom_full, lcsc_index(parts_dir), boards)
+    paths = {p: out_dir / f"{ws_name}_BOM_{p}.csv"
+             for p in distributors.PROVIDERS}
+    cost_path = out_dir / f"{ws_name}_BOM_cost.json"
+    asked = _asked(lines, boards)
+    if not refresh:
+        # with lookups off an older priced list still beats a blank one
+        cost = _as_made(cost_path, paths, asked, any_age=not lookup_prices)
+        if cost:
+            made = cost["made"]
+            return {"digikey": str(paths["digikey"]),
+                    "mouser": str(paths["mouser"]), "cost": str(cost_path),
+                    "boards": boards, "lines": len(lines),
+                    "priced": {p: cost[p]["looked_up"] for p in paths},
+                    "missing_mpn": made["missing_mpn"],
+                    "no_stock": cost["no_stock"], "kept": made["at"],
+                    "warnings": [*made["warnings"],
+                                 f"same lines as the lists made {made['at']}, "
+                                 "so those stay and nothing was looked up; "
+                                 "--refresh-prices asks again"]}
+
     warnings: list[str] = []
     no_mpn = [",".join(ln["refs"]) or ln["comment"] for ln in lines
               if not ln["mpn"]]
@@ -808,15 +883,12 @@ def write(bom_full: list[dict], out_dir: Path, ws_name: str,
                         f"{s['value'] or 'no value'}, {s['qty']} needed)"
                         for s in short))
 
-    paths = {}
-    for prov in distributors.PROVIDERS:
-        p = out_dir / f"{ws_name}_BOM_{prov}.csv"
+    for prov, p in paths.items():
         _write_csv(p, DIGIKEY_FIELDS if prov == "digikey" else MOUSER_FIELDS,
                    _rows(prov, lines_for(prov, lines), priced[prov]))
-        paths[prov] = str(p)
 
-    cost_path = None
-    if any(v is not None for v in priced.values()):
+    looked = any(v is not None for v in priced.values())
+    if looked:
         totals = {prov: _total(lines_for(prov, lines), priced[prov])
                   for prov in distributors.PROVIDERS}
         done = {k: v["total_usd"] for k, v in totals.items() if v["looked_up"]}
@@ -825,13 +897,18 @@ def write(bom_full: list[dict], out_dir: Path, ws_name: str,
                 "lines": len(lines), **totals, "no_stock": short,
                 # a total with lines not looked up is too low to call cheaper
                 "cheaper": (low if len(done) == 2
-                            and not totals[low]["not_looked_up"] else None)}
-        cost_path = out_dir / f"{ws_name}_BOM_cost.json"
+                            and not totals[low]["not_looked_up"] else None),
+                "made": {"at": datetime.now(timezone.utc).isoformat(
+                             timespec="seconds"),
+                         "asked": asked, "missing_mpn": no_mpn,
+                         "warnings": warnings,
+                         "files": {p: _sha(f.read_bytes())
+                                   for p, f in paths.items()}}}
         cost_path.write_text(json.dumps(cost, indent=1) + "\n",
                              encoding="utf-8")
 
-    return {"digikey": paths["digikey"], "mouser": paths["mouser"],
-            "cost": str(cost_path) if cost_path else None,
+    return {"digikey": str(paths["digikey"]), "mouser": str(paths["mouser"]),
+            "cost": str(cost_path) if looked else None, "kept": None,
             "boards": boards, "lines": len(lines),
             "priced": {k: v is not None for k, v in priced.items()},
             "missing_mpn": no_mpn, "no_stock": short, "warnings": warnings}
@@ -855,6 +932,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="multiply per-board quantities (default 1)")
     ap.add_argument("--no-price-lookup", action="store_true",
                     help="skip the distributor APIs even with keys set")
+    ap.add_argument("--refresh-prices", action="store_true",
+                    help="look every line up again, even when the files were "
+                         f"made from the same lines under {KEEP_HOURS} h ago")
     ap.add_argument("--out", help="write JSON report here instead of stdout")
     args = ap.parse_args(argv)
     src = Path(args.bom_full)
@@ -864,7 +944,8 @@ def main(argv: list[str] | None = None) -> int:
         rep = write(read_bom_full(src), Path(args.out_dir),
                     args.ws_name or default_ws_name(src.parent, src.stem),
                     parts_dir=parts_dir, boards=args.boards,
-                    lookup_prices=not args.no_price_lookup)
+                    lookup_prices=not args.no_price_lookup,
+                    refresh=args.refresh_prices)
     except Exception as exc:  # noqa: BLE001 (SPEC: any error -> exit 2)
         rep = {"script": "distributor_bom", "status": "error",
                "error": f"{type(exc).__name__}: {exc}"}

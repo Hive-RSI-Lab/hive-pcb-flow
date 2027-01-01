@@ -637,6 +637,129 @@ def test_a_row_past_the_daily_limit_says_it_was_not_looked_up(
     assert cost["digikey"]["lines_unpriced"] == ["U2", "U3", "U4"]
 
 
+def test_the_daily_limit_says_when_it_ends(tmp_path, no_keys, monkeypatch):
+    monkeypatch.setenv("HWDE_DIGIKEY_CLIENT_ID", "cid")
+    monkeypatch.setenv("HWDE_DIGIKEY_CLIENT_SECRET", "sec")
+    inner = _status_by_mpn([], {"AAA": 429})
+
+    def fake(method, url, **kw):
+        r = inner(method, url, **kw)
+        return {**r, "resets": "2027-01-02T00:00Z"} if r["status"] == 429 \
+            else r
+    db.write([_row("x", "U1", 1, "AAA", "C1", "smt_placed")], tmp_path, "WS",
+             transport=fake)
+    (row,) = _read(tmp_path / "WS_BOM_digikey.csv")
+    assert "limit reached until 2027-01-02T00:00Z" in row["Notes"]
+
+
+def test_an_unchanged_list_is_not_looked_up_again(
+        tmp_path, no_keys, monkeypatch):
+    """PCB-0024-A, 2027-01-01: five rebuilds looked the same 74 lines up five
+    times, and the day's 1000 calls were gone by 09:30 UTC."""
+    first, rows, _, calls = _list_of(tmp_path, monkeypatch, ["AAA", "BBB"], {})
+    assert calls == ["AAA", "BBB"] and first["kept"] is None
+    files = sorted(tmp_path.glob("WS_BOM_*"))
+    before = [f.read_bytes() for f in files]
+    again, _, cost, calls = _list_of(tmp_path, monkeypatch, ["AAA", "BBB"], {})
+    assert calls == [] and again["kept"] == cost["made"]["at"]
+    assert [f.read_bytes() for f in files] == before and len(files) == 3
+    assert any("--refresh-prices" in w for w in again["warnings"])
+    for k in ("digikey", "mouser", "cost", "lines", "priced", "missing_mpn",
+              "no_stock"):
+        assert again[k] == first[k], k
+    # lookups off: the priced list isn't swapped for a blank one
+    off = db.write([_row(m, f"U{i}", 1, m, f"C{i}", "smt_placed")
+                    for i, m in enumerate(["AAA", "BBB"], 1)], tmp_path, "WS",
+                   lookup_prices=False)
+    assert off["kept"] and [f.read_bytes() for f in files] == before
+
+
+@pytest.mark.parametrize("change", ["line", "boards", "refresh", "old",
+                                    "edited", "refused", "error"])
+def test_a_list_is_looked_up_again_when_it_should_be(
+        tmp_path, no_keys, monkeypatch, change):
+    monkeypatch.setenv("HWDE_DIGIKEY_CLIENT_ID", "cid")
+    monkeypatch.setenv("HWDE_DIGIKEY_CLIENT_SECRET", "sec")
+    calls = []
+
+    def run(mpns, statuses=None, **kw):
+        calls.clear()
+        return db.write(
+            [_row(m, f"U{i}", 1, m, f"C{i}", "smt_placed")
+             for i, m in enumerate(mpns, 1)], tmp_path, "WS",
+            transport=_status_by_mpn(calls, statuses or {}), **kw)
+    run(["AAA", "BBB"], {"refused": {"BBB": 429}, "error": {"AAA": 500}}
+        .get(change))
+    mpns, kw = ["AAA", "BBB"], {}
+    if change == "line":
+        mpns = ["AAA", "CCC"]
+    elif change == "boards":
+        kw = {"boards": 2}
+    elif change == "refresh":
+        kw = {"refresh": True}
+    elif change == "edited":
+        f = tmp_path / "WS_BOM_digikey.csv"
+        f.write_text(f.read_text() + "\n")
+    elif change == "old":
+        f = tmp_path / "WS_BOM_cost.json"
+        cost = json.loads(f.read_text())
+        cost["made"]["at"] = "2026-12-31T00:00:00+00:00"
+        f.write_text(json.dumps(cost))
+    rep = run(mpns, **kw)
+    assert calls == mpns and rep["kept"] is None
+
+
+def test_offline_build_asks_no_distributor(tmp_path, no_keys, monkeypatch):
+    """--offline used to skip only the JLC stock check."""
+    seen = {}
+
+    def run(*a, **kw):
+        seen.update(kw)
+        raise RuntimeError("far enough")
+    monkeypatch.setattr(bom_cpl, "run", run)
+    base = ["--pcb", "x.kicad_pcb", "--out-dir", str(tmp_path)]
+    for extra, looks in (([], True), (["--offline"], False),
+                         (["--no-price-lookup"], False)):
+        seen.clear()
+        bom_cpl.main(base + extra)
+        assert seen["lookup_prices"] is looks, extra
+        assert seen["refresh_prices"] is False
+    bom_cpl.main(base + ["--refresh-prices"])
+    assert seen["refresh_prices"] is True
+
+
+# ------------------------------------------------- the count of DigiKey calls
+def test_calls_are_counted_by_day_agent_and_program(tmp_path, monkeypatch):
+    log = tmp_path / "calls.tsv"
+    monkeypatch.setenv("HWDE_DIGIKEY_CALLS", str(log))
+    monkeypatch.setenv("H2_NAME", "a\tb")
+    monkeypatch.setattr(sys, "argv", ["/x/some_tool.py"])
+    find = f"{distributors.DIGIKEY_BASE}/products/v4/search/SECRET-9/details"
+    for status in (200, 200, 429):
+        distributors.note_call(find, status)
+    distributors.note_call(f"{distributors.DIGIKEY_BASE}/v1/oauth2/token", 200)
+    distributors.note_call("https://api.mouser.com/api/v1/search", 200)
+    assert "SECRET" not in log.read_text()
+    with log.open("a") as f:
+        f.write("2020-01-01T00:00:00Z\tz\tt.py\t200\nbroken line\n")
+    new, old = distributors.calls_by_day()
+    assert new[1:] == ("a_b", "some_tool.py", 2, 1)
+    assert old == ("2020-01-01", "z", "t.py", 1, 0)
+    # a count that can't be written never fails a lookup
+    monkeypatch.setenv("HWDE_DIGIKEY_CALLS", str(tmp_path))
+    distributors.note_call(find, 200)
+    assert distributors.calls_by_day() == []
+
+
+def test_reset_time_is_read_from_the_refusal():
+    at = distributors.reset_time
+    assert at({"X-RateLimit-ResetTime": "2027-01-02T00:00:00.000Z",
+               "Retry-After": "5"}) == "2027-01-02T00:00Z"
+    assert at({"retry-after": "3600"}).endswith("Z")
+    for none in (None, {}, {"retry-after": "soon"}, {"retry-after": "-1"}):
+        assert at(none) == ""
+
+
 def test_a_server_error_marks_its_own_row_and_the_rest_go_on(
         tmp_path, no_keys, monkeypatch):
     rep, rows, _, calls = _list_of(

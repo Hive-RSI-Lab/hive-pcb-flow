@@ -50,6 +50,10 @@ only transport failures raise DistributorError (-> exit 2 in research.py).
 from __future__ import annotations
 
 import os
+import re
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import quote
 
 # The skill was ai-ee before it was hwde. Every HWDE_* variable below is also
@@ -130,11 +134,80 @@ def credential_message(provider: str) -> str | None:
             f"{secrets_dir()}) - {REGISTER[provider]}")
 
 
+# ------------------------------------------------------ calls and the limit
+# DigiKey allows 1,000 product searches a day on one key, and every tool on the
+# machine shares it. Each search is counted in one line: when, which agent,
+# which program, the status. Never the part asked for, nor anything DigiKey
+# answered: its API terms bar keeping that.
+CALLS_MAX = 2_000_000   # bytes; the older half goes when the file grows past it
+
+
+def calls_log() -> Path:
+    """HWDE_DIGIKEY_CALLS, else ~/.cache/hwde/digikey_calls.tsv."""
+    own = os.environ.get("HWDE_DIGIKEY_CALLS")
+    home = os.environ.get("HWDE_HOME") or Path.home() / ".cache" / "hwde"
+    return Path(own) if own else Path(home) / "digikey_calls.tsv"
+
+
+def note_call(url: str, status) -> None:
+    """Count one answered DigiKey product search. Token calls and the sandbox
+    don't use up the limit. Never raises: a count must not fail a lookup."""
+    if not url.startswith(f"{DIGIKEY_BASE}/products/"):
+        return
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    who = re.sub(r"\s", "_", os.environ.get("H2_NAME") or "-")
+    prog = re.sub(r"\s", "_", Path(sys.argv[0] or "-").name or "-")
+    try:
+        log = calls_log()
+        log.parent.mkdir(parents=True, exist_ok=True)
+        if log.exists() and log.stat().st_size > CALLS_MAX:
+            rows = log.read_text(encoding="utf-8").splitlines(True)
+            log.write_text("".join(rows[len(rows) // 2:]), encoding="utf-8")
+        with log.open("a", encoding="utf-8") as f:
+            f.write(f"{now}\t{who}\t{prog}\t{status}\n")
+    except (OSError, ValueError):
+        pass
+
+
+def calls_by_day() -> list[tuple[str, str, str, int, int]]:
+    """(UTC day, agent, program, calls answered, calls refused at the limit),
+    newest day first, then the biggest user."""
+    try:
+        rows = calls_log().read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return []
+    n: dict[tuple, list[int]] = {}
+    for row in rows:
+        f = row.split("\t")
+        if len(f) == 4:
+            n.setdefault((f[0][:10], f[1], f[2]), [0, 0])[f[3] == "429"] += 1
+    by_use = sorted(n.items(), key=lambda kv: (-kv[1][0], -kv[1][1]))
+    return [(*k, *v) for k, v in
+            sorted(by_use, key=lambda kv: kv[0][0], reverse=True)]
+
+
+def reset_time(headers) -> str:
+    """When a 429 says the day's calls come back, as 2027-01-02T00:00Z, or ""
+    when it doesn't say."""
+    h = {str(k).lower(): str(v) for k, v in dict(headers or {}).items()}
+    m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d)(:\d\d(\.\d+)?)?Z$",
+                 h.get("x-ratelimit-resettime", "").strip())
+    if m:
+        return m.group(1) + "Z"
+    wait = h.get("retry-after", "").strip()
+    if not re.fullmatch(r"\d{1,6}", wait):
+        return ""
+    # a whole minute later, so the time given is never too early
+    at = datetime.now(timezone.utc) + timedelta(seconds=int(wait) + 59)
+    return at.strftime("%Y-%m-%dT%H:%MZ")
+
+
 # ---------------------------------------------------------------- transport
 def http_transport(method: str, url: str, headers: dict | None = None,
                    data: dict | None = None, json_body: dict | None = None,
                    timeout: float = TIMEOUT) -> dict:
-    """{status, json, text}. Raises DistributorError on DNS/TLS/timeout."""
+    """{status, json, text, resets}; `resets` is when a 429 says the calls come
+    back, else "". Raises DistributorError on DNS/TLS/timeout."""
     import httpx
     hdrs = {"User-Agent": USER_AGENT, **(headers or {})}
     try:
@@ -148,7 +221,9 @@ def http_transport(method: str, url: str, headers: dict | None = None,
         body = r.json()
     except ValueError:
         body = None
-    return {"status": r.status_code, "json": body, "text": r.text}
+    note_call(url, r.status_code)
+    return {"status": r.status_code, "json": body, "text": r.text,
+            "resets": reset_time(r.headers) if r.status_code == 429 else ""}
 
 
 # ------------------------------------------------------------------ DigiKey
