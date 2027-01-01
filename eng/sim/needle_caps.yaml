@@ -1,0 +1,24 @@
+# The output capacitors by package, for eng/sim/needle_l.py. {bank: {slow:
+# {package: count}, fast: the ceramics beside a bulk}}; a row of the case names
+# its bank with "bank" where there is more than one. Written 2027-01-01, before
+# any of these load-step plots was opened. "known": the needle had been seen.
+cases:
+  tps7h1111-ds:
+    known: true
+    banks: {two_tantalums: {slow: {"1812": 2}}}   # 7343 case; the table's nearest body by length
+  lt3070-ds:    # the sheet: 0603 or 0805; 117 uF is taken as 100 uF beside them
+    banks:
+      c17: {slow: {"0805": 2, "0603": 1}}         # 10 + 4.7 + 2.2 uF
+      c117: {slow: {"1210": 1}, fast: {"0805": 2, "0603": 1}}
+  lt3073-ds:    # nothing stated: by value
+    banks:
+      c22: {slow: {"0805": 1}}
+      c10: {slow: {"0805": 1}}
+  lt3078-ds:    # nothing stated: by value
+    banks: {c22: {slow: {"0805": 1}}}
+  tps7a57-ds:   # C7 of the TPS7A57EVM-056, GRM32ER71E226K
+    banks: {c22: {slow: {"1210": 1}}}
+  ltc3307a-ds:  # 2 x 15 uF; the sheet: 0603 or 0805, so by value
+    banks: {c30: {slow: {"0805": 2}}}
+  ltc3308a-ds:  # 2 x 22 uF; the same
+    banks: {c44: {slow: {"0805": 2}}}
