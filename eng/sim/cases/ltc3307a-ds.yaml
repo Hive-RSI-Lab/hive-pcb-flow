@@ -1,0 +1,56 @@
+id: ltc3307a-ds
+block: regulator
+title: "LTC3307A buck, 3.3 V to 1.2 V, 2 MHz, 0.05 to 2.25 A at 10 A/us"
+doc: "Analog Devices LTC3307A data sheet, Rev E"
+url: https://www.analog.com/media/en/technical-documentation/data-sheets/LTC3307A.pdf
+schematic: "conditions under the plot; typical application, last page"
+plot: "G34 (load step, forced continuous)"
+qualifies: >-
+  Plots of the load step in the maker's data sheet, with the volts, the output
+  capacitors, both loads and the edge stated. The reader confirms they are
+  scope captures or the case is dropped.
+group: hold
+# Here to test one thing: the inductance of the output capacitors on a load
+# edge over 5 A/us. The rule, the parts and the bar were committed first:
+# eng/sim/needle_l.py and needle_caps.yaml. `blind` is the block as a report
+# runs it, without inductance; `needle` is the same row with the rule.
+spec:
+  topology: buck
+  vin: 3.3
+  vout: 1.2
+  vref: 0.5
+  rtop: 140.0e3
+  rbot: 100.0e3
+  cff: 10.0e-12
+  iout: 2.25
+  i_lo: 0.05
+  slew: 10e6
+  l: 470.0e-9
+  cout: 28.5e-6
+  fsw: 2.0e6
+  ilim: 4.8
+notes:
+  - >-
+    The loop is inside the chip and no figure is given, so the block designs
+    one (fsw/10). The divider, cff and two 15 uF are the typical
+    application's.
+  - >-
+    cout: 2 x 15 uF, taken as 6.3 V X5R 0805: 95 % left at 1.2 V. ESR and DCR
+    are the block's defaults.
+rows:
+  - key: dip
+    kind: step_dv
+    bank: c30
+    metric: step_dip
+    blind: 0.042772
+    scale: 1.2
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (G34)
+  - key: ovs
+    kind: step_dv
+    bank: c30
+    metric: step_ovs
+    blind: 0.044165
+    scale: 1.2
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (G34)

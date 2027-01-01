@@ -22,3 +22,12 @@ cases:
     banks: {c30: {slow: {"0805": 2}}}
   ltc3308a-ds:  # 2 x 22 uF; the same
     banks: {c44: {slow: {"0805": 2}}}
+# Predicted with the rule, V, frozen with `blind` before any plot was opened.
+needle_2027_01_01:
+  tps7h1111-ds: {dip_fast: 0.032806, ovs_fast: 0.038049, dip_slow: 0.007586, ovs_slow: 0.008213, dip_half: 0.024972, ovs_half: 0.024284}
+  lt3070-ds: {dip_17u: 0.03784, ovs_17u: 0.037855, dip_117u: 0.018174, ovs_117u: 0.018179}
+  lt3073-ds: {dip_22u: 0.0618, ovs_22u: 0.061678, dip_10u: 0.13586, ovs_10u: 0.13591}
+  lt3078-ds: {dip: 0.10511, ovs: 0.10488}
+  tps7a57-ds: {dip: 0.11807, ovs: 0.12038}
+  ltc3307a-ds: {dip: 0.042305, ovs: 0.042344}
+  ltc3308a-ds: {dip: 0.040151, ovs: 0.04015}

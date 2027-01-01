@@ -34,6 +34,10 @@ LTC3311 and LTC3311S, whose caption prints the answer, so it was read before
 the prediction. The rule goes into the block only if two thirds of the numbers
 come within the 30 % allowed and more do than without it. The TPS7H1111, which
 showed the needle, is in the list as a known case and does not count.
+
+Seen in the predictions, still before any plot: the rule moves 2 of the 16
+numbers, the LT3070's with 117 uF, by half. On the other 14 it moves them by
+under 5 %, because there the block's loop dips deeper, later, than the edge.
 """
 from __future__ import annotations
 
