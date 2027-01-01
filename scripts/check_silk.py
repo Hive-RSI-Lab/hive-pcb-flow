@@ -22,6 +22,8 @@ One concern: silkscreen that will not assemble or read.
    beyond its own footprint's pad-extent bbox AND some OTHER footprint's pad
    extent is both nearer than its own and within MISATTR_NEAR_MM - i.e. the
    text visually attaches to the wrong part ("attribution beats closeness").
+   Not when the name stands right beside its own part's printed outline: a
+   big can's pads sit far inside it (_by_own_outline).
    Calibrated on the corpus: flags the carrier's exact 3 shipped residuals
    and the rf4 golden's C14 (a true instance predating this check); zero on
    every other golden/mutant/shipped board. A HIDDEN refdes is never
@@ -122,6 +124,7 @@ MIN_TEXT_H = 0.8
 MIN_TEXT_TH = 0.12    # legible silk stroke thickness floor (mm)
 MISATTR_OWN_MM = 1.0  # refdes farther than this from its own pads: suspect
 MISATTR_NEAR_MM = 1.0  # ... and this close to ANOTHER part's pads: flagged
+MISATTR_CLEAR_MM = 0.25  # its own printed outline this much nearer: not flagged
 LABEL_MM = 5.0        # a pin label this near a connector's pads names them
 CONNECTOR_REF = re.compile(r"^(J|CN|P|X)\d", re.I)
 # a motor phase's net, by its last path segment: A, PH_B, PHASE-C, OUT_U,
@@ -527,18 +530,43 @@ def pad_extent_boxes(bg: geom.BoardGeom,
     return {r: box(*b) for r, b in extent.items()}
 
 
+def printed_outlines(silks, side: str) -> dict:
+    """{ref: what its footprint draws on that side's silk}, texts left out."""
+    got: dict[str, list] = {}
+    for s in silks:
+        if s.kind != "text" and s.ref and s.side == side:
+            got.setdefault(s.ref, []).append(s.geom)
+    return {r: unary_union(gs) for r, gs in got.items()}
+
+
+def _by_own_outline(ref, g, outlines, nearest_d) -> bool:
+    """Is the label right beside the part's own printed outline, and clearly
+    nearer to it than to any other part's pads or outline? A 10 mm can's pads
+    sit far inside it, so a name just outside the can is far from them."""
+    own = outlines.get(ref)
+    if own is None:
+        return False
+    d = g.distance(own)
+    clear = d + MISATTR_CLEAR_MM
+    return (d <= MISATTR_OWN_MM and clear <= nearest_d
+            and all(g.distance(o) >= clear for r, o in outlines.items()
+                    if r != ref))
+
+
 def attribution(ref: str, g, boxes: dict[str, Polygon],
-                others: dict[str, Polygon]):
+                others: dict[str, Polygon], outlines: dict):
     """The ONE misattribution rule: check_attribution here, and candidate
     acceptance in silk_place. -> (own_off, nearest_ref, nearest_d, flagged),
     or None for a padless footprint (logo, graphic). boxes: every pad of each
-    part, for the label's own; others: the pads on the label's side.
+    part, for the label's own; others: the pads on the label's side; outlines:
+    printed_outlines of that side.
 
     nearest_* is the closest OTHER part's pad extent no farther than own_off
     (None when no other part is that close); a part farther away than the
     label's own pads can neither flag it nor out-rank its own part. flagged:
     the label sits more than MISATTR_OWN_MM beyond its own pads AND another
-    part is nearer than min(MISATTR_NEAR_MM, own_off)."""
+    part is nearer than min(MISATTR_NEAR_MM, own_off), and the label isn't by
+    its own part's printed outline (_by_own_outline)."""
     own = boxes.get(ref)
     if own is None:
         return None
@@ -556,18 +584,20 @@ def attribution(ref: str, g, boxes: dict[str, Polygon],
         if d <= own_off and (nearest_d is None or d < nearest_d):
             nearest_ref, nearest_d = other, d
     flagged = (own_off > MISATTR_OWN_MM and nearest_d is not None
-               and nearest_d < min(MISATTR_NEAR_MM, own_off))
+               and nearest_d < min(MISATTR_NEAR_MM, own_off)
+               and not _by_own_outline(ref, g, outlines, nearest_d))
     return own_off, nearest_ref, nearest_d, flagged
 
 
-def check_attribution(bg: geom.BoardGeom, root) -> list[dict]:
+def check_attribution(bg: geom.BoardGeom, root, silks) -> list[dict]:
     """silk_misattributed: refdes text that reads against a neighbor (see
     module docstring). Distances are text-bbox to pad-extent bbox per ref."""
     boxes = pad_extent_boxes(bg)
     others = {side: pad_extent_boxes(bg, side) for side in ("F", "B")}
+    outlines = {side: printed_outlines(silks, side) for side in ("F", "B")}
     violations: list[dict] = []
     for ref, s in refdes_texts(root):
-        a = attribution(ref, s.geom, boxes, others[s.side])
+        a = attribution(ref, s.geom, boxes, others[s.side], outlines[s.side])
         if a is None or not a[3]:
             continue
         own_off, nearest_ref, nearest_d, _ = a
@@ -1331,7 +1361,7 @@ def run(argv=None):
     silks = parse_silk(root)
     violations = run_checks(bg, silks)
     violations.extend(check_cut_by_hole(bg, root, silks))
-    violations.extend(check_attribution(bg, root))
+    violations.extend(check_attribution(bg, root, silks))
     violations.extend(check_pin_labels(bg, silks))
     violations.extend(check_label_nets(bg, silks))
     pol_vios, polarity = check_polarity_marks(Path(args.pcb))

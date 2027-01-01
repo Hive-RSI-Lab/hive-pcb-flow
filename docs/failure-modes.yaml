@@ -2682,7 +2682,8 @@ modes:
     rule: silk_over_pad; dfm_check:dfm_silk_over_pad
     level: L2
   target_level: L2
-  gap: slivers are noise
+  gap: a sliver under 0.05 mm2 is a warning only when it takes half the line's
+    width or more, else info
   hit_on:
   - usb-buck
   - pd-trigger

@@ -298,6 +298,29 @@ def test_a_sign_by_the_other_pole_is_an_error(look, word, x, wrong):
     assert not _unmarked(look, (word, (x, 106.0)))
 
 
+def _jack(text):
+    """J9, two poles one above the other, its +5V pad beyond J1's signs."""
+    pads = "".join(f'(pad "{n}" thru_hole circle (at 0 {y}) (size 2 2) (drill 1)'
+                   f' (layers "*.Cu" "*.Mask") (net "{net}"))\n'
+                   for n, y, net in ((1, 0, "+5V"), (2, -6, "GND")))
+    return mutlib.append_items(
+        text, '(footprint "t:Conn_Jack" (layer "F.Cu") (at 105.34 95.5)\n'
+        '(property "Reference" "J9" (at 8 0 0) (layer "F.Fab"))\n'
+        + pads + ")\n", "jack")
+
+
+@pytest.mark.parametrize("ink,wrong", [
+    ([("+", (102.8, 99.0)), ("-", (105.34, 99.0))], []),
+    ([("-", (102.8, 99.0)), ("+", (105.34, 99.0))], ["J1", "J1"]),
+    ([("-", (105.34, 99.0))], ["J9"])],
+    ids=["J1's pair", "J1's pair swapped", "alone"])
+def test_a_pair_of_signs_is_the_connectors_it_lines_up_with(look, ink, wrong):
+    """layout-test: a screw terminal's "-" stood 6 mm from its own pad, and a
+    jack beside it came nearer. It read as the jack's, on the wrong pole."""
+    got = look("blinky2", *ink, kind="silk_polarity_wrong", edit=_jack)
+    assert [v["ref"] for v in got] == wrong
+
+
 @pytest.mark.parametrize("size,wrong", [(0.9, False), (1.7, True)],
                          ids=["a-leg", "a-second-minus-pin"])
 def test_a_plus_beside_a_mounting_leg_is_not_wrong(look, size, wrong):

@@ -814,21 +814,64 @@ def _is_led(part) -> bool:
     return "LED" in part.name.upper() or "LED" in part.value.upper()
 
 
+def _signs_in_line(b: Board, s, signs, ref, poles_) -> bool:
+    """Do `s` and a sign of the other kind stand in one line along this
+    connector's poles, each at one of them? Either way round: swapped signs
+    are this connector's too."""
+    for p in _contacts(b, ref, poles_["+"]):
+        for q in _contacts(b, ref, poles_["-"]):
+            (px, py), (qx, qy) = p.center, q.center
+            pitch = math.hypot(qx - px, qy - py)
+            if pitch < 0.05:
+                continue
+            ux, uy = (qx - px) / pitch, (qy - py) / pitch
+
+            def spot(t):
+                x, y = _at(t.geom)
+                return ((x - px) * ux + (y - py) * uy,
+                        (y - py) * ux - (x - px) * uy)
+            at, off = spot(s)
+            for t in signs:
+                if t.side != s.side or t.text.strip() == s.text.strip():
+                    continue
+                at2, off2 = spot(t)
+                ends = sorted((at, at2))
+                if (abs(off2 - off) <= b.h.ROW_ACROSS_MM
+                        and abs(ends[0]) <= pitch / 4
+                        and abs(ends[1] - pitch) <= pitch / 4):
+                    return True
+    return False
+
+
+def _sign_owner(b: Board, s, signs, near) -> str:
+    """The part a "+" or "-" belongs to: the one power connector in reach
+    whose two poles a pair of signs lines up with, else the nearest. A screw
+    terminal's body keeps its signs 5 mm from its pads, and another
+    connector's pad can come nearer."""
+    lined = []
+    for ref in dict.fromkeys(r for d, r in near if d <= b.h.LABEL_MM):
+        poles_ = supply_poles(b, ref)
+        if poles_ and _signs_in_line(b, s, signs, ref, poles_):
+            lined.append(ref)
+    return lined[0] if len(lined) == 1 else near[0][1]
+
+
 def check_supply_signs(b: Board, cv, fps) -> list[dict]:
     """A "+" or "-" by a two-wire power connector's other pole. The sign is
-    the connector's when its pad is the nearest and no polarised part is
-    near enough for the sign to be that part's."""
+    the connector's when it is one of a pair that lines up with its poles,
+    or its pad is the nearest, and no polarised part is near enough for the
+    sign to be that part's."""
     out = []
+    signs = [s for s in b.silks
+             if s.kind == "text" and (s.text or "").strip() in ("+", "-")]
     pads = [p for p in b.bg.pads_of() if p.ref and p.number]
-    for s in b.silks:
-        word = (s.text or "").strip()
-        if s.kind != "text" or word not in ("+", "-"):
-            continue
+    for s in signs:
+        word = s.text.strip()
         near = sorted(((s.geom.distance(p.poly), p.ref) for p in pads
                        if s.side in b.h.pad_side(p)))
         if not near or near[0][0] > b.h.LABEL_MM:
             continue
-        ref = near[0][1]
+        ref = _sign_owner(b, s, signs, near)
         poles_ = supply_poles(b, ref)
         if not poles_ or s.ref not in (None, "", ref):
             continue

@@ -996,7 +996,9 @@ visual half is `agents/mech-reviewer.md` with `render.py --views mech`.
 warns when a connector's pins, an LED's meaning, or the board's name and revision
 aren't printed (`pin_labels_missing`, `led_legend_missing`,
 `board_marking_missing`), and when a reference sits on a neighbouring part
-(`silk_misattributed`). It warns when a via or an unplated hole takes half a
+(`silk_misattributed`; a name beside its own part's printed outline is fine, as
+long as it stands 0.25 mm nearer to that than to anything of another part). It
+warns when a via or an unplated hole takes half a
 letter or more, like the minus of "-12V" (`silk_cut_by_hole`; the letters are
 drawn by `scripts/lib/silk_ink.py`, and `silk_place` keeps part names off such
 spots). It checks each diode's and LED's mark against the pad it
@@ -1031,7 +1033,9 @@ A connector or battery holder with one supply and one ground on it needs a mark
 that says which wire is + (`power_polarity_unmarked`, a warning, #1595): a `+`, a
 `-`, or either net's name, in sight and nearer its own pad than the other. Pole
 numbers aren't one, and a plug with a key is asked too, because its cable can be
-made backwards. A `+` or `-` by the other pole is `silk_polarity_wrong`. A
+made backwards. A `+` or `-` by the other pole is `silk_polarity_wrong`. Between
+two connectors, a `+` and a `-` belong to the one whose two poles they line up
+with. A
 mounting leg tied to ground isn't a pole: a pad under half the size of the
 connector's biggest is left out. USB connectors and `mating_pairs` are left out.
 

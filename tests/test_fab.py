@@ -1100,23 +1100,29 @@ def test_dfm_pad_tented_mutant_fixture():
     assert vios == []
 
 
-def test_dfm_silk_sliver_is_warning_real_overlap_error(tmp_path):
-    """S14: micron-sliver silk inside a mask opening (library body outlines)
-    is a WARNING (fab auto-clips); substantial ink on solder surface stays an
-    ERROR. Threshold SILK_OVERLAP_ERROR_MM2."""
-    # sliver: 0.15mm silk stroke crossing a 1mm mask opening edge by ~0.02mm
-    fab = synth_fab(tmp_path, silk=[(0.15, 3.0, -4.49, 7.0, -4.49)],
+@pytest.mark.parametrize("width, y, severity", [
+    (0.15, -4.44, "info"),          # 0.015 mm off a 0.15 mm line
+    (0.15, -4.48, "info"),          # a third of it
+    (0.15, -4.52, "warning"),       # more than half of it
+    (0.06, -4.52, "warning"),       # a thin line, cut through
+])
+def test_dfm_silk_sliver_by_how_deep_it_cuts(tmp_path, width, y, severity):
+    """S14: a sliver of silk inside a mask opening (library body outlines) is
+    clipped by the fab. It is a note while more than half the line's width
+    still prints, and a WARNING when the line is cut."""
+    fab = synth_fab(tmp_path, silk=[(width, 3.0, y, 7.0, y)],
                     mask=[(1.0, 5.0, -5.0)])
     vios: list = []
     dfm_check.check_silk(fab, RULES_2L, vios)
     hits = [v for v in vios if v["kind"] == "dfm_silk_over_pad"]
-    assert len(hits) == 1
-    assert hits[0]["severity"] == "warning"
+    assert [v["severity"] for v in hits] == [severity]
     assert hits[0]["overlap_mm2"] < dfm_check.SILK_OVERLAP_ERROR_MM2
 
-    # substantial: the same stroke straight through the opening centre
-    (tmp_path / "e").mkdir()
-    fab2 = synth_fab(tmp_path / "e", silk=[(0.3, 3.0, -5.0, 7.0, -5.0)],
+
+def test_dfm_silk_real_overlap_is_an_error(tmp_path):
+    """Substantial ink on solder surface stays an ERROR. Threshold
+    SILK_OVERLAP_ERROR_MM2."""
+    fab2 = synth_fab(tmp_path, silk=[(0.3, 3.0, -5.0, 7.0, -5.0)],
                      mask=[(1.0, 5.0, -5.0)])
     vios2: list = []
     dfm_check.check_silk(fab2, RULES_2L, vios2)

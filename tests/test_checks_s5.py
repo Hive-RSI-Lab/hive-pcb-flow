@@ -1425,6 +1425,41 @@ def test_silk_misattributed_far_but_unambiguous_clean(tmp_path_factory):
                 if v["kind"] == "silk_misattributed"]
 
 
+_CAN = """  (footprint "t:CP" (at 5 5) (layer "F.Cu")
+    (property "Reference" "C1" (at 6.9 0 0) (layer "F.SilkS")
+      (effects (font (size 1 1) (thickness 0.15))))
+    OWN
+    (pad "1" smd rect (at -1 0) (size 1 1) (layers "F.Cu") (net "A"))
+    (pad "2" smd rect (at 1 0) (size 1 1) (layers "F.Cu") (net "G")))
+  (footprint "t:D" (at 14.2 5) (layer "F.Cu")
+    (property "Reference" "D4" (at 0 -2 0) (layer "F.SilkS")
+      (effects (font (size 1 1) (thickness 0.15))))
+    OTHER
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "B")))
+"""
+_RING = ('(fp_circle (center 0 0) (end {} 0) (stroke (width 0.12)) (fill no) '
+         '(layer "{}"))')
+
+
+@pytest.mark.parametrize("own, other, fires", [
+    (_RING.format(5.3, "F.SilkS"), "", False),
+    ("", "", True),                                     # nothing printed
+    (_RING.format(5.3, "B.SilkS"), "", True),           # not on this side
+    (_RING.format(3.5, "F.SilkS"), "", True),           # more than 1 mm off
+    (_RING.format(5.3, "F.SilkS"),                      # nearer to D4's
+     _RING.format(1.3, "F.SilkS"), True),
+    (_RING.format(5.3, "F.SilkS"),                      # 0.1 mm in it: a tie
+     _RING.format(0.6, "F.SilkS"), True)])
+def test_a_name_beside_its_own_printed_body(tmp_path_factory, own, other, fires):
+    """layout-test: C1's name right beside its can, whose pads sit far inside
+    it, read as the label of the diode 0.8 mm on."""
+    bg = _board(tmp_path_factory, "can",
+                _CAN.replace("OWN", own).replace("OTHER", other))
+    payload, _ = check_silk.run(["--pcb", str(bg.path)])
+    vs = [v for v in payload["violations"] if v["kind"] == "silk_misattributed"]
+    assert [v["ref"] for v in vs] == (["C1"] if fires else [])
+
+
 # R1 with its label to the right, and HS1 with one large land.
 _LAND_BODY = """  (footprint "t:R" (at 5 5) (layer "F.Cu")
     (property "Reference" "R1" (at LABEL_X 0 0) (layer "F.SilkS")
