@@ -55,7 +55,12 @@
 #     min_npth_to_track_mm (outer copper only; dfm_hole_to_track),
 #     min_plated_slot_width_mm, min_npth_slot_width_mm,
 #     min_plated_slot_length_ratio (dfm_slot_size; #454, JLC page read
-#     2026-11-15). (Its paste/outline/release checks are threshold-
+#     2026-11-15); min_npth_slot_width_mm also holds a cutout drawn on
+#     Edge.Cuts (dfm_cutout_width; a round one: min_npth_diameter_mm), and
+#     abs_min_hole_to_hole_mm the gap from a hole to a slot
+#     (dfm_hole_to_slot; JLC page read 2026-12-31: 'The minimum Non-Plated
+#     Slot Width is 1.0mm, please draw the slot outline in the mechanical
+#     layer(GM1 or GKO)'). (Its paste/outline/release checks are threshold-
 #     free: dfm_pad_tented, dfm_open_outline, dfm_missing_layer.)
 #   dfm_check also reads the abs_min_* floors, min_via_hole_to_hole_mm,
 #     and (board vias, check_via_sizes, rows with abs_min_via_drill_mm

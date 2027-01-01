@@ -1,0 +1,25 @@
+# Seeded faults for dfm_check's slots and cutouts (what the fab can't mill).
+mutants:
+  slot-too-narrow:
+    board: blinky2
+    script: mutations/slot_too_narrow.py
+    check: dfm_check
+    defect: >-
+      FAB fault: a 0.3 x 3 mm slot drawn on Edge.Cuts, where JLC mills no
+      non-plated slot under 1.0 mm (KiCad's DRC passes it)
+    expect:
+      kind: dfm_cutout_width
+      pos: [105.0, 130.0]
+    notes: scored in tests/test_dfm_cutouts.py, as dfm_check runs outside the verify suite
+  via-into-slot:
+    board: blinky2
+    script: mutations/via_into_slot.py
+    check: dfm_check
+    defect: >-
+      FAB fault: a GND via's hole starts 0.05 mm inside the slotted hole of
+      J1 pad 2, the same net, so the drill breaks out into the slot (KiCad's
+      DRC passes it)
+    expect:
+      kind: dfm_hole_to_slot
+      ref: J1
+    notes: scored in tests/test_dfm_cutouts.py, as dfm_check runs outside the verify suite

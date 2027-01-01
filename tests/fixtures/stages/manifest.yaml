@@ -235,7 +235,7 @@ fixtures:
     files:
       pcb:
         path: tests/golden/usbbuck4/usbbuck4.kicad_pcb
-        sha256: e6afcff4f3a8564e91c825cc6b79bf697424aa59e37e32e217e118e4a4d7d571
+        sha256: 15a18ee0c61a7e58bc1a35accc930b69f3690233c118cf8bee64bb300a7f59ab
       pro:
         path: tests/golden/usbbuck4/usbbuck4.kicad_pro
         sha256: bca06bc69879fb7b1739d2afc45664b9419c49417d2b546b99f7321748008ede
@@ -397,7 +397,7 @@ fixtures:
     files:
       pcb:
         path: tests/golden/mutants/missing-return-via/usbbuck4.kicad_pcb
-        sha256: 60d3bbee96811efa0d4e8ae1a41bd8e1c81187724c8adf1fafacc704c6e72532
+        sha256: 964e66223702a5a07121e6d37eb4afc28dc48ff909163f050ec1d44f0eb7c16e
       constraints:
         path: tests/golden/usbbuck4/constraints.json
         sha256: 4b3971be42a2ca1eda5bbedc75ed1e1b9e4fde52326abeb44b06e89627a03c59

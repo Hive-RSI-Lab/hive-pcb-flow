@@ -1268,6 +1268,23 @@ its bridge on copper and no `net_tie_pad_groups`, and `net-tie-gap` a printed
 hairpin with a 0.10 mm slot on a 2-layer board, where the fab needs 0.127 mm.
 `net-tie-crossed` is a copper bar with a track of its own net along inside it.
 
+## Slots and cutouts the fab can't make
+
+Two findings of `dfm_check` in its `drill` family; KiCad's DRC passes both:
+
+- `dfm_cutout_width`: a cutout drawn on Edge.Cuts, or a neck or notch of one,
+  is narrower than the fab mills. JLC's capabilities page gives 1.0 mm for a
+  non-plated slot (`min_npth_slot_width_mm`); a round cutout is held to the
+  smallest non-plated hole, 0.5 mm. A sharp inner corner is left alone, since
+  the cutter only rounds it. Widen the slot.
+- `dfm_hole_to_slot`: a round hole runs into a slot or sits closer to it than
+  the fab's smallest hole-to-hole gap (JLC 0.2 mm), also when both are one net.
+  Under the gap it asks between pad holes (0.45 mm) it is a warning, and so is
+  one pad drawn with both a hole and a slot. The usual case is a GND via beside
+  the shell slot of a USB socket. Move the via.
+
+Planted faults `slot-too-narrow` and `via-into-slot`, both on blinky2.
+
 ## A chip's own capacitors
 
 `check_pin_caps` (verify suite) finds, by pin name in the board's netlist, the

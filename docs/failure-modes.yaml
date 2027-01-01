@@ -2595,13 +2595,14 @@ modes:
   category: FAB
   mode: Hole-to-hole too close
   shows: merged drills; 0.31 mm vs 0.5 mm
-  catch: JLC hole-to-hole
+  catch: JLC hole-to-hole, and no round hole into a slot, whatever the nets
   coverage:
     script: dfm_check
-    rule: dfm_hole_to_hole
+    rule: dfm_hole_to_hole, dfm_hole_to_slot
     level: L2
   target_level: L2
-  gap: generator adds vias on top of vias (T#232)
+  gap: generator adds vias on top of vias (T#232); two round holes of which KiCad
+    wrote one as a route count only when they run into each other
   hit_on:
   - lumina-carrier
   sources:
@@ -2981,7 +2982,22 @@ modes:
   sources:
   - T#261029-221623
   - B:hwde-led-test DFM-1 (first-spin review, task 261029-175013)
-- id: DFA-01
+- id: FAB-28
+  category: FAB
+  mode: Cutout narrower than the fab's milling cutter
+  shows: a 0.3 mm slot drawn on Edge.Cuts; DRC passes, the fab can't make it
+  catch: every cutout, neck and notch of the outline at least as wide as the
+    fab's minimum non-plated slot (JLC 1.0 mm), a round one as its non-plated hole
+  coverage:
+    script: dfm_check
+    rule: dfm_cutout_width
+    level: L2
+  target_level: L2
+  gap: a slot drawn as one open line isn't a cutout; JLC's 1.6 mm for a metal-core
+    board isn't held, as no metal core is in jlc_capabilities.yaml
+  hit_on: []
+  sources:
+  - https://jlcpcb.com/capabilities/pcb-capabilities
   category: DFA
   mode: Polarized part rotated or marker on wrong pad
   shows: dead part, destroyed FET
