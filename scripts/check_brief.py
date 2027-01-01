@@ -49,8 +49,15 @@ Findings:
                      named part ("four MAX31856"), or a channel or connector
                      of reference/brief_counts.yaml ("4 type-K inputs"). A
                      part marked DNP is not on the board.
-  brief_fact_off     (error) the outline or the number of copper layers is
-                     none of those section 5 allows, or is over its cap.
+  brief_fact_off     (error) the outline, the number of copper layers, the
+                     board's thickness or the radius of its corners is none of
+                     those section 5 allows, or is over its cap. Corners are
+                     measured on the outline itself; one that is neither
+                     square nor round (cut off, notched) is listed.
+  brief_volts_label  (error, one per label) the silk prints an input voltage
+                     past the input range in the brief: "15-30V IN" on a board
+                     for 15 to 20 V (scripts/lib/brief_volts.py). Read in every
+                     section.
   notes_count_off    (error) the notes say, as the board's present state, how
                      many parts are on the bottom side, or that connections
                      are still open, and the board says otherwise. Connections
@@ -74,16 +81,19 @@ CLI: --pcb board.kicad_pcb [--requirements F] [--notes F ...]
 from __future__ import annotations
 
 import argparse
+import math
 import re
 import sys
 from pathlib import Path
 
+import sexpdata
 import yaml
-from shapely.geometry import Point
+from shapely.geometry import Point, Polygon, box
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "lib"))
+import brief_volts  # noqa: E402
 import check_mounting  # noqa: E402
 import checklib  # noqa: E402
 import doctext  # noqa: E402
@@ -101,6 +111,9 @@ CORNER_TOL_MM = 1.0     # over an edge distance the brief gives
 CORNER_GONE_MM = 3.0    # the outline this far from its box's corner: cut away
 RECT_FILL = 0.9         # an outline this full of its box has four corners
 THICK_MM = 3.2          # "80 x 50 x 1.6 mm": a third number over this is a box
+THIN_MM = 0.4           # and a lone number under this is no thickness
+BOARD_TOL_MM = 0.1      # fabs hold 10 %, and their next thickness is 0.2 away
+RADIUS_TOL_MM = 0.3     # 3 mm corners drawn as 2.8 are the same corners
 TEMP_TOL = 0.003        # 1298 C is 1300 C
 TRIP_NEAR = 0.10        # further apart, two temperatures are two trips
 
@@ -127,7 +140,7 @@ _LEAD = re.compile(
 _LABEL = re.compile(
     r"(?:(?:thermocouples?|(?:TC|[UJH])\d+(?:\s?(?:-|\.\.|to)\s?(?:TC|[UJH])?\d+)?"
     r"|inputs?|sensors?|temperature|converters?|connectors?|mounting|holes?"
-    r"|mechanical|outline|size|dimensions|board|pcb|layers?|binding|hard|firm"
+    r"|mechanical|outline|size|dimensions|board|pcb|layers?|stack-?up|binding|hard|firm"
     r"|requirements?|interfaces?|rails?|regulators?|LDOs?|RTDs?|USB(?:-C)?|network|ethernet|fixings?"
     r"|channels?|and|the|must|have)(?:[\s/&]+|$))*", re.I)
 _SAID_FIRM = r"(?:(?:(?:are|is|must\s+be|shall\s+be)\s+)?(?:hard|required" \
@@ -138,6 +151,7 @@ _KNOWN = (r"(?:(?:\d+(?:\.\d+)?\s*(?:mm|k?V|m?A|m?W|[kM]?Hz|oz|C)\b"
           r"|\d+(?:\.\d+)?\s*(?:mm\s*)?[x\u00d7]\s*\d+(?:\.\d+)?\s*mm\b"
           r"|(?:\d+|two|four|six)[\s-]*layers?\b|\d-wire\b"
           r"|one\s+(?:at|in|on)\s+(?:the\s+)?(?:each|every)\s+corner\b"
+          r"|(?:(?:at|on)\s+)?all\s+(?:four|4)\s+corners\b"
           r"|(?:one\s+)?(?:near|per)\s+(?:(?:the\s+)?(?:each|every)\s+)?corner\b"
           r"|one\s+(?:for|per)\s+(?:(?:the|each|every)\s+)?(?:MCU|sensors?|rail"
           r"|input|output|channel)\b"
@@ -154,7 +168,12 @@ _KNOWN = (r"(?:(?:\d+(?:\.\d+)?\s*(?:mm|k?V|m?A|m?W|[kM]?Hz|oz|C)\b"
           r"|on-chip|compensat(?:ed|ion)|open-(?:TC|circuit)|fault|detect(?:ion)?"
           r"|filter(?:s|ed|ing)?|ESD|protect(?:ed|ion)|soft-start|rail|SPI|I2C"
           r"|bus|chip|select|connectors?|screw|terminals?|holes?|mounting"
-          r"|copper|finished|outline|thick(?:ness)?)(?![\w-]))[\s/&]*)*")
+          r"|copper|finished|outline|thick(?:ness)?|standard|brief-stated"
+          r"|rounded|radius(?:ed)?|radii"
+          # how the fab finishes it says nothing of size or number
+          r"|ENIG|ENEPIG|HASL|OSP|immersion|gold|silver|tin|lead-free|leaded"
+          r"|(?:matte?\s+)?(?:green|black|white|blue|red|purple|yellow)"
+          r"|solder-?\s?mask|silk-?\s?screen|silk)(?![\w-]))[\s/&]*)*")
 _ASIDE = re.compile(_KNOWN, re.I)
 _CAP_ASIDE = re.compile(r"(?:absolute\s+)?(?:max(?:imum)?|upper\s+(?:limit|bound))"
                         r"(?:\s+(?:size|stated|hard))?", re.I)
@@ -927,7 +946,8 @@ _CAPPED = (r"(?:up\s+to|at\s+most|max(?:imum)?(?:\s+of)?|under|below|within"
            r"|<=?|\u2264|(?:no|not)\s+(?:more|larger|bigger|wider)\s+than"
            r"|smaller\s+than|fit(?:\s+with)?(?:in)?|(?:not|never)\s+(?:to\s+)?exceed)")
 _NAMED = (r"(?:(?:the|finished|outline|board|pcb|size|dimensions?|is|are|has|be"
-          r"|must|shall|hard|exactly|layers?|count|stackup)(?:\s+|$))*")
+          r"|must|shall|hard|exactly|layers?|count|stackup|standard|total|overall)"
+          r"(?:\s+|$))*")
 _BEFORE = re.compile(_NAMED + r"(?P<cap>" + _CAPPED + r"(?:\s+|$))?" + _NAMED, re.I)
 _AFTER = re.compile(
     r"\s*(?:(?:outline|board|pcb|size|stackup|FR-?4)\b\s*)*"
@@ -951,15 +971,64 @@ _VALUE = {
     "layers": re.compile(
         r"(?<![\w.~/-])(?P<n>\d{1,2}|" + "|".join(_NUMS) + r")[\s-]*(?:copper\s+)?"
         r"layers?\b|\blayers?(?:\s+count)?\s*[:=|]?\s*(?:hard\s+)?"
-        r"(?P<n2>\d{1,2})\b(?!\s*(?:[-/]|or\b|to\b))", re.I)}
+        r"(?P<n2>\d{1,2})\b(?!\s*(?:[-/]|or\b|to\b))", re.I),
+    # "1.6 mm FR-4", "1.6 mm thick", "thickness: 1.6 mm +/- 10 %", and a lone
+    # "1.6 mm" between commas (read only in a line on layers or FR-4)
+    "thickness": re.compile(
+        r"(?<![\w.~/\u00d7-])(?<![x\u00d7]\s)(?<!\bby\s)(?P<t>\d+(?:\.\d+)?)\s*mm(?:\s*thick(?:ness)?\b"
+        r"|(?=\s*\(?FR-?4\b)|(?<=mm)(?=\s*(?:[,;)|]|\.?\s*$)))"
+        r"|\bthickness\s*(?:is|of|[:=|])?\s*(?:hard\s+)?(?P<t2>\d+(?:\.\d+)?)"
+        r"\s*mm\b(?:\s*\(?(?:\u00b1|\+/-)\s*\d+(?:\.\d+)?\s*(?:%|mm\b)\)?)?", re.I),
+    "corner radius": re.compile(
+        r"(?<![\w.~/\u00d7-])(?P<r>\d+(?:\.\d+)?)\s*mm\s*(?:(?:corner|outline)\s+)?"
+        r"(?:radius|radii|rounded\s+corners?)\b(?:\s+(?:(?:on|at|the|all|four|4|each"
+        r"|every)\s+)*corners?\b)?"
+        r"|\b(?:(?:board|outline)\s+)?corners?\s+(?:(?:are|is|must\s+be|shall\s+be"
+        r"|have|with)\s+)?(?:an?\s+)?(?:rounded|radius(?:ed)?|radii)\s*(?:at|to|with|by"
+        r"|is|of|[:=|])?\s*(?:an?\s+)?(?P<r2>\d+(?:\.\d+)?)\s*mm\b"
+        r"(?:\s+(?:corner\s+)?radius\b)?", re.I)}
+_ON_STACKUP = re.compile(r"\blayers?\b|\bFR-?4\b|\bstack-?up\b", re.I)
+_ON_CORNERS = re.compile(r"\bcorners?\b", re.I)
+_ROUND_LABEL = re.compile(r"(?:(?:rounded|corners?|radius|radii|board|outline|pcb|the"
+                          r"|all|four)(?:\s+|$))*", re.I)
+
+
+def _names_it(kind: str, cell: str) -> bool:
+    """Whether a clause before a value can name it, or is another fact of the
+    bare board ("2 layers, 1.6 mm FR4, 3 mm corner radius")."""
+    return bool(_SIZE_LABEL.fullmatch(cell) or _CAP_ASIDE.fullmatch(cell)
+                or kind == "corner radius" and _ROUND_LABEL.fullmatch(cell)
+                or any(_VALUE[k].fullmatch(re.sub(r"\s*\(?FR-?4\)?$", "", cell))
+                       for k in ("thickness", "corner radius"))
+                or kind in ("thickness", "corner radius")
+                and _FINISHED.fullmatch(cell))
+
+
+_FINISHED = re.compile(r"(?:(?:\d+(?:\.\d+)?\s*oz|copper|ENIG|HASL|OSP|lead-free"
+                       r"|green|black|white|blue|red|FR-?4|solder-?\s?mask)(?:\s+|$))*",
+                       re.I)
 
 
 def _stated(kind: str, piece: str, there: bool = True) -> list[tuple[str, object]]:
-    """(plain | cap | unclear, value) for each size or layer count here."""
+    """(plain | cap | unclear, value) for each size, layer count, thickness or
+    corner radius here."""
     out, parts = [], clauses(piece)
+    if kind == "thickness":             # "Outline 90 x 60 x 1.6 mm"
+        thirds = [float(m["c"] or 0) for m in _VALUE["outline"].finditer(piece)]
+        out += [(how, c) for (how, _), c in zip(_stated("outline", piece, there), thirds)
+                if 0 < c <= THICK_MM]
+        if not re.search(r"\bthick", piece, re.I) and not _ON_STACKUP.search(piece):
+            return out
+    if kind == "corner radius" and not _ON_CORNERS.search(piece):
+        return out
     for m in _VALUE[kind].finditer(piece):
         v = (float(m["a"]), float(m["b"])) if kind == "outline" else \
-            number(m["n"] or m["n2"])
+            number(m["n"] or m["n2"]) if kind == "layers" else \
+            float(next(g for g in m.groups() if g))
+        # "0.15 mm, 2 layers" is a track, "0.11 mm thick" a flex board
+        if kind == "thickness" and not (0 if re.search("thick", piece, re.I)
+                                        else THIN_MM) <= v <= THICK_MM:
+            continue
         i = next(i for i, (_, z, _m) in enumerate(parts) if m.start() <= z)
         a, z = parts[i][0], max(m.end(), next(
             z for _, z, _m in parts if m.end() <= z))
@@ -973,16 +1042,52 @@ def _stated(kind: str, piece: str, there: bool = True) -> list[tuple[str, object
         solid = kind == "outline" and float(m["c"] or 0) > THICK_MM
         cells = [(b < a, bare(piece[b:c])) for b, c, _ in parts if not a <= b < z]
         ok = (there and before and after and not solid
-              and all(_SIZE_LABEL.fullmatch(c) or _CAP_ASIDE.fullmatch(c) if first_
+              and all(_names_it(kind, c) if first_
                       else not _NOT_BOARD.match(c) for first_, c in cells)
               and not _DOUBT.search(piece)
               and rest_known(piece, a, z, cap=True)
-              and (kind == "layers" or _NAMES_BOARD.search(name)))
+              and (kind != "outline" or _NAMES_BOARD.search(name)))
         out.append(("unclear" if not ok else "cap" if before["cap"]
                     or after["cap"] or any(
                         _CAP_ASIDE.fullmatch(bare(piece[b:c]))
                         for b, c, _ in parts) else "plain", v))
     return out
+
+
+def corner_radii(outline) -> list[tuple[tuple[float, float], float | None]]:
+    """(corner, radius) of the four corners of a board that is about a
+    rectangle: 0 for a square one, None for one that is neither square nor
+    round. Empty for any other shape. Measured on the outline, so lines and
+    arcs, a rounded rectangle and a polygon read the same."""
+    boxed = box(*outline.bounds)
+    if outline.area < RECT_FILL * boxed.area:
+        boxed = outline.minimum_rotated_rectangle
+        if outline.area < RECT_FILL * boxed.area:
+            return []
+    at = list(boxed.exterior.coords)[:4]
+    out: list = []
+    for i, corner in enumerate(at):
+        r = outline.distance(Point(corner)) / (math.sqrt(2) - 1)
+        if r < 0.05:
+            out.append((corner, 0.0))
+            continue
+        # a round corner lacks (1 - pi/4) r^2 of its r x r square; a cut or a
+        # notch as far from the corner lacks a fifth less
+        ends = [[corner[k] + (p[k] - corner[k]) * r / math.dist(p, corner)
+                 for k in (0, 1)] for p in (at[i - 1], at[(i + 1) % 4])]
+        far = [ends[0][k] + ends[1][k] - corner[k] for k in (0, 1)]
+        square = Polygon([corner, ends[0], far, ends[1]])
+        gone = square.difference(outline).area / r ** 2
+        out.append((corner, r if abs(gone / (1 - math.pi / 4) - 1) < 0.1 else None))
+    return out
+
+
+def _say(kind: str, value) -> str:
+    if kind == "thickness":
+        return f"{value:g} mm thick"
+    if kind == "corner radius":
+        return f"{value:g} mm corner radius" if value else "square corners"
+    return reqtrace._say(kind, value)
 
 
 def judge_facts(bg, text: str, over: dict, astray: set) -> tuple[list[dict], dict, list[str]]:
@@ -992,10 +1097,17 @@ def judge_facts(bg, text: str, over: dict, astray: set) -> tuple[list[dict], dic
     sides = sorted(Point(a).distance(Point(b)) for a, b in zip(ring[:2], ring[1:3]))
     shapes = [sorted((x1 - x0, y1 - y0)), sides]
     has = {"outline": (round(x1 - x0, 2), round(y1 - y0, 2)),
-           "layers": len(bg.copper_layers)}
+           "layers": len(bg.copper_layers),
+           "thickness": round(bg.thickness, 3), "corner radius": None}
     tol = reqtrace.SIZE_TOL_MM
+    corners: list = []
 
     def fits(kind, how, v):
+        if kind == "thickness":
+            return abs(v - has[kind]) <= BOARD_TOL_MM or how == "cap" and has[kind] <= v
+        if kind == "corner radius":
+            return all(abs(r - v) <= RADIUS_TOL_MM or how == "cap" and r <= v
+                       for _, r in corners)
         if kind == "layers":
             return has[kind] == v or how == "cap" and has[kind] <= v
         a, b = sorted(v)
@@ -1009,22 +1121,43 @@ def judge_facts(bg, text: str, over: dict, astray: set) -> tuple[list[dict], dic
                for g in _stated(kind, piece, in_place(over, at, True)
                                 and (at, piece) not in astray)]
         if not got:
+            # a brief may give these under another heading ("7. Assembly"):
+            # too loose to fail a board on, so a mismatch goes to the reviewer
+            far = [(at, v) for at, piece in _lines(text, 0)
+                   if kind in ("layers", "thickness") and len(piece) <= LONG
+                   for _, v in _stated(kind, piece)]
+            if far and not any(fits(kind, "plain", v) for _, v in far):
+                left.append(f"requirements.md:{far[0][0]}: says {_say(kind, far[0][1])}, "
+                            f"outside section 5, and the board is {_say(kind, value)}")
             continue
+        if kind == "corner radius":
+            corners = corner_radii(bg.outline)
+            if not corners or any(r is None for _, r in corners):
+                left.append(f"requirements.md:{line}: section 5 gives a corner radius, "
+                            "and the board's corners are neither square nor round")
+                seen[kind] = None
+                continue
+            # what to name when the brief is missed: the corner furthest off
+            value = max((round(r, 2) for _, r in corners),
+                        key=lambda r: min(abs(r - v) for _, v in got))
         seen[kind] = value
         firm = [g for g in got if g[0] != "unclear"]
         if any(fits(kind, how, v) for how, v in firm or got):
             continue
         said = " or ".join(dict.fromkeys(
-            ("at most " if how == "cap" else "") + reqtrace._say(kind, v)
+            ("at most " if how == "cap" else "") + _say(kind, v)
             for how, v in got))
+        is_ = "has" if kind == "corner radius" else "is"
         if not firm or any(fits(kind, "plain", v) for how, v in got
                            if how == "unclear"):
             left.append(f"requirements.md:{line}: section 5 mentions {said} and "
-                        f"the board is {reqtrace._say(kind, value)}")
+                        f"the board {is_} {_say(kind, value)}")
             continue
+        at = next(([round(x, 2) for x in c] for c, r in corners
+                   if round(r, 2) == value), None) if kind == "corner radius" else None
         vios.append(checklib.violation(
-            SCRIPT, "error", None, None, None, [],
-            f"the board is {reqtrace._say(kind, value)}, and requirements.md "
+            SCRIPT, "error", at, None, None, [],
+            f"the board {is_} {_say(kind, value)}, and requirements.md "
             f"section 5 (line {line}) says {said}", SOURCE,
             kind="brief_fact_off", fact=kind, line=line))
     return vios, seen, left
@@ -1039,7 +1172,10 @@ _TOPICS = {
                           r"|width|height|length|tall|diameter|(?:round|square)\s+board)\b"
                           r"|\bmm\s*\([WHLD]\)|\b\d+(?:\.\d+)?"
                           r"\s*(?:mm\s*)?[x\u00d7*]\s*\d", re.I),
-    "layers": re.compile(r"\blayers?\b|\bplanes\b|\bstack-?up\b|\b\d{1,2}L\b", re.I)}
+    "layers": re.compile(r"\blayers?\b|\bplanes\b|\bstack-?up\b|\b\d{1,2}L\b", re.I),
+    "thickness": re.compile(r"\bthickness\b|\b(?:board|pcb)\b.*\bthick\b", re.I),
+    "corner radius": re.compile(
+        r"(?=.*(?<!-)\bcorners?\b).*\b(?:radius(?:ed)?|radii|rounded)\b", re.I)}
 _ANY_NUMBER = re.compile(r"\d|\b(?:" + "|".join(_NUMS) + r"|quad|each|every)\b",
                          re.I)
 
@@ -1061,7 +1197,7 @@ def unread(said: str, table: list[dict], facts: dict, parts: dict) -> list[str]:
     if _TOPICS["mounting holes"].search(said) and not held:
         out.append("mounting holes")
     size = _APART.sub(" ", said) if held else said
-    out += [k for k in ("outline", "layers") if _TOPICS[k].search(size)
+    out += [k for k in ("outline", "layers", "thickness", "corner radius") if _TOPICS[k].search(size)
             and k not in facts and not re.match(r"\s*#", said)]
     out += [row["name"] for row in table if row["named"].search(said)
             and not row["rx"].search(said)]
@@ -1072,6 +1208,29 @@ def unread(said: str, table: list[dict], facts: dict, parts: dict) -> list[str]:
                 if pn not in read and re.search(r"\d", pn)
                 and akin(parts, pn)]
     return out
+
+
+def judge_volts(bg, pcb: Path, text: str) -> tuple[list[dict], list[dict], list[str]]:
+    """The input volts on the silk against the brief's."""
+    want = brief_volts.asked(_ABBREV.sub(r"\1 ", text), _DOUBT)
+    if not (want["firm"] or want["loose"] or want["ones"]):
+        return [], [], []
+    raw = pcb.read_text(encoding="utf-8")
+    # reading a board's ink takes as long as loading it: only for a print
+    # with volts in it
+    if not any(brief_volts.may_be_label(t) for t in re.findall(
+            r'\((?:gr_text|fp_text\s+\w+|property\s+"[^"]*")\s+"((?:[^"\\]|\\.)*)"', raw)):
+        return [], [], []
+    import check_silk
+    bad, seen, left = brief_volts.judge(
+        bg, want, check_silk.parse_silk(sexpdata.loads(raw)))
+    return [checklib.violation(
+        SCRIPT, "error", b["pos"], None, None, [],
+        f"\"{b['text']}\" is printed on the {b['side']}, and requirements.md (line "
+        f"{b['line']}) gives the input as {b['brief'][0]:g} to {b['brief'][1]:g} V. Whoever "
+        "wires the board goes by the print", SOURCE, kind="brief_volts_label",
+        text=b["text"], printed=b["volts"], brief=b["brief"], line=b["line"])
+        for b in bad], seen, left
 
 
 # ------------------------------------------------------------------ notes
@@ -1279,6 +1438,9 @@ def check(pcb: Path, req: Path | None, notes: list[Path]
         left += open_
         seen["part_sides"] = [{k: v for k, v in s.items() if k != "said"}
                               for s in sides]
+        found, seen["input_labels"], open_ = judge_volts(bg, pcb, text)
+        vios += found
+        left += open_
         wants: list[dict] = []
         judged: dict = {(s["line"], s["said"]): ["parts' side"] for s in sides}
         for line, said in lines:
@@ -1377,7 +1539,8 @@ def run(argv=None):
             raise checklib.CheckError(f"notes not found: {p}")
     vios, seen, left = check(pcb, req if req.is_file() else None, notes)
     judged = vios or seen["counts"] or seen["said"] or seen.get("facts") \
-        or seen.get("hole_demand") or seen.get("part_sides")
+        or seen.get("hole_demand") or seen.get("part_sides") \
+        or seen.get("input_labels")
     return checklib.report(
         SCRIPT, pcb, vios, checked=[seen], not_judged=left,
         nothing_to_judge=None if judged else

@@ -1364,8 +1364,16 @@ class BoardGeom:
                 continue
             s, e = _nums(_kid(rect, "start")), _nums(_kid(rect, "end"))
             if len(s) >= 2 and len(e) >= 2:
-                shapes.append(box(min(s[0], e[0]), min(s[1], e[1]),
-                                  max(s[0], e[0]), max(s[1], e[1])))
+                rect_ = box(min(s[0], e[0]), min(s[1], e[1]),
+                            max(s[0], e[0]), max(s[1], e[1]))
+                # KiCad 10 rounds a rectangle's corners in place: (radius r)
+                r = min(_num_of(rect, "radius") or 0.0,
+                        abs(e[0] - s[0]) / 2, abs(e[1] - s[1]) / 2)
+                if r > 0:
+                    rect_ = rect_.buffer(-r + 1e-6).buffer(
+                        r - 1e-6, quad_segs=_QUAD_SEGS * 2)
+                    self.outline_arc_radii += [r] * 4
+                shapes.append(rect_)
         for poly in _kids(root, "gr_poly"):
             if _layer_name(poly) != "Edge.Cuts":
                 continue

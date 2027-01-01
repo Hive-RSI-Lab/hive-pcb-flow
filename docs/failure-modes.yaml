@@ -4079,10 +4079,10 @@ modes:
   catch: brief fields mapped to board facts
   coverage:
     script: check_brief
-    rule: brief_fact_off, brief_part_count
+    rule: brief_fact_off, brief_part_count, brief_volts_label
     level: L2
   target_level: L2
-  gap: outline, layer count and part counts only; thickness and coil go to the reviewer in not_judged
+  gap: outline, layers, thickness, corner radius, part counts and the printed input volts only; a coil goes to the reviewer in not_judged
   hit_on:
   - PCB-0022-A
   sources:
