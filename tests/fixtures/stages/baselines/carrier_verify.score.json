@@ -5,7 +5,7 @@
  "board": "lumina-carrier",
  "metrics": {
   "errors": 269,
-  "warnings": 195,
+  "warnings": 194,
   "by_check": {
    "check_return_path": 5,
    "check_current": 29,
@@ -13,7 +13,7 @@
    "check_diffpair": 3,
    "check_creepage": 42,
    "check_thermal": 0,
-   "check_silk": 8,
+   "check_silk": 7,
    "check_route_style": 118,
    "check_mating": 0,
    "check_pdn": 0,
@@ -109,7 +109,7 @@
    "power_loop_no_plane": 1,
    "route_style": 118,
    "rule_cannot_fire": 2,
-   "silk_misattributed": 3,
+   "silk_misattributed": 2,
    "source_unknown": 1,
    "strap_unknown": 1,
    "switch_node_proximity": 2,
@@ -128,7 +128,7 @@
  "metrics_live": null,
  "penalties": {
   "errors": 269.0,
-  "warnings": 195.0,
+  "warnings": 194.0,
   "known_answer_missed": 0.0,
   "forbidden_errors": 0.0
  },
@@ -142,7 +142,7 @@
  },
  "e2e": null,
  "_baseline": {
-  "created": "2026-12-31",
+  "created": "2027-01-01",
   "kicad_version": null
  }
 }
