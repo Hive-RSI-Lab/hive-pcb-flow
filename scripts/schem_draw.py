@@ -175,6 +175,7 @@ def _arc(a, m, b, w=0.0):
 
 
 T = 0.2032               # a symbol's body line
+PIN_ROOM = 1.6           # left of an upright pin, for its number
 _LEAD = 3.81             # two-pin parts: pins at +-3.81, as KiCad's own Device parts
 
 
@@ -318,6 +319,26 @@ def _pair(kind, common):
     turn = 1 if common == "cathode" else -1       # which way the arrows point
     ends = _PAIR[:2] if kind == "tvs" else _PAIR       # a tvs reaches both its pins, so it needs no leads
     return ends + [g for y0 in (2.54, -2.54) for g in _moved(TWO_PIN[kind][0], lambda x, y, y0=y0: (-turn * y, y0 + x))]
+
+
+def _amp(wide, signs):
+    """An amplifier's triangle, wide units across, and its signs: (sign, x, y)."""
+    w, h = wide * U / 2, wide * U / 4
+    out = [_poly((-w, h * 2), (w, 0), (-w, -h * 2), (-w, h * 2), w=0.254, fill="background")]
+    for sign, x, y in signs:
+        out.append(_poly((x - 0.6, y), (x + 0.6, y), w=T))
+        if sign == "+":
+            out.append(_poly((x, y - 0.6), (x, y + 0.6), w=T))
+    return out
+
+
+def _amp_sign(name: str) -> str:
+    """"+" or "-" for an amplifier input whose name says which it is, else ""."""
+    name = re.sub(r"[\u2013\u2212]", "-", plain(name)).upper()
+    for sign, ends in (("-", ("INN", "INM", "NINV")), ("+", ("INP",))):
+        if sign in name or name.rstrip("0123456789").endswith(ends):
+            return sign
+    return ""
 
 
 # a bridge rectifier: two legs of two diodes, every arrow up to the + rail. The top AC pin
@@ -526,6 +547,18 @@ class Placed:
         if pins or not pts:
             pts += [(p.x * U, p.y * U) for _q, p in self.pins]
         return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
+
+    def bodies(self) -> list[tuple]:
+        """What its body covers: one box, or for a triangle a slice for each unit, so its corners are free."""
+        x0, y0, x1, y1 = self.box(pins=False)
+        if self.kind != "amp":
+            return [(x0, y0, x1, y1)]
+        n, out = round((x1 - x0) / U), []
+        for i in range(n):
+            cut = (y1 - y0) / 2 * i / n
+            a, b = (x1 - (i + 1) * U, x1 - i * U) if self.mirror else (x0 + i * U, x0 + (i + 1) * U)
+            out.append((a, y0 + cut, b, y1 - cut))
+        return out
 
     def number_boxes(self) -> list[tuple]:
         """Where KiCad prints the pin numbers: over a level pin, left of an upright one."""
@@ -905,6 +938,67 @@ class Section:
         return self._put_own(ref, at, Shape(_OPTO + _LIT[kind], pins, names=False), sym, unit, pin or ends[0], flip, text,
                              "opto", ends)
 
+    def amp(self, ref, at, plus, minus, out, top="", bottom="", plus_up=False, says=None, pin=None, flip=False,
+            text="above") -> Placed:
+        """An op amp or a comparator as a triangle: inputs left, output right.
+
+        plus="3", minus="2" and out="1" are pin numbers; out="1 8" is the plus
+        and then the minus output of an amplifier that has both. Read them from
+        the datasheet. The minus input is the upper one, plus_up=True swaps
+        them, and the outputs with them. top="8" and bottom="4" are its
+        supplies and any other pins, left to right, "-" leaves a gap; the
+        triangle grows when there are more than three.
+        says={"2 7": "guard"} writes what the first or the last of those are
+        for, beside them. at is where the plus input lands, or the pin named by
+        pin=. flip=True puts the output on the left. For a chip with several
+        amplifiers call it again with the same ref, and give the supplies once.
+        .start is the plus input and .end the (plus) output."""
+        outs = out.split()
+        if len(plus.split()) != 1 or len(minus.split()) != 1 or len(outs) not in (1, 2):
+            raise PlanError(f"{ref}: plus={plus!r}, minus={minus!r}, out={out!r}: give one pin for each input, "
+                            "and one output or the plus and the minus output")
+        plus, minus = plus.strip(), minus.strip()
+        edge = {"top": [], "bottom": []}
+        for side, toks in (("top", top), ("bottom", bottom)):
+            for tok in toks.split():
+                edge[side] += [None] * len(tok) if set(tok) == {"-"} else [tok]
+        asked = [plus, minus, *outs, *(n for row in edge.values() for n in row if n)]
+        sym, unit, free = self._take(ref, asked)
+        for n, sign, what in ((plus, "+", "plus"), (minus, "-", "minus")):
+            if (_amp_sign(free[n].name) or sign) != sign:
+                raise PlanError(f"{ref} pin {n} is called {plain(free[n].name)}, so it isn't the {what} input")
+        slots = max(len(row) for row in edge.values())
+        wide = 4 if slots <= 3 else (slots + 2) // 2 * 2            # even, so that every pin sits on the grid
+        half, up = wide / 2, 1 if plus_up else -1
+        pins = [(free[plus], -(half + 1) * U, up * U, 0, U), (free[minus], -(half + 1) * U, -up * U, 0, U)]
+        signs = [("+", 1.3 - half * U, up * U), ("-", 1.3 - half * U, -up * U)]
+        if len(outs) == 1:
+            pins.append((free[outs[0]], (half + 1) * U, 0, 180, U))
+        else:                            # level with the input of the other sign, where the feedback comes from
+            for n, y in zip(outs, (-up, up)):
+                pins.append((free[n], (half + 1) * U, y * U, 180, 3 * U))
+                signs.append(("+" if n == outs[0] else "-", (half - 2) * U - 1.9, y * U))
+        for side, row in edge.items():
+            for i, n in enumerate(row):
+                if n:
+                    lead = (1 + (i + 1) / 2) * U         # from a level row of tips to the slope
+                    pins.append((free[n], (i + 1 - half) * U, (half + 1) * U * (1 if side == "top" else -1),
+                                 270 if side == "top" else 90, lead))
+        beside = []
+        for key, words in (says or {}).items():
+            group = str(key).split()
+            row = next((r for r in ([n for n in e if n] for e in edge.values()) if set(group) <= set(r)), None)
+            if not row or row[0] not in group and row[-1] not in group:
+                raise PlanError(f"{ref}: says= {key!r} isn't the first or the last of the pins at the top or the bottom")
+            beside.append((row[-1] if row[-1] in group else row[0], row[-1] in group, words))
+        pl = self._put_own(ref, at, Shape(_amp(wide, signs), pins, names=False), sym, unit, pin or plus, flip, text,
+                           "amp", (plus, outs[0]))
+        for n, after, words in beside:
+            tip, right = pl[n], after != flip
+            x = tip.x * U + (0.8 if right else -0.8 - PIN_ROOM)
+            self._text(x, tip.y * U + (1.0 if tip.dir == "up" else -1.0 - text_h(words)), words, just="left" if right else "right")
+        return pl
+
     def pair(self, ref, at, ends, joined, common="cathode", kind="d", pin=None, flip=False, text="above") -> Placed:
         """Two diodes in one case that share an end, like a BAV70 or a BAW56.
 
@@ -1186,7 +1280,26 @@ class Section:
         else:
             raise PlanError(f"text={mode!r}: use above, below, right or inside")
 
+    def _amp_fields(self, pl, side):
+        """The reference and the value beside the last top or bottom pin, over the triangle's slope."""
+        if side not in ("above", "below"):
+            raise PlanError(f"text={side!r}: use above or below")
+        x0, y0, x1, y1 = pl.box(pins=False)
+        flip, over = bool(pl.mirror), side == "above"
+        tips = [p.x * U for _q, p in pl.pins if p.dir == ("up" if over else "down")]
+        near = (x1 if flip else x0) if not tips else min(tips) - 0.9 - PIN_ROOM if flip else max(tips) + 0.9
+        slope = (y1 - y0) / 2 * (1 - abs(near - (x1 if flip else x0)) / (x1 - x0))
+        if over and sum(p.dir == ("left" if flip else "right") for _q, p in pl.pins) > 1:
+            slope = max(slope, U + 1.5)          # clear of the number on the upper of two outputs
+        mid, just = (y0 + y1) / 2, "right" if flip else "left"
+        rows = [mid - slope - 3.1, mid - slope - 1.2] if over else [mid + slope + 1.2, mid + slope + 3.1]
+        pl.fields = {"Reference": (near, rows[0], just), "Value": (near, rows[1], just)}
+        if not pl.sym.value or pl.sym.value == pl.sym.ref:
+            pl.fields = {"Reference": (near, rows[1 if over else 0], just)}
+
     def _fields(self, pl, side):
+        if pl.kind == "amp":
+            return self._amp_fields(pl, side)
         x0, y0, x1, y1 = pl.cross or pl.box(pins=False)      # a name keeps clear of the cross
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
         two = {"right": ((x1 + 0.9, cy - 0.98, "left"), (x1 + 0.9, cy + 0.98, "left")),
@@ -1671,7 +1784,7 @@ class Section:
         """(kind, what, box) of everything drawn, mm in section coordinates."""
         out = []
         for pl in self.parts:
-            out.append(("part", pl.sym.ref, pl.box(pins=False)))
+            out += [("part", pl.sym.ref, b) for b in pl.bodies()]
             out.append(("art", None, pl.box()))              # its pins count for the frame, not for overlaps
             for nm, (x, y, just) in pl.fields.items():
                 s = pl.sym.ref if nm == "Reference" else pl.sym.value
