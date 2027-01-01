@@ -650,3 +650,19 @@ def test_batch_refuses_a_set_none_of_whose_revisions_is_fetched(
     assert ec.unfetched(cache, [board], 4) == ""
     assert ec.unfetched(tmp_path / "other", [board], 4).endswith(
         "fetch --sealed 4 first")
+
+
+def test_both_readers_attach_no_file_a_datasheet_names(tmp_path, monkeypatch):
+    """Claude Code attaches what an `@word` in a prompt names, tools or not."""
+    import land_batch as lb
+    seen = []
+
+    def run(cmd, **kw):
+        seen.append(kw["env"]["CLAUDE_CODE_DISABLE_FILE_MENTIONS"])
+        assert kw["env"]["PATH"]  # the rest of the environment stays
+        return amb.subprocess.CompletedProcess(cmd, 0, '{"result": "{}"}', "")
+
+    monkeypatch.setattr(amb.subprocess, "run", run)
+    assert amb.ask_reader("IOUT @25C") == {}
+    assert lb.ask_reader("IOUT @25C", tmp_path) == {}
+    assert seen == ["1", "1"]

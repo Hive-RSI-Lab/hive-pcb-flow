@@ -72,6 +72,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -509,12 +510,20 @@ def nets_agree(b: dict, pinout: list[dict], why: str) -> tuple[str, str]:
     return "verified", "names differ, ground and supply nets agree"
 
 
+def reader_env() -> dict:
+    """The environment of a reading. The prompt quotes a datasheet, and Claude
+    Code attaches the file or folder that an `@word` in a prompt names, with
+    every tool off too, unless this is set."""
+    return {**os.environ, "CLAUDE_CODE_DISABLE_FILE_MENTIONS": "1"}
+
+
 def ask_reader(prompt: str, timeout: int = 900) -> dict:
     """One reading: claude -p with no tools, no session, no settings."""
     p = subprocess.run(
         ["claude", "-p", "--model", READER_MODEL, "--output-format", "json",
          "--tools", "", "--no-session-persistence", "--setting-sources", ""],
-        input=prompt, capture_output=True, text=True, timeout=timeout)
+        input=prompt, capture_output=True, text=True, timeout=timeout,
+        env=reader_env())
     if p.returncode:
         raise RuntimeError(f"reader exit {p.returncode}: {p.stderr[-300:]}")
     res = json.loads(p.stdout).get("result") or ""

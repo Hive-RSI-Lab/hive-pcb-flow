@@ -1569,7 +1569,7 @@ def ask_reader(prompt: str, cwd: Path, timeout: int = 900) -> dict:
          "--tools", "Read", "--allowedTools", "Read",
          "--no-session-persistence", "--setting-sources", ""],
         input=prompt, capture_output=True, text=True, timeout=timeout,
-        cwd=str(cwd))
+        cwd=str(cwd), env=amb.reader_env())
     if p.returncode:
         raise RuntimeError(f"reader exit {p.returncode}: {p.stderr[-300:]}")
     res = json.loads(p.stdout).get("result") or ""
