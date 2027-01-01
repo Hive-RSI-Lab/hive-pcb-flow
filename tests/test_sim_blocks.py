@@ -145,7 +145,7 @@ def test_a_buck_with_no_known_network_gets_no_phase_margin_verdict(report):
 
 @needs_ngspice
 def test_a_lone_buck_that_passes_is_judged_though_its_margin_is_not(tmp_path):
-    """Its voltage, dip and start-up were judged: "none judged" is untrue."""
+    """Its voltage and start-up were judged: "none judged" is untrue."""
     keep = {"J1", "C1", "C2", "L1"}  # no divider: the rail's own volts
     buck = ("U1", "LMR33630A", "SOIC-8", {
         "1": ("GND", "GND"), "2": ("+12V", "VIN"), "3": ("+12V", "EN"),
@@ -162,7 +162,8 @@ def test_a_lone_buck_that_passes_is_judged_though_its_margin_is_not(tmp_path):
     assert b["status"] == "reported" and b["checks"]
     assert rep["coverage"]["judged"] == 1
     assert rep["findings"] == [] and rep["status"] == "pass"
-    assert [c["measure"] for c in rep["reported"]] == ["loop_pm_deg"]
+    assert {c["measure"] for c in rep["reported"]} == {
+        "step_dip", "step_ovs", "loop_pm_deg"}
 
 
 @pytest.mark.parametrize("res, judged", [

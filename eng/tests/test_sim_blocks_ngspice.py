@@ -236,6 +236,23 @@ def _boosted(boost=None, order=None, **en):
                                       top]})
 
 
+@pytest.mark.parametrize("boost", [None, "sync"])
+def test_a_boosts_start_current_under_its_limit_is_no_pass(boost):
+    """One measured boost of three drew 2.9 times the block's current."""
+    rail = {"name": "a", "vout": 12.0 if boost else 3.3, "tss": 5e-3,
+            "cout": 20e-6, "iout": 0.1, "en": {"th": 3.0}}
+    spec = {"vin": 5.0, "rsrc": 1e-2, "cin": 1e-6, "iin_max": 50.0,
+            "rails": [{**rail, **({"boost": boost} if boost else {})}]}
+    out = run("sequence", spec)
+    [c] = [c for c in out["checks"] + out.get("reported_checks", [])
+           if c["measure"] == "iin_pk"]
+    assert c["ok"] is (None if boost else True)
+    assert ("2.9 times" in c.get("note", "")) is bool(boost)
+    out = run("sequence", {**spec, "iin_max": 0.01})
+    [c] = [c for c in out["checks"] if c["measure"] == "iin_pk"]
+    assert c["ok"] is False
+
+
 def test_a_boost_rail_comes_up_above_its_input():
     """Every rail was held under its input, so a board's 12 V boost from 5 V
     "never reached power good"."""
@@ -539,7 +556,7 @@ def test_esd_pin_first_peak_judged_only_by_its_vf_tlp_current():
     never a finding: 10 ohm, whose first peak (4.9 A at the low r_on, 2.7
     A at the high) the old HBM bound called a finding, passes on its
     second peak and is reported on its first. Given vf_it2_a, the peak is
-    judged across the range against it."""
+    judged across the range against it, and under it is reported."""
     out = _pin_behind(10)
     assert out["status"] == "reported", out["checks"]
     assert all(c["ok"] for c in out["checks"])
@@ -557,9 +574,16 @@ def test_esd_pin_first_peak_judged_only_by_its_vf_tlp_current():
     assert c["ok"] is False and c["hi_bound"] == 1.0
     assert c["ends"]["measure"] == "esdhi_iic_pk"
     assert not any("vf_it2_a" in a for a in out["assumed"])
+    # under it is no pass: the first peak is not to be relied on
     out = _pin_behind(10, vf_it2_a=100.0)
-    (c,) = [c for c in out["checks"] if c["measure"] == "esd_iic_pk"]
-    assert c["ok"] is True
+    (c,) = [c for c in out["reported_checks"]
+            if c["measure"] == "esd_iic_pk"]
+    assert c["ok"] is None and "not to be relied on" in c["note"]
+    for lim, ok in ((1.0, False), (1e4, None)):
+        out = _pin_behind(10, vmax_esd=lim)
+        (c,) = [c for c in out["checks"] + out["reported_checks"]
+                if c["measure"] == "esd_vpin_p"]
+        assert c["ok"] is ok and c["hi_bound"] == lim
 
 
 def _pin_behind_l(l, **prot):
@@ -934,6 +958,15 @@ def test_a_network_the_bench_designed_is_not_judged(floor):
         assert c["ok"] is None and c["reported"]
         assert "not the board's" in c["note"]
         assert c not in r["checks"] and r["status"] == "reported"
+        # nor is its load step a pass; one over its limit stays a finding
+        for m in ("step_dip", "step_ovs"):
+            assert not [x for x in r["checks"] if x["measure"] == m]
+            [x] = [x for x in r["reported_checks"] if x["measure"] == m]
+            assert "Measure the step" in x["note"]
+        assert gaps(r) == {"rc, cc": set()}
+        r = run("regulator", {**{k: v for k, v in p.items()
+                                 if k not in lost}, "step_dv": 1e-4})
+        assert r["status"] == "finding"
         assert gaps(r) == {"rc, cc": {"step_dip", "step_ovs"}}
 
 

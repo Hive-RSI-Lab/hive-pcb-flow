@@ -286,6 +286,12 @@ def _pin_lim(prot) -> tuple[float, str, bool]:
                  f"{lim:.3g} A, for its 100 ns TLP It2"), hsrc == "assumed"
 
 
+# MEASURED.md, "How often a pass is wrong"
+FIRST_PEAK = ("the first ESD peak is not to be relied on: the real one was up "
+              "to 1.5 times the block's on seven data sheets and five times "
+              "it on an eighth (eng/sim/MEASURED.md)")
+
+
 def _esd_pin_bounds(prot, dd, across, ends_of, name) -> list[dict]:
     """The protected pin's ESD current bounds, like with like (SEED): the
     strike's second peak against its 100 ns TLP current, the first peak
@@ -340,6 +346,7 @@ def _esd_pin_bounds(prot, dd, across, ends_of, name) -> list[dict]:
                 "why": across(f"esd: peak current into the protected pin's "
                               f"own diodes, under its VF-TLP failure "
                               f"current {float(vf):g} A"),
+                "no_pass": FIRST_PEAK,
                 **ends_of("iic_pk")})
     return out
 
@@ -440,13 +447,11 @@ def _clamp(c, nd, dd, params, tol, tc) -> tuple[list[str], dict]:
     if lpk is None and ruled:
         lpk = ruled[0]
         dd.assumed.append(f"{c['ref']} l_pkg = {1e9 * lpk:.2g} nH ({ruled[1]}"
-                          "). A line's first ESD peak was 0.7 to 1.5 times "
-                          "the block's on seven data sheets and five times it "
-                          "on an eighth (eng/sim/MEASURED.md)")
+                          f"); {FIRST_PEAK}")
     elif lpk is None:
         lpk = 1e-9
         dd.assumed.append(f"{c['ref']} l_pkg = 1 nH (package, trace and "
-                          "via to ground)")
+                          f"via to ground); {FIRST_PEAK}")
     ppm = c.get("tc_ppm")
     if ppm is None:
         ppm = 1000.0
@@ -847,6 +852,7 @@ def bench(p: dict) -> dict:
                            "why": across(f"{s}: protected node under its "
                                          + ("ESD limit" if s == "esd" else
                                             "absolute maximum")),
+                           **({"no_pass": FIRST_PEAK} if s == "esd" else {}),
                            **ends_of("vpin_p")})
         elif s == "surge":
             dd.assumed.append("protected vmax not given: the clamp voltage "
@@ -856,6 +862,7 @@ def bench(p: dict) -> dict:
                            "why": across(f"{s}: protected node above its "
                                          + ("ESD limit" if s == "esd" else
                                             "absolute minimum")),
+                           **({"no_pass": FIRST_PEAK} if s == "esd" else {}),
                            **ends_of("vpin_n")})
         if rail is not None and judged and s == "esd":
             bounds += _esd_pin_bounds(prot, dd, across, ends_of, name)

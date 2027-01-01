@@ -62,6 +62,11 @@ from __future__ import annotations
 from eng.sim.blocks._common import Defaults, Net, ident, tol_entry
 
 _GATE_W = 0.01  # a comparator's transition width, fraction of its threshold
+# MEASURED.md, "How often a pass is wrong"
+BOOST_START = ("a boost's input current at start is not to be relied on: on "
+               "one of three measured the real one was 2.9 times this, as "
+               "the chip first charged its output up to the input. Use the "
+               "start-up plot in the part's data sheet, and measure it")
 
 
 def _gate(v: str, th: str) -> str:
@@ -301,7 +306,9 @@ def bench(p: dict) -> dict:
         t_end = max(t_end, 1.2 * float(p["t_max"]))
     if p.get("iin_max") is not None:
         bounds.append({"measure": "iin_pk", "max": float(p["iin_max"]),
-                       "why": "input inrush under the source's limit"})
+                       "why": "input inrush under the source's limit",
+                       **({"no_pass": BOOST_START} if any(
+                           r.get("boost") for r in rails) else {})})
     for r in rails:
         k = ident(r["name"])
         bounds.append({"measure": f"{k}_tpg", "min": 0,

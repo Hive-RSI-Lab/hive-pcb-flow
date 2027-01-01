@@ -1,0 +1,108 @@
+# How much room a limit needs over a predicted number, per kind of number a
+# report judges, and whether a pass with that room can be relied on.
+# `python -m eng.sim.measured margins` counts how often the real circuit was
+# worse than prediction plus margin. The test holds every kind with
+# `rely: true` to 1 in 10 at most, blind and with today's engine.
+#
+# what    the kind, in the words of MEASURED.md's "How much margin to keep"
+# worse   high: the real number over the prediction is the bad side; low: under
+# margin  a fraction of the prediction, or `deg` degrees of phase; null when no
+#         margin is offered, and then the bare prediction is what is counted
+# rely    false: a number inside its limit is no pass, whatever the room
+# why     for rely: false, what a designer does in its place
+#
+# The margins were set after the plots were read, so "0 beyond" partly says
+# that the margin was drawn round these boards. A kind that goes over 1 in 10
+# gets a larger margin or `rely: false`; never drop a case to get it back.
+buck_step:
+  what: "buck load step, with the board's own `rc`, `cc` and `gm`"
+  worse: high
+  margin: 0.35
+  rely: true
+buck_step_sheet:
+  what: "buck load step, with the loop its chip's data sheet draws"
+  worse: high
+  margin: 0.4
+  rely: true
+buck_step_guess:
+  what: "buck load step, with a loop the bench designed"
+  worse: high
+  margin: null
+  rely: false
+  why: "the real loop is not known: measure the step"
+boost_step:
+  what: "boost load step, with the board's own `rc`, `cc` and `gm`"
+  worse: high
+  margin: 0.6
+  rely: true
+other_step:
+  what: "load step of a chip with no peak current loop (D-CAP2, constant on-time, PFM)"
+  worse: high
+  margin: null
+  rely: false
+  why: "a report gives no number: use the plot in the data sheet and measure"
+ldo_step:
+  what: "LDO load step"
+  worse: high
+  margin: null
+  rely: false
+  why: "use the load-step plot in the data sheet and measure"
+buck_pm:
+  what: "buck phase margin"
+  worse: low
+  deg: 45
+  rely: true
+boost_pm:
+  what: "boost phase margin"
+  worse: low
+  deg: null
+  rely: false
+  why: "measure the loop"
+ripple:
+  what: "output ripple, without the switching spikes"
+  worse: high
+  margin: 1.5
+  rely: true
+surge_clamp:
+  what: "clamp voltage in a surge"
+  worse: high
+  margin: 0.15
+  rely: true
+esd_30ns:
+  what: "line voltage 30 ns into an ESD strike"
+  worse: high
+  margin: 0.5
+  rely: true
+esd_peak:
+  what: "first peak on a line in an ESD strike"
+  worse: high
+  margin: null
+  rely: false
+  why: "pick the clamp by its voltage at 30 ns and keep its loop short"
+plug:
+  what: "plug-in peak, the capacitor given `c_nom`"
+  worse: high
+  margin: 0.35
+  rely: true
+plug_fixed:
+  what: "plug-in peak, the capacitor held at one value"
+  worse: high
+  margin: null
+  rely: false
+  why: "give `c_nom`"
+switch_inrush:
+  what: "inrush through an eFuse or load switch"
+  worse: high
+  margin: 0.4
+  rely: true
+buck_inrush:
+  what: "a buck's input current while it starts"
+  worse: high
+  margin: 0.4
+  rely: true
+boost_inrush:
+  what: "a boost's input current while it starts"
+  worse: high
+  margin: null
+  rely: false
+  why: "use the start-up plot in the data sheet and measure"

@@ -27,7 +27,10 @@ reads the board), run side by side through eng.sim.bench, and land in
      not findings; the note names the end that failed. Also a boost's
      phase margin over its floor: the model's boost loop missed its
      measurement, so it is never a pass; an LDO's load step under its
-     limit the same. And any switcher's phase margin,
+     limit the same, and a switcher's on a loop the bench designed, a
+     boost's input current at start and an ESD strike's first peak (the
+     kinds with rely: false in eng/sim/margins.yaml). And any
+     switcher's phase margin,
      over or under: the netlist does not say which parts are the loop's
      network or the amp's gm, so the bench designed its own or took the one
      the chip's datasheet draws],
