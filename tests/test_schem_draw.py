@@ -1436,7 +1436,7 @@ def test_lint_names_an_amplifier_or_a_gate_drawn_as_a_box(tmp_path, value, names
 
 
 def test_a_box_with_a_gates_supplies_and_a_spare_pin_is_right(tmp_path):
-    path = _named(tmp_path, "U9", "SN74LVC1G17", ["X", "A", "GND", "Y", "VCC"], {"2": "P2", "3": "GND", "4": "P4", "5": "P5"})
+    path = _named(tmp_path, "U9", "SN74LVC1G17", ["X", "A", "GND", "Y", "VCC"], {"1": "NC", "2": "P2", "3": "GND", "4": "P4", "5": "P5"})
     plan = sd.load(path, _plan(tmp_path, """def draw(p):
     s = p.section('x', '1  Part')
     s.gate('U9', (4, 4), 'buffer', '2', '4', schmitt=True)
