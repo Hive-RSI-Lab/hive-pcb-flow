@@ -705,6 +705,89 @@ def test_an_opto_isolator_says_what_is_wrong_with_its_pins(tmp_path, call, says)
         _spares(tmp_path, f'    s.opto("U9", (0, 0), {call})\n', **_OPTO)
 
 
+_AMP8 = {"1": "ON", "2": "SNS", "3": "HI", "4": "GND", "5": "SIG", "6": "DRV", "7": "LOW", "8": "+3V3"}
+_AMP = {"U9": ("Connector_Generic:Conn_01x08", "LM358", _AMP8)}
+
+
+def _amp_of(n):
+    """A part with as many pins as the call names."""
+    return {"U9": (f"Connector_Generic:Conn_01x{n:02d}", "LM358", {k: v for k, v in _AMP8.items() if int(k) <= n})}
+
+
+@pytest.mark.parametrize("flip", (False, True))
+def test_an_amplifier_is_a_triangle_with_its_signs(tmp_path, flip):
+    plan = _spares(tmp_path, f"""    s.amp("U9", (0, 0), plus="3", minus="2", out="1", top="8", bottom="4", flip={flip})
+    s.amp("U9", (0, 12), plus="5", minus="6", out="7", flip={flip})
+""", **_AMP)
+    one, two = plan.sections["x"].parts
+    assert one.unit != two.unit and two["5"].y - one["3"].y == 12
+    assert (one["3"].x, one["3"].y) == (0, 0) and (one.start, one.end) == (one["3"], one["1"])
+    assert one["2"].y == one["3"].y - 2 and one["1"].y == one["3"].y - 1 and (one["1"].x < 0) == flip
+    assert one["8"].dir == "up" and one["4"].dir == "down" and one["8"].x == one["4"].x
+    body, *signs = [g[1] for g in one.shape.graphics]
+    assert len(set(body)) == 3
+    at = [s[0][1] for s in signs]                        # minus: one line, upper; plus: two lines, lower
+    assert len(signs) == 3 and sorted(at)[-1] == 2.54
+    assert not [m for m in plan.lint() if "U9" in m]
+
+
+def test_every_pin_of_an_amplifier_meets_its_triangle(tmp_path):
+    plan = _spares(tmp_path, """    s.amp("U9", (0, 0), plus="3", minus="2", out="1", top="8", bottom="4 5 6 7", plus_up=True, says={"6 7": "guard"})
+""", U9=(_AMP["U9"][0], "LM358", _AMP8 | {"5": "GND", "6": "LOW"}))
+    k = plan.sections["x"].parts[0]
+    assert k["3"].y == k["2"].y - 2
+    tri = k.shape.graphics[0][1]
+    left, half = tri[0]
+    for p, x, y, a, n in k.shape.pins:
+        ex, ey = x + n * round(sd.math.cos(sd.math.radians(a))), y + n * round(sd.math.sin(sd.math.radians(a)))
+        assert ex == pytest.approx(left) or abs(ey) == pytest.approx(half * (1 - (ex - left) / (-2 * left))), p.num
+        assert x / sd.U == round(x / sd.U) and y / sd.U == round(y / sd.U)
+    assert [t["s"] for t in plan.sections["x"].texts if t["s"] == "guard"]
+    assert not [m for m in plan.lint() if "U9" in m or "guard" in m]
+
+
+def test_an_amplifier_with_two_outputs_crosses_them(tmp_path):
+    plan = _spares(tmp_path, """    s.amp("U9", (0, 0), plus="3", minus="2", out="1 5", top="6", bottom="4")
+""", **_amp_of(6))
+    k = plan.sections["x"].parts[0]
+    assert k["1"].y == k["2"].y and k["5"].y == k["3"].y and k["1"].x == k["5"].x
+    assert not [m for m in plan.lint() if "U9" in m]
+
+
+def test_an_amplifier_leaves_the_corners_beside_its_slopes_free(tmp_path):
+    plan = _spares(tmp_path, """    k = s.amp("U9", (0, 0), plus="3", minus="2", out="1", bottom="4")
+    s.text((k.end.x - 2, k.end.y - 2), "x")
+    s.text((k.end.x - 4.5, k.end.y - 0.5), "on it")
+""", **_amp_of(4))
+    said = [m for m in plan.lint() if "part U9" in m]
+    assert len(said) == 1 and "on it" in said[0]
+
+
+@pytest.mark.parametrize("call, says", [
+    ('plus="3 2", minus="2", out="1"', "give one pin for each input"),
+    ('plus="3", minus="2", out="1 7 8"', "the plus and the minus output"),
+    ('plus="3", minus="3", out="1"', "3 isn't a free pin of it, or is named twice"),
+    ('plus="3", minus="2", out="1", top="8", says={"1": "x"}', "isn't the first or the last"),
+    ('plus="3", minus="2", out="1", text="right"', "use above or below"),
+])
+def test_an_amplifier_says_what_is_wrong_with_its_call(tmp_path, call, says):
+    with pytest.raises(sd.PlanError, match=says):
+        _spares(tmp_path, f'    s.amp("U9", (0, 0), {call})\n', **_AMP)
+
+
+@pytest.mark.parametrize("name, sign", [("\u2013IN", "-"), ("+IN", "+"), ("IN1-", "-"), ("INP", "+"), ("INN2", "-"), ("VIN+", "+"),
+                                        ("2", ""), ("A", ""), ("~{IN}-", "-")])
+def test_an_input_s_name_says_its_sign(name, sign):
+    assert sd._amp_sign(name) == sign
+
+
+def test_an_amplifier_s_inputs_cannot_be_swapped_by_mistake(tmp_path):
+    nets = {"1": "HI", "2": "GND", "3": "SNS", "4": "ON", "5": "+3V3"}
+    with pytest.raises(sd.PlanError, match="so it isn't the plus input"):
+        _spares(tmp_path, '    s.amp("U9", (0, 0), plus="3", minus="1", out="4", top="5", bottom="2")\n',
+                U9=("Amplifier_Operational:LMV321", "LMV321", nets))
+
+
 def test_a_varistor_is_a_resistor_with_a_bent_line_through_it(tmp_path):
     two = {"1": "SIG", "2": "GND"}
     plan = _spares(tmp_path, """    s.put("RV1", (0, 0))
