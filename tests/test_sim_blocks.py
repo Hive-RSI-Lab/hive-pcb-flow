@@ -1359,6 +1359,90 @@ def test_a_line_with_no_connector_says_so(tmp_path, monkeypatch):
     assert any("no connector found on /SIG" in n for n in b["notes"])
 
 
+def _wire_part(kind, a, b):
+    """A fuse, a diode or a FET a strike gets through from a to b."""
+    return {"F1": ("F1", "0.5A", "Fuse_1206", {"1": (a, ""), "2": (b, "")}),
+            "D2": _d("D2", a, b),
+            "Q1": _fet("Q1", "/GATE", b, a)}[kind]
+
+
+@pytest.mark.parametrize("kind", ["F1", "D2", "Q1"])
+def test_a_strike_gets_through_a_fuse_a_diode_and_a_fet(
+        tmp_path, monkeypatch, kind):
+    """The connector behind one is named. With nothing else before the clamp
+    the strike is run on the clamp; a resistor on either side still counts."""
+    b = _struck(tmp_path / "a", monkeypatch, [
+        _conn("J4", "/OUT"), _wire_part(kind, "/OUT", "/SIG")])
+    row = b["esd_ports"]
+    assert (row["at"], row["net"], row["through"], row["as_wire"]) == (
+        ["J4"], "/OUT", [kind], [kind])
+    assert not {"strike", "esd_report"} & set(b["p"])
+    assert any(f"also passes {kind}" in n for n in b["notes"])
+    # J4 - part - 33 - clamp, as PCB-0023-A's data output, and turned round:
+    # a cap on the far side of the part is not put on the strike's node
+    cap = ("C1", "1nF", "C_0603", {"1": ("/OUT", ""), "2": ("GND", "")})
+    b = _struck(tmp_path / "b", monkeypatch, [
+        _conn("J4", "/OUT"), _wire_part(kind, "/OUT", "/M"), cap,
+        _r("R1", "/M", "/SIG", "33")])
+    assert b["esd_ports"]["through"] == ["R1", kind]
+    st = b["p"]["strike"]
+    assert (st["node"], st["at"]) == ("/M", "J4")
+    assert [x["ref"] for x in st["parts"]] == ["R1"]
+    b = _struck(tmp_path / "c", monkeypatch, [
+        _conn("J4", "/OUT"), _r("R1", "/OUT", "/M", "33"), cap,
+        _wire_part(kind, "/M", "/SIG")])
+    st = b["p"]["strike"]
+    assert [(x["ref"], x["nodes"]) for x in st["parts"]] == [
+        ("R1", ["/OUT", "/SIG"]), ("C1", ["/OUT", "0"])]
+
+
+def test_a_strike_is_not_led_where_it_cannot_come_from(tmp_path,
+                                                       monkeypatch):
+    """A diode away from the line, a supply behind a FET, another clamp's own
+    diode and a bridge's output are no way in."""
+    b = _struck(tmp_path, monkeypatch, [
+        _d("D2", "/SIG", "/A"), _conn("J1", "/A"),
+        _fet("Q1", "/G", "/SIG", "+5V"), _conn("J2", "+5V"),
+        ("D3", "PESD5V0S1BA", "D_SOD-323", {"1": ("/SIG", "K"),
+                                            "2": ("/B", "A")}),
+        _conn("J3", "/B"), _fet("Q2", "/H", "/SIG", "/PH"),
+        _fet("Q3", "/L", "/PH", "GND"), _conn("J4", "/PH")])
+    assert b["esd_ports"]["at"] == []
+    assert "no connector found on /SIG" in b["esd_ports"]["why"]
+    assert "strike" not in b["p"]
+
+
+def test_a_clamp_behind_a_fuse_is_said_to_share_the_strike(tmp_path,
+                                                           monkeypatch):
+    b = _fed(tmp_path, monkeypatch, [
+        _conn("J1", "/IN"), ("D2", "PESD5V0S1BA", "D_SOD-323", {
+            "1": ("/IN", "K"), "2": ("GND", "A")}),
+        ("F1", "5A", "Fuse_1206", {"1": ("/IN", ""), "2": ("+12V", "")})])
+    assert b["esd_ports"]["at"] == ["J1"]
+    assert "D2 on /IN" in b["p"]["esd_report"]
+
+
+def test_a_supply_soldered_to_pads_names_the_pads(tmp_path, monkeypatch):
+    """PCB-0018-A: TP101 - reverse FET - clamp. No connector is made up."""
+    b = _fed(tmp_path, monkeypatch, [
+        ("TP1", "VM_IN", "TestPoint", {"1": ("/VM_IN", "")}),
+        _fet("Q1", "/G", "+12V", "/VM_IN")])
+    assert b["esd_ports"]["at"] == []
+    assert "only the pads TP1 on /VM_IN" in b["esd_ports"]["why"]
+
+
+def test_a_connector_outside_the_case_is_struck_before_one_inside(
+        tmp_path, monkeypatch):
+    both = [_conn("J3", "/IN3"), _r("R1", "/IN3", "/SIG", "10"),
+            _conn("J4", "/OUT"), _r("R2", "/OUT", "/SIG")]
+    cons = {"esd": {"internal": ["J3"]}}
+    b = _struck(tmp_path / "a", monkeypatch, both, cons=cons)
+    assert b["p"]["strike"]["at"] == "J4"
+    b = _struck(tmp_path / "b", monkeypatch, both[:2], cons=cons)
+    assert b["p"]["strike"]["at"] == "J3"
+    assert "stays inside the case" in b["esd_ports"]["why"]
+
+
 def test_a_jack_s_transformer_or_a_nearer_clamp_is_reported(
         tmp_path, monkeypatch):
     """A magjack's pair is behind its own transformer, so a fail there is no

@@ -247,6 +247,9 @@ weighed like any other report:
   surge is reported, not judged, and `surge_ports` in the report names the
   connector and the missing fact. An ESD
   strike lands at the connector, behind the series R or L before the clamp.
+  `esd_ports` names that connector and the parts on the way; a fuse, a diode
+  or a FET there is taken as wire (the most the clamp could see), and a clamp
+  with no connector says why.
   `esd_upstream` gives the kilovolts each of those parts sees. A small chip
   resistor can arc over at that, so a pin passes only if it also passes with
   the part arced over; if only holding saves it, it is reported. Worst
