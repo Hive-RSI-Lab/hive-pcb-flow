@@ -78,6 +78,12 @@ One concern: silkscreen that will not assemble or read.
    docstring lists the kinds. Connectors it leaves alone (a standard plug, a
    debug cable's fixed pinout) are in the `pin_labels` fact, with why.
 
+- THE WHOLE PRINT OFF: when most parts' own silk drawings sit off their part by
+  the same vector, lib/print_shift.py says so once for the side
+  (silk_layer_shifted, error, first in the report) with the move that puts it
+  back. The findings that go away with that move are counted in it and left
+  out; the others stay.
+
 Silk geometry is parsed here (not in geom.py, which is copper-only): top-level
 gr_text / gr_line / gr_poly / gr_rect / gr_circle / gr_arc on *.SilkS, plus the
 same fp_* items and the reference/value fields inside footprints, transformed to
@@ -107,6 +113,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import checklib  # noqa: E402
 import geom  # noqa: E402
 import matinglib  # noqa: E402
+import print_shift  # noqa: E402
 import silk_ink  # noqa: E402
 import silk_labels  # noqa: E402
 from checklib import violation  # noqa: E402
@@ -1305,13 +1312,13 @@ def polarity_mark_of(cv, fp) -> dict:
                    f"pin {m.get('pin')}'s"}
 
 
-def check_polarity_marks(pcb) -> tuple[list[dict], dict]:
+def check_polarity_marks(pcb, root=None) -> tuple[list[dict], dict]:
     """SILK POLARITY: every polarised part's silk mark against its pads,
     from the board alone (no CPL). Returns the violations and a fact:
     counts of ok / wrong / not_judged, and the not_judged refs with why."""
     import cpl_verify as cv
     vios, ok, unjudged = [], 0, {}
-    fps = cv.board_footprints(pcb)
+    fps = cv.board_footprints(pcb) if root is None else cv.tree_footprints(root)
     if not fps:
         old = len(KICAD5_MODULE.findall(Path(pcb).read_text(encoding="utf-8")))
         if old:
@@ -1343,6 +1350,24 @@ def check_polarity_marks(pcb) -> tuple[list[dict], dict]:
 
 # ------------------------------------------------------------ CLI
 
+def judge(pcb: Path, bg, root, silks, cons, rows, parts) -> tuple:
+    """Every rule on one parsed board: (violations, polarity_marks fact,
+    pin_labels fact)."""
+    import cpl_verify as cv
+    violations = run_checks(bg, silks)
+    violations.extend(check_cut_by_hole(bg, root, silks))
+    violations.extend(check_attribution(bg, root, silks))
+    violations.extend(check_pin_labels(bg, silks))
+    violations.extend(check_label_nets(bg, silks))
+    pol_vios, polarity = check_polarity_marks(pcb, root)
+    violations.extend(pol_vios)
+    more, pin_labels = silk_labels.findings(
+        sys.modules[__name__], cv, pcb, bg, root, silks, cons, rows, parts,
+        violations, polarity)
+    violations.extend(more)
+    return violations, polarity, pin_labels
+
+
 def run(argv=None):
     ap = argparse.ArgumentParser(
         description="Silkscreen over-pad / legibility check.")
@@ -1359,18 +1384,20 @@ def run(argv=None):
     bg = geom.load_board(Path(args.pcb))
     root = sexpdata.loads(Path(args.pcb).read_text(encoding="utf-8"))
     silks = parse_silk(root)
-    violations = run_checks(bg, silks)
-    violations.extend(check_cut_by_hole(bg, root, silks))
-    violations.extend(check_attribution(bg, root, silks))
-    violations.extend(check_pin_labels(bg, silks))
-    violations.extend(check_label_nets(bg, silks))
-    pol_vios, polarity = check_polarity_marks(Path(args.pcb))
-    violations.extend(pol_vios)
-    import cpl_verify as cv
-    more, pin_labels = silk_labels.findings(
-        sys.modules[__name__], cv, Path(args.pcb), bg, root, silks, cons, rows,
-        args.parts, violations, polarity)
-    violations.extend(more)
+    def judged(tree, items):
+        return judge(Path(args.pcb), bg, tree, items, cons, rows, args.parts)
+
+    violations, polarity, pin_labels = judged(root, silks)
+    shifts = print_shift.find(root)
+    if shifts:
+        back = print_shift.moved_back(root, shifts)
+        violations, gone = print_shift.split(
+            violations, judged(back, parse_silk(back))[0])
+        sides = [next((s for s in shifts if (v["layer"] or "").startswith(s)),
+                      next(iter(shifts))) for v in gone]
+        violations = [print_shift.finding(SCRIPT, SCRIPT, side, s,
+                                          sides.count(side))
+                      for side, s in shifts.items()] + violations
 
     off_silk = refdes_off_silk(root)
     payload = checklib.report(

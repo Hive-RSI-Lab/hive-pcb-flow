@@ -185,6 +185,12 @@ def zone_fill_facts(violations: list[dict], fill) -> dict:
     return out
 
 
+def whole_board_first(violations: list[dict]) -> list[dict]:
+    """A finding about the whole board (`scope: board`) explains others, so it
+    leads the list; the rest keep their order."""
+    return sorted(violations, key=lambda v: v.get("scope") != "board")
+
+
 def summarize(violations: list[dict]) -> dict:
     counts = {"total": len(violations)}
     by_sev: dict[str, int] = {}
@@ -204,6 +210,7 @@ def report(script: str, board, violations: list[dict], **facts) -> dict:
     for key in ("nothing_to_judge", "not_judged"):
         if not facts.get(key):
             facts.pop(key, None)
+    violations = whole_board_first(violations)
     payload = {
         "script": script,
         "status": "violations" if violations else "pass",

@@ -34,3 +34,13 @@ mutants:
     expect:
       kind: wick_via_in_pad
       pos: [117.6, 105.05]
+  vias-all-open:
+    board: blinky2
+    script: mutations/vias_all_open.py
+    check: check_wicking
+    defect: >-
+      ASSEMBLY fault: every via has its own tenting switched off while the
+      board's setup says tented, so all rings are bare metal; one finding
+      names the whole board (KiCad's DRC passes it)
+    expect:
+      kind: vias_all_open
