@@ -456,9 +456,12 @@ Consumers per key (script -> phase):
   // check_surge (P8, #492): IEC 61000-4-5 surge / 61000-4-4 EFT on cable
   // ports. Only declared ports are judged. kind picks the assumed level from
   // reference/surge_levels.yaml (environment residential | industrial, by
-  // cable_m and outdoor); level_kv / eft_kv force one. earthed adds the
-  // line-earth modes on dc_power and mains. nets (globs) narrows the lines
-  // (a USB-C port: VBUS). clamps overrides a clamp's ratings {vbr, vc, ipp_a
+  // cable_m and outdoor); level_kv / eft_kv force one. no_surge: "why"
+  // says the port gets no surge test (its own AC adapter, a USB cable); the
+  // burst still counts. sim_blocks reads the same ports, and reports a supply
+  // clamp's surge as not judged when its connector states neither.
+  // earthed adds the line-earth modes on dc_power and mains. nets (globs)
+  // narrows the lines (a USB-C port: VBUS). clamps overrides a clamp's ratings {vbr, vc, ipp_a
   // (8/20), ppk_w, vrwm}; abs_max a pin's limit (ref or ref.pin).
   // The clamp is modelled as a straight line from vbr at 0 A to vc at ipp_a.
   // A part whose datasheet breakdown (at 1 mA) sits far below its clamp at

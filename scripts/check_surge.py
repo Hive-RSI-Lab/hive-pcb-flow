@@ -17,7 +17,9 @@ a board that declares none, since what a port is cabled to isn't in the board:
                      "earthed": false,   // le modes on dc_power/mains
                      "nets": ["VBUS"],   // default by kind (below)
                      "level_kv": 0.5,    // override the assumed level
-                     "eft_kv": 0.5}},
+                     "eft_kv": 0.5},
+              "J2": {"kind": "dc_power", // no surge test for this port:
+                     "no_surge": "why"}}, // say why (never with level_kv)
     "clamps": {"D1": {"vbr": 23.3, "vc": 32.4, "ipp_a": 100,
                       "bidirectional": false, "vf_v": 3.5, "vf_a": 50}},
     "abs_max": {"U1": 32, "U2.3": 30},
@@ -30,6 +32,7 @@ Levels come from reference/surge_levels.yaml by kind, environment and cable
 length (below the table's min_cable_m and not outdoor the level doesn't
 apply, unless level_kv forces one); every finding marks its level as an
 assumption from the declaration, since the product's standard decides.
+sim_blocks reads the same ports for the surge it runs into a supply's clamp.
 Nets: dc_power takes the port's power-named nets, signal and ethernet its
 other nets, mains all; never ground-named or unconnected ones.
 
@@ -183,8 +186,18 @@ def port_levels(port: dict, env_table: dict) -> tuple[list[dict], float | None]:
     cable = float(port.get("cable_m", 0))
     outdoor = bool(port.get("outdoor"))
     forced = port.get("level_kv")
+    why = port.get("no_surge")
+    if why is not None:
+        if not (isinstance(why, str) and why.strip()):
+            raise checklib.CheckError("surge.ports no_surge: say why the port "
+                                      f"gets no surge test, not {why!r}")
+        if forced is not None:
+            raise checklib.CheckError("surge.ports: no_surge and level_kv "
+                                      "contradict each other on one port")
     modes = []
-    if forced is not None or outdoor or cable > row["surge"]["min_cable_m"] \
+    if why is not None:
+        pass
+    elif forced is not None or outdoor or cable > row["surge"]["min_cable_m"] \
             or row["surge"]["min_cable_m"] == 0:
         for m in row["surge"]["modes"]:
             if m["mode"] == "le" and port["kind"] in ("dc_power", "mains") \

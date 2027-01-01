@@ -39,6 +39,13 @@ reads the board), run side by side through eng.sim.bench, and land in
      what an ESD strike puts across each while it holds. A small chip
      resistor may arc over at less, so a pin check passes only if it also
      passes with them arced over],
+     "surge_ports"?: [{"block", "line", "ports": [{"ref", "net", "through"
+     (parts between it and the clamp), "output" (it feeds a cable from a
+     supply made on this board)}], "surge": "judged" | "not needed" |
+     "not stated", "why"}: each clamped supply line, the connectors its
+     surge comes in at, and whether constraints surge.ports (check_surge's)
+     asks for one. "not stated": the surge is run, but a failed bound is in
+     "reported" and "why" names the missing fact],
      "undecided"?: [checks whose verdict turns on an input the board does
      not state (a load's edge, an LDO's loop bandwidth, a switcher's
      compensation or its amp's gm, a converter's enable delay): "input", the default "taken", "ok" with it and its
@@ -80,6 +87,7 @@ What it finds:
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import re
 import sys
@@ -98,6 +106,7 @@ import yaml  # noqa: E402
 import check_current  # noqa: E402
 import check_esd  # noqa: E402
 import check_ldo_esr as ldo_esr  # noqa: E402
+import check_surge  # noqa: E402
 import checklib  # noqa: E402
 import engcalc  # noqa: E402
 import signal_limits  # noqa: E402
@@ -144,6 +153,8 @@ ESD_ARRAY = re.compile(r"USBLC6|PESD\d|TPD\d|SRV05|RCLAMP|ESDA|IP4220|"
 EN_PIN_TH = 1.2       # an EN pin's rising threshold when nothing says
 STAGE_MAX_PARTS = 60  # a stage bigger than this is not one block
 PROTECT_HOPS = 3
+PORT_HOPS = 5         # parts between a supply's clamp and its connector
+PORT_OHM = 10.0       # a surge still gets through a series resistor up to this
 WIRE_OHM = 0.01       # a series resistor up to this is a jumper: wire
 DEFAULT_FSW = 500e3
 DEFAULT_TSS = 1e-3    # the regulator bench's own, for a switcher
@@ -1151,6 +1162,162 @@ def _strike(bd: Board, line: str, ref: str, series: list,
     return keys, note
 
 
+def _two_ended(bd: Board, c: dict, net: str) -> list[str]:
+    """The nets a surge on them reaches `net` from through this part: a small
+    R, an L or ferrite, a fuse, a diode towards net, a FET's channel or body
+    diode."""
+    nets = {p["net"] for p in c["pins"].values()}
+    kind = c["kind"]
+    if kind in ("R", "L", "FB", "F"):
+        if len(nets) != 2:
+            return []
+        if kind == "R" and not any(
+                e["ref"] == c["ref"] and e["value"] <= PORT_OHM
+                for e in bd.on.get(net, [])):
+            return []
+        return sorted(nets - {net})
+    if kind == "D":
+        if any(check_esd.CLAMP_RE.search(t or "")
+               for t in bd.texts(c["ref"])):
+            return []
+        fns = {f for p in c["pins"].values() if p["net"] == net
+               for f in p["fn"]}
+        # named and only an anode here: it blocks what comes from the far end
+        return [] if fns and fns <= {"A", "A1", "A2"} else sorted(nets - {net})
+    if kind == "Q":
+        ds = {p["net"] for p in c["pins"].values()
+              if any(re.match(r"^[DS]\d*$", f) for f in p["fn"])}
+        return sorted(ds - {net}) if net in ds else []
+    return []
+
+
+def _switched_low(bd: Board, net: str, but: str) -> bool:
+    """Another FET takes net to ground, itself or through a shunt: a bridge's
+    or a low-side switch's output, a load's wire and not a supply's."""
+    for r, _pin in bd.pins_on.get(net, []):
+        if r == but or bd.comps[r]["kind"] != "Q":
+            continue
+        for o in _two_ended(bd, bd.comps[r], net):
+            if o in bd.gnd or any(
+                    e["kind"] == "R" and e["value"] <= 1.0
+                    and sb._other(e, o) in bd.gnd for e in bd.on.get(o, [])):
+                return True
+    return False
+
+
+def _cable_ports(bd: Board, line: str, clamp_ref: str,
+                 clamped: dict) -> list[dict]:
+    """The connectors a surge reaches this clamp from -> [{"ref", "net",
+    "through"}], nearest first. One behind another clamp's line counts only
+    when there is no other: that clamp takes its surge first. Connectors
+    that stay inside the case (constraints esd.internal) are left out."""
+    inside = set(((bd.cons or {}).get("esd") or {}).get("internal") or [])
+    seen, q, hits = {line}, deque([(line, [], False)]), []
+    while q:
+        net, path, behind = q.popleft()
+        behind = behind or (bool(path) and bool(
+            set(clamped.get(net, ())) - {clamp_ref}))
+        hits += [{"ref": r, "net": net, "through": path, "_b": behind}
+                 for r in _connectors(bd, net) if r not in inside
+                 and r not in [h["ref"] for h in hits]]
+        if len(path) >= PORT_HOPS:
+            continue
+        for r in sorted({r for r, _p in bd.pins_on.get(net, [])},
+                        key=sb._natural):
+            if r == clamp_ref or r in path:
+                continue
+            for o in _two_ended(bd, bd.comps[r], net):
+                if o in seen or o in bd.gnd or _switched_low(bd, o, r):
+                    continue
+                seen.add(o)
+                q.append((o, path + [r], behind))
+    near = [h for h in hits if not h["_b"]] or hits
+    return [{k: v for k, v in h.items() if k != "_b"} for h in near]
+
+
+def _surge(bd: Board, line: str, ref: str, clamped: dict,
+           made: set) -> tuple[dict, dict, str]:
+    """Whether this supply clamp's port gets a surge test, from constraints
+    surge.ports (check_surge reads the same) -> (keys for the block's p, the
+    report's surge_ports row, a note). `made`: supplies regulated here."""
+    cfg = (bd.cons or {}).get("surge") or {}
+    declared = cfg.get("ports") or {}
+    envs = surgelib.load_levels()["environments"]
+    env_name = cfg.get("environment", "residential")
+    if env_name not in envs:
+        raise checklib.CheckError(f"surge.environment {env_name!r}: want one "
+                                  f"of {sorted(envs)}")
+    ports = _cable_ports(bd, line, ref, clamped)
+    if not ports:  # behind a part the walk does not cross
+        ports = [{"ref": r, "net": line, "through": []}
+                 for r, d in sorted(declared.items()) if any(
+                     fnmatch.fnmatch(line, g) for g in d.get("nets") or [])]
+    worst, unstated = None, []
+    calm: dict[str, list[str]] = {}  # why -> the connectors it is said of
+    for port in ports:
+        # a supply made here on the line, or between it and the clamp's
+        port["output"] = any(
+            bd.same(n, m) for m in made for n in (
+                line, port["net"], *(p["net"] for r in port["through"]
+                                     for p in bd.comps[r]["pins"].values())))
+        # an output's clamp sits past the part that feeds it
+        port["output"] = port["output"] or any(
+            bd.same(o, m) for m in made
+            for r, _p in bd.pins_on.get(line, []) if r != ref
+            and bd.comps[r]["kind"] in ("R", "L", "FB", "F")
+            for o in _two_ended(bd, bd.comps[r], line))
+        name = port["ref"] + (" (it feeds a supply made here out to a cable)"
+                              if port["output"] else "")
+        d = declared.get(port["ref"]) or {}
+        if d and d.get("kind") not in check_surge.KINDS:
+            raise checklib.CheckError(
+                f"surge.ports.{port['ref']}.kind {d.get('kind')!r}: want one "
+                f"of {check_surge.KINDS}")
+        if d.get("nets") and not any(fnmatch.fnmatch(n, g) for g in d["nets"]
+                                     for n in (port["net"], line)):
+            d = {}  # declared for its other lines
+        modes = check_surge.port_levels(d, envs[env_name])[0] if d else []
+        for m in modes:
+            hit = {"kv": m["kv"], "z": 2 + m["z_ohm"], "name": name}
+            if worst is None or hit["kv"] / hit["z"] > \
+                    worst["kv"] / worst["z"]:
+                worst = hit
+        if modes:
+            continue
+        if d.get("no_surge"):
+            calm.setdefault(d["no_surge"].strip().rstrip("."), []).append(name)
+        elif "cable_m" in d:
+            row = envs[env_name][d["kind"]]["surge"]
+            calm.setdefault(f"a cable of {d['cable_m']:g} m, and the test "
+                            f"starts above {row['min_cable_m']:g} m",
+                            []).append(name)
+        else:
+            unstated.append(name)
+    row = {"line": line, "ports": ports}
+    if worst:
+        why = (f"surge {worst['kv']:g} kV into {worst['z']:g} ohm at "
+               f"{worst['name']} (constraints surge.ports)")
+        return ({"surge": {"kv": worst["kv"], "z": worst["z"]}},
+                {**row, "surge": "judged", "why": why}, why)
+    if ports and not unstated:
+        why = f"no surge on {line}: " + "; ".join(
+            f"{', '.join(who)}: {w}" for w, who in calm.items())
+        return ({"surge": None}, {**row, "surge": "not needed", "why": why},
+                why)
+    if unstated:
+        what = (f"nothing says what cable is on {' or '.join(unstated)}: "
+                "give the longest in constraints surge.ports (cable_m), or "
+                "no_surge with why")
+    else:
+        what = (f"no connector found for {line}: name it in constraints "
+                "surge.ports with nets and its longest cable (cable_m), or "
+                "no_surge with why")
+    return ({"surge": {"kv": 0.5, "z": 2}, "surge_report": what},
+            {**row, "surge": "not stated", "why": what},
+            f"surge 0.5 kV into 2 ohm line to line, the least a DC supply "
+            f"port is tested at, and not judged: {what}")
+
+
 # part-number families; an optional SZ (onsemi automotive) prefix
 _P = r"^(?:SZ)?"
 BIDIR = [re.compile(r"^[A-Z0-9.]*\d(?:\.\d+)?CA", re.I),  # SMAJ12CA, SMBJ5.0CAHE3
@@ -1374,6 +1541,7 @@ def find_protect(bd: Board, skipped: list) -> list[dict]:
     clamped: dict = {}
     for ref, line, *_ in found:
         clamped.setdefault(line, []).append(ref)
+    made = {r["out"] for r in find_regulators(bd, [])}
     for ref, line, clamps, notes, arail in found:
         node, ic, supply, series = _protected(bd, line, ref)
         v_line = bd.volts(line)
@@ -1402,24 +1570,25 @@ def find_protect(bd: Board, skipped: list) -> list[dict]:
             continue
         seen_ids.add(bid)
         p = {"id": bid, "line": line, "protected": prot, "clamps": clamps,
-             "parts": parts, "esd": {"kv": 8},
-             "surge": {"kv": 0.5, "z": 2} if power else None}
+             "parts": parts, "esd": {"kv": 8}, "surge": None}
         if arail:
             p["rails"] = [arail]
+        ports = None
         if power:
-            notes.append("surge 0.5 kV into 2 ohm line to line (IEC "
-                         "61000-4-5 level 1 on a DC power input); the "
-                         "product standard may ask more, or none for a "
-                         "port fed by a cable under 3 m")
+            keys, ports, said = _surge(bd, line, ref, clamped, made)
+            p.update(keys)
+            notes.append(said)
         if v_line:
             p["v_work"] = v_line
         keys, more = _strike(bd, line, ref, series, clamped)
         p.update(keys)
         notes += more
-        if power and "strike" in p:
+        if p["surge"] and "strike" in p:
             notes.append(f"the surge is run at {ref} itself: the parts "
                          "before it are not counted")
-        out.append({"ref": ref, "id": bid, "p": p, "notes": notes})
+        out.append({"ref": ref, "id": bid, "p": p, "notes": notes,
+                    **({"surge_ports": {"block": bid, **ports}}
+                       if ports else {})})
     return out
 
 
@@ -1574,6 +1743,8 @@ def collect(bd: Board, store: ModelStore) -> tuple[list, list, list]:
                                 "why": f"bench refused: {exc}"})
                 continue
             s.setdefault("assumed", []).extend(it.get("notes", []))
+            if it.get("surge_ports"):
+                s["surge_ports"] = it["surge_ports"]
             specs.append(s)
     seq = sequence_spec(bd, regs, skipped)
     if seq:
@@ -1645,6 +1816,7 @@ def run(a) -> tuple[dict, str | None]:
     blocks, findings, reported, thin = [], [], [], []
     undecided, not_checked, upstream = [], [], []
     before = {s["id"]: s.get("upstream") for s in specs}
+    surge_ports = [s["surge_ports"] for s in specs if s.get("surge_ports")]
     for res in results:
         up = _upstream_volts(res, before.get(res["id"]))
         if up:
@@ -1722,6 +1894,7 @@ def run(a) -> tuple[dict, str | None]:
            **({"reported": reported} if reported else {}),
            **({"thin": thin} if thin else {}),
            **({"esd_upstream": upstream} if upstream else {}),
+           **({"surge_ports": surge_ports} if surge_ports else {}),
            **({"undecided": undecided} if undecided else {}),
            **({"not_checked": not_checked} if not_checked else {}),
            "blocks": blocks,

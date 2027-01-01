@@ -130,6 +130,9 @@ p keys (SI units; * = required):
     esd_report  why the strike is more than the line can see (a jack's own
                 transformer before it): a failed ESD bound on the pin is
                 reported with it, not a finding
+    surge_report  why the surge is not judged (nothing states how the port
+                is fed): a failed surge bound is reported with it, not a
+                finding
     esd         {"kv": 8} or None to skip; surge {"kv": 0.5, "z": 2} or None
     v_work      the line's highest working voltage: the clamp's vrwm must
                 stand it off
@@ -908,6 +911,10 @@ def bench(p: dict) -> dict:
                                    f" ({IPP_8_20:g} x its 10/1000 one)"
                                    if _ipp_wave(c) == "10/1000"
                                    else "")})
+    if p.get("surge_report"):
+        for b in bounds:  # nobody said this port gets a surge at all
+            if b["measure"].startswith("surge_"):
+                b.setdefault("report", p["surge_report"])
     for c, info in infos:
         r = info["r"]
         if c.get("esd_kv") is not None and esd:

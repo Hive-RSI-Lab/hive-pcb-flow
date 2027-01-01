@@ -1175,6 +1175,21 @@ class _FileLint:
                     self.add("error", "bad_type",
                              f"{path}: surge.ports must be {{ref: {{kind: "
                              "dc_power|signal|ethernet|mains, ...}}", path)
+                for ref, x in (val["ports"].items() if ok and
+                               val.get("ports") else ()):
+                    m, why = x.get("cable_m", 0), x.get("no_surge")
+                    if isinstance(m, bool) or not isinstance(
+                            m, (int, float)) or m < 0:
+                        self.add("error", "bad_type",
+                                 f"{path}: surge.ports.{ref}.cable_m must be "
+                                 "a length in metres", path)
+                    if why is not None and (
+                            not isinstance(why, str) or not why.strip()
+                            or x.get("level_kv") is not None):
+                        self.add("error", "bad_type",
+                                 f"{path}: surge.ports.{ref}.no_surge must "
+                                 "say why the port gets no surge test, and "
+                                 "never beside a level_kv", path)
                 # #1634: a braking motor's bus; the values exit 2 there
                 regen = val.get("regen") if isinstance(val, dict) else None
                 if regen is not None and not (

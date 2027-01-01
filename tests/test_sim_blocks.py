@@ -73,7 +73,11 @@ def report(tmp_path_factory):
     ws = tmp_path_factory.mktemp("ws")
     (ws / "net").mkdir()
     net = write_net(ws / "net" / "syn.net", BOARD)
+    cons = ws / "constraints.json"  # J1 is fed over a cable that gets a surge
+    cons.write_text(json.dumps({"surge": {"ports": {
+        "J1": {"kind": "dc_power", "cable_m": 40}}}}))
     rc = sim_blocks.main(["--net", str(net), "--no-fetch", "--workers", "4",
+                          "--constraints", str(cons),
                           "--model-cache", str(ws / "models")])
     out = ws / "reports" / "sim_blocks.json"
     return rc, json.loads(out.read_text()), ws
@@ -1808,3 +1812,146 @@ def test_an_output_cap_of_no_stated_kind_is_named(tmp_path, fp, said):
     spec = sim_blocks.regulator_spec(_ldo_with(tmp_path, [("C1", "22uF",
                                                           fp)]))
     assert any("C1 taken as ceramic" in a for a in spec["assumed"]) is said
+
+
+# ------------------------------------------------ which ports get a surge
+
+def _fed(tmp_path, monkeypatch, comps, ports=None, line="+12V", **esd):
+    """D1 clamps `line`, which feeds U1's VCC; surge.ports as given -> its
+    block."""
+    cons = {"surge": {"ports": ports or {}}, "esd": esd,
+            "voltages": [{"net": line, "voltage": 12}]}
+    monkeypatch.setattr(
+        sim_blocks.surgelib, "load_clamp_table", lambda *_a: [
+            {**r, "_m": re.compile(r["match"], re.I)} for r in ESD_ROW])
+    tmp_path.mkdir(exist_ok=True)
+    board = sim_blocks.sb.load_board(write_net(tmp_path / "t.net", [
+        ("D1", "PESD5V0S1BA", "D_SOD-323", {
+            "1": (line, "K"), "2": ("GND", "A")}),
+        ("U1", "CH340B", "SOIC-16", {
+            "16": (line, "VCC"), "1": ("GND", "GND")}), *comps]))
+    parts = sim_blocks.sb.load_parts(None, board, [])
+    rails = sim_blocks.sb.resolve_rails(board, parts, cons, None, {})
+    return next(b for b in sim_blocks.find_protect(
+        sim_blocks.Board(board, parts, cons, rails), [])
+        if b["ref"] == "D1")
+
+
+def _dc(**kw):
+    return {"kind": "dc_power", **kw}
+
+
+@pytest.mark.parametrize("port, surge, verdict", [
+    (_dc(cable_m=2), None, "not needed"),
+    (_dc(cable_m=40), {"kv": 0.5, "z": 2.0}, "judged"),
+    (_dc(cable_m=2, level_kv=1), {"kv": 1.0, "z": 2.0}, "judged"),
+    (_dc(no_surge="its own adapter"), None, "not needed"),
+    ({"kind": "signal", "outdoor": True}, {"kv": 1.0, "z": 42.0}, "judged"),
+    (_dc(), {"kv": 0.5, "z": 2}, "not stated"),
+    (_dc(cable_m=2, nets=["OTHER"]), {"kv": 0.5, "z": 2}, "not stated"),
+    (None, {"kv": 0.5, "z": 2}, "not stated")])
+def test_a_supply_s_surge_is_what_its_port_says(tmp_path, monkeypatch, port,
+                                                surge, verdict):
+    b = _fed(tmp_path, monkeypatch, [_conn("J1", "+12V")],
+             {"J1": port} if port else None)
+    assert (b["p"]["surge"], b["surge_ports"]["surge"]) == (surge, verdict)
+    assert ("surge_report" in b["p"]) == (verdict == "not stated")
+    if verdict == "not stated":
+        assert "J1" in b["p"]["surge_report"]
+        assert "cable_m" in b["p"]["surge_report"]
+    if port and "no_surge" in port:
+        assert "its own adapter" in b["surge_ports"]["why"]
+
+
+def _d(ref, a, k):
+    return (ref, "SS34", "D_SMA", {"1": (k, "K"), "2": (a, "A")})
+
+
+def _fet(ref, g, d, s):
+    return (ref, "AO3401A", "SOT-23", {"1": (g, "G"), "2": (s, "S"),
+                                       "3": (d, "D")})
+
+
+def test_the_port_is_found_through_a_fuse_a_diode_and_a_fet(tmp_path,
+                                                            monkeypatch):
+    fuse = ("F1", "5A", "Fuse_1206", {"1": ("/IN", ""), "2": ("/F", "")})
+    b = _fed(tmp_path, monkeypatch, [
+        _conn("J1", "/IN"), fuse, _d("D2", "/F", "/G"),
+        _fet("Q1", "/GATE", "/G", "+12V"), _conn("J9", "/GATE"),
+        # a bridge's output is a motor's wire, a diode away from the line
+        # blocks, and a 1 k is no way in
+        _fet("Q2", "/HI", "+12V", "/PH"), _fet("Q3", "/LO", "/PH", "GND"),
+        _conn("J3", "/PH"), _d("D3", "+12V", "/OUT"), _conn("J4", "/OUT"),
+        _r("R1", "+12V", "/LED"), _conn("J5", "/LED")])
+    assert [(x["ref"], x["through"]) for x in b["surge_ports"]["ports"]] == [
+        ("J1", ["Q1", "D2", "F1"])]
+
+
+def test_every_port_on_the_line_has_to_be_stated(tmp_path, monkeypatch):
+    two = [_conn("J1", "+12V"), _conn("J2", "+12V")]
+    b = _fed(tmp_path / "a", monkeypatch, two, {"J1": _dc(cable_m=2)})
+    assert b["surge_ports"]["surge"] == "not stated"
+    assert "J2" in b["p"]["surge_report"]
+    assert "J1" not in b["p"]["surge_report"]
+    # one that stays in the case is no cable port, and the worst one counts
+    b = _fed(tmp_path / "b", monkeypatch, two, {"J1": _dc(cable_m=2)},
+             internal=["J2"])
+    assert b["p"]["surge"] is None
+    b = _fed(tmp_path / "c", monkeypatch, two,
+             {"J1": _dc(cable_m=40), "J2": _dc(level_kv=2)})
+    assert b["p"]["surge"] == {"kv": 2.0, "z": 2.0}
+
+
+def test_a_line_with_no_connector_can_be_named_by_its_net(tmp_path,
+                                                          monkeypatch):
+    b = _fed(tmp_path / "a", monkeypatch, [])
+    assert b["surge_ports"]["surge"] == "not stated"
+    assert "no connector found for +12V" in b["p"]["surge_report"]
+    b = _fed(tmp_path / "b", monkeypatch, [],
+             {"J1": _dc(cable_m=3, nets=["+12*"])})
+    assert b["p"]["surge"] is None
+
+
+def test_a_supply_fed_out_through_a_ptc_is_said_to_be_an_output(
+        tmp_path, monkeypatch):
+    """PCB-0018-A's D706: +5V, a regulator's output - PTC - clamp - J701."""
+    ldo = ("U2", "AP2112K-5.0", "SOT-23-5", {
+        "1": ("+12V", "VIN"), "2": ("GND", "GND"), "3": ("+12V", "EN"),
+        "5": ("+5V", "VOUT")})
+    ptc = ("F1", "0.2A PTC", "Fuse_1206", {"1": ("+5V", ""),
+                                           "2": ("+5V_EXT", "")})
+    cap = ("C1", "10uF", "C_0805", {"1": ("+5V", ""), "2": ("GND", "")})
+    b = _fed(tmp_path, monkeypatch, [_conn("J1", "+5V_EXT"), ldo, ptc, cap,
+                                     _conn("J2", "+12V")], line="+5V_EXT")
+    port, = b["surge_ports"]["ports"]
+    assert (port["ref"], port["output"]) == ("J1", True)
+    assert "feeds a supply made here" in b["p"]["surge_report"]
+
+
+@needs_ngspice
+def test_an_unstated_surge_is_reported_and_a_short_cable_gets_none(tmp_path):
+    """The same board as `report`, whose J1 is stated as 40 m."""
+    for name, port in (("none", None), ("short", _dc(cable_m=2))):
+        ws = tmp_path / name
+        ws.mkdir()
+        cons = ws / "c.json"
+        cons.write_text(json.dumps(
+            {"surge": {"ports": {"J1": port}}} if port else {}))
+        # the clamp and its connector alone: the rest has its own tests
+        net = write_net(ws / "syn.net", BOARD[:3] + [
+            ("U9", "CH340B", "SOIC-16", {"16": ("+12V", "VCC"),
+                                         "1": ("GND", "GND")})])
+        assert sim_blocks.main([
+            "--net", str(net), "--no-fetch", "--constraints", str(cons),
+            "--workspace", str(ws), "--model-cache", str(ws / "m")]) == 0
+        rep = json.loads((ws / "reports" / "sim_blocks.json").read_text())
+        assert not [f for f in rep["findings"]
+                    if "surge" in str(f["measure"])]
+        said = [r for r in rep.get("reported", [])
+                if r["measure"] == "surge_d1_ipk"]
+        row, = rep["surge_ports"]
+        assert row["block"] == "prot:D1:+12V"
+        if port:
+            assert not said and row["surge"] == "not needed"
+        else:
+            assert "J1" in said[0]["note"] and row["surge"] == "not stated"

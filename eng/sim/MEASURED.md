@@ -904,6 +904,37 @@ simulator can't settle it.
 - This is a change in where our boards are struck. The cases above already strike the diode where the
   data sheet's test does, so no score moves. Nobody has measured a strike on one of our boards.
 
+### Which ports get a surge on our own boards
+
+`sim_blocks.py` used to run a 0.5 kV surge into 2 ohm on every supply line with a clamp. The generic
+standards ask for one only on a port with a long cable. It now reads the port from `surge.ports` in
+constraints.json: `cable_m`, `level_kv`, or `no_surge` with the reason. A port nothing is stated for
+still gets the run, but the result is reported, not judged, and the report names the missing fact.
+Ten boards had such a finding. Each port's fact came from that board's own documents:
+
+| Board | Clamp | What feeds the port | Surge now |
+|---|---|---|---|
+| PCB-0004-A | D1 | PoE on an indoor network cable, 1 kV class in its design document | 1 kV into 42 ohm, passes |
+| PCB-0015-A, 0015-B, 0020-B | D1 | USB-C | none |
+| PCB-0017-A | D1 | its own 12 V adapter | none |
+| PCB-0022-A | D1, D6 | its own external supply; load cables of a few metres | none |
+| PCB-0023-A | D2 | a chain of lamps, 25 m at the most | none, the test starts above 30 m |
+| PCB-0024-A | D2 | an 11 m cable | none |
+| PCB-0018-A | D706, D707 | 5 V fed out to J701 and J702 | not stated: reported |
+| PCB-0020-A | D1 | USB-C, a battery, and J5's bare pads | not stated: reported |
+
+Three clamps stay in the report, because no document settles them:
+
+- **PCB-0018-A's D706 and D707** clamp 5 V outputs that leave through a PTC. At 0.5 kV into 2 ohm each
+  would carry 194 A against its 12 A rating. No document says how long the cable on J701 or J702 may
+  be. With 30 m or less stated, there is no surge to pass.
+- **PCB-0020-A's D1** would carry 244 A against 99 A. Its USB-C port and battery lead are stated. J5
+  brings the same line out on solder pads, and no document says what gets wired there.
+
+25 m for PCB-0023-A is added up from its power tree: a 5 m lead and ten 2 m links. The levels in
+`reference/surge_levels.yaml` are typed from memory and from pages about the standard. Nobody here has
+read the standard's own tables. No score moves: the measured cases state their own surge.
+
 ### The ESD441's first peak: both polarities compared
 
 All nine sheets also plot a -8 kV strike. On a one-way diode that strike runs through the forward

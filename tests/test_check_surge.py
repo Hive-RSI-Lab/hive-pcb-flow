@@ -441,3 +441,13 @@ def test_cli_writes_a_report(tmp_path):
     got = json.loads(out.read_text(encoding="utf-8"))
     assert got["script"] == "check_surge"
     assert {v["kind"] for v in got["violations"]} == {"surge_vc_over_abs_max"}
+
+
+def test_a_port_can_say_it_gets_no_surge_and_why():
+    modes, _ = _levels({"kind": "dc_power", "cable_m": 40,
+                        "no_surge": "its own adapter"})
+    assert modes == []
+    for bad in ({"no_surge": ""}, {"no_surge": True},
+                {"no_surge": "why", "level_kv": 1}):
+        with pytest.raises(check_surge.checklib.CheckError):
+            _levels({"kind": "dc_power", **bad})

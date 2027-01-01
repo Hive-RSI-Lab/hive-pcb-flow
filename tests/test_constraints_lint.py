@@ -132,6 +132,20 @@ def test_io_supply_shape(tmp_path):
         assert [e["kind"] for e in errors(vs)] == ["bad_type"], bad
 
 
+def test_surge_port_shape(tmp_path):
+    def kinds(**port):
+        vs, _ = lint_doc(tmp_path, {"surge": {"ports": {
+            "J1": {"kind": "dc_power", **port}}}})
+        return [e["kind"] for e in errors(vs)]
+    for good in ({}, {"cable_m": 2.5}, {"cable_m": 0, "level_kv": 1},
+                 {"no_surge": "its own adapter"}):
+        assert kinds(**good) == [], good
+    for bad in ({"cable_m": "2 m"}, {"cable_m": -1}, {"cable_m": True},
+                {"no_surge": ""}, {"no_surge": True},
+                {"no_surge": "why", "level_kv": 1}):
+        assert kinds(**bad) == ["bad_type"], bad
+
+
 def test_bool_is_not_a_number(tmp_path):
     vs, _ = lint_doc(tmp_path, {"voltages": [{"net": "X", "voltage": True}]})
     assert [e["kind"] for e in errors(vs)] == ["bad_type"]
