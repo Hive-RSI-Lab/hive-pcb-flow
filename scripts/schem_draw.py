@@ -2342,7 +2342,7 @@ class Plan:
 
     def symbol_for(self, sym, drawn) -> str:
         """How to draw a diode, switch, transistor, thermistor, amplifier or gate that
-        ic() made a plain box with the pins called drawn."""
+        ic() made a plain box. drawn names the pins on that box that are joined to something."""
         if self.crystal_ends(sym):
             return "draw it with put()"
         names = [plain(p.name).upper().rstrip("0123456789") for p in sym.pins]
@@ -2749,7 +2749,7 @@ class Plan:
                 out.append(f"{k}: box {b} comes after box {a} on the page: number them in reading order")
         for s in self.sections.values():
             for pl in s.parts:
-                if pl.kind == "ic" and (want := self.symbol_for(pl.sym, [p.name for p, _at in pl.pins])):
+                if pl.kind == "ic" and (want := self.symbol_for(pl.sym, [p.name for p, at in pl.pins if at.net is not None])):
                     out.append(f"{s.key}: {pl.sym.ref} is a plain box: {want}")
 
         def hit(a, b, m=0.0):
