@@ -38,12 +38,24 @@ notes:
     each bank; the sheet says under 5.
   - >-
     The edge is 4.5 A over the caption's 100 ns.
+  - >-
+    Read by a second agent who had not seen the rule, the predictions or this
+    repository. Scope pictures as bitmaps, 1.1 mV a pixel; the 17 uF spikes
+    are 2 or 3 pixels wide, so the real peak may be higher. The load's edge
+    cannot be read at 20 us a division.
 rows:
   - key: dip_17u
     kind: step_dv
     bank: c17
     metric: step_dip
+    err: -0.38658
+    cause: >-
+      Not known. The plot is a ringing spike about 1 us wide, deeper than the
+      sheet's 1 MHz loop, 5 mohm and the capacitors' own inductance
+      (needle_l.py) give together.
     blind: 0.038032
+    meas: 0.062
+    read: 0.0025
     scale: 1.0
     defn: >-
       load rises: how far the output falls below its full-load level, V (p12 G55)
@@ -51,7 +63,14 @@ rows:
     kind: step_dv
     bank: c17
     metric: step_ovs
+    err: -0.42405
+    cause: >-
+      Not known. The plot is a ringing spike about 1 us wide, deeper than the
+      sheet's 1 MHz loop, 5 mohm and the capacitors' own inductance
+      (needle_l.py) give together.
     blind: 0.038013
+    meas: 0.066
+    read: 0.0025
     scale: 1.0
     defn: >-
       load falls: how far the output rises above its light-load level, V (p12 G55)
@@ -60,7 +79,14 @@ rows:
     bank: c117
     with: {cout: 96.4e-6, cfast: 16.59e-6}
     metric: step_dip
+    err: -0.58432
+    cause: >-
+      Not known. The plot is a ringing spike about 1 us wide, deeper than the
+      sheet's 1 MHz loop, 5 mohm and the capacitors' own inductance
+      (needle_l.py) give together.
     blind: 0.011847
+    meas: 0.0285
+    read: 0.002
     scale: 1.0
     defn: >-
       load rises: how far the output falls below its full-load level, V (p12 G56)
@@ -69,7 +95,14 @@ rows:
     bank: c117
     with: {cout: 96.4e-6, cfast: 16.59e-6}
     metric: step_ovs
+    err: -0.51682
+    cause: >-
+      Not known. The plot is a ringing spike about 1 us wide, deeper than the
+      sheet's 1 MHz loop, 5 mohm and the capacitors' own inductance
+      (needle_l.py) give together.
     blind: 0.011838
+    meas: 0.0245
+    read: 0.002
     scale: 1.0
     defn: >-
       load falls: how far the output rises above its light-load level, V (p12 G56)

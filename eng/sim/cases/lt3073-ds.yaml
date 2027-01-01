@@ -33,12 +33,24 @@ notes:
   - >-
     vdo and ilim are the sheet's typical values. The edge is 2.7 A over the
     caption's 100 ns.
+  - >-
+    Read by a second agent who had not seen the rule, the predictions or this
+    repository. Scope captures redrawn as vectors. The load's edge is drawn at
+    about 0.3 us both ways, not the caption's 100 ns; predicted with the
+    caption's.
 rows:
   - key: dip_22u
     kind: step_dv
     bank: c22
     metric: step_dip
+    err: 0.80152
+    cause: >-
+      Input, most likely the loop speed: the block assumes 300 kHz, and the real
+      regulator answers several times faster. The sheet gives no figure. The
+      load is also drawn with a 0.3 us edge where the caption says 100 ns.
     blind: 0.061252
+    meas: 0.034
+    read: 0.002
     scale: 1.0
     defn: >-
       load rises: how far the output falls below its full-load level, V (p23 Fig 67)
@@ -46,7 +58,14 @@ rows:
     kind: step_dv
     bank: c22
     metric: step_ovs
+    err: 1.9879
+    cause: >-
+      Input, most likely the loop speed: the block assumes 300 kHz, and the real
+      regulator answers several times faster. The sheet gives no figure. The
+      load is also drawn with a 0.3 us edge where the caption says 100 ns.
     blind: 0.061252
+    meas: 0.0205
+    read: 0.002
     scale: 1.0
     defn: >-
       load falls: how far the output rises above its light-load level, V (p23 Fig 67)
@@ -55,7 +74,14 @@ rows:
     bank: c10
     with: {cout: 9.77e-6}
     metric: step_dip
+    err: 1.6785
+    cause: >-
+      Input, most likely the loop speed: the block assumes 300 kHz, and the real
+      regulator answers several times faster. The sheet gives no figure. The
+      load is also drawn with a 0.3 us edge where the caption says 100 ns.
     blind: 0.13527
+    meas: 0.0505
+    read: 0.002
     scale: 1.0
     defn: >-
       load rises: how far the output falls below its full-load level, V (p23 Fig 68)
@@ -64,7 +90,14 @@ rows:
     bank: c10
     with: {cout: 9.77e-6}
     metric: step_ovs
+    err: 4.1044
+    cause: >-
+      Input, most likely the loop speed: the block assumes 300 kHz, and the real
+      regulator answers several times faster. The sheet gives no figure. The
+      load is also drawn with a 0.3 us edge where the caption says 100 ns.
     blind: 0.13527
+    meas: 0.0265
+    read: 0.002
     scale: 1.0
     defn: >-
       load falls: how far the output rises above its light-load level, V (p23 Fig 68)

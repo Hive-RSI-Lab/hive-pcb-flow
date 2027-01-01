@@ -152,8 +152,8 @@ _SHEET_LOOP = ("the loop is the one the chip's data sheet draws, and no "
                "measured loop has checked that it can be read this way: "
                "measure the loop")
 _OWN_STEP = ("the bench designed this compensation (rc and cc not given): on "
-             "five measured bucks run this way the real step was worse than "
-             "the model's on 6 of 12 numbers, up to 2.6 times it. Measure "
+             "seven measured bucks run this way the real step was worse than "
+             "the model's on 10 of 16 numbers, up to 2.6 times it. Measure "
              "the step")
 # the control mode the switcher model has
 PEAK = "peak current"

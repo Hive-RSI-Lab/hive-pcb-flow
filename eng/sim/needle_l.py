@@ -38,6 +38,9 @@ showed the needle, is in the list as a known case and does not count.
 Seen in the predictions, still before any plot: the rule moves 2 of the 16
 numbers, the LT3070's with 117 uF, by half. On the other 14 it moves them by
 under 5 %, because there the block's loop dips deeper, later, than the edge.
+
+The answer is no: 5 of 16 inside with the rule, 4 without, so no report or
+block uses it. See MEASURED.md, "The needle on a fast load step".
 """
 from __future__ import annotations
 

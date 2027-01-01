@@ -34,12 +34,24 @@ notes:
   - >-
     vdo and ilim are the sheet's typical values. Fig 5-45 is the same at 5
     A/us, and the test is for edges over 5.
+  - >-
+    Read by a second agent who had not seen the rule, the predictions or this
+    repository. A chart drawn from scope data; the sheet does not say so
+    outright. Drawn edges 0.5 and 0.55 us for 5 A, as the caption says. After
+    the spike: a sag of 0.9 mV on the rise.
 rows:
   - key: dip
     kind: step_dv
     bank: c22
     metric: step_dip
+    err: 7.0023
+    cause: >-
+      Input, most likely the loop speed: the block assumes 300 kHz, and the real
+      regulator answers several times faster. The sheet gives no figure. The
+      plot is a spike at the edge with almost no slow dip after it.
     blind: 0.11683
+    meas: 0.0146
+    read: 0.0004
     scale: 5.2
     defn: >-
       load rises: how far the output falls below its full-load level, V (p20 Fig 5-46)
@@ -47,7 +59,14 @@ rows:
     kind: step_dv
     bank: c22
     metric: step_ovs
+    err: 5.7528
+    cause: >-
+      Input, most likely the loop speed: the block assumes 300 kHz, and the real
+      regulator answers several times faster. The sheet gives no figure. The
+      plot is a spike at the edge with almost no slow dip after it.
     blind: 0.11682
+    meas: 0.0173
+    read: 0.0004
     scale: 5.2
     defn: >-
       load falls: how far the output rises above its light-load level, V (p20 Fig 5-46)
