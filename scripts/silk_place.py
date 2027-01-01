@@ -363,7 +363,8 @@ BOARD_ONLY_FIX = ("silk_place never moves a board_only part's refdes (a "
                   "move_text op at the part's own position")
 
 
-def rule_verdict(ref, info, x, y, deg, side_pads, boxes, others, holes=()):
+def rule_verdict(ref, info, x, y, deg, side_pads, boxes, others, holes=(),
+                 outlines=None):
     """check_silk's verdict on this refdes at (x, y, deg), from check_silk's
     own functions and text model -> (failure | None, own_off, attribution).
 
@@ -375,7 +376,7 @@ def rule_verdict(ref, info, x, y, deg, side_pads, boxes, others, holes=()):
     g = check_silk.text_geom(ref, x, y, deg, info["size"],
                              info.get("size_y", info["size"]),
                              info["thickness"])
-    att = check_silk.attribution(ref, g, boxes, others)
+    att = check_silk.attribution(ref, g, boxes, others, outlines or {})
     own_off = att[0] if att is not None else 0.0
     pads, tree = side_pads
     for i in sorted(int(j) for j in tree.query(g)):
@@ -512,8 +513,11 @@ def solve(pcb: Path, refs: list[str] | None, min_clear: float):
     for side, letter in (("front", "F"), ("back", "B")):
         pads = [p for p in bg.pads_of() if letter in check_silk.pad_side(p)]
         rule_pads[side] = (pads, STRtree([p.poly for p in pads]))
-    rule_holes = check_silk.silk_holes(bg, sexpdata.loads(
-        pcb.read_text(encoding="utf-8")))
+    board_root = sexpdata.loads(pcb.read_text(encoding="utf-8"))
+    rule_holes = check_silk.silk_holes(bg, board_root)
+    board_silk = check_silk.parse_silk(board_root)
+    rule_outlines = {side: check_silk.printed_outlines(board_silk, letter)
+                     for side, letter in (("front", "F"), ("back", "B"))}
 
     ops, results, residual = [], [], []
     # every target's CURRENT label is an obstacle until that target is
@@ -552,7 +556,8 @@ def solve(pcb: Path, refs: list[str] | None, min_clear: float):
             fail, own_off, att = rule_verdict(ref, info, x, y, deg,
                                               rule_pads[side], rule_boxes,
                                               rule_others[side],
-                                              rule_holes[side[0].upper()])
+                                              rule_holes[side[0].upper()],
+                                              rule_outlines[side])
             if fail is not None:
                 if nearest_fail is None or own_off < nearest_fail[0]:
                     nearest_fail = (own_off, fail)

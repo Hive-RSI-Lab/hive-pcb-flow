@@ -270,6 +270,8 @@ MIN_SILK_OVERLAP_MM2 = 1e-3
 # footprints - S14 run (a) measured 0.0036 mm2 slivers on a KiCad-DRC-clean
 # board). At/above it, real ink lands on solder surface -> error (the S1
 # silk-over-pad mutant measures 0.344 mm2 and must stay an error).
+# A sliver that takes less than half a stroke's width leaves the line standing
+# once the fab clips it, and is a note; a deeper bite cuts the line.
 SILK_OVERLAP_ERROR_MM2 = 0.05
 # Slack for measurements taken off tessellated arc geometry (gerblib flattens
 # arcs to 1 um). A board built EXACTLY at a fab minimum - blinky2's 0.6 mm vias
@@ -1756,10 +1758,14 @@ def check_silk(fab, rules, vios: list, bg=None) -> None:
                 if hit is not None:
                     refs = [hit.ref]
                     pos = hit.center
-            sev = ("error" if part.area >= SILK_OVERLAP_ERROR_MM2
-                   else "warning")
-            note = ("" if sev == "error"
-                    else " (sliver; fab auto-clips silk at mask openings)")
+            if part.area >= SILK_OVERLAP_ERROR_MM2:
+                sev, note = "error", ""
+            elif _shaved(part, lg):
+                sev, note = "info", (" (sliver; the fab clips it and the "
+                                     "line still prints)")
+            else:
+                sev, note = "warning", (" (sliver; the fab clips it, and it "
+                                        "takes half the line's width or more)")
             vios.append(checklib.violation(
                 CHECK, sev, pos, name, None, refs,
                 f"silkscreen printed over a solder-mask opening "
@@ -1768,6 +1774,14 @@ def check_silk(fab, rules, vios: list, bg=None) -> None:
                 SOURCE, kind="dfm_silk_over_pad",
                 overlap_mm2=checklib.rnd(part.area),
                 at=[checklib.rnd(p.x), checklib.rnd(p.y)]))
+
+
+def _shaved(part, lg) -> bool:
+    """Is a sliver of silk thinner than half the thinnest stroke it is cut
+    from? Ink with no stroke under it (a filled shape) is never `shaved`."""
+    widths = [w for ls, w in lg.trace_lines
+              if ls.distance(part) < w / 2.0 - 1e-6]
+    return bool(widths) and part.buffer(-min(widths) / 4.0).is_empty
 
 
 def _pad_at(bg, x: float, y: float, side: str):
