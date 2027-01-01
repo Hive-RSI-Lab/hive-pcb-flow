@@ -129,3 +129,35 @@ def test_no_mode_rated_above_l0_without_a_script():
            if (m.get("coverage") or {}).get("level", "L0") != "L0"
            and _bare((m.get("coverage") or {}).get("script")) in ("", "-")]
     assert not bad, bad
+
+
+def twice(text: str) -> list[str]:
+    """Keys written twice in one mapping, and ids used twice. YAML keeps the
+    last of two keys without a word, so an entry that loses its `- id:` line
+    overwrites the one above it and the list is one mode short."""
+    out = []
+    todo = [yaml.compose(text, Loader=yaml.SafeLoader)]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, yaml.MappingNode):
+            seen = set()
+            for k, v in node.value:
+                if k.value in seen:
+                    out.append(f"line {k.start_mark.line + 1}: '{k.value}' twice "
+                               "in one entry")
+                seen.add(k.value)
+                todo.append(v)
+        elif isinstance(node, yaml.SequenceNode):
+            todo += node.value
+    ids = [m["id"] for m in yaml.safe_load(text).get("modes") or []]
+    return sorted(out) + sorted({f"id {i} twice" for i in ids if ids.count(i) > 1})
+
+
+def test_no_entry_overwrites_another():
+    text = MODES.read_text(encoding="utf-8")
+    assert not twice(text)
+    # the fault of #2562: DFA-01 lost its first line and became part of FAB-28
+    assert text.count("- id: DFA-01\n") == 1
+    assert any("'mode' twice" in t
+               for t in twice(text.replace("- id: DFA-01\n", "", 1)))
+    assert twice("modes:\n- id: A-1\n- id: A-1\n") == ["id A-1 twice"]

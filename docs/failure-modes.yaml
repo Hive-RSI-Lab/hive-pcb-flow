@@ -2998,6 +2998,7 @@ modes:
   hit_on: []
   sources:
   - https://jlcpcb.com/capabilities/pcb-capabilities
+- id: DFA-01
   category: DFA
   mode: Polarized part rotated or marker on wrong pad
   shows: dead part, destroyed FET
