@@ -22,3 +22,9 @@ cases:
   # the two the rule was tried on blind
   tps54260-evm: {slow: {"1210": 2}}
   tps40040-evm: {slow: {"1210": 2}, fast: {"0402": 1}}
+  # the five of "Five new bucks", added after their plots were read
+  tps54821-evm: {slow: {"1210": 2}}
+  tps54519-evm: {slow: {"1210": 2}}
+  tps54240-evm: {slow: {"1210": 1}}
+  tps54060-evm: {slow: {"1210": 1}}
+  tps54020-evm: {slow: {"1210": 3}}

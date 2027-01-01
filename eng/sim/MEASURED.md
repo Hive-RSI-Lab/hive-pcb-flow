@@ -647,7 +647,7 @@ allowed error. That is why, not a fix: the row keeps the generic curve.
 
 ### The capacitors' inductance: tried, and not used
 
-The block reads low on 18 of the 21 ripple plots. One rule for the missing part was
+The block reads low on 21 of the 26 ripple plots. One rule for the missing part was
 committed in 1bf0dc4e before it was computed for any case: each output capacitor has its
 body's inductance by package plus 1 nH for a via, and the capacitors of a bank are in
 parallel (`ripple_l.py`, packages in `ripple_caps.yaml`). It was then tried blind on two
@@ -683,11 +683,18 @@ uses it. Every case, before and after:
 | tps61023-ds | ripple | 0.75 nH | 28.5 mV | 30.1 mV, +6 % | 29.0 mV, +2 % |
 | tps54260-evm | ripple | 0.95 nH | 8.0 mV | 6.0 mV, -25 % | 5.0 mV, -37 % MISS |
 | tps40040-evm | ripple | 0.95 nH | 10.2 mV | 9.3 mV, -9 % | 8.7 mV, -15 % |
+| tps54821-evm | ripple | 0.95 nH | 11.5 mV | 7.3 mV, -36 % MISS | 6.6 mV, -42 % MISS |
+| tps54519-evm | ripple | 0.95 nH | 1.9 mV | 2.2 mV, +18 % | 5.8 mV, +208 % MISS |
+| tps54240-evm | ripple | 1.90 nH | 2.1 mV | 3.0 mV, +44 % MISS | 9.3 mV, +344 % MISS |
+| tps54060-evm | ripple | 1.90 nH | 2.2 mV | 1.3 mV, -42 % MISS | 1.9 mV, -14 % |
+| tps54020-evm | ripple | 0.63 nH | 8.4 mV | 5.1 mV, -40 % MISS | 10.6 mV, +27 % |
 
-**Inside 30 %: 10 of 19 without the rule, 5 of 19 with it.** The two plots of the TPS61040
+**Inside 30 %: 11 of 24 without the rule, 7 of 24 with it.** The last five boards came later
+("Five new bucks") and were not part of the test: 1 of 5 without, 2 of 5 with. It helps the
+TPS54060 and TPS54020, and makes two others 3 and 4 times too high. The two plots of the TPS61040
 are not in the table: it has no clock and runs on the calc `pfm_boost`. By hand, 1.5 nH moves
-its ripple by about 2 mV in 72 at most, so both stay inside. Over all 21 plots that is 12
-before and 7 after.
+its ripple by about 2 mV in 72 at most, so both stay inside. Over all 26 plots that is 13
+before and 9 after.
 
 Why it makes a buck worse: the voltage on the capacitance peaks midway between the switch
 edges. The inductance adds a step at each edge, of the opposite sign to the curve that
@@ -699,12 +706,12 @@ printed upside down as it seems to be. An independent time-stepped sum of the sa
 circuit agrees with the formula within 0.2 % on three boards.
 
 Another size doesn't rescue it. After the readings the whole rule was scaled from 0.1 to 5
-times: 5 to 11 of 19 inside. The best, twice the size, gains one plot and puts the TPS54424
+times: 5 to 11 of the first 19 inside. The best, twice the size, gains one plot and puts the TPS54424
 5 times too high and the SY8089A1 3 times. That sweep is not blind and nothing was taken from it.
 
 What is missing is still not known. The large misses are few: the TPS54620 (4.8 times), the
 TPS563201 (3.3), the SY20149 (2.2) and the PMP10486 (1.9 and 2.0). The other fourteen
-are between 0.9 and 1.6 times.
+of the first 19 are between 0.9 and 1.6 times, and the five later ones between 0.7 and 1.7.
 
 ## Inrush: what was checked
 

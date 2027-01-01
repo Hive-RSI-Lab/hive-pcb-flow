@@ -18,7 +18,7 @@ Only package and count go in, because that is all a block knows before there
 is a layout. ripple_caps.yaml holds them.
 
 The answer is no. It failed its blind test on two new boards and takes the
-plots inside 30 % from 10 of 19 to 5, so no report or block uses it. See
+plots inside 30 % from 11 of 24 to 7, so no report or block uses it. See
 MEASURED.md, "The capacitors' inductance: tried, and not used".
 """
 from __future__ import annotations
