@@ -76,6 +76,8 @@ Contract (SPEC section 6):
       stitching for a net and NONE could be placed -> violation kind
       "stitch_impossible" (severity warning): exit 1 only with --strict,
       otherwise status stays "pass" with the violation listed as advisory.
+  On a board whose every via is marked filled + capped, the new vias are
+  marked too (vias_filled: true).
   Writes go through route_edit.apply_ops (atomic + verified + idempotent);
   after an apply on a board with pours, zones are refilled via
   `kicad-cli pcb drc --refill-zones --save-board` (kc.run_drc). --dry-run
@@ -103,6 +105,7 @@ from shapely.geometry import LineString, Point  # noqa: E402
 from shapely.ops import unary_union  # noqa: E402
 
 import check_route_style as crs  # noqa: E402  (off_angle: one definition)
+import check_wicking  # noqa: E402  (its reader of via fill marks)
 import checklib  # noqa: E402
 import env  # noqa: E402
 import geom  # noqa: E402
@@ -946,6 +949,18 @@ def fence_ops(bg: geom.BoardGeom, scene: Scene, fence_net: str, via_net: str,
 
 # ============================================================ CLI
 
+def _all_filled(pcb: Path) -> bool:
+    """True when the board has vias and every one is filled + capped."""
+    text = pcb.read_text(encoding="utf-8")
+    if "(filling" not in text:
+        return False
+    import sexpdata
+    root = sexpdata.loads(text)
+    vias = check_wicking.read_vias(
+        root, check_wicking.board_defaults(root), ["F.Cu", "B.Cu"])
+    return bool(vias) and all(v["filled"] and v["capped"] for v in vias)
+
+
 def run(argv: list[str] | None = None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--pcb", required=True)
@@ -1096,6 +1111,14 @@ def run(argv: list[str] | None = None):
                  "pads_only": pads_only,
                  "t_rise_ns": t_used, "nets": net_facts}
 
+    # a board whose every via is marked filled + capped keeps it so: the fab
+    # reads the mark per via, and one left out is a via nobody fills
+    fill_new = bool(ops) and _all_filled(pcb)
+    if fill_new:
+        for op in ops:
+            if op["op"] == "add_via":
+                op["filled"] = True
+
     applied = refilled = False
     apply_by_status = None
     if ops and not args.dry_run:
@@ -1124,7 +1147,7 @@ def run(argv: list[str] | None = None):
         requested=requested, placed=placed, skipped=skipped,
         via_size=args.via_size, via_drill=args.via_drill,
         clearance_mm=clearance, dry_run=bool(args.dry_run),
-        applied=applied, refilled=refilled,
+        applied=applied, refilled=refilled, vias_filled=fill_new,
         apply_by_status=apply_by_status, ops=ops, **extra)
     if payload["status"] == "violations" and not args.strict:
         payload["status"] = "pass"
