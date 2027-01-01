@@ -130,8 +130,8 @@ CLI:
   bom_cpl.py --pcb board.kicad_pcb --out-dir fab/ [--pos pos.csv]
              [--parts parts.json] [--rotations jlc_rotations.csv]
              [--name NAME] [--build-qty N] [--ws-name WS] [--boards N]
-             [--no-price-lookup] [--no-drawing] [--easyeda-cache DIR]
-             [--offline]
+             [--no-price-lookup] [--refresh-prices] [--no-drawing]
+             [--easyeda-cache DIR] [--offline]
              [--out report.json]
 The model cache is $HWDE_EASYEDA_CACHE, else <parts.json dir>/easyeda (made
 on the first fetch), else ~/.cache/hwde/easyeda; --offline (or
@@ -1038,7 +1038,8 @@ def run(pcb: Path, out_dir: Path, pos: Path | None = None,
         boards: int = 1, lookup_prices: bool = False,
         transport=None, easyeda_cache: Path | None = None,
         fetch_models: bool | None = None, stock: bool | None = None,
-        stock_fetch=None, drawing: bool = False) -> dict:
+        stock_fetch=None, drawing: bool = False,
+        refresh_prices: bool = False) -> dict:
     if build_qty < 1:
         raise ValueError(f"build_qty must be >= 1, got {build_qty}")
     name = name or pcb.stem
@@ -1098,7 +1099,8 @@ def run(pcb: Path, out_dir: Path, pos: Path | None = None,
         ws_name or distributor_bom.default_ws_name(out_dir, name),
         parts_dir=Path(parts_json).parent if parts_json
         else out_dir.resolve().parent / "parts",
-        boards=boards, lookup_prices=lookup_prices, transport=transport)
+        boards=boards, lookup_prices=lookup_prices, transport=transport,
+        refresh=refresh_prices)
 
     # A BOM line is COMPLETE when the part can actually be bought: an LCSC
     # number, or a manufacturer part number with a named distributor line. A
@@ -1316,13 +1318,18 @@ def main(argv: list[str] | None = None) -> int:
                     help="boards to buy for in the distributor BOMs (default 1)")
     ap.add_argument("--no-price-lookup", action="store_true",
                     help="skip the DigiKey/Mouser APIs even with keys set")
+    ap.add_argument("--refresh-prices", action="store_true",
+                    help="ask DigiKey/Mouser again even when their lists were "
+                         "made from the same lines in the last hours "
+                         "(distributor_bom.py); use it right before an order")
     ap.add_argument("--no-drawing", action="store_true",
                     help="don't draw <name>_assembly.pdf")
     ap.add_argument("--easyeda-cache", help="LCSC footprint model cache "
                     "(default: env.easyeda_cache)")
     ap.add_argument("--offline", action="store_true",
                     help="never fetch LCSC models (uncached parts use the "
-                         "table) and skip the live stock check")
+                         "table) and skip the live stock check and the "
+                         "DigiKey/Mouser APIs")
     ap.add_argument("--out", help="write JSON report here instead of stdout")
     args = ap.parse_args(argv)
     if args.boards < 1:
@@ -1335,7 +1342,8 @@ def main(argv: list[str] | None = None) -> int:
                   rotations=Path(args.rotations) if args.rotations else None,
                   name=args.name, build_qty=args.build_qty,
                   ws_name=args.ws_name, boards=args.boards,
-                  lookup_prices=not args.no_price_lookup,
+                  lookup_prices=not (args.no_price_lookup or args.offline),
+                  refresh_prices=args.refresh_prices,
                   drawing=not args.no_drawing,
                   easyeda_cache=Path(args.easyeda_cache)
                   if args.easyeda_cache else None,
