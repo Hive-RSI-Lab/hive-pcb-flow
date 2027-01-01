@@ -233,7 +233,7 @@ modes:
   catch: drill = pin + 0.2-0.3 mm; NPTH explicit
   coverage:
     script: fp_verify
-    rule: drill_mismatch; hole_turned; check_fp_geometry:fp_slot_turned_vs_stock, fp_slot_turned_vs_model;
+    rule: drill_mismatch; hole_turned; check_fp_geometry:fp_slot_turned_vs_stock; check_fp_geometry:fp_slot_turned_vs_model;
       check_fp_geometry:fp_hole_turned_vs_record; dfm_check:dfm_hole_size; check_mounting:screw_hole_tight; check_mounting:pin_hole_not_plated
     level: L1
   target_level: L2

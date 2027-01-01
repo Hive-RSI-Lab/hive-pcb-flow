@@ -1823,6 +1823,8 @@ def check(pcb: Path, live: bool = False, easyeda_cache: Path | None = None,
                             f"its pads by number at any turn (tolerance {a['tol_mm']} mm): "
                             f"check the pitch, row spacing and pin 1 against the datasheet",
                             lcsc=lcsc)
+        if nm := name_vs_part(fp):
+            name_finding(fp, nm, [s for s in sources if s in GEOMETRY], viols[n0:], add)
         # (a drawing's row places the pads and says nothing of a slot's direction)
         if (lcsc and any(p.hole for p in fp.pads)
                 and not any(v["kind"] in ("fp_slot_turned_vs_stock", "fp_hole_turned_vs_record")
@@ -1836,8 +1838,6 @@ def check(pcb: Path, live: bool = False, easyeda_cache: Path | None = None,
                     f"(x by y, as the model lies): it is turned a quarter, so a flat lead "
                     f"meets its narrow side. Fix: check the drawing, then swap the slot's "
                     f"width and height", lcsc=lcsc, pad=k)
-        if nm := name_vs_part(fp):
-            name_finding(fp, nm, [s for s in sources if s in GEOMETRY], viols[n0:], add)
         if cw := cap_pads_wide(fp):
             add(fp, "warning", "fp_cap_pads_wide", cw[0], **cw[1])
         ok = False
