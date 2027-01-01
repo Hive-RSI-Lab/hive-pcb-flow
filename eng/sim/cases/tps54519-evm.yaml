@@ -60,54 +60,87 @@ notes:
     report no result.
   - >-
     keys not given here are the block's own defaults: what a designer gets.
+  - >-
+    The plots were read by a second agent that was not told the predictions,
+    off the guide's own vector curves and scope pictures, band centre to band
+    centre. The author checked the large misses on the pictures.
 rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
+    err: 1.4389
     blind: 1.778e+05
     defn: >-
       0 dB crossover frequency of the measured loop gain at 5 V in, 5 A, Hz
+    meas: 72900
+    read: 1000
+    cause: >-
+      Not found. The board reads like one without C11, the 220 pF feed-forward
+      capacitor its schematic and parts list both fit: left out, the block
+      gives 80 kHz, 61 deg, 16.9 dB and a dip of 63 mV, all inside.
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
+    err: -0.061643
     blind: 54.038
     defn: >-
       phase margin at that crossover, degrees
+    meas: 54.1
+    read: 1
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
+    err: -9.8824
     blind: 10.418
     defn: >-
       gain margin where the phase margin reaches zero, dB
+    meas: 20.3
+    read: 0.5
+    cause: >-
+      Not found. The board reads like one without C11, the 220 pF feed-forward
+      capacitor its schematic and parts list both fit: left out, the block
+      gives 80 kHz, 61 deg, 16.9 dB and a dip of 63 mV, all inside.
   - key: dip
     kind: step_dv
     with: {iout: 3.75, i_lo: 1.25, slew: 500.0e3}
     metric: step_dip
+    err: -0.18529
     blind: 0.045624
     scale: 1.803
     defn: >-
       load rises: how far the ripple-averaged output falls below its full-load
       level, V
+    meas: 0.056
+    read: 0.003
   - key: ovs
     kind: step_dv
     with: {iout: 3.75, i_lo: 1.25, slew: 500.0e3}
     metric: step_ovs
+    err: -0.15509
     blind: 0.045625
     scale: 1.803
     defn: >-
       load falls: how far the ripple-averaged output rises above its
       light-load level, V
+    meas: 0.054
+    read: 0.003
   - key: t_ss
     kind: t_start
     metric: t_start
+    err: -0.13332
     blind: 0.0022534
     defn: >-
       start-up: from the output starting to rise to 90 % of its final value, s
+    meas: 0.0026
+    read: 0.0001
   - key: ripple
     kind: ripple
     metric: ripple
+    err: 0.17651
     blind: 0.0022354
     scale: 1.803
     defn: >-
       steady output ripple, peak to peak, without the switching spikes (p8 Fig
       7, 5 A, 5 V in), V
+    meas: 0.0019
+    read: 0.0006

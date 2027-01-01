@@ -62,54 +62,90 @@ notes:
     report no result.
   - >-
     keys not given here are the block's own defaults: what a designer gets.
+  - >-
+    The plots were read by a second agent that was not told the predictions,
+    off the guide's own vector curves and scope pictures, band centre to band
+    centre. The author checked the large misses on the pictures.
+  - >-
+    Found after the reading: the straight edge was right. The board's dip reads
+    21 mV, the block says 21, and 43 with an edge 2.7 times steeper.
 rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
+    err: 0.37219
     blind: 17564
     defn: >-
       0 dB crossover frequency of the measured loop gain at 34 V in, 0.5 A, Hz
+    meas: 12800
+    read: 300
+    cause: >-
+      Not found. Without the factor for small ripple (0.794) the one 47 uF
+      output capacitor would be 36 uF and the crossover 14.0 kHz, inside, with
+      the other numbers still inside too.
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
+    err: -3.3306
     blind: 72.569
     defn: >-
       phase margin at that crossover, degrees
+    meas: 75.9
+    read: 1
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
+    err: 0.31195
     blind: 20.512
     defn: >-
       gain margin where the phase margin reaches zero, dB
+    meas: 20.2
+    read: 0.5
   - key: dip
     kind: step_dv
     with: {iout: 0.375, i_lo: 0.125, slew: 285.7}
     metric: step_dip
+    err: -0.0014762
     blind: 0.020969
     scale: 3.332
     defn: >-
       load rises: how far the ripple-averaged output falls below its full-load
       level, V
+    meas: 0.021
+    read: 0.0015
   - key: ovs
     kind: step_dv
     with: {iout: 0.375, i_lo: 0.125, slew: 285.7}
     metric: step_ovs
+    err: -0.0014762
     blind: 0.020969
     scale: 3.332
     defn: >-
       load falls: how far the ripple-averaged output rises above its
       light-load level, V
+    meas: 0.021
+    read: 0.0015
   - key: t_ss
     kind: t_start
     metric: t_start
+    err: 0.10841
     blind: 0.0036023
     defn: >-
       start-up: from the output starting to rise to 90 % of its final value, s
+    meas: 0.00325
+    read: 0.00015
   - key: ripple
     kind: ripple
     metric: ripple
+    err: -0.42083
     blind: 0.0012742
     scale: 3.332
     defn: >-
       steady output ripple, peak to peak, without the switching spikes (p7 Fig
       7, 0.5 A, 34 V in), V
+    meas: 0.0022
+    read: 0.0007
+    cause: >-
+      The smooth part is 5 to 10 pixels tall in the picture, and looks like a
+      short sag in the on-time, no triangle. Output ripple reads higher than
+      the block says on most of these boards (MEASURED.md, Output ripple).

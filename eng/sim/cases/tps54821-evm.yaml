@@ -73,54 +73,94 @@ notes:
     report no result.
   - >-
     keys not given here are the block's own defaults: what a designer gets.
+  - >-
+    The plots were read by a second agent that was not told the predictions,
+    off the guide's own vector curves and scope pictures, band centre to band
+    centre. The author checked the large misses on the pictures.
 rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
+    err: -0.0076543
     blind: 58449
     defn: >-
       0 dB crossover frequency of the measured loop gain at 12 V in, 8 A, Hz
+    meas: 58900
+    read: 800
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
+    err: -23.983
     blind: 49.617
     defn: >-
       phase margin at that crossover, degrees
+    meas: 73.6
+    read: 1
+    cause: >-
+      Not found. The board's margin is 24 deg higher. With 8 mOhm of ESR in
+      place of 2 the block gives 57 deg, still 17 short.
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
+    err: -2.6357
     blind: 14.764
     defn: >-
       gain margin where the phase margin reaches zero, dB
+    meas: 17.4
+    read: 0.5
   - key: dip
     kind: step_dv
     with: {iout: 6, i_lo: 2, slew: 1.0e6}
     metric: step_dip
+    err: 0.51212
     blind: 0.17994
     scale: 3.329
     defn: >-
       load rises: how far the ripple-averaged output falls below its full-load
       level, V
+    meas: 0.119
+    read: 0.003
+    cause: >-
+      Not found. The dip is set by the loop's gain below the crossover: 1.5
+      times the sheet's would give 123 mV, but then the crossover only fits
+      with 84 uF in place of 57.
   - key: ovs
     kind: step_dv
     with: {iout: 6, i_lo: 2, slew: 1.0e6}
     metric: step_ovs
+    err: 0.5703
     blind: 0.18058
     scale: 3.329
     defn: >-
       load falls: how far the ripple-averaged output rises above its
       light-load level, V
+    meas: 0.115
+    read: 0.003
+    cause: >-
+      Not found. The dip is set by the loop's gain below the crossover: 1.5
+      times the sheet's would give 123 mV, but then the crossover only fits
+      with 84 uF in place of 57.
   - key: t_ss
     kind: t_start
     metric: t_start
+    err: -0.10928
     blind: 0.0051662
     defn: >-
       start-up: from the output starting to rise to 90 % of its final value, s
+    meas: 0.0058
+    read: 0.00015
   - key: ripple
     kind: ripple
     metric: ripple
+    err: -0.36299
     blind: 0.0073256
     scale: 3.329
     defn: >-
       steady output ripple, peak to peak, without the switching spikes (p8 Fig
       2-7, 8 A, 12 V in), V
+    meas: 0.0115
+    read: 0.0008
+    cause: >-
+      Not found. Output ripple reads higher than the block says on most of
+      these boards (MEASURED.md, Output ripple). Here 8 mOhm of ESR in place
+      of 2 would give 12.9 mV.

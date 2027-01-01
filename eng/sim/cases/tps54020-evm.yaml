@@ -62,21 +62,36 @@ notes:
     report no result.
   - >-
     keys not given here are the block's own defaults: what a designer gets.
+  - >-
+    The plots were read by a second agent that was not told the predictions,
+    off the guide's own vector curves and scope pictures, band centre to band
+    centre. The author checked the large misses on the pictures.
 rows:
   - key: fc
     kind: loop_fc
     with: {iout: 5}
     metric: loop_fc_hz
+    err: -0.41548
     blind: 17010
     defn: >-
       0 dB crossover frequency of the measured loop gain at 12 V in, 5 A, Hz
+    meas: 29100
+    read: 500
+    cause: >-
+      Not found. 1.7 times the loop gain the sheet gives would put the
+      crossover at 28 kHz, the phase margin at 68 deg and the dip at 123 mV,
+      all inside. The load's edge isn't it: the trace shows 8 to 10 us, and
+      0.44 A/us gives the same dip.
   - key: pm
     kind: loop_pm
     with: {iout: 5}
     metric: loop_pm_deg
+    err: -2.0238
     blind: 74.076
     defn: >-
       phase margin at that crossover, degrees
+    meas: 76.1
+    read: 1
   - key: gm
     kind: loop_gm
     with: {iout: 5}
@@ -84,35 +99,65 @@ rows:
     blind: 24.35
     defn: >-
       gain margin where the phase margin reaches zero, dB
+    meas: null
+    read: null
+    cause: >-
+      no reading: the phase margin is still 6.7 deg at the plot's right edge,
+      150 kHz, where the gain is -16.9 dB
   - key: dip
     kind: step_dv
     with: {iout: 7.5, i_lo: 2.5, slew: 50.0e6}
     metric: step_dip
+    err: 0.43805
     blind: 0.18695
     scale: 1.814
     defn: >-
       load rises: how far the ripple-averaged output falls below its full-load
       level, V
+    meas: 0.13
+    read: 0.004
+    cause: >-
+      Not found. 1.7 times the loop gain the sheet gives would put the
+      crossover at 28 kHz, the phase margin at 68 deg and the dip at 123 mV,
+      all inside. The load's edge isn't it: the trace shows 8 to 10 us, and
+      0.44 A/us gives the same dip.
   - key: ovs
     kind: step_dv
     with: {iout: 7.5, i_lo: 2.5, slew: 50.0e6}
     metric: step_ovs
+    err: 0.49486
     blind: 0.18686
     scale: 1.814
     defn: >-
       load falls: how far the ripple-averaged output rises above its
       light-load level, V
+    meas: 0.125
+    read: 0.004
+    cause: >-
+      Not found. 1.7 times the loop gain the sheet gives would put the
+      crossover at 28 kHz, the phase margin at 68 deg and the dip at 123 mV,
+      all inside. The load's edge isn't it: the trace shows 8 to 10 us, and
+      0.44 A/us gives the same dip.
   - key: t_ss
     kind: t_start
     metric: t_start
+    err: 0.039235
     blind: 0.023487
     defn: >-
       start-up: from the output starting to rise to 90 % of its final value, s
+    meas: 0.0226
+    read: 0.0005
   - key: ripple
     kind: ripple
     metric: ripple
+    err: -0.39817
     blind: 0.0050554
     scale: 1.814
     defn: >-
       steady output ripple, peak to peak, without the switching spikes (p7 Fig
       2-6, 10 A, 12 V in), V
+    meas: 0.0084
+    read: 0.001
+    cause: >-
+      Not found. Output ripple reads higher than the block says on most of
+      these boards (MEASURED.md, Output ripple).
