@@ -73,6 +73,8 @@ venv python; JSON out, exit 0/1/2. Keep output ASCII.
   own frame, never sorted. Each is one number, or `[min, max]` when the
   drawing gives a range (Murata GRM03: gap 0.2-0.25, length 0.2-0.3, width
   0.25-0.35), and a range replaces fp_verify's tolerance.
+  A slotted hole gets `hole_mm` in its pad's entry, x by y in that same
+  frame: `drill_mm` is one number, so it can't tell a slot turned a quarter.
 - Mechanical (every through-hole part and every connector): the
   `mechanical` block from the dimensioned drawing and its PCB layout -
   `pins` (the leads' MAX cross-section, dia_mm or w_mm x t_mm, with the

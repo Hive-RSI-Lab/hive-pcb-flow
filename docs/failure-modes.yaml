@@ -233,10 +233,13 @@ modes:
   catch: drill = pin + 0.2-0.3 mm; NPTH explicit
   coverage:
     script: fp_verify
-    rule: drill_mismatch; dfm_check:dfm_hole_size; check_mounting:screw_hole_tight; check_mounting:pin_hole_not_plated
+    rule: drill_mismatch; hole_turned; check_fp_geometry:fp_slot_turned_vs_stock; check_fp_geometry:fp_slot_turned_vs_model;
+      check_fp_geometry:fp_hole_turned_vs_record; dfm_check:dfm_hole_size; check_mounting:screw_hole_tight; check_mounting:pin_hole_not_plated
     level: L1
   target_level: L2
-  gap: fp_verify has no drill handling for imports (T#8)
+  gap: fp_verify has no drill handling for imports (T#8); a slot's direction is
+    judged only against a stock KiCad footprint, an LCSC model or a part record with
+    hole_mm per pad
   hit_on:
   - bb-buck
   - bb-mcu
@@ -3172,10 +3175,11 @@ modes:
   catch: datasheet land vs footprint
   coverage:
     script: fp_verify
-    rule: '-'
+    rule: pad_size; check_fp_geometry:fp_cap_pads_wide
     level: L1
   target_level: L2
-  gap: T#8 open
+  gap: T#8 open; without a data sheet only the pads of ceramic chip capacitors
+    are judged, and only when over 1.5 times as wide as the chip
   hit_on: []
   sources:
   - '[12]'

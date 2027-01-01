@@ -2632,6 +2632,50 @@ def test_fp_verify_pads_unjudged_by_axis_left_out_of_sorted_size(tmp_path, capsy
     assert why.startswith("pads 6: split in parts")
 
 
+def test_fp_verify_slot_by_axis_in_the_drawings_frame(tmp_path, capsys):
+    """Same Sky PJ-102A, page 2: slots 1 and 2 stand, slot 3 lies. drill_mm
+    is one number, the slot's long side, and passes a slot turned a quarter."""
+    places = {"1": (6, 0), "2": (0, 0), "3": (3, 4.7)}
+    slots = {"1": (1.0, 1.6), "2": (1.0, 1.6), "3": (1.6, 1.0)}
+    land = {"pad_count": 3, "pin1": "1", "drill_mm": 1.6, "pads_source": "p.2 PCB layout",
+            "pads": [{"number": n, "at_mm": list(at), "hole_mm": list(slots[n])}
+                     for n, at in places.items()]}
+    ds = write_ds(tmp_path, {"mpn": "JACK", "pinout": [], "land_pattern": land})
+
+    def jack(**but):
+        """The footprint is the drawing turned a quarter, holes and all."""
+        out = []
+        for n, (x, y) in places.items():
+            w, h = but.get("p" + n, slots[n][::-1])
+            drill = f"(drill {w:g})" if w == h else f"(drill oval {w:g} {h:g})"
+            out.append(f'  (pad "{n}" thru_hole circle (at {y:g} {-x:g}) (size 2.6 2.6) '
+                       f'{drill} (layers "*.Cu" "*.Mask"))')
+        return _mk_fp(tmp_path, out, "JACK")
+
+    code, payload = _fpv(tmp_path, capsys, jack(), ds)
+    assert code == 0 and _kinds(payload) == ["no_courtyard"], payload["violations"]
+    assert payload["hole_by_axis"]["turn_deg"] in (90, 270)
+    assert payload["hole_by_axis"]["pads"] == ["1", "2", "3"]
+    code, payload = _fpv(tmp_path, capsys, jack(p2=(1.0, 1.6)), ds)
+    assert code == 1 and _kinds(payload) == ["hole_turned", "no_courtyard"]
+    v, = [v for v in payload["violations"] if v["kind"] == "hole_turned"]
+    assert v["severity"] == "error" and v["pads"] == ["2"]
+    assert v["measured_mm"] == [1.6, 1.0] and v["expected_mm"] == [[0.9, 1.1], [1.5, 1.7]]
+    # a round hole as wide as the slot is long takes the lead
+    code, payload = _fpv(tmp_path, capsys, jack(p1=(1.6, 1.6)), ds)
+    assert code == 0 and _kinds(payload) == ["no_courtyard"], payload["violations"]
+    # one as narrow as the slot doesn't, and neither does a shorter slot
+    for short in ((1.0, 1.0), (1.3, 1.0)):
+        code, payload = _fpv(tmp_path, capsys, jack(p1=short), ds)
+        assert code == 1 and _kinds(payload) == ["drill_mismatch", "no_courtyard"], short
+    # a hole_mm that isn't two numbers is said and left out
+    land["pads"][0]["hole_mm"] = [1.0]
+    ds = write_ds(tmp_path, {"mpn": "JACK", "pinout": [], "land_pattern": land})
+    code, payload = _fpv(tmp_path, capsys, jack(), ds)
+    assert "land_pattern_invalid" in _kinds(payload)
+    assert payload["hole_by_axis"]["pads"] == ["2", "3"]
+
+
 def test_fp_verify_land_size_and_gap_not_judged(tmp_path, capsys):
     ds = _chip_ds(tmp_path, gap_mm=0.3, pad_length_mm=0.3, pad_width_mm=0.5)
     # three pads: no two-terminal land to measure

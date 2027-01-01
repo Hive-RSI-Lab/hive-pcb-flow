@@ -192,8 +192,14 @@ def _unplaced(text: str) -> str:
             cuts.append((start, end, ""))
         elif head == "footprint":
             spot = f"(at {60 + 40 * (n % 8)} {60 + 40 * (n // 8)})"
-            cuts.append((start, end, re.sub(
-                r"(?<=\s)\(at [^)]*\)", spot, text[start:end], count=1)))
+            block = text[start:end]
+            at = re.search(r"(?<=\s)\(at ([^)]*)\)", block)
+            turn = float((at[1].split() + ["0"])[2])
+            # a pad's angle in the file includes its part's, so it turns too
+            cuts.append((start, end, block[:at.start()] + spot + re.sub(
+                r"(\(pad\s[^()]*\(at \S+ [^\s)]+)(?: ([^)]*))?\)",
+                lambda m: f"{m[1]} {(float(m[2] or 0) - turn) % 360:g})",
+                block[at.end():])))
             n += 1
     for start, end, new in reversed(cuts):
         text = text[:start] + new + text[end:]

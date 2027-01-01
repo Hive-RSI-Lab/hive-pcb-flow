@@ -52,6 +52,8 @@ class Pad:
     h: float
     shape: str
     rot: float = 0.0  # the pad's own turn inside the model
+    drill: float | None = None  # a hole's width (a slot's short side)
+    hole: tuple[float, float] | None = None  # a slot's extent along x and y
 
 
 @dataclass
@@ -114,6 +116,22 @@ def _poly_centroid(points: str, default: tuple[float, float]) -> tuple[float, fl
     return cx / (3 * a), cy / (3 * a)
 
 
+def _hole(f: list[str]) -> tuple[float | None, tuple[float, float] | None]:
+    """(width, slot's extent along x and y) of a PAD row's hole, in mm. Field
+    9 is the hole's radius, 13 a slot's length, 14 the two ends its centre
+    line runs between. No extent for a round hole or a slot at an odd angle."""
+    d = 2 * _f(f[9]) * UNIT_MM if len(f) > 9 else 0.0
+    if d <= 0:
+        return None, None
+    ends = [_f(v) for v in f[14].split()] if len(f) > 14 and _f(f[13]) > 0 else []
+    if len(ends) != 4:
+        return d, None
+    dx, dy = (abs(ends[i + 2] - ends[i]) * UNIT_MM for i in (0, 1))
+    if min(dx, dy) > 0.02 or max(dx, dy) < 0.02:
+        return d, None
+    return d, (dx + d, dy + d)
+
+
 def parse(cached: dict) -> Model:
     ox, oy = cached["origin"]
     pads = []
@@ -127,7 +145,8 @@ def parse(cached: dict) -> Model:
             # its x, y is a reference point, not the copper's middle (an
             # SOT-89 tab's sits 1.4 mm off it): take the area centroid
             cx, cy = _poly_centroid(f[10], (cx, cy))
-        pads.append(Pad(number=f[8].strip(),
+        drill, hole = _hole(f)
+        pads.append(Pad(number=f[8].strip(), drill=drill, hole=hole,
                         x=(cx - ox) * UNIT_MM,
                         y=(cy - oy) * UNIT_MM,
                         w=_f(f[4]) * UNIT_MM, h=_f(f[5]) * UNIT_MM,

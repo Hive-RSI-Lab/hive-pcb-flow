@@ -176,6 +176,7 @@ check_fp_geometry:
     - fp_courtyard_small_vs_stock
     - fp_drill_small_vs_stock
     - fp_drill_vs_record
+    - fp_hole_turned_vs_record
     - fp_hole_vs_discrete
     - fp_land_edge_vs_record
     - fp_land_gap_vs_record
@@ -207,6 +208,7 @@ check_fp_geometry:
     - fp_polarity_vs_discrete
     - fp_row_spacing_unmeasured_vs_record
     - fp_row_spacing_vs_record
+    - fp_slot_turned_vs_model
     - fp_span_vs_discrete
     - fp_tab_vs_discrete
 
@@ -481,6 +483,7 @@ fp_verify:
     - annulus_mismatch
     - bga_numbering
     - drill_mismatch
+    - hole_turned
     - land_gap
     - land_pattern_invalid
     - no_courtyard

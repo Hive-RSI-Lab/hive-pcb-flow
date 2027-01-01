@@ -188,6 +188,171 @@ ROW = {"part": "SiT1602B 3225", "source": "test drawing", "match": r"^SiT1602B",
                 "3": [1.05, -0.825], "4": [-1.05, -0.825]}}
 
 
+# a DC jack's three flat leads, and a USB shell's legs: four slots, one number
+JACK = {"1": (0, 0), "2": (0, 6), "3": (4.7, 3)}
+JACK_HOLES = {"1": (1.6, 1.0), "2": (1.6, 1.0), "3": (1.0, 1.6)}
+
+
+def jack(turned=(), holes=None, flip=False, rot=0.0):
+    out = ""
+    for k, (x, y) in JACK.items():
+        w, h = (holes or JACK_HOLES)[k]
+        if k in turned:
+            w, h = h, w
+        out += pad(k, x, -y if flip else y, 2.6, 2.6, rot=rot, kind="thru_hole",
+                   drill=f"oval {w:g} {h:g}" if w != h else f"{w:g}")
+    return out
+
+
+def _slot_stock(tmp_path, name, body):
+    d = tmp_path / "stock" / "Connector_Jack.pretty"
+    d.mkdir(exist_ok=True)
+    (d / f"{name}.kicad_mod").write_text(f'(footprint "{name}"\n{body})\n', encoding="utf-8")
+    return f"Connector_Jack:{name}"
+
+
+def test_slot_turned_a_quarter_vs_stock(tmp_path, stock):
+    """The long and the short side of a slot are both right, and it lies
+    across the lead: only its direction tells."""
+    J = _slot_stock(tmp_path, "BarrelJack_Slots", jack())
+    stock = g.Stock(stock.root)     # reads its list of names once
+    round_ = {k: (1.6, 1.6) for k in JACK}
+    # every pad and place turned a quarter, holes and all: the same jack
+    quarter = "".join(pad(k, y, -x, 2.6, 2.6, kind="thru_hole",
+                          drill="oval {1:g} {0:g}".format(*JACK_HOLES[k]))
+                      for k, (x, y) in JACK.items())
+    pcb = board(tmp_path, footprint("J1", J, jack()),
+                footprint("J2", J, jack(turned="2"), at=(80, 50)),
+                # on the board at 90 degrees: the pads' angles say so too
+                footprint("J3", J, jack(rot=90), at=(110, 50, 90)),
+                footprint("J4", J, jack(turned="3", rot=90), at=(140, 50, 90)),
+                footprint("J5", J, jack(flip=True), at=(50, 90), layer="B.Cu"),
+                footprint("J6", J, jack(turned="1", flip=True), at=(80, 90), layer="B.Cu"),
+                # round holes as wide as the slots are long take the lead
+                footprint("J7", J, jack(holes=round_), at=(110, 90)),
+                footprint("J8", J, quarter, at=(140, 90)))
+    v, _, _ = g.check(pcb, stock=stock, rows=[])
+    got = {x["refs"][0]: x for x in v if x["kind"] == "fp_slot_turned_vs_stock"}
+    assert sorted(got) == ["J2", "J4", "J6"], v
+    assert {r: x["pad"] for r, x in got.items()} == {"J2": "2", "J4": "3", "J6": "1"}
+    assert {x["severity"] for x in got.values()} == {"error"}
+    assert "1.00 x 1.60 mm where the stock" in got["J2"]["msg"]
+    assert [x for x in v if x["refs"][0] not in got] == []
+
+
+def test_slot_turned_is_matched_by_place_where_legs_share_a_number(tmp_path, stock):
+    legs = [(-4.3, 0), (4.3, 0), (-4.3, 4.2), (4.3, 4.2)]
+
+    def usb(turned=None):
+        out = pad("A1", -3.2, -1, 0.6, 1.1) + pad("A12", 3.2, -1, 0.6, 1.1)
+        for i, (x, y) in enumerate(legs):
+            w, h = (1.7, 0.6) if i == turned else (0.6, 1.7)
+            # as on KiCad's Micro-B: a surface pad under it, at the same place
+            out += pad("SH", x, y, 2.1, 2.1)
+            out += pad("SH", x, y, 2.1, 2.1, kind="thru_hole", drill=f"oval {w} {h}")
+        return out
+
+    U = _slot_stock(tmp_path, "USB_Shell", usb())
+    one = _slot_stock(tmp_path, "Tab", pad("1", 0, 0, 2.6, 2.6, kind="thru_hole",
+                                           drill="oval 1.6 1"))
+    stock = g.Stock(stock.root)
+    pcb = board(tmp_path, footprint("J1", U, usb()),
+                footprint("J2", U, usb(turned=3), at=(80, 50)))
+    v, _, _ = g.check(pcb, stock=stock, rows=[])
+    assert [(x["refs"][0], x["kind"], x["pad"]) for x in v] == [
+        ("J2", "fp_slot_turned_vs_stock", "SH")]
+    # one pad alone fits at any turn, so nothing says which way is right
+    pcb = board(tmp_path, footprint("J3", one, pad("1", 0, 0, 2.6, 2.6, kind="thru_hole",
+                                                   drill="oval 1 1.6")))
+    assert kinds(pcb, stock)[0] == []
+
+
+def test_slot_turned_vs_record(tmp_path, stock):
+    """The maker's drawing is a quarter turn from the footprint, as Same Sky's
+    PJ-102A is from ours; drill_mm, the slot's long side, passes both."""
+    land = {"pad_count": 3, "pin1": "1", "drill_mm": 1.6, "pads_source": "p2 PCB layout",
+            "pads": [{"number": k, "at_mm": [y, -x], "hole_mm": list(JACK_HOLES[k][::-1])}
+                     for k, (x, y) in JACK.items()]}
+    parts = record(tmp_path, land)
+    pcb = board(tmp_path, footprint("J1", "Mine:JACK", jack(), props=PART),
+                footprint("J2", "Mine:JACK", jack(turned="2"), at=(80, 50), props=PART),
+                footprint("J3", "Mine:JACK", jack(turned="2", flip=True).replace('"F.', '"B.'),
+                          at=(110, 50), layer="B.Cu", props=PART))
+    k, judged, _, v = rcheck(pcb, stock, parts)
+    assert k == [("J2", "fp_hole_turned_vs_record", "error"),
+                 ("J3", "fp_hole_turned_vs_record", "error")]
+    assert judged == {"record": 3}
+
+
+def _cap(w, h=1.175, half=0.95, rot=0.0):
+    return pad("1", -half, 0, h, w, rot=rot) + pad("2", half, 0, h, w, rot=rot)
+
+
+def test_slot_turned_vs_lcsc_model(tmp_path, stock, monkeypatch):
+    """An imported jack: no stock name, no record, other pin numbers than
+    LCSC's. Its slots are judged by place against the model it came from."""
+    import easyeda
+    u = 1 / easyeda.UNIT_MM
+
+    def row(no, x, y, lx, ly):
+        """An EasyEDA pad row, its slot lx by ly mm."""
+        d, n = min(lx, ly), max(lx, ly)
+        ex, ey = ((n - d) / 2, 0) if lx > ly else (0, (n - d) / 2)
+        ends = " ".join(f"{v * u:.4f}" for v in (x - ex, y - ey, x + ex, y + ey))
+        return (f"PAD~OVAL~{x * u:.4f}~{y * u:.4f}~{(lx + 1) * u:.4f}~{(ly + 1) * u:.4f}~11~~{no}~"
+                f"{d / 2 * u:.4f}~~0~g{no}~{(n - d) * u:.4f}~{ends}~Y")
+    at = {"1": (0, 0, 1, 3), "2": (6, 0, 1, 2.5), "3": (3, 4.7, 2.5, 1)}
+    model = easyeda.parse({"lcsc": "C16214", "origin": [0, 0], "package": "DC-IN",
+                           "pads": [row(k, *v) for k, v in at.items()]})
+    assert [p.hole for p in model.pads] == [pytest.approx(v[2:], abs=1e-3) for v in at.values()]
+    monkeypatch.setattr(easyeda, "get", lambda *a, **k: model)
+
+    def jack(turned="", num=str, rot=0):
+        return "".join(
+            f'(pad "{num(k)}" thru_hole oval (at {x} {y} {rot}) (size {a + 1} {b + 1}) '
+            f'(drill oval {a} {b}) (layers "*.Cu" "*.Mask"))'
+            for k, (x, y, a, b) in ((k, (x, y, b, a) if k == turned else (x, y, a, b))
+                                    for k, (x, y, a, b) in at.items()))
+    c = {"LCSC": "C16214"}
+    pcb = board(tmp_path, footprint("J1", "aiee:DC-IN", jack(), props=c),
+                footprint("J2", "aiee:DC-IN", jack("3", "P{}".format), at=(70, 50), props=c),
+                footprint("J3", "aiee:DC-IN", jack("1", rot=90), at=(90, 50, 90), props=c),
+                footprint("J4", "aiee:DC-IN", jack("1")))     # no LCSC number
+    got = [x for x in g.check(pcb, stock=stock, rows=[])[0] if x["kind"] == "fp_slot_turned_vs_model"]
+    assert [(x["refs"], x["pad"], x["severity"]) for x in got] == [
+        (["J2"], "P3", "warning"), (["J3"], "1", "warning")]
+    # four legs on a square fit the model a quarter turn on as well: no way to tell
+    sq = [P_("1", 0, 0), P_("2", 5, 0), P_("3", 5, 5), P_("4", 0, 5)]
+    fp = g.FP("J9", "x:y", "top", (0, 0), "F.Cu", {}, pads=sq)
+    assert g._slots_turned_vs_model(fp, [P_(p.number, p.x, p.y, (3, 1)) for p in sq]) == []
+
+
+def P_(no, x, y, hole=(1, 3)):
+    return g.P(no, x, y, 4, 4, drill=1, hole=hole)
+
+
+def test_cap_pads_far_wider_than_the_chip(tmp_path, stock):
+    """An 0805 is 1.25 mm wide. KiCad's own land is 1.45 mm, 1.16 x."""
+    C, R = "Mine:C_0805_2012Metric", "Mine:R_0805_2012Metric"
+    x7r = {"Value": "4.7u 50V X7R"}
+    pcb = board(tmp_path, footprint("C1", C, _cap(1.45), props=x7r),
+                footprint("C2", C, _cap(2.2), at=(60, 50), props=x7r),
+                footprint("C3", C, _cap(1.875), at=(70, 50), props=x7r),  # 1.5 x: at it
+                footprint("C4", C, _cap(2.2, rot=90), at=(80, 50, 90), props=x7r),
+                footprint("C5", "Mine:CP_EIA-2012-12_Kemet-R", _cap(2.2), at=(90, 50),
+                          props={"Value": "10u 10V tantalum"}),
+                footprint("R1", R, _cap(2.2), at=(50, 60), props={"Value": "10k"}),
+                footprint("C6", "Mine:C_odd", _cap(2.2), at=(60, 60), props=x7r),
+                # one land for any chip from 0805 to 1210 (2.5 mm wide)
+                footprint("C7", "Mine:Pad_Generic_0805-1210", _cap(3.2), at=(70, 60), props=x7r))
+    v, _, _ = g.check(pcb, stock=stock, rows=[])
+    got = [x for x in v if x["kind"] == "fp_cap_pads_wide"]
+    assert [x["refs"] for x in got] == [["C2"], ["C4"]]
+    assert {x["severity"] for x in got} == {"warning"}
+    assert got[0]["pad_width_mm"] == 2.2 and got[0]["chip_width_mm"] == 1.25
+    assert "2.20 mm wide, 1.8 x the 1.25 mm" in got[0]["msg"] and "own limit" in got[0]["msg"]
+
+
 def _row():
     r = dict(ROW)
     r["_re"] = re.compile(r["match"], re.I)
