@@ -1645,7 +1645,8 @@ Written before anybody here had read a plot or a result of these boards:
   the same kinds had when predicted blind before. Nothing is changed in the engine on the way.
 
 **20 of the 34 numbers read were inside, 59 %.** The TPS54020's gain margin lies off the edge of its
-plot, so it is left out. The predictions are in commit 191c0ed8, older than the readings.
+plot, so it is left out. The predictions are in commit 191c0ed8 of
+PR 2567, older than the readings.
 
 | Kind | These five boards | Blind before: TI peak-current buck boards | Blind before: every case |
 |---|---|---|---|
