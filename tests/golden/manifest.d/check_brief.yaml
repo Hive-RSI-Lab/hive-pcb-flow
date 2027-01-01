@@ -61,6 +61,15 @@ mutants:
       the board file says 0.8 mm thick
     expect:
       kind: brief_fact_off
+  brief-wrong-finish:
+    board: blinky2
+    script: mutations/brief_wrong_finish.py
+    check: check_brief
+    defect: >-
+      MECHANICAL fault (copper unchanged): the brief asks for ENIG and the
+      board file's stackup orders lead-free tin
+    expect:
+      kind: brief_fact_off
   brief-corners-square:
     board: blinky2
     script: mutations/brief_corners_square.py

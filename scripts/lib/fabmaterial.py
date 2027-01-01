@@ -240,6 +240,16 @@ def board_stackup_facts(pcb: Path) -> dict:
     return facts
 
 
+# board_init writes HASL on every board and KiCad keeps it, so on the board it
+# is no decision: the finish chosen in quote.json stands. Anything else is one.
+UNDECIDED_FINISHES = ("", "HASL", "HAL SNPB", "NONE", "NOT SPECIFIED")
+
+
+def finish_decided(name: str | None) -> bool:
+    """Whether a board file's copper_finish is a choice somebody made."""
+    return str(name or "").strip().upper() not in UNDECIDED_FINISHES
+
+
 def board_materials(pcb: Path) -> list[str]:
     """Dielectric material names in a .kicad_pcb's (stackup) block, in
     order. [] when the board has no stackup block."""

@@ -1073,7 +1073,10 @@ the board has fewer of a named part or a channel than asked (`brief_part_count`,
 the channel parts in `reference/brief_counts.yaml`), when the outline, layer count,
 thickness (0.1 mm slack) or corner radius (0.3 mm) is not what section 5 allows
 (`brief_fact_off`; a size that opens a line with the board's layers or corner radius
-is the board's, also without the word board), when the silk by an input promises volts outside the input range the
+is the board's, also without the word board), when the copper weight, finish or
+laminate in the board file's stackup isn't the one section 5 asks for (`brief_fact_off`
+too; a plain HASL counts as not chosen yet, as in `order_submit`, and is listed), when
+the silk by an input promises volts outside the input range the
 brief gives (`brief_volts_label`: "15-30V IN" on a 15 to 20 V input), and when the notes give a count of bottom
 parts or of open connections that the board doesn't have (`notes_count_off`). Two
 temperatures for one trip point are a warning (`notes_two_values`). Only a

@@ -1190,3 +1190,155 @@ def test_a_bare_range_by_the_input_connector(tmp_path):
 def test_hidden_text_is_no_label(tmp_path):
     hid = ink("15-30V IN").replace("(effects", "(hide yes) (effects")
     assert kinds(make(tmp_path, f"# R\n\n{TAKES}\n", extra=hid)) == []
+
+
+# ------------------------------------------- copper, finish, material (L69)
+
+def stack(cu=0.035, finish="ENIG", material="FR4", back=None, inner=()):
+    """A (stackup) block: two copper layers, or more with `inner`."""
+    def copper(name, t):
+        return f'(layer "{name}" (type "copper")' + (
+            "" if t is None else f" (thickness {t})") + ")\n"
+    coppers = [("F.Cu", cu), *((f"In{i}.Cu", t) for i, t in enumerate(inner, 1)),
+               ("B.Cu", cu if back is None else back)]
+    out = copper(*coppers[0])
+    for i, c in enumerate(coppers[1:], 1):
+        out += (f'(layer "dielectric {i}" (type "core") (thickness 1.51) '
+                f'(material "{material}"))\n') + copper(*c)
+    return "(stackup\n" + out + (
+        f'(copper_finish "{finish}")\n' if finish else "") + ")\n"
+
+
+def fab(tmp_path, line, **k):
+    """Section 5 holding `line`, on a board built as `stack(**k)`."""
+    return five(tmp_path, line, extra=stack(**k))
+
+
+WRONG = {"outer copper": {"cu": 0.0175}, "finish": {"finish": "HAL lead-free"},
+         "material": {"material": "CEM-1"}}
+
+
+@pytest.mark.parametrize("fact", WRONG)
+def test_a_board_file_that_orders_another_board(tmp_path, fact):
+    """layout-test list 4: three planted faults in the stackup block. The board
+    would have come back in half-ounce copper, in tin, or on CEM-1."""
+    line = ASKED.replace("corners rounded at 4 mm radius, ", "")
+    good = fab(tmp_path, line)
+    assert good["violations"] == []
+    assert good["checked"][0]["facts"] == {
+        "layers": 2, "thickness": 1.6, "outline": (90, 60),
+        "outer copper": [1.0, 1.0], "finish": "ENIG", "material": ["FR4"]}
+    p = fab(tmp_path, line, **WRONG[fact])
+    assert kinds(p) == ["brief_fact_off"] and facts(p) == [fact]
+    assert p["violations"][0]["severity"] == "error"
+
+
+@pytest.mark.parametrize("line, want", [
+    ("- Stackup: 2 layers, 1.6 mm FR-4, HASL, 1 oz.",
+     ["outer copper", "material", "finish"]),
+    ("- 2 layers, 1.6 mm FR-4, HASL lead-free, green.", ["material", "finish"]),
+    ("- Copper: 1 oz (35 um).", ["outer copper"]),
+    ("- Copper weight: 1 oz outer, 0.5 oz inner.", ["outer copper"]),
+    ("- 35 \u00b5m copper.", ["outer copper"]),
+    ("- Surface finish: lead-free HASL.", ["finish"]),
+    ("- HASL or OSP.", ["finish"]),
+    ("- Material: FR-4, Tg 155.", ["material"]),
+    ("- Lead-free HASL and 1 oz copper.", ["outer copper", "finish"]),
+    ("| Item | Value |\n|---|---|\n| Copper weight | 1 oz |\n| Surface finish | HASL |",
+     ["outer copper", "finish"]),
+])
+def test_ways_to_ask_for_copper_finish_and_material(tmp_path, line, want):
+    p = fab(tmp_path, line, cu=0.07, finish="ENIG", material="RO4350B")
+    assert sorted(facts(p)) == sorted(want)
+    assert fab(tmp_path, line, finish="HAL lead-free")["violations"] == []
+
+
+@pytest.mark.parametrize("line", [
+    "- Copper weight: 1 oz or 2 oz, decided at P2.",
+    "- ASSUMED: 1 oz, HASL, FR-4.",
+    "- 2 layers, 1.6 mm FR-4, HASL, 1 oz (open question 7).",
+    "- 1 oz copper if the thermals allow it.",
+    "- 1 oz = 35 um is only 2.4 skin depths.",
+    "- At least 1 oz copper.",
+    "- The adapter is 1.6 mm FR-4, HASL, 1 oz.",
+    "- Heater:\n  - FR-4, 1 oz, HASL.",
+    "- HASL on the connector tabs.",
+    "- 25 um copper in the vias.",
+    "- Not FR-4, HASL.",
+])
+def test_copper_finish_and_material_in_doubt_fail_nothing(tmp_path, line):
+    p = fab(tmp_path, line, cu=0.07, finish="ENIG", material="RO4350B")
+    assert p["violations"] == []
+
+
+def test_the_boards_own_value_elsewhere_in_the_brief_goes_to_the_reviewer(tmp_path):
+    """Two real briefs: one asks for HASL and amends it to ENIG on the next
+    line, one leaves 1 oz or 2 oz open and settles it further down."""
+    for line, k in (
+            ("- 2 layers, HASL lead-free.\n\n*(Amended B: ENIG. See decisions.md 14.)*", {}),
+            ("- 1 oz copper.\n\n## 7. Assembly\n\n- 2 oz copper, since P9.", {"cu": 0.07})):
+        p = fab(tmp_path, line, **k)
+        assert p["violations"] == []
+        assert any("elsewhere" in s for s in p["not_judged"]), p["not_judged"]
+
+
+def test_inner_copper_has_its_own_weight(tmp_path):
+    line = "- Copper: 1 oz outer / 0.5 oz inner."
+    # JLC writes its half ounce as 0.0152 mm
+    for half in (0.0175, 0.0152):
+        assert fab(tmp_path, line, inner=(half, half))["violations"] == []
+    p = fab(tmp_path, line, inner=(0.0152, 0.035))
+    assert facts(p) == ["inner copper"] and "In2.Cu" in p["violations"][0]["msg"]
+    assert facts(fab(tmp_path, "- 1 oz copper on all layers.", inner=(0.0152, 0.0152))
+                 ) == ["inner copper"]
+    # a bare "1 oz" is the outside: fabs put half an ounce inside by default
+    assert fab(tmp_path, "- 1 oz copper.", inner=(0.0152, 0.0152))["violations"] == []
+
+
+def test_one_outer_side_off_is_enough(tmp_path):
+    p = fab(tmp_path, "- 1 oz copper.", back=0.07)
+    assert facts(p) == ["outer copper"] and "B.Cu" in p["violations"][0]["msg"]
+
+
+def test_lead_in_the_tin(tmp_path):
+    line = "- HASL lead-free."
+    p = fab(tmp_path, line, finish="HASL")      # which one, it doesn't say
+    assert p["violations"] == []
+    assert any("lead" in s and "HASL" in s for s in p["not_judged"])
+
+
+@pytest.mark.parametrize("finish", ["HASL", "HAL SnPb"])
+def test_a_finish_nobody_chose_is_listed(tmp_path, finish):
+    """board_init writes HASL on every board; order_submit then takes the finish
+    from quote.json, so the word in the board file orders nothing."""
+    p = fab(tmp_path, "- 1.6 mm FR4, 1 oz copper, ENIG.", finish=finish)
+    assert p["violations"] == []
+    assert any("quote.json" in s and finish in s for s in p["not_judged"])
+
+
+def test_a_board_file_that_says_nothing_is_listed(tmp_path):
+    line = "- 1.6 mm FR4, 1 oz copper, ENIG."
+    p = five(tmp_path, line)
+    assert p["violations"] == []
+    assert sum("no stackup" in s for s in p["not_judged"]) == 1
+    p = fab(tmp_path, line, cu=None, finish="None", material="Panasonic X")
+    assert p["violations"] == []
+    for what in ("outer copper", "finish", "material"):
+        assert any(what in s and "board file" in s for s in p["not_judged"]), what
+
+
+def test_copper_and_finish_outside_section_5_are_listed(tmp_path):
+    brief = "# R\n\n## 5. Board\n\n- Small.\n\n## 7. Assembly\n\n- 2 oz copper, OSP.\n"
+    p = make(tmp_path, brief, extra=stack())
+    assert p["violations"] == []
+    assert sum("outside section 5" in s for s in p["not_judged"]) == 2
+    good = make(tmp_path, brief, extra=stack(cu=0.07, finish="OSP"))
+    assert not any("outside section 5" in s for s in good.get("not_judged", []))
+
+
+def test_aluminium_parts_are_no_laminate(tmp_path):
+    p = fab(tmp_path, "- No aluminium electrolytics near the edge.\n"
+                      "- The case is aluminium.")
+    assert not any("material" in s for s in p.get("not_judged", []))
+    p = fab(tmp_path, "- Material: aluminium.")
+    assert facts(p) == ["material"]
