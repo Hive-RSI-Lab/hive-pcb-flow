@@ -31,7 +31,8 @@ The errors get all of that before the warnings, and the boxes come after:
      own tracks may move anywhere; another net's only when they lie wholly in
      the box. Pour, power, paired, matched, rule-sized, declared, kept and
      locked copper stays, and so does a net with track that joins no pads: a
-     loop, a stub, a test via. A moved net keeps the width most of
+     loop, a test via (a dead branch route_cleanup would take off holds no
+     net). A moved net keeps the width most of
      it has, and its via size.
   2. Route them together, once from the net alone and once from every long net
      with a pad in the box at the same time: cleared one by one, the first
@@ -215,18 +216,34 @@ def returns(staged: Path, cons) -> Counter:
                        2 if v.get("severity") == "error" else 1))
 
 
-def spare_mm(bg, net: str) -> float:
+def spare_on(pcb: Path, bg):
+    """`spare_mm` of this board's nets. A dead branch that ends in a via with
+    a nub of track inside its pad isn't counted: only a router leaves one."""
+    from route_cleanup import dead_branches
+    dead = dead_branches(pcb, bg)
+    return lambda net: spare_mm(bg, net, dead)
+
+
+def spare_mm(bg, net: str, dead=None) -> float:
     """Track that joins no pads: a dead end, or a loop. Moving the net would
     lose it, and neither KiCad nor the score would object. inf for a via the
     net doesn't need: one that joins no two layers (a test point), or a
-    second one next to another."""
+    second one next to another. `dead`: route_cleanup.DeadBranches to leave
+    out."""
     tracks, vias = bg.tracks_of(net=net), bg.vias_of(net=net)
+    spent = frozenset()
+    if dead:
+        tracks = [dataclasses.replace(t, shape=LineString(dead.cut[t.uuid]))
+                  if t.uuid in dead.cut else t
+                  for t in tracks if t.uuid not in dead.gone]
+        vias = [v for v in vias if v.uuid not in dead.gone]
+        spent = dead.spent
     pads = [(p.layers, p.poly) for p in bg.pads_of(net=net)]
     for i, v in enumerate(vias):
         on = {t.layer for t in tracks if t.poly.intersects(v.poly)}
         for layers, poly in pads:
             on |= set(layers) if poly.intersects(v.poly) else set()
-        if len(on & set(v.layers)) < 2 or any(
+        if (len(on & set(v.layers)) < 2 and v.uuid not in spent) or any(
                 w.poly.intersects(v.poly) for w in vias[:i]):
             return math.inf
     spots = [(t.layer, c, t.width / 2 + .001) for t in tracks
@@ -747,7 +764,8 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first, tmp,
     bg, q, now = start
     amps = None
     # read once: a search never adds any
-    spare = {n for n in q if n not in free and spare_mm(bg, n) > SPARE_MM}
+    spare_of = spare_on(staged, bg)
+    spare = {n for n in q if n not in free and spare_of(n) > SPARE_MM}
     from part_repair import layer_names, starved_pads  # as route_improve
     backup = tmp / "backup.kicad_pcb"
     # for each reroute in facts["cleared"]: the board before it, the net, the
@@ -828,10 +846,11 @@ def _clear(cli, staged, cons, facts: dict, read, start: tuple, first, tmp,
                     bg2, q2, after = read(swept)
             reason = why_not(net, now, after)
             # a project may ignore KiCad's dangling checks
-            if reason is None and (ends := sorted(
-                    n for n in t["grades"] if spare_mm(bg2, n)
-                    > max(SPARE_MM, spare_mm(bg, n)))):
-                reason = STUB + ", ".join(ends)
+            if reason is None:
+                was, is_ = spare_on(backup, bg), spare_on(staged, bg2)
+                if ends := sorted(n for n in t["grades"]
+                                  if is_(n) > max(SPARE_MM, was(n))):
+                    reason = STUB + ", ".join(ends)
             held.update(p[:3] for p in starved_pads(
                 now["drc"], after["drc"], layer_names(bg2)) if p[2])
             if reason is None and way[2]:

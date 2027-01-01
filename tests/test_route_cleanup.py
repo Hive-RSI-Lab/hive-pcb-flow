@@ -147,6 +147,185 @@ def test_via_with_single_track_and_no_fill_removed():
     assert gone_s == ["s1"]  # the stub follows once its via is gone
 
 
+# A dead branch as the router left it on the half-bridge's /input/AUX_RON: a
+# tail off the route, a via, and 0.05 mm of B.Cu track inside the via's pad.
+NUB_PADS = [PD((0, 0), half=0.2), PD((6, 0), half=0.2)]
+NUB_SEGS = [S("route1", (0, 0), (3, 0), width=0.15),
+            S("route2", (3, 0), (6, 0), width=0.15),
+            S("tail", (3, 0), (3, 1.5), width=0.15),
+            S("bend", (3, 1.5), (3.15, 1.65), width=0.15)]
+NUB = S("nub", (3.15, 1.65), (3.15, 1.70), layer="B.Cu", width=0.15)
+NUB_VIA = V("v1", (3.15, 1.65), size=0.45, drill=0.2)
+
+
+def test_a_dead_branch_behind_a_nub_in_a_via_goes_whole():
+    """KiCad counts the nub as joined at both ends and the via as joined on
+    two layers, so nothing there ever hung free."""
+    gone_s, gone_v = rcl.find_dangling(NUB_SEGS + [NUB], [NUB_VIA], NUB_PADS,
+                                       EMPTY)
+    assert sorted(gone_s) == ["bend", "nub", "tail"] and gone_v == ["v1"]
+    # cut in two inside the pad it is still one nub
+    two = [S("nub1", NUB.a, (3.15, 1.67), layer="B.Cu", width=0.15),
+           S("nub2", (3.15, 1.67), NUB.b, layer="B.Cu", width=0.15)]
+    gone_s, gone_v = rcl.find_dangling(NUB_SEGS + two, [NUB_VIA], NUB_PADS,
+                                       EMPTY)
+    assert sorted(gone_s) == ["bend", "nub1", "nub2", "tail"]
+    assert gone_v == ["v1"]
+
+
+@pytest.mark.parametrize("change", [
+    "goes on", "locked nub", "locked via", "pad", "fill", "via", "arc",
+    "other layer too", "only the via joins them", "met by its width"])
+def test_a_via_with_a_nub_that_does_something_stays(change):
+    segs, vias, pads = NUB_SEGS + [NUB], [NUB_VIA], list(NUB_PADS)
+    fill, arcs = EMPTY, ()
+    at = NUB_VIA.at
+    if change == "goes on":         # the nub is the start of a real track
+        pads += [PD((6, 3), layers=("B.Cu",), half=0.2)]
+        segs = segs + [S("on", NUB.b, (6, 3), layer="B.Cu", width=0.15)]
+    elif change == "locked nub":
+        segs = NUB_SEGS + [S("", NUB.a, NUB.b, layer="B.Cu", width=0.15)]
+    elif change == "locked via":
+        vias = [V("", at, size=0.45, drill=0.2)]
+    elif change == "pad":
+        pads += [PD(at, layers=("B.Cu",), half=0.3)]
+    elif change == "fill":
+        def fill(net, layer):
+            return box(2, 1, 4, 3) if layer == "B.Cu" else Polygon()
+    elif change == "via":           # a second via beside it
+        vias = vias + [V("v2", (at[0] + 0.4, at[1]), size=0.45, drill=0.2)]
+        pads += [PD((at[0] + 0.4, at[1]), layers=("B.Cu",), half=0.1)]
+    elif change == "arc":
+        arcs = (("N", "B.Cu", LineString([at, (4, 2), (5, 2)]), 0.15),)
+        pads += [PD((5, 2), layers=("B.Cu",), half=0.2)]
+    elif change == "other layer too":   # a third layer carries on
+        vias = [V("v1", at, size=0.45, drill=0.2,
+                  layers=("F.Cu", "In1.Cu", "B.Cu"))]
+        segs = segs + [S("in", at, (6, 3), layer="In1.Cu", width=0.15)]
+        pads += [PD((6, 3), layers=("In1.Cu",), half=0.2)]
+    elif change == "only the via joins them":   # two tracks meet in its pad
+        segs = [S("a", (0, 0), (2.95, 1.65), width=0.1),
+                S("b", (6, 0), (3.35, 1.65), width=0.1), NUB]
+    elif change == "met by its width":  # a track touches the nub's round cap
+        nub = S("nub", at, (at[0], at[1] + 0.22), layer="B.Cu", width=0.4)
+        segs = NUB_SEGS + [nub, S("on", (3.15, 2.10), (6, 3), layer="B.Cu",
+                                  width=0.1)]
+        pads += [PD((6, 3), layers=("B.Cu",), half=0.2)]
+    assert rcl.find_dangling(segs, vias, pads, fill, arcs) == ([], [])
+
+
+def _branch(x, y, far=0):
+    """A via at (x, y) with a nub under it, and `far` mm of 0.1 mm staircase
+    pieces that lead to it from (x - far, y)."""
+    n = round(far / 0.1)
+    pts = [(round(x - far + 0.1 * i, 3), round(y + 0.1 * (i % 2), 3))
+           for i in range(n)] + [(x, y)]
+    return ([S(f"step{i}", a, b, width=0.15)
+             for i, (a, b) in enumerate(zip(pts, pts[1:]))]
+            + [S("nub", (x, y), (x, y + 0.05), layer="B.Cu", width=0.15)],
+            V("end", (x, y), size=0.45, drill=0.2))
+
+
+def test_a_dead_branch_is_cut_back_to_where_the_route_joins_it():
+    """AUX_RON: the route ran along the first 0.25 mm of the dead tail and
+    turned off on its body. Taken whole, the tail opened the net."""
+    nub, via = _branch(3, 1.5)
+    segs = [S("in", (0, 0), (3, 0), width=0.15),
+            S("tail", (3, 0), (3, 1.5), width=0.15),
+            S("out", (3.015, 0.25), (6, 0), width=0.15), *nub]
+    s, v, trims, left, joins = rcl.dead_ends(segs, [via], NUB_PADS, EMPTY)
+    assert (s, v, left, joins) == (["nub"], ["end"], [], [])
+    assert trims == {"tail": ((3, 0), (3.0, 0.25))}
+    kept = rcl.cut_back(segs, set(s), trims)
+    assert [(x.uuid, x.a, x.b) for x in kept] == [
+        ("in", (0, 0), (3, 0)), ("tail", (3, 0), (3.0, 0.25)),
+        ("out", (3.015, 0.25), (6, 0))]
+    assert rcl.dead_ends(kept, [], NUB_PADS, EMPTY) == ([], [], {}, [], [])
+
+
+def test_a_long_dead_branch_goes_to_its_start():
+    """The router's grid cuts a branch into 0.1 mm steps, one a round."""
+    steps, via = _branch(9, 3, far=6)
+    segs = [S("in", (0, 0), (3, 0), width=0.15),
+            S("out", (3, 0), (6, 0), width=0.15),
+            S("tail", (3, 0), (3, 3), width=0.15), *steps]
+    assert len(steps) > 50
+    s, v, trims, left, joins = rcl.dead_ends(segs, [via], NUB_PADS, EMPTY)
+    assert {x.uuid for x in segs} - set(s) == {"in", "out"}
+    assert (v, trims, left, joins) == (["end"], {}, [], [])
+
+
+WAY = [S("in", (0, 0), (3, 0), width=0.15),
+       S("out", (3, 0), (6, 0), width=0.15),
+       S("up", (3, 0), (3, 1.8), width=0.15),
+       S("bend", (3, 1.8), (3.1, 2), width=0.15)]
+
+
+def test_a_via_on_the_way_goes_with_the_branch():
+    """TAP_R: the branch went through a second via. With its B.Cu half gone,
+    two joined F.Cu tracks still met that via, so it stayed."""
+    nub, via = _branch(5, 2)
+    way = V("way", (3.1, 2), size=0.45, drill=0.2)
+    under = [S("under", (3.1, 2), (5, 2), layer="B.Cu", width=0.15),
+             S("nub", (5, 2), (5, 2.05), width=0.15)]
+    s, v, trims, left, joins = rcl.dead_ends(
+        WAY + under, [way, via], NUB_PADS, EMPTY)
+    assert sorted(s) == ["bend", "nub", "under", "up"]
+    assert sorted(v) == ["end", "way"] and (trims, left, joins) == ({}, [], [])
+    # a via that only ever had F.Cu tracks is a test point: it stays, also
+    # when a dead branch goes elsewhere on its net
+    nub, via = _branch(3, -1.5)
+    down = S("down", (3, 0), (3, -1.5), width=0.15)
+    assert rcl.dead_ends(WAY + [down, *nub], [way, via], NUB_PADS, EMPTY) == (
+        ["nub", "down"], ["end"], {}, [], [])
+
+
+@pytest.mark.parametrize("arc", [False, True])
+def test_a_via_the_branch_left_the_route_through_goes_with_a_join(arc):
+    """Two F.Cu tracks of the route meet only in the via's pad. The branch
+    under it is gone, so the via has one layer: a short track joins them."""
+    nub, via = _branch(3, 2)
+    way = V("way", (3, 0), size=0.45, drill=0.2)
+    segs = [S("in", (0, 0), (2.85, 0), width=0.1),
+            S("out", (3.15, 0), (6, 0), width=0.1),
+            S("under", (3, 0), (3, 2), layer="B.Cu", width=0.15),
+            S("nub", (3, 2), (3, 2.05), width=0.15)]
+    arcs = (("N", "F.Cu", LineString([(3, 0), (3, -1), (2, -1)]), 0.1),)
+    s, v, trims, left, joins = rcl.dead_ends(
+        segs, [way, via], NUB_PADS, EMPTY, arcs if arc else ())
+    assert (sorted(s), v, trims) == (["nub", "under"], ["end"], {})
+    if arc:                         # an arc would lose its joint: it stays
+        assert (left, joins) == ([], [])
+        return
+    assert left == ["way"]
+    assert [(j["start"], j["end"]) for j in joins] == [
+        ([2.85, 0.0], [3, 0]), ([3.15, 0.0], [3, 0])]
+
+
+def test_a_nub_that_reaches_a_part_pad_is_a_route():
+    """LOAD4 on the half-bridge: a track no longer than the via's pad is wide
+    takes the net on to a pad beside the via. The whole net went."""
+    _, via = _branch(3, 1.5)
+    step = S("step", (3, 1.5), (3.25, 1.5), layer="B.Cu", width=0.15)
+    segs = [S("in", (0, 0), (3, 1.5), width=0.15), step]
+    beside = PD((3.52, 1.5), layers=("B.Cu",), half=0.2)
+    none = ([], [], {}, [], [])
+    assert rcl.dead_ends(segs, [via], [NUB_PADS[0], beside], EMPTY) == none
+    v2 = V("v2", (3.52, 1.5), size=0.4, drill=0.2)
+    far = [S("far", (3.52, 1.5), (6, 0), width=0.15)]
+    assert rcl.dead_ends(segs + far, [via, v2], NUB_PADS, EMPTY) == none
+    bow = (("N", "B.Cu", LineString([(3.33, 1.5), (4, 2), (6, 0)]), 0.15),)
+    low = [NUB_PADS[0], PD((6, 0), layers=("B.Cu",), half=0.2)]
+    assert rcl.dead_ends(segs, [via], low, EMPTY, bow) == none
+
+    def fill(net, layer):
+        return box(3.31, 1, 5, 2) if layer == "B.Cu" else Polygon()
+    assert rcl.dead_ends(segs, [via], NUB_PADS[:1], fill) == none
+    # with nothing there it is a nub, though its end is outside the pad
+    s, v, *_ = rcl.dead_ends(segs, [via], NUB_PADS[:1], EMPTY)
+    assert sorted(s) == ["in", "step"] and v == ["end"]
+
+
 def test_via_met_on_one_layer_only_goes_with_a_join():
     """#1709 (/A1_3 on the polarity board): an escape via whose inner route
     was never made, met on F.Cu by the escape stub and by a later track that
@@ -211,6 +390,24 @@ def test_via_met_on_two_layers_or_held_stays():
         == ([], [])
     assert rcl.find_one_layer_vias(segs, [V("", (2, 0))], [], EMPTY) \
         == ([], [])
+
+
+@pytest.mark.parametrize("edge, joined", [(2.2, True), (2.4, False)])
+def test_a_via_whose_ring_meets_a_fill_is_joined(edge, joined):
+    """KiCad joins a via to a pour its ring overlaps, centre inside or not.
+    hc-power's SW_B: 0.6 mm vias sat 0.2 mm outside the switch node's pour and
+    were the way from it to a pin, and the sweep took the route for dead."""
+    segs = [S("t", (0, 0), (2, 0))]
+    via = V("v1", (2, 0))               # 0.6 mm, so its ring ends at 2.3
+    pads = [PD((0, 0))]
+
+    def fill(net, layer):
+        return box(edge, -1, 5, 1) if layer == "B.Cu" else None
+    gone = rcl.find_dangling(segs, [via], pads, fill)
+    assert gone == (([], []) if joined else (["t"], ["v1"]))
+    bend = [S("a", (0, 0), (2, 0), width=0.5), S("b", (2, 0), (2, 3), width=0.2)]
+    one = rcl.find_one_layer_vias(bend, [via], [], fill)[0]
+    assert one == ([] if joined else ["v1"])
 
 
 def test_via_in_same_net_fill_kept():
@@ -303,6 +500,20 @@ def test_spur_end_within_tol_of_the_track_copper_is_kept():
     assert rcl.find_dangling(near, [], pads, EMPTY)[0] == []
     far = base + [S("s3", (2, 0), (2, 0.27))]
     assert rcl.find_dangling(far, [], pads, EMPTY)[0] == ["s3"]
+
+
+def test_spur_end_exactly_at_the_reach_dangles():
+    """+5VA on the audio core: a 0.2 mm step of 0.2 mm track. Its far end is
+    exactly as far from the track before it as the two are wide, which is no
+    hit to KiCad; rounding in the last digit made it one here."""
+    pads = [PD((0, 0)), PD((130.8996, 160))]
+    segs = [S("s1", (0, 0), (130.8996, 163.184), width=0.2),
+            S("s2", (130.8996, 163.184), (131.0996, 163.184), width=0.2)]
+    for d in (0.0, -3e-7, 3e-7):
+        two = [segs[0], S("s2", segs[1].a, (131.0996 + d, 163.184),
+                          width=0.2),
+               S("s3", (130.8996, 160), (130.8996, 163.184), width=0.2)]
+        assert rcl.find_dangling(two, [], pads, EMPTY)[0] == ["s2"]
 
 
 def test_stacked_short_spurs_cascade():
@@ -1299,6 +1510,36 @@ def test_new_findings_are_counted_per_check_and_net():
     # where KiCad stops listing a check, which nets it names is chance
     cap = rcl.kc.PROBE_CAP_HINT
     assert rcl.new_findings(_drc(*[a] * cap), _drc(*[b] * cap)) == []
+
+
+def test_a_track_cut_back_is_held_when_kicad_objects(
+        tmp_path_factory, monkeypatch):
+    """A dead branch the route joins halfway: the plan cuts the track back.
+    When KiCad finds the net worse for it, the track keeps its shape."""
+    body = (_fp("R1", 10, 10, _pad("1", 0, 0, "VCC"))
+            + _fp("R2", 30, 10, _pad("1", 0, 0, "VCC"))
+            + _seg("in", (10, 10), (20, 10)) + _seg("tail", (20, 10), (20, 15))
+            + _seg("out", (20, 12), (30, 10)))
+    pcb = _pcb(tmp_path_factory, "cutback", body)
+    args = ["--pcb", str(pcb), "--dry-run", "--no-snap"]
+    smooth = rcl.run(args)[0]["ops"]        # the chamfer redraws both tracks
+    assert {o["op"] for o in smooth} == {"remove", "add_track"}
+    assert max(p[1] for o in smooth if "end" in o
+               for p in (o["start"], o["end"])) == 12
+    r, _ = rcl.run([*args, "--no-smooth"])
+    cut = [{"op": "set_point", "uuid": "tail", "which": "end",
+            "to": [20.0, 12.0]}]
+    assert r["ops"] == cut and r["dangling_cut_back"] == 1
+    items = {"tail": S("tail", (20, 10), (20, 15), net="VCC")}
+    hit = [NEW_HITS["loose end"]("VCC", (20, 12))]
+    found = rcl.new_findings(_drc(), _drc(*hit))
+    assert rcl.pieces_to_hold(found, cut, items, False) == {"tail"}
+    bg = geom.BoardGeom.from_file(pcb)
+    segs, vias = rcl.parse_items(pcb, bg.copper_layers)[:2]
+    plan = rcl.build_plan(bg, segs, vias, smooth=False, snap=False)
+    assert plan["op_layers"] == {"F.Cu"}
+    assert rcl.build_plan(bg, segs, vias, smooth=False, snap=False,
+                          hold={"tail"})["ops"] == []
 
 
 def test_pieces_to_hold_widens_from_near_to_the_whole_net():

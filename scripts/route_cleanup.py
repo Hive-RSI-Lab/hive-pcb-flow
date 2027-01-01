@@ -5,7 +5,7 @@ Runs AFTER route_auto / stitch_vias / plane_repair and BEFORE the drc_routed
 gate. Four ordered passes, each a pure analysis over the parsed board that
 emits route_edit ops:
 
-  1. DANGLING: iteratively (fixpoint, cap 20) remove track segments and vias
+  1. DANGLING: iteratively (fixpoint, cap 1000) remove track segments and vias
      with a free end - an endpoint touching NO other same-net item (segment,
      via, pad copper, or same-net zone fill on that layer). "Touches" is
      COPPER-BODY overlap, not centerline proximity (T6/V13 root cause: two
@@ -17,8 +17,12 @@ emits route_edit ops:
      track touching BOTH ends of a segment counts for the nearer end only,
      so a short jog or spur lying across a track is free (DRC flags it).
      A free end in same-net fill is a legal pour termination (kept); a via
-     is kept when it joins 2+ same-net items or sits in same-net fill on any
-     layer it spans. Our own graph analysis is the source of truth; DRC's
+     is kept when it joins 2+ same-net items or its copper meets same-net
+     fill on any layer it spans. A via with only a short track or two beside
+     it that reach nothing else is a dead end too, and goes with them. A
+     track whose far part is dead but whose body the route joins is cut back
+     to that joint (fact `dangling_cut_back`), and a via that only the dead
+     branch needed for its second layer goes with it. Our own graph analysis is the source of truth; DRC's
      track_dangling/via_dangling warnings are reported as a cross-check only.
   2. LOOPS: per net, graph of rounded endpoints (vias merge nodes across their
      spanned layers); cycles made ONLY of track segments lose their single
@@ -132,6 +136,7 @@ import tempfile
 from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import NamedTuple
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
@@ -153,7 +158,7 @@ PAD_VIA_KEEPOUT = 0.05  # mm: corners this close to a pad center/via stay
 SMOOTH_MIN_LEG = 3.0    # legs must be >= 3*width to chamfer
 SMOOTH_MAX_C = 1.0      # mm: chamfer cut ceiling
 SMOOTH_CLEAR = 0.2      # mm: clearance margin around the chamfer corridor
-DANGLING_CAP = 20       # fixpoint iteration caps
+DANGLING_CAP = 1000     # rounds: a dead branch goes one or two pieces a round
 LOOP_CAP = 10
 PULL_MM = 3.0           # mm: how far --dejog may move a run sideways: past
                         # that it is a new route, over other copper
@@ -372,6 +377,10 @@ def _seg_ends(seg: Seg, segs, vias, pads, fillfn, arcs, tol):
                 hit_a = True
             else:
                 hit_b = True
+        elif min(da, db) < reach and abs(max(da, db) - reach) < 1e-6:
+            # exactly the reach away is no hit to KiCad: the near end only
+            both = True
+            hit_a, hit_b = hit_a or da < db, hit_b or db < da
         else:
             hit_a = hit_a or da <= reach + tol
             hit_b = hit_b or db <= reach + tol
@@ -520,13 +529,14 @@ def _bridges(seg: Seg, segs, vias, pads, fillfn, arcs, tol) -> bool:
 
 
 def _via_keep(v: ViaItem, segs, pads, fillfn, tol, vias=()) -> bool:
-    """Keep a via if it sits in same-net fill on any spanned layer or joins
+    """Keep a via if its copper meets same-net fill on any spanned layer (its
+    ring is enough, as in KiCad; the centre need not be inside) or it joins
     2+ same-net items (tracks/pads/vias); otherwise it has a free end. Track
     contact is copper overlap (barrel + track half-width, T6/V13 fix). An
     HDI stack is several vias at one spot, each touching one track at most,
     so a via sharing a layer with this one counts as an item it joins."""
     for layer in v.layers:
-        if _fill_touches(fillfn, v.net, layer, v.at, tol):
+        if _fill_touches(fillfn, v.net, layer, v.at, v.size / 2.0 + tol):
             return True
     r = v.size / 2.0 + tol
     contacts = 0
@@ -568,7 +578,8 @@ def find_one_layer_vias(segs, vias, pads, fillfn, tol=TOL
     gone: list[str] = []
     ops: list[dict] = []
     for v in vias:
-        if not v.uuid or any(_fill_touches(fillfn, v.net, ly, v.at, tol)
+        if not v.uuid or any(_fill_touches(fillfn, v.net, ly, v.at,
+                                             v.size / 2.0 + tol)
                              for ly in v.layers):
             continue
         r = v.size / 2.0 + tol
@@ -601,6 +612,76 @@ def find_one_layer_vias(segs, vias, pads, fillfn, tol=TOL
             gone.append(v.uuid)
             ops += add
     return gone, ops
+
+
+def _with_nub(segs, vias) -> list[ViaItem]:
+    """The vias with a track of their net that meets their pad at both ends."""
+    top = max((v.size for v in vias), default=0.0) + 2 * TOL
+    short: dict = {}
+    for s in segs:
+        if math.dist(s.a, s.b) <= top + s.width:
+            short.setdefault(s.net, []).append(s)
+    return [v for v in vias if any(
+        s.layer in v.layers and _on_pad(s, v) for s in short.get(v.net, ()))]
+
+
+def _on_pad(s: Seg, v: ViaItem) -> bool:
+    """Both ends of the track touch the via's pad."""
+    return (max(math.dist(s.a, v.at), math.dist(s.b, v.at))
+            <= (v.size + s.width) / 2.0 + TOL)
+
+
+def _dead_end_nubs(v: ViaItem, segs, vias, pads, fillfn, arcs, tol
+                   ) -> list[Seg] | None:
+    """The nubs of a via a router left at the end of a dead branch, [] for
+    such a via without any, None for a via that is no such end.
+    A nub is a track that touches the via's pad with both ends and meets
+    nothing else on its layer, so it joins the via to nothing. KiCad counts
+    it as connected at both ends, and the via as joined on two layers, so
+    neither is ever reported and the branch behind them looks used. The via
+    is such an end when all its other tracks are on one layer and hold together
+    without it. Left alone: a via that meets a pad, a fill, an arc or another
+    via, and one that is locked or has a locked nub (no uuid)."""
+    r = v.size / 2.0
+    near = [s for s in segs if s.net == v.net and s.layer in v.layers
+            and _pt_seg_dist(v.at, s.a, s.b) <= r + s.width / 2.0 + tol]
+    nubs, rest = [], []
+    for ly in {s.layer for s in near}:
+        here = [s for s in near if s.layer == ly]
+        (nubs if all(_on_pad(s, v) for s in here) else rest).extend(here)
+    if (not v.uuid or any(not s.uuid for s in nubs)
+            or len({s.layer for s in rest}) > 1):
+        return None
+
+    def meets(layers, body, half) -> bool:
+        """A pad, a fill, an arc or another via of the net is there."""
+        for ly in layers:
+            fill = fillfn(v.net, ly)
+            if fill is not None and not fill.is_empty \
+                    and fill.distance(body) <= half:
+                return True
+        return (any(p.net == v.net and set(p.layers) & set(layers)
+                    and p.poly.distance(body) <= half for p in pads)
+                or any(o is not v and o.net == v.net
+                       and set(o.layers) & set(layers)
+                       and body.distance(Point(o.at)) <= half + o.size / 2.0
+                       for o in vias)
+                or any(net == v.net and ly in layers
+                       and line.distance(body) <= half + w / 2.0
+                       for net, ly, line, w in arcs))
+    if meets(v.layers, Point(v.at), r + tol):
+        return None
+    for n in nubs:          # it may reach past the pad and meet something
+        body, half = _body(n.a, n.b), n.width / 2.0 + tol
+        if meets((n.layer,), body, half) or any(
+                s.net == v.net and s.layer == n.layer and s not in nubs
+                and body.distance(_body(s.a, s.b)) <= half + s.width / 2.0
+                for s in segs):
+            return None
+    if rest and not all(_joined_inside(
+            rest, [i == 0 for i in range(len(rest))])):
+        return None
+    return nubs
 
 
 def _joined_inside(hits, inside) -> list[bool]:
@@ -637,8 +718,8 @@ def _nearest_on(p, a, b) -> tuple[float, float]:
 
 
 def find_dangling(segs, vias, pads, fillfn, arcs=(), tol=TOL,
-                  cap=DANGLING_CAP, trims: dict | None = None
-                  ) -> tuple[list[str], list[str]]:
+                  cap=DANGLING_CAP, trims: dict | None = None,
+                  nubs: bool = True) -> tuple[list[str], list[str]]:
     """Fixpoint removal of free-ended segments/vias. Returns uuid lists
     (segments, vias) in removal order. Items without a uuid are anchors only
     (they can never be removed).
@@ -646,15 +727,21 @@ def find_dangling(segs, vias, pads, fillfn, arcs=(), tol=TOL,
     With a `trims` dict, a free segment that other copper joins on its body
     (a T: `_trim_span`) is cut back to its last joint instead of removed;
     trims[uuid] = (a, b), its new start and end. Without one (the default)
-    every free segment goes whole, as before."""
+    every free segment goes whole, as before.
+
+    A via whose other side has only a nub of track inside its own pad goes
+    too (`_dead_end_nubs`), and then the dead branch that led to it;
+    nubs=False leaves those."""
     alive_s = list(segs)
     alive_v = list(vias)
     gone_s: list[str] = []
     gone_v: list[str] = []
+    nets = {x.net for x in [*alive_s, *alive_v]}    # changed last round
+    cleared: set[str] = set()       # lost a branch that ended at a nub
     for _ in range(cap):
         drop_s, cut = [], {}
         for s in alive_s:
-            if not s.uuid:
+            if not s.uuid or s.net not in nets:
                 continue
             hit_a, hit_b, both = _seg_ends(s, alive_s, alive_v, pads, fillfn,
                                            arcs, tol)
@@ -668,12 +755,29 @@ def find_dangling(segs, vias, pads, fillfn, arcs=(), tol=TOL,
             else:
                 cut[id(s)] = span
         drop_v = [v for v in alive_v
-                  if v.uuid and not _via_keep(v, alive_s, pads, fillfn, tol,
-                                              alive_v)]
+                  if v.uuid and v.net in nets and not _via_keep(
+                      v, alive_s, pads, fillfn, tol, alive_v)]
+        if not drop_s and not drop_v and not cut:
+            # nothing hangs free: look for dead ends that only seem joined
+            for v in _with_nub(alive_s, alive_v) if nubs else ():
+                ends = _dead_end_nubs(v, alive_s, alive_v, pads, fillfn,
+                                      arcs, tol)
+                drop_s += ends or []
+                drop_v += [v] if ends else []
+            # and for a via on the way, whose other layer went with a branch
+            for v in alive_v if not drop_v else ():
+                if v.net in cleared and _dead_end_nubs(
+                        v, alive_s, alive_v, pads, fillfn, arcs, tol) == []:
+                    if _dead_end_nubs(v, segs, vias, pads, fillfn, arcs,
+                                      tol) != []:       # a test point stays
+                        drop_v.append(v)
+            cleared |= {v.net for v in drop_v}
         if not drop_s and not drop_v and not cut:
             break
         ds = {id(x) for x in drop_s}
         dv = {id(x) for x in drop_v}
+        nets = {x.net for x in [*drop_s, *drop_v]} | {
+            s.net for s in alive_s if id(s) in cut}
         nxt = []
         for s in alive_s:
             if id(s) in ds:
@@ -691,6 +795,77 @@ def find_dangling(segs, vias, pads, fillfn, arcs=(), tol=TOL,
             for s in drop_s:
                 trims.pop(s.uuid, None)
     return gone_s, gone_v
+
+
+def cut_back(segs, gone, trims: dict) -> list[Seg]:
+    """`segs` without the uuids in `gone`, each in `trims` at its new ends."""
+    return [replace(s, a=tuple(trims[s.uuid][0]), b=tuple(trims[s.uuid][1]))
+            if s.uuid in trims else s for s in segs
+            if not s.uuid or s.uuid not in gone]
+
+
+def dead_ends(segs, vias, pads, fillfn, arcs=(), tol=TOL, nubs: bool = True
+              ) -> tuple[list[str], list[str], dict, list[str], list[dict]]:
+    """find_dangling with trims, and then the vias it leaves with tracks on
+    one layer only: where a dead branch left the real route through a via,
+    the via has no second layer to join once the branch is gone. A via that
+    was like that before (a test point) stays. Returns (segment uuids, via
+    uuids, trims, those one-layer vias, the add_track ops that keep what
+    each of them joined: `find_one_layer_vias`)."""
+    trims: dict = {}
+    gone_s, gone_v = find_dangling(segs, vias, pads, fillfn, arcs, tol,
+                                   trims=trims, nubs=nubs)
+    out_s, out_v = set(gone_s), set(gone_v)
+    nets = {s.net for s in segs if s.uuid in out_s or s.uuid in trims}
+    if not nets:
+        return gone_s, gone_v, trims, [], []
+    segs = [s for s in segs if s.net in nets]
+    vias = [v for v in vias if v.net in nets]
+    was = set(find_one_layer_vias(segs, vias, pads, fillfn, tol)[0])
+    # an arc is no joint to find_one_layer_vias, so a via on one stays
+    was |= {v.uuid for v in vias for net, ly, line, w in arcs
+            if net == v.net and ly in v.layers
+            and line.distance(Point(v.at)) <= (v.size + w) / 2.0 + tol}
+    left, joins = find_one_layer_vias(
+        cut_back(segs, out_s, trims),
+        [replace(v, uuid="") if v.uuid in was else v
+         for v in vias if v.uuid not in out_v], pads, fillfn, tol)
+    return gone_s, gone_v, trims, left, joins
+
+
+class DeadBranches(NamedTuple):
+    gone: frozenset = frozenset()    # uuids that lead nowhere
+    cut: dict = {}                   # uuid -> (a, b): the part in use
+    spent: frozenset = frozenset()   # vias that only the branch needed
+
+
+def dead_branches(pcb: Path, bg: geom.BoardGeom) -> DeadBranches:
+    """The copper that only leads to a via with a nub (`_dead_end_nubs`):
+    what dead_ends takes for that reason alone."""
+    segs, vias = parse_items(pcb, bg.copper_layers)[:2]
+    locked = {x.uuid for x in [*bg.tracks_of(), *bg.vias_of()] if x.locked}
+    nets = {v.net for v in _with_nub(segs, vias)}
+    segs = [replace(s, uuid="") if s.uuid in locked else s
+            for s in segs if s.net in nets]
+    vias = [replace(v, uuid="") if v.uuid in locked else v
+            for v in vias if v.net in nets]
+    pads = [PadItem(p.net, tuple(p.layers), p.center, p.poly)
+            for p in bg.pads_of() if p.net in nets]
+    arcs = tuple((t.net, t.layer, t.shape, t.width) for t in bg.tracks_of()
+                 if t.net in nets and len(t.shape.coords) > 2)
+    fills: dict = {}
+
+    def fillfn(net, layer):
+        if (net, layer) not in fills:
+            fills[net, layer] = bg.zone_fill(net, layer)
+        return fills[net, layer]
+    s1, v1, cut1, left1, _ = dead_ends(segs, vias, pads, fillfn, arcs)
+    s0, v0, cut0, left0, _ = dead_ends(segs, vias, pads, fillfn, arcs,
+                                       nubs=False)
+    return DeadBranches(
+        frozenset({*s1, *v1} - {*s0, *v0}),
+        {u: ab for u, ab in cut1.items() if u not in cut0},
+        frozenset(set(left1) - set(left0)))
 
 
 def trim_ops(segs, trims: dict) -> list[dict]:
@@ -2058,11 +2233,23 @@ def build_plan(bg: geom.BoardGeom, segs, vias, smooth: bool = True,
             cache[key] = bg.zone_fill(net, layer)
         return cache[key]
 
-    gone_s, gone_v = (find_dangling(segs, vias, pads, fillfn, arcs)
-                      if hygiene else ([], []))
+    def free(ss, vv):
+        """The dead ends of what is left go: -> (tracks, vias, what stays)."""
+        g_s, g_v, cut, one, add = dead_ends(ss, vv, pads, fillfn, arcs)
+        trims.update(cut)
+        joins.extend(add)
+        out = {*g_v, *one}
+        return g_s, [*g_v, *one], [
+            *cut_back(ss, set(g_s), cut),
+            *(Seg("", o["net"], o["layer"], o["width"], tuple(o["start"]),
+                  tuple(o["end"])) for o in add)], [
+            v for v in vv if not v.uuid or v.uuid not in out]
+
+    trims: dict = {}
+    joins: list[dict] = []
+    gone_s, gone_v, alive_s, alive_v = (
+        free(segs, vias) if hygiene else ([], [], segs, vias))
     dead = set(gone_s) | set(gone_v)
-    alive_s = [s for s in segs if s.uuid not in dead]
-    alive_v = [v for v in vias if v.uuid not in dead]
     skip = set(keep_nets)
     if discover:
         import check_diffpair  # noqa: PLC0415 - lazy
@@ -2090,11 +2277,7 @@ def build_plan(bg: geom.BoardGeom, segs, vias, smooth: bool = True,
     orphan_s: list[str] = []
     orphan_v: list[str] = []
     if loop_uuids:
-        orphan_s, orphan_v = find_dangling(alive_s, alive_v, pads, fillfn,
-                                           arcs)
-        dead |= set(orphan_s) | set(orphan_v)
-        alive_s = [s for s in alive_s if s.uuid not in dead]
-        alive_v = [v for v in alive_v if v.uuid not in dead]
+        orphan_s, orphan_v, alive_s, alive_v = free(alive_s, alive_v)
     snap_ops: list[dict] = []
     snaps: list[dict] = []
     left: list[dict] = []
@@ -2133,13 +2316,16 @@ def build_plan(bg: geom.BoardGeom, segs, vias, smooth: bool = True,
            + [{"op": "remove", "uuid": u} for u in gone_v]
            + [{"op": "remove", "uuid": u} for u in loop_uuids]
            + [{"op": "remove", "uuid": u} for u in orphan_s]
-           + [{"op": "remove", "uuid": u} for u in orphan_v]
-           + snap_ops + corner_ops)
+           + [{"op": "remove", "uuid": u} for u in orphan_v])
+    replaced = {o["uuid"] for o in [*ops, *snap_ops, *corner_ops]
+                if o["op"] == "remove"}
+    trims = {u: ab for u, ab in trims.items() if u not in replaced}
+    ops += trim_ops(segs, trims) + joins + snap_ops + corner_ops
     layer_of = {s.uuid: (s.layer,) for s in segs}
     layer_of.update({v.uuid: v.layers for v in vias})
     op_layers: set[str] = set()
     for op in ops:
-        if op["op"] == "remove":
+        if "uuid" in op:
             op_layers.update(layer_of.get(op["uuid"], ()))
         else:
             op_layers.add(op["layer"])
@@ -2147,6 +2333,7 @@ def build_plan(bg: geom.BoardGeom, segs, vias, smooth: bool = True,
         "ops": ops, "op_layers": op_layers,
         "dangling_segments": len(gone_s), "dangling_vias": len(gone_v),
         "dangling_removed": len(gone_s) + len(gone_v),
+        "dangling_cut_back": len(trims),
         "loops_broken": len(loop_uuids), "loop_bridge_vetoed": len(loop_vetoed),
         "loops_kept": dict(sorted(loops_kept.items())),
         "off_angle_snapped": len(snaps), "snaps": snaps,
@@ -2282,12 +2469,12 @@ def new_findings(before: dict, after: dict) -> list[dict]:
 
 def pieces_to_hold(found: list[dict], ops: list[dict], items: dict,
                    whole: bool) -> set[str]:
-    """uuids of the pieces `ops` took out that the findings point at: those
-    of a finding's nets within PUT_BACK_MM of it, else all of its nets, else
+    """uuids of the pieces `ops` took out or cut back that the findings point
+    at: those of a finding's nets within PUT_BACK_MM of it, else all of its nets, else
     any net's beside it. whole=True (the near ones did not settle it) takes
     all of its nets and everything beside it. items: uuid -> Seg | ViaItem."""
     gone = [items[o["uuid"]] for o in ops
-            if o["op"] == "remove" and o["uuid"] in items]
+            if o["op"] in ("remove", "set_point") and o["uuid"] in items]
     out: set[str] = set()
     for v in found:
         spots = [Point(it["pos"]) for it in v.get("items") or []
@@ -2453,6 +2640,7 @@ def run(argv: list[str] | None = None):
     def facts(plan):
         return {k: plan[k] for k in (
             "dangling_removed", "dangling_segments", "dangling_vias",
+            "dangling_cut_back",
             "loops_broken", "loop_bridge_vetoed", "loops_kept",
             "orphaned_after_loops",
             "off_angle_snapped", "snaps", "off_angle_left", "jogs_merged",
