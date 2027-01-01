@@ -75,6 +75,9 @@ def test_a_narrow_neck_and_a_narrow_notch_are_found_where_they_are():
     (v,) = _cutouts(_less(wide.union(box(13, 14, 21, 14.6))))
     assert v["width_mm"] == pytest.approx(0.6, abs=0.05)
     assert 14 < v["pos"][0] < 20
+    # an L of 0.8 mm legs: its corner is wider than its legs (ble-env-node)
+    (v,) = _cutouts(_less(box(10, 10, 18, 10.8).union(box(17.2, 10, 18, 20))))
+    assert v["width_mm"] == pytest.approx(0.8, abs=0.02)
     (v,) = _cutouts(_less(box(35, 10, 41, 10.5)))
     assert v["width_mm"] == pytest.approx(0.5, abs=0.05)
     assert 35 < v["pos"][0] < 40
@@ -113,10 +116,13 @@ def test_a_hole_that_runs_into_a_slot_is_an_error_whatever_its_net():
     assert "dfm_hole_to_slot" in dfm_check.DFM_FAMILIES["drill"]
 
 
-def test_a_hole_beside_a_slot_is_held_to_the_pad_hole_figure():
-    (v,) = _hits([_hole(113.55)], [_slot(112.1, 112.7)])      # 0.2 mm
+def test_a_hole_beside_a_slot_is_an_error_then_a_warning_then_quiet():
+    (v,) = _hits([_hole(113.47)], [_slot(112.1, 112.7)])      # 0.12 mm
+    assert v["severity"] == "error"
+    (v,) = _hits([_hole(113.65)], [_slot(112.1, 112.7)])      # 0.3 mm
+    assert v["severity"] == "warning"
     assert v["min_mm"] == R2["abs_min_hole_to_hole_mm"]
-    assert v["distance_mm"] == pytest.approx(0.2, abs=0.005)
+    assert v["distance_mm"] == pytest.approx(0.3, abs=0.005)
     assert _hits([_hole(113.85)], [_slot(112.1, 112.7)]) == []  # 0.5 mm
 
 
@@ -137,6 +143,21 @@ def test_what_other_checks_judge_is_left_out():
     assert _hits(*near, spans={(113.3, 10.0): {}}) == []
     assert _hits(*near, cast=[(113.3, 10.0, 0.3)]) == []
     assert _hits([_hole(1), _hole(1.35)]) == []        # round and round
+
+
+def test_a_part_that_draws_a_hole_on_its_own_slot_only_warns():
+    # LumenPnP's J7: one pad number with a 1.2 mm hole and a 3 x 1 mm slot
+    pad = SimpleNamespace(ref="J7", number="2", poly=Point(112.4, 10).buffer(2))
+    bg = SimpleNamespace(vias_of=lambda **k: [], pads_of=lambda layer: [pad])
+    (v,) = _hits([_hole(112.4, d=1.2)], [_slot(111.4, 113.4)], bg=bg)
+    assert (v["severity"], v["refs"]) == ("warning", ["J7"])
+    # two pads of one part that run into each other stay an error
+    other = SimpleNamespace(ref="J7", number="3", poly=Point(113.9, 10).buffer(.3))
+    small = SimpleNamespace(ref="J7", number="2", poly=Point(112.4, 10).buffer(1))
+    bg = SimpleNamespace(vias_of=lambda **k: [],
+                         pads_of=lambda layer: [small, other])
+    (v,) = _hits([_hole(113.9, d=1.2)], [_slot(111.4, 113.4)], bg=bg)
+    assert (v["severity"], v["refs"]) == ("error", ["J7"])
 
 
 # --------------------------------------------- whole boards, through run()

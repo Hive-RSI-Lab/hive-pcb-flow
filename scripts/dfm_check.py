@@ -1276,36 +1276,44 @@ def check_slots(fab, rules, vios: list) -> None:
 CUTOUT_NECK_WIDTHS = 1.0
 
 
+def _unreached(void, w: float) -> list:
+    """The parts of a cut-out area that a round cutter w wide can't enter
+    (the whole area when it fits nowhere), corner chips left out."""
+    r = w / 2.0 - GEOM_TOL_MM
+    cut = void.buffer(-r)
+    if cut.is_empty:
+        return [void]
+    reached = cut.buffer(r)
+    left = void.difference(reached.buffer(GEOM_TOL_MM))
+    return [p for p in getattr(left, "geoms", [left])
+            if not p.is_empty and p.geom_type == "Polygon"
+            and max(Point(c).distance(reached)
+                    for c in p.exterior.segmentize(w / 4).coords)
+            >= CUTOUT_NECK_WIDTHS * w]
+
+
 def _narrow_cutouts(outline, lo: float) -> list:
     """[(piece, width, (x, y), whole)]: what the fab mills out of the board
     (the cutouts inside the outline and the notches in its edge) and a cutter
-    lo wide can't enter. `whole`: the cutout is too narrow all over."""
-    r = lo / 2.0 - GEOM_TOL_MM
-    rings = [Polygon(ring) for ring in outline.interiors]
+    lo wide can't enter. The width is the piece's narrowest. `whole`: the
+    cutout is too narrow all over."""
     solid = Polygon(outline.exterior)
     x0, y0, x1, y1 = solid.bounds
     around = box(x0 - 2 * lo, y0 - 2 * lo, x1 + 2 * lo, y1 + 2 * lo)
     out = []
-    for void, hole in [(v, True) for v in rings] + [
-            (around.difference(solid), False)]:
-        cut = void.buffer(-r)
-        if cut.is_empty:
-            circle = shapely.maximum_inscribed_circle(void, 1e-4)
-            out.append((void, 2.0 * circle.length, circle.coords[0], True))
-            continue
-        reached = cut.buffer(r)
-        left = void.difference(reached.buffer(GEOM_TOL_MM))
-        for piece in getattr(left, "geoms", [left]):
-            if piece.is_empty or piece.geom_type != "Polygon":
-                continue
-            far = max(Point(c).distance(reached)
-                      for c in piece.exterior.segmentize(lo / 4).coords)
-            if far < CUTOUT_NECK_WIDTHS * lo:
-                continue
-            circle = shapely.maximum_inscribed_circle(piece, 1e-4)
-            width = 2.0 * circle.length
+    for void in [*(Polygon(ring) for ring in outline.interiors),
+                 around.difference(solid)]:
+        for piece in _unreached(void, lo):
+            at = shapely.maximum_inscribed_circle(piece, 1e-3).coords[0]
+            fits, width = 2.5 * GEOM_TOL_MM, lo
+            while width - fits > 1e-3:
+                mid = (fits + width) / 2.0
+                if any(p.intersects(piece) for p in _unreached(void, mid)):
+                    width = mid
+                else:
+                    fits = mid
             if _below(width, lo):
-                out.append((piece, width, circle.coords[0], False))
+                out.append((piece, width, at, piece is void))
     return out
 
 
@@ -1344,10 +1352,15 @@ def check_hole_to_slot(fab, rules, vios: list, cast=(), bg=None,
     whatever their nets (layout-test L70). JLC (blog, 'Common PCB Design
     Issues & Recommendations', read 2026-12-31): 'Overlapping drills and
     slots can cause production issues. Recommendation: Ensure that drills do
-    not overlap with slots'. Apart, they are held to the pad hole-to-hole
-    figure: a slot is made 'by drill tools'. check_holes judges round hole
-    against round hole; KiCad's hole_to_hole rule skips slots."""
+    not overlap with slots'. JLC gives no gap from a hole to a slot, only
+    between holes, and a slot is made 'by drill tools': under its smallest
+    gap (via to via) is an error, under the pad hole one a warning. So is
+    one pad drawn with two holes: 'if both of them are in the drill layer, we
+    will use the bigger one'. check_holes judges round hole against round
+    hole; KiCad's DRC says nothing of a hole in a slot on one net."""
     lo = _floors(rules, "min_hole_to_hole_mm")[0]
+    hard = _floors(rules, "min_via_hole_to_hole_mm")[0]
+    hard = lo if hard is None else hard
     slots = getattr(fab, "slots", None) or []
     if lo is None or not slots:
         return
@@ -1379,15 +1392,25 @@ def check_hole_to_slot(fab, rules, vios: list, cast=(), bg=None,
         # pins are 0.44 mm apart, so only an overlap counts
         if not _below(d, lo) or not (into or "slot" in (wa, wb)):
             continue
-        refs = sorted({pad.ref for c in (ca, cb) for pad in
-                       [_pad_at(bg, *c, "F") or _pad_at(bg, *c, "B")]
-                       if pad is not None}) if bg is not None else []
+        pads = [(_pad_at(bg, *c, "F") or _pad_at(bg, *c, "B"))
+                if bg is not None else None for c in (ca, cb)]
+        refs = sorted({pad.ref for pad in pads if pad is not None})
+        one_pad = (into and None not in pads and "via hole" not in (wa, wb)
+                   and len({(pad.ref, pad.number) for pad in pads}) == 1)
+        if one_pad:
+            why = ("overlap: the fab drills the bigger one, so draw only the "
+                   "one you want")
+        elif into:
+            why = ("run into each other: the drill breaks out into the other "
+                   "hole; move one of them")
+        else:
+            why = (f"are {d:.4f} mm apart, below the {lo} mm JLC asks between "
+                   "pad holes; move one of them")
         of = f" of {', '.join(refs)}" if refs else ""
-        gap = ("run into each other: the drill breaks out into the other hole"
-               if into else f"are {d:.4f} mm apart, below JLC minimum {lo} mm")
         vios.append(checklib.violation(
-            CHECK, "error", ca, None, None, refs,
-            f"{wa} ({sa}) and {wb} ({sb}){of} {gap}; move one of them", SOURCE,
+            CHECK, "error" if _below(d, hard) and not one_pad else "warning",
+            ca, None, None, refs,
+            f"{wa} ({sa}) and {wb} ({sb}){of} {why}", SOURCE,
             kind="dfm_hole_to_slot", distance_mm=checklib.rnd(d), min_mm=lo,
             other=[checklib.rnd(cb[0]), checklib.rnd(cb[1])]))
 
