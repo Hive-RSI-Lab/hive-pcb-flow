@@ -233,7 +233,7 @@ sys.path.insert(0, str(SCRIPTS / "lib"))
 
 import yaml  # noqa: E402
 import shapely  # noqa: E402
-from shapely.geometry import Point  # noqa: E402
+from shapely.geometry import Point, Polygon, box  # noqa: E402
 from shapely.ops import nearest_points, unary_union  # noqa: E402
 from shapely.strtree import STRtree  # noqa: E402
 
@@ -1268,6 +1268,128 @@ def check_slots(fab, rules, vios: list) -> None:
                        "pos": [checklib.rnd(t[2].x), checklib.rnd(t[2].y)]}
                       for t in short]
         vios.append(v)
+
+
+# A round cutter leaves a chip in every sharp inner corner; a cutout's neck or
+# a notch is only judged when it runs this many slot widths or more past what
+# the cutter reaches.
+CUTOUT_NECK_WIDTHS = 1.0
+
+
+def _narrow_cutouts(outline, lo: float) -> list:
+    """[(piece, width, (x, y), whole)]: what the fab mills out of the board
+    (the cutouts inside the outline and the notches in its edge) and a cutter
+    lo wide can't enter. `whole`: the cutout is too narrow all over."""
+    r = lo / 2.0 - GEOM_TOL_MM
+    rings = [Polygon(ring) for ring in outline.interiors]
+    solid = Polygon(outline.exterior)
+    x0, y0, x1, y1 = solid.bounds
+    around = box(x0 - 2 * lo, y0 - 2 * lo, x1 + 2 * lo, y1 + 2 * lo)
+    out = []
+    for void, hole in [(v, True) for v in rings] + [
+            (around.difference(solid), False)]:
+        cut = void.buffer(-r)
+        if cut.is_empty:
+            circle = shapely.maximum_inscribed_circle(void, 1e-4)
+            out.append((void, 2.0 * circle.length, circle.coords[0], True))
+            continue
+        reached = cut.buffer(r)
+        left = void.difference(reached.buffer(GEOM_TOL_MM))
+        for piece in getattr(left, "geoms", [left]):
+            if piece.is_empty or piece.geom_type != "Polygon":
+                continue
+            far = max(Point(c).distance(reached)
+                      for c in piece.exterior.segmentize(lo / 4).coords)
+            if far < CUTOUT_NECK_WIDTHS * lo:
+                continue
+            circle = shapely.maximum_inscribed_circle(piece, 1e-4)
+            width = 2.0 * circle.length
+            if _below(width, lo):
+                out.append((piece, width, circle.coords[0], False))
+    return out
+
+
+def check_cutouts(fab, rules, vios: list) -> None:
+    """Cutouts drawn on Edge.Cuts (layout-test L70), JLC's capabilities page
+    (read 2026-12-31): 'The minimum Non-Plated Slot Width is 1.0mm, please
+    draw the slot outline in the mechanical layer', 'Non-plated slot is made
+    by CNC'. A round cutout is a non-plated hole ('Min. Non-plated holes
+    0.50mm'), held to that figure. check_slots judges the slots in the drill
+    files."""
+    lo_slot = rules.get("min_npth_slot_width_mm")
+    lo_hole = rules.get("min_npth_diameter_mm")
+    if lo_slot is None or fab.outline.is_empty:
+        return
+    for piece, w, at, whole in _narrow_cutouts(fab.outline, lo_slot):
+        lo, what = lo_slot, "cutout" if whole else "notch or neck of a cutout"
+        # how much of its circumscribed circle a round hole fills: all of it
+        if whole and piece.area > 0.95 * math.pi * (
+                shapely.minimum_bounding_radius(piece) ** 2):
+            if lo_hole is None or not _below(w, lo_hole):
+                continue
+            lo, what = lo_hole, "round cutout"
+        pos = (checklib.rnd(at[0]), checklib.rnd(at[1]))
+        x0, y0, x1, y1 = piece.bounds
+        vios.append(checklib.violation(
+            CHECK, "error", pos, "Edge.Cuts", None, [],
+            f"{what} {w:.4f} mm wide on Edge.Cuts, below JLC minimum {lo} mm "
+            f"for a milled slot (it spans {x1 - x0:.2f} x {y1 - y0:.2f} mm): "
+            f"widen it to {lo} mm", SOURCE, kind="dfm_cutout_width",
+            width_mm=checklib.rnd(w), min_mm=lo))
+
+
+def check_hole_to_slot(fab, rules, vios: list, cast=(), bg=None,
+                       spans=None) -> None:
+    """A round hole that runs into a slot, or two slots into each other,
+    whatever their nets (layout-test L70). JLC (blog, 'Common PCB Design
+    Issues & Recommendations', read 2026-12-31): 'Overlapping drills and
+    slots can cause production issues. Recommendation: Ensure that drills do
+    not overlap with slots'. Apart, they are held to the pad hole-to-hole
+    figure: a slot is made 'by drill tools'. check_holes judges round hole
+    against round hole; KiCad's hole_to_hole rule skips slots."""
+    lo = _floors(rules, "min_hole_to_hole_mm")[0]
+    slots = getattr(fab, "slots", None) or []
+    if lo is None or not slots:
+        return
+    is_via = _via_matcher(bg)
+    items = []                      # (poly, centre, what, size)
+    for h in fab.holes:
+        if spans and (round(h.x, 3), round(h.y, 3)) in spans:
+            continue
+        items.append((Point(h.x, h.y).buffer(h.diameter / 2.0, quad_segs=16),
+                      (h.x, h.y), "via hole" if is_via and is_via(h) else "hole",
+                      f"{h.diameter:.2f} mm"))
+    first = len(items)
+    for sl in slots:
+        c, run_mm = sl.line.centroid, sl.line.length
+        round_hole = run_mm < 0.01
+        items.append((sl.poly, (c.x, c.y), "hole" if round_hole else "slot",
+                      f"{sl.diameter:.2f} mm" if round_hole else
+                      f"{run_mm + sl.diameter:.2f} x {sl.diameter:.2f} mm"))
+    for i, j in _pairs_within([it[0] for it in items], lo):
+        if max(i, j) < first:
+            continue
+        i, j = min(i, j), max(i, j)
+        (pa, ca, wa, sa), (pb, cb, wb, sb) = items[i], items[j]
+        if _castellated_at(cast, *ca) or _castellated_at(cast, *cb):
+            continue
+        d = pa.distance(pb)
+        into = d < GEOM_TOL_MM
+        # two round holes, one written as a route: a stock USB-C socket's
+        # pins are 0.44 mm apart, so only an overlap counts
+        if not _below(d, lo) or not (into or "slot" in (wa, wb)):
+            continue
+        refs = sorted({pad.ref for c in (ca, cb) for pad in
+                       [_pad_at(bg, *c, "F") or _pad_at(bg, *c, "B")]
+                       if pad is not None}) if bg is not None else []
+        of = f" of {', '.join(refs)}" if refs else ""
+        gap = ("run into each other: the drill breaks out into the other hole"
+               if into else f"are {d:.4f} mm apart, below JLC minimum {lo} mm")
+        vios.append(checklib.violation(
+            CHECK, "error", ca, None, None, refs,
+            f"{wa} ({sa}) and {wb} ({sb}){of} {gap}; move one of them", SOURCE,
+            kind="dfm_hole_to_slot", distance_mm=checklib.rnd(d), min_mm=lo,
+            other=[checklib.rnd(cb[0]), checklib.rnd(cb[1])]))
 
 
 def _via_holes(bg) -> list[tuple[float, float, float]]:
@@ -2569,7 +2691,7 @@ DFM_FAMILIES = {
     "zone_fill": ("dfm_stale_zone_fill",),
     "drill": ("dfm_hole_size", "dfm_hole_to_hole", "dfm_annular_ring",
               "dfm_hole_to_inner_copper", "dfm_hole_to_track",
-              "dfm_slot_size"),
+              "dfm_slot_size", "dfm_cutout_width", "dfm_hole_to_slot"),
     "hole_to_edge": ("dfm_hole_to_edge",),
     "silk": ("dfm_silk_width", "dfm_silk_over_pad", "dfm_mask_dam",
              "dfm_pad_tented", "dfm_pad_covered"),
@@ -2749,6 +2871,8 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
             check_annular_ring(fab, rules, vios, cast, bg=bg, spans=hdi_stack)
             check_via_sizes(rules, vios, bg)
             check_slots(fab, rules, vios)
+            check_cutouts(fab, rules, vios)
+            check_hole_to_slot(fab, rules, vios, cast, bg=bg, spans=hdi_stack)
         if "teardrop" not in skip:
             facts["teardrop"] = check_teardrops(pcb, caps, vios)
         if "tombstone" not in skip:

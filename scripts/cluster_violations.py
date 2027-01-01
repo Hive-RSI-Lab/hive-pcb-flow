@@ -174,6 +174,9 @@ FIXER_HINTS = {
     "dfm_annular_ring": "router",
     "dfm_hole_to_track": "router", "dfm_via_hole_to_track": "router",
     "dfm_slot_size": "library",
+    "dfm_hole_to_slot": "router",
+    # the edge is drawn at placement (or sits in a footprint, like a slot)
+    "dfm_cutout_width": "placement",
     "dfm_silk_width": "silk", "dfm_silk_over_pad": "silk",
     "dfm_mask_dam": "silk",
     "dfm_missing_layer": "fab", "dfm_no_drill": "fab",
