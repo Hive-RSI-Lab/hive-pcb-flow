@@ -655,17 +655,26 @@ def _pad_track(scene: Scene, pad, at, via_d: float, net: str,
     w = round(max(min_track, min(min(pad.size), MAX_TRACK_W)), 3)
     start = (round(pad.center[0], 3), round(pad.center[1], 3))
     need = None
+
+    def _bends_ok(width: float, path: list[tuple]) -> bool:
+        # track_ok's flat ends leave out the round end of the track, which
+        # at a bend lies in the open, not inside the pad or the via
+        r = width / 2.0 + scene.clearance
+        return all(scene.copper_ok(Point(p).buffer(r, quad_segs=_QS), net,
+                                   layers=[pad.layers[0]])
+                   for p in path[1:-1])
+
     for path in _stub_paths(start, tuple(at)):
         legs = list(zip(path, path[1:]))
         if not all(scene.track_ok(a, b, w, net, pad.layers[0])
-                   for a, b in legs):
+                   for a, b in legs) or not _bends_ok(w, path):
             continue
         rule = round(necklib.rule_width(width_rules or {}, net,
                                         LineString(path), w), 4)
-        if rule > w and not all(
+        if rule > w and not (all(
                 scene.track_ok(a, b, rule, net, pad.layers[0],
                                wide=rule > min(*pad.size, via_d))
-                for a, b in legs):
+                for a, b in legs) and _bends_ok(rule, path)):
             need = min(need or rule, rule)
             continue
         return [{"op": "add_track", "start": list(a), "end": list(b),
