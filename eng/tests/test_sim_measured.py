@@ -141,3 +141,81 @@ def test_the_misses_an_input_explains_come_with_its_warning(cid, name):
         "temps": [25], **c["spec"], "tolerance": {"analysis": None}}),
         workers=2)
     assert any(w.startswith(f"{name} not given") for w in r["warnings"])
+
+
+GOT = measured.beyond(list(CASES.values()))
+
+
+@pytest.mark.parametrize("kind", GOT)
+def test_a_pass_with_its_margin_is_wrong_one_time_in_ten_at_most(kind):
+    """A kind that fails here needs a larger margin in margins.yaml or
+    `rely: false` there, in MEASURED.md and in the report's text."""
+    d = GOT[kind]
+    assert d["blind"]["n"] and d["now"]["n"], "no case left to count"
+    if d["rule"]["rely"]:
+        assert not measured.too_often(d), d
+    else:
+        assert d["rule"]["why"]
+
+
+def test_every_number_a_report_judges_is_counted():
+    """A new row of a judged kind must land in a kind of margins.yaml."""
+    judged = {"step_dv", "loop_pm", "ripple", "v_clamp", "v_esd_peak",
+              "v_plug", "i_inrush"}
+    assert judged <= set(RULES)
+    for c in CASES.values():
+        for r in c["rows"]:
+            k = measured.margin_kind(c, r)
+            assert (k in GOT) if r["kind"] in judged else k is None, \
+                (c["id"], r["key"], k)
+
+
+def _clamps(*reals):
+    """Surge clamps, each predicted at 10 V and measured at a real value."""
+    return [{"id": f"x{n}", "block": "protect", "spec": {}, "rows": [
+        {"key": "v", "kind": "v_clamp", "metric": "surge_vline_max",
+         "blind": 10.0, "meas": v, "err": (10.0 - v) / v}]}
+        for n, v in enumerate(reals)]
+
+
+def test_a_kind_that_passes_too_often_trips_the_count(monkeypatch, capsys):
+    ok = _clamps(*[11.0] * 9, 11.6)
+    d = measured.beyond(ok)["surge_clamp"]
+    assert (d["blind"]["k"], d["now"]["k"], d["blind"]["n"]) == (1, 1, 10)
+    assert not measured.too_often(d)
+    bad = _clamps(*[11.0] * 8, 11.6, 12.0)
+    d = measured.beyond(bad)["surge_clamp"]
+    assert d["blind"]["bad"] == 2 and measured.too_often(d)
+    monkeypatch.setattr(measured, "load_cases", lambda: bad)
+    assert measured.main(["margins"]) == 1
+    assert "surge_clamp: more than 1 in 10" in capsys.readouterr().out
+
+
+def test_worse_is_the_side_that_hurts():
+    high, low = {"worse": "high"}, {"worse": "low", "deg": 45}
+    assert measured.worse_by(high, 2.0, 3.0) == pytest.approx(0.5)
+    assert measured.worse_by(high, 2.0, 1.0) == pytest.approx(-0.5)
+    assert measured.worse_by(low, 60, 50) == 10
+    # a dip where none was predicted is beyond any margin
+    assert measured.worse_by(high, 0.0, 0.1) > 1e9
+
+
+def test_few_boards_say_little():
+    # 0 of n: 1 - 0.05 ** (1 / n)
+    assert measured.at_most(0, 5) == pytest.approx(0.4507, abs=1e-3)
+    assert measured.at_most(0, 29) < 0.1 < measured.at_most(0, 28)
+    assert measured.at_most(3, 3) == 1.0
+
+
+def test_the_page_and_the_code_keep_the_same_margins():
+    from eng.sim.blocks import regulator
+    page = measured.TABLE.read_text("utf-8")
+    shown = page.split(measured.MARK[0])[1].split(measured.MARK[1])[0]
+    assert shown.strip() == measured.margins_markdown(GOT).strip(), \
+        "run `python -m eng.sim.measured margins --write`"
+    rule = {k: d["rule"] for k, d in GOT.items()}
+    assert regulator.BOOST_STEP == 1 + rule["boost_step"]["margin"]
+    assert regulator.WANT_BUCK_PM == 45 + rule["buck_pm"]["deg"]
+    dampers = (measured.HERE.parents[1] / "scripts" / "lib"
+               / "dampers.py").read_text("utf-8")
+    assert f"\nMARGIN = {1 + rule['plug']['margin']:g}\n" in dampers

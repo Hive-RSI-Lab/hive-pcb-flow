@@ -13,12 +13,17 @@ scores them.
     compare(cases)            one row per number: blind, now, measured, errors
     typical(rows, col)        median and worst |error| per kind of number
     markdown(rows)            the table in MEASURED.md
+    beyond(cases)             per kind of margins.yaml, the real values worse
+                              than the prediction plus its margin
 
     python -m eng.sim.measured predict ID...     print predictions
     python -m eng.sim.measured freeze ID...      write them as `blind` (once)
     python -m eng.sim.measured accept ID...      write today's error as `err`
                                                  (--worse: even if larger)
     python -m eng.sim.measured table [--write]   rerun everything, make table
+    python -m eng.sim.measured margins [--write] how often the real circuit was
+                                                 worse than prediction plus
+                                                 margin (margins.yaml)
 
 A case file:
 
@@ -47,6 +52,8 @@ A case file:
                                    can be read (+-)
             err                    the error the engine is held to (`accept`)
             cause                  why it missed, when it did
+    sheet                          optional: a second blind prediction by row
+                                   key, with the loop the data sheet draws
 """
 from __future__ import annotations
 
@@ -61,6 +68,11 @@ import yaml
 HERE = Path(__file__).resolve().parent
 CASES = HERE / "cases"
 TABLE = HERE / "MEASURED.md"
+MARGINS = HERE / "margins.yaml"
+# the most real values that may lie beyond prediction plus margin before a
+# kind's margin is too small to rely on
+BEYOND_MAX = 0.10
+MARK = ("<!-- margins -->", "<!-- /margins -->")
 
 
 def _num(x):
@@ -224,6 +236,126 @@ def causes(cases: list[dict]) -> str:
     return "\n".join(L) + "\n"
 
 
+def margin_kind(case: dict, row: dict) -> str | None:
+    """Which kind of margins.yaml a row is, by what the designer knew; None
+    for a kind no report judges (a loop's crossover, a rise time, ...)."""
+    spec = {**(case.get("spec") or {}), **(row.get("with") or {})}
+    top, kind = spec.get("topology"), row["kind"]
+    if kind == "step_dv":
+        if top == "ldo":
+            return "ldo_step"
+        if spec.get("rc") and spec.get("cc") and top in ("buck", "boost"):
+            return "buck_step_sheet" if spec.get("loop_src") else f"{top}_step"
+        # the block has no such loop, or only one a report never uses
+        other = top != "buck" or spec.get("control") or spec.get("dcap2")
+        return "other_step" if other else "buck_step_guess"
+    if kind == "loop_pm":
+        return f"{top}_pm"
+    if kind == "v_clamp":
+        return "esd_30ns" if row["metric"] == "esd_vline_30" else "surge_clamp"
+    if kind == "v_plug":
+        return "plug" if spec.get("c_nom") else "plug_fixed"
+    if kind == "i_inrush":
+        if top:
+            return f"{top}_inrush"
+        boost = any(r.get("boost") for r in spec.get("rails") or [])
+        return "boost_inrush" if boost else "switch_inrush"
+    return {"ripple": "ripple", "v_esd_peak": "esd_peak"}.get(kind)
+
+
+def _today(row: dict, rules: dict):
+    """Today's prediction, out of the error the case records for it."""
+    if row.get("err") is None:
+        return None
+    return row["meas"] + row["err"] * (
+        abs(row["meas"]) if rules[row["kind"]]["how"] == "rel" else 1)
+
+
+def worse_by(rule: dict, sim_v: float, meas: float) -> float:
+    """How much worse the real value is than the prediction: a fraction of
+    it, or degrees for a rule with `deg`. Negative: the real one is better."""
+    d = (meas - sim_v) * (1 if rule["worse"] == "high" else -1)
+    return d if "deg" in rule else d / abs(sim_v) if sim_v else math.inf
+
+
+def at_most(k: int, n: int, sure: float = 0.95) -> float:
+    """The largest true share that still gives k or fewer of n with a chance
+    of 1 - sure (Clopper and Pearson 1934, one side)."""
+    if k >= n:
+        return 1.0
+    lo, hi = 0.0, 1.0
+    for _ in range(50):
+        p = (lo + hi) / 2
+        seen = sum(math.comb(n, i) * p**i * (1 - p)**(n - i)
+                   for i in range(k + 1))
+        lo, hi = (p, hi) if seen > 1 - sure else (lo, p)
+    return hi
+
+
+def beyond(cases: list[dict], margins: dict | None = None) -> dict:
+    """{kind: {"rule", "blind", "now"}}, the last two each {"n", "k" (beyond
+    prediction plus margin), "boards", "bad" (boards with one beyond), "worst"
+    (worse_by, case, key), "over" (the cases' numbers beyond)}."""
+    margins = margins or yaml.safe_load(MARGINS.read_text("utf-8"))
+    rules, got = allowed(), {k: {"blind": [], "now": []} for k in margins}
+    for c in cases:
+        sheet = _num(c.get("sheet") or {})
+        for r in c["rows"]:
+            kind = margin_kind(c, r)
+            if kind is None or r.get("meas") is None:
+                continue
+            # what was predicted blind for a chip whose loop its sheet draws
+            # had the bench's own loop; the sheet's stands under `sheet`
+            drawn = kind == "buck_step_sheet"
+            preds = [("now", kind, _today(r, rules)),
+                     ("blind", "buck_step_guess" if drawn else kind,
+                      r.get("blind"))]
+            if drawn:
+                preds.append(("blind", kind, sheet.get(r["key"])))
+            for col, k, v in preds:
+                if v is not None:
+                    got[k][col].append((worse_by(margins[k], v, r["meas"]),
+                                        c["id"], r["key"]))
+    out = {}
+    for k, rule in margins.items():
+        keep = (rule["deg"] if "deg" in rule else rule["margin"]) or 0
+        out[k] = {"rule": rule}
+        for col, v in got[k].items():
+            over = [x for x in v if x[0] > keep]
+            out[k][col] = {"n": len(v), "k": len(over), "over": over,
+                           "boards": len({x[1] for x in v}),
+                           "bad": len({x[1] for x in over}),
+                           "worst": max(v, default=None)}
+    return out
+
+
+def too_often(d: dict) -> bool:
+    """More than BEYOND_MAX of a kind's numbers beyond, blind or today."""
+    return any(d[c]["k"] > BEYOND_MAX * d[c]["n"] for c in ("blind", "now"))
+
+
+def margins_markdown(got: dict) -> str:
+    L = ["| kind of number | margin | blind: beyond it | worst | with today's "
+         "engine | boards with one beyond, blind | could still be | a pass |",
+         "|---|---|---|---|---|---|---|---|"]
+    for d in got.values():
+        r, b, n = d["rule"], d["blind"], d["now"]
+        deg = "deg" in r
+        room = r["deg"] if deg else r["margin"]
+
+        def say(x):
+            return (f"{x:.0f} deg" if deg else f"{100 * x:.0f} %"
+                    if x < math.inf else "none was predicted")
+        keep = "none" if room is None else say(room)
+        w = "" if not b["worst"] else say(b["worst"][0])
+        L.append(f"| {r['what']} | {keep} | {b['k']} of {b['n']} | {w} | "
+                 f"{n['k']} of {n['n']} | {b['bad']} of {b['boards']} | "
+                 f"{100 * at_most(b['bad'], b['boards']):.0f} % | "
+                 + ("holds" if r["rely"] else
+                    f"not to be relied on: {r['why']}") + " |")
+    return "\n".join(L) + "\n"
+
+
 def _write(cid: str, field: str, values: dict) -> None:
     """Set one field of each row, in place, leaving the file's comments."""
     out, key, cols = [], None, {}
@@ -281,7 +413,8 @@ def accept(cid: str, worse: bool = False) -> dict:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", choices=("predict", "freeze", "accept", "table"))
+    ap.add_argument("cmd", choices=("predict", "freeze", "accept", "table",
+                                    "margins"))
     ap.add_argument("ids", nargs="*")
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--worse", action="store_true",
@@ -297,6 +430,21 @@ def main(argv=None) -> int:
             head = old.split("<!-- table -->")[0]
             TABLE.write_text(head + "<!-- table -->\n" + text, "utf-8")
         return 0
+    if a.cmd == "margins":
+        got = beyond(load_cases())
+        text = margins_markdown(got)
+        print(text)
+        for k, d in got.items():
+            if d["rule"]["rely"] and too_often(d):
+                print(f"{k}: more than 1 in 10 beyond its margin: "
+                      + ", ".join(sorted({f"{c} {key} {x:+.2f}" for col in (
+                          "blind", "now") for x, c, key in d[col]["over"]})))
+        if a.write:
+            head, rest = TABLE.read_text("utf-8").split(MARK[0])
+            TABLE.write_text(head + MARK[0] + "\n" + text + MARK[1]
+                             + rest.split(MARK[1])[1], "utf-8")
+        return int(any(d["rule"]["rely"] and too_often(d)
+                       for d in got.values()))
     for cid in a.ids:
         got = (freeze(cid) if a.cmd == "freeze" else accept(cid, a.worse)
                if a.cmd == "accept" else predict(load_case(cid)))

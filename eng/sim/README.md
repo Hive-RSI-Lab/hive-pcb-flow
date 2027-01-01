@@ -68,6 +68,9 @@ corner that set it, not a veto. Every default a block fills in is listed in
 **How far off it is:** [MEASURED.md](MEASURED.md) compares it with
 published, measured circuits and says how much margin to keep. The cases are
 in `cases/`; `measured.py` runs them.
+`python -m eng.sim.measured margins` counts how often a real circuit was worse
+than the prediction plus that margin; a kind over 1 in 10 needs a larger margin
+or `rely: false` in [margins.yaml](margins.yaml).
 
 Tests: `eng/tests/test_sim_*.py` run on a fake solver, and on ngspice where
 the library is found (`ENG_NGSPICE_LIB`).

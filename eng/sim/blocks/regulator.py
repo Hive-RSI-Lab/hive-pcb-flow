@@ -149,6 +149,10 @@ _OWN_LOOP = ("the bench designed this compensation (rc and cc not given), so "
 _SHEET_LOOP = ("the loop is the one the chip's data sheet draws, and no "
                "measured loop has checked that it can be read this way: "
                "measure the loop")
+_OWN_STEP = ("the bench designed this compensation (rc and cc not given): on "
+             "five measured bucks run this way the real step was worse than "
+             "the model's on 6 of 12 numbers, up to 2.6 times it. Measure "
+             "the step")
 # the control mode the switcher model has
 PEAK = "peak current"
 # and the one it has for the chips below: gain from the feedback pin to the
@@ -783,6 +787,9 @@ def bench(p: dict) -> dict:
         if top != "ldo" and own_loop and b["measure"] == "loop_pm_deg":
             # neither a finding nor a pass
             b["report"] = b["no_pass"] = _OWN_LOOP
+        elif top != "ldo" and own_loop and b["measure"] in ("step_dip",
+                                                            "step_ovs"):
+            b["no_pass"] = _OWN_STEP
         elif p.get("loop_src") and b["measure"] == "loop_pm_deg":
             b["report"] = b["no_pass"] = _SHEET_LOOP
         elif p.get("esr_unknown") and b["measure"] in _ESR_SETS:
