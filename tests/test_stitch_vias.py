@@ -1183,3 +1183,24 @@ def test_board_hole_to_hole_rule_is_edge_to_edge(tmp_path):
     assert sc.hole_ok(10.81, 10)
     (tmp_path / "h2h.kicad_dru").unlink()
     assert stitch_vias.board_hole_to_hole(pcb) == 0.25
+
+
+@pytest.mark.parametrize("marks, want", [
+    (("(filling yes) (capping yes)",) * 2, True),     # every via: follow it
+    (("(filling yes) (capping yes)", ""), False),     # only some: leave it
+    (("", ""), False)])
+def test_new_vias_are_filled_when_every_via_on_the_board_is(
+        tmp_path, marks, want):
+    """hw-lab PR 513: 1,005 of the VNA's vias were marked filled + capped and
+    the 23 new ones were not, so the fab would have left those open."""
+    body = _fp("C1", 10, 10, _pad("1", 0, 0, "GND"))
+    body += _zone(1, "GND", "F.Cu", 1, 1, 29, 29)
+    body += _zone(1, "GND", "B.Cu", 1, 1, 29, 29)
+    for x, mark in zip((22, 26), marks):
+        body += (f'  (via (at {x} 25) (size 0.6) (drill 0.3)'
+                 f' (layers "F.Cu" "B.Cu") {mark} (net "GND"))\n')
+    pcb = _board(tmp_path, "fillmarks", body)
+    payload, _ = stitch_vias.run(
+        ["--pcb", str(pcb), "--dry-run", "--refs", "C1"])
+    assert payload["vias_filled"] is want
+    assert [v.get("filled", False) for v in _vias(payload)] == [want]
