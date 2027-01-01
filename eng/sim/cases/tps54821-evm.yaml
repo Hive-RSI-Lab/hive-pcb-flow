@@ -1,0 +1,166 @@
+id: tps54821-evm
+block: regulator
+title: "TPS54821 buck, 12 V to 3.3 V, 8 A"
+doc: "TI SLVU479A, TPS54821EVM-049"
+url: https://www.ti.com/lit/pdf/slvu479
+schematic: "p14 Fig 4-1, parts p15"
+plot: "p7 Fig 2-5 (load step), Fig 2-6 (loop), p8 Fig 2-7 (ripple), p9 Fig 2-9 (start-up)"
+qualifies: >-
+  Vendor evaluation-module guide whose test-results chapter shows this board
+  on the bench (oscilloscope and loop-analyzer plots); full schematic and
+  parts list in the same guide.
+group: hold
+# the other prediction, made blind at the same time: with the 470 pF feed-forward
+# capacitor C11, which the schematic draws and the parts list counts as none
+with_cff:
+  cff: 470e-12
+  rser: 51.1
+  rtop: 10.0e3
+  fc: 144520.0
+  pm: 53.325
+  gm: null
+  dip: 0.11006
+  ovs: 0.11034
+  ripple: 0.0073256
+spec:
+  topology: buck
+  mpn: TPS54821
+  vin: 12
+  vout: 3.329
+  iout: 8
+  vref: 0.6
+  rtop: 10.051e3
+  rbot: 2.21e3
+  l: 3.3e-6
+  dcr: 0.0137
+  cout: 57.395e-6
+  fsw: 479.38e3
+  gm: 1.3e-3
+  ro_ea: 3.08e6
+  rc: 4.64e3
+  cc: 3.9e-9
+  chf: 39.0e-12
+  ri: 0.04762
+  ilim: 14.5
+  tss: 5.7391e-3
+  cin: 9.0725e-6
+  esr: 2.0e-3
+notes:
+  - >-
+    cout is the fitted ceramics by a maker's curves
+    (reference/mlcc_dcbias.yaml), typical, 25 C: 2 x 47 uF 10 V X5R 1210 at
+    3.3 V, 0.769 left by the DC bias and 0.794 of that at 10 mVrms. The guide
+    names no maker; Samsung CL32A476MPJNNN, the same size, value and rating,
+    stands in, as in tps54360-evm and tps54620-evm.
+  - >-
+    esr: no document states it. 2 ceramics at 4 mOhm each, in parallel, the
+    repo's value for a ceramic over 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC).
+  - >-
+    Error amplifier (gain 4000), COMP to switch current (21 A/V), current
+    limit and soft start are the data sheet's typical values (TPS54821,
+    ti.com, read 2027-01-01); fsw from RT 100k by its equation. Its sheet
+    prints no amplifier bandwidth.
+  - >-
+    C11, 470 pF across the upper divider resistor: the schematic draws it, the
+    parts list counts none. The parts list is taken, so no cff. `with_cff` is
+    the other prediction, made at the same time.
+  - >-
+    The step is the guide's 2 to 6 A at its stated 1 A/us. Read off the trace,
+    the edge is 3 to 5 us from 10 to 90 %.
+  - >-
+    Written and predicted before anybody here had read a plot or a result of
+    this board. A helper read the test's conditions first and was told to
+    report no result.
+  - >-
+    keys not given here are the block's own defaults: what a designer gets.
+  - >-
+    The plots were read by a second agent that was not told the predictions,
+    off the guide's own vector curves and scope pictures, band centre to band
+    centre. The author checked the large misses on the pictures.
+rows:
+  - key: fc
+    kind: loop_fc
+    metric: loop_fc_hz
+    err: -0.0076543
+    blind: 58449
+    defn: >-
+      0 dB crossover frequency of the measured loop gain at 12 V in, 8 A, Hz
+    meas: 58900
+    read: 800
+  - key: pm
+    kind: loop_pm
+    metric: loop_pm_deg
+    err: -23.983
+    blind: 49.617
+    defn: >-
+      phase margin at that crossover, degrees
+    meas: 73.6
+    read: 1
+    cause: >-
+      Not found. The board's margin is 24 deg higher. With 8 mOhm of ESR in
+      place of 2 the block gives 57 deg, still 17 short.
+  - key: gm
+    kind: loop_gm
+    metric: loop_gm_db
+    err: -2.6357
+    blind: 14.764
+    defn: >-
+      gain margin where the phase margin reaches zero, dB
+    meas: 17.4
+    read: 0.5
+  - key: dip
+    kind: step_dv
+    with: {iout: 6, i_lo: 2, slew: 1.0e6}
+    metric: step_dip
+    err: 0.51212
+    blind: 0.17994
+    scale: 3.329
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V
+    meas: 0.119
+    read: 0.003
+    cause: >-
+      Not found. The dip is set by the loop's gain below the crossover: 1.5
+      times the sheet's would give 123 mV, but then the crossover only fits
+      with 84 uF in place of 57.
+  - key: ovs
+    kind: step_dv
+    with: {iout: 6, i_lo: 2, slew: 1.0e6}
+    metric: step_ovs
+    err: 0.5703
+    blind: 0.18058
+    scale: 3.329
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its
+      light-load level, V
+    meas: 0.115
+    read: 0.003
+    cause: >-
+      Not found. The dip is set by the loop's gain below the crossover: 1.5
+      times the sheet's would give 123 mV, but then the crossover only fits
+      with 84 uF in place of 57.
+  - key: t_ss
+    kind: t_start
+    metric: t_start
+    err: -0.10928
+    blind: 0.0051662
+    defn: >-
+      start-up: from the output starting to rise to 90 % of its final value, s
+    meas: 0.0058
+    read: 0.00015
+  - key: ripple
+    kind: ripple
+    metric: ripple
+    err: -0.36299
+    blind: 0.0073256
+    scale: 3.329
+    defn: >-
+      steady output ripple, peak to peak, without the switching spikes (p8 Fig
+      2-7, 8 A, 12 V in), V
+    meas: 0.0115
+    read: 0.0008
+    cause: >-
+      Not found. Output ripple reads higher than the block says on most of
+      these boards (MEASURED.md, Output ripple). Here 8 mOhm of ESR in place
+      of 2 would give 12.9 mV.

@@ -1,0 +1,154 @@
+id: tps54240-evm
+block: regulator
+title: "TPS54240 buck, 12 V to 3.3 V, 2.5 A"
+doc: "TI SLVU371, TPS54240EVM-605"
+url: https://www.ti.com/lit/pdf/slvu371
+schematic: "p14 Fig 16, parts p15"
+plot: "p6 Fig 5 (load step), Fig 6 (loop), p7 Fig 7 (ripple), p8 Fig 9 (start-up)"
+qualifies: >-
+  Vendor evaluation-module guide whose test-results chapter shows this board
+  on the bench (oscilloscope and loop-analyzer plots); full schematic and
+  parts list in the same guide.
+group: hold
+spec:
+  topology: buck
+  mpn: TPS54240
+  vin: 12
+  vout: 3.332
+  iout: 2.5
+  vref: 0.8
+  rtop: 31.651e3
+  rbot: 10.0e3
+  l: 3.3e-6
+  dcr: 0.0348
+  cout: 28.698e-6
+  fsw: 1.207e6
+  gm: 310.0e-6
+  ro_ea: 32.258e6
+  rc: 16.5e3
+  cc: 3.3e-9
+  c_ea: 18.273e-12
+  ri: 0.09524
+  ilim: 6.1
+  tss: 4.0e-3
+  cin: 4.0229e-6
+  esr: 4.0e-3
+notes:
+  - >-
+    cout is the fitted ceramics by a maker's curves
+    (reference/mlcc_dcbias.yaml), typical, 25 C: 47 uF 10 V X5R 1210 at 3.3 V,
+    0.769 left by the DC bias and 0.794 of that at 10 mVrms. The guide names
+    no maker; Samsung CL32A476MPJNNN, the same size, value and rating, stands
+    in, as in tps54360-evm and tps54620-evm.
+  - >-
+    esr: no document states it. 4 mOhm, the repo's value for a ceramic over 10
+    uF (scripts/lib/pdnlib.py ESR_CERAMIC).
+  - >-
+    Error amplifier (gain 10000, bandwidth 2.7 MHz), COMP to switch current
+    (10.5 A/V), current limit and soft start (2 uA) are the data sheet's
+    typical values (SLVSAA6B).
+  - >-
+    fsw from RT 90.9k by the sheet's equation is 1207 kHz. The guide's text
+    says 500 kHz; the resistor on the board doesn't give that, and the 3.3 uH
+    fits the higher one.
+  - >-
+    No HF compensation capacitor is fitted (C7 open); c_ea is the amplifier's
+    own, gm / (2 pi bandwidth).
+  - >-
+    The guide states no slew. Read off the current trace before the
+    prediction: about 50 us up and 42 us down, 10 to 90 %, +-10. The edge is
+    rounded, like an RC's. The block has straight edges only and gets the
+    straight one of the same 10 to 90 % time. A real one starts up to 2.7
+    times steeper, so if the step misses, the board should read deeper.
+  - >-
+    Written and predicted before anybody here had read a plot or a result of
+    this board. A helper read the test's conditions first and was told to
+    report no result.
+  - >-
+    keys not given here are the block's own defaults: what a designer gets.
+  - >-
+    The plots were read by a second agent that was not told the predictions,
+    off the guide's own vector curves and scope pictures, band centre to band
+    centre. The author checked the large misses on the pictures.
+  - >-
+    Found after the reading: the straight edge was right. The board's dip reads
+    48 mV, the block says 47, and 64 with an edge 2.7 times steeper.
+rows:
+  - key: fc
+    kind: loop_fc
+    metric: loop_fc_hz
+    err: 0.28861
+    blind: 69069
+    defn: >-
+      0 dB crossover frequency of the measured loop gain at 12 V in, 2.5 A, Hz
+    meas: 53600
+    read: 1500
+    cause: >-
+      Not found. Without the factor for small ripple (0.794) the one 47 uF
+      output capacitor would be 36 uF and the crossover 55 kHz, inside. But
+      the gain margin would be 22.1 dB then, 4.6 over the board's and outside.
+  - key: pm
+    kind: loop_pm
+    metric: loop_pm_deg
+    err: 3.9587
+    blind: 68.659
+    defn: >-
+      phase margin at that crossover, degrees
+    meas: 64.7
+    read: 2
+  - key: gm
+    kind: loop_gm
+    metric: loop_gm_db
+    err: 1.828
+    blind: 19.328
+    defn: >-
+      gain margin where the phase margin reaches zero, dB
+    meas: 17.5
+    read: 0.8
+  - key: dip
+    kind: step_dv
+    with: {iout: 2.5, i_lo: 1.5, slew: 16.0e3}
+    metric: step_dip
+    err: -0.02325
+    blind: 0.046884
+    scale: 3.332
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V
+    meas: 0.048
+    read: 0.0025
+  - key: ovs
+    kind: step_dv
+    with: {iout: 2.5, i_lo: 1.5, slew: 19.0e3}
+    metric: step_ovs
+    err: 0.063811
+    blind: 0.050531
+    scale: 3.332
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its
+      light-load level, V
+    meas: 0.0475
+    read: 0.0025
+  - key: t_ss
+    kind: t_start
+    metric: t_start
+    err: 0.028786
+    blind: 0.0036007
+    defn: >-
+      start-up: from the output starting to rise to 90 % of its final value, s
+    meas: 0.0035
+    read: 0.00015
+  - key: ripple
+    kind: ripple
+    metric: ripple
+    err: 0.43592
+    blind: 0.0030154
+    scale: 3.332
+    defn: >-
+      steady output ripple, peak to peak, without the switching spikes (p7 Fig
+      7, 2.5 A, 12 V in), V
+    meas: 0.0021
+    read: 0.0006
+    cause: >-
+      The smooth part is 5 to 10 pixels tall in the picture, so the reading is
+      good to 30 % only.

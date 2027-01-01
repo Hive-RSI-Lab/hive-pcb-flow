@@ -1,0 +1,163 @@
+id: tps54020-evm
+block: regulator
+title: "TPS54020 buck, 12 V to 1.8 V, 10 A"
+doc: "TI SLVU777A, TPS54020EVM-082"
+url: https://www.ti.com/lit/pdf/slvu777
+schematic: "p14 Fig 4-1, parts p15"
+plot: "p7 Fig 2-4 (load step), Fig 2-5 (loop), p7 Fig 2-6 (ripple), p8 Fig 2-8 (start-up)"
+qualifies: >-
+  Vendor evaluation-module guide whose test-results chapter shows this board
+  on the bench (oscilloscope and loop-analyzer plots); full schematic and
+  parts list in the same guide.
+group: hold
+spec:
+  topology: buck
+  mpn: TPS54020
+  vin: 12
+  vout: 1.814
+  iout: 10
+  vref: 0.6
+  rtop: 5.1599e3
+  rbot: 2.55e3
+  l: 1.1e-6
+  dcr: 3.15e-3
+  cout: 204.08e-6
+  fsw: 501.21e3
+  gm: 1.3e-3
+  ro_ea: 2.3077e6
+  rc: 3.01e3
+  cc: 22.0e-9
+  chf: 220.0e-12
+  ri: 0.05882
+  ilim: 12.75
+  tss: 0.02609
+  cin: 92.772e-6
+  esr: 1.3333e-3
+notes:
+  - >-
+    cout is the fitted ceramics by a maker's curves
+    (reference/mlcc_dcbias.yaml), typical, 25 C: 3 x 100 uF 6.3 V X5R 1210 at
+    1.8 V, 0.86 left by the DC bias and 0.791 of that at 10 mVrms. The guide
+    names no maker; Samsung CL32A107MQVNNN, the same size, value and rating,
+    stands in, as in tps54360-evm and tps54620-evm.
+  - >-
+    esr: no document states it. 3 ceramics at 4 mOhm each, in parallel, the
+    repo's value for a ceramic over 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC).
+  - >-
+    Error amplifier (gain 3000), COMP to switch current (17 A/V) and current
+    limit, both with the ILIM pin at ground as fitted, and soft start are the
+    data sheet's typical values (SLVSB10F); fsw from RT 100k by its equation.
+    It prints no amplifier bandwidth. dcr is the maker's typical (Wuerth
+    744314110).
+  - >-
+    The feed-forward capacitor C11 is not fitted, by the schematic and the
+    parts list.
+  - >-
+    The step is the figure's 2.5 to 7.5 A at 12 V. The guide's paragraph gives
+    other currents for it, and a slew of about 50 A/us; the plot's time base
+    is too slow to check that one.
+  - >-
+    Written and predicted before anybody here had read a plot or a result of
+    this board. A helper read the test's conditions first and was told to
+    report no result.
+  - >-
+    keys not given here are the block's own defaults: what a designer gets.
+  - >-
+    The plots were read by a second agent that was not told the predictions,
+    off the guide's own vector curves and scope pictures, band centre to band
+    centre. The author checked the large misses on the pictures.
+rows:
+  - key: fc
+    kind: loop_fc
+    with: {iout: 5}
+    metric: loop_fc_hz
+    err: -0.41548
+    blind: 17010
+    defn: >-
+      0 dB crossover frequency of the measured loop gain at 12 V in, 5 A, Hz
+    meas: 29100
+    read: 500
+    cause: >-
+      Not found. 1.7 times the loop gain the sheet gives would put the
+      crossover at 28 kHz, the phase margin at 68 deg and the dip at 123 mV,
+      all inside. The load's edge isn't it: the trace shows 8 to 10 us, and
+      0.44 A/us gives the same dip.
+  - key: pm
+    kind: loop_pm
+    with: {iout: 5}
+    metric: loop_pm_deg
+    err: -2.0238
+    blind: 74.076
+    defn: >-
+      phase margin at that crossover, degrees
+    meas: 76.1
+    read: 1
+  - key: gm
+    kind: loop_gm
+    with: {iout: 5}
+    metric: loop_gm_db
+    blind: 24.35
+    defn: >-
+      gain margin where the phase margin reaches zero, dB
+    meas: null
+    read: null
+    cause: >-
+      no reading: the phase margin is still 6.7 deg at the plot's right edge,
+      150 kHz, where the gain is -16.9 dB
+  - key: dip
+    kind: step_dv
+    with: {iout: 7.5, i_lo: 2.5, slew: 50.0e6}
+    metric: step_dip
+    err: 0.43805
+    blind: 0.18695
+    scale: 1.814
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V
+    meas: 0.13
+    read: 0.004
+    cause: >-
+      Not found. 1.7 times the loop gain the sheet gives would put the
+      crossover at 28 kHz, the phase margin at 68 deg and the dip at 123 mV,
+      all inside. The load's edge isn't it: the trace shows 8 to 10 us, and
+      0.44 A/us gives the same dip.
+  - key: ovs
+    kind: step_dv
+    with: {iout: 7.5, i_lo: 2.5, slew: 50.0e6}
+    metric: step_ovs
+    err: 0.49486
+    blind: 0.18686
+    scale: 1.814
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its
+      light-load level, V
+    meas: 0.125
+    read: 0.004
+    cause: >-
+      Not found. 1.7 times the loop gain the sheet gives would put the
+      crossover at 28 kHz, the phase margin at 68 deg and the dip at 123 mV,
+      all inside. The load's edge isn't it: the trace shows 8 to 10 us, and
+      0.44 A/us gives the same dip.
+  - key: t_ss
+    kind: t_start
+    metric: t_start
+    err: 0.039235
+    blind: 0.023487
+    defn: >-
+      start-up: from the output starting to rise to 90 % of its final value, s
+    meas: 0.0226
+    read: 0.0005
+  - key: ripple
+    kind: ripple
+    metric: ripple
+    err: -0.39817
+    blind: 0.0050554
+    scale: 1.814
+    defn: >-
+      steady output ripple, peak to peak, without the switching spikes (p7 Fig
+      2-6, 10 A, 12 V in), V
+    meas: 0.0084
+    read: 0.001
+    cause: >-
+      Not found. Output ripple reads higher than the block says on most of
+      these boards (MEASURED.md, Output ripple).
