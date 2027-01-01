@@ -1,0 +1,113 @@
+id: tps54519-evm
+block: regulator
+title: "TPS54519 buck, 5 V to 1.8 V, 5 A"
+doc: "TI SLVU523, TPS54519EVM-037"
+url: https://www.ti.com/lit/pdf/slvu523
+schematic: "p14 Fig 18, parts p15"
+plot: "p7 Fig 5 (load step), Fig 6 (loop), p8 Fig 7 (ripple), p9 Fig 9 (start-up)"
+qualifies: >-
+  Vendor evaluation-module guide whose test-results chapter shows this board
+  on the bench (oscilloscope and loop-analyzer plots); full schematic and
+  parts list in the same guide.
+group: hold
+spec:
+  topology: buck
+  mpn: TPS54519
+  vin: 5
+  vout: 1.803
+  iout: 5
+  vref: 0.6
+  rtop: 20.0e3
+  rbot: 10.0e3
+  rser: 51.1
+  cff: 220.0e-12
+  l: 1.2e-6
+  dcr: 7.4e-3
+  cout: 70.307e-6
+  fsw: 1.0176e6
+  gm: 250.0e-6
+  rc: 23.7e3
+  cc: 1.0e-9
+  ri: 0.05263
+  ilim: 7
+  tss: 2.5e-3
+  cin: 8.4704e-6
+  esr: 2.0e-3
+notes:
+  - >-
+    cout is the fitted ceramics by a maker's curves
+    (reference/mlcc_dcbias.yaml), typical, 25 C: 2 x 47 uF 10 V X5R 1210 at
+    1.8 V, 0.942 left by the DC bias and 0.794 of that at 10 mVrms. The guide
+    names no maker; Samsung CL32A476MPJNNN, the same size, value and rating,
+    stands in, as in tps54360-evm and tps54620-evm.
+  - >-
+    esr: no document states it. 2 ceramics at 4 mOhm each, in parallel, the
+    repo's value for a ceramic over 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC).
+  - >-
+    Error amplifier, COMP to switch current (19 A/V), current limit and soft
+    start are the data sheet's typical values (TPS54519, ti.com, read
+    2027-01-01); fsw from RT 35.7k by its equation. It prints no gain or
+    bandwidth for the amplifier, so ro_ea is the block's default.
+  - >-
+    No HF compensation capacitor is fitted (C5 open); chf is the block's
+    default, a pole at half the switching frequency.
+  - >-
+    The step is the guide's 1.25 to 3.75 A at the 0.5 A/us in the figure's
+    label. Read off the trace the edge is about 5 us from 10 to 90 %, +-2.5.
+  - >-
+    Written and predicted before anybody here had read a plot or a result of
+    this board. A helper read the test's conditions first and was told to
+    report no result.
+  - >-
+    keys not given here are the block's own defaults: what a designer gets.
+rows:
+  - key: fc
+    kind: loop_fc
+    metric: loop_fc_hz
+    blind: 1.778e+05
+    defn: >-
+      0 dB crossover frequency of the measured loop gain at 5 V in, 5 A, Hz
+  - key: pm
+    kind: loop_pm
+    metric: loop_pm_deg
+    blind: 54.038
+    defn: >-
+      phase margin at that crossover, degrees
+  - key: gm
+    kind: loop_gm
+    metric: loop_gm_db
+    blind: 10.418
+    defn: >-
+      gain margin where the phase margin reaches zero, dB
+  - key: dip
+    kind: step_dv
+    with: {iout: 3.75, i_lo: 1.25, slew: 500.0e3}
+    metric: step_dip
+    blind: 0.045624
+    scale: 1.803
+    defn: >-
+      load rises: how far the ripple-averaged output falls below its full-load
+      level, V
+  - key: ovs
+    kind: step_dv
+    with: {iout: 3.75, i_lo: 1.25, slew: 500.0e3}
+    metric: step_ovs
+    blind: 0.045625
+    scale: 1.803
+    defn: >-
+      load falls: how far the ripple-averaged output rises above its
+      light-load level, V
+  - key: t_ss
+    kind: t_start
+    metric: t_start
+    blind: 0.0022534
+    defn: >-
+      start-up: from the output starting to rise to 90 % of its final value, s
+  - key: ripple
+    kind: ripple
+    metric: ripple
+    blind: 0.0022354
+    scale: 1.803
+    defn: >-
+      steady output ripple, peak to peak, without the switching spikes (p8 Fig
+      7, 5 A, 5 V in), V

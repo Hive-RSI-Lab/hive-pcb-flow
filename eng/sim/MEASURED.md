@@ -1623,6 +1623,27 @@ Steps this slow, on an output this low, can't show whether the loop is right on 
 needs a D-CAP2 board with a load edge near 1 A/us or faster, dips well above the ripple, and its own loop
 plot to take the constants from. Until one passes, measure the step.
 
+## Five new bucks: does today's engine still guess better than it did?
+
+The blind score above adds up guesses made by every earlier state of this engine, so it can't
+show whether the engine got better. Here are five TI peak-current boards it has never been
+compared with: TPS54821, TPS54519, TPS54240, TPS54060 and TPS54020. Each gets the same seven
+numbers: crossover, phase margin, gain margin, dip and overshoot of a load step, start-up and
+ripple. That is 35 numbers.
+
+Written before anybody here had read a plot or a result of these boards:
+
+- The boards were picked by chip name, from those earlier sections left out because their
+  capacitors were in the table, plus others in the same families. The TPS54341 was picked too
+  and dropped: its guide prints the results beside the schematic, and the author saw them.
+- Every input follows the cases already here. No chip gets a slope ramp, as no model of theirs
+  was opened: they run on the assumed sampling Q of 0.45, like any new chip.
+- A helper read the test conditions first and was told to report no result. The plots are read
+  by another one that isn't told the predictions. A plot that can't be read leaves its number
+  out, and this section says so.
+- The result is how many of the numbers are inside `allowed.yaml`, by kind, beside the share
+  the same kinds had when predicted blind before. Nothing is changed in the engine on the way.
+
 ## Checking a change
 
 `python -m eng.sim.measured table` reruns every case and prints the tables
