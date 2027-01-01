@@ -978,6 +978,32 @@ def test_the_boards_line_of_a_real_brief(tmp_path):
 
 
 @pytest.mark.parametrize("line", [
+    ASKED, "- 90 x 60 mm, 2 layers.", "- 90 x 60 mm, 4 mm corner radius.",
+    "- 90 x 60 mm, 1.6 mm FR4, 2 layers, ENIG."])
+def test_a_size_beside_the_boards_other_facts_is_the_boards(tmp_path, line):
+    """layout-test: the brief said 100 x 30 mm in the line with the layers,
+    without the word board, and a 101 mm board passed."""
+    p = five(tmp_path, line + "\n- Four M3 holes: 82 x 52 mm apart.",
+             edge=rounded(4, w=91), holes=())
+    said = [v["msg"] for v in p["violations"] if v.get("fact") == "outline"]
+    assert len(said) == 1 and said[0].endswith("says 90 x 60 mm")
+    assert facts(five(tmp_path, line, edge=rounded(4))) == []
+
+
+@pytest.mark.parametrize("line", [
+    "- 80 x 50 mm.",                                    # nothing says whose
+    "- 80 x 50 mm, mounting holes.",
+    "- Sensor head 80 x 50 mm, 2 layers.",
+    "- 80 x 50 mm sensor head, 2 layers.",
+    "- About 80 x 50 mm, 2 layers.",
+    "- 2 layers, 80 x 50 mm heatsink area.",
+    "- Heater: 80 x 50 mm, 2 layers.",
+    "- Camera module:\n  - 80 x 50 mm, 2 layers."])
+def test_a_size_that_may_be_another_things_fails_nothing(tmp_path, line):
+    assert facts(five(tmp_path, line)) == []
+
+
+@pytest.mark.parametrize("line", [
     "2 layers, 1.6 mm FR-4, HASL lead-free, green.",
     "- Board thickness: 1.6 mm +/- 10 %.",
     "| Item | Value |\n|---|---|\n| Board thickness | **1.6 mm** |",

@@ -1009,6 +1009,14 @@ _FINISHED = re.compile(r"(?:(?:\d+(?:\.\d+)?\s*oz|copper|ENIG|HASL|OSP|lead-free
                        re.I)
 
 
+def _on_the_board(piece: str, there: bool) -> bool:
+    """Whether this line plainly gives the board's layers or corner radius. A
+    size that opens it is the board's then, named or not: "100 x 30 mm, corners
+    rounded at 4 mm radius, 2 layers"."""
+    return any(how == "plain" for kind in ("layers", "corner radius")
+               for how, _ in _stated(kind, piece, there))
+
+
 def _stated(kind: str, piece: str, there: bool = True) -> list[tuple[str, object]]:
     """(plain | cap | unclear, value) for each size, layer count, thickness or
     corner radius here."""
@@ -1046,7 +1054,8 @@ def _stated(kind: str, piece: str, there: bool = True) -> list[tuple[str, object
                       else not _NOT_BOARD.match(c) for first_, c in cells)
               and not _DOUBT.search(piece)
               and rest_known(piece, a, z, cap=True)
-              and (kind != "outline" or _NAMES_BOARD.search(name)))
+              and (kind != "outline" or _NAMES_BOARD.search(name)
+                   or i == 0 and _on_the_board(piece, there)))
         out.append(("unclear" if not ok else "cap" if before["cap"]
                     or after["cap"] or any(
                         _CAP_ASIDE.fullmatch(bare(piece[b:c]))
@@ -1146,7 +1155,7 @@ def judge_facts(bg, text: str, over: dict, astray: set) -> tuple[list[dict], dic
             continue
         said = " or ".join(dict.fromkeys(
             ("at most " if how == "cap" else "") + _say(kind, v)
-            for how, v in got))
+            for how, v in firm or got))
         is_ = "has" if kind == "corner radius" else "is"
         if not firm or any(fits(kind, "plain", v) for how, v in got
                            if how == "unclear"):
