@@ -55,7 +55,11 @@ those); grid and fence vias are simply not placed there.
 have a plane fill on an inner layer (power_plane_nets): the nets whose SMD
 pads want a via straight down. A switch node (switch_node, or a net whose
 only pour is an outer-layer patch) is not one. --pads-only skips job 2, and
---skip-refs leaves named parts alone (route_escape runs this before its
+--refs C1,C2 stitches only those parts' pads. It is the fix for
+check_decoupling's gnd_stub_long: the pad usually sits in a pour on its own
+layer, which job 1 leaves alone, and the nearest via is millimetres of pour
+away. The new via must reach a pour of the net on another layer, and may sit
+up to REFS_RADII past the pad. --skip-refs leaves named parts alone (route_escape runs this before its
 ball-grid escape so the power pads get their plane vias before signal
 escapes take the room beside them; the ball fields stay the escape's).
 
@@ -64,7 +68,7 @@ Contract (SPEC section 6):
       the board)] [--nets GND[,+3V3]]
       [--pitch MM|auto] [--max-vias N] [--via-size MM] [--via-drill MM]
       [--clearance MM] [--dry-run] [--strict] [--out-report r.json]
-      [--pads-only] [--skip-refs U1,U2]  (--nets power: see above)
+      [--pads-only] [--skip-refs U1,U2] [--refs C1,C2]  (--nets power: see above)
       [--fence-net NET [--fence-offset MM] [--fence-pitch MM]]
   Payload: {mode, requested, placed, skipped: [{ref|at, reason}], pitch_mm,
       fence_net?, nets: {...per-net facts...}, ops: [...]}. A net with no
@@ -117,7 +121,11 @@ MIN_HOLE_DIST = 0.5             # drill centre-to-centre minimum, mm
 DEF_CLEARANCE = 0.2             # copper clearance fallback, mm
 EDGE_MARGIN = 1.0               # area vias: min distance to outline, mm
 RING_RADII = (0.65, 0.9, 1.15)  # pad-stitch spot radii from pad centre, mm
+REFS_RADII = RING_RADII + (1.5, 2.0, 2.5, 3.0)   # --refs: named pads may
+#                                 reach further, on 16 bearings
 RING_OFFSETS = (0, 45, -45, 90, -90, 135, -135, 180)  # deg from outward
+REFS_OFFSETS = tuple(s * k * 22.5 for k in range(9)
+                     for s in ((1, -1) if 0 < k < 8 else (1,)))
 NEAR_VIA_MM = 0.2               # pad counts as stitched: copper gap to via
 MAX_TRACK_W = 0.3               # connecting-track width cap, mm (a wider
 #                                 .kicad_dru width rule wins, #1978)
@@ -660,9 +668,11 @@ def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
                    via_size: float, via_drill: float, max_vias: int,
                    min_track: float, area: bool = True,
                    skip_refs: frozenset = frozenset(),
-                   width_rules: dict | None = None):
+                   width_rules: dict | None = None,
+                   only_refs: frozenset = frozenset()):
     """Pad stitching + area grid for one net (area=False: pads only; pads
-    of skip_refs are left alone; width_rules = necklib.read_width_rules,
+    of skip_refs are left alone; only_refs = these parts' pads and no others,
+    pads in a pour on their own layer included; width_rules = necklib.read_width_rules,
     which each pad's connecting track is drawn to). Returns
     (ops, skipped, facts, violation_or_None)."""
     via_r = via_size / 2.0
@@ -683,15 +693,20 @@ def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
 
     # ---- job 1: SMD pads whose layer does not carry the plane
     pads = sorted((p for p in bg.pads_of(net=net)
-                   if len(p.layers) == 1 and p.layers[0] not in plane_layers
-                   and p.ref not in skip_refs),
+                   if len(p.layers) == 1 and p.ref not in skip_refs
+                   and (p.ref in only_refs if only_refs
+                        else p.layers[0] not in plane_layers)),
                   key=lambda p: (p.ref, p.number))
     requested = placed = 0
     impossible_refs: list[str] = []
     on_pad: list[str] = []
     to_via: list[str] = []
+    all_fill = fill
     for pad in pads:
         label = f"{pad.ref}.{pad.number}"
+        if only_refs:       # the via has to reach a pour on another layer
+            fill = unary_union([bg.zone_fill(net, l) for l in plane_layers
+                                if l != pad.layers[0]])
         near = sorted((round(pad.poly.distance(Point(at)), 6), at, dia)
                       for at, dia in same_vias
                       if pad.poly.distance(Point(at))
@@ -721,6 +736,10 @@ def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
         for web in (PAD_WEB_MM, None):
             keep = via_drill / 2.0 if web is None else via_r + web
             for x, y in ring_candidates(pad.center, bearing,
+                                        radii=(REFS_RADII if only_refs
+                                               else RING_RADII),
+                                        offsets=(REFS_OFFSETS if only_refs
+                                                 else RING_OFFSETS),
                                         pad_poly=pad.poly, drill_r=keep):
                 if not fill.covers(Point(x, y)):
                     continue  # via would miss the plane entirely
@@ -782,6 +801,7 @@ def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
         facts["pads"]["to_near_via"] = to_via
 
     # ---- job 2: pitch grid across the plane fill
+    fill = all_fill
     keepouts = via_keepouts(bg.rule_areas)
     cands = (grid_candidates(fill, bg.outline, keepouts, pitch)
              if area else [])
@@ -900,6 +920,10 @@ def run(argv: list[str] | None = None):
                     help="pad stitching only, no area grid")
     ap.add_argument("--skip-refs", default=None,
                     help="comma list of parts whose pads are left alone")
+    ap.add_argument("--refs", default=None,
+                    help="comma list: stitch only these parts' pads, also "
+                         "those in a pour on their own layer (the fix for "
+                         "gnd_stub_long); implies --pads-only")
     ap.add_argument("--pitch", default="auto",
                     help='area-stitch grid pitch mm, or "auto" (rise-time)')
     ap.add_argument("--max-vias", type=int, default=200,
@@ -960,6 +984,17 @@ def run(argv: list[str] | None = None):
     skip_refs = frozenset(r.strip() for r in (args.skip_refs or "").split(",")
                           if r.strip())
 
+    only_refs = frozenset(r.strip() for r in (args.refs or "").split(",")
+                          if r.strip())
+    if args.refs is not None and not only_refs:
+        raise CheckError("--refs is empty")
+    if only_refs and args.fence_net:
+        raise CheckError("--refs and --fence-net are two different jobs")
+    unknown = sorted(only_refs - {p.ref for p in bg.pads_of()})
+    if unknown:
+        raise CheckError(f"--refs not on board: {', '.join(unknown)}")
+    pads_only = bool(args.pads_only or only_refs)
+
     violations: list[dict] = []
     skipped: list[dict] = []
     ops: list[dict] = []
@@ -1002,8 +1037,9 @@ def run(argv: list[str] | None = None):
                 raise CheckError(f"net '{net}' not on board")
             nops, nskip, nfacts, viol = stitch_one_net(
                 bg, scene, net, pitch, args.via_size, args.via_drill,
-                args.max_vias, min_track, area=not args.pads_only,
-                skip_refs=skip_refs, width_rules=width_rules)
+                args.max_vias, min_track, area=not pads_only,
+                skip_refs=skip_refs, width_rules=width_rules,
+                only_refs=only_refs)
             ops += nops
             for s in nskip:
                 s["net"] = net
@@ -1013,8 +1049,11 @@ def run(argv: list[str] | None = None):
             placed += nfacts["pads"]["placed"] + nfacts["area"]["placed"]
             if viol is not None:
                 violations.append(viol)
+        on_nets = {p.ref for net in ordered for p in bg.pads_of(net=net)}
+        skipped += [{"ref": r, "reason": f"no_pad_on_{'_'.join(ordered)}"}
+                    for r in sorted(only_refs - on_nets)]
         extra = {"mode": "stitch", "pitch_mm": round(pitch, 3),
-                 "pads_only": bool(args.pads_only),
+                 "pads_only": pads_only,
                  "t_rise_ns": t_used, "nets": net_facts}
 
     applied = refilled = False

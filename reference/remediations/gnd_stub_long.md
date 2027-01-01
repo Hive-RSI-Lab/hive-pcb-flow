@@ -6,7 +6,7 @@ ends at a plated ground pin or the IC's own ground pad. The return leg of the de
 a long stub, which dominates the loop inductance however close the cap sits to its pin.
 
 - Emitted by: scripts/check_decoupling.py (kind="gnd_stub_long")   Gate: verify (P8, via verify_all.py)
-- Fixer domain: placement (cluster_violations.py)   Scripts you may use: place_edit.py, place_metrics.py, render.py
+- Fixer domain: placement (cluster_violations.py)   Scripts you may use: stitch_vias.py, place_edit.py, place_metrics.py, render.py
 - Fields: pos, refs [cap, ic], the association's cap/ic/pin/gnd net, and the measured stub
   length in the msg. Severity: warning (advisory - the loop_nh term carries the error ladder).
 
@@ -23,9 +23,14 @@ a long stub, which dominates the loop inductance however close the cap sits to i
   this first and re-run before touching the cap position.
 
 ## Fix ladder (cheapest first)
-1. Add a GND stitch via next to the cap's ground pad: stitch_vias.py targets the net and
-   respects clearances and the drill floor - prefer it over hand-placed vias. Near THT pad
-   drills also eyeball the via-drill-to-pad-drill spacing: KiCad DRC skips same-net
+1. Add a GND stitch via next to the cap's ground pad:
+   `stitch_vias.py --pcb <abs .kicad_pcb> --refs C12,C13 --dry-run`, then without `--dry-run`
+   (`--nets <net>` when the cap returns to another net). Name the caps: without `--refs` the tool
+   skips every pad that sits in a pour on its own layer, and these mostly do. It respects
+   clearances and the drill floor - prefer it over hand-placed vias. A cap under `pads.on_pad` got
+   a via whose ring touches the pad: solder can run into it, so leave that one out or tent it.
+   Render the spot first: on its way down the via puts a hole in every power plane it passes.
+   Near THT pad drills also eyeball the via-drill-to-pad-drill spacing: KiCad DRC skips same-net
    drill-to-drill (LEARNINGS 2026-07-28 line 819).
 2. No legal via position (dense fan-out): nudge the cap along its pin escape until a candidate
    opens - place_edit.py --ops, then re-run this check. After P7 routing has started, validate
@@ -57,7 +62,7 @@ bin/pcb-flow gate --gate verify <ws>/kicad/<board>.kicad_pcb
 - LEARNINGS 2026-07-29 [place][gates][routing] place gate + check_decoupling blind to routed
   copper (line 1470)
 - LEARNINGS 2026-07-28 [routing][stitch][drc] DRC skips via-drill vs same-net pad drill (line 819)
-- check_decoupling.py (GND_STUB_WARN_MM, ground-leg model); stitch_vias.py (candidate model);
+- check_decoupling.py (GND_STUB_WARN_MM, ground-leg model); stitch_vias.py (candidate model, --refs);
   cluster_violations.py (placement domain)
 - Measured 2026-08-06 on boards/lumina-carrier: gnd_stub_long 10.1 mm warning (1 finding),
   correctly warning-severity per the P8 digest triage
