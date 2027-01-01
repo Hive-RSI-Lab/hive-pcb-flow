@@ -710,6 +710,34 @@ def test_refs_track_keeps_its_clearance_at_the_bend_too(tmp_path):
         assert copper.distance(other) >= clear - 1e-3
 
 
+def test_refs_takes_another_spot_before_a_slanted_track(tmp_path):
+    """Two foreign pads leave room for the slanted track to the first spot
+    but for neither bend. The via goes to a spot with a straight or 45-degree
+    track (VNA C434: the slanted one was a new check_route_style error)."""
+    def run(extra=""):
+        body = _fp("C1", 10, 10, _pad("1", 0, 0, "GND")) + extra
+        body += _zone(1, "GND", "F.Cu", 1, 1, 29, 29)
+        body += _zone(1, "GND", "B.Cu", 12, 10.8, 29, 29)
+        body += _zone(1, "GND", "B.Cu", 12, 1, 29, 9.2)
+        payload, _ = stitch_vias.run(
+            ["--pcb", str(_board(tmp_path, "slant", body)), "--dry-run",
+             "--refs", "C1"])
+        return tuple(_vias(payload)[0]["at"]), [
+            (tuple(op["start"]), tuple(op["end"]), op["width"])
+            for op in payload["ops"] if op["op"] == "add_track"]
+
+    via, legs = run()
+    gap = legs[0][2] / 2 + 0.2 + 0.05 - 0.02    # clearance, half a pad
+    pads = ""
+    for i, path in enumerate(stitch_vias._stub_paths((10, 10), via)[:2]):
+        (x, y), mid = path[1], ((10 + via[0]) / 2, (10 + via[1]) / 2)
+        k = gap / math.dist((x, y), mid)
+        pads += _fp(f"R{i}", x + (x - mid[0]) * k, y + (y - mid[1]) * k,
+                    _pad("1", 0, 0, "SIG", 0.1))
+    _, legs = run(pads)
+    assert legs and not any(crs.off_angle(a, b) for a, b, _w in legs)
+
+
 @pytest.mark.parametrize("far", [None, (22, 1, 29, 29)])
 def test_refs_places_no_via_that_reaches_no_other_pour(tmp_path, far):
     """A via that only meets the pad's own pour shortens nothing."""

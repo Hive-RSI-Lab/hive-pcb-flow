@@ -646,12 +646,14 @@ def _joined(bg: geom.BoardGeom, scene: Scene, pad, net: str,
 
 
 def _pad_track(scene: Scene, pad, at, via_d: float, net: str,
-               min_track: float, width_rules: dict | None):
+               min_track: float, width_rules: dict | None,
+               slant: bool = True):
     """(add_track ops from the pad's centre to a via at `at`, None), or
     (None, the rule width there was no room for, or None when even the plain
     track doesn't fit). A via off the pad's 45-degree lines gets two
     segments, one straight and one at 45 degrees (check_route_style's rule);
-    the one slanted segment is drawn only where neither bend fits."""
+    the one slanted segment is drawn only where neither bend fits, and not
+    at all with slant=False."""
     w = round(max(min_track, min(min(pad.size), MAX_TRACK_W)), 3)
     start = (round(pad.center[0], 3), round(pad.center[1], 3))
     need = None
@@ -666,6 +668,8 @@ def _pad_track(scene: Scene, pad, at, via_d: float, net: str,
 
     for path in _stub_paths(start, tuple(at)):
         legs = list(zip(path, path[1:]))
+        if not slant and crs.off_angle(*legs[0]):
+            continue
         if not all(scene.track_ok(a, b, w, net, pad.layers[0])
                    for a, b in legs) or not _bends_ok(w, path):
             continue
@@ -768,8 +772,10 @@ def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
         hit = None
         tight = None        # the least rule width that a spot had no room for
         # first a spot whose annulus clears the pads; only if a pad has
-        # none, one where just the drill does (reported as on_pad)
-        for web in (PAD_WEB_MM, None):
+        # none, one where just the drill does (reported as on_pad). Each
+        # time a spot that needs a slanted track comes last
+        for web, slant in ((PAD_WEB_MM, False), (PAD_WEB_MM, True),
+                           (None, False), (None, True)):
             keep = via_drill / 2.0 if web is None else via_r + web
             for x, y in ring_candidates(pad.center, bearing,
                                         radii=(REFS_RADII if only_refs
@@ -789,7 +795,7 @@ def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
                 if not disc.buffer(-PAD_BITE_MM).intersects(pad.poly):
                     track_op, need = _pad_track(
                         scene, pad, (x, y), via_size, net, min_track,
-                        width_rules)
+                        width_rules, slant)
                     if track_op is None:
                         if need:
                             tight = min(tight or need, need)
