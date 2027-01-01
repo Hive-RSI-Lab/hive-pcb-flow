@@ -788,6 +788,92 @@ def test_an_amplifier_s_inputs_cannot_be_swapped_by_mistake(tmp_path):
                 U9=("Amplifier_Operational:LMV321", "LMV321", nets))
 
 
+def _logic_of(value, n=8):
+    return {"U9": (f"Connector_Generic:Conn_01x{n:02d}", value, {k: v for k, v in _AMP8.items() if int(k) <= n})}
+
+
+@pytest.mark.parametrize("flip", (False, True))
+@pytest.mark.parametrize("kind, ins", [("buffer", "1"), ("not", "1"), ("and", "1 2"), ("nand", "1 2 5"), ("or", "1 2 5"),
+                                       ("nor", "1 2"), ("xor", "1 2"), ("xnor", "1 2")])
+def test_every_pin_of_a_gate_meets_its_outline(tmp_path, kind, ins, flip):
+    rest = [n for n in "125" if n not in ins]
+    rest = f"    s.ic('U9', (0, 20), left={' '.join(rest)!r})\n" if rest else ""
+    plan = _spares(tmp_path, f"""    k = s.gate("U9", (0, 0), {kind!r}, {ins!r}, "3", top="6 8 7", bottom="4", flip={flip})
+    for i, n in enumerate("687"):
+        s.label(s.wire(k[n], k[n].up(6 - 2 * i)), {"left" if flip else "right"!r})
+{rest}""", **_logic_of("LOGIC"))
+    k = plan.sections["x"].parts[0]
+    assert (k.start.x, k.start.y) == (0, 0) and (k.end.x < 0) == flip and k.end.y == (0 if len(ins) == 1 else 1)
+    lines = [g[1] for g in k.shape.graphics if g[0] == "poly"]
+    bubble = [g for g in k.shape.graphics if g[0] == "circle"]
+    assert len(bubble) == (kind in ("not", "nand", "nor", "xnor"))
+
+    def gap(x, y):                       # to the nearest drawn line, or to the bubble's edge
+        near = [abs(sd.math.hypot(x - g[1][0], y - g[1][1]) - g[2]) for g in bubble]
+        for pts in lines:
+            for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+                dx, dy = bx - ax, by - ay
+                t = max(0, min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy or 1)))
+                near.append(sd.math.hypot(x - ax - t * dx, y - ay - t * dy))
+        return min(near)
+    for p, x, y, a, n in k.shape.pins:
+        r = sd.math.radians(a)
+        assert n > 1.27 and gap(x + n * sd.math.cos(r), y + n * sd.math.sin(r)) < 0.02, p.num
+        assert x / sd.U == round(x / sd.U) and y / sd.U == round(y / sd.U)
+    assert not [m for m in plan.lint() if "U9" in m]
+
+
+def test_an_enable_that_works_low_has_a_bubble(tmp_path):
+    plan = _spares(tmp_path, """    k = s.gate("U9", (0, 0), "buffer", "2", "5", top="1 8", bottom="4", low="1")
+    s.label(s.wire(k["1"], k["1"].up(3)), "right")
+    s.ic("U9", (0, 20), left="3 6 7")
+""", **_logic_of("74LVC1G125"))
+    k = plan.sections["x"].parts[0]
+    (ring,) = [g for g in k.shape.graphics if g[0] == "circle"]
+    x, y, lead = next((x, y, n) for p, x, y, _a, n in k.shape.pins if p.num == "1")
+    assert ring[1][0] == x and y - lead == pytest.approx(ring[1][1] + ring[2])
+    assert k["1"].x == k["8"].x - 1 and not [m for m in plan.lint() if "U9" in m]
+
+
+def test_schmitt_inputs_have_their_mark(tmp_path):
+    for i, (value, kind) in enumerate((("SN74LVC1G17DCKR", "buffer"), ("74LVC1G14", "not"))):
+        plan = _spares(tmp_path / str(i), f"""    s.gate("U9", (0, 0), {kind!r}, "1", "3", bottom="2", schmitt=True)
+""", **_logic_of(value, 3))
+        assert len([g for g in plan.sections["x"].parts[0].shape.graphics if g[0] == "poly"]) == 3
+
+
+@pytest.mark.parametrize("value, says", [
+    ("SN74LVC1G34", ("buffer", False)), ("74LVC1G125", ("buffer", False)), ("SN74LVC1GU04", ("not", False)), ("74LVC08", ("and", False)),
+    ("74AHCT125S14-13", ("buffer", False)), ("SN74LVC1G86DCKR", ("xor", False)), ("SN74LVC2G17DBVR", ("buffer", True)),
+    ("SN74LVC00ADR quad 2-input NAND", ("nand", False)), ("SN74LVC14ADR", ("not", True)), ("74LVC1G32", ("or", False)),
+    ("SN74LVC1G74", None), ("74HC595", None), ("SN74LVC1T45", None), ("LM358", None), ("SN74LVC1G3157", None), ("74HCT4053", None)])
+def test_a_74_series_number_says_which_gate_it_is(value, says):
+    assert sd.logic_of(value) == says
+
+
+@pytest.mark.parametrize("value, call, says", [
+    ("74LVC08", '"or", "1 2", "3"', "is a 74LVC08: that is kind='and'"),
+    ("74LVC1G17", '"buffer", "1", "3"', "schmitt=True"),
+    ("X", '"mux", "1 2", "3"', "use buffer, not, and"),
+    ("X", '"and", "1", "3"', "two or three inputs"),
+    ("X", '"not", "1 2", "3"', "one input"),
+    ("X", '"and", "1 2", "3", low="5"', "isn't in top= or bottom="),
+    ("X", '"and", "1 2", "3", top="5 6 7 8"', "room for three"),
+    ("X", '"and", "1 2", "2"', "2 isn't a free pin of it, or is named twice"),
+])
+def test_a_gate_says_what_is_wrong_with_its_call(tmp_path, value, call, says):
+    with pytest.raises(sd.PlanError, match=says):
+        _spares(tmp_path, f'    s.gate("U9", (0, 0), {call})\n', **_logic_of(value))
+
+
+def test_a_gate_s_output_cannot_be_named_as_an_input(tmp_path):
+    nets = {"1": "ON", "2": "HI", "3": "GND", "4": "SNS", "5": "+3V3"}
+    part = ("74xGxx:74LVC1G08", "74LVC1G08", nets)
+    _spares(tmp_path / "a", '    s.gate("U9", (0, 0), "and", "1 2", "4", top="5", bottom="3")\n', U9=part)
+    with pytest.raises(sd.PlanError, match="pin 4 is an output"):
+        _spares(tmp_path / "b", '    s.gate("U9", (0, 0), "and", "1 4", "2", top="5", bottom="3")\n', U9=part)
+
+
 def test_a_varistor_is_a_resistor_with_a_bent_line_through_it(tmp_path):
     two = {"1": "SIG", "2": "GND"}
     plan = _spares(tmp_path, """    s.put("RV1", (0, 0))

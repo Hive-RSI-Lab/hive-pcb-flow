@@ -341,6 +341,62 @@ def _amp_sign(name: str) -> str:
     return ""
 
 
+_GATE = 1.5 * U          # a logic gate's body reaches this far from its middle, as in KiCad's own 74xx library
+_GATES = {"buffer": (1, False), "not": (1, True), "and": (3, False), "nand": (3, True), "or": (3, False),
+          "nor": (3, True), "xor": (2, False), "xnor": (2, True)}        # kind: (most inputs, a bubble on the output)
+_BUBBLE = 0.508
+
+
+def _round(cx, cy, r, a, b, n=24):
+    """Points on a circle from angle a to b, in degrees: a filled outline can't hold an arc."""
+    steps = [math.radians(a + (b - a) * i / n) for i in range(n + 1)]
+    return [(cx + r * math.cos(t), cy + r * math.sin(t)) for t in steps]
+
+
+def _gate_back(kind, y):
+    """How far left of its middle a gate's body starts at the height y: an OR's back is hollow."""
+    if kind not in ("or", "nor", "xor", "xnor"):
+        return -_GATE
+    r = 6.555
+    return -2.589 - r + math.sqrt(r * r - y * y) - (0.889 if kind in ("xor", "xnor") else 0)
+
+
+def _gate(kind, schmitt):
+    """A logic gate's outline, then its marks."""
+    g = _GATE
+    if _GATES[kind][0] == 1:
+        out = [_poly((-g, g), (g, 0), (-g, -g), (-g, g), w=0.254, fill="background")]
+    elif kind in ("and", "nand"):
+        out = [_poly((-g, g), *_round(0, 0, g, 90, -90), (-g, -g), (-g, g), w=0.254, fill="background")]
+    else:
+        r, x = 4.498, -0.635                    # each long side: a circle that leaves level and ends at the tip
+        end = math.degrees(math.atan2(r - g, g - x))
+        ys = [g * i / 12 for i in range(-12, 13)]
+        back = [(_gate_back("or", y), y) for y in ys]
+        out = [_poly(*back, *_round(x, g - r, r, 90, end), *_round(x, r - g, r, -end, -90), back[0], w=0.254, fill="background")]
+        if kind in ("xor", "xnor"):
+            out.append(_poly(*((_gate_back(kind, y), y) for y in ys), w=0.254))
+    if schmitt:
+        x, h = -g + 1.0 if _GATES[kind][0] == 1 else -1.4, 0.635
+        out += [_poly((x, -h), (x + 1.5, -h), (x + 1.5, h), (x + 2.3, h), w=T), _poly((x + 0.8, -h), (x + 0.8, h), (x + 1.5, h), w=T)]
+    if _GATES[kind][1]:
+        out.append(_circle(g + _BUBBLE, 0, _BUBBLE, w=0.254))
+    return out
+
+
+# what the number in a 74-series name says: (kind, Schmitt inputs)
+_LOGIC = {"00": ("nand", False), "02": ("nor", False), "04": ("not", False), "06": ("not", False), "07": ("buffer", False),
+          "08": ("and", False), "10": ("nand", False), "11": ("and", False), "14": ("not", True), "17": ("buffer", True),
+          "27": ("nor", False), "32": ("or", False), "34": ("buffer", False), "86": ("xor", False), "125": ("buffer", False),
+          "126": ("buffer", False), "132": ("nand", True), "240": ("not", False), "244": ("buffer", False)}
+
+
+def logic_of(value: str) -> tuple[str, bool] | None:
+    """The gate a 74-series part name stands for, as (kind, Schmitt inputs), or None."""
+    m = re.search(r"(?<!\d)74[A-Z]{0,5}(?:[1-4]GU?|U)?(\d{2,3})(?!\d)", value.upper())
+    return _LOGIC.get(m.group(1)) if m else None
+
+
 # a bridge rectifier: two legs of two diodes, every arrow up to the + rail. The top AC pin
 # meets the left leg, the lower one passes it (no dot) and meets the right leg
 _BRIDGE_PINS = [(-7.62, 2.54, 0, 2.54), (-7.62, -2.54, 0, 2.54), (7.62, 7.62, 180, 2.54), (7.62, -7.62, 180, 2.54)]
@@ -350,6 +406,7 @@ _BRIDGE = [_poly((-2.54, 7.62), (5.08, 7.62), w=T), _poly((-2.54, -7.62), (5.08,
            *(_poly((x, a), (x, b), w=T) for x in (-2.54, 2.54) for a, b in ((7.62, 6.35), (3.81, -3.81), (-6.35, -7.62))),
            *(g for x in (-2.54, 2.54) for y in (5.08, -5.08) for g in _moved(_bar(), lambda a, b, x=x, y=y: (x + a, y - b)))]
 
+_TRIANGLES = ("amp", "buffer")      # kinds drawn as a triangle with its tip at the output
 _CORE = 0.381            # a transformer's core: two lines, this far either side of its middle
 
 
@@ -548,15 +605,21 @@ class Placed:
             pts += [(p.x * U, p.y * U) for _q, p in self.pins]
         return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
 
+    def outline(self) -> tuple:
+        """The box of its first line, the body: a gate's bubble stays out of it."""
+        x0, y0, x1, y1 = _g_bounds(self.shape.graphics[0])
+        xs, ys = zip(self._page(x0, y0), self._page(x1, y1))
+        return min(xs), min(ys), max(xs), max(ys)
+
     def bodies(self) -> list[tuple]:
-        """What its body covers: one box, or for a triangle a slice for each unit, so its corners are free."""
-        x0, y0, x1, y1 = self.box(pins=False)
-        if self.kind != "amp":
-            return [(x0, y0, x1, y1)]
-        n, out = round((x1 - x0) / U), []
+        """What its body covers: one box, or for a triangle a slice for each half unit, so its corners are free."""
+        if self.kind not in _TRIANGLES:
+            return [self.box(pins=False)]
+        x0, y0, x1, y1 = self.outline()
+        n, out = round((x1 - x0) / C), []
         for i in range(n):
             cut = (y1 - y0) / 2 * i / n
-            a, b = (x1 - (i + 1) * U, x1 - i * U) if self.mirror else (x0 + i * U, x0 + (i + 1) * U)
+            a, b = (x1 - (i + 1) * C, x1 - i * C) if self.mirror else (x0 + i * C, x0 + (i + 1) * C)
             out.append((a, y0 + cut, b, y1 - cut))
         return out
 
@@ -999,6 +1062,56 @@ class Section:
             self._text(x, tip.y * U + (1.0 if tip.dir == "up" else -1.0 - text_h(words)), words, just="left" if right else "right")
         return pl
 
+    def gate(self, ref, at, kind, inputs, out, top="", bottom="", low="", schmitt=False, pin=None, flip=False,
+             text="above") -> Placed:
+        """A logic gate or a buffer in its usual shape: inputs left, output right.
+
+        kind is buffer, not, and, nand, or, nor, xor or xnor; schmitt=True adds
+        the mark for Schmitt inputs. inputs="1 2" and out="3" are pin numbers,
+        the upper input first. top="5" and bottom="3" are its supplies and an
+        enable, up to three on each side, left to right; "-" leaves a gap.
+        low="1" puts a bubble on an enable that works when it is low. Read all
+        of it from the datasheet: a kind that the 74-series number in the
+        part's value contradicts is refused. at is where the first input lands,
+        or the pin named by pin=. flip=True puts the output on the left. For a
+        chip with several gates call it again with the same ref, and give the
+        supplies once. .start is the first input and .end the output."""
+        if kind not in _GATES:
+            raise PlanError(f"{ref}: kind={kind!r}: use " + ", ".join(_GATES))
+        ins, outs, most = inputs.split(), out.split(), _GATES[kind][0]
+        if len(outs) != 1 or not min(most, 2) <= len(ins) <= most:
+            raise PlanError(f"{ref}: inputs={inputs!r}, out={out!r}: {kind!r} takes one output and "
+                            + {1: "one input", 2: "two inputs", 3: "two or three inputs"}[most])
+        edge = [[n for tok in side.split() for n in ([None] * len(tok) if set(tok) == {"-"} else [tok])] for side in (top, bottom)]
+        if max(map(len, edge)) > 3:
+            raise PlanError(f"{ref}: a gate has room for three pins at the top and three at the bottom")
+        bad = [n for n in low.split() if n not in edge[0] + edge[1]]
+        if bad:
+            raise PlanError(f"{ref}: low= names {', '.join(bad)}, which isn't in top= or bottom=")
+        sym, unit, free = self._take(ref, [*ins, *outs, *(n for row in edge for n in row if n)])
+        said = logic_of(sym.value)
+        if said and said != (kind, schmitt):
+            raise PlanError(f"{ref} is a {sym.value}: that is kind={said[0]!r}, schmitt={said[1]}, not {kind!r}, schmitt={schmitt}")
+        for n, wrong in [*((n, ("output", "tri_state", "open_collector")) for n in ins), (outs[0], ("input",))]:
+            if free[n].type in wrong:
+                raise PlanError(f"{ref} pin {n} is an {'input' if n == outs[0] else 'output'} in its symbol")
+        rows = {1: [0], 2: [1, -1], 3: [1, 0, -1]}[len(ins)]
+        pins = [(free[n], -3 * U, y * U, 0, 3 * U + _gate_back(kind, y * U)) for n, y in zip(ins, rows)]
+        pins.append((free[outs[0]], 3 * U, 0, 180, 3 * U - _GATE - (2 * _BUBBLE if _GATES[kind][1] else 0)))
+        graphics = _gate(kind, schmitt)
+        for side, row in zip((1, -1), edge):
+            for i, n in enumerate(row):
+                if n:
+                    x = (i - (len(row) > 1)) * U
+                    y = ((_GATE - x) / 2 if most == 1 else _GATE if x < 0 else math.sqrt(_GATE ** 2 - x * x) if kind in ("and", "nand")
+                         else _GATE - 4.498 + math.sqrt(4.498 ** 2 - (x + 0.635) ** 2))
+                    if n in low.split():
+                        graphics.append(_circle(x, side * (y + _BUBBLE), _BUBBLE, w=0.254))
+                        y += 2 * _BUBBLE
+                    pins.append((free[n], x, side * 3 * U, 270 if side > 0 else 90, 3 * U - y))
+        return self._put_own(ref, at, Shape(graphics, pins, names=False), sym, unit, pin or ins[0], flip, text,
+                             "buffer" if most == 1 else "gate", (ins[0], outs[0]))
+
     def pair(self, ref, at, ends, joined, common="cathode", kind="d", pin=None, flip=False, text="above") -> Placed:
         """Two diodes in one case that share an end, like a BAV70 or a BAW56.
 
@@ -1281,16 +1394,18 @@ class Section:
             raise PlanError(f"text={mode!r}: use above, below, right or inside")
 
     def _amp_fields(self, pl, side):
-        """The reference and the value beside the last top or bottom pin, over the triangle's slope."""
+        """The reference and the value beside the last top or bottom pin, over the triangle's slope or the gate's edge."""
         if side not in ("above", "below"):
             raise PlanError(f"text={side!r}: use above or below")
-        x0, y0, x1, y1 = pl.box(pins=False)
+        x0, y0, x1, y1 = pl.outline()
         flip, over = bool(pl.mirror), side == "above"
         tips = [p.x * U for _q, p in pl.pins if p.dir == ("up" if over else "down")]
         near = (x1 if flip else x0) if not tips else min(tips) - 0.9 - PIN_ROOM if flip else max(tips) + 0.9
-        slope = (y1 - y0) / 2 * (1 - abs(near - (x1 if flip else x0)) / (x1 - x0))
+        slope = (y1 - y0) / 2 * (1 - abs(near - (x1 if flip else x0)) / (x1 - x0) if pl.kind in _TRIANGLES else 1)
         if over and sum(p.dir == ("left" if flip else "right") for _q, p in pl.pins) > 1:
             slope = max(slope, U + 1.5)          # clear of the number on the upper of two outputs
+        if over and pl.kind != "amp":
+            slope = max(slope, 1.7)              # clear of the number on a gate's output
         mid, just = (y0 + y1) / 2, "right" if flip else "left"
         rows = [mid - slope - 3.1, mid - slope - 1.2] if over else [mid + slope + 1.2, mid + slope + 3.1]
         pl.fields = {"Reference": (near, rows[0], just), "Value": (near, rows[1], just)}
@@ -1298,7 +1413,7 @@ class Section:
             pl.fields = {"Reference": (near, rows[1 if over else 0], just)}
 
     def _fields(self, pl, side):
-        if pl.kind == "amp":
+        if pl.kind in ("gate", *_TRIANGLES):
             return self._amp_fields(pl, side)
         x0, y0, x1, y1 = pl.cross or pl.box(pins=False)      # a name keeps clear of the cross
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
