@@ -33,8 +33,9 @@ given paths, write outputs, end with the output contract. Keep output ASCII.
    `mechanical.mounting_holes`, which check_mounting holds the board to.
    check_brief reads this file against the finished board: write each demand
    as one sentence with its number (`4 x M3 corner holes, 4 mm from each
-   edge`, `four MAX31856`), put the layers, thickness and corner radius here
-   (`2 layers, 1.6 mm FR-4, 3 mm corner radius`), and give an input's volts as
+   edge`, `four MAX31856`), put the layers, thickness, laminate, corner radius,
+   copper weight and finish here (`2 layers, 1.6 mm FR-4, 3 mm corner radius,
+   1 oz copper, ENIG`), and give an input's volts as
    a range with its connector (`Input: 15-20 V DC on J4`): the silk is held to it.
    Mark a wish `ASSUMED`, `SOFT` or `RELAXABLE`. Under a
    binding whose geometry is an OUTPUT (`canonical`, `bounded`), any dimension

@@ -54,6 +54,13 @@ Findings:
                      those section 5 allows, or is over its cap. Corners are
                      measured on the outline itself; one that is neither
                      square nor round (cut off, notched) is listed.
+                     The same for the copper weight, surface finish and
+                     laminate in the board file's stackup, which the order
+                     follows (scripts/lib/brief_fab.py). A value the board file
+                     doesn't give is listed, and so is a difference when any
+                     other line of the brief names the board's own value,
+                     and a plain "HASL" or "HAL SnPb": board_init writes HASL on
+                     every board, so order_submit takes the finish from quote.json.
   brief_volts_label  (error, one per label) the silk prints an input voltage
                      past the input range in the brief: "15-30V IN" on a board
                      for 15 to 20 V (scripts/lib/brief_volts.py). Read in every
@@ -93,10 +100,12 @@ from shapely.geometry import Point, Polygon, box
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "lib"))
+import brief_fab  # noqa: E402
 import brief_volts  # noqa: E402
 import check_mounting  # noqa: E402
 import checklib  # noqa: E402
 import doctext  # noqa: E402
+import fabmaterial  # noqa: E402
 import geom  # noqa: E402
 import reqtrace  # noqa: E402
 
@@ -1172,6 +1181,104 @@ def judge_facts(bg, text: str, over: dict, astray: set) -> tuple[list[dict], dic
     return vios, seen, left
 
 
+def _fab_stated(piece: str, there: bool = True) -> list[tuple[bool, str, object]]:
+    """(plain, kind, value) for each copper weight, finish and laminate here."""
+    piece = brief_fab.trim(piece)
+    parts = clauses(piece)
+    cells = [bare(piece[a:z]) for a, z, _ in parts]
+    sure = there and not _DOUBT.search(piece)
+    out = []
+    for i, cell in enumerate(cells):
+        first = i
+        while first and parts[first - 1][2] in (":", "|"):
+            first -= 1
+        got = brief_fab.values(cell, " ".join(cells[first:i]), piece)
+        ok = got and sure and brief_fab.whole(cell) and all(
+            brief_fab.whole(c) or (_names_it("thickness", c) if j < i else
+                                   _ASIDE.fullmatch(c) and not _NOT_BOARD.match(c))
+            for j, c in enumerate(cells) if j != i)
+        out += [(bool(ok and clear), kind, v) for kind, v, clear in got]
+    return out
+
+
+def judge_fab(pcb: Path, text: str, over: dict, astray: set
+              ) -> tuple[list[dict], dict, list[str]]:
+    """The board file's copper weight, finish and laminate against the brief's."""
+    body, first = reqtrace.section(text, 5)
+    own = {(at, piece) for at, piece in _lines(body, first)}
+    said: dict[str, list] = {k: [] for k in brief_fab.KINDS}   # (firm, in 5, line, value)
+    vios, seen, left = [], {}, []
+    for at, piece in _lines(text, 0):
+        if len(piece) > LONG:
+            continue
+        mine = (at, piece) in own
+        # outside section 5 it is only ever listed, whatever heading it is under
+        got = _fab_stated(piece, (not mine or in_place(over, at, True))
+                          and (at, piece) not in astray)
+        for ok, kind, v in got:
+            said[kind].append((ok, mine, at, v))
+        if mine and not got and brief_fab.TOPIC.search(piece):
+            left.append(f"requirements.md:{at}: names copper, finish or laminate in "
+                        f"words this check can't read: \"{piece[:160]}\"")
+    asked = {k: [g for g in got if g[0]] for k, got in said.items()}
+    have = brief_fab.on_board(pcb)
+    if have is None:
+        if any(asked.values()):
+            line = min(g[2] for got in asked.values() for g in got)
+            left.append(f"requirements.md:{line}: the board file has no stackup, so the "
+                        "copper, finish and material aren't judged")
+        return vios, seen, left
+    for kind, all_ in said.items():
+        firm = [g for g in asked[kind] if g[1]] or asked[kind]
+        if kind == "inner copper" and have["layers"] <= 2 or not all_:
+            continue
+        line, mine = (firm or all_)[0][2], (firm or all_)[0][1]
+        want = [g[3] for g in firm]
+        words = " or ".join(dict.fromkeys(
+            brief_fab.say(kind, v) for v in want or [g[3] for g in all_]))
+        if have[kind] is None:
+            if firm:
+                raw = have["raw"].get(kind)
+                left.append(f"requirements.md:{line}: says {words}, and the board file "
+                            + (f"gives its {kind} as \"{raw}\", which this check "
+                               "doesn't know" if raw else f"gives no {kind}"))
+            continue
+        if firm and mine:
+            seen[kind] = brief_fab.plain_value(kind, have[kind])
+        if brief_fab.fits(kind, have[kind], want or [g[3] for g in all_]):
+            if kind == "finish" and have[kind] == ("HASL", None) and \
+                    not any(v == ("HASL", None) for v in want) and want:
+                left.append(f"requirements.md:{line}: says {words}, and the board file "
+                            f"says \"{have['raw'][kind]}\", without a word on lead: the "
+                            "order has to say it")
+            continue
+        found = brief_fab.say_board(kind, have[kind], have["raw"])
+        if not firm or brief_fab.fits(kind, have[kind], [g[3] for g in all_]):
+            # no plain demand, or a later line may have changed it
+            if firm or mine or any(g[1] for g in all_):
+                left.append(f"requirements.md:{line}: says {words}, and the board file "
+                            f"gives {found}: " + (
+                                "the brief names that elsewhere too" if firm else
+                                "no plain demand"))
+            continue
+        if not mine:
+            left.append(f"requirements.md:{line}: says {words}, outside section 5, and "
+                        f"the board file gives {found}")
+            continue
+        if kind == "finish" and not fabmaterial.finish_decided(have["raw"][kind]):
+            left.append(f"requirements.md:{line}: says {words}, and the board file "
+                        f"says \"{have['raw'][kind]}\", which counts as not chosen yet: "
+                        "the order takes the finish from quote.json")
+            continue
+        off = have[kind][0][0] if kind.endswith("copper") and len(have[kind]) == 1 else None
+        vios.append(checklib.violation(
+            SCRIPT, "error", None, off, None, [],
+            f"the board file gives {found}, and requirements.md section 5 (line "
+            f"{line}) says {words}. The order follows the board file", SOURCE,
+            kind="brief_fact_off", fact=kind, line=line))
+    return vios, seen, left
+
+
 # a line on one of these with a number must be judged or listed, never dropped
 _TOPICS = {
     "mounting holes": re.compile(r"\bholes?\b|\bmounting\b|\bstand-?offs?\b"
@@ -1438,6 +1545,11 @@ def check(pcb: Path, req: Path | None, notes: list[Path]
         else:
             left.append("the board has no outline, so its size and holes aren't "
                         "judged")
+        found, more_facts, open_ = judge_fab(pcb, text, over, astray)
+        vios += found
+        left += open_
+        if more_facts:
+            seen.setdefault("facts", {}).update(more_facts)
         if not numbered:
             left.append("requirements.md has no numbered section 1, 2 or 5, so "
                         "its size isn't judged")

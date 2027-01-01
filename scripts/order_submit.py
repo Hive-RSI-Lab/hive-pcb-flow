@@ -771,14 +771,10 @@ def _check_quote_board(man: dict, q: dict) -> None:
 # relative to the larger of the two (#753).
 _FAB_TOLERANCE = {"width": 0.011, "length": 0.011,
                   "copperWeight": fabmaterial.COPPER_OZ_TOLERANCE}
-# board_init writes this on every board and KiCad keeps it, so on the board it
-# is no decision: the finish chosen in quote.json stands. Anything else is one.
-_UNDECIDED_FINISHES = ("", "HASL", "HAL SNPB", "NONE", "NOT SPECIFIED")
-
 
 def _board_side_finish(facts: dict) -> str | None:
     finish = str(facts.get("copper_finish") or "").strip().upper()
-    return None if finish in _UNDECIDED_FINISHES else finish
+    return finish if fabmaterial.finish_decided(finish) else None
 
 
 def board_fab_params(pcb: Path, fab_dir: Path) -> dict:

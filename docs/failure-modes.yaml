@@ -4087,7 +4087,7 @@ modes:
     rule: brief_fact_off, brief_part_count, brief_volts_label
     level: L2
   target_level: L2
-  gap: outline, layers, thickness, corner radius, part counts and the printed input volts only; a coil goes to the reviewer in not_judged
+  gap: outline, layers, thickness, corner radius, copper weight, finish, laminate, part counts and the printed input volts only; a coil goes to the reviewer in not_judged
   hit_on:
   - PCB-0022-A
   sources:
@@ -4709,6 +4709,7 @@ backlog:
   - MECH-16
   files:
   - scripts/check_brief.py
+  - scripts/lib/brief_fab.py
   - reference/brief_counts.yaml
   - tests/test_check_brief.py
   - tests/golden/mutations/brief_*.py
