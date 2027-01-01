@@ -52,8 +52,9 @@ drawn from a plan alone.
   voltage, a filter's response, what each header pin is for. Not for decoration.
 - **Plain words.** Write for somebody clever who doesn't know this board. Don't
   put review history, ticket numbers or "see above" on the page.
-- **The real symbol.** A diode, switch or transistor is drawn with `put`, never as
-  a box from `ic`: the lint names each. Two transistors in one package are two
+- **The real symbol.** A diode, switch or transistor is drawn with `put`, an op amp
+  or a comparator with `amp` and a logic gate with `gate`, never as a box from
+  `ic`: the lint names each. Two transistors in one package are two
   calls with `half=`, two diodes that share a pin are one `pair`, a
   bridge rectifier is `bridge`, and a transformer or a common-mode choke is `coils`. A connector says what each pin is for, with `says=`.
 - **True.** Work every sum out again from the values drawn, and put the sum on the
