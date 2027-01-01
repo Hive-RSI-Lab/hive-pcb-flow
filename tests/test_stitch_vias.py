@@ -616,6 +616,80 @@ def test_pads_only_skips_the_area_grid(tmp_path):
     assert payload["ops"] == full["ops"][:2]     # via + its stub
 
 
+def _own_pour_board(tmp_path, far=None):
+    """C1 and C2 sit in a GND pour on F.Cu; `far` is the B.Cu pour's box
+    (None: no B.Cu pour)."""
+    body = _fp("C1", 10, 10, _pad("1", 0, 0, "GND"))
+    body += _fp("C2", 20, 20, _pad("1", 0, 0, "GND"))
+    body += _zone(1, "GND", "F.Cu", 1, 1, 29, 29)
+    if far:
+        body += _zone(1, "GND", "B.Cu", *far)
+    return _board(tmp_path, "ownpour", body)
+
+
+def _vias(payload):
+    return [op for op in payload["ops"] if op["op"] == "add_via"]
+
+
+def test_refs_stitches_a_named_pad_in_its_own_pour(tmp_path):
+    """k5759: gnd_stub_long's pads sit in a pour on their own layer. The pad
+    job leaves those alone; --refs gives the named one its via, no other."""
+    pcb = _own_pour_board(tmp_path, (1, 1, 29, 29))
+    plain, _ = stitch_vias.run(
+        ["--pcb", str(pcb), "--dry-run", "--pads-only"])
+    assert _vias(plain) == []
+    payload, _ = stitch_vias.run(
+        ["--pcb", str(pcb), "--dry-run", "--refs", "C1"])
+    assert payload["pads_only"] is True
+    vias = _vias(payload)
+    assert len(vias) == 1
+    gap = _rect((10, 10)).distance(Point(vias[0]["at"]))
+    assert 0.4 - 1e-3 <= gap < 1.0       # off the pad, and right beside it
+
+
+def test_refs_via_reaches_out_to_the_other_layers_pour(tmp_path):
+    """The other layer's pour starts 2 mm from the pad's centre: past the
+    normal rings, within REFS_RADII. The via lands on it."""
+    pcb = _own_pour_board(tmp_path, (12, 1, 29, 29))
+    payload, _ = stitch_vias.run(
+        ["--pcb", str(pcb), "--dry-run", "--refs", "C1"])
+    vias = _vias(payload)
+    assert len(vias) == 1
+    assert box(12, 1, 29, 29).covers(Point(vias[0]["at"]))
+
+
+@pytest.mark.parametrize("far", [None, (22, 1, 29, 29)])
+def test_refs_places_no_via_that_reaches_no_other_pour(tmp_path, far):
+    """A via that only meets the pad's own pour shortens nothing."""
+    pcb = _own_pour_board(tmp_path, far)
+    payload, _ = stitch_vias.run(
+        ["--pcb", str(pcb), "--dry-run", "--refs", "C1"])
+    assert _vias(payload) == []
+    assert payload["skipped"]
+
+
+def test_refs_says_which_part_has_no_pad_on_the_net(tmp_path):
+    body = _fp("C1", 10, 10, _pad("1", 0, 0, "GND"))
+    body += _fp("R1", 20, 20, _pad("1", 0, 0, "SIG"))
+    body += _zone(1, "GND", "B.Cu", 1, 1, 29, 29)
+    pcb = _board(tmp_path, "nopad", body)
+    payload, _ = stitch_vias.run(
+        ["--pcb", str(pcb), "--dry-run", "--refs", "C1,R1"])
+    assert len(_vias(payload)) == 1
+    assert [s["ref"] for s in payload["skipped"]] == ["R1"]
+
+
+@pytest.mark.parametrize("args, msg", [
+    (["--refs", " , "], "empty"),
+    (["--refs", "C1,C99"], "C99"),
+    (["--refs", "C1", "--fence-net", "GND"], "two different jobs"),
+])
+def test_refs_bad_arguments(tmp_path, args, msg):
+    pcb = _own_pour_board(tmp_path, (1, 1, 29, 29))
+    with pytest.raises(stitch_vias.CheckError, match=msg):
+        stitch_vias.run(["--pcb", str(pcb), "--dry-run", *args])
+
+
 PCB4_HDR = """(kicad_pcb (version 20260206) (generator "test")
   (general (thickness 1.6))
   (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal)
