@@ -66,6 +66,7 @@ fixes or generalises the tools the run used.
 | `eng/sim/lag` | power | validation of a numerical model against measured plots | **none** | What a measured buck's loop lags by, beyond the simulated one. |
 | `eng/sim/measured` | - (inferred) | validation of a numerical model against published measurements | test_sim_measured.py | The simulator against circuits somebody really measured. |
 | `eng/sim/models` | analog, power, safety | resolving a named artefact via a pinned index to a verified copy | test_sim_models.py | Vendor simulation models: an index, a fetch, a cache, a safety check. |
+| `eng/sim/needle_l` | power | validation of a numerical model against measured plots | **none** | Does the output capacitors' inductance explain the needle on a fast load step, which the regulator block misses? |
 | `eng/sim/ngspice` | analog, power, safety | a circuit solver behind the eng.sim Solver interface | test_sim_blocks_ngspice.py | ngspice backend: the shared library through ctypes, one killable worker process per batch of decks. |
 | `eng/sim/post` | analog, power | measurements on sampled responses (loop margins, settling, rms) | test_sim_deck_post.py | Post-processing of solver vectors: loop margins, settling, band rms. |
 | `eng/sim/ripple_l` | power | validation of a numerical model against measured plots | **none** | Does the inductance of the output capacitors explain the ripple the regulator block misses? |
@@ -142,9 +143,9 @@ fixes or generalises the tools the run used.
 | `check_reset_drive` | digital, parts, power (inferred) | logic level and default state of a driven input | test_check_reset_drive.py, test_antenna_straps.py +5 | every FET gate and part enable an MCU pin drives sits at its off level from power-on until firmware drives the pin, and no pin the chip... |
 | `check_return_path` | signal-integrity (inferred) | return current path continuity (reference plane) | test_bench.py, test_bench_scorecard.py +12 | return-path continuity for high-speed nets (SPEC 6.3). |
 | `check_rf_match` | rf (inferred) | impedance matching network (Smith chart / ABCD) | test_check_rf_match.py, test_constraints_consumer_keys.py +3 | a matching network's populated values match the load it feeds across the band (P8 verify suite, hive-hwde #488). |
-| `check_route_style` | layout | routing geometry quality metrics | test_checks_s5.py, test_false_pass.py +4 | routing style score: straight and 45-degree copper. |
+| `check_route_style` | layout | routing geometry quality metrics | test_checks_s5.py, test_false_pass.py +5 | routing style score: straight and 45-degree copper. |
 | `check_si` | signal-integrity (inferred) | transmission line reflection and crosstalk | test_check_si.py, test_check_si_1632.py +10 | signal integrity on the nets that need it (SPEC 6.3). |
-| `check_silk` | manufacturing (inferred) | legibility and clearance rules on a printed layer | test_bench.py, test_bench_scorecard.py +20 | silkscreen / assembly legibility (SPEC 6.3, P8). |
+| `check_silk` | manufacturing (inferred) | legibility and clearance rules on a printed layer | test_bench.py, test_bench_scorecard.py +22 | silkscreen / assembly legibility (SPEC 6.3, P8). |
 | `check_stackup` | layout, manufacturing (inferred) | stackup as a manufacturable layer build | test_check_stackup.py, test_gate_strict.py +2 | copper thicknesses in a board's (stackup) block that no fab builds, and outer layers no order can state (P8 verify; board only;... |
 | `check_straps` | digital (inferred) | logic level and default state of a driven input | test_antenna_straps.py, test_check_reset_drive.py +13 | an MCU's strapping pins read the level they need at power-on and on an MCU-only reset, the pins it pulls at reset leave no load on, an... |
 | `check_surge` | safety (inferred) | surge and ESD current paths (clamp first, shortest return) | test_check_surge.py, test_check_surge_1634.py +5 | IEC 61000-4-5 surge and IEC 61000-4-4 EFT on declared cable ports (hive-hwde #492), and a braking motor's energy on its supply (#1634,... |
@@ -156,9 +157,9 @@ fixes or generalises the tools the run used.
 | `check_usb_phy` | digital, signal-integrity | interface standard electrical requirements | test_check_usb_phy.py, test_design_intent.py +5 | a USB device's D+/D- carry what its own PHY wants, and a USB-C sink's CC pins see one 5.1 k Rd each (P8 verify suite). |
 | `check_via_stubs` | manufacturing, signal-integrity (inferred) | transmission line stub resonance (quarter wave) | test_emvia.py, test_gate_strict.py +4 | via stubs that resonate inside a fast net's band, and the back-drills declared to remove them (P8 verify; board only; hive-hwde #478). |
 | `check_vias` | manufacturing (inferred) | stackup as a manufacturable layer build | test_errata_corpus.py, test_false_pass.py +6 | every via can be built in the board's stackup: blind, buried and micro spans against the lamination, laser and mechanical drill sizes,... |
-| `check_wicking` | manufacturing (inferred) | solder volume and wetting area (stencil aperture rules) | test_check_wicking.py, test_check_testpoints.py +10 | open vias that steal solder from SMD pads (P8 verify; board only; hive-hwde #475), and open vias under low-standoff bodies (#1088). |
+| `check_wicking` | manufacturing (inferred) | solder volume and wetting area (stencil aperture rules) | test_check_wicking.py, test_check_testpoints.py +11 | open vias that steal solder from SMD pads (P8 verify; board only; hive-hwde #475), and open vias under low-standoff bodies (#1088). |
 | `constraints_lint` | requirements (inferred) | requirement completeness lint | test_constraints_lint.py, test_body_clash.py +21 | machine-validate research fragments + merged constraints. |
-| `dfm_check` | manufacturing (inferred) | fabrication capability limits (minimum feature rules) | test_assembly.py, test_attest.py +40 | gerber-level DFM against jlc_capabilities.yaml (SPEC P9). |
+| `dfm_check` | manufacturing (inferred) | fabrication capability limits (minimum feature rules) | test_assembly.py, test_attest.py +42 | gerber-level DFM against jlc_capabilities.yaml (SPEC P9). |
 | `fp_verify` | parts (inferred) | pin-to-pad mapping against the part record (pinout, ball-grid view) | test_fp_verify_board.py, test_connector_fit.py +5 | footprint pad geometry vs. |
 | `netlist_audit` | requirements (inferred) | requirement completeness lint | test_netlist_audit_pcb.py, test_netlist_audit_precision.py +56 | netlist vs constraints.json cross-check (SPEC P4). |
 | `route_quality` | layout (inferred) | routing geometry quality metrics | test_route_quality.py, test_check_detours.py +2 | how good the routing is, per net class, not only whether it is legal. |
@@ -222,9 +223,9 @@ Families of two or more are where a narrow tool may fold into a
 shared engine; a family of one is a parent with a single case.
 
 - **full-wave field solution (FDTD / FEM)** (5): `lib/emantenna`, `lib/emboard`, `lib/empalace`, `lib/emsolve`, `lib/emvia`
+- **validation of a numerical model against measured plots** (5): `eng/sim/esd_loop`, `eng/sim/esd_tlp`, `eng/sim/lag`, `eng/sim/needle_l`, `eng/sim/ripple_l`
 - **requirement completeness lint** (4): `check_requirements`, `constraints_lint`, `netlist_audit`, `sim_due`
 - **transmission line stub resonance (quarter wave)** (4): `check_via_stubs`, `lib/pairvia`, `lib/singlevia`, `lib/viastub`
-- **validation of a numerical model against measured plots** (4): `eng/sim/esd_loop`, `eng/sim/esd_tlp`, `eng/sim/lag`, `eng/sim/ripple_l`
 - **3D solid intersection** (3): `check_body_clash`, `check_mating`, `check_model_fit`
 - **cross-artifact consistency (one fact, many files)** (3): `check_bom_sync`, `check_brief`, `check_fp_attr`
 - **impedance matching network (Smith chart / ABCD)** (3): `check_rf_match`, `lib/rfmatch`, `rf_synth`
@@ -349,4 +350,4 @@ None.
 
 ## No test names them
 
-`eng/sim/esd_loop`, `eng/sim/esd_tlp`, `eng/sim/lag`, `eng/sim/ripple_l`, `eng/sim/switched`
+`eng/sim/esd_loop`, `eng/sim/esd_tlp`, `eng/sim/lag`, `eng/sim/needle_l`, `eng/sim/ripple_l`, `eng/sim/switched`

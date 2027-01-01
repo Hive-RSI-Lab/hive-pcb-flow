@@ -5,7 +5,7 @@
 cases:
   tps7h1111-ds:
     known: true
-    banks: {two_tantalums: {slow: {"1812": 2}}}   # 7343 case; the table's nearest body by length
+    banks: {two_tantalums: {slow: {can: 2}}}      # as ripple_caps.yaml has a tantalum
   lt3070-ds:    # the sheet: 0603 or 0805; 117 uF is taken as 100 uF beside them
     banks:
       c17: {slow: {"0805": 2, "0603": 1}}         # 10 + 4.7 + 2.2 uF
