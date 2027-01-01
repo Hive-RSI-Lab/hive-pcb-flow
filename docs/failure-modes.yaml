@@ -2709,12 +2709,12 @@ modes:
   - L3103
 - id: FAB-11
   category: FAB
-  mode: Silk text illegible or has no legal spot
-  shows: unreadable
-  catch: text height, legal spot
+  mode: Silk text illegible, drilled through, or has no legal spot
+  shows: unreadable, or read wrong when a hole takes a minus
+  catch: text height, letters cut by a hole, legal spot
   coverage:
     script: check_silk
-    rule: silk_thin,silk_illegible
+    rule: silk_thin,silk_illegible,silk_cut_by_hole
     level: L2
   target_level: L2
   gap: 0.1 in header labels need 1.70 mm run

@@ -90,7 +90,8 @@ FIXER_HINTS = {
     "mate_reverse_hazard": "schematic", "terminal_rail_unlabelled": "silk",
     "thermal_area": "plane", "thermal_vias": "router",
     "silk_over_pad": "silk", "silk_illegible": "silk", "silk_thin": "silk",
-    "silk_misattributed": "silk", "route_style": "router",
+    "silk_misattributed": "silk", "silk_cut_by_hole": "silk",
+    "route_style": "router",
     "power_polarity_unmarked": "silk",
     # check_inductor_polarity: the mark of a coil that works one way round
     "inductor_reversed": "silk", "inductor_unmarked": "silk",
