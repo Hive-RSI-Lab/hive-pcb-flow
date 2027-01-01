@@ -40,6 +40,13 @@ Checks (land_pattern fields drive which run):
                 that fits only with its width and height swapped is
                 pad_turned (error), any other misfit pad_size (warning).
                 A split, custom or odd-angled pad goes to not_judged
+  - hole_turned / drill by axis: each land_pattern.pads entry with     (error)
+                hole_mm [x, y] in the drawing's frame, laid on its pad as
+                size_mm is. A slot whose long side lies across the
+                drawing's is hole_turned: drill_mm, one number, passes it.
+                A hole short of the drawing's on an axis, or longer than
+                its long side, is drill_mismatch. A round hole as wide as
+                the slot is long passes
   - land_gap  : a two-terminal land's gap, inner edge to inner edge,   (error)
                 vs gap_mm. A pad turned a quarter moves the gap under the
                 body while the centres (row_spacing, check_fp_geometry)
@@ -97,7 +104,8 @@ Checks (land_pattern fields drive which run):
                 no direction to read, pad_numbering goes to not_judged
   - land_pattern_invalid: a land_pattern.pads entry the check can't   (warning)
                 read (not an object, no number, at_mm not two finite
-                numbers: left out; size_mm not two entries: ignored), pads
+                numbers: left out; size_mm or hole_mm not two entries:
+                ignored), pads
                 not a list, or a numbering other than ccw_top / cw_top
                 (ignored). `field` says which
   - ball_map:   a ball grid's balls against the datasheet's ball  (error)
@@ -595,11 +603,11 @@ def _pair(v) -> tuple[float, float] | None:
 
 def _record_pads(land: dict) -> tuple[list[dict], list[dict]]:
     """land_pattern.pads cleaned (#1285): each kept entry {number (str),
-    at_mm (x, y), size_mm when given}, and the entries left out, each
+    at_mm (x, y), size_mm and hole_mm when given}, and the entries left out, each
     {index, number, why}. An entry that is not an object, has no number (a
     string or an integer, not blank) or no at_mm of two finite numbers is
-    left out; a size_mm that is not two entries is dropped and the pin
-    kept. `pads` that is not a list gives no entries and one skip with
+    left out; a size_mm or hole_mm that is not two entries is dropped and
+    the pin kept. `pads` that is not a list gives no entries and one skip with
     index None. The check that read them raw stopped on a KeyError."""
     items = land.get("pads")
     if items is None:
@@ -625,13 +633,15 @@ def _record_pads(land: dict) -> tuple[list[dict], list[dict]]:
                             "why": "at_mm is not two finite numbers"})
             continue
         q = {"number": num, "at_mm": at}
-        size = r.get("size_mm")
-        if size is not None:
-            if isinstance(size, (list, tuple)) and len(size) == 2:
-                q["size_mm"] = list(size)
+        for key, what in (("size_mm", "size"), ("hole_mm", "hole")):
+            two = r.get(key)
+            if two is None:
+                continue
+            if isinstance(two, (list, tuple)) and len(two) == 2:
+                q[key] = list(two)
             else:
                 skipped.append({"index": i, "number": num, "why": (
-                    "size_mm is not two entries: size ignored")})
+                    f"{key} is not two entries: {what} ignored")})
         out.append(q)
     return out, skipped
 
@@ -1048,6 +1058,17 @@ def _along(p: fplib.Pad, angle: float) -> tuple[float, float] | None:
     if abs(rel - 90) < 1:
         return (p.size[1], p.size[0])
     return None
+
+
+def _hole_along(p: fplib.Pad, angle: float) -> tuple[float, float] | None:
+    """The pad's hole along the direction `angle` degrees and across it, as
+    `_along` gives its copper; None for a slot at an odd angle to it. A round
+    pad may have a slot in it, so the pad's shape says nothing here."""
+    dx, dy = p.drill_xy or (p.drill, p.drill)
+    rel = (p.at[2] - angle) % 180
+    if abs(dx - dy) < EPS_MM or min(rel, 180 - rel) < 1:
+        return (dx, dy)
+    return (dy, dx) if abs(rel - 90) < 1 else None
 
 
 COVERED = ("pin1", "pad_numbering", "pitch", "pad_size", "land_gap",
@@ -1627,6 +1648,60 @@ def verify(footprint: Path, ds: dict, pitch_tol: float, size_tol: float) -> tupl
     # more than half of drill_mm in another group is a hole of another
     # kind, listed in not_judged, not a drill_mismatch (#1332)
     holes = [p for p in copper if p.ptype == "thru_hole" and p.drill is not None]
+
+    # --- hole by axis. drill_mm is a slot's long side and p.drill the
+    # longest side of the hole, so a slot turned a quarter passes it, and the
+    # lead then meets the slot's narrow side. land_pattern.pads[].hole_mm is
+    # judged in the drawing's frame, as size_mm is
+    hole_fact: dict | None = None
+    hole_judged: set[int] = set()   # id() of each pad whose hole_mm was judged
+    holed = [q for q in stated_pads if q.get("hole_mm")]
+    fit = _drawing_turn({q["number"]: q["at_mm"] for q in stated_pads}, got,
+                        size_tol) if holed else None
+    if holed and fit is None:
+        not_judged.append({"check": "drill", "why": (
+            "the footprint's pads don't lie on land_pattern.pads' places "
+            "under any quarter turn, so the drawing's per-pad hole_mm can't "
+            "be laid on them")})
+    elif holed:
+        odd, judged = [], []
+        for q in holed:
+            same = [p for p in holes if p.number == q["number"]]
+            if not same:
+                continue      # no such hole: pad_count's or the mechanical block's
+            p = same[0]
+            dims = _hole_along(p, -fit) if len(same) == 1 else None
+            if dims is None:
+                odd.append(q["number"])
+                continue
+            want = [_span(d, size_tol) for d in q["hole_mm"]]
+            hole_judged.add(id(p))
+            judged.append(q["number"])
+            long_ = max(w[1] for w in want)
+            if all(w[0] - EPS_MM <= m <= long_ + EPS_MM
+                   for m, w in zip(dims, want)):
+                continue
+            x = 0 if want[0][1] > want[1][1] else 1   # the drawing's long axis
+            turned = (dims[x] < dims[1 - x] - EPS_MM
+                      and dims[x] < want[x][0] - EPS_MM
+                      and abs(want[0][1] - want[1][1]) > EPS_MM)
+            said = (f"pad {p.number}: its hole is {dims[0]:g} x {dims[1]:g} mm "
+                    f"where the drawing has {want[0][2]} x {want[1][2]} (x by y "
+                    "in the drawing's frame)")
+            v("error", p.center, said + (
+                ". The slot is turned a quarter, so the lead meets its narrow "
+                "side. Swap the slot's width and height" if turned else ""),
+              "hole_turned" if turned else "drill_mismatch",
+              drawing=land.get("pads_source"), pads=[p.number],
+              measured_mm=list(dims),
+              expected_mm=[[round(w[0], 4), round(w[1], 4)] for w in want])
+        if odd:
+            not_judged.append({"check": "drill", "why": (
+                f"pads {', '.join(odd)}: more than one hole of that number, "
+                "or a slot at an odd angle, so hole_mm has no one hole along "
+                "the drawing's axes")})
+        hole_fact = {"turn_deg": fit, "pads": judged}
+
     other_kind: set[int] = set()
     if land.get("drill_mm") is not None and holes:
         want_d = float(land["drill_mm"])
@@ -1656,7 +1731,7 @@ def verify(footprint: Path, ds: dict, pitch_tol: float, size_tol: float) -> tupl
               floor_mm=ANNULUS_FLOOR_MM, drill_mm=p.drill)
         if id(p) in other_kind:
             continue    # the annulus floor above holds; drill_mm is not its
-        if land.get("drill_mm") is not None and \
+        if land.get("drill_mm") is not None and id(p) not in hole_judged and \
                 abs(p.drill - float(land["drill_mm"])) > size_tol + EPS_MM:
             v("error", p.center,
               f"pad {p.number}: drill {p.drill:g} mm != datasheet "
@@ -1711,6 +1786,7 @@ def verify(footprint: Path, ds: dict, pitch_tol: float, size_tol: float) -> tupl
         "pitch_rows": pitch_facts or None,
         "measured_pad_size_mm": list(measured_size) if measured_size else None,
         "pad_size_by_axis": by_axis_fact,
+        "hole_by_axis": hole_fact,
         "two_terminal_land": two_fact,
         "measured_row_spacing_mm": [round(m, 4) for m in measured_rows] or None,
         "has_courtyard": fp.has_courtyard,

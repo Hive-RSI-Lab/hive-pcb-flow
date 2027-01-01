@@ -50,6 +50,14 @@ Kinds (one per ref and source; the worst first):
                                     slot where the stock one is round, when
                                     it is shorter than the lead that hole
                                     takes
+  fp_slot_turned_vs_stock  error    a slotted hole whose long side lies
+                           or warning  across the stock one's: a flat lead
+                                    meets the slot's narrow side and does
+                                    not go in (a warning on an own library's
+                                    copy)
+  fp_slot_turned_vs_model  warning  the same against the LCSC model, by place
+                                    (connectors too: LCSC's pin numbers
+                                    aren't used)
   fp_courtyard_small_vs_stock warning  the courtyard ends more than 0.5 mm
                                     inside the stock one's and another
                                     part's pad sits in the strip it leaves out
@@ -95,7 +103,9 @@ Kinds (one per ref and source; the worst first):
                                     pads_source page (x: pad_count, pin1, pin1_mark,
                                     pin_order, pitch, row_spacing,
                                     row_spacing_unmeasured, pad_size,
-                                    pad_turned, land_gap, drill, annulus);
+                                    pad_turned, land_gap, drill, annulus,
+                                    hole_turned: a slot across the one its
+                                    pads[].hole_mm states);
                                     info for the nearest-pad pitch (no row
                                     of three) and the sorted pad size, where
                                     good lands of one package differ
@@ -112,6 +122,12 @@ Kinds (one per ref and source; the worst first):
   fp_land_edge_vs_record   warning  a two-terminal SMD land's outer (toe)
                                     edge more than 0.35 mm from the maker's
                                     land (part float or skew, no toe fillet)
+  fp_cap_pads_wide         warning  a ceramic chip capacitor's pads more
+                                    than 1.5 x as wide as the chip (its
+                                    case code, in the footprint's name):
+                                    the extra solder passes more of a
+                                    board bend into the chip, which cracks
+                                    (CAP_PAD_WIDTH_MAX)
   fp_pads_vs_discrete      warning  a discrete part's copper pads (by
                                     number) are not its listed package's
                                     count (a SOT-23 part on a 5-pad land);
@@ -194,6 +210,7 @@ SCRIPT = "check_fp_geometry"
 LAND_PATTERNS = HERE.parent / "reference" / "land_patterns.yaml"
 SMALL_AREA_FRAC = 0.5  # a pad under half the stock one's area; older stock
                        # libraries' lands of one name differ by up to ~40 %
+SLOT_PLACE_TOL_MM = 0.15    # an imported land lies on the model it came from
 DRILL_TOL_MM = 0.05
 PITCH_TOL_MM = 0.03
 CRTYD_TOL_MM = 0.5   # older stock libraries' courtyards differ by up to 0.25 mm
@@ -218,9 +235,17 @@ LAND_GAP_TOL_FRAC = 0.25
 # size_tol; a dimension the maker gives as one number is +- these)
 RECORD_PITCH_TOL_MM = 0.05
 RECORD_SIZE_TOL_MM = 0.1
+# how wide a ceramic chip capacitor's pads may be, over the chip's own
+# width. Murata asks for pads narrower than the chip: a wider one puts more
+# stress on it when the board bends (FAQ mnt/0008). Vishay draws up to 1.13 x
+# the chip (doc 45268), Johanson up to 1.33 x on an 0201, KiCad's stock lands
+# the same. No maker found gives a number for "too wide", so 1.5 is this
+# check's own line, above every land those draw
+CAP_PAD_WIDTH_MAX = 1.5
 PIN1_MARK_MM = 2.0   # a fab chamfer is a short diagonal (KLC: 1 mm or a quarter of the body)
 PIN1_DOT_MM = 0.5    # a pin-1 dot's radius
 CONNECTOR = re.compile(r"^(?:J|P|CN|CON|X)\d", re.I)
+CAP_REF = re.compile(r"^C\d", re.I)
 CONNECTOR_NAME = re.compile(r"PinHeader|PinSocket|IDC|Conn|USB|Header|Socket|Terminal|JST|Molex", re.I)
 
 
@@ -236,6 +261,7 @@ class P:
     drill: float | None = None
     shape: str = ""   # rect, roundrect, circle, oval, custom...
     slot: float | None = None   # a slotted hole's long side (drill: its short)
+    hole: tuple[float, float] | None = None  # a slot's extent along x and y
 
 
 @dataclass
@@ -301,14 +327,18 @@ def _pads(node, fp_rot: float) -> list[P]:
             continue
         local = ((at[2] if len(at) > 2 else 0.0) - fp_rot) % 180.0
         w, h = size[0], size[1]
+        dn = _nums(_kid(pad, "drill"))
+        hole = tuple(dn[:2]) if len(dn) > 1 and dn[0] != dn[1] else None
         if abs(local - 90.0) < 1.0:
             w, h = h, w
+            hole = hole and hole[::-1]
         elif min(local, 180.0 - local) >= 1.0:
             w = h = min(w, h)  # an odd angle: only the narrow side is sure
-        dn = _nums(_kid(pad, "drill"))
+            hole = None
         out.append(P(num, at[0], at[1], w, h, min(dn) if dn else None,
                      str(_t(pad[3])),
-                     max(dn[:2]) if len(dn) > 1 and dn[0] != dn[1] else None))
+                     max(dn[:2]) if len(dn) > 1 and dn[0] != dn[1] else None,
+                     hole))
     return out
 
 
@@ -652,7 +682,7 @@ RECORD_KINDS = {
     "pad_pitch": "pitch", "row_spacing": "row_spacing",
     "row_spacing_unmeasured": "row_spacing_unmeasured",
     "pad_size": "pad_size", "pad_turned": "pad_turned", "land_gap": "land_gap",
-    "drill_mismatch": "drill", "annulus_mismatch": "annulus",
+    "drill_mismatch": "drill", "hole_turned": "hole_turned", "annulus_mismatch": "annulus",
 }
 # a violation's own keys, add()'s arguments and the extras it sets itself:
 # the rest of an fp_verify finding's extras are carried over
@@ -812,10 +842,12 @@ def record_verify(fp: FP, rec: dict):
 def record_judges(facts: dict, land: dict, rfp) -> bool:
     """True when the record held the footprint's pads to something: one of
     fp_verify's covered checks judged (pad numbering, pitch, pad size, land
-    gap), a row spacing it stated measured, or a hole it stated on a
-    plated hole. A pad count and pin 1 alone are not the land's geometry."""
+    gap), a row spacing it stated measured, or a hole it stated (by axis or
+    as one number) on a plated hole. A pad count and pin 1 alone are not the land's geometry."""
     cov = facts.get("coverage") or {}
     if any(cov.get(c) == "judged" for c in ("pad_numbering", "pitch", "pad_size", "land_gap")):
+        return True
+    if (facts.get("hole_by_axis") or {}).get("pads"):
         return True
     if land.get("row_spacing_mm") is not None and facts.get("measured_row_spacing_mm"):
         return True
@@ -1730,6 +1762,13 @@ def check(pcb: Path, live: bool = False, easyeda_cache: Path | None = None,
                         add(fp, "warning", "fp_drill_small_vs_stock",
                             f"pad {k}'s hole is {hole} where the stock {sp.stem}'s "
                             f"is {s:.2f} mm: check the lead fits", stock=str(sp.name), pad=k)
+                    for k, b, s in _slots_turned(fp, spads, r_, g_)[:1]:
+                        add(fp, "warning" if own else "error", "fp_slot_turned_vs_stock",
+                            f"pad {k}'s slot is {b[0]:.2f} x {b[1]:.2f} mm where the stock "
+                            f"{sp.stem}'s is {s[0]:.2f} x {s[1]:.2f} mm (x by y, as the "
+                            f"stock one lies): it is turned a quarter, so a flat lead meets "
+                            f"its narrow side. Fix: swap the slot's width and height",
+                            stock=str(sp.name), pad=k)
                     if slot:
                         k, (long_, b), s = slot
                         not_judged.setdefault(
@@ -1784,8 +1823,23 @@ def check(pcb: Path, live: bool = False, easyeda_cache: Path | None = None,
                             f"its pads by number at any turn (tolerance {a['tol_mm']} mm): "
                             f"check the pitch, row spacing and pin 1 against the datasheet",
                             lcsc=lcsc)
+        # (a drawing's row places the pads and says nothing of a slot's direction)
+        if (lcsc and any(p.hole for p in fp.pads)
+                and not any(v["kind"] in ("fp_slot_turned_vs_stock", "fp_hole_turned_vs_record")
+                            for v in viols[n0:])):
+            import easyeda
+            model = easyeda.get(lcsc, easyeda_cache, fetch=live)
+            for k, b, s in (_slots_turned_vs_model(fp, model.pads) if model else [])[:1]:
+                add(fp, "warning", "fp_slot_turned_vs_model",
+                    f"pad {k or '(no number)'}'s slot is {b[0]:.2f} x {b[1]:.2f} mm where the "
+                    f"LCSC model of {lcsc} ({model.package}) has {s[0]:.2f} x {s[1]:.2f} mm "
+                    f"(x by y, as the model lies): it is turned a quarter, so a flat lead "
+                    f"meets its narrow side. Fix: check the drawing, then swap the slot's "
+                    f"width and height", lcsc=lcsc, pad=k)
         if nm := name_vs_part(fp):
             name_finding(fp, nm, [s for s in sources if s in GEOMETRY], viols[n0:], add)
+        if cw := cap_pads_wide(fp):
+            add(fp, "warning", "fp_cap_pads_wide", cw[0], **cw[1])
         ok = False
         dl = landing_.discrete(fp.fields, fp.fields.get("Value", "")) if landing_ else None
         if dl:
@@ -1970,6 +2024,107 @@ def _sizes(bpads: list[P], spads: list[P], common: set):
             drill = (k, bp.drill, sp.drill,
                      bp.slot if sp.slot is None else None)
     return small, drill, slot
+
+
+def _slots_turned(fp: FP, spads: list[P], ref: dict, got: dict) -> list:
+    """(pad, board slot, stock slot), each (along x, along y) as the stock
+    footprint lies, of every slot whose long side lies across the stock one's.
+    A number on several pads (a USB shell's legs) is matched by place. None
+    for a footprint whose pad centres fit a quarter turn on just as well."""
+    fits = sorted(((_err(ref, got, f)[0], i, f) for i, f in
+                   enumerate(_frames(fp.side, (0, 90, 180, 270)))), key=lambda e: e[:2])
+    m, t = fits[0][2]
+    if any(e < fits[0][0] + 0.05 and (f[1] - t) % 180 for e, _, f in fits[1:]):
+        return []       # its pads lie the same a quarter turn on: no way to tell
+    at = {k: _turn(*m(*v), t) for k, v in got.items()}
+    dx, dy = (sum(ref[k][i] - at[k][i] for k in at) / len(at) for i in (0, 1))
+    # (a leg may have a surface pad of its number at the same place)
+    mine = [(p, *_turn(*m(p.x, p.y), t)) for p in fp.pads if p.drill]
+    return _slots_across([(p, x + dx, y + dy) for p, x, y in mine], spads, t, numbers=True)
+
+
+def _slots_turned_vs_model(fp: FP, mpads: list) -> list:
+    """The same against the LCSC model's pads, by place alone: LCSC numbers
+    connectors by its own convention. Only where the two lands are the same
+    (every pad within SLOT_PLACE_TOL_MM; the drilled ones alone if a surface
+    pad was added or left out), and not a quarter turn on as well."""
+    mine, ref = list(fp.pads), list(mpads)
+    if len(mine) != len(ref):
+        mine, ref = [p for p in mine if p.drill], [p for p in ref if p.drill]
+    if len(mine) != len(ref) or not ref:
+        return []
+    rx, ry = (sum(getattr(p, a) for p in ref) / len(ref) for a in "xy")
+    fits = []
+    for m, t in _frames(fp.side, (0, 90, 180, 270)):
+        at = [(p, *_turn(*m(p.x, p.y), t)) for p in mine]
+        dx, dy = rx - sum(a[1] for a in at) / len(at), ry - sum(a[2] for a in at) / len(at)
+        at = [(p, x + dx, y + dy) for p, x, y in at]
+        left = list(ref)
+        for _, x, y in at:
+            near = min(left, key=lambda q: math.hypot(x - q.x, y - q.y))
+            if math.hypot(x - near.x, y - near.y) > SLOT_PLACE_TOL_MM:
+                break
+            left.remove(near)
+        else:
+            fits.append((t, at))
+    if not fits or len({t % 180 for t, _ in fits}) > 1:
+        return []
+    t, at = fits[0]
+    return _slots_across([a for a in at if a[0].drill], ref, t, numbers=False)
+
+
+def _slots_across(mine: list, refs: list, t: int, numbers: bool) -> list:
+    """What _slots_turned returns, for the board's drilled pads (pad, x, y)
+    brought onto the reference's by a turn of t degrees."""
+    out = []
+    for s in refs:
+        near = min(((math.hypot(x - s.x, y - s.y), i) for i, (p, x, y)
+                    in enumerate(mine) if not numbers or p.number == s.number), default=None)
+        if s.hole is None or near is None or near[0] > min(s.hole):
+            continue
+        b = mine[near[1]][0].hole
+        if b is None:
+            continue
+        b = b[::-1] if t % 180 else b
+        i = 0 if s.hole[0] > s.hole[1] else 1   # the stock slot's long axis
+        if b[i] < b[1 - i] and b[i] < s.hole[i] - DRILL_TOL_MM:
+            out.append((mine[near[1]][0].number, b, s.hole))
+    return out
+
+
+def cap_pads_wide(fp: FP) -> tuple[str, dict] | None:
+    """(message, extras) for a ceramic chip capacitor whose pads are over
+    CAP_PAD_WIDTH_MAX times as wide as the chip. None for any other part, a
+    footprint whose name gives no chip size, or a pad this can't measure (a
+    custom shape, an odd angle). A name with several sizes
+    (`Pad_Generic_0805-1210`) is a land for any of them: the widest counts."""
+    import mlcc
+    name = re.sub(r"\d{4,5}Metric", "", fp.fpid.split(":")[-1])
+    sizes = [c for c in re.findall(r"(?<!\d)\d{4}(?!\d)", name) if c in mlcc.PACKAGE_MM]
+    code = (max(sizes, key=lambda c: mlcc.PACKAGE_MM[c][1]) if len(sizes) > 1
+            else mlcc.package(fp.fpid) or "")
+    chip = mlcc.PACKAGE_MM.get(code)
+    pads = [p for p in fp.pads if p.number]
+    if (not CAP_REF.match(fp.ref) or chip is None or len(pads) != 2
+            or any(p.drill or p.shape == "custom" for p in pads)):
+        return None
+    text = " ".join(str(v) for v in fp.fields.values())
+    if mlcc.classify(fp.fields.get("Value") or "", fp.fpid, text)["kind"] not in (
+            "class1", "class2"):
+        return None
+    a, b = pads
+    dx, dy = abs(a.x - b.x), abs(a.y - b.y)
+    if min(dx, dy) > 0.1 * max(dx, dy):
+        return None     # not in line with the footprint's own axes
+    wide = max(p.h if dx > dy else p.w for p in pads)
+    if wide <= CAP_PAD_WIDTH_MAX * chip[1] + 1e-6:
+        return None
+    return (f"its pads are {wide:.2f} mm wide, {wide / chip[1]:.1f} x the {chip[1]:g} mm "
+            f"of an {code} ceramic chip. The extra solder pulls harder on the chip when the "
+            f"board bends, and it can crack. Fix: make the pads about as wide as the chip "
+            f"(at most {CAP_PAD_WIDTH_MAX:g} x, this check's own limit; the makers ask for "
+            f"the chip's width or less)",
+            {"pad_width_mm": round(wide, 3), "chip_width_mm": chip[1], "case": code})
 
 
 def run(argv=None):

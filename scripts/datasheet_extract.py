@@ -326,6 +326,12 @@ DATASHEET_SCHEMA: dict = {
                             # fp_verify turns it with the fit (#1331)
                             "size_mm": {"type": "array", "items": _DIM,
                                         "minItems": 2, "maxItems": 2},
+                            # the hole's [along x, along y] in the same
+                            # frame, a slot's two sides (a round hole:
+                            # the same number twice). drill_mm is one
+                            # number and passes a slot turned a quarter
+                            "hole_mm": {"type": "array", "items": _DIM,
+                                        "minItems": 2, "maxItems": 2},
                             "source": {"type": "string"},
                         },
                     },

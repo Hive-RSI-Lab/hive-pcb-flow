@@ -1,4 +1,4 @@
-# Seeded fault for check_fp_geometry (footprint geometry against the drawing).
+# Seeded faults for check_fp_geometry (footprint geometry against the drawing).
 mutants:
   fp-pin-order-crystal:
     board: blinky2
@@ -12,3 +12,26 @@ mutants:
       kind: fp_pin_order_vs_stock
       ref: Y1
       pos: [114, 128]   # Y1's origin
+  fp-slot-turned-usb:
+    board: usbbuck4
+    script: mutations/fp_slot_turned_usb.py
+    check: check_fp_geometry
+    defect: >-
+      LIBRARY fault: one shell leg's slot of the USB receptacle J1 is turned a
+      quarter, so the flat leg meets its narrow side while both of the slot's
+      sides still match KiCad's stock footprint
+    expect:
+      kind: fp_slot_turned_vs_stock
+      ref: J1
+      pos: [103.4, 131.5]   # J1's origin
+  fp-cap-pads-wide:
+    board: blinky2
+    script: mutations/fp_cap_pads_wide.py
+    check: check_fp_geometry
+    defect: >-
+      LIBRARY fault: C5's pads are 2.2 mm wide for an 0805 ceramic 1.25 mm
+      wide, so the extra solder passes more of a board bend into the chip
+    expect:
+      kind: fp_cap_pads_wide
+      ref: C5
+      pos: [117.6, 106]   # C5's origin

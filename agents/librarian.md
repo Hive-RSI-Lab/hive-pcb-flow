@@ -100,7 +100,8 @@ and its end set P4's start.
    (each pad's number and top-view centre from the land drawing; mirror x
    when the drawing is a bottom view) so pad numbering is checked; without
    it fp_verify reports pad_numbering as not_judged. Errors FAIL (among them
-   pad_turned, a pad turned a quarter against the drawing, and land_gap);
+   pad_turned, a pad turned a quarter against the drawing, hole_turned, the
+   same for a slotted hole when its pad entry has `hole_mm`, and land_gap);
    warnings (pad_size, no_courtyard, stroked_pad_primitive) pass but must be
    listed in your summary.
 
