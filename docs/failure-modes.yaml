@@ -2998,6 +2998,37 @@ modes:
   hit_on: []
   sources:
   - https://jlcpcb.com/capabilities/pcb-capabilities
+- id: FAB-29
+  category: FAB
+  mode: A side's whole silkscreen off its parts
+  shows: every outline and name sits by the wrong part; the report has a hundred
+    findings about single pieces of print and none says why
+  catch: each part's own silk drawing against its Fab outline; one finding when
+    they are off by the same vector
+  coverage:
+    script: check_silk
+    rule: silk_layer_shifted; dfm_check:silk_layer_shifted
+    level: L2
+  target_level: L2
+  gap: fewer than 4 parts with a printed drawing, or fewer than 3 different
+    footprints, are too few to tell; a shift under 0.3 mm isn't called
+  hit_on: []
+  sources:
+  - tests/golden/mutations/silk_layer_shifted.py
+- id: FAB-30
+  category: FAB
+  mode: Every via left open by a lost tenting setting
+  shows: bare rings all over the board; DRC and the board setup both look right
+  catch: nine in ten vias or more untented, unplugged and unfilled on a side
+  coverage:
+    script: check_wicking
+    rule: vias_all_open
+    level: L2
+  target_level: L2
+  gap: fewer than 5 vias aren't judged; whether open vias were meant is for a waiver
+  hit_on: []
+  sources:
+  - tests/golden/mutations/vias_all_open.py
 - id: DFA-01
   category: DFA
   mode: Polarized part rotated or marker on wrong pad

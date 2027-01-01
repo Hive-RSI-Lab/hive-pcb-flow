@@ -78,7 +78,9 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
            a V-score on a side that isn't straight (dfm_panel, warning)
            (#1637)
   mask     silk_over_pad (silk ink inside a mask opening = unprintable/
-           unsolderable), solder-mask dam between openings
+           unsolderable; one silk_layer_shifted when the side's whole print
+           is off its parts, lib/print_shift.py), solder-mask dam between
+           openings
   silk     min silk stroke width
            pads against the BOARD file: a lead's pad with no mask opening on
            either side (dfm_pad_covered, error), one closed on the side the
@@ -231,8 +233,10 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
+import sexpdata  # noqa: E402
 import yaml  # noqa: E402
 import shapely  # noqa: E402
+from shapely import affinity  # noqa: E402
 from shapely.geometry import Point, Polygon, box  # noqa: E402
 from shapely.ops import nearest_points, unary_union  # noqa: E402
 from shapely.strtree import STRtree  # noqa: E402
@@ -247,6 +251,7 @@ import export_parity  # noqa: E402
 import hatched_plane  # noqa: E402
 import panel_lint  # noqa: E402
 import pour_edge  # noqa: E402
+import print_shift  # noqa: E402
 import tht_solder  # noqa: E402
 import wide_track  # noqa: E402
 import fabmaterial  # noqa: E402
@@ -1862,7 +1867,9 @@ def check_teardrops(pcb: Path, caps: dict, vios: list) -> dict:
 
 # -------------------------------------------------------- silk / mask checks
 
-def check_silk(fab, rules, vios: list, bg=None) -> None:
+def check_silk(fab, rules, vios: list, bg=None, pcb: Path | None = None
+               ) -> None:
+    shifts = None        # the board's whole-print shifts, read when asked for
     lo_w = rules.get("min_silk_width_mm")
     for side in ("F", "B"):
         lg = fab.silk(side)
@@ -1893,6 +1900,7 @@ def check_silk(fab, rules, vios: list, bg=None) -> None:
             continue
         parts = list(inter.geoms) if inter.geom_type.startswith("Multi") \
             else [inter]
+        over = []
         for part in parts:
             if part.area < MIN_SILK_OVERLAP_MM2:
                 continue
@@ -1911,7 +1919,7 @@ def check_silk(fab, rules, vios: list, bg=None) -> None:
             else:
                 sev, note = "warning", (" (sliver; the fab clips it, and it "
                                         "takes half the line's width or more)")
-            vios.append(checklib.violation(
+            over.append(checklib.violation(
                 CHECK, sev, pos, name, None, refs,
                 f"silkscreen printed over a solder-mask opening "
                 f"({part.area:.4f} mm2) on {name}"
@@ -1919,6 +1927,28 @@ def check_silk(fab, rules, vios: list, bg=None) -> None:
                 SOURCE, kind="dfm_silk_over_pad",
                 overlap_mm2=checklib.rnd(part.area),
                 at=[checklib.rnd(p.x), checklib.rnd(p.y)]))
+        if pcb is not None and len(over) >= print_shift.MIN_PARTS:
+            if shifts is None:
+                shifts = print_shift.find(sexpdata.loads(
+                    pcb.read_text(encoding="utf-8")))
+            if side in shifts:
+                over = _without_shift(over, side, shifts[side], silk, openings)
+        vios.extend(over)
+
+
+def _without_shift(over: list[dict], side: str, s: dict, silk, openings
+                   ) -> list[dict]:
+    """One finding for a print that is off as a whole (lib/print_shift.py),
+    then the pieces that still lie over an opening with it moved back."""
+    back = affinity.translate(silk, -s["dx"], -s["dy"]).intersection(openings)
+    still = [g for g in getattr(back, "geoms", [back])
+             if g.area >= MIN_SILK_OVERLAP_MM2]
+    left = [v for v in over if any(
+        g.distance(Point(v["at"])) <= print_shift.NEAR_MM for g in still)]
+    if len(left) == len(over):
+        return over      # the gerbers' print isn't the one that is off
+    return [print_shift.finding(CHECK, SOURCE, side, s,
+                                len(over) - len(left))] + left
 
 
 def _shaved(part, lg) -> bool:
@@ -2716,7 +2746,8 @@ DFM_FAMILIES = {
               "dfm_hole_to_inner_copper", "dfm_hole_to_track",
               "dfm_slot_size", "dfm_cutout_width", "dfm_hole_to_slot"),
     "hole_to_edge": ("dfm_hole_to_edge",),
-    "silk": ("dfm_silk_width", "dfm_silk_over_pad", "dfm_mask_dam",
+    "silk": ("dfm_silk_width", "dfm_silk_over_pad", print_shift.KIND,
+             "dfm_mask_dam",
              "dfm_pad_tented", "dfm_pad_covered"),
     "polarity": ("cpl_polarity",),
     "placement": ("cpl_rotation", "cpl_no_model", "cpl_fetch_failed",
@@ -2938,7 +2969,7 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
             vios.extend(cvios)
             facts.update(cfacts)
         if "silk" not in skip:
-            check_silk(fab, rules, vios, bg=bg)
+            check_silk(fab, rules, vios, bg=bg, pcb=pcb)
             mask_color = fabmaterial.board_stackup_facts(pcb)["mask_color"]
             facts["mask_color"] = mask_color
             check_mask_dam(fab, rules, vios,

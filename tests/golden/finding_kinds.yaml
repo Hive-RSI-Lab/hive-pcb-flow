@@ -366,7 +366,7 @@ check_si:
     - si_skew
 
 check_silk:
-  modules: [scripts/lib/silk_labels.py]
+  modules: [scripts/lib/silk_labels.py, scripts/lib/print_shift.py]
   no_fault:
     - silk_illegible
     - silk_thin

@@ -193,3 +193,14 @@ mutants:
     expect:
       kind: silk_cut_by_hole
       pos: [117.5, 116.5]   # the via
+
+  # The whole print off its parts (scripts/lib/print_shift.py).
+  silk-layer-shifted:
+    board: blinky2
+    script: mutations/silk_layer_shifted.py
+    check: check_silk
+    defect: >-
+      everything on F.SilkS sits 1.27 mm too far right and 2.54 mm too low;
+      one finding names the side and the move that puts it back
+    expect:
+      kind: silk_layer_shifted

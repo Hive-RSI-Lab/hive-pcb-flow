@@ -41,6 +41,16 @@ inside it (a stock `*_ThermalVias` belly), are check_ep_paste's
                     SOT, chip inductors) stand off and are not judged. Fix:
                     tent or plug the via on that side, or move it out.
 
+  vias_all_open     OPEN_SHARE or more of the board's vias (MIN_VIAS at
+                    least, those in SMD pads aside) are open on a side:
+                    untented, and not plugged, filled or capped. One finding
+                    for the board, first in the report; the vias that do harm
+                    where they sit keep their own above. KiCad tents vias
+                    unless told not to, so this is a setting lost or changed
+                    by hand, and every ring is then bare metal. None of 842
+                    boards measured on 2027-01-01 is like this. If it is
+                    meant (every via a test point), waive the kind and say so.
+
 Mask openings are modelled the way KiCad plots them: a pad on X.Mask grows
 by its `solder_mask_margin` (pad, else footprint, else the board's
 `pad_to_mask_clearance`); an untented via opens at its diameter plus the
@@ -93,6 +103,8 @@ AGREE_MM = 0.01     # board model vs gerber web
 # inside the mask's registration (JLC: +-0.05 mm), not a via in the pad
 INTRUDE_MM = 0.05
 SIDES = ("F", "B")
+OPEN_SHARE = 0.9    # this share of the vias open on a side: the whole board's
+MIN_VIAS = 5
 
 
 def _fp_ref(fp) -> str:
@@ -509,6 +521,7 @@ def check(pcb: Path, gerbers: Path | None = None, dam_mm: float = DAM_MM
                     pad=p["number"], web_mm=checklib.rnd(web), dam_mm=dam,
                     merged=merged, via=v["uuid"]))
     vios += _under_bodies(read_bodies(root), vias, handled, seen)
+    vios += _all_open(vias, fps, dflt, len(vios) + len(pad_hits))
     for (ref, num, s), vs in sorted(pad_hits.items()):
         vios.append(checklib.violation(
             SCRIPT, "warning", vs[0]["at"], f"{s}.Cu", vs[0]["net"], [ref],
@@ -523,6 +536,49 @@ def check(pcb: Path, gerbers: Path | None = None, dam_mm: float = DAM_MM
     if gm:
         seen["mask_crosscheck"] = cross
     return vios, seen
+
+
+def _all_open(vias: list[dict], fps: dict, dflt: dict, own: int) -> list[dict]:
+    """vias_all_open: one finding when nearly every via of the board is bare
+    on a side. `own` is how many findings name single vias."""
+    share = {}
+    for s in SIDES:
+        pads = [p["copper"] for ps in fps.values() for p in ps
+                if p["kind"] == "smd" and p["cu_side"] == s]
+        tree = STRtree(pads) if pads else None
+        here = [v for v in vias if s in v["sides"] and not (
+            tree is not None
+            and len(tree.query(Point(v["at"]), predicate="intersects")))]
+        bare = sum(1 for v in here if not (v["tent"][s] or v["plug"][s]
+                                           or v["filled"] or v["capped"]))
+        if len(here) >= MIN_VIAS and bare >= OPEN_SHARE * len(here):
+            share[s] = (bare, len(here))
+    if not share:
+        return []
+    names = {"F": "top", "B": "bottom"}
+    counts = list(dict.fromkeys(share.values()))
+    msg = ("; ".join(f"{share[s][0]} of {share[s][1]} vias are open on the "
+                     f"{names[s]}" for s in share) if len(counts) > 1 else
+           f"{counts[0][0]} of the board's {counts[0][1]} vias are open on "
+           + ("both sides" if len(share) == 2 else f"the {names[min(share)]}"))
+    msg += (": no solder mask covers them, and they aren't plugged or filled, "
+            "so every ring is bare metal that solder and a stray wire can "
+            "touch. ")
+    if all(dflt["tenting"][s] for s in share):
+        msg += ("The board's own setting is tented, and each via says "
+                "otherwise by itself: take the tenting setting off the vias")
+    else:
+        msg += "Set the vias to tented in the board setup"
+    msg += (", or waive this with the reason they are open")
+    if own:
+        msg += (f". {own} place{'s' * (own != 1)} where an open via does harm "
+                f"{'have their own findings' if own != 1 else 'has its own finding'}")
+    return [checklib.violation(
+        SCRIPT, "warning", None, f"{min(share, key='FB'.index)}.Mask", None, [],
+        msg, SOURCE, kind="vias_all_open", scope="board",
+        sides=sorted(share, key="FB".index),
+        vias=max(n for _b, n in share.values()),
+        vias_open=max(b for b, _n in share.values()))]
 
 
 BODY_WHAT = {"belly": "bottom-terminated package's belly",

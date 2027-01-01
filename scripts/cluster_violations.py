@@ -91,6 +91,7 @@ FIXER_HINTS = {
     "thermal_area": "plane", "thermal_vias": "router",
     "silk_over_pad": "silk", "silk_illegible": "silk", "silk_thin": "silk",
     "silk_misattributed": "silk", "silk_cut_by_hole": "silk",
+    "silk_layer_shifted": "silk", "vias_all_open": "fab",
     "route_style": "router",
     "power_polarity_unmarked": "silk",
     # check_inductor_polarity: the mark of a coil that works one way round
@@ -282,8 +283,10 @@ def cluster(violations: list[dict], radius: float) -> list[dict]:
                 "fixer": fixer,
                 "violations": group,
             })
-    # most severe, largest first; stable id
-    clusters.sort(key=lambda c: (-SEV_RANK.get(c["severity"], 0), -c["count"]))
+    # a fault of the whole board, then most severe, largest first; stable id
+    clusters.sort(key=lambda c: (
+        not any(v.get("scope") == "board" for v in c["violations"]),
+        -SEV_RANK.get(c["severity"], 0), -c["count"]))
     for i, c in enumerate(clusters):
         c["id"] = i
     return clusters

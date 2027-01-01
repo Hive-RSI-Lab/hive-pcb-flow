@@ -1001,7 +1001,13 @@ long as it stands 0.25 mm nearer to that than to anything of another part). It
 warns when a via or an unplated hole takes half a
 letter or more, like the minus of "-12V" (`silk_cut_by_hole`; the letters are
 drawn by `scripts/lib/silk_ink.py`, and `silk_place` keeps part names off such
-spots). It checks each diode's and LED's mark against the pad it
+spots). When a side's whole print sits off its parts it says so once, first in
+the report, with the move that puts it back, and leaves out the findings that go
+away with that move (`silk_layer_shifted`, an error; `scripts/lib/print_shift.py`,
+which `dfm_check` uses on the Gerbers too). `check_wicking` gives one finding when
+the board's vias all lie bare, with no solder mask (`vias_all_open`). `verify_all`
+and `cluster_violations` put such findings about the whole board first.
+`check_silk` also checks each diode's and LED's mark against the pad it
 stands by (`silk_polarity_wrong`, an error; `silk_polarity_conflict` when two
 marks disagree), warns when a diode's or LED's two ends are printed alike, so
 nothing says which is the cathode (`polarity_mark_missing`; a two-way clamp needs

@@ -659,6 +659,7 @@ def merge(board, results: list[dict], na: dict | None = None,
         if r.get("error"):
             entry["error"] = r["error"]
         checks[r["name"]] = entry
+    all_v = checklib.whole_board_first(all_v)
     counts = checklib.summarize(all_v)
     counts["by_check"] = by_check
     status = "error" if errored else ("violations" if all_v else "pass")
