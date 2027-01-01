@@ -10,7 +10,8 @@ lumina-carrier wo-silklegibility order, 116 refdes):
      default IS the answer for most parts, deviate only on collision;
      plus the label's CURRENT spot (first, so a settled label wins ties);
   2. accept only spots check_silk passes, judged by check_silk's own
-     functions and text model (rule_verdict: over_pad + attribution), so
+     functions and text model (rule_verdict: over_pad, attribution and a
+     letter drilled away), so
      anything placed here passes check_silk; then score = (tier,
      min(clearance, 0.30), -own_off) where tier 2 = no other part nearer
      than the label's own pads, 1 = merely passes ("attribution beats
@@ -59,6 +60,7 @@ import math
 import sys
 from pathlib import Path
 
+import sexpdata
 from shapely.geometry import Point, Polygon, box
 from shapely.ops import unary_union
 from shapely import STRtree, affinity
@@ -99,7 +101,6 @@ def parse_board(pcb: Path):
     absolute shapely geoms per side; mask_margin: how far each part's pad
     mask apertures grow past its copper (KiCad's clipped-by-mask test is
     silk vs those apertures)."""
-    import sexpdata
     tree = sexpdata.loads(pcb.read_text(encoding="utf-8"))
     ref_texts: dict[str, dict] = {}
     silk = {"front": [], "back": []}
@@ -362,13 +363,14 @@ BOARD_ONLY_FIX = ("silk_place never moves a board_only part's refdes (a "
                   "move_text op at the part's own position")
 
 
-def rule_verdict(ref, info, x, y, deg, side_pads, boxes, others):
+def rule_verdict(ref, info, x, y, deg, side_pads, boxes, others, holes=()):
     """check_silk's verdict on this refdes at (x, y, deg), from check_silk's
     own functions and text model -> (failure | None, own_off, attribution).
 
-    Two rules: silk_over_pad (the label over a pad's mask opening) and
+    Three rules: silk_over_pad (the label over a pad's mask opening),
     silk_misattributed (too far from its own pads and too near another
-    part's). A spot that fails either is never accepted, so anything this
+    part's) and silk_cut_by_hole (`holes`, check_silk.silk_holes of the
+    label's side, take half a letter or more). A spot that fails either is never accepted, so anything this
     solver places passes check_silk."""
     g = check_silk.text_geom(ref, x, y, deg, info["size"],
                              info.get("size_y", info["size"]),
@@ -385,6 +387,14 @@ def rule_verdict(ref, info, x, y, deg, side_pads, boxes, others):
         _, nearest_ref, nearest_d, _ = att
         return (f"{own_off:.2f} mm beyond its own pads and {nearest_d:.2f} "
                 f"mm from {nearest_ref} (silk_misattributed)", own_off, att)
+    gone = check_silk.silk_ink.letters_lost(check_silk.Silk(
+        info["layer"][0], "text", g, text=ref, pos=(x, y), angle=deg,
+        height=info.get("size_y", info["size"]), thickness=info["thickness"],
+        size=(info["size"], info.get("size_y", info["size"])),
+        mirror=info["layer"].startswith("B.")), holes) if holes else []
+    if gone:
+        return (f'a hole takes the "{gone[0]["letter"]}" '
+                "(silk_cut_by_hole)", own_off, att)
     return None, own_off, att
 
 
@@ -502,6 +512,8 @@ def solve(pcb: Path, refs: list[str] | None, min_clear: float):
     for side, letter in (("front", "F"), ("back", "B")):
         pads = [p for p in bg.pads_of() if letter in check_silk.pad_side(p)]
         rule_pads[side] = (pads, STRtree([p.poly for p in pads]))
+    rule_holes = check_silk.silk_holes(bg, sexpdata.loads(
+        pcb.read_text(encoding="utf-8")))
 
     ops, results, residual = [], [], []
     # every target's CURRENT label is an obstacle until that target is
@@ -539,7 +551,8 @@ def solve(pcb: Path, refs: list[str] | None, min_clear: float):
             collision_free += 1
             fail, own_off, att = rule_verdict(ref, info, x, y, deg,
                                               rule_pads[side], rule_boxes,
-                                              rule_others[side])
+                                              rule_others[side],
+                                              rule_holes[side[0].upper()])
             if fail is not None:
                 if nearest_fail is None or own_off < nearest_fail[0]:
                     nearest_fail = (own_off, fail)

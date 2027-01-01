@@ -996,7 +996,10 @@ visual half is `agents/mech-reviewer.md` with `render.py --views mech`.
 warns when a connector's pins, an LED's meaning, or the board's name and revision
 aren't printed (`pin_labels_missing`, `led_legend_missing`,
 `board_marking_missing`), and when a reference sits on a neighbouring part
-(`silk_misattributed`). It checks each diode's and LED's mark against the pad it
+(`silk_misattributed`). It warns when a via or an unplated hole takes half a
+letter or more, like the minus of "-12V" (`silk_cut_by_hole`; the letters are
+drawn by `scripts/lib/silk_ink.py`, and `silk_place` keeps part names off such
+spots). It checks each diode's and LED's mark against the pad it
 stands by (`silk_polarity_wrong`, an error; `silk_polarity_conflict` when two
 marks disagree), warns when a diode's or LED's two ends are printed alike, so
 nothing says which is the cathode (`polarity_mark_missing`; a two-way clamp needs

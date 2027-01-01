@@ -9,6 +9,10 @@ One concern: silkscreen that will not assemble or read.
  - LEGIBILITY: silk text below a minimum height / stroke thickness prints
    illegibly. (Silk LINE width vs the fab minimum is a gerber-level concern,
    left to S12 dfm_check - the independent second geometry path.)
+ - CUT BY A HOLE: a via or an unplated hole drilled through a letter takes the
+   ink with it, and the minus of "-12V" gone reads 12V: silk_cut_by_hole
+   (warning, one per text) names each letter that loses half its ink or more.
+   lib/silk_ink.py draws the letters, and says where its numbers come from.
  - ATTRIBUTION (T6): a reference designator printed so far from its own part
    that it reads as a NEIGHBOR's label - the biggest real silk defect class of
    every shipped run (EasyEDA blanket (0,-4.0) mm Reference offset; carrier:
@@ -101,6 +105,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import checklib  # noqa: E402
 import geom  # noqa: E402
 import matinglib  # noqa: E402
+import silk_ink  # noqa: E402
 import silk_labels  # noqa: E402
 from checklib import violation  # noqa: E402
 
@@ -195,15 +200,21 @@ def _silk_side(layer: str):
 
 class Silk:
     __slots__ = ("side", "kind", "geom", "text", "height", "thickness", "pos",
-                 "ref", "angle", "size", "just")
+                 "ref", "angle", "size", "just", "mirror", "italic", "face",
+                 "drawn")
 
     def __init__(self, side, kind, g, text=None, height=0.0, thickness=0.0,
                  pos=None, ref=None, angle=0.0, size=(0.0, 0.0),
-                 just=(0, 0)):
+                 just=(0, 0), mirror=False, italic=False, face=None,
+                 drawn=None):
         self.side, self.kind, self.geom = side, kind, g
         self.text, self.height, self.thickness = text, height, thickness
         self.pos, self.ref, self.angle = pos, ref, angle
         self.size, self.just = size, just
+        self.mirror, self.italic, self.face = mirror, italic, face
+        # the angle the letters are drawn at: KiCad turns a footprint's text
+        # upright unless its keep-upright is off
+        self.drawn = angle if drawn is None else drawn
 
 
 def _text_box(cx, cy, angle, text, size_x, size_y, thickness,
@@ -303,6 +314,20 @@ def _hidden(node) -> bool:
     return False
 
 
+def _words(node, name) -> set[str]:
+    """The bare words of a (name word word ...) child."""
+    kid = _kid(node, name) if node is not None else None
+    return {str(_tok(t)).lower() for t in kid[1:]} if kid is not None else set()
+
+
+def _flag(node, name) -> bool:
+    """A yes/no setting: (name yes), or the bare word (KiCad 7 and older)."""
+    if node is None:
+        return False
+    return "yes" in _words(node, name) or any(
+        isinstance(x, sexpdata.Symbol) and x.value() == name for x in node[1:])
+
+
 def _justify(eff) -> tuple[int, int]:
     """(hjust, vjust) from an (effects (justify ...)) node: -1/0/+1 each.
     `mirror` (bottom-side text) draws the glyphs flipped, so a left-justified
@@ -318,7 +343,8 @@ def _justify(eff) -> tuple[int, int]:
     return hj, vj
 
 
-def _text_item(node, fx, fy, fangle, side, text) -> Silk | None:
+def _text_item(node, fx, fy, fangle, side, text,
+               in_part=True) -> Silk | None:
     if _hidden(node) or not (text or "").strip():
         return None
     at = _kid(node, "at")
@@ -342,8 +368,16 @@ def _text_item(node, fx, fy, fangle, side, text) -> Silk | None:
     th = _nums(th_node)[0] if th_node is not None and _nums(th_node) else 0.15
     hj, vj = _justify(eff)
     g = _text_box(cx, cy, angle, text, sx, sy, th, hj, vj)
+    drawn = angle
+    if in_part and not _flag(node, "unlocked"):     # the file's keep-upright
+        drawn = 90 - (90 - angle) % 180
     return Silk(side, "text", g, text=text, height=sy, thickness=th,
-                pos=(cx, cy), angle=angle, size=(sx, sy), just=(hj, vj))
+                pos=(cx, cy), angle=angle, size=(sx, sy), just=(hj, vj),
+                mirror="mirror" in _words(eff, "justify"),
+                italic=_flag(font, "italic"),
+                face=(_strs(_kid(font, "face")) or [None])[0]
+                if font is not None and _kid(font, "face") is not None else None,
+                drawn=drawn)
 
 
 def parse_silk(root) -> list[Silk]:
@@ -357,7 +391,7 @@ def parse_silk(root) -> list[Silk]:
                 continue
             if kind == "gr_text":
                 it = _text_item(node, 0.0, 0.0, 0.0, side,
-                                _strs(node)[0] if _strs(node) else "")
+                                _strs(node)[0] if _strs(node) else "", False)
                 if it is not None:
                     items.append(it)
             else:
@@ -613,6 +647,55 @@ def run_checks(bg: geom.BoardGeom, silks: list[Silk]):
                 f"(< {MIN_TEXT_TH} mm min)", SCRIPT, kind="silk_thin",
                 silk_text=s.text, thickness_mm=checklib.rnd(s.thickness)))
     return violations
+
+
+def silk_holes(bg: geom.BoardGeom, root) -> dict[str, list[dict]]:
+    """{side: [{shape, at, size, what}]}: the open holes that silk can lie
+    across: unfilled, uncapped vias reaching that side, and unplated holes."""
+    import check_wicking as cw
+    out: dict[str, list[dict]] = {"F": [], "B": []}
+    for v in cw.read_vias(root, cw.board_defaults(root), bg.copper_layers):
+        if v["filled"] or v["capped"]:
+            continue
+        for side in v["sides"]:
+            out[side].append({
+                "shape": Point(v["at"]).buffer(v["drill"] / 2), "at": v["at"],
+                "size": v["drill"], "what": f"{v['net'] or 'unconnected'} via"})
+    for pad in bg.pads_of():
+        if pad.kind == "np_thru_hole" and pad.drill:
+            for side in "FB":
+                out[side].append({
+                    "shape": pad.drill_poly, "at": pad.center,
+                    "size": max(pad.drill), "what": f"unplated hole of {pad.ref}"})
+    return out
+
+
+def check_cut_by_hole(bg: geom.BoardGeom, root, silks: list[Silk]) -> list[dict]:
+    """A text with a letter that a drilled hole takes half or more of
+    (silk_cut_by_hole, one per text): lib/silk_ink.py."""
+    vios, holes = [], silk_holes(bg, root)
+    for s in silks:
+        if s.kind != "text":
+            continue
+        gone = silk_ink.letters_lost(s, holes[s.side])
+        if not gone:
+            continue
+        at = list({h["at"]: h for g in gone for h in g["holes"]}.values())
+        shown = " ".join(s.text.split())
+        vios.append(violation(
+            SCRIPT, "warning", at[0]["at"], f"{s.side}.SilkS", None,
+            [s.ref] if s.ref else [],
+            f'silk text "{shown}": '
+            + ", ".join(f'the "{g["letter"]}" loses {g["lost"]:.0%} of its ink'
+                        for g in gone)
+            + " to " + ", ".join(
+                f"the {h['size']:g} mm {h['what']} at "
+                f"({h['at'][0]:.2f}, {h['at'][1]:.2f})" for h in at)
+            + "; move the text or the hole", SCRIPT,
+            kind="silk_cut_by_hole", silk_text=s.text,
+            letters=[{"letter": g["letter"], "index": g["index"],
+                      "lost": checklib.rnd(g["lost"])} for g in gone]))
+    return vios
 
 
 def _phase(net: str | None) -> str | None:
@@ -1247,6 +1330,7 @@ def run(argv=None):
     root = sexpdata.loads(Path(args.pcb).read_text(encoding="utf-8"))
     silks = parse_silk(root)
     violations = run_checks(bg, silks)
+    violations.extend(check_cut_by_hole(bg, root, silks))
     violations.extend(check_attribution(bg, root))
     violations.extend(check_pin_labels(bg, silks))
     violations.extend(check_label_nets(bg, silks))

@@ -181,3 +181,15 @@ mutants:
     expect:
       kind: polarity_mark_missing
       ref: D1
+
+  # Seeded fault for a hole drilled through a printed letter (layout-test L66).
+  via-through-minus:
+    board: blinky2
+    script: mutations/via_through_minus.py
+    check: check_silk
+    defect: >-
+      the label "-5V" is printed across a GND via, whose hole takes the minus,
+      so the made board says 5V
+    expect:
+      kind: silk_cut_by_hole
+      pos: [117.5, 116.5]   # the via
