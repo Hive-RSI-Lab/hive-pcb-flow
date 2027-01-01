@@ -102,6 +102,7 @@ import shapely  # noqa: E402
 from shapely.geometry import LineString, Point  # noqa: E402
 from shapely.ops import unary_union  # noqa: E402
 
+import check_route_style as crs  # noqa: E402  (off_angle: one definition)
 import checklib  # noqa: E402
 import env  # noqa: E402
 import geom  # noqa: E402
@@ -646,22 +647,50 @@ def _joined(bg: geom.BoardGeom, scene: Scene, pad, net: str,
 
 def _pad_track(scene: Scene, pad, at, via_d: float, net: str,
                min_track: float, width_rules: dict | None):
-    """(add_track op from the pad's centre to a via at `at`, None), or
+    """(add_track ops from the pad's centre to a via at `at`, None), or
     (None, the rule width there was no room for, or None when even the plain
-    track doesn't fit)."""
+    track doesn't fit). A via off the pad's 45-degree lines gets two
+    segments, one straight and one at 45 degrees (check_route_style's rule);
+    the one slanted segment is drawn only where neither bend fits."""
     w = round(max(min_track, min(min(pad.size), MAX_TRACK_W)), 3)
     start = (round(pad.center[0], 3), round(pad.center[1], 3))
-    if not scene.track_ok(start, at, w, net, pad.layers[0]):
-        return None, None
-    need = round(necklib.rule_width(width_rules or {}, net,
-                                    LineString([start, at]), w), 4)
-    if need > w and not scene.track_ok(
-            start, at, need, net, pad.layers[0],
-            wide=need > min(*pad.size, via_d)):
-        return None, need
-    return {"op": "add_track", "start": list(start), "end": list(at),
-            "width": need if need > w else w, "layer": pad.layers[0],
-            "net": net}, None
+    need = None
+    for path in _stub_paths(start, tuple(at)):
+        legs = list(zip(path, path[1:]))
+        if not all(scene.track_ok(a, b, w, net, pad.layers[0])
+                   for a, b in legs):
+            continue
+        rule = round(necklib.rule_width(width_rules or {}, net,
+                                        LineString(path), w), 4)
+        if rule > w and not all(
+                scene.track_ok(a, b, rule, net, pad.layers[0],
+                               wide=rule > min(*pad.size, via_d))
+                for a, b in legs):
+            need = min(need or rule, rule)
+            continue
+        return [{"op": "add_track", "start": list(a), "end": list(b),
+                 "width": rule if rule > w else w, "layer": pad.layers[0],
+                 "net": net} for a, b in legs], None
+    return None, need
+
+
+def _lay(ops: list[dict], scene: Scene, track: list[dict]) -> None:
+    for t in track:
+        ops.append(t)
+        scene.commit_track(tuple(t["start"]), tuple(t["end"]), t["width"],
+                           t["net"], t["layer"])
+
+
+def _stub_paths(a: tuple, b: tuple) -> list[list[tuple]]:
+    """The ways to draw a pad's track from a to b, best first."""
+    if not crs.off_angle(a, b):
+        return [[a, b]]
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    d = min(abs(dx), abs(dy))
+    diag = (math.copysign(d, dx), math.copysign(d, dy))
+    bends = ((a[0] + diag[0], a[1] + diag[1]),
+             (b[0] - diag[0], b[1] - diag[1]))
+    return [[a, (round(x, 3), round(y, 3)), b] for x, y in bends] + [[a, b]]
 
 
 def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
@@ -722,9 +751,7 @@ def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
                                            min_track, width_rules)[0]]
                       if t), None)
         if track is not None:
-            ops.append(track)
-            scene.commit_track(tuple(track["start"]), tuple(track["end"]),
-                               track["width"], net, track["layer"])
+            _lay(ops, scene, track)
             to_via.append(label)
             placed += 1
             continue
@@ -789,9 +816,7 @@ def stitch_one_net(bg: geom.BoardGeom, scene: Scene, net: str, pitch: float,
         scene.commit_via(x, y, via_r, net)
         same_vias.append(((x, y), via_size))
         if track_op is not None:
-            ops.append(track_op)
-            scene.commit_track(tuple(track_op["start"]), (x, y),
-                               track_op["width"], net, track_op["layer"])
+            _lay(ops, scene, track_op)
         placed += 1
     facts["pads"] = {"requested": requested, "placed": placed,
                      "skipped": requested - placed}
