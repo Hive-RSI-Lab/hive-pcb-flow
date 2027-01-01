@@ -8,8 +8,10 @@ DRC says nothing about either one.
 the board (`dfm_cutout_width`), and compares every round hole with every slot
 whatever their nets (`dfm_hole_to_slot`).
 
-Our own test board usbbuck4 has the second fault: a GND via sits in a shell slot
+Our own test board usbbuck4 had the second fault: a GND via sat in a shell slot
 of its USB socket. Nobody had seen it, because the same net hides it from DRC.
+The via is gone from the board, its generator and its 129 mutants; the shell pad
+already joins the track to the plane.
 
 KiCad writes a pin hole a few microns off round as a slot with no length. The
 first version read a stock USB-C socket's pins, 0.44 mm apart, as a fault.
