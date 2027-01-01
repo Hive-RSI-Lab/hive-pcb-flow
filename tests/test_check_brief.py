@@ -48,7 +48,7 @@ def part(ref, value, x, y, side="F.Cu", nets=("A", "B")):
 
 
 def make(tmp_path, brief=BRIEF.format(tc=4), notes=None, holes=CORNERS, tc=4,
-         back=0, size=(90, 60), extra=""):
+         back=0, size=(90, 60), extra="", thick=1.6, edge=None):
     body = "".join(hole(f"H{i}", at) for i, at in enumerate(holes, 1))
     body += "".join(part(f"U{i}", "MAX31856MUD+T", 20 + 8 * i, 20,
                          nets=(f"N{i}", f"M{i}")) for i in range(1, tc + 1))
@@ -56,10 +56,11 @@ def make(tmp_path, brief=BRIEF.format(tc=4), notes=None, holes=CORNERS, tc=4,
                          nets=(f"P{i}", f"Q{i}")) for i in range(1, back + 1))
     (tmp_path / "b.kicad_pcb").write_text(
         '(kicad_pcb (version 20260206) (generator "test")\n'
-        '(general (thickness 1.6))\n(layers (0 "F.Cu" signal) '
+        f'(general (thickness {thick}))\n(layers (0 "F.Cu" signal) '
         '(2 "B.Cu" signal) (25 "Edge.Cuts" user))\n(setup)\n'
-        f'(gr_rect (start 0 0) (end {size[0]} {size[1]}) (stroke (width 0.1)) '
-        f'(fill no) (layer "Edge.Cuts"))\n{body}{extra})\n', encoding="utf-8")
+        + (edge or f'(gr_rect (start 0 0) (end {size[0]} {size[1]}) (stroke '
+           '(width 0.1)) (fill no) (layer "Edge.Cuts"))\n')
+        + f'{body}{extra})\n', encoding="utf-8")
     if brief:
         (tmp_path / "requirements.md").write_text(brief, encoding="utf-8")
     if notes:
@@ -930,3 +931,234 @@ def test_a_pin_header_on_the_back_is_no_smd_part(tmp_path):
     assert judge(tmp_path, "All SMT parts on the top side.", extra=pins)[0] == []
     assert judge(tmp_path, "Every part on the front.",
                  extra=pins)[0] == ["brief_part_side"]
+
+
+# ------------------------------------------------- thickness, corners (L64)
+
+def rounded(r, w=90, h=60, cut=()):
+    """An outline of lines and arcs with corners of radius r; the ones in
+    `cut` (0 to 3, clockwise from the top left) are cut off straight."""
+    def line(a, b):
+        return (f'(gr_line (start {a[0]} {a[1]}) (end {b[0]} {b[1]}) (stroke '
+                '(width 0.1)) (layer "Edge.Cuts"))\n')
+    k = r * (1 - 0.5 ** 0.5)
+    turns = [((0, r), (k, k), (r, 0)), ((w - r, 0), (w - k, k), (w, r)),
+             ((w, h - r), (w - k, h - k), (w - r, h)),
+             ((r, h), (k, h - k), (0, h - r))]
+    out = ""
+    for i, (a, m, b) in enumerate(turns):
+        out += line(a, b) if i in cut else (
+            f'(gr_arc (start {a[0]} {a[1]}) (mid {m[0]} {m[1]}) (end {b[0]} {b[1]})'
+            ' (stroke (width 0.1)) (layer "Edge.Cuts"))\n')
+        out += line(b, turns[(i + 1) % 4][0])
+    return out
+
+
+ASKED = ("- 90 x 60 mm, corners rounded at 4 mm radius, 2 layers, 1.6 mm FR4, "
+         "1 oz copper, ENIG.")
+
+
+def facts(payload):
+    return [v.get("fact") for v in payload["violations"]]
+
+
+def five(tmp_path, line, **k):
+    return make(tmp_path, f"# R\n\n## 5. Board\n\n{line}\n", **k)
+
+
+def test_the_boards_line_of_a_real_brief(tmp_path):
+    good = five(tmp_path, ASKED, edge=rounded(4))
+    assert good["violations"] == []
+    assert good["checked"][0]["facts"] == {
+        "layers": 2, "thickness": 1.6, "corner radius": 4.0, "outline": (90, 60)}
+    assert facts(five(tmp_path, ASKED, edge=rounded(4), thick=0.8)) == ["thickness"]
+    p = five(tmp_path, ASKED)
+    assert facts(p) == ["corner radius"]
+    assert "has square corners" in p["violations"][0]["msg"]
+
+
+@pytest.mark.parametrize("line", [
+    "2 layers, 1.6 mm FR-4, HASL lead-free, green.",
+    "- Board thickness: 1.6 mm +/- 10 %.",
+    "| Item | Value |\n|---|---|\n| Board thickness | **1.6 mm** |",
+    "- Outline 90 x 60 x 1.6 mm HARD.",
+    "- The board is 1.6 mm thick.",
+    "- Stackup: 2 layers, 1.6 mm, 1 oz.",
+])
+def test_a_board_of_another_thickness(tmp_path, line):
+    assert facts(five(tmp_path, line, thick=0.8)) == ["thickness"]
+    for near in (1.6, 1.58, 1.55):
+        assert five(tmp_path, line, thick=near)["violations"] == []
+
+
+@pytest.mark.parametrize("line", [
+    "- Board thickness 1.6 mm? Default: YES.",
+    "- ASSUMED: 1.6 mm FR-4.",
+    "- 2 layers, 1.6 mm FR-4 (open question 7 on thickness).",
+    "- The enclosure wall is 1.6 mm thick.",
+    "- 0.8 mm to 1.6 mm FR-4.",
+    "- Copper thickness 0.5 mm.",
+    "- 4 standoffs, 3 mm thick.",
+    "- 2 layers, 3.2 mm drill, 1.0 mm track to edge.",
+    "- 1.6 mm FR-4 if the connector allows it.",
+])
+def test_a_thickness_in_doubt_fails_nothing(tmp_path, line):
+    assert facts(five(tmp_path, line, thick=1.2)) == []
+
+
+def test_a_size_is_no_thickness(tmp_path):
+    p = five(tmp_path, ASKED, edge=rounded(4), thick=0.8)
+    assert p["violations"][0]["msg"].endswith("says 1.6 mm thick")
+    gap = "- 2 layers, 0.15 mm, 1 oz."
+    assert five(tmp_path, gap, thick=0.8)["violations"] == []
+
+
+@pytest.mark.parametrize("line,what", [
+    ("- 4 layers, 1.6 mm FR-4.", ["4 layers", "1.6 mm thick"]),
+    ("- Board: 2 layers, 1.6 mm FR-4, HASL, green (brief-stated).", ["1.6 mm thick"]),
+])
+def test_another_sections_word_on_the_board_is_listed(tmp_path, line, what):
+    brief = f"# R\n\n## 5. Board\n\n- Small.\n\n## 7. Assembly\n\n{line}\n"
+    p = make(tmp_path, brief, thick=0.8)
+    assert p["violations"] == []
+    said = [s for s in p["not_judged"] if "outside section 5" in s]
+    assert len(said) == len(what) and all(w in s for w, s in zip(what, said))
+    assert ":9: " in said[0]
+    if "4 layers" not in what:
+        assert not any("outside section 5" in s for s in make(tmp_path, brief).get("not_judged", []))
+
+
+def test_a_thickness_it_cannot_read_is_listed(tmp_path):
+    left = five(tmp_path, "- Thickness as the JLC7628 stackup gives it.")["not_judged"]
+    assert any("names thickness in words" in s for s in left)
+
+
+@pytest.mark.parametrize("line", [
+    "- Corner radius: 3 mm.", "- 3.0 mm corner radius.",
+    "| Corner radius | **3.0 mm**, all four corners |",
+    "- Rounded corners, 3 mm radius.", "- 3 mm rounded corners.",
+    "- Outline 90 x 60 mm HARD, 3 mm corner radius, 1.6 mm thick.",
+    "- The corners are rounded to 3 mm.",
+])
+def test_corners_not_as_round_as_asked(tmp_path, line):
+    assert facts(five(tmp_path, line)) == ["corner radius"]
+    assert facts(five(tmp_path, line, edge=rounded(6))) == ["corner radius"]
+    for near in (3, 2.8):
+        assert five(tmp_path, line, edge=rounded(near))["violations"] == []
+
+
+@pytest.mark.parametrize("line", [
+    "- Bend radius 3 mm at the corners of the cable.",
+    "- Corner radius about 3 mm.", "- ASSUMED: 3 mm corner radius.",
+    "- Keep 3 mm radius free round each screw in the corners.",
+    "- Internal corners 1 mm radius.",
+])
+def test_a_radius_in_doubt_fails_nothing(tmp_path, line):
+    assert facts(five(tmp_path, line)) == []
+
+
+def test_corners_neither_square_nor_round_are_listed(tmp_path):
+    p = five(tmp_path, "- 4 mm corner radius.", edge=rounded(4, cut=(2,)))
+    assert p["violations"] == []
+    assert any("neither square nor round" in s for s in p["not_judged"])
+
+
+def test_one_square_corner_is_named_by_its_place(tmp_path):
+    edge = rounded(4).replace(
+        f"(gr_arc (start 90 56) (mid {90 - 4 * (1 - 0.5 ** 0.5)} "
+        f"{60 - 4 * (1 - 0.5 ** 0.5)}) (end 86 60)",
+        "(gr_line (start 90 60) (end 86 60)").replace(
+        "(start 90 4) (end 90 56)", "(start 90 4) (end 90 60)")
+    v, = five(tmp_path, "- 4 mm corner radius.", edge=edge)["violations"]
+    assert v["fact"] == "corner radius" and tuple(v["pos"]) == (90, 60)
+
+
+def test_kicads_own_rounded_rectangle(tmp_path):
+    edge = ('(gr_rect (start 0 0) (end 90 60) (radius 4) (stroke (width 0.1)) '
+            '(fill no) (layer "Edge.Cuts"))\n')
+    p = five(tmp_path, "- Outline 90 x 60 mm.\n- 4 mm corner radius.", edge=edge)
+    assert p["violations"] == []
+    assert p["checked"][0]["facts"]["corner radius"] == 4
+
+
+# ----------------------------------------------------- printed volts (L64)
+
+def ink(*texts, side="F", at=(45, 30)):
+    return "".join(
+        f'(gr_text "{t}" (at {at[0]} {at[1] + 4 * i}) (layer "{side}.SilkS") '
+        '(effects (font (size 1 1) (thickness 0.15))))\n'
+        for i, t in enumerate(texts))
+
+
+TAKES = ("15 to 20 V DC comes in on a barrel jack (J5) or a screw terminal (J4), "
+         "and is passed on through J1 and J2.")
+
+
+def volts(tmp_path, brief, *texts, **k):
+    p = make(tmp_path, f"# R\n\n## 3. Power\n\n{brief}\n",
+             extra=ink(*texts, **k))
+    return [v["text"] for v in p["violations"]], p.get("not_judged", [])
+
+
+@pytest.mark.parametrize("brief", [
+    TAKES, "- Input: 15-20 V DC.", "- Input: 18 V DC nominal, 15-20 V operating",
+    "| I1 | DC input | in | 15-20 V DC, 18 V nominal |",
+    "- Power input (J1): 2-pin screw terminal. DC only, 15\u201320 V.",
+])
+@pytest.mark.parametrize("text", [
+    "15-30V IN", "IN 15-30V DC", "VIN 9-20V", "INPUT MAX 30V",
+    "DC IN 15V \u2013 24V",
+])
+def test_a_label_that_promises_more_volts(tmp_path, brief, text):
+    assert volts(tmp_path, brief, text)[0] == [text]
+    assert volts(tmp_path, brief, text, side="B")[0] == [text]
+
+
+@pytest.mark.parametrize("text", [
+    "15-20V IN", "IN 15-20V DC", "18V IN", "VIN 16-19V", "IN MAX 20V",
+    "15-20.5V IN", "OUT 15-30V", "IN 15-20V OUT 5-30V", "FUSE 30V", "AIN 0-30V",
+    "+12V", "15-30V TANT", "R15-30",
+])
+def test_a_label_that_is_right_or_no_input(tmp_path, text):
+    got, left = volts(tmp_path, TAKES, text)
+    assert got == [] and not any("is the label right" in s for s in left)
+
+
+@pytest.mark.parametrize("brief", [
+    "- Input: 15-20 V, ASSUMED.", "- Input 15-20 V? Default: yes.",
+    "- 18 V DC input.", "- Input: 15-20 V; a 28 V input on J9 too.",
+    "- Analog inputs: 0-20 V. Supply 18 V.",
+])
+def test_volts_in_doubt_are_listed(tmp_path, brief):
+    got, left = volts(tmp_path, brief, "15-30V IN")
+    assert got == [] and any("is the label right" in s for s in left)
+
+
+def test_a_second_inputs_label_is_listed(tmp_path):
+    got, left = volts(tmp_path, TAKES, "5V IN")
+    assert got == [] and any('"5V IN"' in s for s in left)
+
+
+@pytest.mark.parametrize("brief", [
+    "- Input: 12-24 V nominal. The design accepts 10.8-28 V continuous.",
+    "- Input 12-24 V.\n- Absolute range 10.8-28 V.",
+])
+def test_the_wider_range_the_board_accepts(tmp_path, brief):
+    got, left = volts(tmp_path, brief, "10.8-28V IN")
+    assert got == [] and not any("is the label right" in s for s in left)
+
+
+def test_a_bare_range_by_the_input_connector(tmp_path):
+    jack = part("J5", "JACK", 45, 27) + part("J3", "OUT", 10, 27)
+
+    def run(x):
+        p = make(tmp_path, f"# R\n\n{TAKES}\n",
+                 extra=jack + ink("15-30V", at=(x, 30)))
+        return kinds(p)
+    assert run(45) == ["brief_volts_label"]
+    assert run(10) == [] and run(70) == []
+
+
+def test_hidden_text_is_no_label(tmp_path):
+    hid = ink("15-30V IN").replace("(effects", "(hide yes) (effects")
+    assert kinds(make(tmp_path, f"# R\n\n{TAKES}\n", extra=hid)) == []

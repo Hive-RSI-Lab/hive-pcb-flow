@@ -244,6 +244,16 @@ def test_outline_area(syn):
     assert syn.outline.area == pytest.approx(100.0, abs=1e-6)
 
 
+def test_kicad_rounded_rectangle_outline(tmp_path):
+    """KiCad 10 writes a rounded outline as one gr_rect with a radius."""
+    p = tmp_path / "round.kicad_pcb"
+    p.write_text(SYN4.replace('(end 10 10) (stroke', '(end 10 10) (radius 2) (stroke'),
+                 encoding="utf-8")
+    bg = geom.BoardGeom.from_file(p)
+    assert bg.outline.area == pytest.approx(100 - (4 - math.pi) * 4, abs=0.02)
+    assert bg.outline.bounds == pytest.approx((0, 0, 10, 10))
+
+
 def test_arc_points_quarter_circle():
     # start/mid/end on the unit circle -> sampled points stay on radius 1
     pts = geom._arc_points((1, 0), (math.cos(math.pi / 4), math.sin(math.pi / 4)),

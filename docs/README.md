@@ -1063,8 +1063,10 @@ holes stand the "92 x 22 mm apart" it gives (`brief_hole_off`), when a part is o
 side the brief keeps empty ("every part on the front", "all SMT parts on the top side
 only", `brief_part_side`), when
 the board has fewer of a named part or a channel than asked (`brief_part_count`, with
-the channel parts in `reference/brief_counts.yaml`), when the outline or layer count is
-not what section 5 allows (`brief_fact_off`), and when the notes give a count of bottom
+the channel parts in `reference/brief_counts.yaml`), when the outline, layer count,
+thickness (0.1 mm slack) or corner radius (0.3 mm) is not what section 5 allows
+(`brief_fact_off`), when the silk by an input promises volts outside the input range the
+brief gives (`brief_volts_label`: "15-30V IN" on a 15 to 20 V input), and when the notes give a count of bottom
 parts or of open connections that the board doesn't have (`notes_count_off`). Two
 temperatures for one trip point are a warning (`notes_two_values`). Only a
 plain demand can fail a board, a sentence made of words the check knows ("four MAX31856
@@ -1073,7 +1075,9 @@ something else (the enclosure, spares) is listed when the board doesn't match it
 a plain one with an unknown word above it (a heading, the line that leads its list in,
 the item it is nested under, its table's head) or after a sentence about another thing
 ("The enclosure is a Hammond 1455. Size 120 x 80 mm."), and
-a line on holes, size, layers or a counted part in a form the check can't read.
+a line on holes, size, layers, thickness, corners or a counted part in a form the check
+can't read. A layer count or thickness given outside section 5 that the board doesn't have,
+and an input label the brief gives only one voltage or a doubtful range for, are listed too.
 Every HARD, must, shall or required line of the file is in `not_judged` with what was
 judged in it: the verify reviewer reads those against the board.
 

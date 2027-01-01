@@ -52,6 +52,34 @@ mutants:
       HARD and the board is 50 x 40 mm
     expect:
       kind: brief_fact_off
+  brief-too-thin:
+    board: blinky2
+    script: mutations/brief_too_thin.py
+    check: check_brief
+    defect: >-
+      MECHANICAL fault (copper unchanged): the brief asks for 1.6 mm FR-4 and
+      the board file says 0.8 mm thick
+    expect:
+      kind: brief_fact_off
+  brief-corners-square:
+    board: blinky2
+    script: mutations/brief_corners_square.py
+    check: check_brief
+    defect: >-
+      MECHANICAL fault (board unchanged): the brief asks for 3 mm round corners
+      and the outline has four square ones
+    expect:
+      kind: brief_fact_off
+  brief-volts-label:
+    board: blinky2
+    script: mutations/brief_volts_label.py
+    check: check_brief
+    defect: >-
+      SILK fault: "15-30V IN" is printed on the front and the brief gives the
+      input as 15 to 20 V; whoever wires the board goes by the print
+    expect:
+      kind: brief_volts_label
+      pos: [125.0, 136.5]
   notes-open-wrong:
     board: blinky2
     script: mutations/notes_open_wrong.py
