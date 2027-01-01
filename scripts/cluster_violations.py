@@ -91,7 +91,7 @@ FIXER_HINTS = {
     "thermal_area": "plane", "thermal_vias": "router",
     "silk_over_pad": "silk", "silk_illegible": "silk", "silk_thin": "silk",
     "silk_misattributed": "silk", "silk_cut_by_hole": "silk",
-    "silk_layer_shifted": "silk",
+    "silk_layer_shifted": "silk", "vias_all_open": "fab",
     "route_style": "router",
     "power_polarity_unmarked": "silk",
     # check_inductor_polarity: the mark of a coil that works one way round
