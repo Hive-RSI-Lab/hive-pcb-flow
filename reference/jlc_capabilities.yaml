@@ -160,6 +160,39 @@ castellated:
   min_thickness_mm: 0.6             # [caps]
   on_outline_tol_mm: 0.05           # ours: hole centre must sit on Edge.Cuts
 
+# The shape of the board (dfm_check's board_shape family, scripts/lib/
+# board_shape.py). JLC pages read 2027-01-01:
+#   [out]  https://jlcpcb.com/blog/pcb-board-outline: "JLCPCB's smallest
+#          standard routing bit is 0.8 mm in diameter; sharp 90 deg internal
+#          corners cannot be milled directly"
+#   [caps] https://jlcpcb.com/capabilities/pcb-capabilities: "Rectangular holes
+#          and slots without rounded corners are not supported"; CNC routing
+#          +-0.2 mm (regular); "Recommended diameter of mouse bite is
+#          0.5mm-0.8mm; Recommended distance between the two mouse-bites is
+#          0.2-0.3mm ... For breakaway with mouse-bites, the minimum width is
+#          5mm"
+#   [edge] https://easyeda.com/forum/topic/Minimum-distance-between-non-plated-through-hole-NPTH-and-PCB-edge-cafa31f426214a2b92b96ac927424499
+#          JLC's support account: "The minimal clearance between edge of board
+#          and slots is 0.3mm". The only figure found; the capability page has
+#          none.
+#   [shape] https://jlcpcb.com/blog/choosing-the-right-pcb-shape: "the spacing
+#          between boards in a panelized design with spacing should be at least
+#          2 mm"
+#   [sink] https://jlcpcb.com/help/article/countersink-hole-process: "The
+#          remaining thickness (total board thickness - countersink depth) must
+#          be greater than 0.2 mm"; the cylindrical type isn't supported
+board_shape:
+  abs_min_slot_to_edge_mm: 0.3      # [edge]
+  min_slot_to_edge_mm: 0.7          # ours: [edge] plus rout_tolerance on both cuts
+  rout_tolerance_mm: 0.2            # [caps]
+  min_inside_radius_mm: 0.4         # [out] half the 0.8 mm bit
+  panel_gap_mm: 2.0                 # [shape] spacing between the boards of a panel
+  break_hole_mm: [0.5, 0.8]         # [caps]
+  break_hole_gap_mm: [0.2, 0.3]     # [caps]
+  min_break_tab_mm: 5.0             # [caps]
+  min_countersink_wall_mm: 0.2      # [sink] more than this must be left
+  counterbore: false                # [sink]
+
 design_rules:
 
   2layer_1oz:
