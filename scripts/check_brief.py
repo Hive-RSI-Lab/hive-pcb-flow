@@ -998,8 +998,8 @@ def _names_it(kind: str, cell: str) -> bool:
     bare board ("2 layers, 1.6 mm FR4, 3 mm corner radius")."""
     return bool(_SIZE_LABEL.fullmatch(cell) or _CAP_ASIDE.fullmatch(cell)
                 or kind == "corner radius" and _ROUND_LABEL.fullmatch(cell)
-                or any(_VALUE[k].fullmatch(cell) for k in
-                       ("thickness", "corner radius"))
+                or any(_VALUE[k].fullmatch(re.sub(r"\s*\(?FR-?4\)?$", "", cell))
+                       for k in ("thickness", "corner radius"))
                 or kind in ("thickness", "corner radius")
                 and _FINISHED.fullmatch(cell))
 

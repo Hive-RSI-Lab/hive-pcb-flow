@@ -1039,6 +1039,8 @@ def test_a_thickness_it_cannot_read_is_listed(tmp_path):
     "- Rounded corners, 3 mm radius.", "- 3 mm rounded corners.",
     "- Outline 90 x 60 mm HARD, 3 mm corner radius, 1.6 mm thick.",
     "- The corners are rounded to 3 mm.",
+    "- Outline 90 x 60 mm HARD, 2 layers, 1.6 mm FR-4, 3 mm corner radius.",
+    "- 2 layers, 1.6 mm (FR-4), corners rounded at 3 mm.",
 ])
 def test_corners_not_as_round_as_asked(tmp_path, line):
     assert facts(five(tmp_path, line)) == ["corner radius"]
