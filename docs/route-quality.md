@@ -91,11 +91,12 @@ of them:
    matched, rule-sized, declared, kept and locked copper stays. So do a rail
    known only by its name, a net a rule keeps off a layer, and a net with no
    shortest route to hold it to (a lone pad's antenna track).
-   A net with track that joins no pads stays too: a loop, a stub, a via that
-   joins no two layers, a second via beside another. That may be a guard ring,
-   an antenna, a test via or a doubled one, and a
-   reroute would delete it. When it is only a leftover of the router, name the
-   net with `--free-net NET`.
+   A dead branch (track and vias that end at nothing, by route_cleanup's own
+   rule) holds no net: the cleanup would take it off anyway. Other track that
+   joins no pads does, past 1 mm of it: a loop, a via that joins no two
+   layers, a second via beside another. That may be a guard ring, an antenna,
+   a test via or a doubled one, and a reroute would delete it. When it is only
+   a leftover of the router, name the net with `--free-net NET`.
    A moved net is laid at the width most of its track has, with its largest
    via, both read over the whole net even when only a piece of it moves. A
    short wide piece at one pin doesn't set the width of the rest.
@@ -163,15 +164,19 @@ check_detours errors + warnings; KiCad's DRC finds 0 before and after):
 | Board | Before | After | Time |
 |---|---|---|---|
 | network switch, 219 routed nets | 6 + 5 | 0 + 0 | 10 min |
-| audio core | 3 + 5 | 2 + 3 | 8 min |
-| half-bridge power | 6 + 7 | 2 + 10 | 12 min, stopped by its limit |
+| audio core | 3 + 5 | 0 + 3 | 8 min, stopped by its limit |
+| half-bridge power | 6 + 7 | 1 + 10 | 12 min, stopped by its limit |
 
-On the half-bridge four nets came out shorter with no neighbour moved: `HTR2`
-183 to 58 mm, `ETS_CLR` 186 to 118, `NTC3` 129 to 90, `HTRP3` 57 to 51. The
-first three use the inner `power` layer. They were errors and are warnings
-now, which is where the 10 comes from. The two errors left there are half of a
-matched pair and a net with a leftover stub. The two left on the audio core
-are nets with leftover stubs, which `--free-net` lets it move.
+On the half-bridge five nets came out shorter with no neighbour moved: `HTR2`
+183 to 58 mm, `ETS_CLR` 186 to 118, `NTC3` 129 to 90, `HTRP3` 57 to 51 and
+`AUX_RON` 42 to 7.5. The first three use the inner `power` layer. They were
+errors and are warnings now, which is where the 10 comes from. `AUX_RON`, and
+`TAP_R` and `VREF` on the audio core, each carried a dead branch the router
+had left.
+The error left is `PBUS_KN`, half of a matched pair, 73 mm long where its
+matched set needs 34. Its two filter resistors sat far from the amplifier they
+feed, and no reroute mends that: move the parts, then route. On the same board
+with them beside the amplifier it is 4.6 mm.
 
 The neighbours get more bends as they make way (check_route_style on the switch
 50 + 141 to 48 + 153), and `route_cleanup.py --snap-only --dejog` after it

@@ -155,6 +155,43 @@ def test_the_long_net_stays_too_when_its_copper_has_to(
         assert [r["net"] for r in f["cleared"]] == ["SIG"]
 
 
+def _dead_branch(x, y, net, n):
+    """3 mm of track to a via with 0.05 mm of track in its pad underneath."""
+    return (_path([(x, y), (x, y + 3)], net, n) + _via(x, y + 3, net, n + 1)
+            + _path([(x, y + 3), (x, y + 3.05)], net, n + 2, "B.Cu"))
+
+
+@needs_cc
+def test_a_dead_branch_that_ends_in_a_via_holds_no_net(tmp_path, monkeypatch):
+    """AUX_RON and ETS_TH_B on the half-bridge, TAP_R and VREF on the core:
+    the nub made the via look used, and the net then "stayed"."""
+    pcb = _blocked(tmp_path, extra=_dead_branch(6, 15, "SIG", 20))
+    f = _clear(monkeypatch, pcb)
+    assert [r["net"] for r in f["cleared"]] == ["SIG"] and not f["left"]
+    bg = geom.BoardGeom.from_file(pcb)
+    assert {_id(20), _id(21), _id(22)}.isdisjoint(
+        x.uuid for x in [*bg.tracks_of(), *bg.vias_of()])
+    assert rd.spare_on(pcb, bg)("SIG") == pytest.approx(0, abs=.01)
+
+
+@pytest.mark.parametrize("extra, spare", [
+    (_dead_branch(6, 15, "SIG", 20), 0),
+    (_dead_branch(6, 15, "SIG", 20)
+     + _path([(8, 15), (8, 17)], "SIG", 30), 2),    # a stub of its own
+    (_dead_branch(6, 15, "SIG", 20).replace(
+        " (uuid", " (locked yes) (uuid"), float("inf")),
+    # a second via in line with the branch, and the route joined halfway up
+    (_path([(6, 15), (6, 17)], "SIG", 20) + _via(6, 17, "SIG", 30)
+     + _path([(6, 17), (8, 17)], "SIG", 31, "B.Cu") + _via(8, 17, "SIG", 40)
+     + _path([(8, 17), (8, 17.05)], "SIG", 41), 0),
+], ids=["dead branch", "and a stub", "locked", "two vias"])
+def test_spare_on_leaves_out_dead_branches_only(tmp_path, extra, spare):
+    pcb = _blocked(tmp_path, extra=extra)
+    bg = geom.BoardGeom.from_file(pcb)
+    assert rd.spare_mm(bg, "SIG") == float("inf")
+    assert rd.spare_on(pcb, bg)("SIG") == pytest.approx(spare, abs=.01)
+
+
 def test_what_fixed_nets_keeps_and_why(tmp_path, monkeypatch):
     pcb = _blocked(tmp_path)
     bg = geom.BoardGeom.from_file(pcb)
