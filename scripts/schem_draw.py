@@ -393,8 +393,42 @@ _LOGIC = {"00": ("nand", False), "02": ("nor", False), "04": ("not", False), "06
 
 def logic_of(value: str) -> tuple[str, bool] | None:
     """The gate a 74-series part name stands for, as (kind, Schmitt inputs), or None."""
-    m = re.search(r"(?<!\d)74[A-Z]{0,5}(?:[1-4]GU?|U)?(\d{2,3})(?!\d)", value.upper())
+    m = re.search(r"(?:(?<!\d)(?<!TPL)74[A-Z]{0,5}(?:[1-4]GU?|U)?|(?:NC|TC|NL[12])7(?:S[ZV]?|WZ))(\d{2,3})(?!\d)", value.upper())
     return _LOGIC.get(m.group(1)) if m else None
+
+
+_SIDE_PIN = re.compile(r"[+-]?(V(CC|DD|SS|EE|S|CCA|DDA)?|AVDD|AVSS)[+-]?|A?GND|EP|PAD|NC|N/C|DNC|N?SHDN|N?SD|N?DIS|N?PD|EN|VOCM|REFCM")
+# an input pair and an output under the same names as an op amp, in parts that people draw as a box
+_NOT_AMP = re.compile(r"INA\d|TSC\d|MAX4(080|081|173|372)|LMP86|LT61|UCC|LMG|TPS|TC4\d|MIC4|IXD|IRS?\d")
+
+
+def boxed_shape(value: str, names) -> str:
+    """"gate" or "amp" when a box with these pins should be that shape, else "".
+
+    A gate is known by its 74-series number, an op amp or a comparator by its
+    pins: for each amplifier a plus input, a minus input and an output (or a
+    plus and a minus one), and apart from those only supplies and an enable.
+    A box that carries only the supplies of such a part is right as it is, and
+    so is an octal buffer."""
+    names = [re.sub(r"[\u2013\u2212]", "-", plain(n)).upper().replace("_", "").replace(" ", "") for n in names]
+    signal = [n for n in names if not _SIDE_PIN.fullmatch(n) and not all(map(_SIDE_PIN.fullmatch, n.split("/")))]
+    if not signal:
+        return ""
+    if logic_of(value):
+        return "gate" if len(names) <= 16 else ""
+    if _NOT_AMP.match(value.upper()):
+        return ""
+    amps: dict[str, list] = {}
+    for n in signal:
+        sign = "".join(c for c in n if c in "+-")
+        m = re.fullmatch(r"(V?)([A-D1-4]?)(IN[PNM]?|OUT[PNM]?|O)([A-D1-4]?)", re.sub(r"[+-]", "", n))
+        if not m or m[2] and m[4] or len(sign) > 1:
+            return ""
+        what, sign = m[3], sign or {"INP": "+", "OUTP": "+", "INN": "-", "INM": "-", "OUTN": "-", "OUTM": "-"}.get(m[3], "")
+        if what[0] == "I" and not sign or what[0] == "O" and sign and m[1]:       # +VOUT and -VOUT: a power module
+            return ""
+        amps.setdefault(m[2] or m[4], []).append(what[0] + sign)
+    return "amp" if all(sorted(a) in (["I+", "I-", "O"], ["I+", "I-", "O+", "O-"]) for a in amps.values()) else ""
 
 
 # a bridge rectifier: two legs of two diodes, every arrow up to the + rail. The top AC pin
@@ -2306,13 +2340,17 @@ class Plan:
                 return n
         return None
 
-    def symbol_for(self, sym) -> str:
-        """How to draw a diode, switch, transistor or thermistor that ic() made a plain box."""
+    def symbol_for(self, sym, drawn) -> str:
+        """How to draw a diode, switch, transistor, thermistor, amplifier or gate that
+        ic() made a plain box with the pins called drawn."""
         if self.crystal_ends(sym):
             return "draw it with put()"
         names = [plain(p.name).upper().rstrip("0123456789") for p in sym.pins]
         if len(names) == 4 and {"+", "-"} < set(names) and set(names) <= {"+", "-", "~", "AC"}:
             return "draw it with bridge()"
+        if re.match(r"(U|IC)\d", sym.ref.upper()):
+            shape = boxed_shape(sym.value, drawn)
+            return f"draw it with {shape}(), once for each {'gate' if shape == 'gate' else 'amplifier'} in it" if shape else ""
         if not re.match(r"(Q|D|SW|S|LED|TH)\d", sym.ref.upper()):
             return ""
         kind = guess_kind(sym, len(sym.pins) - self.spare(sym))
@@ -2711,7 +2749,7 @@ class Plan:
                 out.append(f"{k}: box {b} comes after box {a} on the page: number them in reading order")
         for s in self.sections.values():
             for pl in s.parts:
-                if pl.kind == "ic" and (want := self.symbol_for(pl.sym)):
+                if pl.kind == "ic" and (want := self.symbol_for(pl.sym, [p.name for p, _at in pl.pins])):
                     out.append(f"{s.key}: {pl.sym.ref} is a plain box: {want}")
 
         def hit(a, b, m=0.0):

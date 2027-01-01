@@ -832,7 +832,7 @@ def test_an_enable_that_works_low_has_a_bubble(tmp_path):
     (ring,) = [g for g in k.shape.graphics if g[0] == "circle"]
     x, y, lead = next((x, y, n) for p, x, y, _a, n in k.shape.pins if p.num == "1")
     assert ring[1][0] == x and y - lead == pytest.approx(ring[1][1] + ring[2])
-    assert k["1"].x == k["8"].x - 1 and not [m for m in plan.lint() if "U9" in m]
+    assert k["1"].x == k["8"].x - 1 and not [m for m in plan.lint() if "U9" in m and "plain box" not in m]
 
 
 def test_schmitt_inputs_have_their_mark(tmp_path):
@@ -1258,7 +1258,7 @@ def test_lint_names_a_wire_along_the_edge_of_a_part_name(tmp_path, up, near):
     assert (says in plan.lint()) is near, plan.lint()
 
 
-# two sheets under a cover: an inverter on one drives a line the other listens to. Both labels say
+# two sheets under a cover: a part on one drives a line the other listens to. Both labels say
 # "input", as the scripts that made our boards wrote every one
 COVER = """
 def draw(p):
@@ -1278,7 +1278,7 @@ def _family(tmp_path: Path, more: str = "") -> tuple[Path, Path]:
     kids = []
     for name, ref in (("drive", "U1"), ("listen", "U2")):
         s = schlib.Sheet(name)
-        s.add_component("74xGxx:74LVC1G04", ref, "74LVC1G04", (101.6, 76.2))
+        s.add_component("74xGxx:74LVC1G04", ref, "ONE-WAY", (101.6, 76.2))
         out = ref == "U1"
         s.wire_pins(ref, {"2" if out else "4": "FAR" if out else "GND", "3": "GND", "5": "+3V3"} if out else {"3": "GND", "5": "+3V3"})
         s.hier_pin("OUT", ref=ref, pad="4" if out else "2", shape="input")
@@ -1390,3 +1390,46 @@ def test_live_a_sheet_family_with_page_numbers_passes_the_rule_check(tmp_path):
         rep, code = sd.run(top, plans, None, False)
         assert (code, rep["netlist_changes"], rep["erc_new_warnings"], rep["lint"], rep["no_room_for_pages"]) == (0, [], {}, [], []), rep
     assert sd._same_parts(before, sl.netlist(top)) == []
+
+
+@pytest.mark.parametrize("value, names, want", [
+    ("OPA333", "OUT V- IN+ IN- V+", "amp"),
+    ("LM393", "1OUT 1IN- 1IN+ GND 2IN+ 2IN- 2OUT VCC", "amp"),
+    ("OPA2810", "OUTA INA- INA+ VS- INB+ INB- OUTB VS+", "amp"),
+    ("MCP6001", "VOUT VSS VIN+ VIN- VDD", "amp"),
+    ("TLV3501", "NC -IN +IN V- SHDN OUT V+", "amp"),
+    ("THS4551", "IN- VOCM VS+ OUT+ OUT- VS- ~{PD} IN+", "amp"),
+    ("LM2901", "VCC GND", ""),                                   # only its supplies
+    ("INA180A1", "OUT GND IN+ IN- VS", ""),                      # a current-sense amplifier
+    ("INA826", "-IN RG RG +IN -VS REF VOUT +VS", ""),
+    ("LMG1020", "VDD OUTH OUTL GND IN- IN+", ""),                # a gate driver
+    ("UCC27517", "VDD GND IN+ IN- OUT", ""),
+    ("ADS8326", "VREF +IN -IN GND CS DOUT DCLOCK VDD", ""),      # a converter
+    ("NXJ1S0505MC", "-VIN +VIN -VOUT +VOUT", ""),                # a power module
+    ("TLV75533", "IN GND EN NC OUT", ""),
+    ("SN74LVC1G08DCKR", "A B GND Y VCC", "gate"),
+    ("NC7SZ125", "~{OE} A GND Y VCC", "gate"),
+    ("NL17SZ17", "NC A GND Y VCC", "gate"),
+    ("SN74AHC14", "VCC GND", ""),
+    ("SN74LVC244A", "1OE 1A1 2Y4 1A2 2Y3 1A3 2Y2 1A4 2Y1 GND 2A1 1Y4 2A2 1Y3 2A3 1Y2 2A4 1Y1 2OE VCC", ""),
+    ("TLV9062", "INA- INA+ OUTA VCC VEE/GND", "amp"),
+    ("TPL7407L", "IN1 IN2 OUT1 OUT2 GND COM", ""),               # a relay driver, not a 74-series part
+    ("SN74LVC1G3157", "B2 GND B1 A VCC S", ""),                  # a switch
+])
+def test_a_box_that_should_be_a_triangle_or_a_gate_is_known(value, names, want):
+    assert sd.boxed_shape(value, names.split()) == want
+
+
+@pytest.mark.parametrize("value, names, call, want", [
+    ("OPA333", ["OUT", "V-", "IN+", "IN-", "V+"], "amp('U9', (4, 4), plus='3', minus='4', out='1', top='5', bottom='2')",
+     "U9 is a plain box: draw it with amp()"),
+    ("SN74LVC1G08", ["A", "B", "GND", "Y", "VCC"], "gate('U9', (4, 4), 'and', '1 2', '4', top='5', bottom='3')",
+     "U9 is a plain box: draw it with gate()"),
+])
+def test_lint_names_an_amplifier_or_a_gate_drawn_as_a_box(tmp_path, value, names, call, want):
+    path = _named(tmp_path, "U9", value, names, {"1": "P1", "2": "P2", "3": "P3", "4": "P4", "5": "P5"})
+    head = "def draw(p):\n    s = p.section('x', '1  Part')\n    s."
+    box = sd.load(path, _plan(tmp_path, head + "ic('U9', (4, 4), left='1 2 3', right='4 5')\n"))
+    assert any(want in m for m in box.lint())
+    right = sd.load(path, _plan(tmp_path, head + call + "\n"))
+    assert not any("plain box" in m for m in right.lint())
