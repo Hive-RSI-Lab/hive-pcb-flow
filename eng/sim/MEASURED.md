@@ -1932,6 +1932,10 @@ above the block's, and this pole is one suspect.
 - Two boards decide, whose loop plots neither the author nor any helper of theirs has opened. Each has a chip from
   the table with a `c_ea` that changes the block's pole, and a full parts list. No
   feed-forward capacitor: such a loop isn't relied on. They may be evaluation boards or TI reference designs.
+- Added on 2027-01-02, still before any plot was opened: on a board that decides, the two predictions are at
+  least 3 deg apart. The first one found, TI's PMP10231 (TPS57114-Q1), crosses 0 dB at 23 kHz and switches at
+  1.8 MHz, and there the rule moves the phase margin by 0.4 deg. It can't tell the two apart. It stays in the
+  table as one more blind board.
 - Both are predicted with the block as it is and with the rule, and that is committed and pushed. Then another
   agent, who isn't told the predictions or this rule, reads the plots.
 - It goes into the engine if both phase margins come within 10 deg with the rule, and if their two errors
