@@ -98,6 +98,9 @@ FIXER_HINTS = {
     "print_centre_sign": "silk", "print_fuse_size": "silk",
     "print_input_current": "silk", "brief_ac_label": "silk",
     "brief_current_label": "silk",
+    # words that tell the builder what to do, gone or wrong
+    "link_words_missing": "silk", "side_word_wrong": "silk",
+    "coat_over_part": "silk",
     # check_inductor_polarity: the mark of a coil that works one way round
     "inductor_reversed": "silk", "inductor_unmarked": "silk",
     "trace_detour": "router", "detour_entry_stale": "router",
