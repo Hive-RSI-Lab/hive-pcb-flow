@@ -541,15 +541,46 @@ def record_key(board: dict, parts: dict, ref: str,
         (d / f"{n}.json").is_file() for d in dirs)), lcsc)
 
 
+def _to_ground(ref, ext: dict, pins: dict) -> bool:
+    """A rating's reference is the board's ground: none is named, or the pin
+    it names is on a ground net (its type decides where `pins` lacks it)."""
+    import check_ratings
+    if ref is None:
+        return True
+    pinout = ext.get("pinout") or []
+    hits = check_ratings.ref_hits(ref, check_ratings.pin_index(pinout), pinout)
+    return bool(hits) and all(
+        check_ratings.is_ground(pins[h["pin"]]["net"]) if h["pin"] in pins
+        else h.get("type") == "ground" for h in hits)
+
+
+def _floating(rows: list[dict], ext: dict) -> str:
+    """Why rows with no number to ground judge nothing: "its limit is VDD +
+    0.3 V", "its limit is 7 V to SW"."""
+    import check_ratings
+    pinout = ext.get("pinout") or []
+    for r in rows:
+        hi = r["hi"]
+        if isinstance(hi, tuple) and hi[0]:
+            return f"its limit is {hi[0]} + {hi[1]:g} V"
+        if r["ref"] is not None and hi is not None:
+            hits = check_ratings.ref_hits(
+                r["ref"], check_ratings.pin_index(pinout), pinout)
+            name = hits[0]["name"] if hits else r["ref"]
+            return f"its limit is {hi:g} V to {name}"
+    return ""
+
+
 def pin_abs_max(board: dict, parts: dict, parts_dir: Path | None,
                 nets: set[str], library: bool = False
                 ) -> tuple[list[dict], list[dict]]:
     """IC pins on `nets` with their abs max to ground: the part's datasheet
     extraction (<parts>/<LCSC or MPN>.json; with library=True, else hwde's
     own in reference/extractions, record_key) first, then the abs_max_v of
-    its reference/pin_ratings.yaml row. Only a part-wide row (no reference
-    pin) counts. -> (rated [{ref, pin, fn, net, max_v, source}], unrated
-    [{ref, pin, fn, net}]). An unrated pin whose extraction gives the top of
+    its reference/pin_ratings.yaml row. Only a row to ground counts
+    (_to_ground). -> (rated [{ref, pin, fn, net, max_v, source}], unrated
+    [{ref, pin, fn, net}], with `why` where the extraction rates the pin
+    against another). An unrated pin whose extraction gives the top of
     its allowed range and no abs max also has {rec_max_v, source}."""
     import check_ratings
     table = [r for r in sim_board.load_pin_ratings() if r.get("abs_max_v")]
@@ -566,16 +597,17 @@ def pin_abs_max(board: dict, parts: dict, parts_dir: Path | None,
         key = record_key(board, parts, ref, dirs)
         ext = next((f for d in dirs if key
                     and (f := d / f"{key}.json").is_file()), None)
-        ext_r = check_ratings.part_ratings(
-            checklib.load_json(ext, "extraction")) if ext else {}
+        rec = checklib.load_json(ext, "extraction") if ext else {}
+        ext_r = check_ratings.part_ratings(rec) if ext else {}
         names = [x for x in ((parts.get(ref) or {}).get("mpn"), c["value"])
                  if x]
         for pin, p in sorted(pins.items()):
             hit, low = None, {}
             for level in ("abs", "rec"):
                 rows = [r for r in (ext_r.get(pin) or {}).get(
-                    ("voltage", level)) or [] if r["ref"] is None
-                    and isinstance(r["hi"], (int, float))]
+                    ("voltage", level)) or []
+                    if isinstance(r["hi"], (int, float))
+                    and _to_ground(r["ref"], rec, c["pins"])]
                 if rows:
                     r = min(rows, key=lambda r: r["hi"])
                     low[level] = (float(r["hi"]), f"{key}.json {r['src']}")
@@ -597,7 +629,9 @@ def pin_abs_max(board: dict, parts: dict, parts_dir: Path | None,
                 unrated.append(item | {"rec_max_v": low["rec"][0],
                                        "source": low["rec"][1]})
             else:
-                unrated.append(item)
+                why = _floating((ext_r.get(pin) or {}).get(
+                    ("voltage", "abs")) or [], rec)
+                unrated.append(item | ({"why": why} if why else {}))
     return rated, unrated
 
 
@@ -1458,6 +1492,13 @@ def plug_in(plug, a, ctx, vios, unknowns) -> dict:
         run["contacts"] = contacts
     rated, unrated = pin_abs_max(board, parts, ctx["parts_dir"],
                                  b["side"] | nets)
+    # an ESD array conducts over its working voltage: that is its job
+    from check_esd import CLAMP_RE
+    for u in unrated:
+        c = board["comps"][u["ref"]]
+        if CLAMP_RE.search(f"{c['value']} {c.get('mpn') or ''}"):
+            u.pop("rec_max_v", None)
+            u["why"] = "a clamp, made to conduct over its working voltage"
     # a pin with only an allowed range is held to its top, as a warning
     allowed = [dict(u, max_v=u["rec_max_v"], level="rec")
                for u in unrated if "rec_max_v" in u]
@@ -1490,8 +1531,9 @@ def plug_in(plug, a, ctx, vios, unknowns) -> dict:
     judge_fets(fwd, rev, fets, rating, vc, vios, unknowns)
     unknowns += [u for u in b["unknowns"] if u not in unknowns]
     unknowns += [{"ref": u["ref"], "what": "pin abs max", "why":
-                  f"{u['fn']} on {u['net']}: no extraction or "
-                  "reference/pin_ratings.yaml row, hot-plug peak not judged"}
+                  f"{u['fn']} on {u['net']}: " + (u.get("why") or "no "
+                  "extraction or reference/pin_ratings.yaml row")
+                  + ", hot-plug peak not judged"}
                  for u in unrated]
     unknowns += [{"ref": r, "what": "hot-plug past a switch or jumper",
                   "why": f"{c['why']}: what lies behind it is not plugged in"}

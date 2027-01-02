@@ -1436,6 +1436,36 @@ def _hotplug(tmp_path, board, *argv):
     return json.loads(out.read_text(encoding="utf-8"))
 
 
+def test_pin_abs_max_reads_a_limit_given_to_ground(tmp_path):
+    """"VIN to GND" with the ground pin as its reference was dropped, and the
+    pin reported as having no extraction (PCB-0023-A's LM3409HV). A limit to
+    another pin is still no limit to ground, and says so."""
+    import sim_board
+    board = sim_board.load_board(write_net(tmp_path / "b.net", [
+        ("U1", "XYZ", "SOT-23-6", {
+            "1": ("VBUS", "VIN"), "2": ("GND", "GND"), "3": ("VBUS", "CSN"),
+            "4": ("VBUS", "BAT"), "5": ("VBUS", "EN"), "6": ("/SW", "SW")})]))
+    board["comps"]["U1"]["lcsc"] = "C7"
+    (tmp_path / "C7.json").write_text(json.dumps({
+        "pinout": [{"pin": str(i), "name": n, "type": ty} for i, n, ty in (
+            (1, "VIN", "power_in"), (2, "GND", "ground"),
+            (3, "CSN", "input"), (4, "BAT", "input"), (5, "EN", "input"),
+            (6, "SW", "power_out"))],
+        "pin_ratings": [
+            {"pins": [pin], "kind": "voltage", "level": "abs_max",
+             "max": hi, "ref": ref} for pin, hi, ref in (
+                 ("1", 65, "2"), ("3", 7, "SW"), ("4", "VIN+0.3", "GND"),
+                 ("5", 20, "GND"))]}), encoding="utf-8")
+    rated, unrated = sim_inrush.pin_abs_max(board, {}, tmp_path, {"VBUS"})
+    assert {r["fn"]: r["max_v"] for r in rated} == {"VIN": 65.0, "EN": 20.0}
+    assert {u["fn"]: u["why"] for u in unrated} == {
+        "CSN": "its limit is 7 V to SW", "BAT": "its limit is VIN + 0.3 V"}
+    # the "ground" pin is on no ground net here: the limit is to that net
+    board["comps"]["U1"]["pins"]["2"]["net"] = "/LIFTED"
+    rated, _ = sim_inrush.pin_abs_max(board, {}, tmp_path, {"VBUS"})
+    assert rated == []
+
+
 def test_hotplug_rings_a_ceramic_entry_over_abs_max(tmp_path):
     rep = _hotplug(tmp_path, CERAMIC_ENTRY)
     assert rep["switches"] == []
@@ -1891,6 +1921,28 @@ def _lead(tmp_path, board, abs_max=(), cons=None, inside=False):
             capture_output=True, text=True, timeout=900)
         assert out.is_file(), cp.stdout + cp.stderr
     return json.loads(out.read_text(encoding="utf-8"))
+
+
+def test_an_esd_array_is_not_held_to_its_working_voltage(tmp_path):
+    """The USBLC6 on VBUS clamps the ring: 5.25 V is where its leakage is
+    given, and the plug-in was called over it (PCB-0020-B)."""
+    d = tmp_path / "x"
+    d.mkdir()
+    board = [*LEAD_ENTRY, ("U4", "USBLC6-2SC6", "SOT-23-6", {
+        "5": ("+24V", "VBUS"), "2": ("GND", "GND")})]
+    real = sim_inrush.pin_abs_max
+
+    def allowed(*a, **k):
+        rated, un = real(*a, **k)
+        return rated, [dict(u, rec_max_v=5.25, source="t") for u in un]
+    sim_inrush.pin_abs_max = allowed
+    try:
+        rep = _lead(d, board, inside=True)
+    finally:
+        sim_inrush.pin_abs_max = real
+    assert not _of(rep, "hotplug_over_allowed")
+    (u,) = [u for u in rep["known_unknowns"] if u["ref"] == "U4"]
+    assert "a clamp" in u["why"]
 
 
 def _of(rep, kind):

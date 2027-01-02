@@ -302,7 +302,9 @@ weighed like any other report:
   solder jumper drawn open and a selector do not. An input on a net with no
   known voltage is named in `nothing_to_judge` or `not_judged`: declare the net
   under `voltages`. A pin whose data sheet gives only an allowed range is held
-  to its top, as a warning (`hotplug_over_allowed`). The source plugged in is
+  to its top, as a warning (`hotplug_over_allowed`). A limit counts when the
+  data sheet gives it to ground; one given to another pin (VDD + 0.3 V) is
+  named in `known_unknowns`, for you to judge. The source plugged in is
   the net's `voltages` value; where that is the peak the net rings or clamps
   to, give the real supply in `hotplug.supplies`. The board is dead when the
   plug goes in: no other rail is held, and the FETs in `hotplug.gates_off`,
