@@ -1065,3 +1065,67 @@ def test_a_small_ldo_is_measured_after_its_output_cap_has_charged():
                           "iout": 0.01, "cout": 8e-6, "temps": [25]})["nominal"]
     assert n["vout_ss"] == pytest.approx(2.5, rel=0.01)
     assert n["step_dip"] < 0.05
+
+
+def _thin(out):
+    return {c["measure"]: c["thin"] for c in out["checks"]
+            if c.get("thin") is not None}
+
+
+def _room_cases():
+    """(block, spec, the measure, the key of its limit, its margin)"""
+    surge = {"line": "L", "temps": [25],
+             "protected": {"node": "L", "rail": None, "vmax": 30},
+             "clamps": [{**USBLC6, "ref": "U2", "nodes": ["L", "GND"],
+                         "rail": None}],
+             "v_work": 5.0, "esd": None, "surge": {"kv": 0.5, "z": 100}}
+    rail = {"name": "a", "vout": 3.3, "tss": 5e-3, "cout": 200e-6,
+            "iout": 0.1, "en": {"th": 3.0}}
+    source = {"vin": 5.0, "rsrc": 1e-2, "cin": 1e-6, "iin_max": 50.0}
+    own = {**BUCK, "slew": 1e6, "ripple_max": 1.0}
+    return {
+        "surge clamp": ("protect", surge, "surge_vpin_p", "vmax", 0.15),
+        "inrush, buck": ("sequence", {**source, "rails": [rail]}, "iin_pk",
+                         "iin_max", 0.4),
+        "inrush, switch": ("sequence", {**source, "rails": [
+            {**rail, "linear": True}]}, "iin_pk", "iin_max", 0.4),
+        "ripple": ("regulator", own, "ripple", "ripple_max", 1.5),
+        "buck step, own loop": ("regulator", own, "step_dip", "step_dv",
+                                0.35),
+        "buck step, sheet's loop": ("regulator", {**SHEET, "gm": 300e-6},
+                                    "step_dip", "step_dv", 0.4)}
+
+
+@pytest.mark.parametrize("kind", [
+    "surge clamp", "inrush, buck", "inrush, switch", "ripple",
+    "buck step, own loop", "buck step, sheet's loop"])
+def test_a_pass_with_less_room_than_its_kind_needs_is_thin(kind):
+    """A limit 5 % further off than the margin is a plain pass, one 5 % nearer
+    a thin one, and one the number breaks a finding."""
+    block, p, measure, key, margin = _room_cases()[kind]
+
+    def at(limit):
+        if key == "vmax":
+            return run(block, {**p, "protected": {**p["protected"],
+                                                  key: limit}})
+        return run(block, {**p, key: limit})
+    value = at(1e3)["nominal"][measure]
+    assert value > 0
+    limit = value * (1 + margin)
+    roomy, tight = at(1.05 * limit), at(0.95 * limit)
+    assert measure not in _thin(roomy)
+    assert _thin(tight)[measure] == pytest.approx(0.95 * value, rel=1e-3)
+    for r in (roomy, tight):
+        [c] = [c for c in r["checks"] if c["measure"] == measure]
+        assert c["ok"] is True
+    broken = at(0.9 * value)
+    assert measure not in _thin(broken)
+    assert [c["ok"] for c in broken["checks"]
+            if c["measure"] == measure] == [False]
+
+
+def test_a_ripple_without_a_stated_limit_gets_no_verdict():
+    r = run("regulator", {**BUCK, "slew": 1e6})
+    assert "ripple" in r["nominal"]
+    assert not [c for c in r["checks"] + r.get("reported_checks", [])
+                if c["measure"] == "ripple"]

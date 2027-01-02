@@ -65,6 +65,7 @@ fixes or generalises the tools the run used.
 | `eng/sim/esd_tlp` | safety | validation of a numerical model against measured plots | **none** | Does the diode's own pulse curve set its voltage 30 ns into an ESD strike? |
 | `eng/sim/lag` | power | validation of a numerical model against measured plots | **none** | What a measured buck's loop lags by, beyond the simulated one. |
 | `eng/sim/ldo_gate` | power (inferred) | validation of a numerical model against measured plots | **none** | Can two load-step plots in a small linear regulator's sheet give its others? |
+| `eng/sim/margins` | - (inferred) | one reading of margins.yaml for every report that lists thin passes | **none** | The room a limit needs over a predicted number, out of margins.yaml. |
 | `eng/sim/measured` | - (inferred) | validation of a numerical model against published measurements | test_sim_measured.py | The simulator against circuits somebody really measured. |
 | `eng/sim/models` | analog, power, safety | resolving a named artefact via a pinned index to a verified copy | test_sim_models.py | Vendor simulation models: an index, a fetch, a cache, a safety check. |
 | `eng/sim/needle_l` | power | validation of a numerical model against measured plots | **none** | Does the output capacitors' inductance explain the needle on a fast load step, which the regulator block misses? |
@@ -306,6 +307,7 @@ shared engine; a family of one is a parent with a single case.
 - **negative feedback around a finite-GBW amplifier** (1): `eng.calcs:opamp`
 - **Ohm's law across a fixed drop** (1): `eng.calcs:led_r`
 - **Ohm's law and Joule heating** (1): `eng.calcs:shunt`
+- **one reading of margins.yaml for every report that lists thin passes** (1): `eng/sim/margins`
 - **op-amp stability with a capacitive load (loop phase margin)** (1): `check_cap_load`
 - **ordering of voltage levels (standoff < clamp < withstand)** (1): `eng.calcs:tvs`
 - **package capability limits by case size** (1): `lib/case_limits`
@@ -351,4 +353,4 @@ None.
 
 ## No test names them
 
-`eng/sim/esd_loop`, `eng/sim/esd_tlp`, `eng/sim/lag`, `eng/sim/ldo_gate`, `eng/sim/needle_l`, `eng/sim/ripple_l`, `eng/sim/switched`
+`eng/sim/esd_loop`, `eng/sim/esd_tlp`, `eng/sim/lag`, `eng/sim/ldo_gate`, `eng/sim/margins`, `eng/sim/needle_l`, `eng/sim/ripple_l`, `eng/sim/switched`

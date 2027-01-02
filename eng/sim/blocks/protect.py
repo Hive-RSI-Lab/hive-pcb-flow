@@ -177,7 +177,7 @@ from __future__ import annotations
 import math
 import re
 
-from eng.sim import esd_loop, esd_tlp
+from eng.sim import esd_loop, esd_tlp, margins
 from eng.sim.blocks._common import Defaults, Net, ident, passives, tol_entry
 
 # IEC 61000-4-2 Ed.2 Annex B, at 4 kV: i(t) = I1/k1 h(t/t1) e^(-t/t2) +
@@ -852,7 +852,9 @@ def bench(p: dict) -> dict:
                            "why": across(f"{s}: protected node under its "
                                          + ("ESD limit" if s == "esd" else
                                             "absolute maximum")),
-                           **({"no_pass": FIRST_PEAK} if s == "esd" else {}),
+                           **({"no_pass": FIRST_PEAK} if s == "esd" else
+                              {"want": {"max": margins.want(
+                                  "surge_clamp", float(vhi))}}),
                            **ends_of("vpin_p")})
         elif s == "surge":
             dd.assumed.append("protected vmax not given: the clamp voltage "
@@ -862,7 +864,9 @@ def bench(p: dict) -> dict:
                            "why": across(f"{s}: protected node above its "
                                          + ("ESD limit" if s == "esd" else
                                             "absolute minimum")),
-                           **({"no_pass": FIRST_PEAK} if s == "esd" else {}),
+                           **({"no_pass": FIRST_PEAK} if s == "esd" else
+                              {"want": {"min": margins.want(
+                                  "surge_clamp", float(vlo))}}),
                            **ends_of("vpin_n")})
         if rail is not None and judged and s == "esd":
             bounds += _esd_pin_bounds(prot, dd, across, ends_of, name)

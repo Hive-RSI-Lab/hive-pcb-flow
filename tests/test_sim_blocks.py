@@ -131,6 +131,35 @@ def test_thin_lists_the_passes_the_models_error_could_undo(report):
 
 
 @needs_ngspice
+def test_a_stated_ripple_limit_is_judged_and_its_room_counted(tmp_path):
+    """ripple_pct is the rail's own, and only a rail that states one is
+    judged on its ripple."""
+    def ripple(pct):
+        d = tmp_path / str(pct)
+        (d / "net").mkdir(parents=True)
+        cons = d / "constraints.json"
+        cons.write_text(json.dumps({"power": [
+            {"net": "+5V", "voltage": 5, "current_a": 1,
+             **({"ripple_pct": pct} if pct else {})}]}))
+        sim_blocks.main(["--net", str(write_net(d / "net" / "b.net", BOARD)),
+                         "--no-fetch", "--workers", "4", "--constraints",
+                         str(cons), "--model-cache", str(d / "models")])
+        rep = json.loads((d / "reports" / "sim_blocks.json").read_text())
+        b = next(b for b in rep["blocks"] if b["id"] == "reg:U1:+5V")
+        return ([c["hi_bound"] for c in b["checks"] + b.get(
+                    "reported_checks", []) if c["measure"] == "ripple"],
+                [t for t in rep.get("thin", []) if t["measure"] == "ripple"],
+                b["nominal"]["ripple"], b["nominal"]["vout_ss"])
+    hi, thin, pp, vout = ripple(None)
+    assert hi == thin == []
+    pct = 100 * pp / vout
+    hi, thin, *_ = ripple(round(8 * pct, 2))
+    assert hi == [pytest.approx(8 * pp, rel=0.03)] and thin == []
+    hi, thin, *_ = ripple(round(2 * pct, 2))
+    assert hi == [pytest.approx(2 * pp, rel=0.03)] and len(thin) == 1
+
+
+@needs_ngspice
 def test_a_buck_with_no_known_network_gets_no_phase_margin_verdict(report):
     """The board gives no rc/cc, so the margin is the bench's own design."""
     _, rep, _ = report

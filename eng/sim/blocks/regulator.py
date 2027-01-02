@@ -44,7 +44,10 @@ p keys (SI units; * = required):
     esl, esl_fast   henries in series with cout and with cfast (0: none). A
                 trial, so no report sets it: needle_l.py has the rule
     esr_unknown which capacitors' ESR nothing states: esr is then a stand-in,
-                and the load step and phase margin are reported, not judged
+                and the load step, phase margin and ripple are reported, not
+                judged
+    ripple_max  switchers: the most output ripple the rail may have, V peak
+                to peak (none: the ripple is a number with no verdict)
     fsw         switching frequency (switchers)*
     gm, ro_ea, rc, cc, chf   transconductance error amp and type II network;
                 when rc/cc are absent the bench designs them for crossover
@@ -99,6 +102,7 @@ from __future__ import annotations
 import math
 import re
 
+from eng.sim import margins
 from eng.sim.blocks._common import Defaults, tol_entry
 
 
@@ -139,11 +143,11 @@ EA_BW = {
     "TPS54561": (350e-6, 2.5e6, 0),
     "TPS55340": (360e-6, 500e3, 0),
 }
-# What eng/sim/MEASURED.md asks for on top of a pass, said beside the check;
-# WANT_BUCK_PM and a limit over BOOST_STEP are where a pass counts as thin.
-WANT_BUCK_PM = 90
+# What eng/sim/MEASURED.md asks for on top of a pass, said beside the check: a
+# pass with less is listed as thin. The numbers are margins.yaml's.
+WANT_BUCK_PM = 45 + margins.degrees("buck_pm")
 # A boost's load step, real over predicted, was up to 1.46 on five boards.
-BOOST_STEP = 1.6
+BOOST_STEP = margins.room("boost_step")
 _OWN_LOOP = ("the bench designed this compensation (rc and cc not given), so "
              "the margin is its own design's, not the board's: give rc, cc, "
              "chf and gm from the sheet and the schematic, or measure the "
@@ -187,7 +191,7 @@ _NO_CLOCK = {
 # what a switcher in another mode gets no number for
 _LOOP_SETS = ("vout_su_max", "step_dip", "step_ovs", "loop_pm_deg")
 # what an output capacitor's ESR moves
-_ESR_SETS = ("step_dip", "step_ovs", "loop_pm_deg")
+_ESR_SETS = ("step_dip", "step_ovs", "loop_pm_deg", "ripple")
 # tr * 2 pi fc up to this: the edge is an instant to the loop. A faster one
 # dips under 5 % more on a buck, a boost and an LDO; at 3 it is up to 18 %.
 FAST_EDGE = 1.2
@@ -768,6 +772,12 @@ def bench(p: dict) -> dict:
          "why": "phase margin"},
         {"measure": "t_start", "min": 0, "why": "the rail comes up"},
     ]
+    if p.get("ripple_max") is not None and top != "ldo" and not no_clock:
+        bounds.append({"measure": "ripple", "max": float(p["ripple_max"]),
+                       "why": "output ripple, without the switching spikes, "
+                              "under the rail's limit",
+                       "want": {"max": margins.want(
+                           "ripple", float(p["ripple_max"]))}})
     if other:
         bounds = [b for b in bounds if b["measure"] not in _LOOP_SETS
                   and not (no_clock and b["measure"] == "vout_hi")]
@@ -795,7 +805,11 @@ def bench(p: dict) -> dict:
                             "three of five measured boards, all TPS55340): "
                             "measure the loop")
         elif top == "boost" and b["measure"] in ("step_dip", "step_ovs"):
-            b["want"] = {"max": f"({dv})/{BOOST_STEP:g}"}
+            b["want"] = {"max": margins.want("boost_step", str(dv))}
+        elif top == "buck" and b["measure"] in ("step_dip", "step_ovs"):
+            b["want"] = {"max": margins.want(
+                "buck_step_sheet" if p.get("loop_src") else "buck_step",
+                str(dv))}
         if top != "ldo" and own_loop and b["measure"] == "loop_pm_deg":
             # neither a finding nor a pass
             b["report"] = b["no_pass"] = _OWN_LOOP

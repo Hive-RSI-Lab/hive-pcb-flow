@@ -36,7 +36,10 @@ reads the board), run side by side through eng.sim.bench, and land in
      the chip's datasheet draws],
      "thin"?: [checks that pass, but by less than the model's own error on
      measured boards (eng/sim/MEASURED.md): not findings; "want" is the
-     value that covers it],
+     value that covers it. Judged this way: a switcher's load step and
+     phase margin, its ripple (where constraints power ripple_pct gives the
+     rail a limit), a surge clamp and an input's inrush; the room each needs
+     is in eng/sim/margins.yaml],
      "esd_upstream"?: [{"block", "at" (the connector), "volts": {part: the
      peak across it}}: series parts between a connector and its clamp, and
      what an ESD strike puts across each while it holds. A small chip
@@ -275,6 +278,12 @@ class Board:
                                                 (int, float)):
                 return float(e["current_a"])
         return None
+
+    def ripple_pct(self, net: str) -> float | None:
+        """The rail's ripple_pct, when its constraints state one."""
+        return next((float(e["ripple_pct"]) for n, e in self.power.items()
+                     if (n == net or self.same(n, net)) and isinstance(
+                         e.get("ripple_pct"), (int, float))), None)
 
     def r_tol(self, ref: str) -> float:
         return sb.r_tolerance(self.b, self.parts, ref)
@@ -736,6 +745,8 @@ def find_regulators(bd: Board, skipped: list) -> list[dict]:
             iout = 0.1 if r["topology"] == "ldo" else 0.5
             r["iout_src"] = "assumed"
         p["iout"] = iout
+        if (pct := bd.ripple_pct(r["out"])) and r["topology"] != "ldo":
+            p["ripple_max"] = vout * pct / 100
         caps = bd.caps_to_ground(r["out"])
         if not caps:
             skipped.append({"kind": "regulator", "ref": ref,

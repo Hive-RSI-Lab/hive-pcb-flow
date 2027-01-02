@@ -59,6 +59,7 @@ power good), iin_pk.
 """
 from __future__ import annotations
 
+from eng.sim import margins
 from eng.sim.blocks._common import Defaults, Net, ident, tol_entry
 
 _GATE_W = 0.01  # a comparator's transition width, fraction of its threshold
@@ -305,10 +306,14 @@ def bench(p: dict) -> dict:
                        "why": "every rail good in time"})
         t_end = max(t_end, 1.2 * float(p["t_max"]))
     if p.get("iin_max") is not None:
+        inrush = max((("switch_inrush" if r.get("linear") else "buck_inrush")
+                      for r in rails), key=margins.room)
         bounds.append({"measure": "iin_pk", "max": float(p["iin_max"]),
                        "why": "input inrush under the source's limit",
                        **({"no_pass": BOOST_START} if any(
-                           r.get("boost") for r in rails) else {})})
+                           r.get("boost") for r in rails) else
+                          {"want": {"max": margins.want(
+                              inrush, float(p["iin_max"]))}})})
     for r in rails:
         k = ident(r["name"])
         bounds.append({"measure": f"{k}_tpg", "min": 0,
