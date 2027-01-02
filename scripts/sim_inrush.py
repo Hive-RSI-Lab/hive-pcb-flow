@@ -146,6 +146,9 @@ net that a supply is plugged into.
 says what is really plugged into one input: its voltage, where the net's
 "voltages" row is the peak it rings or clamps to, and its own cable_r_ohm
 and cable_l_uh. `hotplug.supplies` repeats it beside the voltage it replaced.
+{"hotplug": {"not_live": [{"net": "+3V3", "why": "...", "signed_by":
+"..."}]}} says an input is never plugged into a live supply. It is still
+simulated; its findings go to `hotplug.accepted` with the reason and the name.
 Exit 0 pass / 1 violations / 2 error.
 """
 from __future__ import annotations
@@ -577,6 +580,12 @@ def _floating(rows: list[dict], ext: dict) -> str:
     return ""
 
 
+# where a clamp idles and where it starts to conduct: no limit of a pin
+STANDOFF_RE = re.compile(r"stand-?\s?off|\bV_?RWM\b|breakdown|\bV_?BR\b|"
+                         r"(?:reverse )?working (?:peak )?(?:reverse )?"
+                         r"voltage", re.I)
+
+
 def pin_abs_max(board: dict, parts: dict, parts_dir: Path | None,
                 nets: set[str], library: bool = False
                 ) -> tuple[list[dict], list[dict]]:
@@ -587,7 +596,9 @@ def pin_abs_max(board: dict, parts: dict, parts_dir: Path | None,
     (_to_ground). -> (rated [{ref, pin, fn, net, max_v, source}], unrated
     [{ref, pin, fn, net}], with `why` where the extraction rates the pin
     against another). An unrated pin whose extraction gives the top of
-    its allowed range and no abs max also has {rec_max_v, source}."""
+    its allowed range and no abs max also has {rec_max_v, source}; a
+    suppressor's stand-off or breakdown voltage is such a range, wherever
+    it is filed."""
     import check_ratings
     table = [r for r in sim_board.load_pin_ratings() if r.get("abs_max_v")]
     rated, unrated = [], []
@@ -614,9 +625,14 @@ def pin_abs_max(board: dict, parts: dict, parts_dir: Path | None,
                     ("voltage", level)) or []
                     if isinstance(r["hi"], (int, float))
                     and _to_ground(r["ref"], rec, c["pins"])]
-                if rows:
-                    r = min(rows, key=lambda r: r["hi"])
-                    low[level] = (float(r["hi"]), f"{key}.json {r['src']}")
+                hard = [r for r in rows if level == "abs"
+                        and not STANDOFF_RE.search(r["src"])]
+                for lv, rs in (("abs", hard), ("rec", [
+                        r for r in rows if r not in hard])):
+                    if rs:
+                        r = min(rs, key=lambda r: r["hi"])
+                        low[lv] = min(low.get(lv, (1e9, "")), (
+                            float(r["hi"]), f"{key}.json {r['src']}"))
             if "abs" in low:
                 hit = low["abs"]
             else:
@@ -901,7 +917,8 @@ def plug_inputs(board: dict, model: dict, rails: dict, cons: dict | None
             feeds.setdefault(n, []).append(c["ref"])
     mixed, out_there = mixed_inputs(
         board, model, rails, feeds,
-        usb_entry.sockets(items, volts, check_ratings.is_ground), declared)
+        usb_entry.past_fuses(usb_entry.sockets(
+            items, volts, check_ratings.is_ground), items), declared)
     keyed = {c["ref"] for c, _n in mixed}
     for conn, net in found + mixed:
         ref = conn["ref"]
@@ -1054,6 +1071,30 @@ def _lead(r_ohm, l_uh, base) -> tuple[float, tuple[float, ...]]:
                 f"constraints hotplug.{key}: positive numbers wanted")
         out.append(v)
     return min(out[0]), tuple(x * 1e-6 for x in sorted(out[1]))
+
+
+def accept_plugs(plugs: list[dict], cons: dict | None) -> list[dict]:
+    """constraints hotplug.not_live[]: an input nobody plugs into a live
+    supply, with the reason and who agreed. It is still simulated; what it
+    finds goes to `accepted`, not to the violations. -> the rows."""
+    out = []
+    at = sorted({p["entry"] for p in plugs})
+    for s in ((cons or {}).get("hotplug") or {}).get("not_live") or []:
+        net = s.get("net")
+        where = f"constraints hotplug.not_live {net}"
+        if net in {r["net"] for r in out} or net not in at:
+            raise checklib.CheckError(
+                f"{where}: " + ("nothing is plugged in there; the inputs are "
+                                f"{', '.join(at) or 'none'}"
+                                if net not in at else "given twice"))
+        for key, want in (("why", "what keeps the supply off, and where that "
+                           "is written"),
+                          ("signed_by", "who agreed, and not the author")):
+            if not str(s.get(key) or "").strip():
+                raise checklib.CheckError(f"{where}: {key} is missing "
+                                          f"({want})")
+        out.append({k: s[k] for k in ("net", "why", "signed_by")})
+    return out
 
 
 def state_supplies(plugs: list[dict], cons: dict | None) -> list[dict]:
@@ -2022,8 +2063,17 @@ def run(a) -> dict:
            "parts_dir": inp["parts"], "plugs": plugs}
     stated = [] if a.no_hotplug else state_supplies(plugs, cons)
     hp_unknowns: list[dict] = []
-    hps = [plug_in(p, a, ctx, vios, hp_unknowns) for p in plugs]
-    thin = [t for h in hps for t in h["thin"]]
+    hps, thin = [], []
+    accepted = [] if a.no_hotplug else accept_plugs(plugs, cons)
+    for p in plugs:
+        found: list[dict] = []
+        hps.append(plug_in(p, a, ctx, found, hp_unknowns))
+        row = next((r for r in accepted if r["net"] == p["entry"]), None)
+        if row:
+            row["findings"] = found
+        else:
+            vios += found
+            thin += hps[-1]["thin"]
 
     def shown(runs):
         rnd = checklib.rnd
@@ -2063,6 +2113,7 @@ def run(a) -> dict:
                     "reversible": p["reversible"]}
                    for p in plugs for c in p["connectors"]],
         "supplies": [rounded(s) for s in stated],
+        "accepted": accepted,
         "dampers": [rounded(h["damper"]) for h in hps if h["damper"]],
         "inputs_skipped": skipped} if hps else None
     if not switches or vc is None:

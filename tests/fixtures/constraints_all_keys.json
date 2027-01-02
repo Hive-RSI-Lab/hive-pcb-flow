@@ -59,7 +59,9 @@
               "inputs": ["J2"],
               "supplies": [{"net": "+40V", "source_v": 36, "cable_r_ohm": 0.1,
                             "cable_l_uh": [0.5, 1],
-                            "why": "requirements 11: bench supply, 36 V max"}]},
+                            "why": "requirements 11: bench supply, 36 V max"}],
+              "not_live": [{"net": "+3V3", "signed_by": "a2",
+                            "why": "the guide wires J1 before the supply is on"}]},
   "diff_pairs": [
     {"p": "/USB_D+", "n": "/USB_D-", "base": "/USB_D", "impedance_ohm": 90,
      "gap_mm": 0.15, "max_skew_mm": 0.15, "max_uncoupled_mm": 5,

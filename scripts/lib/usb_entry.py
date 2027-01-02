@@ -23,6 +23,7 @@ from checklib import CheckError
 from pdsource import SAFE5V
 
 CONN_RE = re.compile(r"^(?:J|USB|CN|P|CON|X)\d")
+LINK_RE = re.compile(r"^(?:F|FU|FB)\d")       # carries the supply on
 USB_C_RE = re.compile(r"(?:USB|TYPE)[-_ ]?C(?![A-Za-z])", re.I)
 USB_A_RE = re.compile(r"(?:USB|TYPE)[-_ ]?A(?![A-Za-z])", re.I)
 CC_RE = re.compile(r"CC[12]?$")
@@ -93,6 +94,22 @@ def is_supply(b: dict, declared: set[str]) -> bool:
     hotplug.inputs names, a battery or a jack."""
     return b["ref"] in declared or b["ref"].startswith("BT") \
         or bool(SUPPLY_RE.search(_text(b)))
+
+
+def past_fuses(feeds: dict[str, list[dict]], board: list[dict]
+               ) -> dict[str, list[dict]]:
+    """`feeds` with the nets a fuse or a bead away: the socket feeds those
+    too, so a header behind the fuse is an output like one before it."""
+    out = dict(feeds)
+    links = [set(b["pads"].values()) for b in board if LINK_RE.match(b["ref"])]
+    todo = list(feeds)
+    while todo:
+        net = todo.pop()
+        for far in (n for x in links if len(x) == 2 and net in x
+                    for n in x - {net} - set(out)):
+            out[far] = out[net]
+            todo.append(far)
+    return out
 
 
 def output_of(b: dict, net: str, feeds: dict[str, list[dict]],

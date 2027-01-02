@@ -367,6 +367,10 @@ NESTED: dict[str, tuple[str, dict]] = {
         "required": {"net": "str", "why": "str"},
         "optional": {"source_v": "num", "cable_r_ohm": "num_or_list",
                      "cable_l_uh": "num_or_list"}}),
+    # sim_inrush: an input nobody plugs into a live supply, and who agreed
+    "plug_not_live": ("list", {"required": {"net": "str", "why": "str",
+                                            "signed_by": "str"},
+                               "optional": {}}),
     "microstrip": ("object", {"required": {}, "optional": MICROSTRIP}),
     "overrides": ("list", OVERRIDE),
     # check_current: refused without a source, or with rms above the peak
@@ -434,7 +438,8 @@ TOP_OBJECTS: dict[str, dict] = {
     "hotplug": {"required": {}, "optional": {"cable_r_ohm": "num_or_list",
                                              "cable_l_uh": "num_or_list",
                                              "inputs": "str_list",
-                                             "supplies": "plug_supplies"}},
+                                             "supplies": "plug_supplies",
+                                             "not_live": "plug_not_live"}},
     # teardroplib DEFAULTS: every key it takes, and no other
     "teardrops": {"required": {}, "optional": {
         "enabled": "bool", "required": "opt_bool", "vias": "bool",

@@ -1954,6 +1954,80 @@ def test_an_abs_max_by_mpn_is_still_an_error(tmp_path):
     assert (hit["kind"], hit["severity"]) == ("hotplug_overvoltage", "error")
 
 
+def test_a_clamps_stand_off_voltage_is_no_limit(tmp_path):
+    """PCB-0002-A's USBLC6-2SC6 files its 5 V stand-off and its breakdown
+    under abs_max. Both say where it conducts, which is its job; a real limit
+    beside them still counts."""
+    import sim_board
+    board = sim_board.load_board(write_net(tmp_path / "b.net", [
+        ("U3", "USBLC6-2SC6", "SOT-23-6", {"5": ("VBUS", "VBUS"),
+                                           "2": ("GND", "GND")})]))
+    board["comps"]["U3"]["lcsc"] = "C7"
+    clamp = [{"param": "Reverse stand-off voltage VRWM (VBUS to GND), max",
+              "value": 5, "unit": "V"},
+             {"param": "Breakdown voltage VBR (VBUS to GND)", "value": 9,
+              "unit": "V"}]
+
+    def look(*more):
+        (tmp_path / "C7.json").write_text(json.dumps({
+            "pinout": [{"pin": "5", "name": "VBUS", "type": "power_in"},
+                       {"pin": "2", "name": "GND", "type": "ground"}],
+            "abs_max": [*clamp, *more]}), encoding="utf-8")
+        return sim_inrush.pin_abs_max(board, {}, tmp_path, {"VBUS"})
+    rated, (u,) = look()
+    assert rated == [] and u["rec_max_v"] == 5
+    (r,), unrated = look({"param": "VBUS to GND", "value": 30, "unit": "V"})
+    assert r["max_v"] == 30 and unrated == []
+
+
+def test_a_header_behind_the_usb_sockets_fuse_is_an_output(tmp_path):
+    """PCB-0003-B's 12 to 20 V output sits behind a fuse from VBUS. It was
+    plugged with 20 V, reversed too, and the socket at 5 V never was."""
+    fuse = ("F1", "5A", "Fuse_1206", {"1": ("VBUS", ""), "2": ("/VAUX", "")})
+    out = ("J3", "AUX", "Conn_1x02", {"1": ("/VAUX", ""), "2": ("GND", "")})
+    rows = [USB_C_J1, fuse, out, CERAMIC_ENTRY[1]]
+    plugs, skipped = _plugs(tmp_path, rows, volts={"/VAUX": 20.0})
+    assert plugs == {"J1": (5.0, False)}
+    assert [s["connector"] for s in skipped] == ["J3"]
+    assert "USB socket J1 feeds /VAUX" in skipped[0]["why"]
+    plugs, _ = _plugs(tmp_path, rows, {"hotplug": {"inputs": ["J3"]}},
+                      volts={"/VAUX": 20.0})
+    assert plugs["J3"] == (20.0, True)
+
+
+def test_an_input_never_plugged_in_live_is_accepted_with_its_numbers(
+        tmp_path):
+    """PCB-0011-A's terminal is wired with the supply off. The ring is still
+    worked out and shown, under the name of who agreed."""
+    row = {"net": "VBUS", "why": "wired with the supply off (README)",
+           "signed_by": "someone else"}
+    plain = _hotplug(tmp_path, CERAMIC_ENTRY)
+    want = [v for v in plain["violations"] if v["kind"].startswith("hotplug")]
+    assert want and plain["hotplug"]["accepted"] == []
+    cons = tmp_path / "c.json"
+    cons.write_text(json.dumps({"hotplug": {"not_live": [row]}}),
+                    encoding="utf-8")
+    rep = _hotplug(tmp_path, CERAMIC_ENTRY, "--constraints", str(cons))
+    assert not [v for v in rep["violations"]
+                if v["kind"].startswith("hotplug")]
+    (got,) = rep["hotplug"]["accepted"]
+    assert {k: got[k] for k in row} == row
+    assert [v["peak_v"] for v in got["findings"]] == \
+        [v["peak_v"] for v in want]
+    assert "thin" not in rep
+
+
+def test_an_accepted_input_needs_a_reason_a_name_and_a_plug():
+    plugs = [{"entry": "VBUS"}]
+    row = {"net": "VBUS", "why": "w", "signed_by": "s"}
+    for bad, word in (([dict(row, why=" ")], "why"),
+                      ([{"net": "VBUS", "why": "w"}], "signed_by"),
+                      ([dict(row, net="+5V")], "inputs are VBUS"),
+                      ([row, row], "twice")):
+        with pytest.raises(sim_inrush.checklib.CheckError, match=word):
+            sim_inrush.accept_plugs(plugs, {"hotplug": {"not_live": bad}})
+
+
 def test_a_terminal_on_a_net_the_usb_socket_does_not_feed_stays(tmp_path):
     """A socket the board powers (CC pulled up, or USB-A) feeds nothing, so
     the terminal beside it is the way in."""
