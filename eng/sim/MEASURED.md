@@ -1937,6 +1937,30 @@ above the block's, and this pole is one suspect.
 - It goes into the engine if both phase margins come within 10 deg with the rule, and if their two errors
   added up, signs dropped, are smaller than with the block as it is. Otherwise nothing changes.
 
+**Every measured board with such a chip.** Phase margin in deg, with the error against the plot in brackets.
+Gain margin in dB:
+
+| Board | Measured | Block as it is | With the rule | Gain margin: measured, as it is, with the rule |
+|---|---|---|---|---|
+| TPS54218 | 54.5 | 47.9 (-6.6) | 51.9 (-2.6) | 17.8, 21.6, none |
+| TPS54319 | 52.4 | 41.8 (-10.6) | 45.8 (-6.6) | 19.8, 19.6, none |
+| TPS54388-Q1 | 41.8 | 47.5 (+5.7) | 43.6 (+1.8) | 15.2, 22.3, 16.7 |
+| TPS57114-Q1 | 42.7 | 47.5 (+4.8) | 43.6 (+0.9) | 10.5, 22.3, 16.7 |
+| TPS54618 | 58.0 | 65.8 (+7.8) | 68.2 (+10.2) | 19.9, 25.9, 36.6 |
+| TPS54620 | 51.6 | 50.0 (-1.6) | the same | 31.0, 26.7, the same |
+| TPS54622 | 53.9 | 49.3 (-4.6) | the same | 19.3, 21.7, the same |
+| TPS54478, feed-forward capacitor | 64.4 | 53.0 (-11.4) | 53.2 (-11.2) | 19.6, 19.2, 19.4 |
+| TPS54519, feed-forward capacitor | 54.1 | 49.8 (-4.3) | 52.1 (-2.0) | 20.3, 16.3, 18.6 |
+| TPS54678, feed-forward capacitor | 74.8 | 51.4 (-23.4) | 62.5 (-12.3) | off the plot, 13.4, none |
+| TPS54821, no capacitor | 73.6 | 37.9 (-35.7) | 36.4 (-37.2) | 17.4, 17.2, 15.2 |
+| TPS54821, with its capacitor | 73.6 | 62.3 (-11.3) | 59.7 (-13.9) | 17.4, none, none |
+
+- The phase margin gets nearer on seven boards and farther on two. It explains
+  half of what was missing on the TPS54678 and next to nothing on the TPS54478.
+- It costs gain margins. On the TPS54218 and the TPS54319 the block's phase never comes down to zero
+  any more, so it gives no gain margin, and the boards have 17.8 and 19.8 dB. The pole at half the switching frequency stood
+  in for other lag up there ("The missing lag").
+
 ## Checking a change
 
 `python -m eng.sim.measured table` reruns every case and prints the tables
