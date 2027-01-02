@@ -41,6 +41,8 @@ from geom import _kids, _nums, _strs
 WALLS = Path(__file__).resolve().parents[2] / "reference" / "header_walls.yaml"
 TOL_MM = 0.15           # pads of one row, and the steps along it
 
+ROWS = 5                # pitches between the rows, a surface-mount 1 mm header's 3.5 or so
+
 _KEY = r"(?:keyed|shrouded|boxed|polari[sz]ed|box)"
 _ITEM = r"(?:headers?|connectors?|sockets?)\b"
 _ASKS = re.compile(
@@ -138,7 +140,7 @@ def shape(fp) -> dict | None:
         if len(rows) != 2 or len(cols) < 3:
             continue
         steps = [b - a for a, b in zip(cols, cols[1:])]
-        if max(steps) - min(steps) > 2 * TOL_MM or rows[1] - rows[0] > 3 * steps[0]:
+        if max(steps) - min(steps) > 2 * TOL_MM or rows[1] - rows[0] > ROWS * steps[0]:
             continue
         past = None
         for layers in (("F.Fab", "B.Fab"), ("F.SilkS", "B.SilkS"), ("F.CrtYd", "B.CrtYd")):

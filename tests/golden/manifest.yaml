@@ -175,6 +175,18 @@ mutants:
       net: "+5V"
       ref: C6
 
+  cap-rating-field-low:
+    board: blinky2
+    script: mutations/cap_rating_field_low.py
+    check: check_ratings
+    defect: >-
+      PARTS fault: the Rating field of C6 (10 uF on +5V) says 4 V, and nothing
+      else on the board rates it
+    expect:
+      kind: rating_over_voltage
+      net: "+5V"
+      ref: C6
+
   usb-faces-inward:
     board: usbbuck4
     script: mutations/usb_faces_inward.py
