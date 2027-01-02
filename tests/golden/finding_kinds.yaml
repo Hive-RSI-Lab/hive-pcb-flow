@@ -311,6 +311,9 @@ check_model_paths:
     - model_path_outside_workspace
     - model_path_unanchored
 
+check_net_tie:
+  modules: [scripts/lib/cut_link.py]
+
 check_pdn:
   no_fault:
     - pdn_no_bulk

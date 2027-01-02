@@ -183,9 +183,12 @@ FIXER_HINTS = {
     "dfm_pour_width": "plane",
     "dfm_copper_to_edge": "router", "dfm_hole_size": "router",
     "dfm_hole_to_hole": "router", "dfm_hole_to_edge": "router",
-    "dfm_annular_ring": "router",
+    "dfm_annular_ring": "router", "track_barely_joins": "router",
     "dfm_hole_to_track": "router", "dfm_via_hole_to_track": "router",
     "dfm_slot_size": "library",
+    # a pin's pad that leaves its copper out; a closed link no knife can part
+    "dfm_ring_missing": "library", "link_bar_past_pads": "library",
+    "cut_line_off_bar": "library",
     "dfm_hole_to_slot": "router",
     # the edge is drawn at placement (or sits in a footprint, like a slot)
     "dfm_cutout_width": "placement",

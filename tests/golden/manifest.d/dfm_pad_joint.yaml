@@ -1,0 +1,30 @@
+# Seeded faults for dfm_check's copper at a pad: a track that touches its pad
+# by next to nothing, and a pin whose hole ships with no ring.
+mutants:
+  track-barely-joins:
+    board: blinky2
+    script: mutations/track_barely_joins.py
+    check: dfm_check
+    defect: >-
+      ROUTER fault: the one 0.25 mm track between TP1 and TP2 (/BOOT0) ends
+      short of TP2's rim, so only the tip of its round end lies on the pad, a
+      neck 0.1 mm wide that etching thins or opens; KiCad's DRC passes it (the
+      copper touches) and every width rule reads 0.25 mm
+    expect:
+      kind: track_barely_joins
+      ref: TP2
+      layer: F.Cu
+    notes: scored in tests/test_thin_join.py, as dfm_check runs outside the verify suite
+  pin-without-ring:
+    board: blinky2
+    script: mutations/pin_without_ring.py
+    check: dfm_check
+    defect: >-
+      FOOTPRINT fault: J9 pad 2 has no net and leaves out its copper where
+      nothing joins it (remove_unused_layers, no keep_end_layers), so the
+      gerbers ship a bare sleeve and the pin tears out; the board file shows a
+      full pad and KiCad's DRC passes it
+    expect:
+      kind: dfm_ring_missing
+      ref: J9
+    notes: scored in tests/test_ring_missing.py, as dfm_check runs outside the verify suite

@@ -5361,6 +5361,19 @@
    "reason": ""
   },
   {
+   "gate": "dfm",
+   "check": "dfm",
+   "net": "/RMII_TXD1",
+   "refs": [],
+   "pos": [
+    78.2648,
+    209.6448
+   ],
+   "kind": "track_barely_joins",
+   "verdict": "real",
+   "reason": "two 0.2 mm tracks of the net overlap only at the edge of their round ends, by a neck 0.06 mm wide, and nothing else joins them: run one on to the other's end"
+  },
+  {
    "gate": "verify",
    "check": "check_model_fit",
    "net": null,

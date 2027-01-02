@@ -377,7 +377,7 @@ def test_stock_net_tie_footprints_pass_and_keep_their_copper(tmp_path):
 
 def test_mutant_bridge_on_silk_is_caught():
     viols, seen, not_judged = check_net_tie.check(MUT)
-    assert seen == {"net_ties": 1, "groups": 1, "drawn": 0} and not_judged == []
+    assert seen == {"net_ties": 1, "groups": 1, "drawn": 0, "links": 0} and not_judged == []
     (v,) = viols
     assert v["kind"] == "net_tie_open" and v["severity"] == "error"
     assert v["source"] == "check_net_tie" and v["refs"] == ["JP1"]
@@ -471,7 +471,7 @@ def _no_net(tmp_path, name, *items):
 def test_mutant_undeclared_bridge_is_caught():
     viols, seen, not_judged = check_net_tie.check(MUTANTS / "etched-copper-no-net"
                                                   / "blinky2.kicad_pcb")
-    assert seen == {"net_ties": 0, "groups": 0, "drawn": 1} and not_judged == []
+    assert seen == {"net_ties": 0, "groups": 0, "drawn": 1, "links": 0} and not_judged == []
     (v,) = viols
     assert v["kind"] == "etched_copper_no_net" and v["severity"] == "error"
     assert v["refs"] == ["JP1"] and v["layer"] == "F.Cu" and v["net"] is None

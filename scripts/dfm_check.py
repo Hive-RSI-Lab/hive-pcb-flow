@@ -23,7 +23,9 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
            and a piece of copper one edge finding per place it nears the edge,
            at most PINCH_CAP_PER_PAIR each, the tightest first
   drill    min_hole_diameter, min_hole_to_hole, min_hole_to_edge,
-           annular ring (hole vs the pad copper around it). Castellated
+           annular ring (hole vs the pad copper around it), a part's plated
+           hole that ships with no ring on an outer side (dfm_ring_missing:
+           error when neither side has one, warning for one side). Castellated
            holes (pad_prop_castellated) are exempt from hole/copper-to-edge
            and the ring check - they sit on the edge by design - and are
            checked by the castellation family instead. Only the pad and the
@@ -103,6 +105,9 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
   wide_track  lib/wide_track.py: a track over 1.2 times the narrow side of
            the pad it runs into, on a part of 0.5 mm pitch or finer
            (dfm_track_over_pad, warning, one per part) (#1659)
+  thin_join  lib/thin_join.py: a track that only just touches its pad, a via or
+           the next track, by a neck under half its width, with nothing else
+           of its net holding the two together (track_barely_joins, warning)
   hatched_plane  lib/hatched_plane.py over the BOARD file: a plane filled as a
            grid on a rigid board (dfm_hatched_plane, warning)
   panel    lib/panel_lint.py over the package's panel.json, when it has one:
@@ -259,6 +264,7 @@ import re
 import sys
 import tempfile
 import warnings
+from collections import defaultdict
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -290,6 +296,7 @@ import pin_rows  # noqa: E402
 import plot_settings  # noqa: E402
 import pour_edge  # noqa: E402
 import print_shift  # noqa: E402
+import thin_join  # noqa: E402
 import tht_solder  # noqa: E402
 import wide_track  # noqa: E402
 import fabmaterial  # noqa: E402
@@ -1871,6 +1878,63 @@ def check_annular_ring(fab, rules, vios: list, cast=(), bg=None,
                   lo_via, unit="ring_mm")
 
 
+RING_BAND_MM = 0.1   # a ring's copper is looked for this close to its hole
+RING_GONE = 0.25   # of the ring drawn: less copper than this is no ring
+
+
+def check_ring_missing(fab, bg, vios: list) -> None:
+    """A part's plated hole that ships without its copper ring on an outer side.
+
+    KiCad can leave out a pad's copper on the layers where nothing joins it
+    (`remove_unused_layers`), the outer two as well unless the pad keeps its
+    end layers. A pin of no net then sits in a bare sleeve: the solder has no
+    ring to hold, and the sleeve pulls out with the pin. The board file still
+    shows the pad's full size, so the ring is looked for in the gerbers.
+    One finding per part. Vias aren't judged: nothing is soldered to them."""
+    sides = [ln for ln in ("F.Cu", "B.Cu") if fab.copper(ln) is not None]
+    copper = {}
+    for ln in sides:
+        polys = fab.copper(ln).components()
+        copper[ln] = (polys, STRtree(polys) if polys else None)
+    gone: dict[tuple, list] = defaultdict(list)
+    for p in bg.pads_of():
+        if p.drill is None or p.kind != "thru_hole" or p.castellated:
+            continue
+        # only at the hole's edge: a pour may fill in where the ring was
+        ring = p.drill_poly.buffer(RING_BAND_MM).difference(
+            p.drill_poly).intersection(p.poly)
+        drawn = [ln for ln in sides if p.on(ln)]
+        if ring.is_empty or ring.area < 1e-4 or not drawn:
+            continue    # a pad no larger than its hole is check_holes' to judge
+        bare = []
+        for ln in drawn:
+            polys, tree = copper[ln]
+            there = 0.0 if tree is None else sum(
+                polys[int(i)].intersection(ring).area for i in tree.query(ring))
+            if there < RING_GONE * ring.area:
+                bare.append(ln)
+        if bare:
+            gone[(p.ref, tuple(bare), len(bare) == len(drawn))].append(p)
+    for (ref, bare, all_of_it), pads in sorted(gone.items()):
+        nums = ", ".join(sorted({p.number for p in pads}))
+        where = " or ".join(bare)
+        vios.append(checklib.violation(
+            CHECK, "error" if all_of_it else "warning", pads[0].center, bare[0],
+            pads[0].net, [ref],
+            f"{ref} pad {nums}: the plated hole ships with no copper ring on "
+            f"{where}. " + (
+                "The pin is soldered to the thin sleeve in the hole and to "
+                "nothing else, so a pull on the part tears it out"
+                if all_of_it else
+                "On that side the solder has nothing to hold, so the joint is "
+                "weaker")
+            + ". The pad leaves out copper where nothing joins it "
+            "(remove_unused_layers): let it keep its outer layers "
+            "(keep_end_layers), or turn that off", SOURCE,
+            kind="dfm_ring_missing", pads=sorted({p.number for p in pads}),
+            layers=list(bare)))
+
+
 def check_teardrops(pcb: Path, caps: dict, vios: list) -> dict:
     """Ring breakout vs teardrops, on the BOARD file (#480,
     lib/teardroplib.py): gerbers can't tell a teardrop zone from a pour.
@@ -2781,6 +2845,7 @@ DFM_FAMILIES = {
     "copper_to_edge": ("dfm_copper_to_edge",),
     "zone_fill": ("dfm_stale_zone_fill",),
     "drill": ("dfm_hole_size", "dfm_hole_to_hole", "dfm_annular_ring",
+              "dfm_ring_missing",
               "dfm_hole_to_inner_copper", "dfm_hole_to_track",
               "dfm_slot_size", "dfm_cutout_width", "dfm_hole_to_slot"),
     "hole_to_edge": ("dfm_hole_to_edge",),
@@ -2814,6 +2879,7 @@ DFM_FAMILIES = {
     "pin_rows": pin_rows.KINDS,
     "plot_settings": plot_settings.KINDS + file_settings.KINDS,
     "wide_track": (wide_track.KIND,),
+    "thin_join": (thin_join.KIND,),
     "hatched_plane": (hatched_plane.KIND,),
     "panel": (panel_lint.KIND,),
 }
@@ -2966,6 +3032,7 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
                         cast_abs=(caps.get("castellated") or {}).get(
                             "abs_min_hole_to_hole_mm"))
             check_annular_ring(fab, rules, vios, cast, bg=bg, spans=hdi_stack)
+            check_ring_missing(fab, bg, vios)
             check_via_sizes(rules, vios, bg)
             check_slots(fab, rules, vios)
             check_cutouts(fab, rules, vios)
@@ -3007,6 +3074,9 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
             _add(vios, facts, file_settings.check(pcb, bg))
         if "wide_track" not in skip:
             _add(vios, facts, wide_track.check(bg))
+        if "thin_join" not in skip:
+            _add(vios, facts, thin_join.check(
+                bg, _floors(rules, "min_trace_width_mm")[0] or 0.0))
         if "hatched_plane" not in skip:
             _add(vios, facts, hatched_plane.check(bg))
         if "castellation" not in skip and "castellated" not in caps:
@@ -3148,7 +3218,8 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
                     "teardrop", "tombstone", "iron_room", "dead_island",
                     "tht_solder", "pour_edge", "class_fit", "parity", "acid_trap",
                     "board_shape", "board_notes", "pad_chain", "pin_rows",
-                    "plot_settings", "wide_track", "hatched_plane", "panel"):
+                    "plot_settings", "wide_track", "thin_join",
+                    "hatched_plane", "panel"):
             if fam in skip:
                 skipped_cov[fam] = "skipped via --skip"
         if zone_fill_skipped:
@@ -3282,7 +3353,8 @@ def main(argv: list[str] | None = None) -> int:
                          "netlist,placement,teardrop,tombstone,"
                          "iron_room,dead_island,tht_solder,pour_edge,class_fit,"
                          "parity,acid_trap,board_shape,board_notes,pad_chain,"
-                         "pin_rows,plot_settings,wide_track,hatched_plane,panel")
+                         "pin_rows,plot_settings,wide_track,thin_join,"
+                         "hatched_plane,panel")
     ap.add_argument("--strict", action="store_true",
                     help="release mode (codex C7): any sub-check family that "
                          "could not run (open outline, no netlist, no "
