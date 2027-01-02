@@ -3743,6 +3743,24 @@ modes:
   hit_on: []
   sources:
   - tests/golden/manifest.d/check_silk.yaml
+- id: DFA-35
+  category: DFA
+  mode: Words for the builder that are gone or wrong
+  shows: a switch that does nothing because a link beside it was never cut, a board
+    built as its own mirror image, a fuse or a connector spoiled by a coat
+  catch: words by each closed solder link, TOP and BOT against the copper layer they
+    stand in, and a call for a coat against the parts that must stay free of it
+  coverage:
+    script: check_silk
+    rule: link_words_missing, side_word_wrong, coat_over_part
+    level: L2
+  target_level: L2
+  gap: drawn scissors are not read; any words by a link count; a coat asked for only
+    in the notes is not seen; a part is known as a resettable fuse or an open sensor
+    by its name, footprint or part data
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/check_silk.yaml
 - id: TEST-01
   category: TEST
   mode: No test points on rails

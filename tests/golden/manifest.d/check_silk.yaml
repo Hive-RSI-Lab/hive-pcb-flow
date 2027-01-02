@@ -180,6 +180,33 @@ mutants:
     expect:
       kind: print_input_current
 
+  link-no-words:
+    board: blinky2
+    script: mutations/link_no_words.py
+    check: check_silk
+    defect: 'JP1 is a solder link that is closed as made, and nothing printed by it says what it is for'
+    expect:
+      kind: link_words_missing
+      ref: JP1
+
+  copper-side-swapped:
+    board: blinky2
+    script: mutations/copper_side_swapped.py
+    check: check_silk
+    defect: '"BOT" stands in the front copper, so whoever goes by it takes the layers the wrong way round'
+    expect:
+      kind: side_word_wrong
+      pos: [125.0, 136.5]
+
+  coat-over-fuse:
+    board: blinky2
+    script: mutations/coat_over_fuse.py
+    check: check_silk
+    defect: '"SPRAY BOTH SIDES WITH SILICONE COAT" is printed on a board with a resettable fuse'
+    expect:
+      kind: coat_over_part
+      pos: [125.0, 136.5]
+
   power-plus-unmarked:
     board: blinky2
     script: mutations/power_plus_unmarked.py

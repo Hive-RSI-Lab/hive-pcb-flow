@@ -1053,6 +1053,15 @@ the same board, with no loss counted (`print_input_current`: an error when one o
 alone takes more at the input's highest volts, a warning when all together take more
 at its lowest). What was read, and what couldn't be held to anything, is in the
 `printed_ratings` fact. Drawn polarity symbols aren't read.
+It reads three kinds of words for whoever builds the board too
+(`scripts/lib/builder_words.py`; what it read is in the `builder_words` fact). A solder
+link that is closed as made, between two nets, needs words within 4 mm on its side, or a
+text elsewhere that names it (`link_words_missing`, a warning; drawn scissors aren't
+read). TOP in the back copper, BOT in the front copper, or layer numbers that count wrong
+are an error (`side_word_wrong`); the silk is judged only when both sides are turned
+round. Print that asks for a coat or potting and excepts nothing is an error on a board
+with a resettable fuse or a sensor with an opening, and a warning when it is for the whole
+board and there are connectors or switches on it (`coat_over_part`).
 
 `check_mounting` (verify suite, #1088, #1593, #1644) asks how the board is held and
 whether it fits its case. It warns when a board big enough to need screws has no

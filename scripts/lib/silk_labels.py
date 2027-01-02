@@ -57,6 +57,9 @@ whether the words are there at all, and where a hand can see them:
  print_centre_sign, print_fuse_size, print_input_current
                         a printed rating that the part, the net or the rest of
                         the print contradicts: see lib/print_values.py.
+ link_words_missing, side_word_wrong, coat_over_part
+                        words that tell the builder what to do, gone or
+                        wrong: see lib/builder_words.py.
 
 `h` is check_silk itself: its parse, its name comparing and its text boxes
 are the ones used here, so a label is measured one way only.
@@ -71,6 +74,7 @@ from pathlib import Path
 from shapely.geometry import LineString, Point
 from shapely.ops import unary_union
 
+import builder_words
 import matinglib
 import print_values
 from checklib import rnd, violation
@@ -1505,6 +1509,10 @@ def findings(h, cv, pcb: Path, bg, root, silks, cons, rows, parts_dir,
     out += bad
     if printed:
         fact["printed_ratings"] = printed
+    bad, said = builder_words.findings(b)
+    out += bad
+    if said:
+        fact["builder_words"] = said
     gone = unknown_refs(b)
     if gone:
         fact["hazard_refs_not_on_board"] = gone
