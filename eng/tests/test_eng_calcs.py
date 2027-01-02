@@ -288,6 +288,28 @@ def test_hotplug_bulk_leg_is_parallel_not_series():
     assert r["v_peak_v"] == approx(7.597, rel=2e-3)
 
 
+def test_hotplug_gives_the_cable_current_peak():
+    # no loss: v sqrt(c / l) = 24 sqrt(10) = 75.9 A
+    base = dict(v=24.0, c=10e-6, l=1e-6)
+    r = calcs.run("hotplug", dict(base, r=0.0))
+    assert r["i_peak_a"] == approx(75.9, rel=1e-3)
+    # critical damping: v / (l w e) at t = 1 / w
+    crit = calcs.run("hotplug", dict(base, r=2 * math.sqrt(0.1)))
+    assert crit["i_peak_a"] == approx(75.9 / math.e, rel=1e-3)
+    # the run in time meets the closed form on both sides of it, and a cable
+    # with much more resistance gives v / r
+    for ohm in (0.1, 2.0):
+        closed = calcs.run("hotplug", dict(base, r=ohm))
+        timed = calcs.run("hotplug", dict(base, r=ohm, c_bulk=1e-9,
+                                          esr_bulk=1.0))
+        assert timed["i_peak_a"] == approx(closed["i_peak_a"], rel=2e-3)
+    assert calcs.run("hotplug", dict(base, r=20.0))["i_peak_a"] == approx(
+        1.2, rel=0.02)
+    # a ceramic that shrinks as it charges draws more at first
+    assert calcs.run("hotplug", dict(base, c_nom=20e-6, r=0.1))[
+        "i_peak_a"] > calcs.run("hotplug", dict(base, r=0.1))["i_peak_a"]
+
+
 def test_hotplug_ceramic_that_shrinks_rings_past_twice_the_supply():
     # TI SLLY019 Fig 3: 18 V through 1.5 uH onto a 1 uF 50 V part, 56.3 V
     base = dict(v=18.0, c=0.545e-6, l=1.5e-6, r=0.042)
