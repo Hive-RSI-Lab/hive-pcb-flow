@@ -2,7 +2,7 @@
 
 A note on a drawing layer tells the maker, or whoever drills the case, what the
 board is. KiCad never compares it with the file, and the order follows the file.
-Four findings, from every text drawn on the BOARD file:
+Five findings, from every text drawn on the BOARD file:
 
 - `note_stack_differs`: a note gives a thickness, a copper weight, a finish, a
   laminate or a number of layers that the file doesn't have. brief_fab reads the
@@ -22,6 +22,8 @@ Four findings, from every text drawn on the BOARD file:
   and "B" are compared, a letter never with a figure; a date or a tag is left alone. When another text gives
   the right revision, a wrong one counts only if it is the same text otherwise
   ("REV B DRIVE SITS HERE" on a jig of revision A is about something else).
+- `vcut_round_corner` (vcut_lines.py): the notes ask for V-cuts along two sides
+  that meet in a rounded corner, which a straight cut leaves square.
 
 All are warnings: either side may be the right one. Not seen: a note in a
 footprint, a dimension whose number was typed over, a drawing outside the board
@@ -42,11 +44,12 @@ import brief_fab
 import checklib
 import fabmaterial
 import impedance
+import vcut_lines
 
 CHECK = "dfm"
 SOURCE = "check.dfm"
 KINDS = ("note_stack_differs", "note_holes_differ", "note_lines_differ",
-         "printed_revision_differs")
+         "printed_revision_differs", vcut_lines.KIND)
 HOLE_MIN_MM = 2.0       # the smallest hole taken for a screw hole
 SPAN_MIN_MM = 5.0       # "4 x 3.2" is a count and a size, not a distance
 PLACE_TOL_MM = 0.1
@@ -453,4 +456,5 @@ def check(bg, pcb=None) -> tuple[list[dict], dict]:
                 "Print the right one, or write ${REVISION} so that it follows the "
                 "title block", SOURCE, kind="printed_revision_differs", printed=rev,
                 expected=want, places=[list(p[1]) for p in prints]))
+    vios += vcut_lines.check(bg.outline, texts, pcb, CHECK, SOURCE)
     return vios, {"not_judged": left}
