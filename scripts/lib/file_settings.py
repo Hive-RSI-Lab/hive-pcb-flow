@@ -12,6 +12,8 @@ each setting is held to `GOOD`, and any other value is named:
 - `stack_option_without_use`: the stack orders plated board edges, castellated pads
   or an edge connector, and the board has no copper there. KiCad writes the first and
   the last into the job file that goes to the fab.
+- `layer_name_wrong_side`: a layer whose own name says the other side of the board, or
+  copper layers numbered out of order. KiCad names the files after these names.
 - `setting_not_usual`: all other values that aren't on the list, in one finding.
 
 What a setting does was measured on a real board with KiCad 10.0.9: each was changed
@@ -44,9 +46,9 @@ import plot_settings  # noqa: E402
 
 CHECK = plot_settings.CHECK
 SOURCE = plot_settings.SOURCE
-SPOILS, COVERS, UNUSED, UNUSUAL = KINDS = (
+SPOILS, COVERS, UNUSED, NAMED, UNUSUAL = KINDS = (
     "plot_setting_spoils_files", "mask_covers_pads", "stack_option_without_use",
-    "setting_not_usual")
+    "layer_name_wrong_side", "setting_not_usual")
 ANY = None
 YES, NO = ("yes", "true"), ("no", "false")
 FORMATS = {"0": "HPGL", "2": "PostScript", "3": "DXF", "4": "PDF", "5": "SVG"}
@@ -199,6 +201,52 @@ STACK_SAYS = {
 }
 
 
+SIDES = {"F": ("front", {"f", "front", "top", "upper", "dessus"}),
+         "B": ("back", {"b", "back", "bottom", "bot", "lower", "dessous"})}
+_LAYER = re.compile(r'\(\s*(\d+)\s+("(?:[^"\\]|\\.)*"|[^\s()"]+)\s+\w+'
+                    r'(?:\s+hide)?(?:\s+"((?:[^"\\]|\\.)*)")?')
+_COUNTED = re.compile(r"(?:l|lay|layer|in|inner)[ _-]?(\d+)", re.I)
+
+
+def layer_names(text: str) -> dict[str, str]:
+    """KiCad's layer name -> the board's own name for it, where the two differ. Before
+    KiCad 6 a renamed copper layer has only its own name, and number 0 or 31."""
+    out = {}
+    for n, name, own in _LAYER.findall(plot_settings.block(text, "layers")):
+        name = name.strip('"')
+        if "." not in name and n in ("0", "31"):
+            name, own = {"0": "F.Cu", "31": "B.Cu"}[n], name
+        if own and own != name:
+            out[name] = own
+    return out
+
+
+def _says(own: str) -> set[str]:
+    words = {w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", own)}
+    return {side for side, (_, said) in SIDES.items() if words & said}
+
+
+def wrong_names(text: str) -> tuple[str, list[list[str]]] | None:
+    """(what is wrong, the [layer, own name] pairs) of the layers' own names."""
+    names = layer_names(text)
+    bad = [[k, v] for k, v in names.items()
+           if k[:2] in ("F.", "B.") and _says(v) == {"B" if k[0] == "F" else "F"}]
+    if bad:
+        return ("the board's own layer names say the wrong side: "
+                + ", ".join(f'{k} is the {SIDES[k[0]][0]} and is called "{v}"'
+                            for k, v in bad)), bad
+    copper = [(k, v, int(m[1])) for k, v in names.items()
+              if k.endswith(".Cu") and (m := _COUNTED.match(v))]
+    place = {k: 0 if k[0] == "F" else 99 if k[0] == "B" else int(k[2:-3])
+             for k, _, _ in copper}
+    copper.sort(key=lambda c: place[c[0]])
+    if any(a[2] >= b[2] for a, b in zip(copper, copper[1:])):
+        bad = [[k, v] for k, v, _ in copper]
+        return ("the board's own names number the copper layers out of order, from the "
+                "top down: " + ", ".join(f'{k} is "{v}"' for k, v in bad)), bad
+    return None
+
+
 def check(pcb: Path, bg=None) -> tuple[list[dict], dict]:
     """-> (violations, facts) from a .kicad_pcb."""
     text = Path(pcb).read_text(encoding="utf-8", errors="replace")
@@ -263,6 +311,10 @@ def check(pcb: Path, bg=None) -> tuple[list[dict], dict]:
                     value=value)
             else:
                 odd.append((key, value, usual(GOOD[where][key])))
+    if wrong := wrong_names(text):
+        add(NAMED, f"{wrong[0]}. KiCad puts these names on the files it makes, so a fab "
+            "that goes by the names swaps the layers, and the board is scrap. Correct the names in Board Setup, under Board Editor Layers",
+            layer=wrong[1][0][0], names=wrong[1])
     if odd:
         said = [f"{k} is {v or 'not readable'} (usual: {u}"
                 + (f"; {DOES[k]})" if k in DOES else ")") for k, v, u in odd]

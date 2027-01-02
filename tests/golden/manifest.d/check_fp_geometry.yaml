@@ -35,3 +35,14 @@ mutants:
       kind: fp_cap_pads_wide
       ref: C5
       pos: [117.6, 106]   # C5's origin
+  square-pad-on-last-pin:
+    board: blinky2
+    script: mutations/square_pad_on_last_pin.py
+    check: check_fp_geometry
+    defect: >-
+      LIBRARY fault: the square pad of the header J2 is pad 4 and pad 1 is round, so a
+      builder takes pin 4 for pin 1 (KiCad's DRC passes it)
+    expect:
+      kind: fp_square_pad_not_pin1
+      ref: J2
+      pos: [146.5, 110.5]   # J2's origin

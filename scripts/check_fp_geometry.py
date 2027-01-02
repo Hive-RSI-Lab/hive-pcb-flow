@@ -70,6 +70,9 @@ Kinds (one per ref and source; the worst first):
                                     connector that fits only turned, or an
                                     own library's renumbered copy, is not
                                     judged
+  fp_square_pad_not_pin1   warning  the one square pad of a drilled part isn't
+                                    its pad 1 (no stock footprint needed):
+                                    the builder turns the part to it
   fp_pin_order_vs_model    warning  the LCSC model's pads land only with
   fp_pads_vs_model         warning  numbers permuted / not at all
   fp_pitch_vs_drawing      error    the pitch along a row of three or more
@@ -493,6 +496,35 @@ def pin1_cue(pads: list[P], marks: list, spads: list[P], smarks: list):
     if len({c[0] for c in cues}) != 1:
         return None
     return cues[0][0], " and ".join(c[1] for c in cues)
+
+
+SQUARE, ROUND = ("rect", "roundrect"), ("circle", "oval")
+
+
+def _square_pad(fp: FP) -> str | None:
+    """The number of a drilled part's one square pad among round ones."""
+    pads = [p for p in fp.pads if p.number]
+    square = [p.number for p in pads if p.shape in SQUARE]
+    if (len(square) != 1 or len(pads) < 2
+            or any(not p.drill or p.shape not in SQUARE + ROUND for p in pads)):
+        return None
+    return square[0]
+
+
+def square_pad_not_pin1(fp: FP, fps: list[FP]) -> tuple[str, dict] | None:
+    """(message, extras) when that pad isn't pad 1. Other parts on the board with the
+    footprint's name and the mark on pad 1 are named as proof. Two square pads (the
+    shell legs of a connector) aren't a pin-1 mark."""
+    at = _square_pad(fp)
+    if at in (None, "1") or all(p.number != "1" for p in fp.pads):
+        return None
+    same = sorted(f.ref for f in fps if f.name == fp.name and _square_pad(f) == "1")
+    return (f"its one square pad is pad {at}, and pad 1 is round. Builders take the square "
+            f"pad for pin 1 and turn the part to it"
+            + (f". {', '.join(same[:4])} with the same footprint "
+               f"{'have' if same[1:] else 'has'} it on pad 1" if same else "")
+            + ". Fix: make pad 1 the square one, or number the pads from the square one if "
+              "that is the part's pin 1", {"pad": at, "like": same})
 
 
 # ------------------------------------------------------------- matching
@@ -1840,6 +1872,10 @@ def check(pcb: Path, live: bool = False, easyeda_cache: Path | None = None,
                     f"width and height", lcsc=lcsc, pad=k)
         if cw := cap_pads_wide(fp):
             add(fp, "warning", "fp_cap_pads_wide", cw[0], **cw[1])
+        # (silent when a finding above already says pin 1 is somewhere else)
+        if ((sq := square_pad_not_pin1(fp, fps)) and not any(
+                "pin1" in v["kind"] or "pin_order" in v["kind"] for v in viols[n0:])):
+            add(fp, "warning", "fp_square_pad_not_pin1", sq[0], **sq[1])
         ok = False
         dl = landing_.discrete(fp.fields, fp.fields.get("Value", "")) if landing_ else None
         if dl:

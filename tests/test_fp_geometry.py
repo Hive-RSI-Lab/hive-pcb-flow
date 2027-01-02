@@ -689,7 +689,8 @@ def test_header_with_no_pin1_mark_is_not_judged_and_cues_must_agree(tmp_path, st
                 footprint("J1", f"Connector_PinHeader_2.54mm:{HDR8}", plain),
                 footprint("J2", f"Connector_PinHeader_2.54mm:{HDR8}", far, at=(70, 50)))
     k, judged, nj = kinds(pcb, st)
-    assert k == []
+    # J2's marks contradict each other: said as such, without a call on which end is 1
+    assert k == [("J2", "fp_square_pad_not_pin1")]
     why = {r: w for w, refs in nj.items() for r in refs}
     assert "no pin-1 mark" in why["J1"] and "no pin-1 mark" in why["J2"]
 
@@ -1672,3 +1673,40 @@ def test_a_sot89_keeps_its_middle_lead_in_the_pitch_row(tmp_path, stock):
     v, _, nj = g.check(pcb, stock=stock, rows=[], land=land)
     assert [(x["refs"][0], x["kind"]) for x in v] == [("Q1", "fp_pitch_vs_discrete")]
     assert not any("Q2" in refs for refs in nj.values())
+
+
+def _round_row(square, n=3, drill=1.0, numbers=None):
+    numbers = numbers or [str(i + 1) for i in range(n)]
+    return "".join(pad(k, 2.54 * i, 0, 1.7, 1.7, drill=drill,
+                       kind="thru_hole" if drill else "smd",
+                       shape="rect" if i in square else "circle")
+                   for i, k in enumerate(numbers))
+
+
+def test_the_square_pad_marks_pin_1(tmp_path, stock):
+    """A part with no stock footprint to hold it to: its square pad is pin 1's mark."""
+    def found(*fps):
+        return [v for v in g.check(board(tmp_path, *fps), stock=stock, rows=[])[0]
+                if v["kind"] == "fp_square_pad_not_pin1"]
+
+    wrong = footprint("U1", "mine:module", _round_row({2}), at=(10, 50))
+    right = [footprint(r, "mine:module", _round_row({0}), at=(x, 50))
+             for r, x in (("U2", 30), ("U3", 50))]
+    (v,) = found(wrong, *right)
+    assert (v["refs"], v["severity"], v["pad"], v["like"]) == (["U1"], "warning", "3",
+                                                              ["U2", "U3"])
+    assert "U2, U3 with the same footprint have it on pad 1" in v["msg"]
+    (v,) = found(wrong)
+    assert v["like"] == [] and "same footprint" not in v["msg"]
+    # pads without a hole, none or two square, no pad 1, the two shell legs of a jack
+    for quiet in (_round_row({2}, drill=None), _round_row(set()), _round_row({1, 2}),
+                  _round_row({1}, 2, numbers=["A", "K"]),
+                  _round_row({3, 4}, numbers=["1", "2", "3", "4", "4"])):
+        assert found(footprint("U1", "mine:module", quiet)) == []
+
+
+def test_one_finding_for_a_header_numbered_from_the_other_end(tmp_path, stock8):
+    st, _ = stock8
+    rev = {str(8 - i): (0.0, 2.54 * i) for i in range(8)}
+    pcb = board(tmp_path, footprint("J2", f"Connector_PinHeader_2.54mm:{HDR8}", _hdr8(rev)))
+    assert [v["kind"] for v in g.check(pcb, stock=st, rows=[])[0]] == ["fp_pin1_mark_vs_number"]
