@@ -1671,7 +1671,7 @@ CER = ("C2", "1uF", "C_0402")
 ESR_KEY = "Equivalent Series Resistance(ESR)"
 
 
-@pytest.mark.parametrize("kind, least", [("ldo", 8), ("buck", 3),
+@pytest.mark.parametrize("kind, least", [("ldo", 11), ("buck", 3),
                                          ("boost", 2)])
 def test_every_load_step_row_says_where_it_was_read(kind, least):
     rows = sim_blocks._rows(f"{kind}_load_step.yaml", "regulators")
@@ -1694,7 +1694,7 @@ def test_every_load_step_row_says_where_it_was_read(kind, least):
             assert 0.1 <= x["cout_uf"] <= 100, at
             assert x["dip_v"] is not None or x["ovs_v"] is not None, at
             for k in ("dip_v", "ovs_v"):    # volts, not millivolts
-                assert x[k] is None or 0.001 < x[k] < 0.6, at
+                assert x[k] is None or 0.001 < x[k] < 1, at
 
 
 def _step_said(r):
@@ -1713,6 +1713,11 @@ def _step_said(r):
      "1 uF (TI SBVS338H p. 17 Fig 5-55", "20 mV (0.0071 of 2.8 V) for 1 to "
      "300 mA in 0.2 us"),
     ("TLV75733PDBVR", None, None),
+    # its sheet doesn't say the output voltage, so no share of it is printed
+    ("TPS7A0518PDBVR", "794 mV for 0 to 200 mA at 0.2 A/us with 1 uF",
+     "418 mV for 1 to 200 mA at 0.2 A/us"),
+    ("TPS7A0218PDBVR", "215 mV (0.12 of 1.8 V) for 0 to 200 mA in 1 us",
+     "90 mV"),
     ("TLV76733DRVR", "375 mV (0.11 of 3.3 V) for 1 to 1000 mA at 0.5 A/us",
      "260 mV"),
 ])

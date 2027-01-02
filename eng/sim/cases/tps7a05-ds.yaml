@@ -14,6 +14,9 @@ group: hold
 # the bar were committed first: eng/sim/ldo_gate.py. `blind` is the block as a
 # report runs it, at 300 kHz. `gate` is the same row with the rule.
 # Read first, not scored: p12 Fig 13 (1 to 100 mA) and p11 Fig 9 (0 to 100 mA), 100 mA/us.
+# Result: the rule fails. Of 27 numbers on the three chips it gets 17 within 30 %, the
+#   block 4, and 18 were needed. Seven are under 60 % of the real one. Reports keep
+#   300 kHz. MEASURED.md, "LDO load step: a gate that moves at a limited speed".
 gate:
   read_first: {light: [0.312, 0.163], none: [0.48, 0.144]}
   up: 3.69e+05
@@ -73,7 +76,16 @@ rows:
     bank: b_0_100m_slow
     with: {iout: 0.1, i_lo: 0, vdo: 0.191, slew: 3.3000e+03}
     metric: step_dip
+    err: -0.97042
     blind: 0.011121
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO. This chip
+      runs on 1 uA and is far slower: from 50 mA up it dips 182 to 794 mV, and
+      the block gives 6 to 34 times less. Set from two of its plots, the gate
+      rule in eng/sim/ldo_gate.py gives 10 of these 18 within 30 %, and too
+      little overshoot on most of the rest.
+    meas: 0.376
+    read: 0.005
     scale: 1.8
     defn: >-
       load rises: how far the output falls below its full-load level, V (p10
@@ -83,7 +95,16 @@ rows:
     bank: b_0_100m_slow
     with: {iout: 0.1, i_lo: 0, vdo: 0.191, slew: 3.3000e+03}
     metric: step_ovs
+    err: -0.89951
     blind: 0.009245
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO. This chip
+      runs on 1 uA and is far slower: from 50 mA up it dips 182 to 794 mV, and
+      the block gives 6 to 34 times less. Set from two of its plots, the gate
+      rule in eng/sim/ldo_gate.py gives 10 of these 18 within 30 %, and too
+      little overshoot on most of the rest.
+    meas: 0.092
+    read: 0.005
     scale: 1.8
     defn: >-
       load falls: how far the output rises above its light-load level, V (p10
@@ -93,7 +114,16 @@ rows:
     bank: b_0_200m_slow
     with: {iout: 0.2, i_lo: 0, vdo: 0.382, slew: 6.6000e+03}
     metric: step_dip
+    err: -0.95663
     blind: 0.019473
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO. This chip
+      runs on 1 uA and is far slower: from 50 mA up it dips 182 to 794 mV, and
+      the block gives 6 to 34 times less. Set from two of its plots, the gate
+      rule in eng/sim/ldo_gate.py gives 10 of these 18 within 30 %, and too
+      little overshoot on most of the rest.
+    meas: 0.449
+    read: 0.005
     scale: 1.8
     defn: >-
       load rises: how far the output falls below its full-load level, V (p11
@@ -103,7 +133,16 @@ rows:
     bank: b_0_200m_slow
     with: {iout: 0.2, i_lo: 0, vdo: 0.382, slew: 6.6000e+03}
     metric: step_ovs
+    err: -0.91454
     blind: 0.018973
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO. This chip
+      runs on 1 uA and is far slower: from 50 mA up it dips 182 to 794 mV, and
+      the block gives 6 to 34 times less. Set from two of its plots, the gate
+      rule in eng/sim/ldo_gate.py gives 10 of these 18 within 30 %, and too
+      little overshoot on most of the rest.
+    meas: 0.222
+    read: 0.005
     scale: 1.8
     defn: >-
       load falls: how far the output rises above its light-load level, V (p11
@@ -113,7 +152,16 @@ rows:
     bank: b_0_50m
     with: {iout: 0.05, i_lo: 0, vdo: 0.0955, slew: 5.0000e+04}
     metric: step_dip
+    err: -0.88087
     blind: 0.03431
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO. This chip
+      runs on 1 uA and is far slower: from 50 mA up it dips 182 to 794 mV, and
+      the block gives 6 to 34 times less. Set from two of its plots, the gate
+      rule in eng/sim/ldo_gate.py gives 10 of these 18 within 30 %, and too
+      little overshoot on most of the rest.
+    meas: 0.288
+    read: 0.005
     scale: 1.8
     defn: >-
       load rises: how far the output falls below its full-load level, V (p11
@@ -123,7 +171,16 @@ rows:
     bank: b_0_50m
     with: {iout: 0.05, i_lo: 0, vdo: 0.0955, slew: 5.0000e+04}
     metric: step_ovs
+    err: -0.684
     blind: 0.02212
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO. This chip
+      runs on 1 uA and is far slower: from 50 mA up it dips 182 to 794 mV, and
+      the block gives 6 to 34 times less. Set from two of its plots, the gate
+      rule in eng/sim/ldo_gate.py gives 10 of these 18 within 30 %, and too
+      little overshoot on most of the rest.
+    meas: 0.07
+    read: 0.005
     scale: 1.8
     defn: >-
       load falls: how far the output rises above its light-load level, V (p11
@@ -133,7 +190,16 @@ rows:
     bank: b_0_150m
     with: {iout: 0.15, i_lo: 0, vdo: 0.2865, slew: 1.5000e+05}
     metric: step_dip
+    err: -0.87177
     blind: 0.083605
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO. This chip
+      runs on 1 uA and is far slower: from 50 mA up it dips 182 to 794 mV, and
+      the block gives 6 to 34 times less. Set from two of its plots, the gate
+      rule in eng/sim/ldo_gate.py gives 10 of these 18 within 30 %, and too
+      little overshoot on most of the rest.
+    meas: 0.652
+    read: 0.01
     scale: 1.8
     defn: >-
       load rises: how far the output falls below its full-load level, V (p11
@@ -143,7 +209,16 @@ rows:
     bank: b_0_150m
     with: {iout: 0.15, i_lo: 0, vdo: 0.2865, slew: 1.5000e+05}
     metric: step_ovs
+    err: -0.73957
     blind: 0.07188
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO. This chip
+      runs on 1 uA and is far slower: from 50 mA up it dips 182 to 794 mV, and
+      the block gives 6 to 34 times less. Set from two of its plots, the gate
+      rule in eng/sim/ldo_gate.py gives 10 of these 18 within 30 %, and too
+      little overshoot on most of the rest.
+    meas: 0.276
+    read: 0.01
     scale: 1.8
     defn: >-
       load falls: how far the output rises above its light-load level, V (p11
@@ -153,7 +228,16 @@ rows:
     bank: b_0_200m
     with: {iout: 0.2, i_lo: 0, vdo: 0.382, slew: 2.0000e+05}
     metric: step_dip
+    err: -0.86363
     blind: 0.10828
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO. This chip
+      runs on 1 uA and is far slower: from 50 mA up it dips 182 to 794 mV, and
+      the block gives 6 to 34 times less. Set from two of its plots, the gate
+      rule in eng/sim/ldo_gate.py gives 10 of these 18 within 30 %, and too
+      little overshoot on most of the rest.
+    meas: 0.794
+    read: 0.012
     scale: 1.8
     defn: >-
       load rises: how far the output falls below its full-load level, V (p11
@@ -163,7 +247,16 @@ rows:
     bank: b_0_200m
     with: {iout: 0.2, i_lo: 0, vdo: 0.382, slew: 2.0000e+05}
     metric: step_ovs
+    err: -0.76226
     blind: 0.09676
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO. This chip
+      runs on 1 uA and is far slower: from 50 mA up it dips 182 to 794 mV, and
+      the block gives 6 to 34 times less. Set from two of its plots, the gate
+      rule in eng/sim/ldo_gate.py gives 10 of these 18 within 30 %, and too
+      little overshoot on most of the rest.
+    meas: 0.407
+    read: 0.012
     scale: 1.8
     defn: >-
       load falls: how far the output rises above its light-load level, V (p11
@@ -173,7 +266,16 @@ rows:
     bank: b_1m_50m
     with: {iout: 0.05, i_lo: 0.001, vdo: 0.0955, slew: 5.0000e+04}
     metric: step_dip
+    err: -0.86684
     blind: 0.024236
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO. This chip
+      runs on 1 uA and is far slower: from 50 mA up it dips 182 to 794 mV, and
+      the block gives 6 to 34 times less. Set from two of its plots, the gate
+      rule in eng/sim/ldo_gate.py gives 10 of these 18 within 30 %, and too
+      little overshoot on most of the rest.
+    meas: 0.182
+    read: 0.005
     scale: 1.8
     defn: >-
       load rises: how far the output falls below its full-load level, V (p11
@@ -183,7 +285,16 @@ rows:
     bank: b_1m_50m
     with: {iout: 0.05, i_lo: 0.001, vdo: 0.0955, slew: 5.0000e+04}
     metric: step_ovs
+    err: -0.7277
     blind: 0.024235
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO. This chip
+      runs on 1 uA and is far slower: from 50 mA up it dips 182 to 794 mV, and
+      the block gives 6 to 34 times less. Set from two of its plots, the gate
+      rule in eng/sim/ldo_gate.py gives 10 of these 18 within 30 %, and too
+      little overshoot on most of the rest.
+    meas: 0.089
+    read: 0.005
     scale: 1.8
     defn: >-
       load falls: how far the output rises above its light-load level, V (p11
@@ -193,7 +304,16 @@ rows:
     bank: b_1m_150m
     with: {iout: 0.15, i_lo: 0.001, vdo: 0.2865, slew: 1.5000e+05}
     metric: step_dip
+    err: -0.8378
     blind: 0.073641
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO. This chip
+      runs on 1 uA and is far slower: from 50 mA up it dips 182 to 794 mV, and
+      the block gives 6 to 34 times less. Set from two of its plots, the gate
+      rule in eng/sim/ldo_gate.py gives 10 of these 18 within 30 %, and too
+      little overshoot on most of the rest.
+    meas: 0.454
+    read: 0.01
     scale: 1.8
     defn: >-
       load rises: how far the output falls below its full-load level, V (p12
@@ -203,7 +323,16 @@ rows:
     bank: b_1m_150m
     with: {iout: 0.15, i_lo: 0.001, vdo: 0.2865, slew: 1.5000e+05}
     metric: step_ovs
+    err: -0.74492
     blind: 0.073972
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO. This chip
+      runs on 1 uA and is far slower: from 50 mA up it dips 182 to 794 mV, and
+      the block gives 6 to 34 times less. Set from two of its plots, the gate
+      rule in eng/sim/ldo_gate.py gives 10 of these 18 within 30 %, and too
+      little overshoot on most of the rest.
+    meas: 0.29
+    read: 0.01
     scale: 1.8
     defn: >-
       load falls: how far the output rises above its light-load level, V (p12
@@ -213,7 +342,16 @@ rows:
     bank: b_1m_200m
     with: {iout: 0.2, i_lo: 0.001, vdo: 0.382, slew: 2.0000e+05}
     metric: step_dip
+    err: -0.83102
     blind: 0.098348
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO. This chip
+      runs on 1 uA and is far slower: from 50 mA up it dips 182 to 794 mV, and
+      the block gives 6 to 34 times less. Set from two of its plots, the gate
+      rule in eng/sim/ldo_gate.py gives 10 of these 18 within 30 %, and too
+      little overshoot on most of the rest.
+    meas: 0.582
+    read: 0.012
     scale: 1.8
     defn: >-
       load rises: how far the output falls below its full-load level, V (p12
@@ -223,7 +361,16 @@ rows:
     bank: b_1m_200m
     with: {iout: 0.2, i_lo: 0.001, vdo: 0.382, slew: 2.0000e+05}
     metric: step_ovs
+    err: -0.76351
     blind: 0.098852
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO. This chip
+      runs on 1 uA and is far slower: from 50 mA up it dips 182 to 794 mV, and
+      the block gives 6 to 34 times less. Set from two of its plots, the gate
+      rule in eng/sim/ldo_gate.py gives 10 of these 18 within 30 %, and too
+      little overshoot on most of the rest.
+    meas: 0.418
+    read: 0.012
     scale: 1.8
     defn: >-
       load falls: how far the output rises above its light-load level, V (p12
@@ -233,7 +380,16 @@ rows:
     bank: b_3u_3m
     with: {iout: 0.003, i_lo: 3.0e-06, vdo: 0.00573, slew: 3.0000e+03, cout: 9.42e-6}
     metric: step_dip
+    err: -0.96285
     blind: 0.001003
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO. This chip
+      runs on 1 uA and is far slower: from 50 mA up it dips 182 to 794 mV, and
+      the block gives 6 to 34 times less. Set from two of its plots, the gate
+      rule in eng/sim/ldo_gate.py gives 10 of these 18 within 30 %, and too
+      little overshoot on most of the rest.
+    meas: 0.027
+    read: 0.002
     scale: 1.8
     defn: >-
       load rises: how far the output falls below its full-load level, V (p12
@@ -243,7 +399,16 @@ rows:
     bank: b_3u_3m
     with: {iout: 0.003, i_lo: 3.0e-06, vdo: 0.00573, slew: 3.0000e+03, cout: 9.42e-6}
     metric: step_ovs
+    err: -1.2357
     blind: -0.003771
+    cause: >-
+      Model: a report takes 300 kHz as the loop speed of any LDO. This chip
+      runs on 1 uA and is far slower: from 50 mA up it dips 182 to 794 mV, and
+      the block gives 6 to 34 times less. Set from two of its plots, the gate
+      rule in eng/sim/ldo_gate.py gives 10 of these 18 within 30 %, and too
+      little overshoot on most of the rest.
+    meas: 0.016
+    read: 0.002
     scale: 1.8
     defn: >-
       load falls: how far the output rises above its light-load level, V (p12

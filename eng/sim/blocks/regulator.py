@@ -777,9 +777,9 @@ def bench(p: dict) -> dict:
         if said := sheet.get(b["measure"]):
             b["why"] += f"; {said}"
         if top == "ldo" and b["measure"] in ("step_dip", "step_ovs"):
-            b["no_pass"] = ("the model's LDO load step is not proven (on nine "
-                            "measured parts the real one was from a fifteenth "
-                            "of it to 21 times it): use the load-step plot in "
+            b["no_pass"] = ("the model's LDO load step is not proven (on "
+                            "eighteen measured parts the real one was from a "
+                            "fifteenth of it to 34 times it): use the load-step plot in "
                             "the part's data sheet, and measure the step")
         elif top == "buck" and b["measure"] == "loop_pm_deg":
             b["want"] = {"min": WANT_BUCK_PM}

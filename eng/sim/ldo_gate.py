@@ -6,6 +6,10 @@ a small regulator dips 2 to 4 times deeper from no load than from 1 mA
 (MEASURED.md, "LDO load step on five small parts"). This is a trial of a gate
 that moves at a limited speed. No report uses it unless it passes the test below.
 
+Result: it fails, 17 of 27 within 30 % where 18 were needed, and 7 under 60 % of the
+real one (MEASURED.md, "LDO load step: a gate that moves at a limited speed"). The
+block keeps its linear loop.
+
 The rule, written before any load-step plot of the three chips was opened:
 
 1. The model. The pass transistor is a square law: its current is x^2 times the
@@ -135,6 +139,36 @@ def known():
                 for m, r in zip(o, p[4:]) if r]
     return (sum(abs(g - 1) <= 0.3 for g in got), sum(g < 0.6 for g in got),
             len(got))
+
+
+CASES = ("tps7a02-ds", "tps7a05-ds", "tps7a21-ds")
+
+
+def table(cases=CASES):
+    """One row per scored number: the reading, the block's blind number and the
+    rule's, as written in the cases before the plots were read."""
+    from eng.sim import measured
+    out = []
+    for cid in cases:
+        c = measured.load_case(cid)
+        out += [{"case": cid, "row": r["key"], "meas": r["meas"],
+                 "block": r["blind"], "gate": float(c["gate"][r["key"]])}
+                for r in c["rows"] if r.get("blind") is not None
+                and r.get("meas")]
+    return out
+
+
+def score(rows, who):
+    """(within 30 %, under 60 % of the real one, of)."""
+    got = [r[who] / r["meas"] for r in rows]
+    return (sum(abs(g - 1) <= 0.3 for g in got), sum(g < 0.6 for g in got),
+            len(got))
+
+
+def passes(rows):
+    """The rule's own bar, point 5 above."""
+    (k, low, n), block = score(rows, "gate"), score(rows, "block")[0]
+    return 3 * k >= 2 * n and k > block and low == 0
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@
 #     null when the plot shows none, or its top cannot be read.
 #   where: page and figure.
 # source: where each was read. The numbers are read off the plots by eye, to a
-# few mV (10 mV on the TLV767).
+# few mV (10 mV on the TLV767); the last three parts' off the curves in the PDF.
 # verified: true means the datasheet was read for this row. Add a row only from
 # a datasheet in hand, never from memory.
 regulators:
@@ -156,4 +156,77 @@ regulators:
       over 7 mV.
       URL https://www.diodes.com/assets/Datasheets/AP2112.pdf sha256
       ef8d376f2ec356e29172eb9e053819a0ebdcc576dba7fc9ab0505c568427920f
+    verified: true
+  - match: '^TPS7A02'
+    mpn: TPS7A02
+    doc: TI SBVS277C
+    plots:
+      - {from_a: 0.001, to_a: 0.05, edge_us: 1, vout: 1.8, cout_uf: 1,
+         dip_v: 0.091, ovs_v: 0.042, where: 'p. 9 Fig 6-12'}
+      - {from_a: 0.001, to_a: 0.1, edge_us: 1, vout: 1.8, cout_uf: 1,
+         dip_v: 0.113, ovs_v: 0.061, where: 'p. 10 Fig 6-13'}
+      - {from_a: 0.001, to_a: 0.2, edge_us: 1, vout: 1.8, cout_uf: 1,
+         dip_v: 0.125, ovs_v: 0.09, where: 'p. 10 Fig 6-14'}
+      - {from_a: 0, to_a: 0.05, edge_us: 1, vout: 1.8, cout_uf: 1,
+         dip_v: 0.169, ovs_v: 0.049, where: 'p. 10 Fig 6-15, 6-16'}
+      - {from_a: 0, to_a: 0.1, edge_us: 1, vout: 1.8, cout_uf: 1,
+         dip_v: 0.195, ovs_v: 0.065, where: 'p. 11 Fig 6-17, 6-18'}
+      - {from_a: 0, to_a: 0.2, edge_us: 1, vout: 1.8, cout_uf: 1,
+         dip_v: 0.215, ovs_v: 0.085, where: 'p. 11 Fig 6-19, 6-20'}
+    source: >-
+      TI SBVS277C (revised September 2022) p. 9 to 11, "IOUT Transient", VIN =
+      2.8 V, VOUT = 1.8 V, COUT = 1 uF, tr = tf = 1 us. Read off the drawn
+      curves, to 3 mV.
+      URL https://www.ti.com/lit/ds/symlink/tps7a02.pdf sha256
+      ed213c153f1db84762558fcac2ff9752e322151a1d44672cf554988b860cebc8
+    verified: true
+  - match: '^TPS7A05'
+    mpn: TPS7A05
+    doc: TI SBVS254D
+    plots:
+      - {from_a: 0, to_a: 0.1, slew_a_us: 0.0033, vout: null, cout_uf: 1,
+         dip_v: 0.376, ovs_v: 0.092, where: 'p. 10 Fig 6'}
+      - {from_a: 0, to_a: 0.2, slew_a_us: 0.0066, vout: null, cout_uf: 1,
+         dip_v: 0.449, ovs_v: 0.222, where: 'p. 11 Fig 7'}
+      - {from_a: 0, to_a: 0.05, slew_a_us: 0.05, vout: null, cout_uf: 1,
+         dip_v: 0.288, ovs_v: 0.07, where: 'p. 11 Fig 8'}
+      - {from_a: 0, to_a: 0.1, slew_a_us: 0.1, vout: null, cout_uf: 1,
+         dip_v: 0.48, ovs_v: 0.144, where: 'p. 11 Fig 9'}
+      - {from_a: 0, to_a: 0.15, slew_a_us: 0.15, vout: null, cout_uf: 1,
+         dip_v: 0.652, ovs_v: 0.276, where: 'p. 11 Fig 10'}
+      - {from_a: 0, to_a: 0.2, slew_a_us: 0.2, vout: null, cout_uf: 1,
+         dip_v: 0.794, ovs_v: 0.407, where: 'p. 11 Fig 11'}
+      - {from_a: 0.001, to_a: 0.05, slew_a_us: 0.05, vout: null, cout_uf: 1,
+         dip_v: 0.182, ovs_v: 0.089, where: 'p. 11 Fig 12'}
+      - {from_a: 0.001, to_a: 0.1, slew_a_us: 0.1, vout: null, cout_uf: 1,
+         dip_v: 0.312, ovs_v: 0.163, where: 'p. 12 Fig 13'}
+      - {from_a: 0.001, to_a: 0.15, slew_a_us: 0.15, vout: null, cout_uf: 1,
+         dip_v: 0.454, ovs_v: 0.29, where: 'p. 12 Fig 14'}
+      - {from_a: 0.001, to_a: 0.2, slew_a_us: 0.2, vout: null, cout_uf: 1,
+         dip_v: 0.582, ovs_v: 0.418, where: 'p. 12 Fig 15'}
+      - {from_a: 0.000003, to_a: 0.003, slew_a_us: 0.003, vout: null, cout_uf: 10,
+         dip_v: 0.027, ovs_v: 0.016, where: 'p. 12 Fig 16'}
+    source: >-
+      TI SBVS254D (revised August 2019) p. 10 to 12, "IOUT Transient", the
+      slew rate printed under each, COUT = 1 uF except on Fig 16. The sheet
+      does not say the output voltage. Read off the drawn curves, to 5 to 12
+      mV.
+      URL https://www.ti.com/lit/ds/symlink/tps7a05.pdf sha256
+      fb1fe2a1b691b4774161adccf7dd9358f7c9d443fd50888d0f4a1bef28fd9fdc
+    verified: true
+  - match: '^TPS7A21'
+    mpn: TPS7A21
+    doc: TI SBVS398A
+    plots:
+      - {from_a: 0.001, to_a: 0.5, edge_us: 1, vout: 3.3, cout_uf: 1,
+         dip_v: 0.072, ovs_v: 0.012, where: 'p. 11 Fig 6-29'}
+      - {from_a: 0.001, to_a: 0.5, edge_us: 0.2, vout: 3.3, cout_uf: 1,
+         dip_v: 0.214, ovs_v: 0.034, where: 'p. 11 Fig 6-30'}
+    source: >-
+      TI SBVS398A (revised September 2022) p. 11 and 12, "Load Transient", VIN
+      = 3.6 V, VOUT = 3.3 V, COUT = 1 uF. Fig 6-31 and 6-32 say "from 0 mA"
+      and draw the same two traces again, so a step from no load is not
+      entered. Read off the drawn curves, to 2 and 4 mV.
+      URL https://www.ti.com/lit/ds/symlink/tps7a21.pdf sha256
+      2bf4e2276cf4b348744b1dca31bf81580cbd0b9f8ff983948030797cdca2c704
     verified: true
