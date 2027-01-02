@@ -44,3 +44,14 @@ mutants:
       names the whole board (KiCad's DRC passes it)
     expect:
       kind: vias_all_open
+  via-hole-too-big:
+    board: blinky2
+    script: mutations/via_hole_too_big.py
+    check: check_wicking
+    defect: >-
+      FAB fault: one GND via has a 0.7 mm hole and is still to be covered by
+      solder mask, which JLC only does up to 0.5 mm; the mask breaks and the
+      half-shut hole keeps flux (KiCad's DRC passes it)
+    expect:
+      kind: via_hole_too_big_for_mask
+      pos: [117.5, 122.0]

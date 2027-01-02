@@ -7094,6 +7094,19 @@
    "kind": "mlcc_flex_zone",
    "verdict": "real",
    "reason": "an 0805 ceramic lying end-on to the board edge with its pad 0.8 mm from it, where 5 mm is the usual rule"
+  },
+  {
+   "gate": "verify",
+   "check": "check_wicking",
+   "net": null,
+   "refs": [],
+   "pos": [
+    84.4,
+    61.95
+   ],
+   "kind": "via_hole_too_big_for_mask",
+   "verdict": "real",
+   "reason": "four vias with a 0.6 mm hole, tented by the plot setting, where JLC covers holes up to 0.5 mm (https://jlcpcb.com/help/article/pcb-via-covering)"
   }
  ]
 }

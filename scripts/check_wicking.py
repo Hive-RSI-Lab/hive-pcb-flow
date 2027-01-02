@@ -51,6 +51,16 @@ inside it (a stock `*_ThermalVias` belly), are check_ep_paste's
                     boards measured on 2027-01-01 is like this. If it is
                     meant (every via a test point), waive the kind and say so.
 
+  via_hole_too_big_for_mask
+                    vias with a hole over MASK_HOLE_MM that solder mask is
+                    to close on a side (tented or plugged with mask, not
+                    filled or capped, clear of SMD pads there). JLC covers
+                    holes up to 0.5 mm; over a larger one the mask breaks
+                    and the half-shut hole keeps flux and wash water. One
+                    finding for the board, which names each place. Fix:
+                    several vias with smaller holes, or open these on both
+                    sides.
+
 Mask openings are modelled the way KiCad plots them: a pad on X.Mask grows
 by its `solder_mask_margin` (pad, else footprint, else the board's
 `pad_to_mask_clearance`); an untented via opens at its diameter plus the
@@ -105,6 +115,9 @@ INTRUDE_MM = 0.05
 SIDES = ("F", "B")
 OPEN_SHARE = 0.9    # this share of the vias open on a side: the whole board's
 MIN_VIAS = 5
+# the largest hole mask is sure to close: JLC's max_covered_via_hole_mm in
+# reference/jlc_capabilities.yaml (a test holds the two equal)
+MASK_HOLE_MM = 0.5
 
 
 def _fp_ref(fp) -> str:
@@ -522,6 +535,7 @@ def check(pcb: Path, gerbers: Path | None = None, dam_mm: float = DAM_MM
                     merged=merged, via=v["uuid"]))
     vios += _under_bodies(read_bodies(root), vias, handled, seen)
     vios += _all_open(vias, fps, dflt, len(vios) + len(pad_hits))
+    vios += _big_holes(vias, fps)
     for (ref, num, s), vs in sorted(pad_hits.items()):
         vios.append(checklib.violation(
             SCRIPT, "warning", vs[0]["at"], f"{s}.Cu", vs[0]["net"], [ref],
@@ -538,17 +552,54 @@ def check(pcb: Path, gerbers: Path | None = None, dam_mm: float = DAM_MM
     return vios, seen
 
 
+def _off_pads(vias: list[dict], fps: dict, s: str) -> list[dict]:
+    """The vias that reach side `s` and don't sit in an SMD pad there."""
+    pads = [p["copper"] for ps in fps.values() for p in ps
+            if p["kind"] == "smd" and p["cu_side"] == s]
+    tree = STRtree(pads) if pads else None
+    return [v for v in vias if s in v["sides"] and not (
+        tree is not None
+        and len(tree.query(Point(v["at"]), predicate="intersects")))]
+
+
+def _big_holes(vias: list[dict], fps: dict) -> list[dict]:
+    """via_hole_too_big_for_mask: one finding for the board's vias whose hole
+    is too large for the mask that is to close it."""
+    shut = {id(v): v for s in SIDES for v in _off_pads(vias, fps, s)
+            if v["drill"] > MASK_HOLE_MM + 1e-6
+            and (v["tent"][s] or v["plug"][s])
+            and not (v["filled"] or v["capped"])}
+    if not shut:
+        return []
+    big = sorted(shut.values(), key=lambda v: (-v["drill"], v["at"]))
+    nets = sorted({v["net"] for v in big if v["net"]})
+    sizes = sorted({checklib.rnd(v["drill"]) for v in big})
+    size = (f"{sizes[0]:g}" if len(sizes) == 1
+            else f"{sizes[0]:g} to {sizes[-1]:g}")
+    n = len(big)
+    return [checklib.violation(
+        SCRIPT, "warning", big[0]["at"], "F.Mask",
+        nets[0] if len(nets) == 1 else None, [],
+        f"{n} via{'s' * (n != 1)} with a hole of {size} mm "
+        f"{'are' if n != 1 else 'is'} to be covered by solder mask"
+        + (f" ({', '.join(nets[:4])}"
+           + (f" and {len(nets) - 4} more nets" if len(nets) > 4 else "")
+           + ")" if nets else "")
+        + f": JLC covers holes up to {MASK_HOLE_MM:g} mm. Over a larger "
+        "one the mask breaks, and the half-shut hole keeps flux and wash "
+        "water that eat its copper. Use several vias with holes of "
+        f"{MASK_HOLE_MM:g} mm or less, or leave these open on both sides",
+        SOURCE, kind="via_hole_too_big_for_mask", vias=n,
+        drill_mm=sizes[-1], max_mm=MASK_HOLE_MM,
+        at=[[checklib.rnd(c) for c in v["at"]] for v in big])]
+
+
 def _all_open(vias: list[dict], fps: dict, dflt: dict, own: int) -> list[dict]:
     """vias_all_open: one finding when nearly every via of the board is bare
     on a side. `own` is how many findings name single vias."""
     share = {}
     for s in SIDES:
-        pads = [p["copper"] for ps in fps.values() for p in ps
-                if p["kind"] == "smd" and p["cu_side"] == s]
-        tree = STRtree(pads) if pads else None
-        here = [v for v in vias if s in v["sides"] and not (
-            tree is not None
-            and len(tree.query(Point(v["at"]), predicate="intersects")))]
+        here = _off_pads(vias, fps, s)
         bare = sum(1 for v in here if not (v["tent"][s] or v["plug"][s]
                                            or v["filled"] or v["capped"]))
         if len(here) >= MIN_VIAS and bare >= OPEN_SHARE * len(here):

@@ -1005,7 +1005,9 @@ spots). When a side's whole print sits off its parts it says so once, first in
 the report, with the move that puts it back, and leaves out the findings that go
 away with that move (`silk_layer_shifted`, an error; `scripts/lib/print_shift.py`,
 which `dfm_check` uses on the Gerbers too). `check_wicking` gives one finding when
-the board's vias all lie bare, with no solder mask (`vias_all_open`). `verify_all`
+the board's vias all lie bare, with no solder mask (`vias_all_open`), and one
+when mask is to cover via holes over 0.5 mm, which it can't close for sure
+(`via_hole_too_big_for_mask`). `verify_all`
 and `cluster_violations` put such findings about the whole board first.
 `check_silk` also checks each diode's and LED's mark against the pad it
 stands by (`silk_polarity_wrong`, an error; `silk_polarity_conflict` when two

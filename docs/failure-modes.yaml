@@ -2793,17 +2793,18 @@ modes:
   - '[2]'
 - id: FAB-16
   category: FAB
-  mode: Slivers, acid traps, thin thermal-relief spokes
+  mode: Slivers, acid traps, thin thermal-relief spokes and gaps
   shows: etch defects
-  catch: angle and spoke checks
+  catch: angle, spoke and relief gap checks
   coverage:
     script: lib/acid_trap.py (dfm family acid_trap)
     rule: acid_trap
     level: L2
   target_level: L2
   gap: a wedge under 35 degrees in one net's copper and a spoke under the
-    fab's minimum trace are found, as warnings (#1637); a sliver of copper or
-    of mask standing alone is not looked for
+    fab's minimum trace are found, as warnings (#1637), and so is a relief gap
+    under the board's copper clearance; a sliver of copper or of mask standing
+    alone is not looked for, nor a relief gap set by a .kicad_dru rule
   hit_on: []
   sources:
   - '[2][3]'
@@ -3356,6 +3357,21 @@ modes:
   hit_on: []
   sources:
   - tests/golden/mutations/track_barely_joins.py
+- id: FAB-53
+  category: FAB
+  mode: Via holes too large for the solder mask that is to cover them
+  shows: mask broken over the hole; flux and wash water stay in it and eat the copper
+  catch: the hole of each via that is tented or plugged with mask, against 0.5 mm
+  coverage:
+    script: check_wicking
+    rule: via_hole_too_big_for_mask
+    level: L2
+  target_level: L2
+  gap: the limit is JLC's; a via in an SMD pad is left to the via-in-pad rules
+  hit_on: []
+  sources:
+  - tests/golden/mutations/via_hole_too_big.py
+  - https://jlcpcb.com/help/article/pcb-via-covering
 - id: DFA-01
   category: DFA
   mode: Polarized part rotated or marker on wrong pad

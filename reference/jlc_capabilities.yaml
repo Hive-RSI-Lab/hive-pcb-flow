@@ -103,6 +103,13 @@ board:
   # lose its copper at the track neck: it needs a teardrop there.
   drill_wander_mm: 0.075
   min_ring_abs_mm: 0.05
+  # The largest via hole that solder mask is sure to cover (check_wicking
+  # via_hole_too_big_for_mask). https://jlcpcb.com/help/article/pcb-via-covering
+  # (read 2027-01-02): "Vias holes should ideally be 0.4 mm or less and no
+  # larger than 0.5 mm ... Larger vias are not guaranteed to be fully
+  # covered"; the capability page has "Filled vias must be no wider than
+  # 0.5 mm diameter" for vias filled with mask.
+  max_covered_via_hole_mm: 0.5
   surface_finish: [HASL, "LeadFree HASL", ENIG]
   solder_mask_colors: [green, black, blue, red, white, yellow, purple, "matte black", "matte green"]
   silkscreen_colors: [white, black]

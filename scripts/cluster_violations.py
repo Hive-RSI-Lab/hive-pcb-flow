@@ -92,6 +92,7 @@ FIXER_HINTS = {
     "silk_over_pad": "silk", "silk_illegible": "silk", "silk_thin": "silk",
     "silk_misattributed": "silk", "silk_cut_by_hole": "silk",
     "silk_layer_shifted": "silk", "vias_all_open": "fab",
+    "via_hole_too_big_for_mask": "fab",
     "route_style": "router",
     "power_polarity_unmarked": "silk",
     # a printed rating the part, the nets or the brief contradicts
