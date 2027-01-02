@@ -74,7 +74,9 @@ Findings (kind = violation `kind`, remediations under reference/remediations/):
    (cap_code_rating, #1307). That field is also held against the volts when
    the part has a datasheet or a parts.json row (cap_field_findings): whoever
    buys by the board goes by it. A diode's Value voltage is a clamp voltage,
-   so it is not read.
+   so it is not read. The same field of a fuse, or the volts in its Value
+   ("PTC 750mA 16V"), is held against its line, and that of a varistor or a TVS against the volts across it, where it gives
+   less than the part's own record (series_field_findings).
  - rating_reverse_polarity (error): net below an absolute minimum (a
    negative single figure, as P-channel parts print, is that minimum), or
    a ground pin sitting on a positive rail. A 2-terminal diode with no
@@ -388,8 +390,9 @@ def _kids(n, name):
     return [c for c in n[1:] if isinstance(c, list) and c and _t(c[0]) == name]
 
 
-# A field on the board that gives a capacitor's volts: "Voltage" and "Rating"
-# as designers add them, and the same said longer.
+# A field on the board that gives a part's volts (a capacitor's, a fuse's, a
+# surge clamp's): "Voltage" and "Rating" as designers add them, and the same
+# said longer.
 CAP_V_FIELD_RE = re.compile(
     r"ratings?|(?:(?:rated|working|max)[ _-]*)?voltage(?:[ _-]*rat(?:ed|ings?))?"
     r"(?:[ _-]*\(?dc\)?)?|v[ _-]?rat(?:ed|ing)|wv(?:dc)?", re.I)
@@ -2172,6 +2175,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                                amb, emit, checked_by_ref, unrated_passives,
                                exts, part_loads,
                                NeighbourHeat(pcb, constraints))
+    series_field_findings(board, exts, bom_by_lcsc, volts, out, emit)
     fuse_tier = {f["ref"]: ("datasheet" if f.get("rated_v_from") and
                             f["rated_a"] is None else "distributor")
                  for f in fuse_facts}
@@ -2588,6 +2592,104 @@ def cap_field_findings(board: list[dict], volts: dict, out: list[dict],
              f"across {nets[0]} = {_fmt(va)} V and {nets[1]} = {_fmt(vb)} V. "
              "Whoever buys the part by that field gets one these volts break",
              limit_v=got[0], net_v=abs(va - vb), rating=got[1])
+
+
+# a part that clamps a surge: it carries a working voltage, over which it
+# leaks, warms and at last conducts all the time
+CLAMP_WORD_RE = re.compile(r"varistor|\bMOV\b|\bVDR\b|\bTVS\b", re.I)
+CLAMP_REF_RE = re.compile(r"^(?:MOV|VDR|TVS)\d")   # not RV: a trim pot is one too
+
+
+def is_surge_clamp(b: dict, ext: dict | None, bom: dict | None) -> bool:
+    """A varistor or a TVS, by its reference, its value, its part number or
+    the words of its parts row and its datasheet record. Never a zener: the
+    volts its field gives are those it is meant to conduct at."""
+    if len(set(b["pads"].values())) != 2:
+        return False
+    kind = clamp_kind(bom or {"mpn": b.get("mpn") or b.get("value")})[0]
+    if kind == "Zener" or re.match(r"1N|BZ|MMSZ|MM3Z", b.get("mpn") or ""):
+        return False
+    says = " ".join(str(x or "") for x in (
+        b.get("value"), (bom or {}).get("description"),
+        (bom or {}).get("category"), (ext or {}).get("description")))
+    return bool(kind in ("TVS", "ESD") or CLAMP_REF_RE.match(b["ref"])
+                or CLAMP_WORD_RE.search(says))
+
+
+def _listed_volts(ext: dict | None, bom: dict | None) -> float | None:
+    """The highest voltage the datasheet record of a two-pad part or its
+    parts.json row rates it for, at any level. None when neither says one."""
+    got = [abs(float(x)) for r in (ext or {}).get("pin_ratings") or []
+           if r.get("kind") == "voltage" for x in (r.get("min"), r.get("max"))
+           if isinstance(x, (int, float)) and not isinstance(x, bool)]
+    if (v := bom_volts(bom)) is not None:
+        got.append(v)
+    return max(got, default=None)
+
+
+def series_field_findings(board: list[dict], exts: dict, bom_by_lcsc: dict,
+                          volts: dict, out: list[dict], emit) -> None:
+    """A fuse or a surge clamp whose own field on the board ("Rating" 12V)
+    gives less than the volts it stands on: whoever buys by the board gets
+    that part, whatever the circuit's parts list says. A fuse's Value counts
+    as such a field ("PTC 750mA 16V"); a clamp's doesn't, as the volts there
+    may be those it clamps at.
+      fuse: held to the larger of its two lines against ground, as in
+            fuse_findings. rating_over_voltage, an error.
+      clamp: held to the volts across it. rating_over_voltage, an error,
+            where its datasheet record or parts row gives more than the field
+            (the board names a weaker part); with neither, the field is its
+            working voltage and rating_outside_recommended warns.
+    Silent where the record or the row gives no more than the field: that
+    figure was judged by its own rule. And where the part already has a
+    rating_over_voltage."""
+    told = {r for v in out if v.get("kind") == "rating_over_voltage"
+            for r in v.get("refs") or ()}
+    for b in sorted(board, key=lambda x: _ref_key(x["ref"])):
+        ref, nets = b["ref"], sorted(set(b["pads"].values()))
+        if ref in told or len(nets) != 2:
+            continue
+        ext, bom = exts.get(b["lcsc"]), bom_by_lcsc.get(b["lcsc"])
+        fuse = is_fuse(b, bom)
+        if not fuse and not is_surge_clamp(b, ext, bom):
+            continue
+        said = list(b.get("v_fields") or ())
+        if fuse:
+            said.append(("Value", b.get("value") or ""))
+        got = min(((v["v"], f"the board's {name} field {text!r}")
+                   for name, text in said
+                   if (v := mlcc.value_voltage(text))), default=None)
+        if got is None:
+            continue
+        rated, src = got
+        listed = _listed_volts(ext, bom)
+        if listed is not None and rated >= listed - EPS:
+            continue
+        known = [n for n in nets if n in volts]
+        if not known or (not fuse and len(known) != 2):
+            continue
+        net = max(known, key=lambda n: abs(volts[n]))
+        vop = abs(volts[net]) if fuse else \
+            abs(volts[nets[0]] - volts[nets[1]])
+        if vop <= rated + EPS:
+            continue
+        more = "" if listed is None else \
+            f" (the part in the circuit's list takes {_fmt(listed)} V)"
+        if fuse:
+            emit("rating_over_voltage", "error", ref, net,
+                 f"{ref} (fuse) is rated {_fmt(rated)} V by {src}{more} but "
+                 f"sits on {net} = {_fmt(vop)} V: once it opens it must hold "
+                 "off the rail. Whoever buys the part by that field gets one "
+                 "these volts break", limit_v=rated, net_v=vop, rating=src)
+            continue
+        emit("rating_outside_recommended" if listed is None else
+             "rating_over_voltage", "warning" if listed is None else "error",
+             ref, net,
+             f"{ref} (surge clamp) is made for {_fmt(rated)} V by {src}{more} "
+             f"but {_fmt(vop)} V stand across it all the time ({net}): it "
+             "leaks and warms there, and may conduct for good. It needs a "
+             "working voltage over the line's highest",
+             limit_v=rated, net_v=vop, rating=src)
 
 
 def _package_src(footprint: str | None) -> str:

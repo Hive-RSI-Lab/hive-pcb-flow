@@ -3029,6 +3029,90 @@ def test_cap_field_is_found_once_beside_a_datasheet():
     assert got == [("rating_over_voltage", "C1", 6.3)]
 
 
+def _field_kinds(parts, exts=None, bom=None, told=(), volts=None):
+    got = []
+    board = [{"ref": r, "lcsc": r, "mpn": mpn, "value": value, "pads": pads,
+              "v_fields": [("Rating", text)]} for r, mpn, value, pads, text in parts]
+    cr.series_field_findings(
+        board, exts or {}, bom or {},
+        volts or {"+15V": 20.0, "IN": 20.0, "GND": 0.0}, list(told),
+        lambda *a, **k: got.append((a[0], a[1], a[2], k["limit_v"], k["net_v"])))
+    return got
+
+
+def _rated(v, level="absolute"):
+    return {"pin_ratings": [{"kind": "voltage", "level": level, "max": v}]}
+
+
+SERIES, ACROSS = {"1": "IN", "2": "+15V"}, {"1": "+15V", "2": "GND"}
+OVER = "rating_over_voltage"
+
+
+@pytest.mark.parametrize("text, listed, want", [
+    ("12V", 24, [(OVER, "error", "F1", 12.0, 20.0)]),   # the board names a weaker part
+    ("12V", None, [(OVER, "error", "F1", 12.0, 20.0)]),
+    ("1.5A 12V", 24, [(OVER, "error", "F1", 12.0, 20.0)]),
+    ("24V", 24, []), ("24V", None, []),
+    ("1.5A", 24, []),                   # gives no volts
+    ("12V", 12, []),                    # fuse_findings holds the record's own 12 V
+])
+def test_fuse_field_under_its_line(text, listed, want):
+    exts = {"F1": _rated(listed)} if listed else {}
+    assert _field_kinds([("F1", "0ZCG0150AF2C", "1.5A", SERIES, text)], exts) == want
+
+
+@pytest.mark.parametrize("value, text, listed, want", [
+    ("MOV", "14V", 18, [(OVER, "error", "TH1", 14.0, 20.0)]),
+    ("MOV", "14V", None,
+     [("rating_outside_recommended", "warning", "TH1", 14.0, 20.0)]),
+    ("MOV", "18V", 18, []),             # its record's 18 V is judged by its own rule
+    ("MOV", "24V", None, []),
+    ("10k NTC", "14V", None, []),       # no clamp
+])
+def test_clamp_field_under_the_volts_across_it(value, text, listed, want):
+    exts = {"TH1": _rated(listed, "recommended")} if listed else {}
+    assert _field_kinds([("TH1", "V14MLA0805N8", value, ACROSS, text)], exts) == want
+
+
+@pytest.mark.parametrize("value, text, listed, want", [
+    ("PTC 750mA 16V", "", None, 16.0), ("PTC 750mA 16V", "", 24, 16.0),
+    ("PTC 750mA 16V", "12V", None, 12.0),   # the lowest the board gives
+    ("PPTC 1A 30V", "", None, None), ("PTC 750mA 16V", "", 16, None),
+    ("0451007", "", None, None), ("7A", "", None, None),
+])
+def test_volts_in_a_fuse_value(value, text, listed, want):
+    exts = {"F1": _rated(listed)} if listed else {}
+    got = _field_kinds([("F1", "", value, SERIES, text)], exts)
+    assert [g[3] for g in got] == ([] if want is None else [want])
+
+
+def test_series_field_leaves_the_rest_alone():
+    # a zener conducts at the volts its field gives; a resistor is no clamp;
+    # a line nobody states is not judged; a part that has its finding keeps one
+    assert _field_kinds([("D1", "BZX84C5V1", "5V1", ACROSS, "5.1V"),
+                         ("R1", "", "10k", ACROSS, "5V"),
+                         ("RV1", "3362P", "10k", ACROSS, "5V")]) == []
+    assert _field_kinds([("F1", "", "1A", {"1": "A", "2": "B"}, "12V"),
+                         ("TVS1", "", "", {"1": "A", "2": "GND"}, "12V")]) == []
+    assert _field_kinds([("F1", "", "1A", SERIES, "12V")],
+                        told=[{"kind": OVER, "refs": ["F1"]}]) == []
+    # volts in a clamp's Value may be those it clamps at
+    assert _field_kinds([("TVS1", "", "TVS 12V", ACROSS, "")]) == []
+    # a clamp between two lines is held to what stands between them
+    assert _field_kinds([("TVS1", "", "", {"1": "+15V", "2": "IN"}, "12V")]) == []
+
+
+def test_fuse_field_reaches_the_report(tmp_path):
+    ws = _ws(tmp_path, [("F1", "", {"1": "+12V", "2": "+12V_F"},
+                         "Fuse:Fuse_1812_4532Metric", "1.5A")], {})
+    pcb = ws / "kicad" / "board.kicad_pcb"
+    _with_field(pcb, "Rating", "6V")
+    over = [v for v in cr.run_check(pcb, ws / "parts", None, None)[0]
+            if v["kind"] == OVER]
+    assert [(v["refs"], v["limit_v"]) for v in over] == [(["F1"], 6.0)]
+    assert "Rating field" in over[0]["msg"] and "12 V" in over[0]["msg"]
+
+
 def test_unknown_code_and_diode_value_are_not_read(tmp_path):
     # a Samsung code letter with no row is never guessed
     over, fact, _ = _cap_ws(tmp_path, "CL05A105KZ5NNNC")

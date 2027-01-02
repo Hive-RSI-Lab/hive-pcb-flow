@@ -21,6 +21,13 @@ it is a respin.
   `rating_outside_recommended` (warning) for the recommended range.
 - Also a resistor from a known rail to a line nothing states (#1595): a warning over 80 % of its
   rating with the whole rail across it (`assumed_v`). Resistors under 1 kohm are left out.
+- Also a fuse or a surge clamp (a varistor, a TVS) whose own field on the board ("Rating",
+  "Voltage") gives less than its line, and a fuse whose Value does ("PTC 750mA 16V"): whoever
+  buys by the board gets that part. A fuse is held to the larger of its two lines, a clamp to
+  the volts across it. A clamp with neither a datasheet record nor a parts row gets
+  `rating_outside_recommended`, a warning. Silent where the record gives no more than the field,
+  as the record's figure is judged by its own rule. Volts in a clamp's Value aren't read: they
+  may be those it clamps at.
 - Fields: net, refs [the part], pin ("U1.10"), net_v (the rail's volts), limit_v, rating (the
   extraction row it was checked against), and in msg where the rail's volts came from
   (constraints / power_tree / regulator / net name / pull-up). Error, except a volt inferred
@@ -56,6 +63,10 @@ it is a respin.
   bound (#807): a rail between them is outside what the part is specified for, so it fails. A
   TPS3823-33's row lists its threshold options, so its top is 5 V, under the datasheet's 5.5 V
   (#815). Check the page before accepting one, and add the extraction, which outranks the row.
+
+- A fuse or clamp judged by its field: the msg quotes the field, and what the circuit's part takes
+  when that is known. If the field is a leftover, correct the field. If the part was swapped on the
+  board, put the circuit's part back or pick one rated over the line's highest voltage.
 
 ## Fix ladder (cheapest first)
 1. Wrong rail: move the pin to the rail it was meant for (3V3, not 5V) in the schematic.
