@@ -69,25 +69,42 @@ notes:
     amplifier's own capacitance". The rows below are the block as it is.
   - >-
     Written and predicted before anybody here had seen the plot or a number
-    off it.
+    off it. Crossover and margin are the analyzer's own cursor (28.16 kHz,
+    60.2 deg); the reader's trace gives 28.0 kHz and 60.0 deg. The report
+    prints no gain margin: that is the reader's. It is titled PMP8750.5 rev B,
+    as the schematic is, and doesn't say if C510 is fitted.
   - >-
     keys not given here are the block's own defaults: what a designer gets.
 rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
+    err: -0.18373
     blind: 22986
+    meas: 28160
+    read: 300
     defn: >-
       0 dB crossover frequency of the measured loop gain at 5 V in, 2 A, Hz
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
+    err: 7.223
     blind: 67.423
+    meas: 60.2
+    read: 0.5
     defn: >-
       phase margin at that crossover, degrees
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
+    err: null
     blind: null
+    meas: 25.5
+    read: 0.3
+    cause: >-
+      The block's phase never comes down to zero here: its loop is slow next to
+      the switching frequency, and above the crossover the board lags more
+      than the block (MEASURED.md, the missing lag). The board's reaches zero
+      at 152 kHz.
     defn: >-
       gain margin where the phase margin reaches zero, dB

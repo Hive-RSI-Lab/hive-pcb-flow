@@ -55,7 +55,7 @@ Over temperature, only two of these have been checked: a clamp's voltage and a l
 time ("Over temperature"). Never checked there: every loop, load step, ripple, inrush and filter,
 and a converter's own soft start.
 
-These are few circuits, twenty-six bucks, eighteen LDOs, nine boosts (three of them only at start-up) and one to five of each other kind, all from the chip
+These are few circuits, twenty-seven bucks, eighteen LDOs, nine boosts (three of them only at start-up) and one to five of each other kind, all from the chip
 makers' own papers. Treat the margins as the best we have, not as limits.
 
 ## How often a pass is wrong
@@ -77,7 +77,7 @@ is the largest share of boards that fits the count (95 % sure).
 | boost load step, with the board's own `rc`, `cc` and `gm` | 60 % | 0 of 18 | 52 % | 0 of 18 | 0 of 5 | 45 % | holds |
 | load step of a chip with no peak current loop (D-CAP2, constant on-time, PFM) | none | 4 of 25 | 229 % | 4 of 25 | 3 of 6 | 85 % | not to be relied on: a report gives no number: use the plot in the data sheet and measure |
 | LDO load step | none | 49 of 81 | none was predicted | 49 of 82 | 10 of 18 | 76 % | not to be relied on: use the load-step plot in the data sheet and measure |
-| buck phase margin | 45 deg | 0 of 20 | 39 deg | 0 of 20 | 0 of 20 | 14 % | holds |
+| buck phase margin | 45 deg | 0 of 21 | 39 deg | 0 of 21 | 0 of 21 | 13 % | holds |
 | boost phase margin | none | 3 of 10 | 3 deg | 1 of 10 | 2 of 5 | 81 % | not to be relied on: measure the loop |
 | output ripple, without the switching spikes | 150 % | 2 of 25 | 490 % | 2 of 26 | 2 of 22 | 26 % | holds |
 | clamp voltage in a surge | 15 % | 0 of 11 | 4 % | 0 of 11 | 0 of 5 | 45 % | holds |
@@ -1965,6 +1965,13 @@ Gain margin in dB:
   any more, so it gives no gain margin, and the boards have 17.8 and 19.8 dB. The pole at half the switching frequency stood
   in for other lag up there ("The missing lag").
 
+**Not decided yet.** PMP10231 came out at 28.2 kHz and 60.2 deg, where the block had said 23.0 and 67.4 (67.0 with the
+rule). Both are inside. Its phase reaches zero at 152 kHz with 25.5 dB left. The block as it is finds no gain margin
+there, and with the rule it says 50.5 dB. Two boards that can decide are still to be found, so `RAMP_A`'s chips
+keep the pole at half the switching frequency. A board can decide if nothing is fitted from COMP to ground
+beside the compensation and it crosses 0 dB at 3 % of its switching frequency or more. The rule is in commit
+2bd5e0e1 and PMP10231's prediction in fd8c44f3, both pushed before the reader opened the plot.
+
 ## Checking a change
 
 `python -m eng.sim.measured table` reruns every case and prints the tables
@@ -1983,7 +1990,7 @@ change `blind` or widen `allowed.yaml`. The plots were read by eye; each
 number's reading error is in its case file, with the link to the source.
 
 <!-- table -->
-195 of 386 numbers are inside their allowed error now; 162 of the 371 predicted blind were then.
+197 of 389 numbers are inside their allowed error now; 164 of the 374 predicted blind were then.
 
 | case | number | measured | blind | error | now | error | allowed | |
 |---|---|---|---|---|---|---|---|---|
@@ -2091,6 +2098,9 @@ number's reading error is in its case file, with the link to the source.
 | plug-slly019 | v_50v_part_c_nom | 56.31 |  | no value | 55.53 | -1 % | ±10 % | ok |
 | plug-slly019 | v_better_part | 32.67 | 35.08 | +7 % | 35.08 | +7 % | ±10 % | ok |
 | plug-slly019 | v_better_part_c_nom | 32.67 | 36.31 | +11 % | 36.31 | +11 % | ±10 % | MISS |
+| pmp10231 | fc | 2.816e+04 | 2.299e+04 | -18 % | 2.299e+04 | -18 % | ±25 % | ok |
+| pmp10231 | pm | 60.2 | 67.42 | +7.2 | 67.42 | +7.2 | ±10.0 | ok |
+| pmp10231 | gm | 25.5 |  | no value |  | no value | ±4.0 | MISS |
 | sm6t36ca-surge | v_1000 | 41.05 | 46.22 | +13 % | 46.22 | +13 % | ±15 % | ok |
 | smaj33a-surge | v_8a4 | 42.16 | 50.59 | +20 % | 47.63 | +13 % | ±15 % | ok |
 | sy20149-ds | dip | 0.0775 | 0.07532 | -3 % | 0.07917 | +2 % | ±30 % | ok |
@@ -2379,9 +2389,9 @@ number's reading error is in its case file, with the link to the source.
 | corner | 4 | 6 % | -9 % | 6 % | -9 % |
 | gain | 5 | 0.1 dB | +0.1 dB | 0.1 dB | +0.1 dB |
 | i_inrush | 10 | 9 % | +85 % | 9 % | +85 % |
-| loop_fc | 30 | 41 % | +683 % | 19 % | +683 % |
+| loop_fc | 31 | 40 % | +683 % | 18 % | +683 % |
 | loop_gm | 25 | 2.8 dB | -9.9 dB | 2.6 dB | +11.8 dB |
-| loop_pm | 30 | 13.8 deg | -47.4 deg | 6.1 deg | -49.2 deg |
+| loop_pm | 31 | 13.0 deg | -47.4 deg | 6.6 deg | -49.2 deg |
 | noise | 1 | 69 % | -69 % | 8 % | -8 % |
 | peaking | 1 | 0.1 dB | -0.1 dB | 0.1 dB | -0.1 dB |
 | ripple | 26 | 34 % | -83 % | 31 % | -79 % |
@@ -2437,6 +2447,7 @@ number's reading error is in its case file, with the link to the source.
 - **plug-slly019** v_50v_part: The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher: this peak is above twice the supply, which no fixed capacitor can reach even without loss. The `_c_nom` row has the shrinking. Not blind: the document's text gives the value.
 - **plug-slly019** v_50v_part_c_nom: Not blind: the document's text gives the value.
 - **plug-slly019** v_better_part_c_nom: With the capacitor shrinking as it rings the peak reads high: the real circuit loses more energy each cycle than the resistance given here takes. The source, the switch or contact and the ceramic itself are not in the document's figures, and nothing was fitted to them.
+- **pmp10231** gm: The block's phase never comes down to zero here: its loop is slow next to the switching frequency, and above the crossover the board lags more than the block (MEASURED.md, the missing lag). The board's reaches zero at 152 kHz.
 - **smaj33a-surge** v_8a4: Model: the sheet rates the clamp voltage for a 10/1000 us pulse, and the block read it as an 8/20 us one. ipp_wave now says which. The conversion comes from 44 types on Vishay's SM6T and ST's SMAJ sheets, not from this case.
 - **sy20149-ds** ovs: Just inside since the ceramics' own ESR went in (2 mOhm, not the default 5). Part of what is left is likely the output capacitance: the ripple on the same sheet fits one 22 uF capacitor, not the two of Fig 1. With one the block gives 0.158 V at 1 A/us and 0.116 V at 0.2. It then misses the dip, 0.154 and 0.116 V against 0.078. The plot shows no load edge.
 - **sy20149-ds** ripple: Input, most likely the output capacitance: with one 22 uF capacitor, as in the sheet's electrical table, the block gives 0.0037 V, inside. Fig 1 draws two. The sheet doesn't say which circuit the plots are of.
