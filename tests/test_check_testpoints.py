@@ -153,7 +153,8 @@ def test_known_answer_classification(tmp_path):
     # +3V3: tented via and an 0603 toe only -> the rail is blind
     assert seen["power_nets_no_access"] == ["+3V3"]
     kinds = sorted(v["kind"] for v in vios)
-    assert kinds == ["tp_rail_no_access", "tp_unusable"]
+    assert kinds == ["tp_rail_no_access", "tp_too_close",
+                     "tp_unusable"]      # too close: TP5 and TP6
     # coverage over nets with 2+ pads: N1 (TP1 + R1.1), N2, N3, +3V3
     assert seen["nets"] == 4
     assert seen["coverage_pct"]["flying_top"] == 75.0
@@ -172,6 +173,38 @@ def test_fixture_rule_findings_only_when_asked(tmp_path):
     _, seen = check_testpoints.check(
         pcb, {"testpoints": {"nets": ["N1", "N2", "N6"]}})
     assert seen["nets_no_access"] == ["N6"]
+
+
+def _close(tmp_path, *items):
+    vios, _ = check_testpoints.check(_board(tmp_path, *items))
+    return [v for v in vios if v["kind"] == "tp_too_close"]
+
+
+def test_two_test_points_too_close_for_a_probe(tmp_path):
+    v, = _close(tmp_path, _tp("TP1", 20, 10, 1.0, "+3V3"),
+                _tp("TP2", 20, 11.25, 1.0, "N1"))
+    assert v["severity"] == "warning" and v["refs"] == ["TP1", "TP2"]
+    assert v["pitch_mm"] == 1.25 and v["nets"] == ["+3V3", "N1"]
+    assert "joins +3V3 to N1" in v["msg"]
+
+
+def test_a_row_of_close_test_points_is_one_finding(tmp_path):
+    row = [_tp(f"TP{i}", 10 + i, 10, 0.8, f"N{i}") for i in (1, 2, 3)]
+    v, w = _close(tmp_path, *row, _tp("TP7", 30, 10, 0.8, "N7"),
+                  _tp("TP8", 31, 10, 0.8, "N8"))
+    assert v["refs"] == ["TP1", "TP2", "TP3"] and "1 more pair beside" in v["msg"]
+    assert w["refs"] == ["TP7", "TP8"]
+
+
+@pytest.mark.parametrize("b", [
+    _tp("TP2", 20, 11.27, 1.0, "N1"),                 # the probe pitch itself
+    _tp("TP2", 20, 11, 1.0, "+3V3"),                  # the same net
+    _tp("TP2", 20, 11, 1.0, "N1", layer="B"),         # the other side
+    _tp("TP2", 20, 11, 1.0, "N1", mask=False),        # covered: tp_unusable
+    _tp("TP1", 20, 11, 1.0, "N1"),                    # one part's own pads
+])
+def test_test_points_that_are_fine(tmp_path, b):
+    assert _close(tmp_path, _tp("TP1", 20, 10, 1.0, "+3V3"), b) == []
 
 
 def test_tall_part_widens_the_body_rule(tmp_path):
@@ -219,7 +252,7 @@ def test_cli_report(tmp_path):
     rc = check_testpoints.main(["--pcb", str(pcb), "--out", str(out)])
     assert rc == 1
     rep = json.loads(out.read_text())
-    assert rep["counts"]["by_source"] == {"check_testpoints": 2}
+    assert rep["counts"]["by_source"] == {"check_testpoints": 3}
     assert "points" not in rep["checked"][0]
 
 

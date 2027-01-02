@@ -3218,6 +3218,21 @@ modes:
   hit_on: []
   sources:
   - tests/golden/mutations/white_print_on_white.py
+- id: FAB-44
+  category: FAB
+  mode: V-cut along a board with rounded corners
+  shows: square corners stick out past the outline, and the case doesn't close
+  catch: the V-cut note and the lines drawn for it against the outline's corners
+  coverage:
+    script: dfm_check
+    rule: vcut_round_corner
+    level: L2
+  target_level: L2
+  gap: cuts named by side in words alone, V-cuts inside a panel drawn as one board, and a
+    V-cut asked for only on the order
+  hit_on: []
+  sources:
+  - tests/golden/mutations/vcut_round_corners.py
 - id: DFA-01
   category: DFA
   mode: Polarized part rotated or marker on wrong pad
@@ -3954,6 +3969,20 @@ modes:
   hit_on: []
   sources:
   - checks.md
+- id: TEST-13
+  category: TEST
+  mode: Two test points too close for a probe
+  shows: a slipped meter tip shorts a live rail; spring probes don't fit
+  catch: the distance between test points of different nets on one side
+  coverage:
+    script: check_testpoints
+    rule: tp_too_close
+    level: L2
+  target_level: L2
+  gap: a test point beside a part's pad or a bare via is judged only for a fixture
+  hit_on: []
+  sources:
+  - tests/golden/mutations/tp_too_close.py
 - id: FW-01
   category: FW
   mode: Boot strap pins floating or wrong

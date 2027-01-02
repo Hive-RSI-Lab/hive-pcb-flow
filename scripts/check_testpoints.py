@@ -522,8 +522,8 @@ def too_close(tps: list[dict], pitch: float) -> list[dict]:
     for points, close in groups:
         d, i, k = close[0]
         q, p = use[i], use[k]                # p is the earlier name
-        more = f"; {len(close) - 1} more pairs in this group are under " \
-            f"{pitch:g} mm too" if close[1:] else ""
+        n = len(close) - 1
+        more = f" (and {n} more pair{'s' * (n > 1)} beside them)" if n else ""
         out.append(checklib.violation(
             SCRIPT, "warning", p["spot"], f"{p['side']}.Cu", p["net"],
             sorted({use[n]["ref"] for n in points}),
