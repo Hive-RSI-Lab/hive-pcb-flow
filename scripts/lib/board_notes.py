@@ -83,9 +83,13 @@ _APART = re.compile(r"\b(?:cent(?:er|re)s?|cent(?:er|re)[\s-]to[\s-]cent(?:er|re
 _BY = re.compile(rf"(?<![\w.]){_N}\s*{_UNIT}?\s*[x\u00d7*]\s*{_N}\s*{_UNIT}?(?![\w.])",
                  re.I)
 _ONE = re.compile(rf"(?<![\w.]){_N}\s*{_UNIT}", re.I)
+# what follows a figure that isn't a hole's size: "HOLES 10 um" is the copper in
+# them, "HOLES 4 PLACES" their number, "HOLES 90 deg" a countersink
+_NOT_MM = (r"\s*(?:[u\u00b5\u03bc]m?\b|microns?\b|[nc]m\b|oz\b|deg(?:rees?)?\b|[\u00b0%]|"
+           r"(?:places?|plcs?|pcs?|pieces?|off|of|total)\b|[AVWN]m?\b)")
 _SIZE = re.compile(
     rf"(?:\bholes?|\bdrill(?:ed)?|\bdia(?:meter)?\.?|[\u00d8\u00f8\u2300])\s*"
-    rf"(?:of|dia(?:meter)?\.?|[=:\u00d8\u00f8\u2300-]|\s)*{_N}(?![\d.])\s*{_UNIT}?"
+    rf"(?:of|dia(?:meter)?\.?|[=:\u00d8\u00f8\u2300-]|\s)*{_N}(?![\d.]|{_NOT_MM})\s*{_UNIT}?"
     rf"|(?<![\w.]){_N}\s*{_UNIT}\s+(?:(?:clearance|mounting|screw|plated|unplated|"
     r"npth|pth|drilled|dia(?:meter)?\.?|round|through|thru)\s+){0,2}holes?\b", re.I)
 

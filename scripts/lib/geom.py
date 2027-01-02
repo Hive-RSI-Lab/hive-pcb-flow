@@ -188,6 +188,11 @@ def _num_of(n, *names):
     return None
 
 
+def is_fiducial(ref: str, lib: str = "") -> bool:
+    """A mark for the placement camera, by its reference or its library."""
+    return ref.upper().startswith("FID") or "fiducial" in lib.lower()
+
+
 def _hatch_of(fill) -> Optional[tuple[float, float]]:
     """(line, gap) of a zone's `(fill ... (mode hatch))`; None for solid."""
     mode = _kid(fill, "mode") if fill is not None else None

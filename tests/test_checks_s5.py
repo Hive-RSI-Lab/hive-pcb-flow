@@ -1426,6 +1426,21 @@ def test_silk_misattributed_fires(tmp_path_factory):
     assert payload["refdes_off_silk"] == []
 
 
+@pytest.mark.parametrize("ref, lib", [("FID1", "t:Dot"), ("REF**", "Fiducial:Fiducial_1mm")])
+def test_a_reference_beside_a_fiducial_is_not_its_label(tmp_path_factory, ref, lib):
+    """A fiducial needs no name on the silk, so nobody reads R1 as one. Beside a
+    part, in the same place, the same text is flagged."""
+    body = _MISATTR_BODY.replace('"R2"', f'"{ref}"')
+    head, tail = body.rsplit('"t:R"', 1)
+    for text, n in ((head + f'"{lib}"' + tail, 0), (_MISATTR_BODY, 1)):
+        bg = _board(tmp_path_factory, "fid", text)
+        payload, _ = check_silk.run(["--pcb", str(bg.path)])
+        assert len([v for v in payload["violations"]
+                    if v["kind"] == "silk_misattributed"]) == n
+        # printed right over it, it is a fault all the same
+        assert [v for v in payload["violations"] if v["kind"] == "silk_over_pad"]
+
+
 def test_silk_misattributed_far_but_unambiguous_clean(tmp_path_factory):
     """A refdes far from its part with NOTHING nearby is not misattributed
     (attribution beats closeness - the carrier sweep's rule)."""

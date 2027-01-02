@@ -23,7 +23,8 @@ One concern: silkscreen that will not assemble or read.
    extent is both nearer than its own and within MISATTR_NEAR_MM - i.e. the
    text visually attaches to the wrong part ("attribution beats closeness").
    Not when the name stands right beside its own part's printed outline: a
-   big can's pads sit far inside it (_by_own_outline).
+   big can's pads sit far inside it (_by_own_outline). Nor beside a fiducial,
+   which needs no name.
    Calibrated on the corpus: flags the carrier's exact 3 shipped residuals
    and the rf4 golden's C14 (a true instance predating this check); zero on
    every other golden/mutant/shipped board. A HIDDEN refdes is never
@@ -538,6 +539,13 @@ def pad_extent_boxes(bg: geom.BoardGeom,
     return {r: box(*b) for r, b in extent.items()}
 
 
+def label_rivals(bg: geom.BoardGeom, side: str) -> dict[str, Polygon]:
+    """The parts on that side a name may be taken to belong to: pad_extent_boxes
+    without the fiducials, which the camera looks for and nobody reads a name for."""
+    return {r: b for r, b in pad_extent_boxes(bg, side).items()
+            if not geom.is_fiducial(r, bg.footprints.get(r, {}).get("lib", ""))}
+
+
 def printed_outlines(silks, side: str) -> dict:
     """{ref: what its footprint draws on that side's silk}, texts left out."""
     got: dict[str, list] = {}
@@ -601,7 +609,7 @@ def check_attribution(bg: geom.BoardGeom, root, silks) -> list[dict]:
     """silk_misattributed: refdes text that reads against a neighbor (see
     module docstring). Distances are text-bbox to pad-extent bbox per ref."""
     boxes = pad_extent_boxes(bg)
-    others = {side: pad_extent_boxes(bg, side) for side in ("F", "B")}
+    others = {side: label_rivals(bg, side) for side in ("F", "B")}
     outlines = {side: printed_outlines(silks, side) for side in ("F", "B")}
     violations: list[dict] = []
     for ref, s in refdes_texts(root):
