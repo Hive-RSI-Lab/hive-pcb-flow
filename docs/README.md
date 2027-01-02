@@ -1063,6 +1063,24 @@ round. Print that asks for a coat or potting and excepts nothing is an error on 
 with a resettable fuse or a sensor with an opening, and a warning when it is for the whole
 board and there are connectors or switches on it (`coat_over_part`).
 
+`check_words` (verify suite) judges every text on the board and its drawing layers,
+of any kind, against what the board is. Run it in two steps, after the board's last
+change:
+
+    check_words.py --pcb kicad/<board>.kicad_pcb --read   # a fresh model reads the sheet
+    check_words.py --pcb kicad/<board>.kicad_pcb          # the check; verify runs this one
+
+The first step writes a sheet: the brief, the parts with each pin's net, the holes, the
+stack, and every text with its place and the pins nearest to it (`--sheet FILE` shows
+it). A model that gets nothing but that sheet gives each text a verdict, in
+`reports/words.json`. The second step asks no model. It turns the verdicts into
+warnings: `words_wrong` (a fact says otherwise), `words_harmful` (following it ruins
+something), `words_unclear` (nobody can act on it) and `words_missing` (a person must do
+or choose something at a place, and no word says so). The reading holds the sheet's
+sha256, so after a change to a text, a part, a net or the brief it no longer counts, and
+the check says that nobody has read the board. A reader can be wrong: read each finding,
+and judge it against the fact it names.
+
 `check_mounting` (verify suite, #1088, #1593, #1644) asks how the board is held and
 whether it fits its case. It warns when a board big enough to need screws has no
 place for one (`no_mounting_holes`), and when copper on a net other than ground

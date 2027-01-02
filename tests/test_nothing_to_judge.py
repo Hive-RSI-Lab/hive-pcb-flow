@@ -31,6 +31,7 @@ CHECKS = {
     "check_fp_geometry": "no footprint could be compared",
     "check_fp_package": "no part whose footprint and package",
     "check_silk": "no silk and no reference text",
+    "check_words": "the board has no text of its own",
     "fp_verify": "no placed footprint could have its pad numbering judged",
 }
 

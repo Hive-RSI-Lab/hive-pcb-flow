@@ -121,7 +121,7 @@ def _effects(node):
         if font is not None:
             s = _nums(_kid(font, "size"))
             if len(s) >= 2:
-                size = (s[0], s[1])
+                size = (s[1], s[0])     # the file says (size HEIGHT WIDTH)
             t = _nums(_kid(font, "thickness"))
             if t:
                 thick = t[0]

@@ -125,8 +125,9 @@ def parse_board(pcb: Path):
                 if s is not None:
                     ns = _nums(s)
                     if ns:
-                        sx = ns[0]
-                        sy = ns[1] if len(ns) > 1 else ns[0]
+                        # the file says (size HEIGHT WIDTH)
+                        sy = ns[0]
+                        sx = ns[1] if len(ns) > 1 else ns[0]
                 t = _kid(font, "thickness")
                 if t is not None:
                     nt = _nums(t)

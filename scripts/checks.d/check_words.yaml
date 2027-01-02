@@ -1,0 +1,5 @@
+# Every text on the board against what the board is, by a reader's verdicts
+# (reports/words.json, made by `check_words.py --read`).
+name: check_words
+needs: []
+args: []

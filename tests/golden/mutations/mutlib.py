@@ -301,6 +301,34 @@ def dump_json(doc: dict) -> str:
     return json.dumps(doc, indent=2) + "\n"
 
 
+def words_sidecars(board: str, text: str, verdicts: dict, missing=(),
+                   brief: str | None = None) -> dict:
+    """{file: content}: a reading of the board's texts for check_words, and the
+    brief it was read with. `verdicts` is {text: (verdict, why)}; a text it
+    doesn't name is "right". The reading is tied to this very board, so it is
+    made from the board's own sheet."""
+    import tempfile
+    sys.path.insert(0, str(GOLDEN.parents[1] / "scripts"))
+    import check_words
+    with tempfile.TemporaryDirectory() as d:
+        pcb = Path(d) / f"{board}.kicad_pcb"
+        pcb.write_text(text, encoding="utf-8")
+        sheet, texts = check_words.sheet_of(pcb, brief or "")
+    unknown = set(verdicts) - {t["text"] for t in texts}
+    if unknown:
+        raise SurgeryError(f"no such text on the board: {sorted(unknown)}")
+    said = [verdicts.get(t["text"], ("right", "a plain name")) for t in texts]
+    reading = {"sheet": check_words.key_of(sheet),
+               "model": check_words.READER_MODEL,
+               "texts": {f"T{n}": {"verdict": v, "why": why}
+                         for n, (v, why) in enumerate(said, 1)},
+               "missing": [dict(m) for m in missing]}
+    out = {"reports/words.json": dump_json(reading)}
+    if brief is not None:
+        out["requirements.md"] = brief
+    return out
+
+
 def finalize(mutant: str, board: str, text: str, out_dir: Path | None,
              detail: dict) -> dict:
     """Write mutant board + project, refill zones, return summary dict."""

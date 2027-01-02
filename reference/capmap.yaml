@@ -72,6 +72,7 @@ parents:   # stem -> general parent (law, method or engine), for tools that do n
   check_backfeed: diode-clamp conduction between power domains (rail state analysis)
   check_body_clash: 3D solid intersection
   check_brief: cross-artifact consistency (one fact, many files)
+  check_words: cross-artifact consistency (one fact, many files)
   check_bom_sync: cross-artifact consistency (one fact, many files)
   check_cap_load: op-amp stability with a capacitive load (loop phase margin)
   check_connector_fit: part geometry against its datasheet drawing

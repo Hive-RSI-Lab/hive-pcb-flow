@@ -712,6 +712,21 @@ def test_silk_legibility(tmp_path_factory):
     assert any(v["kind"] == "silk_illegible" for v in vs)
 
 
+@pytest.mark.parametrize("size, said", [
+    ("0.8 0.65", "0.80 mm tall but its letters are only 0.65 mm wide"),
+    ("0.65 0.8", "0.65 mm tall (JLC"), ("0.8 0.8", None)])
+def test_silk_letters_too_narrow_are_not_called_too_low(
+        tmp_path_factory, size, said):
+    """KiCad writes `(size HEIGHT WIDTH)`."""
+    body = ('  (gr_text "KEEP" (at 10 6 0) (layer "F.SilkS") '
+            f'(effects (font (size {size}) (thickness 0.15))))\n')
+    bg = _board(tmp_path_factory, "silk" + size.replace(" ", "x"), body)
+    root = __import__("sexpdata").loads(bg.path.read_text(encoding="utf-8"))
+    msgs = [v["msg"] for v in check_silk.run_checks(
+        bg, check_silk.parse_silk(root)) if v["kind"] == "silk_illegible"]
+    assert len(msgs) == (1 if said else 0) and (not said or said in msgs[0])
+
+
 def test_silk_height_floor_is_a_published_figure():
     """The floor is JLC's absolute minimum, and no other fab asks for more."""
     ref = Path(check_silk.__file__).resolve().parents[1] / "reference"
