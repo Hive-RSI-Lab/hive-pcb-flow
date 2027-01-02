@@ -3372,6 +3372,20 @@ modes:
   sources:
   - tests/golden/mutations/via_hole_too_big.py
   - https://jlcpcb.com/help/article/pcb-via-covering
+- id: FAB-54
+  category: FAB
+  mode: A layer whose own name says the other side of the board
+  shows: 'a Gerber called Bottom that holds the front copper; the board comes out mirrored'
+  catch: front and back words, and layer numbers, in the board's own layer names
+  coverage:
+    script: dfm_check
+    rule: layer_name_wrong_side
+    level: L2
+  target_level: L2
+  gap: words in other languages, and inner layers named for a net they don't hold
+  hit_on: []
+  sources:
+  - tests/golden/mutations/copper_names_swapped.py
 - id: DFA-01
   category: DFA
   mode: Polarized part rotated or marker on wrong pad
@@ -3964,6 +3978,35 @@ modes:
   hit_on: []
   sources:
   - tests/golden/manifest.d/check_net_tie.yaml
+- id: DFA-39
+  category: DFA
+  mode: The square pad isn't at pin 1
+  shows: a part soldered in the wrong way round by a builder who follows the pads
+  catch: the one square pad of a drilled part against its pad 1
+  coverage:
+    script: check_fp_geometry
+    rule: fp_square_pad_not_pin1
+    level: L2
+  target_level: L2
+  gap: footprints with no square pad, or with more than one
+  hit_on: []
+  sources:
+  - tests/golden/mutations/square_pad_on_last_pin.py
+- id: DFA-40
+  category: DFA
+  mode: The part number on a place belongs to a part of another value
+  shows: a 100 uH coil where the circuit has 10 uH; it is the right size, so it fits
+    and nobody sees it
+  catch: read the value out of the maker's part number and lay it beside the Value
+  coverage:
+    script: check_fp_package
+    rule: mpn_value_mismatch,lcsc_value_mismatch
+    level: L2
+  target_level: L2
+  gap: the makers' series in reference/mpn_values.yaml only; not the voltage, current or tolerance the number spells
+  hit_on: []
+  sources:
+  - tests/golden/mutations/mpn_of_another_value.py
 - id: TEST-01
   category: TEST
   mode: No test points on rails

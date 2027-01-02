@@ -44,3 +44,14 @@ mutants:
     expect:
       kind: setting_not_usual
     notes: scored in tests/test_dfm_file_settings.py, as dfm_check runs outside the verify suite
+  copper-names-swapped:
+    board: blinky2
+    script: mutations/copper_names_swapped.py
+    check: dfm_check
+    defect: >-
+      FAB fault: the board's own names for its copper layers are swapped, so the front's
+      Gerber is called Bottom and the back's Top
+      (KiCad's DRC passes it)
+    expect:
+      kind: layer_name_wrong_side
+    notes: scored in tests/test_dfm_file_settings.py, as dfm_check runs outside the verify suite

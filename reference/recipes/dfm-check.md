@@ -73,7 +73,9 @@ zip through the invalidation MARK, not through any hash comparison.
   part the declared variant does not place). The last one is what stops a stale
   or hand-edited fab directory shipping a DNP site.
 - `cpl_polarity` with a `rotation_delta_deg` is the mounted-backwards class.
-  Believe it: the pad geometry supplies that angle.
+  Believe it: the pad geometry supplies that angle. A resistor, fuse, bead or plain
+  chip capacitor turned end for end works the same, so it raises none and is listed in
+  `refs_turned_harmless`.
 
 ## The second opinion
 

@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 for p in ("scripts", "scripts/lib", "tests/golden/mutations"):
     sys.path.insert(0, str(ROOT / p))
 
+import copper_names_swapped as named  # noqa: E402
 import dfm_check  # noqa: E402
 import file_settings as fs  # noqa: E402
 import gerbers_with_drawing_sheet as sheet  # noqa: E402
@@ -155,3 +156,43 @@ def test_dfm_check_runs_it(tmp_path):
     rest = [f for f in dfm_check.DFM_FAMILIES if f != "plot_settings"]
     rep = dfm_check.run(pcb, skip=rest)
     assert fs.COVERS in [v.get("kind") for v in rep["violations"]]
+
+
+@pytest.mark.parametrize("front, back, wrong", [
+    ("Bottom", "Top", 2), ("bottom_copper", "B.Cu copper", 1), ("Dessous", "Dessus", 2),
+    ("BOT", "L2TOP", 2), ("Top", "Bottom", 0), ("Dessus", "Dessous", 0),
+    ("TopCu", "BottomCu", 0), ("Signal", "GND", 0), ("Top, seen from bottom", "GND", 0)])
+def test_a_copper_layer_called_the_other_side(tmp_path, front, back, wrong):
+    vios = _planted(tmp_path, named, front=front, back=back)
+    assert [(v["kind"], v["severity"], len(v["names"])) for v in vios] == (
+        [(fs.NAMED, "warning", wrong)] if wrong else [])
+    if wrong:
+        assert f'F.Cu is the front and is called "{front}"' in vios[0]["msg"]
+
+
+def test_a_print_layer_called_the_other_side(tmp_path):
+    text = TEXT.replace('"F.Silkscreen"', '"Bottom Overlay"', 1)
+    (v,) = _check(tmp_path, text)[0]
+    assert v["names"] == [["F.SilkS", "Bottom Overlay"]]
+
+
+@pytest.mark.parametrize("names, wrong", [
+    (("L1", "L2GND", "L3PWR", "L4"), False), (("L1", "L3PWR", "L2GND", "L4"), True),
+    (("L1", "GND", "PWR", "L4"), False), (("L4", "GND", "PWR", "L1"), True),
+    (("Layer 1", "Layer 2", "Layer 2", "Layer 4"), True)])
+def test_copper_layers_numbered_out_of_order(names, wrong):
+    rows = zip((0, 4, 6, 2), ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu"), names)
+    text = "(kicad_pcb (layers " + " ".join(
+        f'({n} "{k}" signal "{own}")' for n, k, own in rows) + "))"
+    got = fs.wrong_names(text)
+    assert bool(got) == wrong
+    assert not wrong or "out of order" in got[0]
+
+
+def test_layer_names_of_an_old_file():
+    # KiCad 5 writes a renamed copper layer's own name alone
+    old = "(kicad_pcb (layers (0 {} signal) (31 {} signal hide) (36 B.SilkS user hide)))"
+    assert fs.layer_names(old.format("F.Cu", "B.Cu")) == {}
+    assert fs.wrong_names(old.format("Top", "Bottom")) is None
+    assert fs.wrong_names(old.format("Bottom", "Top"))[1] == [["F.Cu", "Bottom"],
+                                                            ["B.Cu", "Top"]]

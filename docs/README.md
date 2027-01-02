@@ -1220,7 +1220,11 @@ HTSSOP-32 stays `smd`. Parts marked `board_only`, `exclude_from_bom` or
   SOD-323, DO-41 vs SMD), pin count, pitch, SOIC body width, QFN/DFN body,
   and a passive's case size (`footprint_package_mismatch`), and an R/C/L
   Value against the record's value, 2 % apart or more
-  (`lcsc_value_mismatch`). A name that gives only a mount, or a package name
+  (`lcsc_value_mismatch`). A maker's part number that spells its value
+  (`reference/mpn_values.yaml`: Taiyo Yuden, Coilcraft, Samsung, Murata, Yageo,
+  Uni-Royal, Bourns) is held to the Value without a record, and a resistor's
+  number on a capacitor is caught too (`mpn_value_mismatch`). Planted fault
+  `mpn-of-another-value`. A name that gives only a mount, or a package name
   equal to the footprint name, is not judged. `--live` asks JLC for codes
   it has no record of, and looks up an MPN (or a D/Q/U Value) when every
   JLC row of that exact model agrees on one package; that's a warning, for
@@ -1485,12 +1489,14 @@ stack-up options and the numbers of the stack's layers.
 - `stack_option_without_use`: the stack asks for plated edges, castellated pads or an
   edge connector, and the board has no copper there. `fab_export` passes the first and
   the last on, in the job file.
+- `layer_name_wrong_side`: a layer's own name says the other side ("Bottom" on F.Cu), or
+  the copper layers' own numbers run out of order. KiCad names the files after them.
 - `setting_not_usual`: every other value off the list, in one warning.
 
 A setting KiCad adds later is the fact `settings_not_known`, until it gets a row in
 `GOOD`. Margins set on one footprint or pad aren't read. Planted faults
-`gerbers-with-drawing-sheet`, `mask-over-every-pad`, `plated-edges-without-copper` and
-`mask-webs-left-out`, all on blinky2.
+`gerbers-with-drawing-sheet`, `mask-over-every-pad`, `plated-edges-without-copper`,
+`copper-names-swapped` and `mask-webs-left-out`, all on blinky2.
 
 ## A chip's own capacitors
 

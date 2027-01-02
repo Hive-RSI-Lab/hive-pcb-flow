@@ -110,7 +110,9 @@ Verdicts:
 - "right": true, or a plain name or mark that misleads nobody.
 - "wrong": a fact on the sheet says otherwise. Name the fact.
 - "harmful": somebody who does what it says damages a part, the board or
-  themselves, or gets a board that can't be built or doesn't work. Say how.
+  themselves, or gets a board that can't be built or doesn't work. Say how. So
+  is a note that lets the fab, without asking first, hand over a repaired board,
+  or a faulty or untested one that isn't marked as such.
 - "unclear": its reader can't tell what is meant or can't act on it.
 - "cant_tell": its truth depends on something that isn't on the sheet.
 

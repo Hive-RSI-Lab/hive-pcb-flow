@@ -1366,3 +1366,36 @@ def test_the_part_judged_is_the_part_ordered(tmp_path):
                 parts=parts)
     got = [v for v in run(pcb)[0] if v["kind"] == "lcsc_value_mismatch"]
     assert [v["lcsc"] for v in got] == ["C23186"]
+
+
+# ------------------------------------- the value a part number spells
+
+@pytest.mark.parametrize("ref, fpid, value, props, said", [
+    # tenth list of planted faults: a 100 uH coil's number on a 10 uH place
+    ("L1", "Inductor_SMD:L_1210_3225Metric", "10uH",
+     {"MPN": "CBC3225T101KR"}, "is a 100 uH coil"),
+    # a resistor's number on a capacitor, as one of our boards had it
+    ("C1", "Capacitor_SMD:C_0402_1005Metric", "10uF",
+     {"MPN": "0402WGF1003TCE"}, "resistor"),
+    ("C1", "Capacitor_SMD:C_0603_1608Metric", "100nF",
+     {"MPN": "CL10A106MP8NNNC"}, "is a 10 uF capacitor"),
+    ("R1", "Resistor_SMD:R_0402_1005Metric", "10k",
+     {"MPN": "RC0402JR-07100RL"}, "resistor")])
+def test_part_number_of_another_value(tmp_path, ref, fpid, value, props, said):
+    hits = [v for v in run(board(tmp_path, footprint(ref, fpid, value, props)))[0]
+            if v["kind"] == "mpn_value_mismatch"]
+    assert [(v["refs"], v["severity"]) for v in hits] == [([ref], "error")]
+    assert said in hits[0]["msg"] and "MPN field" in hits[0]["msg"]
+
+
+@pytest.mark.parametrize("ref, fpid, value, mpn", [
+    ("L1", "Inductor_SMD:L_1210_3225Metric", "10uH", "CBC3225T100KR"),
+    ("L1", "Inductor_SMD:L_1210_3225Metric", "10uH", "SOMECOIL-101"),
+    ("C1", "Capacitor_SMD:C_0603_1608Metric", "C_10u_0603", "CL10A106MP8NNNC"),
+    # a bare figure has no unit, and a 0 ohm link can sit on a coil's place
+    ("C1", "Capacitor_SMD:C_0603_1608Metric", "100", "CL10A106MP8NNNC"),
+    ("L1", "Inductor_SMD:L_0402_1005Metric", "10nH", "0402WGF0000TCE"),
+    ("R1", "Resistor_SMD:R_0402_1005Metric", "49.9", "0402WGF499JTCE")])
+def test_part_number_of_the_same_value_or_unread(tmp_path, ref, fpid, value, mpn):
+    got = run(board(tmp_path, footprint(ref, fpid, value, {"MPN": mpn})))[0]
+    assert not [v for v in got if v["kind"] == "mpn_value_mismatch"]

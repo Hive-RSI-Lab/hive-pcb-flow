@@ -130,7 +130,9 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
   assembly CPL polarity: board pad->net vs schematic pin->net. KiCad's own
            --schematic-parity is net-level and does NOT catch a polarized part
            mounted backwards (LEARNINGS/V9); comparing per PAD NUMBER does, and
-           the pad geometry gives the apparent rotation delta.
+           the pad geometry gives the apparent rotation delta. A resistor,
+           fuse, bead, plain chip capacitor or coil turned end for end works
+           the same and raises none (refs_turned_harmless lists it).
   placement CPL rotation per part vs its OWN LCSC footprint model
            (cpl_verify.py): pin 1 must land on pad 1 and a diode/LED/polar
            cap's cathode/+ on the board's, with the shipped CPL (fab dir's
@@ -288,6 +290,7 @@ import check_iron_room  # noqa: E402
 import check_tombstone  # noqa: E402
 import class_fit  # noqa: E402
 import dead_island  # noqa: E402
+import engcalc  # noqa: E402
 import export_parity  # noqa: E402
 import file_settings  # noqa: E402
 import hatched_plane  # noqa: E402
@@ -2248,6 +2251,32 @@ def _angle(cx, cy, x, y) -> float:
     return math.degrees(math.atan2(y - cy, x - cx)) % 360.0
 
 
+# parts with two like ends, unless their footprint or text says otherwise
+_LIKE_ENDS = re.compile(r"^(?:R|C|L|FB|F|FU)\d")
+_CERAMIC_TH = re.compile(r"^C_(?:Disc|Rect)_")
+
+
+def _works_either_way(ref: str, fps: dict) -> bool:
+    """Whether a two-pad part does the same turned end for end: a resistor, a
+    fuse, a bead, a capacitor on a chip or disc footprint that nothing calls
+    polarised, and a coil on a board with no chip that needs its coil one way
+    round (reference/polarized_inductors.yaml). Anything unclear is False."""
+    import check_ratings
+    import cpl_verify
+    fp = fps.get(ref)
+    if not fp or not _LIKE_ENDS.match(ref) or cpl_verify.is_polar(fp) \
+            or sorted(p.number for p in fp.pads) != ["1", "2"]:
+        return False
+    if ref.startswith("L"):
+        return not any(cpl_verify.one_way_row(f) for f in fps.values())
+    if ref.startswith("C"):
+        text = " ".join((fp.name, *map(str, fp.fields.values())))
+        return not (check_ratings.POLCAP_TEXT_RE.search(text)
+                    or check_ratings.POLCAP_FP_RE.search(fp.name)) and bool(
+            engcalc.package_code(fp.name) or _CERAMIC_TH.match(fp.name))
+    return True
+
+
 def check_polarity(bg, netlist: dict, vios: list) -> dict:
     """Board pad->net vs schematic pin->net, PER PAD NUMBER.
 
@@ -2255,7 +2284,9 @@ def check_polarity(bg, netlist: dict, vios: list) -> dict:
     rotated 180 deg with its pad nets swapped stays invisible to it (V9). Here
     a swap is a per-pad mismatch, and when the mismatched nets form a clean
     permutation of the expected ones the pad geometry yields the rotation the
-    part is off by - which is what the CPL would ship.
+    part is off by - which is what the CPL would ship. A resistor or another
+    part that works either way round is no fault turned end for end: it is
+    listed in refs_turned_harmless.
     """
     expected: dict[tuple[str, str], str] = {}
     for name, members in netlist.get("nets", {}).items():
@@ -2270,6 +2301,8 @@ def check_polarity(bg, netlist: dict, vios: list) -> dict:
 
     checked = 0
     no_common: list[str] = []
+    harmless: list[str] = []
+    fps = None  # the board's footprints, read when a turned part needs them
     for ref, pads in sorted(by_ref.items()):
         want = {p: n for (r, p), n in expected.items() if r == ref}
         if not want:
@@ -2311,6 +2344,13 @@ def check_polarity(bg, netlist: dict, vios: list) -> dict:
 
         detail = ", ".join(f"pad {n}: board '{a}' vs schematic '{w}'"
                            for n, a, w in mism)
+        if rot is not None and len(mism) == 2 and abs(rot - 180.0) < 5.0:
+            if fps is None:
+                import cpl_verify
+                fps = cpl_verify.board_footprints(bg.path)
+            if _works_either_way(ref, fps):
+                harmless.append(ref)
+                continue
         if rot is not None:
             msg = (f"{ref} pad nets are rotated {rot:g} deg from the schematic "
                    f"- the part would be assembled backwards ({detail})")
@@ -2325,6 +2365,7 @@ def check_polarity(bg, netlist: dict, vios: list) -> dict:
                         for n, a, w in mism]))
     in_netlist = {r for r, _p in expected}
     return {"refs_checked": checked, "refs_no_common_pads": no_common,
+            "refs_turned_harmless": harmless,
             "refs_only_in_netlist": sorted(in_netlist - set(by_ref))}
 
 

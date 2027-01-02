@@ -64,7 +64,10 @@ surface mount, plated pins only is through hole.
 A passive (R, C, L) bought by LCSC/JLC number has its value checked too:
 the record's description gives the capacitance, resistance or inductance,
 and a Value more than 2 % off is a hit (flexgrid V3 C9: "100 uF" bought as
-C12530, a 2.2 uF part).
+C12530, a 2.2 uF part). A maker's part number that spells its value in
+full (reference/mpn_values.yaml: Taiyo Yuden, Coilcraft, Samsung, Murata,
+Yageo, Uni-Royal, Bourns) is held to the Value the same way, without a
+record: CBC3225T101KR is a 100 uH coil, so it can't go on a 10 uH place.
 
 Every C and R on a chip-size footprint, part number or not, has its stated
 value held to its case (reference/case_limits.yaml, the makers' lineup
@@ -85,6 +88,9 @@ Kinds:
                               (a warning)
   lcsc_value_mismatch         the Value and the LCSC/JLC record's value
                               disagree
+  mpn_value_mismatch          the Value and the value the maker's part number
+                              spells disagree, or the number is another kind
+                              of part (a resistor's on a capacitor)
   passive_case_limit          a C or R states more than its chip case holds:
                               a capacitance over 2.5x the largest the Yageo
                               and KEMET charts list for the case, voltage
@@ -129,6 +135,7 @@ import fpfix  # noqa: E402
 import landing  # noqa: E402
 import lcsc_packages  # noqa: E402
 import mpn_decode  # noqa: E402
+import mpn_value  # noqa: E402
 import pkgname  # noqa: E402
 import stocklib  # noqa: E402
 
@@ -911,6 +918,28 @@ def record_value(kind: str, description: str) -> float | None:
     return float(m.group(1)) * _MULT[m.group(2)]
 
 
+def mpn_value_verdict(fp: dict, kind: str, code: str | None, mpn: str | None,
+                      recs) -> dict | None:
+    """The Value of an R, C or L against the value its maker's part number
+    spells: the MPN field's, else the number in the record it is bought by.
+    None when either isn't read, when the record's own description already
+    judges it (lcsc_value_mismatch), or for a 0 ohm link on a C or L place."""
+    rec = (recs.by_code(code) if code else None) or {}
+    model = rec.get("model")
+    number, where = _mpn_field(fp) or mpn, "MPN field"
+    if not number:
+        number, where = model, f"record of {code}"
+    got, want = mpn_value.decode(number), mpn_value.stated(kind, fp["value"])
+    if not got or want is None or (
+            record_value(kind, rec.get("description", ""))
+            and _norm(model or number) == _norm(number)) or (
+            got["kind"] != kind and not got["value"]):
+        return None
+    ok = got["kind"] == kind and \
+        abs(want - got["value"]) <= 0.02 * max(want, got["value"])
+    return {**got, "number": number, "where": where, "ok": ok}
+
+
 # ------------------------------------------------------------------ check
 
 # a chip case named in a passive's Value or a Package/Case/Size field
@@ -1023,6 +1052,23 @@ def check(pcb: Path, recs: Records) -> tuple[list[dict], dict]:
                         SCRIPT, kind="passive_case_limit", case=cl["case"],
                         value=fp["value"], stated=cl["stated"],
                         limit=cl["limit"], unit=unit))
+        mv = mpn_value_verdict(fp, kind, code, mpn, recs) \
+            if kind in _DESC_VAL else None
+        if mv:
+            values += 1
+            if not mv["ok"]:
+                what = {"R": "resistor", "C": "capacitor", "L": "coil"}
+                viols.append(checklib.violation(
+                    SCRIPT, "error", fp["at"], fp["layer"], None, [ref],
+                    f"{ref}'s Value is {fp['value']!r}, but the part number in "
+                    f"its {mv['where']}, {mv['number']}, is a "
+                    f"{_fmt(mv['value'], mv['kind'])} {what[mv['kind']]} "
+                    f"({mv['series']}: {mv['code']} in the number; "
+                    f"{mv['source']}). Whoever buys by the number gets the "
+                    "wrong part. Fix the number or the Value",
+                    SCRIPT, kind="mpn_value_mismatch", part=mv["number"],
+                    value=fp["value"], part_value=mv["value"],
+                    part_kind=mv["kind"]))
         dv = dielectric_verdict(fp, code, mpn, recs) if kind == "C" else None
         if dv:
             diels += 1
