@@ -22,6 +22,10 @@ whether the output capacitors' inductance goes into a load step ("The needle on 
 
 ## How much margin to keep
 
+A report lists a pass with less room than this under `thin`, and `prelayout.py` shows it as a note:
+a surge clamp, a plug-in peak, the inrush through a switch or into a buck, output ripple (on a rail
+whose constraints state `ripple_pct`), a buck's and a boost's load step, and a buck's phase margin.
+
 | Number | What to expect | Margin to keep |
 |---|---|---|
 | Buck crossover | with the generic DC-bias curve the real one was 0.8 to 2.1 times the prediction over thirteen boards, and higher on seven; with the capacitor makers' curves 0.8 to 1.5 times on the four that have them (next two sections). On five more with the makers' curves, blind, it was 0.41 to 1.7 times, and inside 25 % on one only ("Five new bucks") | keep 2.5 times the predicted crossover under fsw/5. `sim_blocks.py` uses the maker's DC and AC curves for a part in `mlcc_dcbias.yaml`, else the generic DC curve alone; its report names which parts got which |

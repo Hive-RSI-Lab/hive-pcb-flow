@@ -154,6 +154,20 @@ def test_unreadable_target(tmp_path, capsys, target, why):
     assert why in capsys.readouterr().err
 
 
+def test_a_thin_pass_is_a_note_and_still_a_pass():
+    blocks = {"block": "reg:U1:+5V", "kind": "regulator",
+              "measure": "step_dip", "min": 0.1, "max": 0.2, "want": 0.18,
+              "why": "load step"}
+    inrush = {"kind": "hotplug_cap", "refs": ["C1"], "net": "+24V",
+              "msg": "C1 takes 52 V"}
+    out = prelayout.entry({"status": "pass", "thin": [blocks, inrush]})
+    assert out["status"] == "pass"
+    a, b = out["violations"]
+    assert {v["severity"] for v in (a, b)} == {"info"}
+    assert a["refs"] == ["U1"] and "wants 0.18" in a["msg"]
+    assert b["refs"] == ["C1"] and b["msg"] == "C1 takes 52 V"
+
+
 def test_mounting_holes_in_placement_are_no_missing_part():
     """pinned core names H1 to H4 in placement.fixed; only a board has them."""
     def miss(ref, where):

@@ -115,6 +115,13 @@ generic models or data, assumed dielectrics, the open IC loads, a clamp
 that conducts for as long as the source stays connected, a plug-in run the
 simulator gave up on, and a plug-in peak the longest run did not reach.
 
+`thin`: the limits that hold, but by less than this simulation's own error
+on measured boards: each pin, capacitor and reversed FET whose limit is less
+than 35 % over its plug-in peak, and the contract when it is less than 40 %
+over the source's largest peak current ({kind, refs, net, scenario, value,
+limit, want, msg}; "want" is the most the value may be). Not findings. The
+room comes from eng/sim/margins.yaml.
+
 CLI:
   sim_inrush.py --workspace boards/<b> [--contract-v 28] [--contract-a 5]
                 [--entry VBUS_IN] [--load NET=ohms] [--ta 25]
@@ -137,6 +144,8 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
+if str(SCRIPTS.parent) not in sys.path:
+    sys.path.append(str(SCRIPTS.parent))    # eng
 
 import checklib  # noqa: E402
 import dampers  # noqa: E402
@@ -146,6 +155,7 @@ import sim_board  # noqa: E402
 import soa  # noqa: E402
 import switch_pads  # noqa: E402
 import usb_entry  # noqa: E402
+from eng.sim import margins  # noqa: E402
 from lib import env  # noqa: E402
 
 SCRIPT = "sim_inrush"
@@ -1298,6 +1308,8 @@ def plug_in(plug, a, ctx, vios, unknowns) -> dict:
                          "voltage at plug-in are not judged"}
                  for e in undriven]
     return {"runs": fwd, "reversed": rev, "rated": rated, "damper": damper,
+            "thin": thin_plug(fwd, rev, rated + allowed, fets, rating, board,
+                              parts),
             "allowed": allowed, "contacts": contacts,
             "fets": [
         {"ref": e["ref"], "entry": entry, **rating[e["ref"]],
@@ -1459,6 +1471,64 @@ def judge_hotplug(runs, rated, vc, vios, cure):
             f"max ({p['source']}){words} - {cure}" + RING_TRUST,
             scenario=worst["scenario"],
             peak_v=v, abs_max_v=p["max_v"], pin=p["pin"], past_rating=past))
+
+
+# ------------------------------------------- passes with too little room
+
+def _thin(kind, rule, refs, net, scenario, value, limit, what) -> list[dict]:
+    """[the entry] when `value` holds `limit` by less than margins.yaml's
+    `rule` asks for, else []."""
+    want = margins.thin(rule, value, limit)
+    if want is None:
+        return []
+    rnd = checklib.rnd
+    return [{"kind": kind, "refs": refs, "net": net, "scenario": scenario,
+             "value": rnd(value, 4), "limit": limit, "want": rnd(want, 4),
+             "msg": f"{scenario}: {what.format(f'{value:.3g}')}, under the "
+                    f"limit of {limit:g} but over {want:.3g}: this simulation "
+                    f"needs {margins.room(rule) - 1:.0%} of room over its "
+                    "number (eng/sim/MEASURED.md). Measure it, or leave more"}]
+
+
+def thin_plug(fwd, rev, rated, fets, rating, board, parts) -> list[dict]:
+    """The plug-in peaks that pass with too little room: per IC and net its
+    lowest-rated pin, the capacitors (those with one peak and one limit in one
+    entry), and a FET's |Vds| reversed."""
+    low: dict[tuple, dict] = {}
+    for lim in limits(rated, fwd + rev, board, parts):
+        k = (lim["ref"], lim["net"])
+        if k not in low or lim["limit_v"] < low[k]["limit_v"]:
+            low[k] = lim
+    alike: dict[tuple, list[str]] = {}     # a bank of capacitors is one entry
+    for (ref, net), lim in low.items():
+        v = peak_at(lim, fwd + rev)
+        if v is not None:
+            run = next(r for r in fwd + rev if peak_at(lim, [r]) == v)
+            alike.setdefault((net, run["scenario"], v, lim["limit_v"]),
+                             []).append(ref)
+    out = []
+    for (net, scenario, v, limit), refs in alike.items():
+        on = ", ".join(refs)
+        out += _thin("hotplug_pin" if net else "hotplug_cap", "plug", refs,
+                     net, scenario, v, limit, f"{on} on {net} see {{}} V"
+                     if net else f"{on} see {{}} V")
+    for e in fets:
+        ref, bv = e["ref"], rating[e["ref"]]["bvdss"]
+        hit = _worst(rev, lambda r, k=ref: r["fets"][k]["vds_peak_v"])
+        if hit and bv is not None:
+            out += _thin("hotplug_fet_vds", "plug", [ref], None,
+                         hit[0]["scenario"], hit[1], bv,
+                         f"{ref} sees {{}} V from drain to source")
+    return out
+
+
+def thin_contract(results, contract_a) -> list[dict]:
+    """The source's largest peak current, when it holds the contract with too
+    little room."""
+    hit = _worst(results, lambda r: r["src_peak_a"])
+    return [] if hit is None else _thin(
+        "pd_current", "switch_inrush", sorted(hit[0]["switches"]), None,
+        hit[0]["scenario"], hit[1], contract_a, "the source delivers {} A")
 
 
 # ------------------------------------------------------------- judging
@@ -1639,6 +1709,7 @@ def run(a) -> dict:
            "parts_dir": inp["parts"], "plugs": plugs, "cable": cable(cons)}
     hp_unknowns: list[dict] = []
     hps = [plug_in(p, a, ctx, vios, hp_unknowns) for p in plugs]
+    thin = [t for h in hps for t in h["thin"]]
 
     def shown(runs):
         rnd = checklib.rnd
@@ -1685,7 +1756,8 @@ def run(a) -> dict:
             note="no load switch with bulk found: hot-plug only"
             if not switches else f"{entry} has no voltage (--contract-v or "
             "--rail): the switches are not simulated, hot-plug only",
-            not_judged=left, known_unknowns=hp_unknowns)
+            not_judged=left, known_unknowns=hp_unknowns,
+            **({"thin": thin} if thin else {}))
     b = build(board, parts, rails, model, switches, entry, vc, table, loads)
     slews = tuple(float(x) for x in a.slews.split(","))
     scs = pdsource.scenarios(vc, slews, a.window_ms * 1e-3)
@@ -1706,6 +1778,7 @@ def run(a) -> dict:
         m["fw_off"] = sc["fw_off"]
         results.append(m)
     judge(results, switches, vc, ia, vios)
+    thin += thin_contract(results, ia)
     caps = ground_caps(model)
     side_c = sum(derated(e, board, parts, b["volts"]) for e in model["elems"]
                  if e["kind"] == "C" and set(e["nets"]) & b["side"]
@@ -1759,7 +1832,8 @@ def run(a) -> dict:
                                        else v for k, v in m.items()}
                                  for ref, m in r["switches"].items()}}
                    for r in results],
-        caps_seen=len(caps), not_judged=left, known_unknowns=unknowns)
+        caps_seen=len(caps), not_judged=left, known_unknowns=unknowns,
+        **({"thin": thin} if thin else {}))
 
 
 def main(argv: list[str] | None = None) -> int:

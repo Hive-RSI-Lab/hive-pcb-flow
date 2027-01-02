@@ -210,6 +210,8 @@ Consumers per key (script -> phase):
   // check_pdn_z (P8): a rail is judged only with pdn_target_mohm (the
   // target) or transient_a (the load step: target = voltage x ripple_pct,
   // default 5, / transient_a; "voltage", else read from the name, +1V1).
+  // sim_blocks holds a switcher's simulated output ripple to a stated
+  // ripple_pct; with none stated the ripple gets no verdict.
   // The band ends at the lowest of edge_ns's knee (0.35 / t_r), f_max_mhz
   // and the package corner. package {l_pkg_nh, c_die_nf (both required),
   // r_pkg_mohm, r_die_mohm} replaces the package table's row for the IC;

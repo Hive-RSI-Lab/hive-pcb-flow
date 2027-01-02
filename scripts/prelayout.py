@@ -36,7 +36,9 @@ Report (--json to stdout, --out FILE): {"script": "prelayout", "status": pass|
 violations|error, "board", "netlist": {source...}, "counts": {total,
 by_severity, by_check}, "checks": {name: {status, counts, reason?, error?,
 nothing_to_judge?, not_judged?}}, "wait_for_layout": [names], "violations":
-[...each with its "source"; no positions, since nothing is placed]}.
+[...each with its "source"; no positions, since nothing is placed]}. A
+simulated pass that holds by less than the simulation's own error ("thin" in
+sim_blocks and sim_inrush) is an info entry there.
 Exit: 0 no error-severity finding (warnings may be listed), 1 at least one,
 2 a check failed to run or the target can't be read.
 """
@@ -280,6 +282,16 @@ def entry(payload: dict) -> dict:
     if status != "error":
         status = "violations" if found else \
             "nothing_to_judge" if payload.get("nothing_to_judge") else "pass"
+    # a pass the simulation's own error could undo: a note, not a finding
+    for t in payload.get("thin") or []:
+        block = str(t.get("block", ""))
+        found.append({"check": t.get("kind"), "kind": "thin",
+                      "net": t.get("net"), "severity": "info",
+                      "refs": t.get("refs") or block.split(":")[1:2],
+                      "msg": t.get("msg") or (
+                          f"{block} {t.get('measure')} passes with too little "
+                          f"room: {t['min']:.4g} to {t['max']:.4g}, wants "
+                          f"{t['want']:.4g} ({t.get('why')})")})
     out = {"status": status, "violations": found}
     for key in ("error", "nothing_to_judge", "not_judged"):
         if payload.get(key):
