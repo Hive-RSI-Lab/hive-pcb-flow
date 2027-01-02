@@ -21,6 +21,16 @@ mutants:
     expect:
       kind: words_harmful
       pos: [125.0, 145.0]
+  note-lets-the-fab-repair:
+    board: blinky2
+    script: mutations/note_lets_the_fab_repair.py
+    check: check_words
+    defect: >-
+      FAB fault: a note on the drawing layer lets the fab mend broken tracks by welding
+      (KiCad's DRC passes it)
+    expect:
+      kind: words_harmful
+      pos: [125.0, 145.0]
   note-that-is-not-there:
     board: blinky2
     script: mutations/note_that_is_not_there.py

@@ -1220,7 +1220,11 @@ HTSSOP-32 stays `smd`. Parts marked `board_only`, `exclude_from_bom` or
   SOD-323, DO-41 vs SMD), pin count, pitch, SOIC body width, QFN/DFN body,
   and a passive's case size (`footprint_package_mismatch`), and an R/C/L
   Value against the record's value, 2 % apart or more
-  (`lcsc_value_mismatch`). A name that gives only a mount, or a package name
+  (`lcsc_value_mismatch`). A maker's part number that spells its value
+  (`reference/mpn_values.yaml`: Taiyo Yuden, Coilcraft, Samsung, Murata, Yageo,
+  Uni-Royal, Bourns) is held to the Value without a record, and a resistor's
+  number on a capacitor is caught too (`mpn_value_mismatch`). Planted fault
+  `mpn-of-another-value`. A name that gives only a mount, or a package name
   equal to the footprint name, is not judged. `--live` asks JLC for codes
   it has no record of, and looks up an MPN (or a D/Q/U Value) when every
   JLC row of that exact model agrees on one package; that's a warning, for

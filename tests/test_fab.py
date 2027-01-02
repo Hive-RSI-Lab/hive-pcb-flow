@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import shutil
 import sys
 import time
@@ -1189,6 +1190,69 @@ def test_dfm_catches_cpl_rotation():
     # both pads reported, with board-vs-schematic nets named
     assert {m["pad"] for m in v["mismatches"]} == {"1", "2"}
     assert {m["board"] for m in v["mismatches"]} == {"/LED_A", "GND"}
+
+
+def _turned(tmp_path, ref, value=None):
+    """blinky2 with one two-pad part's nets swapped over, as a part turned end
+    for end with its copper left alone has them. Returns (findings, facts)."""
+    sys.path.insert(0, str(REPO / "tests" / "golden" / "mutations"))
+    import mutlib
+    text = mutlib.load_golden("blinky2")
+    s, e = mutlib.footprint_block(text, ref)
+    block = text[s:e]
+    nets = re.findall(r'\(net "([^"]*)"\)', block)
+    assert len(nets) == 2, nets
+    swap = iter(reversed(nets))
+    block = re.sub(r'\(net "[^"]*"\)', lambda _m: f'(net "{next(swap)}")', block)
+    if value:
+        block = re.sub(r'(\(property "Value" )"[^"]*"', rf'\1"{value}"', block)
+    pcb = tmp_path / "blinky2.kicad_pcb"
+    pcb.write_text(text[:s] + block + text[e:], encoding="utf-8")
+    vios: list = []
+    facts = dfm_check.check_polarity(
+        geom.load_board(pcb), netlist_audit.parse_netlist(BLINKY_NET), vios)
+    return vios, facts
+
+
+@pytest.mark.parametrize("ref", ["R1", "C3"])
+def test_a_resistor_turned_end_for_end_is_no_fault(tmp_path, ref):
+    """Tenth list of planted faults: a resistor turned by 180 degrees, its
+    copper left as it was, was called "assembled backwards"."""
+    vios, facts = _turned(tmp_path, ref)
+    assert vios == []
+    assert facts["refs_turned_harmless"] == [ref]
+
+
+@pytest.mark.parametrize("ref, value", [
+    ("D1", None), ("C3", "100uF tantalum"), ("C3", "10uF 16V polymer")])
+def test_a_part_with_a_right_way_round_stays_an_error(tmp_path, ref, value):
+    vios, facts = _turned(tmp_path, ref, value)
+    assert [(v["kind"], v["refs"]) for v in vios] == [("cpl_polarity", [ref])]
+    assert facts["refs_turned_harmless"] == []
+
+
+def test_which_parts_work_either_way():
+    from cpl_verify import Footprint, KPad
+
+    def fp(ref, name, pads=("1", "2"), **fields):
+        return Footprint(ref, f"lib:{name}", 0, 0, 0, "F", fields=fields,
+                         pads=[KPad(n, 0, 0, 1, 1) for n in pads])
+
+    def ok(one, *others):
+        return dfm_check._works_either_way(
+            one.ref, {f.ref: f for f in (one, *others)})
+    assert ok(fp("R1", "R_0603_1608Metric"))
+    assert ok(fp("F1", "Fuse_1206_3216Metric"))
+    assert ok(fp("C1", "C_Disc_D5.0mm_W2.5mm_P5.00mm"))
+    assert ok(fp("L1", "L_1210_3225Metric"), fp("U1", "QFN-60", Value="RP2040"))
+    # the coil of an RP2350 has a mark, and the board must follow it
+    assert not ok(fp("L1", "L_0806"), fp("U1", "QFN-60", Value="RP2350A"))
+    # a can, a can's footprint under a plain name, an array, a diode
+    assert not ok(fp("C1", "CP_Elec_6.3x7.7"))
+    assert not ok(fp("C1", "CASE-B-3528"))
+    assert not ok(fp("R1", "R_Array_Convex_4x0603", pads=("1", "2", "3", "4")))
+    assert not ok(fp("D1", "D_SOD-123"))
+    assert not ok(fp("RN1", "R_0603_1608Metric"))
 
 
 def test_polarity_clean_on_non_rotation_mutants():

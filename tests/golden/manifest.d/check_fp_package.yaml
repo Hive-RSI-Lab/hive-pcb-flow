@@ -12,3 +12,15 @@ mutants:
       kind: footprint_package_mismatch
       ref: C3
       pos: [135.7, 114.3]   # C3's origin
+  mpn-of-another-value:
+    board: blinky2
+    script: mutations/mpn_of_another_value.py
+    check: check_fp_package
+    defect: >-
+      BOM fault: C3 is 100 nF by its Value, and the part number in its MPN field,
+      CL10A106MP8NNNC, is a 10 uF capacitor in the same case
+      (KiCad's DRC passes it)
+    expect:
+      kind: mpn_value_mismatch
+      ref: C3
+      pos: [135.7, 114.3]   # C3's origin

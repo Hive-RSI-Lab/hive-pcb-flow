@@ -1,0 +1,83 @@
+# mpn_values.yaml - the value a resistor, capacitor or coil has by its maker's
+# part number, for check_fp_package.py (read through scripts/lib/mpn_value.py).
+# A board can say 10 uH in a coil's Value and order the 100 uH one by its number.
+#
+#   kind    R, C or L: what the part is
+#   match   regex matched in full on the upper-cased number, spaces removed; its
+#           group `v` is the value code
+#   code    how `v` is read:
+#             zeros   figures, the last one the number of zeros after them, in
+#                     `unit`; an R is the decimal point (101, 4R7, R47, 1002)
+#             letter  R, K or M is the decimal point and the scale (97R6, 9K76)
+#             jkl     three figures and a power of ten, J to P below one
+#                     (1002, 499J; a 5 % value starts with 0: 0103)
+#   unit    what `zeros` counts, in farad, henry or ohm
+#   source  the maker's page the code was read from, and `quote` from it
+#   also    what the page doesn't say itself, and how it was checked
+#
+# A number no row matches in full is not judged. Add a row only with the maker's
+# page in hand, never from memory.
+series:
+- name: Taiyo Yuden CBC and LSQ coils
+  kind: L
+  match: ^(?:CBC\d{4}T|LSQ[NP][A-Z]\d{6}T)(?P<v>\d{3}|\dR\d|R\d{2})[KMN](?:R|RV|V)?$
+  code: zeros
+  unit: 1.0e-6
+  source: https://ds.yuden.co.jp/TYCOMPAS/or/detail?pn=LSQPA251818T101M
+  quote: 'LSQPA251818T101M (Previous Part Number : CBC2518T101M) ... Inductance 100 uH ± 20 %'
+- name: Coilcraft XAL, XEL, XFL and XGL coils
+  kind: L
+  match: ^X(?:AL|EL|FL|GL)\d{4}-(?P<v>\d{3})M[A-Z]{1,2}$
+  code: zeros
+  unit: 1.0e-9
+  source: Coilcraft's product page of the XGL4030-152
+  quote: The XGL4030-152 composite inductor by Coilcraft offers 1.5 µH inductance
+  also: 'the other three series were held to boards: XAL4030-222ME on a 2.2 uH place, XAL7070-332MEB on 3.3 uH'
+- name: Samsung CL capacitors
+  kind: C
+  match: ^CL\d{2}[A-Z](?P<v>\d{3}|\dR\d|R\d{2})[A-Z][A-Z0-9]{6}$
+  code: zeros
+  unit: 1.0e-12
+  source: https://www.samsungsem.com/global/newsroom/news/view.do?id=59
+  quote: 'It means the nominal capacitance of a product. ex) 106= 10x10^6 pF = 10000000pF = 10uF'
+- name: Murata GRM family capacitors
+  kind: C
+  match: ^G(?:RM|CM|RT|CJ|JM|QM)\d{2}[A-Z0-9]{3}\d[A-Z](?P<v>\d{3}|\dR\d|R\d{2})[A-Z][A-Z0-9]{3}[A-Z]?$
+  code: zeros
+  unit: 1.0e-12
+  source: https://web.archive.org/web/20250601031843/https://search.murata.co.jp/Ceramy/image/img/A01X/partnumbering_e_01.pdf
+  quote: The first and second figures are significant digits, and the third figure expresses the number of zeros which follow the two numbers. If there is a decimal point, it is expressed by the capital letter "R."
+- name: Yageo CC capacitors
+  kind: C
+  match: ^CC\d{4}[A-Z]{2}(?:X[5-7][RST]|NPO|Y5V)\d[A-Z]{2}(?P<v>\d{3}|\dR\d|R\d{2})$
+  code: zeros
+  unit: 1.0e-12
+  source: https://web.archive.org/web/20250627174941/https://www.yageo.com/upload/media/product/productsearch/datasheet/mlcc/UPY-GPHC_X7R_6.3V-to-250V_24.pdf
+  quote: 'The 3rd digit signifies the multiplying factor, and letter R is decimal point. Example: 103 = 10 x 103 = 10,000 pF = 10 nF'
+- name: Yageo RC, AC and RT resistors
+  kind: R
+  match: ^(?:(?:RC|AC)\d{4}[BDFJ][RKS]-?|RT\d{4}[A-Z]R[A-Z])(?:07|10|13|7W|3W)(?P<v>\d+[RKM]\d*)L$
+  code: letter
+  source: https://web.archive.org/web/20250815192405/https://www.yageo.com/upload/media/product/products/datasheet/rchip/PYu-RC_Group_51_RoHS_L_12.pdf
+  quote: 'Letter R/K/M is decimal point. Example: 97R6 = 97.6Ω, 9K76 = 9760Ω, 1M = 1,000,000Ω'
+  also: 'AC and RT were held to boards: AC0603FR-075K1L on a 5.1k place, RT0805BRD0710KL on 10k'
+- name: Uni-Royal thick film resistors
+  kind: R
+  match: ^(?:0[1-9]\d{3}|0[2-8]0[1-5]|1206|1210|1812|2010|2512)W[A-Z0-9][DFGJ](?P<v>\d{3}[0-6JKLMNP])T[A-Z0-9]{1,2}$
+  code: jkl
+  source: https://jlcpcb.com/partdetail/C25804 (Uni-Royal's datasheet of 0603WAF1002T5E)
+  quote: If value belongs to standard value of ≤2% series, 8th~10th codes are significant figures of the resistance, and 11th code is the power of ten.
+- name: Bourns CR 1 % resistors
+  kind: R
+  match: ^CR\d{4,5}-F[XWVZ/]-(?P<v>\d{4}|\d{2}R\d|\dR\d{2})[GE](?:LF)?$
+  code: zeros
+  unit: 1.0
+  source: https://www.bourns.com/docs/product-datasheets/cr.pdf
+  quote: 'First three digits are significant, fourth digit represents number of zeros to follow (example: 8252 = 82.5K Ω).'
+- name: Bourns CR 5 % resistors
+  kind: R
+  match: ^CR\d{4,5}-J[XWVZ/]-(?P<v>\d{3}|\dR\d)[GE](?:LF)?$
+  code: zeros
+  unit: 1.0
+  source: https://www.bourns.com/docs/product-datasheets/cr.pdf
+  quote: 'First two digits are significant, third digit represents number of zeros to follow (example: 474 = 470K Ω; 000 = Jumper).'
