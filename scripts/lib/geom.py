@@ -915,6 +915,9 @@ class BoardGeom:
         # copper a footprint draws outside its pads, e.g. a net tie's bridge:
         # {"ref", "layer", "shape", "nets"}, nets being those of its pads
         self.fp_copper: list[dict] = []
+        # copper drawn on the board itself and given a net (KiCad's "Net" of a
+        # shape on a copper layer), e.g. a patch at a pad: {"net", "layer", "shape"}
+        self.drawn_copper: list[dict] = []
         # the same drawings kept by footprint, for each that has pads too:
         # {"ref", "lib", "pads" (its Pads), "groups" (its net_tie_pad_groups),
         # "copper" ({"layer", "shape"})}; copies sharing a ref stay apart
@@ -933,6 +936,7 @@ class BoardGeom:
         # their pads are pooled under one ref, so a per-part check skips them
         self.dup_refs: set[str] = set()
         self._parse_tracks(root)
+        self._parse_drawn_copper(root)
         self._parse_vias(root)
         self._parse_footprints(root)
         self._parse_zones(root)
@@ -999,6 +1003,17 @@ class BoardGeom:
             if ln in self._copper_set:
                 return (ln,)
         return ()
+
+    def _parse_drawn_copper(self, root):
+        for kind in ("gr_poly", "gr_rect", "gr_circle", "gr_line", "gr_arc"):
+            for n in _kids(root, kind):
+                layer, net = _kid(n, "layer"), self._resolve_net(n)
+                ln = _strs(layer)[0] if layer is not None and _strs(layer) else None
+                if not net or ln not in self._copper_set:
+                    continue
+                shape = _copper_prim(n, self.legacy_fill)
+                if shape is not None and not shape.is_empty:
+                    self.drawn_copper.append({"net": net, "layer": ln, "shape": shape})
 
     def _parse_tracks(self, root):
         for seg in _kids(root, "segment"):
