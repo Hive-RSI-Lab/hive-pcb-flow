@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 
 import check_words  # noqa: E402
+import datasheet_extract  # noqa: E402
 
 MUTANTS = ROOT / "tests/golden/mutants"
 HEAD = """(kicad_pcb (version 20240108) (generator "pcbnew")
@@ -129,6 +130,88 @@ def test_a_new_brief_ends_the_reading(tmp_path):
     judged(pcb)
     (tmp_path / "requirements.md").write_text("It takes 12 V now.")
     assert "changed after" in check_words.run(["--pcb", str(pcb)])[0]["nothing_to_judge"]
+
+
+TERMINAL = {"mpn": "ABC-1", "description": "screw terminal",
+            "operating_temp_c": [-40, 105],
+            "derating": {"what": "current", "points": [[40, 100], [85, 60.5]]},
+            "mechanical": {"height": {"max_mm": 8.8}, "wire": {
+                "strip_mm": [5, 6], "awg": [16, 24], "solid_max_mm2": 1.5,
+                "stranded_max_mm2": 1, "torque_nm": 0.19}}}
+
+
+def in_a_workspace(tmp_path, *items, **records):
+    """A board in its own folder, with a parts folder beside that one."""
+    (tmp_path / "layout").mkdir(exist_ok=True)
+    (tmp_path / "parts").mkdir(exist_ok=True)
+    for name, doc in records.items():
+        (tmp_path / "parts" / f"{name.replace('_', '-')}.json").write_text(json.dumps(doc))
+    return board(tmp_path / "layout", *items)
+
+
+def datasheets(pcb, parts=None):
+    """The sheet's lines about what the parts' records say."""
+    sheet = check_words.sheet_of(pcb, "", check_words._parts_of(pcb, parts))[0]
+    return sheet.partition("datasheets of these parts")[2].partition("\n## ")[0].splitlines()[1:]
+
+
+def test_the_record_s_form_takes_the_wire_and_the_warm_air():
+    import jsonschema
+    doc = TERMINAL | {"pinout": [{"pin": "1", "name": "A", "type": "passive"}]}
+    jsonschema.validate(doc, datasheet_extract.DATASHEET_SCHEMA)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(doc | {"derating": {"what": "current", "points": [[85, 60]]}},
+                            datasheet_extract.DATASHEET_SCHEMA)
+
+
+def test_the_sheet_gives_what_a_record_holds(tmp_path):
+    pcb = in_a_workspace(tmp_path, part(), text("STRIP 12 MM"), ABC_1=TERMINAL)
+    assert [x for x in datasheets(pcb) if x] == [
+        "- J1 (ABC-1): screw terminal; stands at most 8.8 mm above the board; "
+        "works in air from -40 to 105 C; current by the air around it: 100 % at "
+        "40 C, 60.5 % at 85 C; strip the wire 5 to 6 mm, takes AWG 16 to 24, "
+        "solid wire up to 1.5 mm2, stranded wire up to 1 mm2, turn its screw "
+        "with 0.19 N m"]
+    assert datasheets(pcb, str(tmp_path / "parts")) == datasheets(pcb)
+
+
+def test_the_sheet_says_which_figure_is_not_held(tmp_path):
+    block = part().replace("x:J", "TerminalBlock:Screw_2")
+    pcb = in_a_workspace(tmp_path, block, text("STRIP 12 MM"))
+    assert [x for x in datasheets(pcb) if x] == [
+        "- no figure for how high it stands: J1",
+        "- no figure for the air it works in: J1",
+        "- no figure for how long to strip its wire: J1"]
+    # a plain connector isn't asked for a strip length, a mounting hole for nothing
+    pcb = in_a_workspace(tmp_path, part(), text("STRIP 12 MM"))
+    assert not [x for x in datasheets(pcb) if "strip" in x]
+    hole = part().replace("x:J", "MountingHole:MountingHole_3.2mm")
+    assert datasheets(in_a_workspace(tmp_path, hole, text("M3"))) == []
+
+
+def test_a_parts_list_gives_the_air_where_no_record_does(tmp_path):
+    pcb = in_a_workspace(tmp_path, part(), text("LAB"), parts={"parts": [
+        {"refs": ["J1"], "mpn": "ABC-1", "attributes": [
+            {"name": "Operating Temperature", "value": "-25℃~+85℃"}]}]})
+    assert "- J1 (ABC-1): works in air from -25 to 85 C" in datasheets(pcb)
+
+
+def test_without_a_parts_folder_the_sheet_is_silent_about_it(tmp_path):
+    assert datasheets(board(tmp_path, part(), text("5V IN"))) == []
+
+
+def test_a_changed_record_ends_the_reading(tmp_path):
+    pcb = in_a_workspace(tmp_path, part(), text("STRIP 6 MM"), ABC_1=TERMINAL)
+    at = pcb.parent / "reports/words.json"
+    at.parent.mkdir()
+    sheet, texts = check_words.sheet_of(pcb, "", tmp_path / "parts")
+    at.write_text(json.dumps(check_words.read(sheet, 1, lambda s: {
+        "texts": {"T1": {"verdict": "wrong", "why": "5 to 6 mm"}}})))
+    assert len(check_words.run(["--pcb", str(pcb)])[0]["violations"]) == 1
+    in_a_workspace(tmp_path, part(), text("STRIP 6 MM"), ABC_1=TERMINAL | {
+        "operating_temp_c": [-40, 85]})
+    out = check_words.run(["--pcb", str(pcb)])[0]
+    assert out["violations"] == [] and "part's record changed" in out["nothing_to_judge"]
 
 
 def test_an_unread_board_says_so_and_one_without_text_too(tmp_path):

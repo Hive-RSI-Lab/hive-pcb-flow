@@ -3,3 +3,5 @@
 name: check_words
 needs: []
 args: []
+optional:
+  parts: [--parts, "{parts}"]

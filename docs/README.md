@@ -1072,14 +1072,17 @@ change:
 
 The first step writes a sheet: the brief, the parts with each pin's net, the holes, the
 stack, and every text with its place and the pins nearest to it (`--sheet FILE` shows
-it). A model that gets nothing but that sheet gives each text a verdict, in
+it). From the parts' datasheet records (`parts/`, or `--parts DIR`) it adds how high
+each part stands, the air it works in, what it gives up in warm air (`derating`) and the
+wire a terminal takes (`mechanical.wire`), and it names the parts no record has that
+figure for. A model that gets nothing but that sheet gives each text a verdict, in
 `reports/words.json`. The second step asks no model. It turns the verdicts into
 warnings: `words_wrong` (a fact says otherwise), `words_harmful` (following it ruins
 something), `words_unclear` (nobody can act on it) and `words_missing` (a person must do
 or choose something at a place, and no word says so). The reading holds the sheet's
-sha256, so after a change to a text, a part, a net or the brief it no longer counts, and
-the check says that nobody has read the board. A reader can be wrong: read each finding,
-and judge it against the fact it names.
+sha256, so after a change to a text, a part, a record, a net or the brief it no longer
+counts, and the check says that nobody has read the board. A reader can be wrong: read
+each finding, and judge it against the fact it names.
 
 `check_mounting` (verify suite, #1088, #1593, #1644) asks how the board is held and
 whether it fits its case. It warns when a board big enough to need screws has no

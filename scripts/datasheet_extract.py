@@ -176,6 +176,24 @@ MECHANICAL_SCHEMA: dict = {
                 "source": _SRC,
             },
         },
+        "wire": {
+            "type": "object",
+            "description": "a terminal's wire, as its drawing asks for it: "
+                           "check_words gives it to whoever judges the "
+                           "words on the board",
+            "additionalProperties": False,
+            "properties": {
+                "strip_mm": {"type": "array", "items": _POS, "minItems": 2,
+                             "maxItems": 2, "description": "bare length, "
+                             "[least, most]"},
+                "awg": {"type": "array", "items": {"type": "integer"},
+                        "minItems": 2, "maxItems": 2,
+                        "description": "[thickest, thinnest], as [16, 24]"},
+                "solid_max_mm2": _POS, "stranded_max_mm2": _POS,
+                "torque_nm": {**_POS, "description": "the screw's"},
+                "source": _SRC,
+            },
+        },
         "posts": {
             "type": "array",
             "description": "locating posts / bosses / snap pegs that need "
@@ -232,6 +250,23 @@ DATASHEET_SCHEMA: dict = {
         "operating_temp_c": {"type": "array", "items": {"type": "number"},
                              "minItems": 2, "maxItems": 2},
         "operating_temp_source": {"type": "string"},
+        # what the part gives up in warm air, from its derating table or
+        # curve: `points` are [air in C, % of the full figure], coldest
+        # first. check_words puts it beside the board's words
+        "derating": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["what", "points"],
+            "properties": {
+                "what": {"type": "string", "minLength": 1,
+                         "description": "the figure that falls: output "
+                                        "power, hold current"},
+                "points": {"type": "array", "minItems": 2, "items": {
+                    "type": "array", "items": {"type": "number"},
+                    "minItems": 2, "maxItems": 2}},
+                "source": _SRC,
+            },
+        },
         # a fixed regulator's output, in volts: check_ratings judges its rail
         # against it. Leave it out for an adjustable part.
         "output_voltage": {"type": "number", "exclusiveMinimum": 0},
@@ -849,7 +884,10 @@ def do_pdf(args) -> tuple[dict, int]:
                  "are at (mechanical.entry.contacts_at) for check_mating. "
                  "Give any part taller than 3 mm its largest height above "
                  "the board (mechanical.height.max_mm), also for "
-                 "check_mating."),
+                 "check_mating. Give a wire terminal its strip length, wire "
+                 "sizes and torque (mechanical.wire), and a part that gives "
+                 "less in warm air its curve (derating): check_words sets "
+                 "the words on the board against them."),
     }
     if rendered is not None:
         payload["rendered"] = rendered

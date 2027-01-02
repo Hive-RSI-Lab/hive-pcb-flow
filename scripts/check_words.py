@@ -7,9 +7,12 @@ solders. So this lays every text beside the facts and a reader judges each line.
 
 Three steps, one script:
 
-  --sheet FILE   writes the sheet: the brief, the parts with each pin's net, the
-                 holes, the stack, and every text with its layer, its place and
-                 the pins nearest to it. No judgement in it.
+  --sheet FILE   writes the sheet: the brief, the parts with each pin's net, what
+                 the parts' datasheet records hold (how high a part stands, the
+                 air it works in, what it gives up in warm air, the wire a
+                 terminal takes) and for which parts nothing is held, the holes,
+                 the stack, and every text with its layer, its place and the
+                 pins nearest to it. No judgement in it.
   --read         has a fresh model read the sheet (READER_MODEL through
                  `claude -p`: no tools, no session, no settings, so it knows
                  the sheet and nothing else) and writes the verdicts to
@@ -17,8 +20,8 @@ Three steps, one script:
   (neither)      the check: turns that reading into findings. It asks no model,
                  so it is quick and gives the same answer each time.
 
-The reading holds the sheet's sha256. When a text, a net, a part or the brief
-changes, the reading no longer counts and the check says so.
+The reading holds the sheet's sha256. When a text, a net, a part, a record
+or the brief changes, the reading no longer counts and the check says so.
 
 Texts read: gr_text, gr_text_box, table cells and typed-over dimensions of the
 board on any layer, and each footprint's own text that a fab layer, a mask or
@@ -45,6 +48,8 @@ Usage:
   check_words.py --pcb B.kicad_pcb [--brief requirements.md] --sheet out.md
   check_words.py --pcb B.kicad_pcb [--brief ...] --read
   check_words.py --pcb B.kicad_pcb [--brief ...] [--out report.json]
+The records come from --parts DIR, else from the workspace's `parts` folder (the
+one verify_all takes). A board without one gets a sheet that names no record.
 Exit: 0 clean (or nothing read yet), 1 findings, 2 on a usage error.
 """
 from __future__ import annotations
@@ -63,7 +68,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 
 import checklib  # noqa: E402
+import engcalc  # noqa: E402
 import geom  # noqa: E402
+import matinglib  # noqa: E402
+import part_records  # noqa: E402
 import sexpdata  # noqa: E402
 
 SCRIPT = "check_words"
@@ -83,6 +91,7 @@ LAYER_USE = {
     "User": "drawing layer, not made; the fab may read it",
     "Cmts": "drawing layer for comments, not made; the fab may read it",
     "Edge": "the outline layer", "Margin": "drawing layer"}
+TERMINAL = re.compile(r"Terminal_?Block|Screw_?Terminal", re.I)
 LONG_LAYER = {"User.Drawings": "Dwgs.User", "User.Comments": "Cmts.User"}
 
 PROMPT = """You check the words on a circuit board before it is ordered. The sheet
@@ -313,6 +322,78 @@ def _parts(root, pads: dict, near: set) -> list[str]:
     return [r for _, r in sorted(rows, key=lambda r: [str(x).zfill(6) for x in r[0]])]
 
 
+def _range(rec: dict, row: dict) -> str:
+    """The air a part works in: its record's range, else parts.json's."""
+    ot = rec.get("operating_temp_c")
+    if isinstance(ot, list) and len(ot) == 2:
+        return f"works in air from {ot[0]:g} to {ot[1]:g} C"
+    for a in row.get("attributes") or []:
+        if isinstance(a, dict) and re.search(r"operating temp", str(a.get("name")), re.I) \
+                and (got := engcalc.parse_temp_range(a.get("value"))):
+            return (f"works {'with its chip' if got[2] else 'in air'} from "
+                    f"{got[0]:g} to {got[1]:g} C")
+    return ""
+
+
+def _wire(w: dict) -> str:
+    said = []
+    if w.get("strip_mm"):
+        said.append("strip the wire {:g} to {:g} mm".format(*w["strip_mm"]))
+    if w.get("awg"):
+        said.append("takes AWG {} to {}".format(*w["awg"]))
+    for k in ("solid", "stranded"):
+        if w.get(f"{k}_max_mm2"):
+            said.append(f"{k} wire up to {w[f'{k}_max_mm2']:g} mm2")
+    if w.get("torque_nm"):
+        said.append(f"turn its screw with {w['torque_nm']:g} N m")
+    return ", ".join(said)
+
+
+def records_of(root, parts: Path | None) -> list[str]:
+    """One line for each part number with a record, and one for what no record
+    gives. [] without a parts folder: then the sheet is silent about it."""
+    if parts is None:
+        return []
+    parts = parts.parent if parts.is_file() else parts
+    lines, rows = part_records.bom_lines(parts), {}
+    lack = {"how high it stands": [], "the air it works in": [],
+            "how long to strip its wire": []}
+    for fp in geom._kids(root, "footprint"):
+        fpid, ref = (geom._strs(fp) or [""])[0], geom.fp_field(fp, "Reference", "?")
+        props = {pv[0]: pv[1] for n in geom._kids(fp, "property")
+                 if len(pv := geom._strs(n)) >= 2}
+        row = lines.get(ref) or {}
+        f = part_records.record_file(parts, props, row)
+        if f is None and (matinglib.NO_BODY_FPID.search(fpid)
+                          or not geom._kids(fp, "pad")):
+            continue
+        rec = checklib.load_json(f, f"record {f.name}") if f else {}
+        mech = rec.get("mechanical") or {}
+        high = matinglib.height_said(fpid, mech, row)
+        air, wire = _range(rec, row), _wire(mech.get("wire") or {})
+        fall = rec.get("derating") or {}
+        said = [x for x in (
+            str(rec.get("description") or "").strip(),
+            f"stands at most {high:g} mm above the board" if high else "", air,
+            f"{fall['what']} by the air around it: " + ", ".join(
+                f"{p:g} % at {c:g} C" for c, p in fall["points"]) if fall else "",
+            wire) if x]
+        if not high:
+            lack["how high it stands"].append(ref)
+        if not air:
+            lack["the air it works in"].append(ref)
+        if TERMINAL.search(fpid) and "strip" not in wire:
+            lack["how long to strip its wire"].append(ref)
+        if said:
+            mpn = str(rec.get("mpn") or row.get("mpn") or "").strip()
+            rows.setdefault((mpn, "; ".join(said)), []).append(ref)
+    got = sorted((sorted(refs, key=_natural), mpn, said) for (mpn, said), refs in rows.items())
+    return [f"- {', '.join(refs)}{f' ({mpn})' if mpn else ''}: {said}"
+            for refs, mpn, said in got] + [
+        f"- no figure for {what}: {', '.join(sorted(refs, key=_natural))}"
+        for what, refs in lack.items() if refs]
+
+
 def _holes(bg) -> list[str]:
     vias, pins, bare = defaultdict(int), defaultdict(set), defaultdict(set)
     for v in bg.vias_of():
@@ -381,7 +462,7 @@ def _stack(root, bg) -> list[str]:
     return out
 
 
-def sheet_of(pcb: Path, brief: str) -> tuple[str, list[dict]]:
+def sheet_of(pcb: Path, brief: str, parts: Path | None = None) -> tuple[str, list[dict]]:
     """(the sheet, the texts in the order T1, T2, ...)."""
     root = sexpdata.loads(pcb.read_text(encoding="utf-8"))
     bg = geom.load_board(pcb)
@@ -410,12 +491,15 @@ def sheet_of(pcb: Path, brief: str) -> tuple[str, list[dict]]:
     brief = brief.strip()
     if len(brief) > BRIEF_MAX:
         brief = brief[:BRIEF_MAX] + "\n[the brief goes on; the rest isn't on this sheet]"
+    held = records_of(root, parts)
     text = "\n".join([
         "## The brief", brief or "(no brief was given)", "",
         "## The board", *_stack(root, bg), "",
         "## Holes (each size is the finished hole, after plating; "
         "the drill file gives the fab these sizes)", *_holes(bg), "",
         "## Parts", *_parts(root, pads, near), "",
+        *(["## What the datasheets of these parts say (the part that is bought, by its number)",
+           *held, ""] if held else []),
         f"## The {len(texts)} texts", *lines, ""])
     return text, texts
 
@@ -503,6 +587,12 @@ def _brief_of(pcb: Path, given: str | None) -> Path | None:
     return None
 
 
+def _parts_of(pcb: Path, given: str | None) -> Path | None:
+    """The records: --parts, else the folder verify_all takes."""
+    d = Path(given) if given else pcb.resolve().parent.parent / "parts"
+    return d if given or d.is_dir() else None
+
+
 def run(argv=None):
     ap = argparse.ArgumentParser(
         description="Every text on the board, read against what the board is.")
@@ -510,6 +600,8 @@ def run(argv=None):
     ap.add_argument("--out", help="write JSON report here instead of stdout")
     ap.add_argument("--brief", help="the board's brief (default: requirements.md "
                     "beside the board or one folder up)")
+    ap.add_argument("--parts", help="folder of the parts' datasheet records "
+                    "(default: `parts` one folder up, as verify_all has it)")
     ap.add_argument("--reading", help="the reading (default: reports/words.json "
                     "beside the board, or one folder up)")
     ap.add_argument("--sheet", help="write the sheet here and stop")
@@ -519,7 +611,8 @@ def run(argv=None):
 
     pcb = Path(args.pcb)
     brief = _brief_of(pcb, args.brief)
-    sheet, texts = sheet_of(pcb, brief.read_text(encoding="utf-8") if brief else "")
+    sheet, texts = sheet_of(pcb, brief.read_text(encoding="utf-8") if brief else "",
+                            _parts_of(pcb, args.parts))
     facts = {"texts": len(texts), "brief": str(brief) if brief else None,
              "sheet_sha256": key_of(sheet)}
     if args.sheet:
@@ -545,7 +638,7 @@ def run(argv=None):
     reading = checklib.load_json(at, "the reading")
     if reading.get("sheet") != facts["sheet_sha256"]:
         return checklib.report(SCRIPT, args.pcb, [], nothing_to_judge=
-                               f"the board or its brief changed after {at.name} was "
+                               f"the board, its brief or a part's record changed after {at.name} was "
                                f"made, so its verdicts don't count: {how}", **facts), args.out
     bad = problems(reading, len(texts))
     if bad:
