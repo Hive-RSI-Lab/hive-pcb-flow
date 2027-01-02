@@ -599,14 +599,26 @@ def test_an_internal_loop_counts_only_with_its_pin_at_ground(tmp_path, comp):
             f"{comp or 'no net'}") in a
 
 
+def _pm(r):
+    """What the report says in place of a verdict on the phase margin."""
+    b = next(b for b in sim_blocks.regulator_spec(r)["bounds"]
+             if b["measure"] == "loop_pm_deg")
+    assert b["report"] == b["no_pass"]
+    return b["no_pass"]
+
+
 def test_the_boards_feed_forward_capacitor_joins_the_datasheets_loop(tmp_path):
     ff = [("C8", "100pF", "C_0402", {"1": ("+5V", ""), "2": ("/FB", "")})]
     r, a = _own_loop(tmp_path, "AP63200WU-7", more=ff)
     assert r["p"]["cff"] == pytest.approx(100e-12)
     assert "U1 cff from C8, 100 pF from +5V to /FB" in a
+    # and its report doesn't pass or fail the loop, whatever the margin
+    assert "none of four measured buck loops with one came inside" in _pm(r)
+    assert "one the chip's data sheet draws" in _pm(r)
     # a network the bench designs does not allow for one
     r, a = _own_loop(tmp_path, "TPS54302", more=ff)
     assert "cff" not in r["p"] and "cff" not in a
+    assert "feed-forward" not in _pm(r)
 
 
 def test_a_ramp_too_small_for_the_inductor_is_said(tmp_path):

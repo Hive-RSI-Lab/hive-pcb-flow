@@ -124,10 +124,14 @@ RAMP_A = {
     "TPS54319": (11, "TPS54319"),
     "TPS54388": (8.56, "TPS54388-Q1"),
     "TPS54418": (5, "TPS54418"),
+    "TPS54478": (9, "TPS54478"),
+    "TPS54519": (9, "TPS54519"),
     "TPS54618": (8.56, "TPS54618"),
     "TPS54620": (9, "TPS54623"),
     "TPS54622": (9, "TPS54623"),
     "TPS54623": (9, "TPS54623"),
+    "TPS54678": (9.08, "TPS54678"),
+    "TPS54821": (8, "TPS54821"),
     "TPS57114": (8.56, "TPS54388-Q1"),
 }
 # An error amp whose data sheet prints its unity gain bandwidth: (gm in S, the
@@ -155,6 +159,11 @@ _OWN_LOOP = ("the bench designed this compensation (rc and cc not given), so "
 _SHEET_LOOP = ("the loop is the one the chip's data sheet draws, and no "
                "measured loop has checked that it can be read this way: "
                "measure the loop")
+# MEASURED.md, "A buck with a feed-forward capacitor"
+_CFF_LOOP = ("the loop has a feed-forward capacitor and is not to be relied "
+             "on: none of four measured buck loops with one came inside (the "
+             "real margin was 4 to 23 deg higher than the model's, the crossover "
+             "between 37 % lower and 3 % higher). Measure the loop")
 _OWN_STEP = ("the bench designed this compensation (rc and cc not given): on "
              "seven measured bucks run this way the real step was worse than "
              "the model's on 10 of 16 numbers, up to 2.6 times it. Measure "
@@ -824,6 +833,9 @@ def bench(p: dict) -> dict:
             b["report"] = b["no_pass"] = (
                 f"the ESR of {p['esr_unknown']} is not known ({esr:.3g} ohm "
                 "stands in): give the data sheet's")
+        if top == "buck" and "cff" in params and b["measure"] == "loop_pm_deg":
+            b["report"] = b["no_pass"] = "; ".join(
+                s for s in (_CFF_LOOP, b.get("no_pass")) if s)
     if p.get("isat") and not no_clock:
         bounds.append({"measure": "il_pk", "max": p["isat"],
                        "why": "inductor peak under its saturation current"

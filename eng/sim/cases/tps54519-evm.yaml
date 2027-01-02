@@ -68,20 +68,21 @@ rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
-    err: 1.4389
+    err: 0.4153
     blind: 1.778e+05
     defn: >-
       0 dB crossover frequency of the measured loop gain at 5 V in, 5 A, Hz
     meas: 72900
     read: 1000
     cause: >-
-      Not found. The board reads like one without C11, the 220 pF feed-forward
-      capacitor its schematic and parts list both fit: left out, the block
-      gives 80 kHz, 61 deg, 16.9 dB and a dip of 63 mV, all inside.
+      In part the slope ramp: the block assumed 2.3 A a cycle and had 178 kHz.
+      With the 9 A in TI's average model, which it takes now, 103. The measured
+      curve fits 16 to 23 A (MEASURED.md, "A buck with a feed-forward
+      capacitor"). Where the rest comes from is not found.
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
-    err: -0.061643
+    err: -4.2965
     blind: 54.038
     defn: >-
       phase margin at that crossover, degrees
@@ -90,21 +91,20 @@ rows:
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
-    err: -9.8824
+    err: -4.0399
     blind: 10.418
     defn: >-
       gain margin where the phase margin reaches zero, dB
     meas: 20.3
     read: 0.5
     cause: >-
-      Not found. The board reads like one without C11, the 220 pF feed-forward
-      capacitor its schematic and parts list both fit: left out, the block
-      gives 80 kHz, 61 deg, 16.9 dB and a dip of 63 mV, all inside.
+      The slope ramp: the block assumed 2.3 A a cycle and had 10.4 dB. With the
+      9 A in TI's average model it is 4.04 dB low, where 4 is allowed.
   - key: dip
     kind: step_dv
     with: {iout: 3.75, i_lo: 1.25, slew: 500.0e3}
     metric: step_dip
-    err: -0.18529
+    err: -0.037643
     blind: 0.045624
     scale: 1.803
     defn: >-
@@ -116,7 +116,7 @@ rows:
     kind: step_dv
     with: {iout: 3.75, i_lo: 1.25, slew: 500.0e3}
     metric: step_ovs
-    err: -0.15509
+    err: -0.0020556
     blind: 0.045625
     scale: 1.803
     defn: >-
@@ -127,7 +127,7 @@ rows:
   - key: t_ss
     kind: t_start
     metric: t_start
-    err: -0.13332
+    err: -0.13292
     blind: 0.0022534
     defn: >-
       start-up: from the output starting to rise to 90 % of its final value, s
