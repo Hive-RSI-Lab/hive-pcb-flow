@@ -31,24 +31,28 @@ notes:
   - >-
     The clamp voltage is not scored: the note and the data sheet say it in
     words.
+  - >-
+    The current traces were read by a second agent that was not told the predictions.
 rows:
   - key: i_plus
     kind: i_surge
     with: {surge: {kv: 0.5, z: 84}}
     metric: surge_d1_ipk
+    err: 0.015564
     blind: 11.07
     scale: 2
-    meas: null
-    read: null
     defn: >-
       +500 V: the highest total surge current of both lines, A
+    meas: 10.9
+    read: "+-0.3. The label says 11 A"
   - key: i_minus
     kind: i_surge
     with: {surge: {kv: 0.5, z: 84}}
     metric: surge_d1_ipk
+    err: 0.015564
     blind: 11.07
     scale: 2
-    meas: null
-    read: null
     defn: >-
       -500 V: the highest total surge current of both lines, as a size, A
+    meas: 10.9
+    read: "+-0.3. The label says 11 A"

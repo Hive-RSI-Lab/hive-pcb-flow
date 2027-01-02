@@ -22,6 +22,8 @@ notes:
     Each measurement has two rows: the capacitor held at c, and (`_c_nom`) shrinking from its nominal value as the voltage rises. Both were predicted before the plots were opened.
   - >-
     The current rows were added on 2027-01-02, predicted before the current traces were read, with the circuit left as it was when the voltage was predicted, although the voltage rows have since shown where it is off.
+  - >-
+    The current traces were read by a second agent that was not told the predictions.
 rows:
   - key: v_ceramic
     kind: v_plug
@@ -48,17 +50,19 @@ rows:
     kind: i_plug
     with: {c_nom: 2.2e-6}
     metric: i_peak_a
+    err: 0.21645
     blind: 24.816
-    meas: null
-    read: null
     defn: >-
       Fig 6a, 2.2 uF alone: the first and highest peak of the input current, A
+    meas: 20.4
+    read: "+-0.6. The sheet's text says 20 A"
   - key: i_series_r
     kind: i_plug
     with: {r: 1.308, c_nom: 2.2e-6}
     metric: i_peak_a
+    err: 0.22687
     blind: 13.127
-    meas: null
-    read: null
     defn: >-
       Fig 6c, 1 ohm in series with the input: the highest input current, A
+    meas: 10.7
+    read: "+-0.6. The voltage steps only 21.9 V in this picture, not 24; the current scale is printed beside Fig 6a alone"

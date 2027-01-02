@@ -1,12 +1,12 @@
 # How far the simulator is from a real circuit
 
-Ninety-four circuits that TI, Renesas, Nexperia, Diodes, Silergy, onsemi, Linear Technology, Analog Devices, Richtek and Pololu measured and published, predicted by
+Ninety-seven circuits that TI, Renesas, Nexperia, Diodes, Silergy, onsemi, Linear Technology, Analog Devices, Richtek, Microchip, Bourns and Pololu measured and published, predicted by
 this engine from the schematic alone. (Three more cases have no plot that counts: the guides of the
 TPS54623 and the TPS54318 print another chip's, and the AP63203's doesn't fit its own caption.)
 We have not measured any of them ourselves.
 The allowed errors (`cases/allowed.yaml`) were committed first, then the
 predictions, and only then did someone who had not seen them read the plots.
-(On the AP63356, the five small LDOs, the last four bucks, the last boost and the first four plug-in papers one agent did both, in separate commits. For the TPS7H1111 and TPS7H1121, the six fast load steps, the last three LDOs and the last five plug-in papers a second agent did the reading; on the papers it read the plots first and kept the peaks sealed. Fourteen of the 32 plug-in rows aren't blind at all: their value was in the document's text or known. They are marked `seen`, and the blind count leaves them out.)
+(On the AP63356, the five small LDOs, the last four bucks, the last boost and the first four plug-in papers one agent did both, in separate commits. For the TPS7H1111 and TPS7H1121, the six fast load steps, the last three LDOs and the last five plug-in papers a second agent did the reading; on the papers it read the plots first and kept the peaks sealed. Fourteen of the 32 plug-in voltage rows aren't blind at all: their value was in the document's text or known. They are marked `seen`, and the blind count leaves them out. The plug-in currents, the surge current and the last five of the eight rail gaps were predicted in a commit of their own, and then a second agent that was not told the predictions read the plots.)
 The engine was then fixed where it was wrong, so read the two error columns
 differently: "blind" is what it did on circuits it had never seen, "now" is
 after the fixes. Cases marked hold were not used to make a fix, but some of them
@@ -23,7 +23,7 @@ whether the output capacitors' inductance goes into a load step ("The needle on 
 ## How much margin to keep
 
 A report lists a pass with less room than this under `thin`, and `prelayout.py` shows it as a note:
-a surge clamp, a plug-in peak, the inrush through a switch or into a buck, output ripple (on a rail
+a surge clamp, a plug-in peak, a FET's plug-in current, the inrush through a switch or into a buck, output ripple (on a rail
 whose constraints state `ripple_pct`), a buck's and a boost's load step, and a buck's phase margin.
 
 | Number | What to expect | Margin to keep |
@@ -43,7 +43,9 @@ whose constraints state `ripple_pct`), a buck's and a boost's load step, and a b
 | A buck's own input current while it soft-starts, its load included | two small TI bucks, 0.13 and 0.17 A, both predicted blind: 9 and 22 % too low. The part above the settled current, which charges the output capacitors, was 1.2 and 1.6 times the block's (see the inrush section) | 40 %, and enter the shortest soft start the sheet allows, since a faster ramp takes more current. Not checked above 0.2 A, or on a chip that starts at its current limit instead of along a ramp. A boost is the next row |
 | A boost's own input current while it soft-starts, its load included | three TI boosts, 1.7 to 5.4 A, all predicted blind: right on one (0.5 %), 85 % too high on one whose figure doesn't fit its own caption, and 66 % too low on one that first charges its output up to the input (see the inrush section) | not to be relied on: one of three was 2.9 times the prediction. It was a chip that cuts its output off, and its first charge-up was 2.7 times the peak of the ramp. Use the sheet's start-up plot and measure. A report never passes this current |
 | Peak voltage when a live supply is plugged onto a ceramic (`hotplug`) | sixteen measurements from nine papers. With the capacitor held at its DC-bias value the real peak was 0.79 to 1.8 times the sum, and above twice the supply on five. With `c_nom` as well, so that the capacitor shrinks as it rings, it was 0.57 to 1.32 times: the sum is too high on ten, and the real peak at most 32 % above it (see the plug-in section) | give `c_nom`, and keep the pin's or capacitor's limit 35 % over the peak. Without `c_nom` the peak is not to be relied on: the real one was higher on 9 of 16. A fail with `c_nom` may be a false one, most of all with a small resistance entered: look at the real board with a scope before adding parts for it |
-| Sequencer gap | within 14 %, but it leaves out a converter's own turn-on delay when the spec doesn't give it (60 % short on one gap) | 25 %, and enter each converter's delay (`en.delay`; the report warns when it is left out) |
+| Highest current in the cable when a live supply is plugged onto a ceramic (`hotplug`'s `i_peak_a`, with `c_nom`) | thirteen currents from five papers, 7 to 63 A, all predicted blind. Most are too high: the real one was 0.60 to 0.98 times the sum on ten, and 0.29 times on an eleventh. On two it was higher, by 4 and 24 % (see "The current in the cable") | 5 %. One of the thirteen was beyond that. A report notes a FET whose pulsed rating (IDM) is less than 5 % over its plug-in current under `thin` |
+| A clamp's highest current in a surge | 2 % too high, twice. Both are one Bourns part at one test voltage | not to be relied on with two values. Pick a clamp rated for the generator's short-circuit current, its test voltage over its source resistance: a report passes only that, and otherwise gives the number without a verdict |
+| Sequencer gap | eight gaps on three boards. Four were within 25 %, one 60 % short because its converter's own turn-on delay wasn't in the spec, and the three of the ISL6123 were all wrong: 12 ms where the two rails rise together, 15 where it was 75, and 58 where it was 37. Its data sheet lists other delay capacitors than its picture was taken with (see "Gaps between rails") | not to be relied on. Let each rail's power good enable the next: a report passes only that order, and otherwise gives the gap without a verdict. Measure a gap that must have a length |
 | Filter and op-amp gain | within 0.1 dB | 0.3 dB |
 | Filter corner | within 10 % | 10 % plus the parts' tolerance |
 | Op-amp noise, 0.1 to 10 Hz | 8 % low with the sheet's 1/f figure (`en_lf_pp`), 69 % low without it | 20 %, and enter the figure |
@@ -88,6 +90,9 @@ is the largest share of boards that fits the count (95 % sure).
 | inrush through an eFuse or load switch | 40 % | 0 of 5 | 39 % | 0 of 5 | 0 of 5 | 45 % | holds |
 | a buck's input current while it starts | 40 % | 0 of 2 | 28 % | 0 of 2 | 0 of 2 | 78 % | holds |
 | a boost's input current while it starts | none | 2 of 3 | 194 % | 2 of 3 | 2 of 3 | 98 % | not to be relied on: use the start-up plot in the data sheet and measure |
+| highest current in the cable at plug-in, the capacitor given `c_nom` | 5 % | 1 of 13 | 24 % | 1 of 13 | 1 of 5 | 66 % | holds |
+| a clamp's highest current in a surge | none | 0 of 2 | -2 % | 0 of 2 | 0 of 1 | 95 % | not to be relied on: pick a clamp rated for the generator's short-circuit current, the test voltage over its source resistance |
+| gap between two rails at start-up | none | 4 of 8 | 126 % | 4 of 8 | 2 of 3 | 98 % | not to be relied on: let each rail's power good enable the next, and measure a gap that must have a length |
 <!-- /margins -->
 
 Three kinds were over 1 in 10 when this was first counted. The voltage 30 ns into a strike went from
@@ -1133,6 +1138,34 @@ On our boards on that day, all from the 2 uH cable:
 No finding appeared or went away, and no peak moved. The 432 V on PCB-0007-A's tank is not one of these: its
 capacitors there are 1 kV C0G, and none on that board passes its rating.
 
+### The current in the cable
+
+A switch, diode, fuse or connector in the input line carries the ring's current, and five of these
+papers show it. With `c_nom` the calc gives the highest one (`i_peak_a`):
+
+| Measurement | Highest current | Predicted |
+|---|---|---|
+| LT1936, 4.7 uF, 24 V in | 28.2 A | 32.1 |
+| LT1936, the same with 0.7 ohm | 16.5 A | 17.7 |
+| LT3470, 2.2 uF, 24 V in | 20.4 A | 24.8 |
+| LT3470, the same with 1 ohm | 10.7 A | 13.1 |
+| LT3493, 2.2 uF, 24 V in | 17.2 A | 24.8 |
+| LT3493, the same with 1 ohm | 11.1 A | 13.1 |
+| 0J16, 10 uF, 12 V in | 14.6 A | 24.4 |
+| 0J16, the same behind a MOSFET | 7.0 A | 24.0 |
+| AN048, two 10 uF, 12 V in | 35.5 A | 39.5 |
+| AN048, 12 AWG lab cable | 36.4 A | 34.8 |
+| AN048, 18 AWG twin cable | 46.0 A | 37.1 |
+| AN048, 18 AWG coax | 63.2 A | 64.7 |
+| AN048, with a 100 uF electrolytic | 42.2 A | 53.3 |
+
+Twelve of the thirteen are at most 5 % over the sum, so a limit 5 % above it held on all but one: AN048's 18 AWG twin cable,
+where the scope shows 46 A and the sum gives 37. Much too high is common. 0J16's capacitor
+shrinks further than the generic curve says, and a smaller one draws less. Behind its MOSFET the real
+current was 7 A and not 24. The run closes the switch at once, and a MOSFET that turns on over
+microseconds holds the current down. The paper doesn't say how fast this one turns on, so that cause is
+a guess.
+
 ### How fast the ring dies
 
 The decay from swing to swing gives the loss without knowing the inductance. This table
@@ -1187,6 +1220,24 @@ it takes the peak from 24 and 1 % too low to 33 and 25 % too low, and a stress c
 pass a part on that. Use it by hand, as a second look at a fail: run the calc again with
 `r` = 0.2 x sqrt(L / C). If the part fails there too, believe it. If it passes
 only there, measure the board.
+
+## Gaps between rails
+
+The sequencer block's gap runs from 90 % of the first rail to 10 % of the next. On the MIC68200's board
+two gaps were 19 and 23 % too long. On the ISL6123's all three were far off:
+
+| ISL6123, Fig 9 | Read | Predicted, Table 2's capacitors | With Fig 17's, tried afterwards |
+|---|---|---|---|
+| 5 V to 3.3 V | -3.3 ms (they rise together) | 12.5 ms | -0.5 ms |
+| 3.3 V to 2.5 V | 75.3 ms | 14.9 ms | 73.5 ms |
+| 2.5 V to 1.5 V | 36.8 ms | 57.8 ms | 39.1 ms |
+
+The sheet contradicts itself. Its parts list has 0.01, 0.022 and 0.068 uF, its schematic 0.01, 0.01,
+0.068 and 0.1 uF. The picture fits the schematic. The
+prediction was made from the list, so it counts as it stands.
+
+A gap set by a capacitor or a delay from a sheet is therefore reported, not passed. A rail whose enable is the
+rail before's power good (`en: {node: "PG:a"}`) still passes: there the chip keeps the order.
 
 ## Over temperature
 
@@ -1990,7 +2041,7 @@ change `blind` or widen `allowed.yaml`. The plots were read by eye; each
 number's reading error is in its case file, with the link to the source.
 
 <!-- table -->
-197 of 389 numbers are inside their allowed error now; 164 of the 374 predicted blind were then.
+211 of 409 numbers are inside their allowed error now; 178 of the 394 predicted blind were then.
 
 | case | number | measured | blind | error | now | error | allowed | |
 |---|---|---|---|---|---|---|---|---|
@@ -2002,6 +2053,8 @@ number's reading error is in its case file, with the link to the source.
 | ap63356-ds | ovs | 0.165 | 0.1094 | -34 % | 0.1798 | +9 % | ±30 % | ok |
 | ap63356-ds | ripple | 0.0125 | 0.007647 | -39 % | 0.007647 | -39 % | ±30 % | MISS |
 | ap63356-ds | t_ss | 0.00345 | 0.003602 | +4 % | 0.003619 | +5 % | ±25 % | ok |
+| cdsot23-can-surge | i_plus | 10.9 | 11.07 | +2 % | 11.07 | +2 % | ±15 % | ok |
+| cdsot23-can-surge | i_minus | 10.9 | 11.07 | +2 % | 11.07 | +2 % | ±15 % | ok |
 | esd1lin24-esd | v_peak | 164.5 | 111.5 | -32 % | 182.5 | +11 % | ±40 % | ok |
 | esd1lin24-esd | v_30ns | 33 | 35.13 | +6 % | 34.77 | +5 % | ±15 % | ok |
 | esd321-esd | v_peak | 50.1 | 66.33 | +32 % | 44.75 | -11 % | ±40 % | ok |
@@ -2012,6 +2065,9 @@ number's reading error is in its case file, with the link to the source.
 | esd5z5-esd | v_30ns | 16.9 | 22.27 | +32 % | 22.3 | +32 % | ±15 % | MISS |
 | esdm3551-esd | v_peak | 34.8 | 30.75 | -12 % | 29.48 | -15 % | ±40 % | ok |
 | esdm3551-esd | v_30ns | 8.5 | 7.153 | -16 % | 7.31 | -14 % | ±15 % | ok |
+| isl6123-seq | gap_5_3v3 | -0.0033 | 0.01253 | +480 % | 0.01253 | +480 % | ±25 % | MISS |
+| isl6123-seq | gap_3v3_2v5 | 0.0753 | 0.01495 | -80 % | 0.01495 | -80 % | ±25 % | MISS |
+| isl6123-seq | gap_2v5_1v5 | 0.0368 | 0.0578 | +57 % | 0.0578 | +57 % | ±25 % | MISS |
 | isl75051a-evm | dip_220u | 0.067 | 0.005647 | -92 % | 0.02866 | -57 % | ±30 % | MISS |
 | isl75051a-evm | ovs_220u | 0.045 | 0.00565 | -87 % | 0.02653 | -41 % | ±30 % | MISS |
 | isl75051a-evm | dip_47u | 0.087 | 0.02558 | -71 % | 0.06594 | -24 % | ±30 % | ok |
@@ -2056,6 +2112,8 @@ number's reading error is in its case file, with the link to the source.
 | ltc3307a-ds | ovs | 0.054 | 0.04417 | -18 % | 0.04417 | -18 % | ±30 % | ok |
 | ltc3308a-ds | dip | 0.0516 | 0.04048 | -22 % | 0.04048 | -22 % | ±30 % | ok |
 | ltc3308a-ds | ovs | 0.0556 | 0.04056 | -27 % | 0.04056 | -27 % | ±30 % | ok |
+| mic68200-seq | gap_1n | 0.00095 | 0.001134 | +19 % | 0.001134 | +19 % | ±25 % | ok |
+| mic68200-seq | gap_2n | 0.00184 | 0.00226 | +23 % | 0.00226 | +23 % | ±25 % | ok |
 | opa172-electret | g_1k | -4.49 | -4.432 | +0.1 | -4.432 | +0.1 | ±0.3 | ok |
 | opa172-electret | g_20 | -4.94 | -4.812 | +0.1 | -4.812 | +0.1 | ±0.3 | ok |
 | opa172-electret | g_20k | -4.6 | -4.48 | +0.1 | -4.48 | +0.1 | ±0.3 | ok |
@@ -2068,12 +2126,19 @@ number's reading error is in its case file, with the link to the source.
 | pesd5v0s1ua-esd | v_30ns | 6.6 | 10.71 | +62 % | 10.4 | +58 % | ±15 % | MISS |
 | plug-0j16 | v_peak | 39.6 | 22.09 | -44 % | 22.09 | -44 % | ±10 % | MISS |
 | plug-0j16 | v_peak_c_nom | 39.6 | 30.01 | -24 % | 30.01 | -24 % | ±10 % | MISS |
+| plug-0j16 | i_peak | 14.6 | 24.36 | +67 % | 24.36 | +67 % | ±30 % | MISS |
+| plug-0j16 | i_mosfet_switch | 7 | 24 | +243 % | 24 | +243 % | ±30 % | MISS |
 | plug-adi-aftermarket | v_1u | 40 | 44.94 | +12 % | 44.94 | +12 % | ±10 % | MISS |
 | plug-adi-aftermarket | v_1u_c_nom | 40 | 49.74 | +24 % | 49.74 | +24 % | ±10 % | MISS |
 | plug-adi-aftermarket | v_10u | 32.1 | 40.79 | +27 % | 40.79 | +27 % | ±10 % | MISS |
 | plug-adi-aftermarket | v_10u_c_nom | 32.1 | 52.87 | +65 % | 52.87 | +65 % | ±10 % | MISS |
 | plug-an048 | v_peak | 29.2 | 23.44 | -20 % | 23.44 | -20 % | ±10 % | MISS |
 | plug-an048 | v_peak_c_nom | 29.2 | 43.51 | +49 % | 43.51 | +49 % | ±10 % | MISS |
+| plug-an048 | i_peak | 35.5 | 39.45 | +11 % | 39.45 | +11 % | ±30 % | ok |
+| plug-an048 | i_lab_cable | 36.4 | 34.77 | -4 % | 34.77 | -4 % | ±30 % | ok |
+| plug-an048 | i_twin | 46 | 37.08 | -19 % | 37.08 | -19 % | ±30 % | ok |
+| plug-an048 | i_coax | 63.2 | 64.68 | +2 % | 64.68 | +2 % | ±30 % | ok |
+| plug-an048 | i_bulk | 42.2 | 53.27 | +26 % | 53.27 | +26 % | ±30 % | ok |
 | plug-an88 | v_10u_1uh | 57.2 |  | no value | 39.98 | -30 % | ±10 % | MISS |
 | plug-an88 | v_10u_1uh_c_nom | 57.2 |  | no value | 47.51 | -17 % | ±10 % | MISS |
 | plug-an88 | v_22u_1uh | 41 |  | no value | 38.36 | -6 % | ±10 % | ok |
@@ -2090,10 +2155,16 @@ number's reading error is in its case file, with the link to the source.
 | plug-lt1936 | v_ceramic_c_nom | 50 |  | no value | 41.28 | -17 % | ±10 % | MISS |
 | plug-lt1936 | v_series_r | 27.2 | 24.61 | -10 % | 24.61 | -10 % | ±10 % | ok |
 | plug-lt1936 | v_series_r_c_nom | 27.2 | 24.37 | -10 % | 24.37 | -10 % | ±10 % | MISS |
+| plug-lt1936 | i_ceramic | 28.2 | 32.11 | +14 % | 32.11 | +14 % | ±30 % | ok |
+| plug-lt1936 | i_series_r | 16.5 | 17.72 | +7 % | 17.72 | +7 % | ±30 % | ok |
 | plug-lt3470 | v_ceramic | 36.2 | 37.36 | +3 % | 37.36 | +3 % | ±10 % | ok |
 | plug-lt3470 | v_ceramic_c_nom | 36.2 | 41.59 | +15 % | 41.59 | +15 % | ±10 % | MISS |
+| plug-lt3470 | i_ceramic | 20.4 | 24.82 | +22 % | 24.82 | +22 % | ±30 % | ok |
+| plug-lt3470 | i_series_r | 10.7 | 13.13 | +23 % | 13.13 | +23 % | ±30 % | ok |
 | plug-lt3493 | v_ceramic | 46.1 | 37.36 | -19 % | 37.36 | -19 % | ±10 % | MISS |
 | plug-lt3493 | v_ceramic_c_nom | 46.1 | 41.59 | -10 % | 41.59 | -10 % | ±10 % | ok |
+| plug-lt3493 | i_ceramic | 17.2 | 24.82 | +44 % | 24.82 | +44 % | ±30 % | MISS |
+| plug-lt3493 | i_series_r | 11.1 | 13.13 | +18 % | 13.13 | +18 % | ±30 % | ok |
 | plug-slly019 | v_50v_part | 56.31 |  | no value | 35.3 | -37 % | ±10 % | MISS |
 | plug-slly019 | v_50v_part_c_nom | 56.31 |  | no value | 55.53 | -1 % | ±10 % | ok |
 | plug-slly019 | v_better_part | 32.67 | 35.08 | +7 % | 35.08 | +7 % | ±10 % | ok |
@@ -2389,6 +2460,8 @@ number's reading error is in its case file, with the link to the source.
 | corner | 4 | 6 % | -9 % | 6 % | -9 % |
 | gain | 5 | 0.1 dB | +0.1 dB | 0.1 dB | +0.1 dB |
 | i_inrush | 10 | 9 % | +85 % | 9 % | +85 % |
+| i_plug | 13 | 19 % | +243 % | 19 % | +243 % |
+| i_surge | 2 | 2 % | +2 % | 2 % | +2 % |
 | loop_fc | 31 | 40 % | +683 % | 18 % | +683 % |
 | loop_gm | 25 | 2.8 dB | -9.9 dB | 2.6 dB | +11.8 dB |
 | loop_pm | 31 | 13.0 deg | -47.4 deg | 6.6 deg | -49.2 deg |
@@ -2396,7 +2469,7 @@ number's reading error is in its case file, with the link to the source.
 | peaking | 1 | 0.1 dB | -0.1 dB | 0.1 dB | -0.1 dB |
 | ripple | 26 | 34 % | -83 % | 31 % | -79 % |
 | step_dv | 161 | 70 % | +1430 % | 57 % | +1419 % |
-| t_gap | 3 | 14 % | -60 % | 14 % | -60 % |
+| t_gap | 8 | 40 % | +480 % | 40 % | +480 % |
 | t_start | 30 | 11 % | -77 % | 11 % | -77 % |
 | v_clamp | 20 | 10 % | +105 % | 8 % | +58 % |
 | v_esd_peak | 8 | 39 % | -61 % | 20 % | -80 % |
@@ -2413,6 +2486,9 @@ number's reading error is in its case file, with the link to the source.
 - **esd5z5-esd** v_peak: Not known. The block's spike is its 1 nH loop times the current's rise, and 0.28 nH would give the plot's. But the scope took a sample every 0.8 ns, about as long as the spike's edge, so the real peak can be higher than the one drawn.
 - **esd5z5-esd** v_30ns: Most likely the clamp pair. The sheet's typical voltage stops at 5 A, for an 8/20 us pulse, and the block carries that line on to the 16 A of a strike at 30 ns, where the part has less resistance: the plot fits about 0.6 ohm where the pair gives 1.0. Not proven, as the sheet has no curve at 16 A.
 - **esdm3551-esd** v_30ns: The part snaps back and the block had no resistance for it. The pulse curve gives 7.3 V, still 14 % low. At 40 ns the plot is at 8.0 V.
+- **isl6123-seq** gap_5_3v3: The delay capacitors. Table 2, which the prediction used, is not what the picture shows. With the 0.01, 0.01, 0.068 and 0.1 uF that Fig 17 draws the block gives -0.5 ms, tried after the reading.
+- **isl6123-seq** gap_3v3_2v5: The delay capacitors. Table 2, which the prediction used, is not what the picture shows. With the 0.01, 0.01, 0.068 and 0.1 uF that Fig 17 draws the block gives 73.5 ms, tried after the reading.
+- **isl6123-seq** gap_2v5_1v5: The delay capacitors. Table 2, which the prediction used, is not what the picture shows. With the 0.01, 0.01, 0.068 and 0.1 uF that Fig 17 draws the block gives 39.1 ms, tried after the reading.
 - **isl75051a-evm** dip_220u, ovs_220u, dip_47u, ovs_47u: Model: with a tantalum output capacitor the LDO's loop gain went flat above the capacitor's ESR zero and never crossed one at ugf, so the loop hid most of the ESR's own drop. The amp's pole now sits on that zero. Input: the loop speed was 300 kHz and is now the data sheet's 186 kHz. What remains is the load's edge, which the guide does not state: the block takes 1 A/us, and with 10 A/us it gives 0.064, 0.063, 0.094 and 0.092 V.
 - **isl75052-evm** dip_10v, ovs_10v, dip_4v, ovs_4v: Model: with a tantalum output capacitor the LDO's loop gain went flat above the capacitor's ESR zero and never crossed one at ugf, so the loop hid most of the ESR's own drop. The amp's pole now sits on that zero. Input: the loop speed was 300 kHz and is now the data sheet's, 102 kHz at 10 V out and 195 kHz at 2.5 V. What remains may be the load's edge, which the guide does not state: 10 A/us in place of 1 brings the 10 V rows to 0.039 and 0.038 V but the 4 V rows to 0.040 V, twice the plot, so no one edge fits both. The sheet's speed took dip_4v from 10 % under to 22 % over; it stays, because the rule takes the sheet's speed for every row.
 - **isl75055-evm** dip: Not explained. The step takes 7 us to rise (0.33 A/us), slower than the 1 A/us taken, and with that edge the block gives 0.007 V. The capacitors' ESR times the whole step is 0.0225 V, so no bandwidth or edge brings the block to 0.060 V. The needle is about 5 us long. The block has no inductance in the capacitor or the board, and the picture cannot show whether the needle is the rail or probe pickup.
@@ -2429,6 +2505,8 @@ number's reading error is in its case file, with the link to the source.
 - **pesd5v0s1ua-esd** v_30ns: Input, in part: the sheet gives clamp voltages as maxima only (19 V at 47 A), and the plot stays at the breakdown voltage at 30 ns.
 - **plug-0j16** v_peak: The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher: this peak is 3.3 times the supply. The `_c_nom` row has the shrinking.
 - **plug-0j16** v_peak_c_nom: The capacitor shrinks far more than the generic curve says. The ring's 10.7 us and the assumed 1.83 uH need about 1.6 uF at 12 V, where the curve gives 6. The note gives no rating or dielectric.
+- **plug-0j16** i_peak: The capacitor shrinks far more than the generic curve says, as the voltage rows show. A smaller one draws less current.
+- **plug-0j16** i_mosfet_switch: Not found. The run closes the switch at once. A MOSFET that turns on over microseconds holds the current down, and the document gives no turn-on time.
 - **plug-adi-aftermarket** v_1u, v_1u_c_nom: The real circuit loses more: the ring dies at 0.15 of critical damping, and the guessed wire gives 0.04. The inductance is a guess too: the ring's 12.2 us says about 4.5 uH with this capacitor.
 - **plug-adi-aftermarket** v_10u, v_10u_c_nom: The real circuit loses far more: the ring dies at 0.4 of critical damping, and the guessed wire gives 0.11. The article gives no wire, inductance or resistance.
 - **plug-an048** v_peak: The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher: this peak is 2.4 times the supply. The `_c_nom` row has the shrinking.
@@ -2444,6 +2522,7 @@ number's reading error is in its case file, with the link to the source.
 - **plug-lt1936** v_series_r, v_series_r_c_nom: The inductance is a guess: with the 2 uH that the ring in Fig 8a says, both ways of counting the capacitor give about 26.8 V.
 - **plug-lt3470** v_ceramic_c_nom: The real circuit loses more: the ring dies at 0.23 of critical damping where the wire gives 0.18, and the capacitor is a guess. The LT3493's sheet describes the same circuit and shows 46.1 V, so the two parts' capacitors differ.
 - **plug-lt3493** v_ceramic: The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher. The `_c_nom` row has the shrinking.
+- **plug-lt3493** i_ceramic: Not found. The same circuit in words and parts as the LT3470's, which reads 20.4 A. The capacitor shrinks more than the generic curve says (see `v_ceramic_c_nom`), and a smaller one draws less current.
 - **plug-slly019** v_50v_part: The capacitor is held at one value. A real X5R or X7R shrinks as the ring lifts it, and the ring goes higher: this peak is above twice the supply, which no fixed capacitor can reach even without loss. The `_c_nom` row has the shrinking. Not blind: the document's text gives the value.
 - **plug-slly019** v_50v_part_c_nom: Not blind: the document's text gives the value.
 - **plug-slly019** v_better_part_c_nom: With the capacitor shrinking as it rings the peak reads high: the real circuit loses more energy each cycle than the resistance given here takes. The source, the switch or contact and the ceramic itself are not in the document's figures, and nothing was fitted to them.

@@ -152,7 +152,9 @@ def hotplug(v, c, l=HOTPLUG_CABLE_L, r=HOTPLUG_CABLE_R, esr=0.0,
     headroom_v >= 0 against the pin's abs-max is a pass. i_peak_a is the
     cable's first current peak, which a switch, diode or fuse in the line
     carries: v sqrt(c / l) with no loss, solved in time with c_nom or
-    c_bulk. r_damp_ohm is a
+    c_bulk. On 13 published plots the real one, with c_nom given, was 3.4
+    times lower to 24 % higher, and over it by more than 5 % once: keep the
+    part's pulsed rating 5 % over, and more when it costs nothing. r_damp_ohm is a
     resistance in series with the ceramic path (a resistor in the input
     line) that brings zeta to zeta_target. r_bulk_opt_ohm is the bulk ESR
     that damps the ring best for a bulk of c_bulk_f (c_bulk, else 4 x c),

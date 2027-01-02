@@ -22,6 +22,8 @@ notes:
     Each measurement has two rows: the capacitor held at c, and (`_c_nom`) shrinking from its nominal value as the voltage rises. Both were predicted before the plots were opened.
   - >-
     The current rows were added on 2027-01-02, predicted before the current traces were read, with the circuit left as it was when the voltage was predicted, although the voltage rows have since shown where it is off. Fig 20: cables of 0.75 m. Each wire's own inductance is 0.15 uH (ln(4 x 0.75 / d) - 0.75), the loop twice that times one less the coupling the note gives (0 for the two loose lab cables, 0.3 for the twin, 0.8 for the coax); the resistances are the note's. The capacitors of Fig 10 are assumed for Figs 20 and 22, and its leads for Fig 22.
+  - >-
+    The current traces were read by a second agent that was not told the predictions.
 rows:
   - key: v_peak
     kind: v_plug
@@ -50,44 +52,49 @@ rows:
     kind: i_plug
     with: {c_nom: 20e-6}
     metric: i_peak_a
+    err: 0.11135
     blind: 39.453
-    meas: null
-    read: null
     defn: >-
       Fig 11: the highest current into the capacitors, A
+    meas: 35.5
+    read: "+-0.6, the scope's own Max is 35.6"
   - key: i_lab_cable
     kind: i_plug
     with: {l: 1.96e-6, r: 0.0105, c_nom: 20e-6}
     metric: i_peak_a
+    err: -0.044664
     blind: 34.774
-    meas: null
-    read: null
     defn: >-
       Fig 20, 12 AWG lab cable: the highest current, A
+    meas: 36.4
+    read: "+-0.6, the scope's own Max is the same"
   - key: i_twin
     kind: i_plug
     with: {l: 1.52e-6, r: 0.0375, c_nom: 20e-6}
     metric: i_peak_a
+    err: -0.19383
     blind: 37.084
-    meas: null
-    read: null
     defn: >-
       Fig 20, 18 AWG twin cable: the highest current, A
+    meas: 46.0
+    read: "+-0.7, the scope's own Max is the same"
   - key: i_coax
     kind: i_plug
     with: {l: 0.434e-6, r: 0.0375, c_nom: 20e-6}
     metric: i_peak_a
+    err: 0.023378
     blind: 64.677
-    meas: null
-    read: null
     defn: >-
       Fig 20, 18 AWG coax cable: the highest current, A
+    meas: 63.2
+    read: "+-0.9, the scope's own Max is the same"
   - key: i_bulk
     kind: i_plug
     with: {c_nom: 20e-6, c_bulk: 100e-6, esr_bulk: 0.2}
     metric: i_peak_a
+    err: 0.26237
     blind: 53.272
-    meas: null
-    read: null
     defn: >-
       Fig 22, 100 uF electrolytic beside the ceramics: the highest current in the cable, A
+    meas: 42.2
+    read: "+-0.7. The charge under the trace is 103 uF at 11.6 V, so it is the whole cable's current"

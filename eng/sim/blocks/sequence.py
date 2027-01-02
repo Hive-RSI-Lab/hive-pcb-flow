@@ -44,6 +44,8 @@ p keys (SI units; * = required):
                   that)}]
     order       [[a, b] or [a, b, gap_min]]: rail a is at its pg_th level
                 before rail b reaches 10 % (gap_min s, default 0)
+                Passes only when b's en.node is "PG:<a>" and no gap_min
+                is asked: else the gap is given without a verdict (GAP)
     dv_max      [[a, b, volts]]: v(a) - v(b) stays at or under volts all
                 through power-up (a core rail never above its I/O rail by
                 more than the datasheet allows)
@@ -68,6 +70,11 @@ BOOST_START = ("a boost's input current at start is not to be relied on: on "
                "one of three measured the real one was 2.9 times this, as "
                "the chip first charged its output up to the input. Use the "
                "start-up plot in the part's data sheet, and measure it")
+
+GAP = ("a gap between two rails is not to be relied on: on one board of three "
+       "a gap of 12 ms was not there and another was a third shorter. Let the "
+       "first rail's power good enable the second, and measure a gap that "
+       "must have a length")
 
 
 def _gate(v: str, th: str) -> str:
@@ -290,8 +297,13 @@ def bench(p: dict) -> dict:
                 raise ValueError(f"order names unknown rail {x}")
         gmin = float(pair[2]) if len(pair) > 2 else 0.0
         post.append({"expr": f"{b}_t10 - {a}_t90", "name": f"gap_{a}_{b}"})
+        # the first rail's power good starting the second keeps the order
+        # itself; no model is needed for that
+        chained = gmin <= 0 and str((by[b].get("en") or {}).get(
+            "node")).upper() == f"PG:{pair[0]}".upper()
         bounds.append({"measure": f"gap_{a}_{b}", "min": gmin,
-                       "why": f"{pair[0]} up before {pair[1]} starts"})
+                       "why": f"{pair[0]} up before {pair[1]} starts",
+                       **({} if chained else {"no_pass": GAP})})
     for a0, b0, lim in p.get("dv_max") or []:
         a, b = ident(a0), ident(b0)
         lines.append(f"Bdv_{a}_{b} dv_{a}_{b} 0 V={{v({nd(a0)})-v({nd(b0)})}}")

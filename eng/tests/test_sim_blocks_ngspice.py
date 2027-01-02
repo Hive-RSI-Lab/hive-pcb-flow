@@ -176,6 +176,27 @@ def test_tvs_overstressed_is_a_finding():
     assert {"surge_d1_ipk", "surge_vpin_p"} <= bad
 
 
+def test_a_surge_current_passes_only_under_the_generators_own_limit():
+    """The current was measured on one part only, so a pass needs a clamp that
+    carries the generator's short circuit: 100 V behind 2 ohm, 55 A with the
+    10 % a generator may be over."""
+    def ipk(ipp):
+        out = run("protect", {
+            "line": "L", "temps": [25],
+            "protected": {"node": "L", "rail": None, "vmax": 30},
+            "clamps": [{"ref": "D1", "nodes": ["L", "GND"], "vbr_min": 6.4,
+                        "vbr_max": 7.07, "it": 10e-3, "vc": 9.2, "ipp": ipp,
+                        "vrwm": 5.0}],
+            "v_work": 5.0, "esd": None, "surge": {"kv": 0.1, "z": 2}})
+        [c] = [c for c in out["checks"] + out.get("reported_checks", [])
+               if c["measure"] == "surge_d1_ipk"]
+        return c
+    assert ipk(60)["ok"] is True
+    near = ipk(54)
+    assert near["ok"] is None and "short-circuit current" in near["note"]
+    assert ipk(20)["ok"] is False
+
+
 def test_the_line_is_read_30_ns_into_a_strike():
     """An 8 kV strike is 16 A at 30 ns, falling about 0.3 A per ns: the
     line is then the clamp's own 16 A voltage, 0.5 V of diode knee on top
@@ -203,6 +224,22 @@ def test_sequence_follows_power_good():
     assert n["_3v3_tpg"] < n["_1v8_t10"]
     assert n["t_all"] == pytest.approx(n["_1v8_tpg"])
     assert out["status"] == "pass"
+
+
+@pytest.mark.parametrize("en, gmin, ok", [
+    ({"node": "PG:a"}, 0, True), ({"node": "pg:A"}, 0, True),
+    # a length, or two timers side by side: reported, never a pass
+    ({"node": "PG:a"}, 1e-4, None), ({"delay": 5e-3}, 0, None),
+    ({"delay": 0}, 0, False)])
+def test_a_rail_gap_passes_only_when_power_good_makes_it(en, gmin, ok):
+    out = run("sequence", {"vin": 5.0, "order": [["a", "b", gmin]], "rails": [
+        {"name": "a", "vout": 3.3, "tss": 1e-3, "pg_delay": 0.5e-3,
+         "en": {"delay": 0}},
+        {"name": "b", "vout": 1.8, "tss": 1e-3, "pg_delay": 0, "en": en}]})
+    [c] = [c for c in out["checks"] + out.get("reported_checks", [])
+           if c["measure"] == "gap_a_b"]
+    assert c["ok"] is ok, c
+    assert ("power good" in c.get("note", "")) is (ok is None)
 
 
 def test_a_linear_rail_draws_its_output_current():
@@ -1069,7 +1106,8 @@ def test_missing_turn_on_delays_are_said_and_given_ones_are_not():
     p = rails(None, 0, 2e-3)
     p["rails"][1].update(en={"delay": 2e-3}, pg_delay=0)
     r = run("sequence", p)
-    assert gaps(r) == {"enable delay of a": {"gap_a_b", "t_all"}}
+    # (the gap itself is reported, never passed: two timers set it)
+    assert gaps(r) == {"enable delay of a": {"t_all"}}
     assert r["missing_inputs"][0]["effects"]["gap_a_b"] == "high"
 
 

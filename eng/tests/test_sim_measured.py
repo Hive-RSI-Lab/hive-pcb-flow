@@ -161,7 +161,7 @@ def test_a_pass_with_its_margin_is_wrong_one_time_in_ten_at_most(kind):
 def test_every_number_a_report_judges_is_counted():
     """A new row of a judged kind must land in a kind of margins.yaml."""
     judged = {"step_dv", "loop_pm", "ripple", "v_clamp", "v_esd_peak",
-              "v_plug", "i_inrush"}
+              "v_plug", "i_inrush", "i_plug", "i_surge", "t_gap"}
     assert judged <= set(RULES)
     for c in CASES.values():
         for r in c["rows"]:

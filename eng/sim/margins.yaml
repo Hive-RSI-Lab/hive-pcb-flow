@@ -114,18 +114,17 @@ boost_inrush:
 plug_current:
   what: "highest current in the cable at plug-in, the capacitor given `c_nom`"
   worse: high
-  margin: null
-  rely: false
-  why: "not read yet"
+  margin: 0.05
+  rely: true
 surge_current:
   what: "a clamp's highest current in a surge"
   worse: high
   margin: null
   rely: false
-  why: "not read yet"
+  why: "pick a clamp rated for the generator's short-circuit current, the test voltage over its source resistance"
 rail_gap:
   what: "gap between two rails at start-up"
   worse: low
   margin: null
   rely: false
-  why: "not read yet"
+  why: "let each rail's power good enable the next, and measure a gap that must have a length"
