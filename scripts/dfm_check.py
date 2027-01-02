@@ -91,7 +91,12 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
            that leave out a copper, mask or outline file (plot_layer_left_out),
            add a drawing to every file (plot_layer_on_all) or count from another
            origin (plot_origin_moved), and a print in its mask's colour
-           (print_same_colour_as_mask). Warnings
+           (print_same_colour_as_mask). Warnings. With it lib/file_settings.py
+           holds every saved setting to a list of good values: a drawing sheet, a
+           negative or another format than Gerber (plot_setting_spoils_files), mask
+           on the pads' edges (mask_covers_pads, error), edge plating, castellation
+           or an edge connector with no copper for it (stack_option_without_use),
+           and any other odd value (setting_not_usual)
   wide_track  lib/wide_track.py: a track over 1.2 times the narrow side of
            the pad it runs into, on a part of 0.5 mm pitch or finer
            (dfm_track_over_pad, warning, one per part) (#1659)
@@ -274,6 +279,7 @@ import check_tombstone  # noqa: E402
 import class_fit  # noqa: E402
 import dead_island  # noqa: E402
 import export_parity  # noqa: E402
+import file_settings  # noqa: E402
 import hatched_plane  # noqa: E402
 import pad_chain  # noqa: E402
 import panel_lint  # noqa: E402
@@ -2803,7 +2809,7 @@ DFM_FAMILIES = {
     "board_notes": board_notes.KINDS,
     "pad_chain": pad_chain.KINDS,
     "pin_rows": pin_rows.KINDS,
-    "plot_settings": plot_settings.KINDS,
+    "plot_settings": plot_settings.KINDS + file_settings.KINDS,
     "wide_track": (wide_track.KIND,),
     "hatched_plane": (hatched_plane.KIND,),
     "panel": (panel_lint.KIND,),
@@ -2995,6 +3001,7 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
             _add(vios, facts, pin_rows.check(pcb))
         if "plot_settings" not in skip:
             _add(vios, facts, plot_settings.check(pcb))
+            _add(vios, facts, file_settings.check(pcb, bg))
         if "wide_track" not in skip:
             _add(vios, facts, wide_track.check(bg))
         if "hatched_plane" not in skip:

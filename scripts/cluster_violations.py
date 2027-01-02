@@ -203,6 +203,8 @@ FIXER_HINTS = {
     "iron_pad_hidden": "library",
     "plot_layer_left_out": "fab", "plot_layer_on_all": "fab",
     "plot_origin_moved": "fab", "print_same_colour_as_mask": "fab",
+    "plot_setting_spoils_files": "fab", "mask_covers_pads": "fab",
+    "stack_option_without_use": "fab", "setting_not_usual": "fab",
     "dfm_silk_width": "silk", "dfm_silk_over_pad": "silk",
     "dfm_mask_dam": "silk",
     "dfm_missing_layer": "fab", "dfm_no_drill": "fab",
