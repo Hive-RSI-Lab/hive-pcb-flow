@@ -54,6 +54,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 
+import schem_blocks as sb  # noqa: E402
 import schem_layout as sl  # noqa: E402
 import schem_refdes as sr  # noqa: E402
 
@@ -65,6 +66,7 @@ MUTED = (92, 104, 122)   # purpose lines, axes
 ACCENT = (24, 78, 142)   # titles
 FRAME = (120, 134, 156)  # section boxes
 OUT = (200, 40, 40)      # the cross on a part that isn't fitted
+SUPPLY = (176, 62, 20)   # supplies in a block diagram
 SERIES = ((24, 78, 142), (200, 80, 30), (30, 130, 90), (140, 60, 140))
 PAPERS = {"A4": (297, 210), "A3": (420, 297), "A2": (594, 420), "A1": (841, 594), "A0": (1189, 841)}
 UPRIGHT = {f"{n} portrait": (h, w) for n, (w, h) in PAPERS.items()}      # p.upright(): each as wide as the next size down is
@@ -1843,6 +1845,46 @@ class Section:
                 cx += 6
         return cx - x, h + 1
 
+    def blocks(self, grid, links, at=None, side="below", **what):
+        """Boxes on a grid with arrows that branch and come back: how a signal
+        and the supplies go through the board. grid: rows of names, "-" for an
+        empty place. links: "a > b: words", "a <> b" both ways, "a => b" a
+        supply. what: name=(title, words, sheet), sheet= gives its page number."""
+        if at is not None:
+            p = pt(at)
+            return self._blocks(p.x * U, p.y * U, grid, links, what)
+        (self.below if side == "below" else self.beside).append(("blocks", (grid, links, what)))
+
+    def _blocks(self, x, y, grid, links, what):
+        full = {}
+        for k, v in what.items():
+            head, words, sheet = ((v,) if isinstance(v, str) else tuple(v)) + ("",) * (3 - (1 if isinstance(v, str) else len(v)))
+            full[k] = (head, words, f"page {PAGE.format(self._sym(f'sheet {sheet}').file)}" if sheet else "")
+        try:
+            boxes, lines, words, w, h = sb.layout(grid, full, links, text_w, text_h, ACCENT, SUPPLY)
+        except sb.BlockError as e:
+            raise PlanError(str(e)) from None
+        for _k, x0, y0, x1, y1, head, says, rail in boxes:
+            col = SUPPLY if rail else ACCENT
+            self.shapes.append(("rect", (x + x0, y + y0), (x + x1, y + y1), 0.2, col, (252, 244, 238) if rail else (240, 245, 251)))
+            tall = text_h(head) + (1.3 + text_h(says) if says else 0)
+            top, mid = y + y0 + (y1 - y0 - tall) / 2, x + (x0 + x1) / 2
+            self._text(mid, top, head, 1.27, True, col, "center")
+            if says:
+                self._text(mid, top + text_h(head) + 1.3, says, 1.27, False, INK, "center")
+        for pts, col, wide in lines:
+            self.shapes.append(("line", [(x + a, y + b) for a, b in pts], wide, col))
+        for a, b, s, just, col in words:
+            self._text(x + a, y + b, s, 1.27, False, col, just)
+        if len({lk["how"] == "=>" for lk in sb.parse(grid, full, links)[1]}) == 2:
+            spot = sb.room(w, h, (36, 2), lines, boxes, words, text_w, text_h)
+            kx, ky = spot or (0, h + 2.6)
+            for i, (s, col, wide) in enumerate((("signal", ACCENT, 0.25), ("supply", SUPPLY, 0.45))):
+                self.shapes.append(("line", [(x + kx + 20 * i, y + ky + 1), (x + kx + 20 * i + 6, y + ky + 1)], wide, col))
+                self._text(x + kx + 20 * i + 7, y + ky + 0.35, s, 1.27, False, col)
+            h += 0 if spot else 4.4
+        return w, h + 1
+
     # ---- what the plan left open
 
     def _touch(self) -> dict:
@@ -1961,7 +2003,8 @@ class Section:
         for pw in self.powers:
             out.append(("power", pw["net"].name(), power_box(pw)))
         for t in self.texts:
-            w, h = text_w(t["s"], t["size"]) * (1.08 if t["bold"] else 1), text_h(t["s"], t["size"])
+            w = text_w(re.sub(r"@[^@]*@", "00", t["s"]), t["size"]) * (1.08 if t["bold"] else 1)    # a page number to come
+            h = text_h(t["s"], t["size"])
             x = t["x"] - (w if t["just"] == "right" else w / 2 if t["just"] == "center" else 0)
             out.append(("art" if t.get("inside") else "text", t["s"].split("\n")[0][:40], (x, t["y"], x + w, t["y"] + h)))
         for s in self.shapes:
@@ -2001,7 +2044,7 @@ class Section:
         """Finish the circuit, then set the notes that flow round it."""
         self.finish()
         self._seat_pages()
-        draw = {"note": self._note, "table": self._table, "plot": self._plot, "flow": self._flow}
+        draw = {"note": self._note, "table": self._table, "plot": self._plot, "flow": self._flow, "blocks": self._blocks}
         bare = not self.parts and not self.texts and not self.shapes
         order = ((self.beside, True), (self.below, False))
         for group, right in order[::-1] if bare else order:     # with no circuit the notes come first, on the left

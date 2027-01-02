@@ -64,7 +64,13 @@ drawn from a plan alone.
   what you can't back.
 - **One page if it fits on A3.** A first page that explains the board is for one
   with about 60 parts or more: the
-  sheet boxes placed in the order of the flow, and `about()` with `flow()`.
+  sheet boxes placed in the order of the flow, joined by straight wires
+  (`for n in names: s.wire(a[n], b[n])`), and a `blocks()` diagram of the main
+  signal and the supplies from where they come in to where they end. `flow()` is
+  for a plain row of steps. Of 25 such pages drawn without `blocks()`, new readers
+  gave 20 a 3 or less, mostly because no supply path was on the page. Say in each
+  box which parts do the job, and its sheet: that puts the page number in.
+  The pages are numbered in the order the plan calls `s.sheet()`.
 - A4 when it is easy to read there, A3 when not. Two calm pages beat one full one,
   but the tool can't move parts between sheets: that is the generator's job.
   The sections, title and title block have 266 x 179 mm on A4 and 389 x 266 mm on
@@ -135,6 +141,7 @@ pin's net.
 | field `Variant` = `DNP` on a part | drawn with a red cross; say in a note why the place is there |
 | `s.note(text, title=, side=)`, `s.text(at, text)` | words under or beside the drawing, or at a point |
 | `s.table(rows)`, `s.plot(curves, x=, y=, points=)`, `s.flow(steps)` | a table, a line graph, boxes with arrows |
+| `s.blocks(grid, links, name=(title, words, sheet), ...)` | a block diagram whose arrows branch and come back. `grid`: rows of names, `-` for an empty place. `links`: `"a > b: words"` a signal, `"a <> b"` both ways, `"a => b => c"` a supply |
 
 A part has `.start`, `.end` and `part["PIN"]`: points on the pins' nets. A point
 moves with `.left(n)`, `.right(n)`, `.up(n)`, `.down(n)`, `.out(n)`, `.to_x(p)`,
