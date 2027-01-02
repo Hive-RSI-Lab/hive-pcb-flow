@@ -77,8 +77,14 @@ def test_a_supply_has_its_own_colour_and_a_box_only_supplies_reach_is_marked():
 
 
 def test_both_ways_has_two_heads():
-    heads = [sum(not on_path(p) for p, _c, _w in draw(["a b"], [s])[1]) for s in ("a > b", "a <> b")]
-    assert heads == [1, 2]
+    heads = [sum(not on_path(p) for p, _c, _w in draw(["a b"], [s])[1]) for s in ("a > b", "a <> b", "a => b", "a <=> b")]
+    assert heads == [1, 2, 1, 2]
+
+
+def test_a_battery_arrow_is_a_supply_both_ways():
+    _b, lines, _w, _x, _y = draw(["a b"], ["a <=> b: PACK"])
+    assert {c for _p, c, _w in lines} == {SUP}
+    assert [w > 0.3 for p, _c, w in lines if on_path(p)] == [True]
 
 
 def test_the_gap_grows_with_the_words():

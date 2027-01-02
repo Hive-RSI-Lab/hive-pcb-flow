@@ -12,7 +12,7 @@ from collections import defaultdict
 STEP = 2.6          # between two arrows that leave one side of a box
 LANE = 2.0          # between two arrows side by side in a gap
 TIP = 1.4           # an arrow's head
-LINE = re.compile(r"\s*(<>|=>|>)\s*")
+LINE = re.compile(r"\s*(<=>|<>|=>|>)\s*")
 
 
 class BlockError(ValueError):
@@ -36,7 +36,7 @@ def parse(grid, what, links):
         path, _, words = ln.partition(":")
         bits = LINE.split(path.strip())
         if len(bits) < 3:
-            raise BlockError(f"blocks: {ln!r} joins nothing: write 'a > b', 'a <> b' or 'a => b' for a supply")
+            raise BlockError(f"blocks: {ln!r} joins nothing: write 'a > b', 'a <> b', or 'a => b' or 'a <=> b' for a supply")
         for i in range(0, len(bits) - 2, 2):
             a, how, b = bits[i:i + 3]
             for k in (a, b):
@@ -82,7 +82,7 @@ def layout(grid, what, links, text_w, text_h, signal, supply):
     rows, cols = 1 + max(r for r, _ in cell.values()), 1 + max(c for _, c in cell.values())
     for lk in links:
         lk["way"] = route(cell, lk)
-        lk["col"] = supply if lk["how"] == "=>" else signal
+        lk["col"] = supply if "=" in lk["how"] else signal
 
     # ---- a place on a side of a box for every end
     used = defaultdict(dict)                                       # (box, side) -> slot -> who
@@ -99,7 +99,7 @@ def layout(grid, what, links, text_w, text_h, signal, supply):
     for lk in sorted(links, key=lambda k: k["way"][0] not in ("level", "upright")):      # straight ones get the middle
         (ra, ca), (rb, cb), w = cell[lk["a"]], cell[lk["b"]], lk["way"][0]
         right, down = cb > ca, rb > ra
-        fan = (lk["a"], lk["how"], lk["way"]) if lk["how"] != "<>" else id(lk)  # arrows from one box share their stem
+        fan = (lk["a"], lk["how"], lk["way"]) if "<" not in lk["how"] else id(lk)  # arrows from one box share their stem
         lk["fan"] = fan
         if w == "level":
             lk["sa"] = lk["sb"] = take([(lk["a"], "right" if right else "left"), (lk["b"], "left" if right else "right")], id(lk))
@@ -173,7 +173,7 @@ def layout(grid, what, links, text_w, text_h, signal, supply):
             pts = [p, q]
             g = max(ca, cb) - 1
             lo = X[g] + cw[g] + (LANE * len(lanes_c[g]) + 1.4 if lanes_c[g] else 0)      # clear of the upright arrows
-            tips = [TIP if how else 0 for how in (lk["how"] == "<>" or not right, lk["how"] == "<>" or right)]
+            tips = [TIP if how else 0 for how in ("<" in lk["how"] or not right, "<" in lk["how"] or right)]
             say = ((lo + tips[0] + X[g + 1] - tips[1]) / 2, p[1], "center")
         elif w[0] == "upright":
             p, q = side(lk["a"], "foot" if down else "top", lk["sa"]), side(lk["b"], "top" if down else "foot", lk["sb"])
@@ -187,7 +187,7 @@ def layout(grid, what, links, text_w, text_h, signal, supply):
             pts = [p, (x, p[1]), (x, q[1]), q]
             far = X[w[1] + 1]
             y = q[1] if right else p[1]
-            say = (far - (TIP if right or lk["how"] == "<>" else 0) - 0.5, y, "right")
+            say = (far - (TIP if right or "<" in lk["how"] else 0) - 0.5, y, "right")
         else:
             lift = w[0] == "between" and not down
             p = side(lk["a"], "top" if lift else "foot", lk["sa"])
@@ -198,8 +198,8 @@ def layout(grid, what, links, text_w, text_h, signal, supply):
             foot = max(foot, y + 0.6)
             say = ((p[0] + q[0]) / 2, y, "center")
         runs.append((lk, pts))
-        lines.append((pts, lk["col"], 0.45 if lk["how"] == "=>" else 0.25))
-        for (x0, y0), (x1, y1) in [(pts[-2], pts[-1])] + ([(pts[1], pts[0])] if lk["how"] == "<>" else []):
+        lines.append((pts, lk["col"], 0.45 if "=" in lk["how"] else 0.25))
+        for (x0, y0), (x1, y1) in [(pts[-2], pts[-1])] + ([(pts[1], pts[0])] if "<" in lk["how"] else []):
             dx, dy = (x1 > x0) - (x1 < x0), (y1 > y0) - (y1 < y0)
             lines.append(([(x1 - TIP * dx - 0.8 * dy, y1 - TIP * dy - 0.8 * dx), (x1, y1),
                            (x1 - TIP * dx + 0.8 * dy, y1 - TIP * dy + 0.8 * dx)], lk["col"], 0.25))
@@ -208,7 +208,7 @@ def layout(grid, what, links, text_w, text_h, signal, supply):
             h = text_h(lk["words"])
             words.append((x, y if how == "beside" else y - h - 0.55, lk["words"], "left" if how == "beside" else how, lk["col"]))
 
-    hows = {k: {lk["how"] == "=>" for lk in links if k in (lk["a"], lk["b"])} for k in cell}
+    hows = {k: {"=" in lk["how"] for lk in links if k in (lk["a"], lk["b"])} for k in cell}
     boxes = [(k, X[c], Y[r], X[c] + cw[c], Y[r] + rh[r], box[k][2], box[k][3], hows[k] == {True}) for k, (r, c) in cell.items()]
     _check(runs, boxes, words, text_w, text_h)
     return boxes, lines, words, X[-1] + cw[-1], foot

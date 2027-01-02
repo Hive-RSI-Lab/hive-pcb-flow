@@ -141,7 +141,7 @@ pin's net.
 | field `Variant` = `DNP` on a part | drawn with a red cross; say in a note why the place is there |
 | `s.note(text, title=, side=)`, `s.text(at, text)` | words under or beside the drawing, or at a point |
 | `s.table(rows)`, `s.plot(curves, x=, y=, points=)`, `s.flow(steps)` | a table, a line graph, boxes with arrows |
-| `s.blocks(grid, links, name=(title, words, sheet), ...)` | a block diagram whose arrows branch and come back. `grid`: rows of names, `-` for an empty place. `links`: `"a > b: words"` a signal, `"a <> b"` both ways, `"a => b => c"` a supply |
+| `s.blocks(grid, links, name=(title, words, sheet), ...)` | a block diagram whose arrows branch and come back. `grid`: rows of names, `-` for an empty place. `links`: `"a > b: words"` a signal, `"a <> b"` both ways, `"a => b => c"` a supply, `"a <=> b"` a supply both ways (a battery) |
 
 A part has `.start`, `.end` and `part["PIN"]`: points on the pins' nets. A point
 moves with `.left(n)`, `.right(n)`, `.up(n)`, `.down(n)`, `.out(n)`, `.to_x(p)`,

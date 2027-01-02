@@ -1849,7 +1849,7 @@ class Section:
         """Boxes on a grid with arrows that branch and come back: how a signal
         and the supplies go through the board. grid: rows of names, "-" for an
         empty place. links: "a > b: words", "a <> b" both ways, "a => b" a
-        supply. what: name=(title, words, sheet), sheet= gives its page number."""
+        supply, "a <=> b" a supply both ways. what: name=(title, words, sheet), sheet= gives its page number."""
         if at is not None:
             p = pt(at)
             return self._blocks(p.x * U, p.y * U, grid, links, what)
@@ -1876,7 +1876,7 @@ class Section:
             self.shapes.append(("line", [(x + a, y + b) for a, b in pts], wide, col))
         for a, b, s, just, col in words:
             self._text(x + a, y + b, s, 1.27, False, col, just)
-        if len({lk["how"] == "=>" for lk in sb.parse(grid, full, links)[1]}) == 2:
+        if len({"=" in lk["how"] for lk in sb.parse(grid, full, links)[1]}) == 2:
             spot = sb.room(w, h, (36, 2), lines, boxes, words, text_w, text_h)
             kx, ky = spot or (0, h + 2.6)
             for i, (s, col, wide) in enumerate((("signal", ACCENT, 0.25), ("supply", SUPPLY, 0.45))):
