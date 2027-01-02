@@ -87,6 +87,16 @@ M3 = [(4, 4, 3.2, "H1"), (96, 4, 3.2, "H2"), (4, 26, 3.2, "H3"), (96, 26, 3.2, "
     ("holes at least 5 mm apart", 0),
     ("board 100 x 30 mm", 0),
     ("M3 SCREWS, 6 mm LONG", 0),
+    # a figure of something else: the copper in the holes, their number, an angle
+    ("COPPER IN PLATED HOLES 10 um, VIAS TOO", 0),
+    ("PLATED HOLES: 10 \u00b5m COPPER", 0),
+    ("SCREW HOLES 4 PLACES", 0),
+    ("COUNTERSUNK HOLES 10 deg", 0),
+    # and still the size of a hole
+    ("MOUNTING HOLES 4.5", 1),
+    ("MOUNTING HOLES 4.5 PLATED", 1),
+    ("MOUNTING HOLES 4.5mm, COPPER 25 um", 1),
+    ("MOUNTING HOLES 3.2, COPPER 10 um", 0),
 ])
 def test_hole_notes(note, n):
     gaps, _, unread = bn.hole_gaps(note, M3)

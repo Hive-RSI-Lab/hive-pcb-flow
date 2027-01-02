@@ -1643,7 +1643,7 @@ def _board_pcba_gaps(bg, need: dict) -> list[str]:
     (so a panel board passes, and a board that merely has room passes too)."""
     x0, y0, x1, y1 = bg.outline.bounds
     fids = {r for r, f in bg.footprints.items()
-            if r.upper().startswith("FID") or "fiducial" in f["lib"].lower()}
+            if geom.is_fiducial(r, f["lib"])}
     pads = [p.center for p in bg.pads_of() if p.ref not in fids]
     rail = need["rail_min_mm"]
     if pads:

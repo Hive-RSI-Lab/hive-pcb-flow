@@ -508,8 +508,8 @@ def solve(pcb: Path, refs: list[str] | None, min_clear: float):
     # boxes, so every candidate is judged by the checker's rules verbatim
     bg = geom.load_board(pcb)
     rule_boxes = check_silk.pad_extent_boxes(bg)
-    rule_others = {"front": check_silk.pad_extent_boxes(bg, "F"),
-                   "back": check_silk.pad_extent_boxes(bg, "B")}
+    rule_others = {"front": check_silk.label_rivals(bg, "F"),
+                   "back": check_silk.label_rivals(bg, "B")}
     rule_pads = {}
     for side, letter in (("front", "F"), ("back", "B")):
         pads = [p for p in bg.pads_of() if letter in check_silk.pad_side(p)]
