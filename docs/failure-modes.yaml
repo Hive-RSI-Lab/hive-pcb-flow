@@ -549,7 +549,8 @@ modes:
     rule: rating_over_voltage
     level: L2
   target_level: L2
-  gap: needs datasheet extraction
+  gap: needs datasheet extraction, a maker's voltage code, or volts in the Value or a
+    rating field of the board
   hit_on: []
   sources:
   - '[14]'
@@ -3761,6 +3762,23 @@ modes:
   hit_on: []
   sources:
   - tests/golden/manifest.d/check_silk.yaml
+- id: DFA-36
+  category: DFA
+  mode: A plain pin header where the brief asks for a keyed one
+  shows: a ribbon plugged in turned round, and a rail on ground
+  catch: each header the brief calls keyed, shrouded or boxed against its drawing, its
+    part number and its own words
+  coverage:
+    script: check_brief
+    rule: brief_header_unkeyed
+    level: L2
+  target_level: L2
+  gap: two straight rows of pins only; a header with a pin left out and one that says
+    nothing of itself go to the reviewer in not_judged; which way the key faces is not
+    read
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/check_brief.yaml
 - id: TEST-01
   category: TEST
   mode: No test points on rails

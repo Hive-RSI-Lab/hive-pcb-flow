@@ -1106,7 +1106,10 @@ too; a plain HASL counts as not chosen yet, as in `order_submit`, and is listed)
 the silk by an input promises volts outside the input range the
 brief gives (`brief_volts_label`: "15-30V IN" on a 15 to 20 V input), when it prints AC at an input the
 brief gives as DC and never speaks of AC (`brief_ac_label`) or more amps for an output than the brief gives
-for those volts (`brief_current_label`), and when the notes give a count of bottom
+for those volts (`brief_current_label`), when a header the brief wants keyed or shrouded
+("two 16-pin keyed ribbon headers (J7, J8)") is a strip of bare pins, which takes its
+plug turned round (`brief_header_unkeyed`, read from the drawing, the part number and the
+part's own words; `reference/header_walls.yaml`), and when the notes give a count of bottom
 parts or of open connections that the board doesn't have (`notes_count_off`). Two
 temperatures for one trip point are a warning (`notes_two_values`). Only a
 plain demand can fail a board, a sentence made of words the check knows ("four MAX31856

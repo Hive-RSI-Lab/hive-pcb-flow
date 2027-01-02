@@ -68,9 +68,13 @@ Findings (kind = violation `kind`, remediations under reference/remediations/):
    unlisted capacitor's rating read from its maker's voltage code in the MPN
    (reference/mlcc_voltage_codes.yaml: Samsung CL, Murata GRM/GCM/GCJ/GRT,
    Yageo CC/CX, KEMET C, Taiyo Yuden, Fenghua, TDK C; each series cited to
-   the maker's part-numbering guide) or a voltage written in its Value field
-   ("220u/16V", "_10V_"), the lower when the two differ (cap_code_rating,
-   #1307). A diode's Value voltage is a clamp voltage, so it is not read.
+   the maker's part-numbering guide), a voltage written in its Value field
+   ("220u/16V", "_10V_") or one in a field of the board that gives its rating
+   ("Rating" 25V, "Voltage" 16V), the lowest when they differ
+   (cap_code_rating, #1307). That field is also held against the volts when
+   the part has a datasheet or a parts.json row (cap_field_findings): whoever
+   buys by the board goes by it. A diode's Value voltage is a clamp voltage,
+   so it is not read.
  - rating_reverse_polarity (error): net below an absolute minimum (a
    negative single figure, as P-channel parts print, is that minimum), or
    a ground pin sitting on a positive rail. A 2-terminal diode with no
@@ -384,6 +388,11 @@ def _kids(n, name):
     return [c for c in n[1:] if isinstance(c, list) and c and _t(c[0]) == name]
 
 
+# A field on the board that gives a capacitor's volts: "Voltage" and "Rating"
+# as designers add them, and the same said longer.
+CAP_V_FIELD_RE = re.compile(
+    r"ratings?|(?:(?:rated|working|max)[ _-]*)?voltage(?:[ _-]*rat(?:ed|ings?))?"
+    r"(?:[ _-]*\(?dc\)?)?|v[ _-]?rat(?:ed|ing)|wv(?:dc)?", re.I)
 MPN_PROPS = ("MPN", "Manufacturer Part Number", "Manufacturer_Part_Number",
              "Part Number", "PN")
 
@@ -439,6 +448,8 @@ def load_parts_on_board(pcb: Path) -> list[dict]:
                     "mpn": next((props[k].strip() for k in MPN_PROPS
                                  if (props.get(k) or "").strip()), ""),
                     "value": props.get("Value", ""),
+                    "v_fields": [(k, v) for k, v in props.items()
+                                 if CAP_V_FIELD_RE.fullmatch(k.strip())],
                     "footprint": str(fp[1]) if len(fp) > 1 else "",
                     "pads": pads, "fns": fns, "nums": sorted(nums),
                     "pad_xy": {k: (sum(x for x, _ in v) / len(v),
@@ -2150,6 +2161,7 @@ def run_check(pcb: Path, parts_dir: Path, constraints: dict | None,
                  scenario=f"{conn['ref']} reversed")
         reversed_inputs[-1].update(reversed_damage(
             conn, rail, board, exts, bom_by_lcsc, netfns, volts, emit))
+    cap_field_findings(board, volts, out, emit)
     diode_forward_findings(board, bom_by_lcsc, exts, netfns, volts, vsrc,
                            emit)
     clamped = clamp_findings(board, exts, bom_by_lcsc, netfns, volts, vsrc,
@@ -2509,31 +2521,73 @@ def no_volts_lines(lines: list[dict], no_volts: dict[str, dict]) -> list[str]:
 CAP_REF_RE = re.compile(r"^C\d")
 
 
+def cap_field_rating(b: dict) -> tuple[float, str] | None:
+    """(volts, source) of the lowest voltage a field of the board gives for a
+    capacitor ("Rating" 25V, "Voltage" 6.3V), or None."""
+    if not CAP_REF_RE.match(b["ref"]):
+        return None
+    got = [(v["v"], f"the board's {name} field {text!r}")
+           for name, text in b.get("v_fields") or ()
+           if (v := mlcc.value_voltage(text))]
+    return min(got, default=None)
+
+
 def cap_code_rating(b: dict, bom: dict | None) -> tuple[float, str] | None:
     """(volts, source) for a capacitor with no listed rating, read from the
     maker's voltage code in its MPN (reference/mlcc_voltage_codes.yaml, each
-    series cited to the maker's part-numbering guide) or from a voltage
-    written in its Value field ("220u/16V"). When both give one and they
-    differ, the lower is held and the source names both. None for a part
-    that is not a capacitor (a diode's "5V1" is a clamp voltage, not a
-    rating) or that states neither."""
+    series cited to the maker's part-numbering guide), from a voltage
+    written in its Value field ("220u/16V") or from a field of the board that
+    gives one (cap_field_rating). When they differ, the lowest is held and the
+    source names them all. None for a part that is not a capacitor (a diode's
+    "5V1" is a clamp voltage, not a rating) or that states none."""
     if not CAP_REF_RE.match(b["ref"]):
         return None
     mpn = b.get("mpn") or (bom or {}).get("mpn") or ""
     code = mlcc.mpn_voltage(mpn)
     val = mlcc.value_voltage(b.get("value"))
-    msrc = (f"part-number voltage code {code['code']} of {mpn}, "
-            f"{code['series']} ({code['cite']})") if code else ""
-    vsrc = f"Value field {b.get('value')!r} states {val['text']}" if val else ""
-    if code and val and abs(code["v"] - val["v"]) > EPS:
-        lo = min(code["v"], val["v"])
-        return lo, (f"{vsrc}, but the {msrc} says {_fmt(code['v'])} V: "
-                    f"the lower, {_fmt(lo)} V, is held")
+    field = cap_field_rating(b)
+    said = []
     if code:
-        return code["v"], msrc + (f"; {vsrc}" if val else "")
+        said.append((code["v"], f"part-number voltage code {code['code']} of "
+                     f"{mpn}, {code['series']} ({code['cite']})"))
     if val:
-        return val["v"], vsrc
-    return None
+        said.append((val["v"], f"Value field {b.get('value')!r} states "
+                     f"{val['text']}"))
+    if field:
+        said.append(field)
+    if not said:
+        return None
+    low = min(v for v, _ in said)
+    if max(v for v, _ in said) - low <= EPS:
+        return low, "; ".join(s for _, s in said)
+    first = [s for v, s in said if v - low <= EPS]
+    rest = [f"the {s} says {_fmt(v)} V" if s.startswith("part-number") else s
+            for v, s in said if v - low > EPS]
+    return low, (f"{'; '.join(first)}, but {' and '.join(rest)}: "
+                 f"the lower, {_fmt(low)} V, is held")
+
+
+def cap_field_findings(board: list[dict], volts: dict, out: list[dict],
+                       emit) -> None:
+    """rating_over_voltage for a capacitor whose own field on the board gives
+    less than the volts across it, where its datasheet or its parts.json row
+    was judged and nothing was found: the field names another part, and one
+    bought by it fails."""
+    told = {r for v in out if v.get("kind") == "rating_over_voltage"
+            for r in v.get("refs") or ()}
+    for b in board:
+        nets = sorted(set(b["pads"].values()))
+        got = cap_field_rating(b)
+        if got is None or b["ref"] in told or len(nets) != 2:
+            continue
+        va, vb = volts.get(nets[0]), volts.get(nets[1])
+        if va is None or vb is None or abs(va - vb) <= got[0] + EPS:
+            continue
+        emit("rating_over_voltage", "error", b["ref"], nets[0],
+             f"{b['ref']} is rated {_fmt(got[0])} V by {got[1]} but sits "
+             f"across {nets[0]} = {_fmt(va)} V and {nets[1]} = {_fmt(vb)} V. "
+             "Whoever buys the part by that field gets one these volts break",
+             limit_v=got[0], net_v=abs(va - vb), rating=got[1])
 
 
 def _package_src(footprint: str | None) -> str:

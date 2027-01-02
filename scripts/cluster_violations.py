@@ -98,6 +98,8 @@ FIXER_HINTS = {
     "print_centre_sign": "silk", "print_fuse_size": "silk",
     "print_input_current": "silk", "brief_ac_label": "silk",
     "brief_current_label": "silk",
+    # a plain header where the brief asks for a keyed one: another part
+    "brief_header_unkeyed": "parts",
     # words that tell the builder what to do, gone or wrong
     "link_words_missing": "silk", "side_word_wrong": "silk",
     "coat_over_part": "silk",

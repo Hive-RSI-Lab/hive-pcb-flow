@@ -2981,6 +2981,54 @@ def test_cap_code_and_value_disagree_lower_held(tmp_path):
     assert "the lower" in over[0]["msg"]
 
 
+def _with_field(pcb, name, text):
+    pcb.write_text(pcb.read_text().replace(
+        '(property "LCSC" "', f'(property "{name}" "{text}") (property "LCSC" "', 1))
+
+
+@pytest.mark.parametrize("name, text, limit", [
+    ("Rating", "6.3V", 6.3), ("Voltage", "10 V", 10), ("Voltage Rating", "10V", 10),
+    ("rated voltage", "6.3V", 6.3), ("V_rated", "10V", 10),
+    ("Rating", "25V", None),            # holds 12 V
+    ("Rating", "5%", None), ("Rating", "", None),
+    ("Test voltage note", "6.3V", None),    # no field that gives a rating
+])
+def test_cap_rated_from_a_field_of_the_board(tmp_path, name, text, limit):
+    ws = _ws(tmp_path, [("C1", "", {"1": "+12V", "2": "GND"},
+                         "Capacitor_SMD:C_1210_3225Metric", "22u")], {})
+    pcb = ws / "kicad" / "board.kicad_pcb"
+    _with_field(pcb, name, text)
+    over = [v for v in cr.run_check(pcb, ws / "parts", None, None)[0]
+            if v["kind"] == "rating_over_voltage"]
+    assert [v["limit_v"] for v in over] == ([] if limit is None else [limit])
+    if over:
+        assert name in over[0]["msg"] and "12 V" in over[0]["msg"]
+
+
+def test_cap_field_under_a_better_part_number(tmp_path):
+    # the part number's code A holds 25 V, the field says 6.3 V: the field is held
+    ws = _ws(tmp_path, [("C1", "", {"1": "+12V", "2": "GND"},
+                         "Capacitor_SMD:C_0402_1005Metric", "1u")], {})
+    pcb = ws / "kicad" / "board.kicad_pcb"
+    _with_field(pcb, "MPN", "CL05A105KA5NNNC")
+    _with_field(pcb, "Rating", "6.3V")
+    over = [v for v in cr.run_check(pcb, ws / "parts", None, None)[0]
+            if v["kind"] == "rating_over_voltage"]
+    assert len(over) == 1 and over[0]["limit_v"] == 6.3
+    assert "Rating field" in over[0]["msg"] and "25 V" in over[0]["msg"]
+
+
+def test_cap_field_is_found_once_beside_a_datasheet():
+    parts = [{"ref": r, "pads": {"1": "+12V", "2": "GND"}, "v_fields": [("Rating", t)]}
+             for r, t in (("C1", "6.3V"), ("C2", "6.3V"), ("C3", "16V"), ("R1", "6.3V"))]
+    got = []
+    cr.cap_field_findings(
+        parts, {"+12V": 12.0, "GND": 0.0},
+        [{"kind": "rating_over_voltage", "refs": ["C2"]}],
+        lambda *a, **k: got.append((a[0], a[2], k["limit_v"])))
+    assert got == [("rating_over_voltage", "C1", 6.3)]
+
+
 def test_unknown_code_and_diode_value_are_not_read(tmp_path):
     # a Samsung code letter with no row is never guessed
     over, fact, _ = _cap_ws(tmp_path, "CL05A105KZ5NNNC")

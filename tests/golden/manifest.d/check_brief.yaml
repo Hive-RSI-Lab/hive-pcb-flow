@@ -109,6 +109,17 @@ mutants:
     expect:
       kind: brief_current_label
       pos: [125.0, 136.5]
+  brief-header-unkeyed:
+    board: blinky2
+    script: mutations/brief_header_unkeyed.py
+    check: check_brief
+    defect: >-
+      PARTS fault: the brief asks for a keyed 10-pin header at J9 and J9 is a
+      strip of bare pins, so its plug goes in turned round and +5V meets ground
+    expect:
+      kind: brief_header_unkeyed
+      pos: [107.0, 118.0]
+      ref: J9
   notes-open-wrong:
     board: blinky2
     script: mutations/notes_open_wrong.py
