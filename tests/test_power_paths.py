@@ -3116,3 +3116,101 @@ def test_the_kinds_of_thin_pass_sim_inrush_lists():
                                     "U1 sees {} V")
         assert one(29.0) == [] == one(41.0)
         assert [x["kind"] for x in one(31.0)] == [kind]
+
+
+# A motor driver in small: the supply lands on a solder pad, an ideal-diode
+# FET sits behind it, and a gate driver switches one half bridge. The gate
+# nets and the phase carry a voltages row, as spacing and ratings need.
+def _n(ref, d, g, s):
+    return (ref, "AO3400A", "SOT-23", {"1": (g, "G"), "2": (s, "S"), "3": (d, "D")})
+
+
+MOTOR = [
+    ("TP1", "VM_IN", "SolderWirePad_1x01", {"1": ("VM_IN", "")}),
+    ("TP2", "GND", "SolderWirePad_1x01", {"1": ("GND", "")}),
+    _n("Q9", "VM", "/IDG", "VM_IN"),
+    ("U1", "LM74500-Q1", "SOT-23-8", {"1": ("VM_IN", "A"), "2": ("/IDG", "GATE"), "3": ("GND", "GND")}),
+    ("C1", "470uF", "CP_Elec_10x10", {"1": ("VM", ""), "2": ("GND", "")}),
+    _n("Q2", "VM", "/GH", "/PH"), _n("Q3", "/PH", "/GL", "GND"),
+    ("R1", "22", "R_0402", {"1": ("/HO", ""), "2": ("/GH", "")}),
+    ("R2", "10k", "R_0402", {"1": ("/GH", ""), "2": ("/PH", "")}),
+    ("U2", "DRIVER", "QFN-32", {"1": ("VM", "VM"), "2": ("GND", "GND"), "3": ("/HO", "GHA"),
+                                "4": ("/GL", "GLA"), "5": ("/PH", "SHA")})]
+MOTOR_V = {"VM_IN": 45.0, "VM": 45.0, "/PH": 45.0, "/GH": 57.0, "/GL": 12.0}
+MOTOR_CONS = {
+    "voltages": [{"net": n, "voltage": v} for n, v in MOTOR_V.items()],
+    "hotplug": {"supplies": [{"net": "VM_IN", "source_v": 24, "why": "requirements: 24 V"}]}}
+
+
+def _model(tmp_path, rows, volts):
+    import sim_board
+    b = sim_board.load_board(write_net(tmp_path / "b.net", rows))
+    rails = {n: (v, "test") for n, v in volts.items()}
+    return b, sim_board.build_model(b, {}, rails), rails
+
+
+def test_a_gate_the_driver_switches_is_no_supply(tmp_path):
+    """PCB-0018-A: 57 V listed on a high side's gate net was held there as a
+    supply, and the check itself turned the motor FETs on."""
+    b, model, rails = _model(tmp_path, MOTOR, MOTOR_V)
+    assert sim_inrush.entry_net(b, model, [], None, MOTOR_CONS) == "VM_IN"
+    assert [s["ref"] for s in sim_inrush.reverse_fets(model, "VM_IN")] == ["Q9"]
+    sws = sim_inrush.find_switches(b, {}, rails, model, soa.load(), "VM_IN")
+    assert [s["ref"] for s in sws] == ["Q2"]
+    gates = sim_inrush.driven_gates(b, model, rails, sws)
+    assert gates == {"Q2": {"nets": {"/GH", "/HO"}, "on_v": None}}
+
+
+def test_a_listed_gate_of_a_single_switch_turns_on_with_the_firmware(tmp_path):
+    """A charge pump's gate on a plain high side: off, then its row's voltage
+    over the source. A rail with its own capacitors stays a supply, and so
+    does a gate no chip is on."""
+    rows = [r for r in MOTOR if r[0] != "Q3"]
+
+    def gates(*more, drop=()):
+        b, model, rails = _model(tmp_path, [r for r in [*rows, *more] if r[0] not in drop], MOTOR_V)
+        sws = sim_inrush.find_switches(b, {}, rails, model, soa.load(), "VM_IN")
+        return {r: g["on_v"] for r, g in sim_inrush.driven_gates(b, model, rails, sws).items()}
+    assert gates() == {"Q2": 12.0}
+    assert gates(("C2", "10uF", "C_0805", {"1": ("/GH", ""), "2": ("GND", "")})) == {}
+    assert gates(drop=("U2",)) == {}
+
+
+@pytest.mark.parametrize("rows,entry,usb", [
+    (MOTOR, "VM_IN", False), ([USB_C_J1, *CERAMIC_ENTRY[1:]], "VBUS", True)])
+def test_only_a_usb_entry_has_a_contract_to_default_to(tmp_path, rows, entry, usb):
+    b, model, _r = _model(tmp_path, rows, {entry: 20.0})
+    assert sim_inrush.usb_fed(b, model, entry) is usb
+
+
+def test_a_plug_in_passes_a_driven_fet_by_its_body_diode_alone(tmp_path):
+    """The driver has no supply yet, so its FET's channel is open. The body
+    diode of an ideal diode points in; the bridge's points back."""
+    b, model, _r = _model(tmp_path, MOTOR, MOTOR_V)
+    nets, fets, undriven = sim_inrush.plug_path(b, model, "VM_IN")
+    assert "VM" in nets and "/PH" not in nets
+    assert [e["ref"] for e in fets] == ["Q9"]
+    assert [e["ref"] for e in undriven] == ["Q2"]
+
+
+def test_a_motor_board_on_a_bench_supply_is_quiet(tmp_path):
+    """End to end: 24 V on the pad, nothing through the bridge with the
+    firmware off, no 3 A limit on a supply that has no contract."""
+    rep = _lead(tmp_path, MOTOR, cons=MOTOR_CONS)
+    assert rep["entry"] == "VM_IN"
+    assert (rep["contract"]["v"], rep["contract"]["a"]) == (24, None)
+    assert not [v for v in rep["violations"] if v["kind"] in ("switch_on_fw_off", "pd_overcurrent")]
+    for sc in rep["scenarios"]:
+        assert sc["switches"]["Q2"]["i_peak_a"] < 1e-3, sc["scenario"]
+    assert max(s["src_peak_a"] for s in rep["scenarios"]) > 6.0
+    assert "source current" in {u["what"] for u in rep["known_unknowns"]}
+
+
+def test_two_listed_nets_across_a_choke_still_solve(tmp_path):
+    """A buck's switch node listed for its peak: held beside its output, the
+    choke shorted two sources and the matrix was singular."""
+    buck = [("L1", "10uH", "L_1210", {"1": ("/SW", ""), "2": ("+5V", "")}),
+            ("C5", "22uF", "C_1206", {"1": ("+5V", ""), "2": ("GND", "")})]
+    rep = _lead(tmp_path, [*MOTOR, *buck], cons=dict(MOTOR_CONS, voltages=[
+        *MOTOR_CONS["voltages"], {"net": "/SW", "voltage": 45}, {"net": "+5V", "voltage": 5}]))
+    assert rep["scenarios"] and "error" not in rep

@@ -1144,8 +1144,9 @@ Consumers per key (script -> phase):
   // that a supply is plugged into, and those with signals beside their rail
   // on a net another input feeds. Without it such a connector is the board's
   // output, unless it is a jack or a battery.
-  // "supplies": what is really plugged into one input, for the plug-in runs
-  // alone. Give source_v when the net's "voltages" row is the peak it rings or
+  // "supplies": what is really plugged into one input. The load-switch runs
+  // use it too on a board with no USB. "net" is the net the lead lands on, in
+  // front of any reverse-polarity FET. Give source_v when the net's "voltages" row is the peak it rings or
   // clamps to (a 36 V bench supply on a net held to 51 V); else that peak is
   // the supply, and it rings once more on top. cable_r_ohm and cable_l_uh are
   // that input's own lead (a battery's 10 cm). "why" must say where the value
