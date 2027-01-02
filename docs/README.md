@@ -1073,9 +1073,10 @@ change:
 The first step writes a sheet: the brief, the parts with each pin's net, the holes, the
 stack, and every text with its place and the pins nearest to it (`--sheet FILE` shows
 it). From the parts' datasheet records (`parts/`, or `--parts DIR`) it adds how high
-each part stands, the air it works in, what it gives up in warm air (`derating`) and the
-wire a terminal takes (`mechanical.wire`), and it names the parts no record has that
-figure for. A model that gets nothing but that sheet gives each text a verdict, in
+each part stands, the air it works in, what it gives up in warm air (`derating`), the
+most capacitance a converter starts into (`max_load_capacitance`) and the wire a terminal
+takes (`mechanical.wire`). It names the parts with no figure for the height, the air or the
+strip length. A model that gets nothing but that sheet gives each text a verdict, in
 `reports/words.json`. The second step asks no model. It turns the verdicts into
 warnings: `words_wrong` (a fact says otherwise), `words_harmful` (following it ruins
 something), `words_unclear` (nobody can act on it) and `words_missing` (a person must do

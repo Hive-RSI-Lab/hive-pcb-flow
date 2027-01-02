@@ -55,6 +55,17 @@ def test_settings_that_keep_the_picture(tmp_path, key, old, new):
     assert _planted(tmp_path, sheet, key=key, old=old, new=new) == []
 
 
+@pytest.mark.parametrize("digits, named", [("5", False), ("6", False), ("4", True)])
+def test_the_digits_in_a_gerber(tmp_path, digits, named):
+    # 5 is the other choice KiCad's Plot window gives: its last digit is 10 nm
+    old = re.search(r"\(gerberprecision \d\)", TEXT)
+    text = (TEXT.replace(old[0], f"(gerberprecision {digits})") if old else
+            TEXT.replace("(pcbplotparams", f"(pcbplotparams (gerberprecision {digits})", 1))
+    assert f"(gerberprecision {digits})" in text
+    vios = _check(tmp_path, text)[0]
+    assert [v["settings"] for v in vios] == ([[["gerberprecision", digits]]] if named else [])
+
+
 @pytest.mark.parametrize("mm, kinds", [
     ("-0.15", [fs.COVERS]), ("-0.01", [fs.COVERS]), ("0", []), ("0.05", []),
     ("0.1", []), ("0.3", [fs.UNUSUAL])])
