@@ -1,0 +1,140 @@
+id: tps7a02-ds
+block: regulator
+title: "TPS7A02 nanopower LDO, 2.8 V to 1.8 V, up to 200 mA"
+doc: "TI SBVS277C, TPS7A02"
+url: https://www.ti.com/lit/ds/symlink/tps7a02.pdf
+schematic: "conditions above and under the plots, p9 to p11"
+plot: "p9 to p11 Fig 6-12, 6-14 to 6-16, 6-19 and 6-20"
+qualifies: >-
+  Oscilloscope plots of the load step in the maker's data sheet, with the
+  output capacitor, the two loads and the edge stated.
+group: hold
+# Here to test one thing: do two load-step plots of a small linear regulator's
+# sheet set a gate speed that predicts its other plots? The rule, the chips and
+# the bar were committed first: eng/sim/ldo_gate.py. `blind` is the block as a
+# report runs it, at 300 kHz. `gate` is the same row with the rule.
+# Read first, not scored: p10 Fig 6-13 (1 to 100 mA), 6-17 and 6-18 (0 to 100 mA and back), 1 us.
+gate:
+  read_first: {light: [0.113, 0.061], none: [0.195, 0.065]}
+  up: 2.74e+06
+  down: 4.87e+06
+  wait: 0.119
+  dip_1m_50m: 0.06856
+  ovs_1m_50m: 0.03894
+  dip_1m_200m: 0.182
+  ovs_1m_200m: 0.09819
+  dip_0_50m: 0.1548
+  ovs_0_50m: 0.04029
+  dip_0_200m: 0.2653
+  ovs_0_200m: 0.09916
+spec:
+  topology: ldo
+  vin: 2.8
+  vout: 1.8
+  iout: 0.2
+  i_lo: 0.001
+  cin: 1.0e-6
+  vdo: 0.4
+  ilim: 0.45
+  cout: 0.985e-6
+  esr: 0.015
+notes:
+  - >-
+    cout: the sheet says 1 uF and no size or rating. Taken as a 16 V X7R 0603:
+    0.985 left at 1.8 V by the repo's own curve.
+  - >-
+    vdo is the sheet's largest at 200 mA (it gives no typical), ilim its
+    typical. A row to less than 200 mA has its share of it, since the block
+    asks for the dropout at the row's full load.
+  - >-
+    The sheet's front page prints the undershoot of the 1 to 50 mA step, 100
+    mV. It was read while the chip was picked, so that dip is `seen` and not
+    scored.
+  - >-
+    esr: no document states it. One ceramic at 15 mOhm, the repo's value for a
+    ceramic up to 1 uF (scripts/lib/pdnlib.py ESR_CERAMIC, makers' curves).
+rows:
+  - key: dip_1m_50m
+    kind: step_dv
+    bank: b_1m_50m
+    with: {iout: 0.05, i_lo: 0.001, vdo: 0.1, slew: 4.9000e+04}
+    metric: step_dip
+    seen: true
+    blind: null
+    cause: >-
+      Not predicted blind: the sheet's front page prints this dip, 100 mV,
+      and it was read while the chip was picked.
+    scale: 1.8
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (p9
+      Fig 6-12)
+  - key: ovs_1m_50m
+    kind: step_dv
+    bank: b_1m_50m
+    with: {iout: 0.05, i_lo: 0.001, vdo: 0.1, slew: 4.9000e+04}
+    metric: step_ovs
+    blind: 0.024208
+    scale: 1.8
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (p9
+      Fig 6-12)
+  - key: dip_1m_200m
+    kind: step_dv
+    bank: b_1m_200m
+    with: {iout: 0.2, i_lo: 0.001, vdo: 0.4, slew: 1.9900e+05}
+    metric: step_dip
+    blind: 0.09832
+    scale: 1.8
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (p10
+      Fig 6-14)
+  - key: ovs_1m_200m
+    kind: step_dv
+    bank: b_1m_200m
+    with: {iout: 0.2, i_lo: 0.001, vdo: 0.4, slew: 1.9900e+05}
+    metric: step_ovs
+    blind: 0.098837
+    scale: 1.8
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (p10
+      Fig 6-14)
+  - key: dip_0_50m
+    kind: step_dv
+    bank: b_0_50m
+    with: {iout: 0.05, i_lo: 0, vdo: 0.1, slew: 5.0000e+04}
+    metric: step_dip
+    blind: 0.03431
+    scale: 1.8
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (p10
+      Fig 6-15 and 6-16)
+  - key: ovs_0_50m
+    kind: step_dv
+    bank: b_0_50m
+    with: {iout: 0.05, i_lo: 0, vdo: 0.1, slew: 5.0000e+04}
+    metric: step_ovs
+    blind: 0.02212
+    scale: 1.8
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (p10
+      Fig 6-15 and 6-16)
+  - key: dip_0_200m
+    kind: step_dv
+    bank: b_0_200m
+    with: {iout: 0.2, i_lo: 0, vdo: 0.4, slew: 2.0000e+05}
+    metric: step_dip
+    blind: 0.10828
+    scale: 1.8
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (p11
+      Fig 6-19 and 6-20)
+  - key: ovs_0_200m
+    kind: step_dv
+    bank: b_0_200m
+    with: {iout: 0.2, i_lo: 0, vdo: 0.4, slew: 2.0000e+05}
+    metric: step_ovs
+    blind: 0.09676
+    scale: 1.8
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (p11
+      Fig 6-19 and 6-20)
