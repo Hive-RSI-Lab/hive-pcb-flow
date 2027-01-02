@@ -2016,6 +2016,7 @@ def run(a) -> dict:
                          if u["why"] == why])]
     if entry is None and not inputs:
         return checklib.report(SCRIPT, inp["net"], [], switches=[],
+                               **sim_board.left_out(board),
                                inputs_skipped=skipped,
                                nothing_to_judge="; ".join(left),
                                note="no load switch with bulk, no "
@@ -2028,6 +2029,7 @@ def run(a) -> dict:
             default=None)
     if vc is None and not inputs:
         return checklib.report(SCRIPT, inp["net"], [], switches=[],
+                               **sim_board.left_out(board),
                                entry=entry, note=f"{entry} has no voltage: "
                                "give --contract-v or a --rail")
     ia = a.contract_a or pd.get("contract_a") or DEFAULT_CONTRACT_A
@@ -2125,7 +2127,7 @@ def run(a) -> dict:
             if not switches else f"{entry} has no voltage (--contract-v or "
             "--rail): the switches are not simulated, hot-plug only",
             not_judged=left, known_unknowns=hp_unknowns,
-            **({"thin": thin} if thin else {}))
+            **sim_board.left_out(board), **({"thin": thin} if thin else {}))
     others = {p["entry"] for p in inputs or
               plug_inputs(board, plug_model, rails, cons)[0]}
     idle = fed_by_entry(board, model, rails, entry, switches, others)
@@ -2205,7 +2207,7 @@ def run(a) -> dict:
                                  for ref, m in r["switches"].items()}}
                    for r in results],
         caps_seen=len(caps), not_judged=left, known_unknowns=unknowns,
-        **({"thin": thin} if thin else {}))
+        **sim_board.left_out(board), **({"thin": thin} if thin else {}))
 
 
 def main(argv: list[str] | None = None) -> int:

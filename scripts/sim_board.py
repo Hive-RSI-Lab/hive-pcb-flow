@@ -243,8 +243,20 @@ def norm_fn(fn: str, pin: str) -> list[str]:
     return out
 
 
+# not fitted, these are still there: bare pads to probe, bridge or solder a
+# wire or a header to
+PADS_STAY = re.compile(r"(?:J|JP|P|CN|CON|TP|SJ|SB|H|MH)\d", re.I)
+
+
 def load_board(net_path: Path) -> dict:
+    """{"comps": the parts on the board and their pins, "nets": the nets they
+    join, "not_fitted": the parts left out}. A part marked not fitted carries
+    no current, so nothing here simulates or judges it."""
     parsed = simlib.parse_netlist(net_path, fields=True)
+    off = sorted(r for r, c in parsed["components"].items()
+                 if c["dnp"] and not PADS_STAY.match(r))
+    for r in off:
+        del parsed["components"][r]
     comps = {r: {"ref": r, "value": c.get("value") or "",
                  "footprint": c.get("footprint") or "", "pins": {},
                  "units": c.get("units") or [],
@@ -269,8 +281,14 @@ def load_board(net_path: Path) -> dict:
     for c in comps.values():
         m = re.match(r"[A-Za-z]+", c["ref"])
         c["kind"] = m.group(0).upper() if m else ""
-    return {"comps": comps, "nets": sorted({p["net"] for c in comps.values()
-                                            for p in c["pins"].values()})}
+    return {"comps": comps, "not_fitted": off,
+            "nets": sorted({p["net"] for c in comps.values()
+                            for p in c["pins"].values()})}
+
+
+def left_out(board: dict) -> dict:
+    """The report's line for the parts load_board left out, if any."""
+    return {"not_fitted": board["not_fitted"]} if board["not_fitted"] else {}
 
 
 def _mpn_key(mpn: str) -> str:
@@ -2443,7 +2461,7 @@ def run(a) -> dict:
                sorted(rails.items())},
         modelled=len(model["elems"]), left_open=ics,
         known_unknowns=unknowns, not_judged=not_judged,
-        nothing_to_judge=nothing, **facts)
+        nothing_to_judge=nothing, **left_out(board), **facts)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -83,6 +83,34 @@ def write_net(path: Path, board=BOARD) -> Path:
     return path
 
 
+def test_parts_not_fitted_are_left_out(tmp_path):
+    """However the drawing marks it. PCB-0005-A's second front end carried
+    `Variant` = `DNP` and was simulated as if it were soldered on."""
+    marks = {"C1": '(fields (field (name "Variant") "DNP"))',
+             "C2": '(property (name "dnp"))',
+             "J1": '(property (name "dnp"))',
+             "C4": '(fields (field (name "Note") "fit DNP parts last"))'}
+    net = write_net(tmp_path / "n.net", [
+        ("C1", "10uF 50V", "x:C_1210", {"1": ("/B", ""), "2": ("GND", "")}),
+        ("C2", "10uF 50V", "x:C_1210", {"1": ("/A", ""), "2": ("GND", "")}),
+        ("C3", "10uF 50V DNP", "x:C_1210", {"1": ("/A", ""),
+                                            "2": ("GND", "")}),
+        ("C4", "1uF 50V", "x:C_0805", {"1": ("/A", ""), "2": ("GND", "")}),
+        ("J1", "Conn_01x02", "x:J", {"1": ("/A", ""), "2": ("GND", "")})])
+    text = net.read_text()
+    for ref, mark in marks.items():
+        text = text.replace(f'(comp (ref "{ref}")',
+                            f'(comp (ref "{ref}") {mark}')
+    net.write_text(text)
+    b = sim_board.load_board(net)
+    assert sorted(b["comps"]) == ["C4", "J1"]
+    assert b["not_fitted"] == ["C1", "C2", "C3"]
+    assert b["nets"] == ["/A", "GND"]       # nothing fitted is on /B
+    assert sim_board.left_out(b) == {"not_fitted": ["C1", "C2", "C3"]}
+    assert sim_board.left_out(sim_board.load_board(
+        write_net(tmp_path / "all.net"))) == {}
+
+
 # ---------------------------------------------------------------- engcalc
 
 @pytest.mark.parametrize("text,want", [

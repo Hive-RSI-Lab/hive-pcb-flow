@@ -1976,6 +1976,8 @@ def run(a) -> tuple[dict, str | None]:
                         "ratio": round(done / total, 3) if total else None},
            "elapsed_s": round(time.time() - t0, 2),
            "workers": a.workers, "findings": findings,
+           **({"not_fitted": board["not_fitted"]}
+              if board["not_fitted"] else {}),
            **({"reported": reported} if reported else {}),
            **({"thin": thin} if thin else {}),
            **({"esd_upstream": upstream} if upstream else {}),

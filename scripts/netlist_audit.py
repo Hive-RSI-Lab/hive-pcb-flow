@@ -615,27 +615,8 @@ def _pin_name(pin: str | None, func: str) -> str:
     return func[:-len(suffix)] if pin and func.endswith(suffix) else func
 
 
-# a Value or field that marks a part not fitted: DNP / DNF / NF / NoPop /
-# "do not populate|fit|place" / "not fitted" as a word of its own
-_DNP_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:DNP|DNF|DNI|NoPop|No[ _-]Pop(?:ulate)?|"
-    r"do[ _-]?not[ _-]?(?:populate|fit|place|mount)|not[ _-]fitted)"
-    r"(?![A-Za-z0-9])", re.I)
-_DNP_FIELDS = {"DNP", "DNF", "DONOTPOPULATE", "NOPOP"}
-_TRUE = {"1", "yes", "y", "true", "x", "dnp", "dnf"}
-
-
-def _field_dnp(fname: str, val: str) -> bool:
-    """A schematic field that marks its part not fitted: a DNP-named field
-    set true, a Populate/Fitted field set false, or any field (not a
-    description) whose whole value is a DNP marker."""
-    key, v = fname.replace("_", "").upper(), val.strip()
-    if key in _DNP_FIELDS:
-        return v.lower() in _TRUE
-    if key in {"POPULATE", "FITTED", "FIT", "MOUNT"}:
-        return v.lower() in {"0", "no", "n", "false", "dnp", "dnf"}
-    return bool(v) and _DNP_RE.fullmatch(v) is not None
-
+# a Value or field that marks a part not fitted: one reading for every check
+_DNP_RE, _field_dnp = checklib.DNP_RE, checklib.field_dnp
 
 _MPN_FIELDS = {"MPN", "MANUFACTURERPARTNUMBER", "PARTNUMBER", "MFRPN",
                "MFR_PN", "MANF#"}

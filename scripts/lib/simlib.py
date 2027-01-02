@@ -97,6 +97,15 @@ def _comp_fields(comp) -> dict[str, str]:
     return out
 
 
+def _not_fitted(node, comp: dict) -> bool:
+    """A part the drawing marks not fitted. KiCad writes its own flag as a
+    (property (name "dnp")) with no value, so it is not among the fields."""
+    return any(_atom(pr, "name") == "dnp" for pr in _kids(node, "property")) \
+        or checklib.DNP_RE.search(comp["value"] or "") is not None \
+        or any(checklib.field_dnp(k.replace(" ", ""), v)
+               for k, v in comp["fields"].items())
+
+
 def unit_groups(comp) -> list[tuple[str, list[str]]]:
     """[(unit name, [pin number])] of a netlist (comp ...) node."""
     return [(_atom(u, "name") or "",
@@ -111,7 +120,9 @@ def parse_netlist(path: Path | str, fields: bool = False) -> dict:
     each component also carries `fields`: its non-empty user fields and
     properties ({"MPN": ...}), `lib_id`: its symbol as "lib:part" from
     (libsource), "" when the export has none, and `units`: [(name, [pin])],
-    the pins of each unit of its symbol, [] before KiCad 10. The default shape is the golden contract fwe
+    the pins of each unit of its symbol, [] before KiCad 10, and `dnp`: True
+    for a part marked not fitted, by KiCad's own flag, its value or a field
+    (`Variant` = `DNP`). The default shape is the golden contract fwe
     copies (tests/golden/netlist), so it stays as it is.
 
     Hierarchical exports drop `unconnected-*` singleton nets entirely, so
@@ -140,6 +151,7 @@ def parse_netlist(path: Path | str, fields: bool = False) -> dict:
                     lib, part = _atom(src, "lib", ""), _atom(src, "part", "")
                     comps[ref]["lib_id"] = f"{lib}:{part}" if part else ""
                     comps[ref]["units"] = unit_groups(c)
+                    comps[ref]["dnp"] = _not_fitted(c, comps[ref])
     nets: dict[str, list] = {}
     for blk in _kids(data, "nets"):
         for n in _kids(blk, "net"):

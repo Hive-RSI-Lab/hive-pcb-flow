@@ -280,6 +280,11 @@ weighed like any other report:
   with blocks and none of them judged: declare the input rail `skipped` names under
   `voltages` in constraints, and run it again.
   The physics is in `eng/sim/` (see eng/sim/README.md).
+- A part marked not fitted (KiCad's own flag, or a field such as `Variant` =
+  `DNP`) is left out of `sim_board`, `sim_blocks`, `sim_inrush` and
+  `check_observability`; their reports name it in `not_fitted`. Connectors, test
+  points and solder jumpers stay, for their pads are there to probe or bridge. To
+  judge the build that fits those parts, run on a netlist without the marks.
 - `scripts/sim_inrush.py --workspace <ws>`: the board's load switches
   against a USB PD source (`lib/pdsource.py`: slewed steps behind a cable,
   a source that cannot sink, a hard reset). Same netlist model as

@@ -466,7 +466,8 @@ def run(a) -> dict:
     return checklib.report(SCRIPT, inp["net"], vios,
                            input={k: str(v) if v else None
                                   for k, v in inp.items()},
-                           summary=summary(res), **res)
+                           summary=summary(res),
+                           **sim_board.left_out(board), **res)
 
 
 def main(argv: list[str] | None = None) -> int:
