@@ -1291,6 +1291,36 @@ Two findings of `dfm_check` in its `drill` family; KiCad's DRC passes both:
 
 Planted faults `slot-too-narrow` and `via-into-slot`, both on blinky2.
 
+## The shape of the board
+
+Five findings of `dfm_check` in its `board_shape` family
+(`scripts/lib/board_shape.py`); KiCad's DRC passes all of them. The limits and
+the JLC pages they come from are in the `board_shape` block of
+`reference/jlc_capabilities.yaml`. A fab whose file has no such block isn't
+judged.
+
+- `dfm_thin_strip`: under 0.7 mm of board left between a cutout and the edge,
+  or between two cutouts. An error under 0.3 mm to the edge, JLC's least. The
+  0.7 mm is ours: 0.3 mm plus 0.2 mm of milling error on each side. Move the
+  cutout in, or open it to the edge.
+- `dfm_square_corner`: a rectangular opening or notch over 2 mm wide with sharp
+  inside corners. JLC's smallest cutter is 0.8 mm, so a square rib or tongue
+  doesn't go in all the way. Draw a relief in the corners, or round them when
+  nothing square goes there. Narrower slots count only when a note on the board
+  asks for square corners or names a tongue. One warning per board.
+- `dfm_solid_rail`: a strip with no part on it, up to 15 mm wide, hangs on tabs
+  without break holes, and no note says V-score. Put a row of unplated holes
+  across each tab.
+- `dfm_countersink_depth`: a countersink leaves 0.2 mm of straight hole wall or
+  less. An error. Use a smaller one, a thicker board or a pan-head screw.
+- `dfm_counterbore`: a flat-bottomed recess. An error, since JLC makes cones
+  only.
+
+It doesn't see a thin tongue of the outline itself, a panel whose pieces all
+carry parts, or a countersink that is only asked for in a note. Planted faults
+`slot-by-the-edge`, `square-notch`, `rail-without-break-holes`,
+`countersink-too-deep` and `counterbore`, all on blinky2.
+
 ## A chip's own capacitors
 
 `check_pin_caps` (verify suite) finds, by pin name in the board's netlist, the

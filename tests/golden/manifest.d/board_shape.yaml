@@ -1,0 +1,62 @@
+# Seeded faults for dfm_check's board_shape family (scripts/lib/board_shape.py).
+mutants:
+  slot-by-the-edge:
+    board: blinky2
+    script: mutations/slot_by_the_edge.py
+    check: dfm_check
+    defect: >-
+      FAB fault: a cable-tie slot leaves a strip of board 0.5 mm wide along the
+      edge, which breaks off
+      (KiCad's DRC passes it)
+    expect:
+      kind: dfm_thin_strip
+      pos: [100.25, 116.75]
+    notes: scored in tests/test_dfm_board_shape.py, as dfm_check runs outside the verify suite
+  square-notch:
+    board: blinky2
+    script: mutations/square_notch.py
+    check: dfm_check
+    defect: >-
+      FAB fault: a 3 x 6 mm notch for a case rib, drawn with square inside
+      corners that a round cutter can't make
+      (KiCad's DRC passes it)
+    expect:
+      kind: dfm_square_corner
+      pos: [101.5, 117.0]
+    notes: scored in tests/test_dfm_board_shape.py, as dfm_check runs outside the verify suite
+  rail-without-break-holes:
+    board: blinky2
+    script: mutations/rail_without_break_holes.py
+    check: dfm_check
+    defect: >-
+      FAB fault: a break-off rail on two solid 6 mm tabs, with no break holes
+      and no V-score
+      (KiCad's DRC passes it)
+    expect:
+      kind: dfm_solid_rail
+      pos: [108.0, 141.0]
+    notes: scored in tests/test_dfm_board_shape.py, as dfm_check runs outside the verify suite
+  countersink-too-deep:
+    board: blinky2
+    script: mutations/countersink_too_deep.py
+    check: dfm_check
+    defect: >-
+      FAB fault: a 6.5 mm countersink at 90 degrees goes right through a 1.6 mm
+      board and leaves no straight hole wall
+      (KiCad's DRC passes it)
+    expect:
+      kind: dfm_countersink_depth
+      ref: H1
+    notes: scored in tests/test_dfm_board_shape.py, as dfm_check runs outside the verify suite
+  counterbore:
+    board: blinky2
+    script: mutations/counterbore.py
+    check: dfm_check
+    defect: >-
+      FAB fault: a flat-bottomed recess for a cap screw, which JLC doesn't
+      make
+      (KiCad's DRC passes it)
+    expect:
+      kind: dfm_counterbore
+      ref: H1
+    notes: scored in tests/test_dfm_board_shape.py, as dfm_check runs outside the verify suite

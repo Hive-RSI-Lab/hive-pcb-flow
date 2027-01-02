@@ -197,6 +197,18 @@ def _hatch_of(fill) -> Optional[tuple[float, float]]:
             _num_of(fill, "hatch_gap") or 1.5)
 
 
+def _sunk_of(pad) -> tuple:
+    """Pad.sunk: the pad's (front_post_machining ...) and (back_...) nodes."""
+    out = []
+    for side in ("front", "back"):
+        n = _kid(pad, f"{side}_post_machining")
+        mode = str(_tok(n[1])) if n is not None and len(n) > 1 else ""
+        if mode in ("countersink", "counterbore"):
+            out.append((side, mode, *(_num_of(n, k) or 0.0
+                                      for k in ("size", "depth", "angle"))))
+    return tuple(out)
+
+
 def _thermal_of(n) -> dict:
     """A pad's or footprint's own zone connection and thermal overrides
     (Pad.zone_connect ...): None where it does not say. KiCad 7 renamed
@@ -335,6 +347,10 @@ class Pad:
     # with its anchor), or None: printed RF structures, net ties and odd
     # footprints are custom pads, and their bounding box is not their copper.
     custom: Optional[object] = None
+    # KiCad's post-machining of the hole, one (side, mode, size, depth, angle)
+    # per side: ("front", "countersink", 6.5, 0.0, 90.0); mode is countersink
+    # or counterbore, 0.0 a figure the pad doesn't give.
+    sunk: tuple = ()
     # The pad's type token: smd | thru_hole | np_thru_hole | connect.
     kind: str = ""
     # The symbol pin's name as the board stores it, `(pinfunction "SW")`
@@ -1202,7 +1218,8 @@ class BoardGeom:
             else th["zone_connect"],
             thermal_gap=th["thermal_gap"] or None,
             spoke_width=th["spoke_width"] or None,
-            spoke_angle=th["spoke_angle"], clearance=th["clearance"])
+            spoke_angle=th["spoke_angle"], clearance=th["clearance"],
+            sunk=_sunk_of(pad))
         if npth and drill:
             self.npth.append(made)
         if layers:

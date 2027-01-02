@@ -68,6 +68,12 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
   acid_trap  lib/acid_trap.py: a bare wedge under 35 degrees in one layer's
            copper Gerber, or a zone's thermal spokes under the minimum trace
            (acid_trap, warning) (#1637)
+  board_shape  lib/board_shape.py, the outline and the countersinks: under
+           0.7 mm of board between a cutout and the edge (dfm_thin_strip), a
+           square opening a round cutter can't make (dfm_square_corner), a
+           break-off strip on tabs without break holes (dfm_solid_rail), a
+           countersink with no straight wall left (dfm_countersink_depth,
+           error) and a counterbore (dfm_counterbore, error)
   wide_track  lib/wide_track.py: a track over 1.2 times the narrow side of
            the pad it runs into, on a part of 0.5 mm pitch or finer
            (dfm_track_over_pad, warning, one per part) (#1659)
@@ -242,6 +248,7 @@ from shapely.ops import nearest_points, unary_union  # noqa: E402
 from shapely.strtree import STRtree  # noqa: E402
 
 import acid_trap  # noqa: E402
+import board_shape  # noqa: E402
 import castellation  # noqa: E402
 import check_iron_room  # noqa: E402
 import check_tombstone  # noqa: E402
@@ -2770,6 +2777,7 @@ DFM_FAMILIES = {
     "class_fit": (class_fit.KIND,),
     "parity": (export_parity.KIND,),
     "acid_trap": (acid_trap.KIND,),
+    "board_shape": board_shape.KINDS,
     "wide_track": (wide_track.KIND,),
     "hatched_plane": (hatched_plane.KIND,),
     "panel": (panel_lint.KIND,),
@@ -2947,6 +2955,10 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
         if "acid_trap" not in skip:
             _add(vios, facts, acid_trap.check(
                 bg, fab, _floors(rules, "min_trace_width_mm")[0] or 0.0))
+        if "board_shape" not in skip:
+            _add(vios, facts, board_shape.check(
+                bg, fab.outline, fab.holes, caps.get("board_shape"), pcb,
+                fab_name))
         if "wide_track" not in skip:
             _add(vios, facts, wide_track.check(bg))
         if "hatched_plane" not in skip:
@@ -3089,7 +3101,7 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
         for fam in ("copper", "drill", "silk", "castellation", "zone_fill",
                     "teardrop", "tombstone", "iron_room", "dead_island",
                     "tht_solder", "pour_edge", "class_fit", "parity", "acid_trap",
-                    "wide_track", "hatched_plane", "panel"):
+                    "board_shape", "wide_track", "hatched_plane", "panel"):
             if fam in skip:
                 skipped_cov[fam] = "skipped via --skip"
         if zone_fill_skipped:
@@ -3222,7 +3234,8 @@ def main(argv: list[str] | None = None) -> int:
                          "copper,drill,silk,castellation,zone_fill,"
                          "netlist,placement,teardrop,tombstone,"
                          "iron_room,dead_island,tht_solder,pour_edge,class_fit,"
-                         "parity,acid_trap,wide_track,hatched_plane,panel")
+                         "parity,acid_trap,board_shape,wide_track,"
+                         "hatched_plane,panel")
     ap.add_argument("--strict", action="store_true",
                     help="release mode (codex C7): any sub-check family that "
                          "could not run (open outline, no netlist, no "

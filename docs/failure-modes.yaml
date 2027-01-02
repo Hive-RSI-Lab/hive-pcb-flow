@@ -3029,6 +3029,64 @@ modes:
   hit_on: []
   sources:
   - tests/golden/mutations/vias_all_open.py
+- id: FAB-31
+  category: FAB
+  mode: A strip of board too thin to last
+  shows: the strip beside a slot breaks off in milling or at the first pull
+  catch: distance from each cutout to the edge and to the next cutout
+  coverage:
+    script: dfm_check
+    rule: dfm_thin_strip
+    level: L2
+  target_level: L2
+  gap: a thin tongue of the outline itself isn't measured; 0.7 mm is ours
+  hit_on: []
+  sources:
+  - tests/golden/mutations/slot_by_the_edge.py
+- id: FAB-32
+  category: FAB
+  mode: Square inside corners a round cutter can't make
+  shows: a case rib or a tongue doesn't go in, since each corner has a fillet
+  catch: a round cutter of the fab's size run over each opening
+  coverage:
+    script: dfm_check
+    rule: dfm_square_corner
+    level: L2
+  target_level: L2
+  gap: openings up to 2 mm wide count only when a note on the board asks; what
+    goes in the opening isn't known, so it only warns
+  hit_on: []
+  sources:
+  - tests/golden/mutations/square_notch.py
+- id: FAB-33
+  category: FAB
+  mode: A break-off rail that can't be broken off
+  shows: the rail has to be sawn off, or the board cracks beside the tab
+  catch: break holes in each tab between a board and a strip without parts
+  coverage:
+    script: dfm_check
+    rule: dfm_solid_rail
+    level: L2
+  target_level: L2
+  gap: a panel whose pieces all carry parts isn't judged
+  hit_on: []
+  sources:
+  - tests/golden/mutations/rail_without_break_holes.py
+- id: FAB-34
+  category: FAB
+  mode: A screw recess the fab can't make
+  shows: the screw head pulls through the board, or the fab rejects the order
+  catch: depth of the cone against the board's thickness; any counterbore
+  coverage:
+    script: dfm_check
+    rule: dfm_countersink_depth; dfm_counterbore
+    level: L2
+  target_level: L2
+  gap: a countersink only asked for in a note, or one in a via, isn't read
+  hit_on: []
+  sources:
+  - tests/golden/mutations/countersink_too_deep.py
+  - tests/golden/mutations/counterbore.py
 - id: DFA-01
   category: DFA
   mode: Polarized part rotated or marker on wrong pad

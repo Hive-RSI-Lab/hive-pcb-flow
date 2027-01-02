@@ -178,6 +178,10 @@ FIXER_HINTS = {
     "dfm_hole_to_slot": "router",
     # the edge is drawn at placement (or sits in a footprint, like a slot)
     "dfm_cutout_width": "placement",
+    "dfm_thin_strip": "placement", "dfm_square_corner": "placement",
+    "dfm_solid_rail": "placement",
+    # the recess belongs to the screw hole's footprint
+    "dfm_countersink_depth": "library", "dfm_counterbore": "library",
     "dfm_silk_width": "silk", "dfm_silk_over_pad": "silk",
     "dfm_mask_dam": "silk",
     "dfm_missing_layer": "fab", "dfm_no_drill": "fab",

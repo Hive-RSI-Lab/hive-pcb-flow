@@ -166,6 +166,25 @@ def footprint_fields(uuid_stem: str, layer: str = "F.Fab") -> str:
         for i, name in enumerate(("Datasheet", "Description")))
 
 
+def edge_poly_sexpr(points, uuid: str) -> str:
+    """A closed shape on Edge.Cuts: the board's outline, or a cutout in it."""
+    pts = " ".join(f"(xy {x:g} {y:g})" for x, y in points)
+    return (f"\t(gr_poly\n\t\t(pts\n\t\t\t{pts}\n\t\t)\n"
+            "\t\t(stroke\n\t\t\t(width 0.1)\n\t\t\t(type default)\n\t\t)\n"
+            "\t\t(fill no)\n\t\t(layer \"Edge.Cuts\")\n"
+            f"\t\t(uuid \"{uuid}\")\n\t)\n")
+
+
+def redraw_edge(text: str, points, uuid: str) -> str:
+    """The board's one Edge.Cuts rectangle replaced by another outline."""
+    start = text.index("\t(gr_rect\n")
+    end = text.index("\n\t)\n", start) + 4
+    if text.count('(layer "Edge.Cuts")') != 1 \
+            or '(layer "Edge.Cuts")' not in text[start:end]:
+        raise SurgeryError("the board's outline is not one gr_rect")
+    return text[:start] + edge_poly_sexpr(points, uuid) + text[end:]
+
+
 def m3_hole_sexpr(ref: str, at, uuid_stem: str) -> str:
     """A bare M3 mounting hole footprint, with fixed UUIDs (stem as in
     footprint_fields; 0 to 5 follow)."""
