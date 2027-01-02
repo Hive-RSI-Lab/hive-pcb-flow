@@ -7,8 +7,8 @@ the board and drops the rest without a word.
 
 `scripts/lib/board_shape.py` now rolls a 2 mm disc round inside the outline, names each
 closed shape that isn't inside the board, and reads the width of the outline's line. All
-three come from the outline Gerber, which is what the fab gets. Of 783 boards of ours and
-KiCad's, none has a second outline or a line over 0.4 mm.
+three come from the outline Gerber, which is what the fab gets. Of 592 board files of
+ours and KiCad's, only the three planted ones get one of these findings.
 
 Lesson: when a reader picks the largest of several shapes, something must name the ones it
 left out.
