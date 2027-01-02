@@ -1858,7 +1858,8 @@ fit asks for, and the crossover stays about 40 % too high with it.
   by schematic and by parts list. Each is predicted with it and without it, and the prediction with
   it is the one that counts. No other number in the engine is touched.
 - Another agent reads the plots. It isn't told the predictions or this rule.
-- A loop is inside when crossover, phase margin and gain margin all are (`allowed.yaml`). The count is out
+- A loop is inside when crossover, phase margin and gain margin all are (`allowed.yaml`). Where the
+  block finds no gain margin, as on the TPS54821 with its capacitor, the other two decide. The count is out
   of four: these two blind, the TPS54519 and the TPS54821 with its capacitor looked at again
   with their own ramps.
 - A report judges a loop by its phase margin. So a pass on a board with such a capacitor may be relied on

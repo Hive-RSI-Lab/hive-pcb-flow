@@ -1,0 +1,94 @@
+id: tps54678-evm
+block: regulator
+title: "TPS54678 buck, 5 V to 1.2 V, 6 A"
+doc: "TI SLVU747, TPS54678EVM-155"
+url: https://www.ti.com/lit/pdf/slvu747
+schematic: "p19 Fig 23, parts p20"
+plot: "p8 Fig 6 (loop)"
+qualifies: >-
+  Vendor evaluation-module guide whose test-results chapter shows this board
+  on the bench (oscilloscope and loop-analyzer plots); full schematic and
+  parts list in the same guide.
+group: hold
+without_cff:
+  fc: 47351
+  pm: 40.53
+  gm: 12.66
+assumed_ramp:
+  fc: 70205
+  pm: 59.428
+  gm: 10.468
+spec:
+  topology: buck
+  mpn: TPS54678
+  vin: 5
+  vout: 1.2
+  iout: 6
+  vref: 0.6
+  rtop: 20.0e3
+  rbot: 20.0e3
+  rser: 51.1
+  cff: 150.0e-12
+  l: 1.2e-6
+  dcr: 7.4e-3
+  cout: 0.00017477
+  fsw: 4.933e+05
+  gm: 245.0e-6
+  rc: 26.7e3
+  cc: 2.2e-9
+  ri: 0.05
+  ilim: 10.5
+  tss: 3.3333e-3
+  cin: 0.00027499
+  esr: 0.8e-3
+notes:
+  - >-
+    cout is the fitted ceramics by a maker's curves
+    (reference/mlcc_dcbias.yaml), typical, 25 C: 5 x 47 uF 10 V X5R 1206 at
+    1.2 V, 0.945 left by the DC bias and 0.787 of that at 10 mVrms. The guide
+    names no maker; Samsung CL31A476MPHNNN, the same size, value and rating,
+    stands in.
+  - >-
+    esr: no document states it. 5 ceramics at 4 mOhm each, in parallel, the
+    repo's value for a ceramic over 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC).
+  - >-
+    Error amplifier, COMP to switch current (20 A/V) and current limit are the
+    data sheet's typical values (TPS54678, ti.com, read 2027-01-01); fsw from
+    RT 82.5k and soft start from 10 nF by its equations. It prints no gain or
+    bandwidth for the amplifier, so ro_ea is the block's default.
+  - >-
+    Only the loop is predicted. The guide does not state the load step's edge,
+    and the step would rest on a guess of it.
+  - >-
+    No HF compensation capacitor is fitted (C5 open); chf is the block's
+    default, a pole at half the switching frequency.
+  - >-
+    `without_cff` is the same board predicted at the same time without its
+    feed-forward capacitor, and `assumed_ramp` with it but with the ramp the
+    block assumes for a chip it has none for. The prediction with the capacitor
+    and the chip's ramp, in the rows below, is the one that counts.
+  - >-
+    Written and predicted before anybody here had read a plot or a result of
+    this board. The rule is in MEASURED.md, "A buck with a feed-forward
+    capacitor".
+  - >-
+    keys not given here are the block's own defaults: what a designer gets.
+rows:
+  - key: fc
+    kind: loop_fc
+    metric: loop_fc_hz
+    blind: 56557
+    defn: >-
+      0 dB crossover frequency of the measured loop gain at 5 V in, 6 A, Hz
+  - key: pm
+    kind: loop_pm
+    metric: loop_pm_deg
+    blind: 52.043
+    defn: >-
+      phase margin at that crossover, degrees
+  - key: gm
+    kind: loop_gm
+    metric: loop_gm_db
+    blind: 13.167
+    defn: >-
+      gain margin where the phase margin reaches zero, dB
