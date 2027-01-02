@@ -1,0 +1,13 @@
+# Part-number families of two-row 2.54 mm headers that say whether the header
+# has a wall that keys its plug - read by scripts/lib/brief_keyed.py. Only
+# families whose data sheet was opened; any other number says nothing here.
+#   wall - true for a box header, false for bare pins in a strip
+families:
+  - match: '^613\d{3}21121$'
+    wall: false
+    name: Würth Elektronik WR-PHD Dual Pin Header
+    cite: https://www.we-online.com/en/components/products/datasheet/61301621121.pdf
+  - match: '^612\d{3}21621$'
+    wall: true
+    name: Würth Elektronik WR-BHD Male Box Header
+    cite: https://www.we-online.com/en/components/products/datasheet/61201621621.pdf

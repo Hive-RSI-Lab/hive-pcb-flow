@@ -70,6 +70,11 @@ Findings:
                      speaks of AC (scripts/lib/print_values.py).
   brief_current_label (error, one per label) the silk prints more amps for an
                      output than any the brief gives for those volts.
+  brief_header_unkeyed (error, one per header) "two 16-pin keyed ribbon headers
+                     (J7, J8)", and one of them is a strip of bare pins that
+                     takes its plug turned round too. Read from the drawing, the
+                     part number and what the part says of itself
+                     (scripts/lib/brief_keyed.py), in every section.
   notes_count_off    (error) the notes say, as the board's present state, how
                      many parts are on the bottom side, or that connections
                      are still open, and the board says otherwise. Connections
@@ -106,7 +111,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "lib"))
 import brief_fab  # noqa: E402
+import brief_keyed  # noqa: E402
 import brief_volts  # noqa: E402
+import check_mate_pins  # noqa: E402
 import check_mounting  # noqa: E402
 import checklib  # noqa: E402
 import doctext  # noqa: E402
@@ -1362,6 +1369,22 @@ def judge_volts(bg, pcb: Path, text: str) -> tuple[list[dict], list[dict], list[
             for m in more], seen, left + open_
 
 
+def judge_keyed(bg, pcb: Path, text: str) -> tuple[list[dict], list[dict], list[str]]:
+    """The headers the brief wants keyed, each against the one on the board."""
+    lines = [(n, s) for n, s in _lines(text, 1) if len(s) <= LONG]
+    if not any(brief_keyed.asked(s, _DOUBT) for _, s in lines):
+        return [], [], []
+    bad, seen, left = brief_keyed.find(
+        sexpdata.loads(pcb.read_text(encoding="utf-8")), lines, _DOUBT,
+        lambda ref: [(p.number, p.net, p.center[0], p.center[1])
+                     for p in bg.pads_of(ref=ref) if p.number],
+        check_mate_pins.hazard, check_mate_pins.is_supply)
+    return [checklib.violation(
+        SCRIPT, "error", b["pos"], None, None, [b["ref"]], b["msg"], SOURCE,
+        kind="brief_header_unkeyed", line=b["line"], asked=b["asked"],
+        turned=b["turned"]) for b in bad], seen, left
+
+
 # ------------------------------------------------------------------ notes
 
 _SIDE_COUNT = re.compile(
@@ -1575,6 +1598,11 @@ def check(pcb: Path, req: Path | None, notes: list[Path]
         found, seen["input_labels"], open_ = judge_volts(bg, pcb, text)
         vios += found
         left += open_
+        found, keyed, open_ = judge_keyed(bg, pcb, text)
+        vios += found
+        left += open_
+        if keyed:
+            seen["keyed_headers"] = keyed
         wants: list[dict] = []
         judged: dict = {(s["line"], s["said"]): ["parts' side"] for s in sides}
         for line, said in lines:
