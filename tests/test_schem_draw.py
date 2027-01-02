@@ -1324,6 +1324,18 @@ def test_an_input_nobody_sends_to_gets_no_arrow():
     assert sd._way("mcu", ends) == "input" and sd._way("power", ends) == "output"
 
 
+def test_a_connectors_own_pin_types_count_last():
+    """A PCIe edge connector's PETp0 is an "input" (into the card), yet its page sends the signal on."""
+    slot = {"types": set(), "plugs": {"input"}, "shapes": {"output"}}
+    fpga = {"types": {"passive"}, "plugs": set(), "shapes": {"input"}}
+    ends = {"slot": slot, "fpga": fpga}
+    assert sd._way("slot", ends) == "output" and sd._way("fpga", ends) == "input"
+    slot["shapes"] = fpga["shapes"] = {"passive"}                       # nobody said: then the connector's type does
+    assert sd._way("slot", ends) == "input" and sd._way("fpga", ends) == "output"
+    fpga["types"] = {"input"}                                           # the chip's pins say
+    assert sd._way("slot", ends) == "output" and sd._way("fpga", ends) == "input"
+
+
 def test_page_numbers_move_or_stay_off_when_something_is_in_the_way(tmp_path):
     word = "    s.text((MORE, u['4'].y - 0.3), 'in the way')\n"
     top, plans = _family(tmp_path, word.replace("MORE", "u['4'].x + 4"))

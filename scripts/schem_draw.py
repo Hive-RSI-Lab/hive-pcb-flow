@@ -2219,6 +2219,7 @@ def guess_kind(sym, n=None) -> str:
 
 _DRIVES = ("output", "power_out", "tri_state", "open_collector", "open_emitter")
 _LISTENS = ("input", "power_in")
+PLUG = re.compile(r"(J|P|CN|CON)\d")       # a connector's reference
 
 
 def _way(here: str, ends: dict[str, dict]) -> str:
@@ -2226,7 +2227,15 @@ def _way(here: str, ends: dict[str, dict]) -> str:
     ends: sheet -> {"types": its pin types there, "shapes": its labels' shapes}.
     What the pins can't settle keeps a direction somebody gave it, when the
     sheets' labels differ and one of them sends: an "input" that no sheet sends to
-    says nothing, and neither does the same "input" on every sheet."""
+    says nothing, and neither does the same "input" on every sheet.
+    A connector's pin names its direction as seen from the card or from the cable, and libraries
+    differ, so such a type ("plugs") counts only when nothing else settles it."""
+    if any(e.get("plugs") for e in ends.values()):
+        way = _way(here, {k: {**e, "plugs": None, "types": e["types"] | ({"passive"} if e.get("plugs") else set())}
+                          for k, e in ends.items()})
+        if way != "passive":
+            return way
+        ends = {k: {**e, "types": e["types"] | (e.get("plugs") or set())} for k, e in ends.items()}
     mine = ends[here]
     from_ = {k for k, e in ends.items() if e["types"] & set(_DRIVES)}
     talk = {k for k, e in ends.items() if e["types"] - set(_LISTENS)}
@@ -2275,10 +2284,11 @@ def link_pages(top: Path, sheets: dict[Path, Page]) -> None:
     joined = defaultdict(dict)                   # net over the project -> sheet -> what it finds there
     for path, file in seats:
         for n in sheets[file].nets:
-            types = {p.type for s, p in n.pins if not isinstance(s, SheetBox)}
-            if types and (n.hiers or n.globals or any(isinstance(s, SheetBox) for s, _p in n.pins)):
-                e = joined[find((path, id(n)))].setdefault(path, {"types": set(), "shapes": set()})
-                e["types"] |= types
+            ends = [(p.type, bool(PLUG.match(s.ref)) and p.type in ("input", "output")) for s, p in n.pins if not isinstance(s, SheetBox)]
+            if ends and (n.hiers or n.globals or any(isinstance(s, SheetBox) for s, _p in n.pins)):
+                e = joined[find((path, id(n)))].setdefault(path, {"types": set(), "plugs": set(), "shapes": set()})
+                e["types"] |= {kind for kind, plug in ends if not plug}
+                e["plugs"] |= {kind for kind, plug in ends if plug}
                 e["shapes"] |= {x[1] for x in n.hiers}
     used = Counter(file for _path, file in seats)
     for path, file in seats:
