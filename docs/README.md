@@ -1321,6 +1321,32 @@ carry parts, or a countersink that is only asked for in a note. Planted faults
 `slot-by-the-edge`, `square-notch`, `rail-without-break-holes`,
 `countersink-too-deep` and `counterbore`, all on blinky2.
 
+## Notes on the board
+
+Four warnings of `dfm_check` in its `board_notes` family
+(`scripts/lib/board_notes.py`). It reads the texts drawn on the board file, on
+every layer. KiCad never compares them with the file.
+
+- `note_stack_differs`: a note gives a board thickness, a copper weight, a
+  finish, a laminate or a number of layers that the file doesn't have. The
+  words are read as `check_brief` reads a brief. A phrase with an unknown word
+  in it is left alone.
+- `note_holes_differ`: a note gives a distance between screw holes, or a hole
+  size, that no hole on the board has. 0.1 mm of rounding is allowed.
+- `note_lines_differ`: a note asks for a line width that the tracks it names
+  don't have, or for ohms that such a line can't have on this stack. The ohms
+  are held to the widest range the stack allows. Notes on pairs and ohms over
+  75 are held to their width only.
+- `printed_revision_differs`: the revision printed on the board isn't the one
+  in the title block (the schematic's, when the board has none), or isn't the
+  letter in a `PCB-0008-B` file name. A printed letter isn't held to a figure.
+
+Either side may be the right one, so correct the note or the file. It doesn't
+see a note inside a footprint, a dimension whose number was typed over, or a
+drawing outside the board file. Planted faults `note-other-thickness`,
+`note-other-hole-distance`, `note-other-line-width` and `old-revision-printed`,
+all on blinky2.
+
 ## A chip's own capacitors
 
 `check_pin_caps` (verify suite) finds, by pin name in the board's netlist, the

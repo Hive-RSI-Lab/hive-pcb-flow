@@ -253,6 +253,12 @@ def silk_text_sexpr(text_str, at, uuid, size=1.0) -> str:
             f"\t)\n")
 
 
+def note_sexpr(text_str, at, uuid) -> str:
+    """A note on the drawing layer, as silk_text_sexpr writes one in the print."""
+    return silk_text_sexpr(text_str, at, uuid).replace(
+        '(layer "F.SilkS")', '(layer "Dwgs.User")')
+
+
 def keepout_zone_sexpr(layer, rect, name, uuid) -> str:
     x1, y1, x2, y2 = rect
     return (f"\t(zone\n"

@@ -1,0 +1,49 @@
+# Seeded faults for dfm_check's board_notes family (scripts/lib/board_notes.py).
+mutants:
+  note-other-thickness:
+    board: blinky2
+    script: mutations/note_other_thickness.py
+    check: dfm_check
+    defect: >-
+      FAB fault: a note for the maker asks for a 1.0 mm board, and the file says
+      1.6 mm
+      (KiCad's DRC passes it)
+    expect:
+      kind: note_stack_differs
+      pos: [100.0, 145.0]
+    notes: scored in tests/test_dfm_board_notes.py, as dfm_check runs outside the verify suite
+  note-other-hole-distance:
+    board: blinky2
+    script: mutations/note_other_hole_distance.py
+    check: dfm_check
+    defect: >-
+      FAB fault: a note gives 32 mm between two screw holes that are 30 mm apart,
+      so a case drilled from it does not fit
+      (KiCad's DRC passes it)
+    expect:
+      kind: note_holes_differ
+      ref: H1
+    notes: scored in tests/test_dfm_board_notes.py, as dfm_check runs outside the verify suite
+  note-other-line-width:
+    board: blinky2
+    script: mutations/note_other_line_width.py
+    check: dfm_check
+    defect: >-
+      FAB fault: a note asks for 0.15 mm lines of 50 ohm on tracks 0.25 mm wide,
+      and the stack has no such line
+      (KiCad's DRC passes it)
+    expect:
+      kind: note_lines_differ
+      pos: [100.0, 145.0]
+    notes: scored in tests/test_dfm_board_notes.py, as dfm_check runs outside the verify suite
+  old-revision-printed:
+    board: blinky2
+    script: mutations/old_revision_printed.py
+    check: dfm_check
+    defect: >-
+      FAB fault: the board prints revision 3, and its title block says 4
+      (KiCad's DRC passes it)
+    expect:
+      kind: printed_revision_differs
+      pos: [108.0, 136.5]
+    notes: scored in tests/test_dfm_board_notes.py, as dfm_check runs outside the verify suite
