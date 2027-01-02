@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 import sexpdata
+import yaml
 from shapely.geometry import box
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +21,7 @@ import dfm_check  # noqa: E402
 import print_shift  # noqa: E402
 import silk_layer_shifted  # noqa: E402
 import verify_all  # noqa: E402
+import via_hole_too_big  # noqa: E402
 import vias_all_open  # noqa: E402
 
 BLINKY = GOLDEN / "blinky2" / "blinky2.kicad_pcb"
@@ -178,6 +180,55 @@ def test_some_open_or_all_closed_is_no_whole_board_fault(tmp_path):
     filled = vias_all_open.surgery(TEXT)[0].replace(
         "\t\t(filling no)", "\t\t(filling yes)")
     assert "vias_all_open" not in kinds(filled)
+
+
+OPEN = vias_all_open.OPEN
+AT = "\t\t(at 117.5 122)\n"
+
+
+def big(text, **size):
+    return via_hole_too_big.surgery(text, **size)[0]
+
+
+def test_a_covered_via_with_a_large_hole(tmp_path):
+    (v,) = [v for v in wick(tmp_path, big(TEXT))
+            if v["kind"] == "via_hole_too_big_for_mask"]
+    assert (v["severity"], v["vias"], v["drill_mm"], v["net"]) == (
+        "warning", 1, 0.7, "GND")
+    assert tuple(v["pos"]) == (117.5, 122) and v["at"] == [[117.5, 122]]
+    assert "1 via with a hole of 0.7 mm is to be covered by solder mask" \
+        in v["msg"]
+    # the limit is the fab table's
+    caps = yaml.safe_load((ROOT / "reference" / "jlc_capabilities.yaml")
+                          .read_text(encoding="utf-8"))
+    assert v["max_mm"] == caps["board"]["max_covered_via_hole_mm"]
+
+
+def test_two_large_vias_are_one_finding_the_larger_first(tmp_path):
+    text = big(TEXT).replace(
+        "\t\t(at 110.1 103.7)\n\t\t(size 0.6)\n\t\t(drill 0.3)",
+        "\t\t(at 110.1 103.7)\n\t\t(size 1.5)\n\t\t(drill 1)")
+    (v,) = [v for v in wick(tmp_path, text)
+            if v["kind"] == "via_hole_too_big_for_mask"]
+    assert v["vias"] == 2 and v["at"] == [[110.1, 103.7], [117.5, 122]]
+    assert "2 vias with a hole of 0.7 to 1 mm are" in v["msg"]
+
+
+@pytest.mark.parametrize("text", [
+    TEXT,
+    big(TEXT, hole=0.5),                                     # JLC covers it
+    big(TEXT).replace(AT, AT + OPEN),                        # open both sides
+    big(TEXT).replace(AT, AT + "\t\t(filling yes)\n"),       # filled
+], ids=["as it was", "0.5 mm", "open", "filled"])
+def test_holes_mask_need_not_close(tmp_path, text):
+    assert "via_hole_too_big_for_mask" not in {
+        v["kind"] for v in wick(tmp_path, text)}
+
+
+def test_a_large_hole_covered_on_one_side_only(tmp_path):
+    one = OPEN.replace("back no", "back yes")
+    assert "via_hole_too_big_for_mask" in {
+        v["kind"] for v in wick(tmp_path, big(TEXT).replace(AT, AT + one))}
 
 
 def test_it_leads_the_merged_report_and_the_clusters():

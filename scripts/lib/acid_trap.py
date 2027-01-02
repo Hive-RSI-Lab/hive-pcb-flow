@@ -1,4 +1,4 @@
-"""acid_trap.py - sharp notches in the etched copper, and thin thermal spokes.
+"""acid_trap.py - sharp notches in the etched copper, and thin thermal reliefs.
 
 Where two edges of one conductor meet at a sharp angle, the bare wedge
 between them holds etchant after the rest of the layer has been rinsed. It
@@ -9,7 +9,7 @@ alone. A thermal spoke has the same trouble from its own width: one drawn
 under the fab's minimum trace may be etched away, and the pad is then on
 the pour in the layout and off it on the board.
 
-Two faults, both warnings, both of kind `acid_trap`:
+Three faults, all warnings, all of kind `acid_trap`:
 
 - `notch`: copper joined on one layer leaves a bare wedge under ANGLE_DEG.
   The wedge is measured twice, by the edges at its corner and by the points
@@ -23,6 +23,12 @@ Two faults, both warnings, both of kind `acid_trap`:
 - `spoke`: a zone joins its pads by thermal spokes narrower than the fab's
   minimum trace. One warning per net, layer and width. Whether the spokes
   carry the current is another check's.
+- `gap`: the bare ring between a pad and the pour its spokes join is narrower
+  than the clearance the board's copper is held to. The ring may not etch
+  clear; the pad is then solid on the pour and takes the heat of the iron.
+  Pad and pour are one net, so DRC and the Gerber clearance check say
+  nothing. One warning per net, layer and gap. A thermal gap set by a
+  .kicad_dru rule is not read.
 
 dfm_check.py runs it as the `acid_trap` family. Millimetres, board frame.
 """
@@ -121,22 +127,43 @@ def _notch_vios(fab) -> tuple[list[dict], int]:
     return vios, layers
 
 
-def _spoke_vios(bg, min_trace_mm: float) -> tuple[list[dict], int]:
+def _named(pads) -> str:
+    names = list(dict.fromkeys(f"{p.ref}.{p.number}" for p in pads))
+    more = f" and {len(names) - SHOWN} more" if len(names) > SHOWN else ""
+    return ", ".join(names[:SHOWN]) + more
+
+
+def _spoke_vios(bg, min_trace_mm: float,
+                min_gap_mm: tuple[float, float]) -> tuple[list[dict], int]:
     thin: dict = {}
+    tight: dict = {}
     seen = 0
-    for pad, zone, layer, _gap, width, _mt in _rf().thermal_pads(bg):
+    for pad, zone, layer, gap, width, _mt in _rf().thermal_pads(bg):
         seen += 1
+        least = min_gap_mm[layer.startswith("In")]
+        if gap < least - TOL_MM:
+            tight.setdefault((zone.net, layer, round(gap, 4), least),
+                             []).append(pad)
         if width < min_trace_mm - TOL_MM:
             thin.setdefault((zone.net, layer, round(width, 4)),
                             []).append(pad)
     vios = []
-    for (net, layer, width), pads in sorted(thin.items()):
-        names = [f"{p.ref}.{p.number}" for p in pads]
-        more = f" and {len(names) - SHOWN} more" if len(names) > SHOWN else ""
+    for (net, layer, gap, least), pads in sorted(tight.items()):
         vios.append(checklib.violation(
             CHECK, "warning", pads[0].center, layer, net,
             sorted({p.ref for p in pads}),
-            f"{net}'s pour on {layer} joins {', '.join(names[:SHOWN])}{more} "
+            f"the thermal relief round {_named(pads)} in {net}'s pour on "
+            f"{layer} has a gap of {gap:g} mm, under the {least:g} mm between "
+            "copper that this board is held to: the gap may not etch clear, "
+            "and the pad is then solid on the pour and hard to solder. Widen "
+            "the zone's or the pad's thermal relief gap (0.25 mm or more is "
+            "usual) and refill",
+            SOURCE, kind=KIND, what="gap", gap_mm=gap, min_mm=least))
+    for (net, layer, width), pads in sorted(thin.items()):
+        vios.append(checklib.violation(
+            CHECK, "warning", pads[0].center, layer, net,
+            sorted({p.ref for p in pads}),
+            f"{net}'s pour on {layer} joins {_named(pads)} "
             f"by thermal spokes {width:g} mm wide, under the fab's "
             f"{min_trace_mm:g} mm minimum trace: a spoke can be etched away "
             "and leave the pad off the pour. Widen the zone's or the pad's "
@@ -146,9 +173,12 @@ def _spoke_vios(bg, min_trace_mm: float) -> tuple[list[dict], int]:
     return vios, seen
 
 
-def check(bg, fab, min_trace_mm: float) -> tuple[list[dict], dict]:
-    """-> (violations, {"acid_trap": {"layers": n, "thermal_pads": n}})."""
+def check(bg, fab, min_trace_mm: float,
+          min_gap_mm: tuple[float, float] = (0.0, 0.0)
+          ) -> tuple[list[dict], dict]:
+    """`min_gap_mm`: the least copper to copper on an outer and on an inner
+    layer. -> (violations, {"acid_trap": {"layers": n, "thermal_pads": n}})."""
     vios, layers = _notch_vios(fab)
-    more, pads = _spoke_vios(bg, min_trace_mm)
+    more, pads = _spoke_vios(bg, min_trace_mm, min_gap_mm)
     return vios + more, {"acid_trap": {"layers": layers,
                                        "thermal_pads": pads}}

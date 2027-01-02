@@ -69,8 +69,9 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
            outline Gerber of another shape or area, or an unplated hole
            listed as a plated hit (export_parity, error) (#1637)
   acid_trap  lib/acid_trap.py: a bare wedge under 35 degrees in one layer's
-           copper Gerber, or a zone's thermal spokes under the minimum trace
-           (acid_trap, warning) (#1637)
+           copper Gerber, a zone's thermal spokes under the minimum trace, or
+           a thermal relief gap under the minimum clearance (acid_trap,
+           warning) (#1637)
   board_shape  lib/board_shape.py, the outline and the countersinks: under
            0.7 mm of board between a cutout and the edge (dfm_thin_strip), a
            square opening a round cutter can't make (dfm_square_corner), a
@@ -299,6 +300,7 @@ import print_shift  # noqa: E402
 import thin_join  # noqa: E402
 import tht_solder  # noqa: E402
 import wide_track  # noqa: E402
+import fabfloors  # noqa: E402
 import fabmaterial  # noqa: E402
 import checklib  # noqa: E402
 import gerblib  # noqa: E402
@@ -3056,7 +3058,9 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
             _add(vios, facts, export_parity.check(bg, fab))
         if "acid_trap" not in skip:
             _add(vios, facts, acid_trap.check(
-                bg, fab, _floors(rules, "min_trace_width_mm")[0] or 0.0))
+                bg, fab, _floors(rules, "min_trace_width_mm")[0] or 0.0,
+                (fabfloors.outer_clearance(rules),
+                 float(rules["min_clearance_mm"]))))
         if "board_shape" not in skip:
             _add(vios, facts, board_shape.check(
                 bg, fab.outline, fab.holes, caps.get("board_shape"), pcb,

@@ -386,6 +386,30 @@ def test_thermal_spokes_against_the_minimum_trace(tmp_path, width, n):
             for v in vios] == [("acid_trap", "spoke", width, 0.1, ["J1"])] * n
 
 
+@pytest.mark.parametrize("gap,pad_gap,least,n", [
+    (0.1, None, 0.127, 1), (0.127, None, 0.127, 0), (0.3, None, 0.127, 0),
+    (0.3, 0.1, 0.127, 1),      # the pad's own gap goes before the zone's
+    (0.1, 0.3, 0.127, 0),
+    (0.14, None, 0.15, 1)])    # 2 oz copper
+def test_thermal_relief_gap_against_the_least_clearance(
+        tmp_path, gap, pad_gap, least, n):
+    zone = _zone(0.5, 0.5, 39.5, 29.5).replace(
+        "(polygon", f"(fill yes (thermal_gap {gap}) "
+        "(thermal_bridge_width 0.3)) (polygon", 1)
+    pad = _hole("thru_hole", ref="J1", dia=1.0)
+    if pad_gap:
+        pad = pad.replace("(layers", f"(thermal_gap {pad_gap}) (layers", 1)
+    bg = _board(tmp_path, pad + zone)[0]
+    vios, fact = acid_trap.check(bg, _fab(copper={}), 0.1, (least, 0.09))
+    assert fact["acid_trap"]["thermal_pads"] == 1
+    assert [(v["kind"], v["what"], v["severity"], v["min_mm"], v["refs"])
+            for v in vios] == [("acid_trap", "gap", "warning", least,
+                                ["J1"])] * n
+    for v in vios:
+        assert v["gap_mm"] == (pad_gap or gap)
+        assert f"a gap of {v['gap_mm']:g} mm, under the {least:g} mm" in v["msg"]
+
+
 # ----------------------------------------------------------------- panel
 GOOD = {"rail_mm": 5.0, "tabs": {"min": [
     {"x0": 10, "x1": 15, "mouse_bites": True}]}}
