@@ -2332,6 +2332,25 @@ def test_hotplug_fet_peak_current_against_idm(tmp_path):
                for k in rep["known_unknowns"])
 
 
+def test_a_fet_close_under_its_idm_at_plug_in_is_thin(tmp_path):
+    """The real current was up to 5 % over the block's on twelve of thirteen
+    plots, so a FET with less room than that is named, and passes."""
+    def rep(name, idm):
+        d = tmp_path / name
+        d.mkdir()
+        return _lead(d, LEAD_ENTRY,
+                     [("IDM pulsed drain current", -idm, "A"),
+                      ("VDS drain-source voltage", -200, "V")])
+    peak = _of(rep("low", 1), "hotplug_fet_idm")[0]["peak_a"]
+    for name, room, thin in (("near", 1.03, True), ("far", 1.08, False)):
+        r = rep(name, round(peak * room, 2))
+        assert not _of(r, "hotplug_fet_idm")
+        hits = [t for t in r.get("thin", []) if t["kind"] == "hotplug_fet_idm"]
+        assert bool(hits) is thin, (name, hits)
+        if thin:
+            assert hits[0]["refs"] == ["Q1"] and "A at plug-in" in hits[0]["msg"]
+
+
 def test_hotplug_reversed_source_against_bvdss(tmp_path):
     for i, (rows, sev) in enumerate((
             ([("VDS drain-source voltage", -30, "V")], "error"),

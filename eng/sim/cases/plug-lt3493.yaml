@@ -20,6 +20,10 @@ notes:
     c is the DC-bias value at the supply voltage from the generic curve of scripts/lib/mlcc.py, as the calc asks: no package or rating is given for the 2.2 uF, taken as 50 V in 1206, 71 % at 24 V.
   - >-
     Each measurement has two rows: the capacitor held at c, and (`_c_nom`) shrinking from its nominal value as the voltage rises. Both were predicted before the plots were opened.
+  - >-
+    The current rows were added on 2027-01-02, predicted before the current traces were read, with the circuit left as it was when the voltage was predicted, although the voltage rows have since shown where it is off.
+  - >-
+    The current traces were read by a second agent that was not told the predictions.
 rows:
   - key: v_ceramic
     kind: v_plug
@@ -42,3 +46,25 @@ rows:
       The same measurement, with the capacitor shrinking as it rings
     meas: 46.1
     read: "+-1.5, off the plot at 300 dpi. The sheet's text says 35 V, the same words as in the LT3470's"
+  - key: i_ceramic
+    kind: i_plug
+    with: {c_nom: 2.2e-6}
+    metric: i_peak_a
+    err: 0.44276
+    blind: 24.816
+    defn: >-
+      Fig 9a, 2.2 uF alone: the first and highest peak of the input current, A
+    meas: 17.2
+    read: "+-0.5. The sheet's text says 20 A, the same words as in the LT3470's"
+    cause: >-
+      Not found. The same circuit in words and parts as the LT3470's, which reads 20.4 A. The capacitor shrinks more than the generic curve says (see `v_ceramic_c_nom`), and a smaller one draws less current.
+  - key: i_series_r
+    kind: i_plug
+    with: {r: 1.308, c_nom: 2.2e-6}
+    metric: i_peak_a
+    err: 0.18266
+    blind: 13.127
+    defn: >-
+      Fig 9c, 1 ohm in series with the input: the highest input current, A
+    meas: 11.1
+    read: "+-0.5"

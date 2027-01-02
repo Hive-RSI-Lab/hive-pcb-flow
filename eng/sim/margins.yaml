@@ -14,6 +14,11 @@
 # The margins were set after the plots were read, so "0 beyond" partly says
 # that the margin was drawn round these boards. A kind that goes over 1 in 10
 # gets a larger margin or `rely: false`; never drop a case to get it back.
+#
+# Written on 2027-01-02, before their plots were read, for plug-in current,
+# surge current and the gap between rails: the margin is the smallest multiple
+# of 0.05 with at most 1 in 10 blind numbers beyond it. A kind that needs more
+# than 0.6, or has fewer than 5 measured values, gets `rely: false`.
 buck_step:
   what: "buck load step, with the board's own `rc`, `cc` and `gm`"
   worse: high
@@ -106,3 +111,20 @@ boost_inrush:
   margin: null
   rely: false
   why: "use the start-up plot in the data sheet and measure"
+plug_current:
+  what: "highest current in the cable at plug-in, the capacitor given `c_nom`"
+  worse: high
+  margin: 0.05
+  rely: true
+surge_current:
+  what: "a clamp's highest current in a surge"
+  worse: high
+  margin: null
+  rely: false
+  why: "pick a clamp rated for the generator's short-circuit current, the test voltage over its source resistance"
+rail_gap:
+  what: "gap between two rails at start-up"
+  worse: low
+  margin: null
+  rely: false
+  why: "let each rail's power good enable the next, and measure a gap that must have a length"

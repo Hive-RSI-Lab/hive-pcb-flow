@@ -165,7 +165,8 @@ the pin's 100 ns TLP current (and esd_iic_t100 under it and esd_iic_tend under
 TLP_RISING, each reported when not), esd_iic_pk under its VF-TLP current when
 given (else under the 100 ns one, reported when not), and vpin under vmax_esd
 when given (ranged: each bound carries "ends", eng.sim.bench, and its "why"
-names the range and its source); each clamp's surge current under its ipp, both
+names the range and its source); each clamp's surge current under its ipp (a
+pass only when the generator's short-circuit current is under it too), both
 margins at or above 0; s_<rail>_vend under the rail's vmax (esd_<rail>_vend_max
 instead when the protected pin's diodes are guessed; a rail with no caps is
 reported, not judged: what holds it is not in the bench). The rail's peak is
@@ -290,6 +291,10 @@ def _pin_lim(prot) -> tuple[float, str, bool]:
 FIRST_PEAK = ("the first ESD peak is not to be relied on: the real one was up "
               "to 1.5 times the block's on seven data sheets and five times "
               "it on an eighth (eng/sim/MEASURED.md)")
+SURGE_I = ("a clamp's surge current is not to be relied on: it was compared "
+           "with two plots of one part only. Pick a clamp whose ipp is over "
+           "the generator's short-circuit current, its test voltage over its "
+           "source resistance")
 
 
 def _esd_pin_bounds(prot, dd, across, ends_of, name) -> list[dict]:
@@ -913,10 +918,14 @@ def bench(p: dict) -> dict:
                                   "caps keep)"})
         for c, info in infos:
             if s == "surge" and c.get("ipp"):
+                most = float(c["ipp"]) * (
+                    IPP_8_20 if _ipp_wave(c) == "10/1000" else 1)
+                # no clamp can carry more than the generator's short circuit
+                short = 1100 * float(surge["kv"]) / float(surge.get("z", 2))
                 bounds.append({"measure": f"surge_{info['r']}_ipk",
-                               "max": float(c["ipp"]) * (
-                                   IPP_8_20 if _ipp_wave(c) == "10/1000"
-                                   else 1),
+                               "max": most,
+                               **({} if short <= most else
+                                  {"no_pass": SURGE_I}),
                                "why": f"{c['ref']} 8/20 current under its "
                                       "rated ipp" + (
                                    f" ({IPP_8_20:g} x its 10/1000 one)"

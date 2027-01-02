@@ -126,7 +126,8 @@ simulator gave up on, and a plug-in peak the longest run did not reach.
 
 `thin`: the limits that hold, but by less than this simulation's own error
 on measured boards: each pin, capacitor and reversed FET whose limit is less
-than 35 % over its plug-in peak, and the contract when it is less than 40 %
+than 35 % over its plug-in peak, each FET whose IDM is less than 5 % over its
+plug-in current, and the contract when it is less than 40 %
 over the source's largest peak current ({kind, refs, net, scenario, value,
 limit, want, msg}; "want" is the most the value may be). Not findings. The
 room comes from eng/sim/margins.yaml.
@@ -1798,7 +1799,7 @@ def _thin(kind, rule, refs, net, scenario, value, limit, what) -> list[dict]:
 def thin_plug(fwd, rev, rated, fets, rating, board, parts) -> list[dict]:
     """The plug-in peaks that pass with too little room: per IC and net its
     lowest-rated pin, the capacitors (those with one peak and one limit in one
-    entry), and a FET's |Vds| reversed."""
+    entry), a FET's |Vds| reversed and its drain current."""
     low: dict[tuple, dict] = {}
     for lim in limits(rated, fwd + rev, board, parts):
         k = (lim["ref"], lim["net"])
@@ -1824,6 +1825,12 @@ def thin_plug(fwd, rev, rated, fets, rating, board, parts) -> list[dict]:
             out += _thin("hotplug_fet_vds", "plug", [ref], None,
                          hit[0]["scenario"], hit[1], bv,
                          f"{ref} sees {{}} V from drain to source")
+        hit = _worst(fwd, lambda r, k=ref: r["fets"][k]["id_peak_a"])
+        idm = rating[ref]["idm"]
+        if hit and idm is not None:
+            out += _thin("hotplug_fet_idm", "plug_current", [ref], None,
+                         hit[0]["scenario"], hit[1], idm,
+                         f"{ref} carries {{}} A at plug-in")
     return out
 
 

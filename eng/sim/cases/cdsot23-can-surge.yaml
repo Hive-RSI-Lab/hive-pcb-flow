@@ -1,0 +1,58 @@
+id: cdsot23-can-surge
+block: protect
+title: "CDSOT23-T24CAN on both lines of a CAN bus under a 500 V surge"
+doc: "Bourns e/ESD1807, Circuit Protection for CANbus"
+url: https://www.bourns.com/docs/technical-documents/technical-library/chip-diodes/application-notes/bourns_can-bus_circuit_protection_appnote.pdf
+schematic: "p4 Fig 4"
+plot: "p4 Fig 5"
+qualifies: >-
+  Oscilloscope pictures of a generator's surge on the named part, with the
+  current measured.
+group: hold
+spec:
+  line: line
+  protected: {node: line, vmax: 100, c: 5e-12}
+  clamps:
+    - {ref: D1, nodes: [line, gnd], vbr_min: 26.2, vbr_max: 32, it: 1e-3, vc: 40, ipp: 8, vrwm: 24, bidir: true}
+  parts:
+    - {ref: C1, kind: C, nodes: [line, gnd], value: 30e-12}
+  esd: null
+  v_work: 24
+  temps: [25]
+notes:
+  - >-
+    One line is simulated and the current is doubled (`scale: 2`). The
+    generator's 2 ohm carries both lines' current and each line has 80 ohm of
+    its own, so each clamp sees 2 x 2 + 80 = 84 ohm.
+  - >-
+    vbr, vc and ipp (40 V at 8 A, 8/20 us) are the part's data sheet. The
+    coupling devices between the 80 ohm and the lines are not named, so they
+    are left out.
+  - >-
+    The clamp voltage is not scored: the note and the data sheet say it in
+    words.
+  - >-
+    The current traces were read by a second agent that was not told the predictions.
+rows:
+  - key: i_plus
+    kind: i_surge
+    with: {surge: {kv: 0.5, z: 84}}
+    metric: surge_d1_ipk
+    err: 0.015564
+    blind: 11.07
+    scale: 2
+    defn: >-
+      +500 V: the highest total surge current of both lines, A
+    meas: 10.9
+    read: "+-0.3. The label says 11 A"
+  - key: i_minus
+    kind: i_surge
+    with: {surge: {kv: 0.5, z: 84}}
+    metric: surge_d1_ipk
+    err: 0.015564
+    blind: 11.07
+    scale: 2
+    defn: >-
+      -500 V: the highest total surge current of both lines, as a size, A
+    meas: 10.9
+    read: "+-0.3. The label says 11 A"

@@ -1,0 +1,54 @@
+id: mic68200-seq
+block: sequence
+title: "Two MIC68200 LDOs, the first one's power good enabling the second"
+doc: "Micrel MIC68200 data sheet, M9999-022311-E"
+url: https://ww1.microchip.com/downloads/en/DeviceDoc/mic68200.pdf
+schematic: "p13, Sequencing Connections"
+plot: "p13, Delayed Sequencing and Windowed Sequencing"
+qualifies: >-
+  Oscilloscope pictures of the circuit beside them, with the delay capacitors
+  named.
+group: hold
+spec:
+  vin: 2.5
+  input: vin2v5
+  rails:
+    - {name: v1v8, vout: 1.8, input: vin2v5, linear: true, cout: 4.7e-6, tss: 25e-6, pg_delay: 1.1e-3, en: {node: vin2v5, th: 1.0, delay: 0}}
+    - {name: v1v2, vout: 1.2, input: vin2v5, linear: true, cout: 4.7e-6, tss: 25e-6, pg_delay: 1.1e-3, en: {node: "PG:v1v8", th: 1.0, delay: 0}}
+  order: [[v1v8, v1v2]]
+notes:
+  - >-
+    The delay is the data sheet's typical 1.1 s/uF. Its 1 uA and 1.235 V
+    would say 1.235 s/uF. The first regulator's delay capacitor sets the gap:
+    1 nF in the first picture, 2 nF in the second.
+  - >-
+    No RC capacitor is drawn, so the ramp is the 25 us typical start-up time.
+    The enable in the plot starts the first regulator, not the input; the gap
+    does not depend on it.
+  - >-
+    The plots were read by a second agent that was not told the predictions.
+rows:
+  - key: gap_1n
+    kind: t_gap
+    metric: gap_v1v8_v1v2
+    err: 0.19328
+    blind: 0.0011336
+    defn: >-
+      Delayed Sequencing (master 1 nF, slave 2 nF), turn-on: 1.8 V rail at
+      90 % to 1.2 V rail at 10 %, s
+    meas: 0.00095
+    read: "+-0.03e-3"
+  - key: gap_2n
+    kind: t_gap
+    metric: gap_v1v8_v1v2
+    err: 0.22827
+    blind: 0.00226
+    with:
+      rails:
+        - {name: v1v8, vout: 1.8, input: vin2v5, linear: true, cout: 4.7e-6, tss: 25e-6, pg_delay: 2.2e-3, en: {node: vin2v5, th: 1.0, delay: 0}}
+        - {name: v1v2, vout: 1.2, input: vin2v5, linear: true, cout: 4.7e-6, tss: 25e-6, pg_delay: 1.1e-3, en: {node: "PG:v1v8", th: 1.0, delay: 0}}
+    defn: >-
+      Windowed Sequencing (master 2 nF, slave 1 nF), turn-on: 1.8 V rail at
+      90 % to 1.2 V rail at 10 %, s
+    meas: 0.00184
+    read: "+-0.03e-3"

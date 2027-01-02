@@ -81,8 +81,8 @@ HOTPLUG_CABLE_R = 0.1
 
 
 def _hotplug_peak(v, c, l, r, esr, cb=None, rb=None, vh=None):
-    """Peak pin voltage of a step v through L and R into the ceramic C (its
-    own ESR in series), with a bulk leg Cb + Rb beside it when given, by RK4.
+    """(peak pin voltage, peak cable current) of a step v through L and R into
+    the ceramic C (its own ESR in series), with a bulk leg Cb + Rb beside it when given, by RK4.
     With vh the ceramic is C / (1 + (u / vh)^2) at its own voltage u, C being
     the value at 0 V."""
     if esr * c < 1e-3 * math.sqrt(l * c):
@@ -111,7 +111,7 @@ def _hotplug_peak(v, c, l, r, esr, cb=None, rb=None, vh=None):
         cv = c / (1 + (vc / vh) ** 2) if vh else c
         return ((v - r * il - vn) / l, (il - ib) / cv, ib / cb if cb else 0.0)
 
-    st, peak, t = (0.0, 0.0, 0.0), 0.0, 0.0
+    st, peak, ipk, t = (0.0, 0.0, 0.0), 0.0, 0.0, 0.0
     while t < t_end:
         k1 = f(st)
         k2 = f(tuple(x + dt / 2 * k for x, k in zip(st, k1)))
@@ -120,8 +120,9 @@ def _hotplug_peak(v, c, l, r, esr, cb=None, rb=None, vh=None):
         st = tuple(x + dt / 6 * (a + 2 * b + 2 * cc + d)
                    for x, a, b, cc, d in zip(st, k1, k2, k3, k4))
         peak = max(peak, node(*st))
+        ipk = max(ipk, st[0])
         t += dt
-    return max(peak, v)
+    return max(peak, v), ipk
 
 
 @calc("hotplug", parent="step response of a series RLC circuit",
@@ -148,7 +149,12 @@ def hotplug(v, c, l=HOTPLUG_CABLE_L, r=HOTPLUG_CABLE_R, esr=0.0,
     ceramic's OWN ESR (milliohms); a bulk capacitor beside it is not
     esr: give it as c_bulk with its ESR esr_bulk, and the peak is then
     solved in time for the cable, the ceramic and the bulk leg together.
-    headroom_v >= 0 against the pin's abs-max is a pass. r_damp_ohm is a
+    headroom_v >= 0 against the pin's abs-max is a pass. i_peak_a is the
+    cable's first current peak, which a switch, diode or fuse in the line
+    carries: v sqrt(c / l) with no loss, solved in time with c_nom or
+    c_bulk. On 13 published plots the real one, with c_nom given, was 3.4
+    times lower to 24 % higher, and over it by more than 5 % once: keep the
+    part's pulsed rating 5 % over, and more when it costs nothing. r_damp_ohm is a
     resistance in series with the ceramic path (a resistor in the input
     line) that brings zeta to zeta_target. r_bulk_opt_ohm is the bulk ESR
     that damps the ring best for a bulk of c_bulk_f (c_bulk, else 4 x c),
@@ -172,21 +178,32 @@ def hotplug(v, c, l=HOTPLUG_CABLE_L, r=HOTPLUG_CABLE_R, esr=0.0,
         t_peak = math.pi / (w0 * math.sqrt(1 - zeta * zeta))
     else:
         overshoot, t_peak = 0.0, 0.0
+    # the current peaks where di/dt = 0: w_d t = acos(zeta) below critical
+    # damping, acosh above it
+    if abs(zeta - 1) < 1e-6:
+        droop = math.exp(-1)
+    elif zeta < 1:
+        droop = math.exp(-zeta / math.sqrt(1 - zeta * zeta)
+                         * math.acos(zeta))
+    else:
+        droop = math.exp(-zeta / math.sqrt(zeta * zeta - 1)
+                         * math.acosh(zeta))
     cb = c_bulk if c_bulk is not None else 4 * c
     n = cb / c
     r_opt = math.sqrt(l / c) * math.sqrt(
         (2 + n) * (4 + 3 * n) / (2 * n * n * (4 + n)))
     out = {"zeta": zeta, "v_peak_v": v * (1 + overshoot),
-           "overshoot": overshoot, "f_ring_hz": w0 / (2 * math.pi),
+           "overshoot": overshoot,
+           "i_peak_a": v * math.sqrt(c / l) * droop, "f_ring_hz": w0 / (2 * math.pi),
            "t_peak_s": t_peak,
            "r_damp_ohm": max(0.0, 2 * zeta_target * math.sqrt(l / c) - rt),
            "c_bulk_f": cb, "r_bulk_opt_ohm": r_opt}
     vh = v / math.sqrt(c_nom / c - 1) if c_nom and c_nom > c else None
     if c_bulk is not None or vh:
-        peak = _hotplug_peak(v, c_nom if vh else c, l, r, esr, c_bulk,
-                             esr_bulk, vh)
+        peak, ipk = _hotplug_peak(v, c_nom if vh else c, l, r, esr, c_bulk,
+                                  esr_bulk, vh)
         out.update({"v_peak_v": peak, "overshoot": peak / v - 1,
-                    "t_peak_s": None})
+                    "i_peak_a": ipk, "t_peak_s": None})
         if c_bulk is not None:
             out["zeta"] = None
     if v_abs_max is not None:

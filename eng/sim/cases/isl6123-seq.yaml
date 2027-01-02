@@ -1,0 +1,71 @@
+id: isl6123-seq
+block: sequence
+title: "ISL6123 sequencer switching four rails through FETs"
+doc: "Renesas FN9005 Rev 1.00"
+url: https://www.renesas.com/en/document/dst/isl6123-isl6124-isl6125-isl6126-isl6127-isl6128-isl6130-datasheet
+schematic: "p14 Fig 17, p16 Table 2"
+plot: "p12 Fig 9"
+qualifies: >-
+  Scope picture taken on the maker's evaluation board.
+group: hold
+spec:
+  vin: 5
+  input: vin5
+  rails:
+    - {name: v5, vout: 5, input: vin5, linear: true, dropout: 0, cout: 1e-7, iout: 0.5, tss: 300e-6, pg_delay: 0, en: {node: vin5, th: 4, delay: 1.0e-2}}
+    - {name: v3v3, vout: 3.3, input: vin5, linear: true, cout: 1e-7, iout: 0.33, tss: 200e-6, pg_delay: 0, en: {node: vin5, th: 4, delay: 2.3e-2}}
+    - {name: v2v5, vout: 2.5, input: vin5, linear: true, cout: 1e-7, iout: 0.25, tss: 140e-6, pg_delay: 0, en: {node: vin5, th: 4, delay: 3.86e-2}}
+    - {name: v1v5, vout: 1.5, input: vin5, linear: true, cout: 1e-7, iout: 0.15, tss: 80e-6, pg_delay: 0, en: {node: vin5, th: 4, delay: 9.84e-2}}
+  order: [[v5, v3v3], [v3v3, v2v5], [v2v5, v1v5]]
+notes:
+  - >-
+    Each rail starts 10 ms (the enable lockout) plus 1.3 s/uF times its delay
+    capacitor after the enable: none, 0.01, 0.022 and 0.068 uF, from Table 2.
+  - >-
+    The sheet does not agree with itself. Fig 17 draws 0.01, 0.01, 0.068 and
+    0.1 uF, and p11 says in words about 12, 19 and 40 ms between rails. Table 2
+    was taken before the plot was read, because its parts list gives the delay
+    beside each capacitor.
+  - >-
+    The ramp is the gate's 1.1 uA into the FET's 60 pF gate-drain capacitance
+    (FDS6990S data sheet). The wait for the gate threshold, 1 to 2 ms, is
+    about the same for each rail and is left out.
+  - >-
+    All four supplies are fed here from one 5 V input; on the board each rail
+    has its own.
+  - >-
+    The plots were read by a second agent that was not told the predictions.
+rows:
+  - key: gap_5_3v3
+    kind: t_gap
+    metric: gap_v5_v3v3
+    err: 4.7983
+    blind: 0.012534
+    defn: >-
+      Fig 9: 5 V rail at 90 % to 3.3 V rail at 10 %, s
+    meas: -0.0033
+    read: "+-1e-3: the two rails rise together"
+    cause: >-
+      The delay capacitors. Table 2, which the prediction used, is not what the picture shows. With the 0.01, 0.01, 0.068 and 0.1 uF that Fig 17 draws the block gives -0.5 ms, tried after the reading.
+  - key: gap_3v3_2v5
+    kind: t_gap
+    metric: gap_v3v3_v2v5
+    err: -0.8015
+    blind: 0.014947
+    defn: >-
+      Fig 9: 3.3 V rail at 90 % to 2.5 V rail at 10 %, s
+    meas: 0.0753
+    read: "+-1.2e-3"
+    cause: >-
+      The delay capacitors. Table 2, which the prediction used, is not what the picture shows. With the 0.01, 0.01, 0.068 and 0.1 uF that Fig 17 draws the block gives 73.5 ms, tried after the reading.
+  - key: gap_2v5_1v5
+    kind: t_gap
+    metric: gap_v2v5_v1v5
+    err: 0.57057
+    blind: 0.057797
+    defn: >-
+      Fig 9: 2.5 V rail at 90 % to 1.5 V rail at 10 %, s
+    meas: 0.0368
+    read: "+-1.2e-3"
+    cause: >-
+      The delay capacitors. Table 2, which the prediction used, is not what the picture shows. With the 0.01, 0.01, 0.068 and 0.1 uF that Fig 17 draws the block gives 39.1 ms, tried after the reading.
