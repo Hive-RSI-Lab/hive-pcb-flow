@@ -295,7 +295,9 @@ weighed like any other report:
   `--contract-v/--contract-a`; `--load NET=ohms` adds a regulator's input.
   A connector that brings power beside a signal (V+, data, ground) is plugged
   in too, the right way round alone; one that carries several supplies is
-  listed in `inputs_skipped`.
+  listed in `inputs_skipped`. A battery behind a guard FET in its ground lead
+  is plugged in between its own two nets, both ways round. A rail that only
+  the entry feeds through a diode isn't held up while the entry is off.
   A USB-C entry is plugged in at 5 V, whatever the contract, and another
   connector on its net is an output unless constraints `hotplug.inputs` names
   it. A hand switch or a jumper on the way in counts as on; a push button, a
