@@ -29,7 +29,7 @@ whose constraints state `ripple_pct`), a buck's and a boost's load step, and a b
 | Number | What to expect | Margin to keep |
 |---|---|---|
 | Buck crossover | with the generic DC-bias curve the real one was 0.8 to 2.1 times the prediction over thirteen boards, and higher on seven; with the capacitor makers' curves 0.8 to 1.5 times on the four that have them (next two sections). On five more with the makers' curves, blind, it was 0.41 to 1.7 times, and inside 25 % on one only ("Five new bucks") | keep 2.5 times the predicted crossover under fsw/5. `sim_blocks.py` uses the maker's DC and AC curves for a part in `mlcc_dcbias.yaml`, else the generic DC curve alone; its report names which parts got which |
-| Buck phase margin | eleven of thirteen boards within 8 deg; the TPS54424 reads 14 deg too high (7 with a separate load-step measurement) and the TPS54319 11 too low. Seven of the thirteen take their chip's own slope ramp, by part name (`RAMP_A` in `blocks/regulator.py`). For a chip that is not in that table the ramp is assumed, and with it the same boards read up to 29 deg too high (see the phase margin section). On five more, blind and with the ramp assumed: within 4 deg on four, 24 too low on the fifth ("Five new bucks") | a good number here is no pass: measure the loop. A low one is still a finding. It needs the board's own `rc`, `cc` and `gm`: without them the bench designs a network, and the margin is reported, never judged. Give the output ceramics' `esr` as well: the default 5 mOhm alone put up to 13 deg on five of them side by side. Give `q_sample` too when the chip is not in `RAMP_A` and its maker publishes the ramp. `sim_blocks.py` cannot read them off a netlist, so it judges no switcher's margin, not even with a loop from the data sheet: no loop plot has checked one |
+| Buck phase margin | eleven of thirteen boards within 8 deg; the TPS54424 reads 14 deg too high (7 with a separate load-step measurement) and the TPS54319 11 too low. Seven of the thirteen take their chip's own slope ramp, by part name (`RAMP_A` in `blocks/regulator.py`). For a chip that is not in that table the ramp is assumed, and with it the same boards read up to 29 deg too high (see the phase margin section). On five more, blind and with the ramp assumed: within 4 deg on four, 24 too low on the fifth ("Five new bucks"). With a feed-forward capacitor and the chips' own ramps: 4 to 23 deg too low on four boards, and none of the four loops inside ("A buck with a feed-forward capacitor") | a good number here is no pass: measure the loop. A low one is still a finding, unless the board has a feed-forward capacitor: then it is reported and not judged. It needs the board's own `rc`, `cc` and `gm`: without them the bench designs a network, and the margin is reported, never judged. Give the output ceramics' `esr` as well: the default 5 mOhm alone put up to 13 deg on five of them side by side. Give `q_sample` too when the chip is not in `RAMP_A` and its maker publishes the ramp. `sim_blocks.py` cannot read them off a netlist, so it judges no switcher's margin, not even with a loop from the data sheet: no loop plot has checked one |
 | Buck gain margin | within 4 dB on seven of twelve boards, 4.4 to 12 dB too high on four, 4 too low on one. The boards have more lag than the model (see the gain margin section). On four more, blind: within 2.7 dB on three, 9.9 too low on the fourth ("Five new bucks") | don't rely on it |
 | Buck load-step dip, with the board's own `rc`, `cc` and `gm` | 22 to 27 % too deep on three of four when the load edge is known, and the overshoot 10 to 33 %; twice too deep on the fourth, whose real step was slower than its text says. On five more, blind, with the edge known: 0 to 19 % too shallow on three, 44 and 51 % too deep on two ("Five new bucks") | 35 %, and enter the real edge (`slew`; the report warns when it is left out) |
 | Buck load-step dip with the loop drawn in the chip's data sheet, as a `sim_blocks.py` report has it for the AP6320x and AP6335x | two chips of one maker: the dip 9 and 36 % too deep, the overshoot 7 % too small and 9 % too deep (next section) | 40 %, and measure the step. It is still a guess for another maker's chip. Where the sheet prints no `gm` the report says 200 uA/V was taken, and the dip goes as about 1/`gm` |
@@ -55,7 +55,7 @@ Over temperature, only two of these have been checked: a clamp's voltage and a l
 time ("Over temperature"). Never checked there: every loop, load step, ripple, inrush and filter,
 and a converter's own soft start.
 
-These are few circuits, twenty-four bucks, eighteen LDOs, nine boosts (three of them only at start-up) and one to five of each other kind, all from the chip
+These are few circuits, twenty-six bucks, eighteen LDOs, nine boosts (three of them only at start-up) and one to five of each other kind, all from the chip
 makers' own papers. Treat the margins as the best we have, not as limits.
 
 ## How often a pass is wrong
@@ -71,13 +71,13 @@ is the largest share of boards that fits the count (95 % sure).
 <!-- margins -->
 | kind of number | margin | blind: beyond it | worst | with today's engine | boards with one beyond, blind | could still be | a pass |
 |---|---|---|---|---|---|---|---|
-| buck load step, with the board's own `rc`, `cc` and `gm` | 35 % | 0 of 18 | 23 % | 0 of 18 | 0 of 9 | 28 % | holds |
+| buck load step, with the board's own `rc`, `cc` and `gm` | 35 % | 0 of 20 | 23 % | 0 of 20 | 0 of 10 | 26 % | holds |
 | buck load step, with the loop its chip's data sheet draws | 40 % | 0 of 4 | 8 % | 0 of 4 | 0 of 2 | 78 % | holds |
 | buck load step, with a loop the bench designed | none | 10 of 16 | 159 % | 5 of 12 | 5 of 7 | 95 % | not to be relied on: the real loop is not known: measure the step |
 | boost load step, with the board's own `rc`, `cc` and `gm` | 60 % | 0 of 18 | 52 % | 0 of 18 | 0 of 5 | 45 % | holds |
 | load step of a chip with no peak current loop (D-CAP2, constant on-time, PFM) | none | 4 of 25 | 229 % | 4 of 25 | 3 of 6 | 85 % | not to be relied on: a report gives no number: use the plot in the data sheet and measure |
 | LDO load step | none | 49 of 81 | none was predicted | 49 of 82 | 10 of 18 | 76 % | not to be relied on: use the load-step plot in the data sheet and measure |
-| buck phase margin | 45 deg | 0 of 18 | 39 deg | 0 of 18 | 0 of 18 | 15 % | holds |
+| buck phase margin | 45 deg | 0 of 20 | 39 deg | 0 of 20 | 0 of 20 | 14 % | holds |
 | boost phase margin | none | 3 of 10 | 3 deg | 1 of 10 | 2 of 5 | 81 % | not to be relied on: measure the loop |
 | output ripple, without the switching spikes | 150 % | 2 of 25 | 490 % | 2 of 26 | 2 of 22 | 26 % | holds |
 | clamp voltage in a surge | 15 % | 0 of 11 | 4 % | 0 of 11 | 0 of 5 | 45 % | holds |
@@ -291,7 +291,9 @@ Boards left out, all before a plot was read. The measured values of seven had tu
 search results, so they could not be blind: TPS54231, 54232, 54332, 54418, 54540,
 54540-Q1 and 54560. Six carry a capacitor that is in the table, or one of the same size,
 value and rating: TPS54140, 54240, 54260, 54341, 54478 and 54519. Two have a capacitor
-across the upper divider resistor, which the block has no input for: TPS54320 and 54678.
+across the upper divider resistor, which the block had no input for then: TPS54320 and 54678.
+The TPS54240, 54519, 54478 and 54678 have been read since ("Five new bucks", "A buck with a
+feed-forward capacitor").
 The TPS54521 has an electrolytic output.
 
 ## Buck gain margin: the model or the parts?
@@ -1829,9 +1831,11 @@ What the misses say:
   those two inside (55 and 14.0 kHz), but takes the TPS54240's gain margin outside and the TPS54020
   farther off (13.6 kHz). So it stays as it is: one rule for the capacitors does not fix all five.
 - The TPS54519 reads as if its 220 pF feed-forward capacitor were not there. With it the block says
-  178 kHz; without it 80; the board 73. So a loop with `cff` is not to be trusted yet.
+  178 kHz; without it 80; the board 73. It is there, and the slope ramp was wrong ("A buck with a
+  feed-forward capacitor").
 - On the TPS54821 both feed-forward predictions are wrong somewhere, but the crossover (58 kHz
-  without, 145 with, 59 read) says it isn't fitted, as its parts list has it.
+  without, 145 with, 59 read) says it isn't fitted, as its parts list has it. With the chip's own
+  ramp that is open again (51 without, 93 with).
 - A slow, rounded load edge can be entered as the straight one of the same 10 to 90 % time. On the
   TPS54240 and TPS54060 that gave 47 and 21 mV, and the boards read 48 and 21. Entering the
   steeper start of the edge would have given 64 and 43.
@@ -1866,6 +1870,34 @@ fit asks for, and the crossover stays about 40 % too high with it.
   if both blind boards are inside and the real phase margin is nowhere more than 10 deg under the predicted one on
   all four. Otherwise `sim_blocks.py` says that the loop is not to be relied on, and the count.
 
+**None of the four loops with a capacitor came inside.** Predicted / measured:
+
+| Board | Crossover, kHz | Phase margin, deg | Gain margin, dB | Crossover without the capacitor |
+|---|---|---|---|---|
+| TPS54478, blind | 76.9 / 79.5 | 53.0 / 64.4, outside | 19.2 / 19.6 | 52.3 |
+| TPS54678, blind | 56.6 / 52.7 | 52.0 / 74.8, outside | 13.2 / off the plot | 47.4 |
+| TPS54519 | 103.2 / 72.9, outside | 49.8 / 54.1 | 16.3 / 20.3, outside by 0.04 | 63.6 |
+| TPS54821, with its capacitor | 92.8 / 58.9, outside | 62.3 / 73.6, outside | none / 17.4 | 50.5 |
+
+The rule is in commit 2f917e7a and the predictions in 46b05111, both pushed before the reader
+opened a plot. What it says:
+
+- So `sim_blocks.py` neither passes nor fails such a loop. It gives the number and says this.
+- The real phase margin was higher on all four, by 4 to 23 deg. The error was on the safe side.
+- The chip's own ramp helped. With the assumed one the TPS54478 would have been at 155 kHz and the
+  TPS54678 at 70, outside both times. Now they are 3 % low and 7 % high.
+- On the two blind boards the capacitor works as the block has it. Without it the crossover would be
+  34 % and 10 % low, and the phase margin 28 and 34 deg low.
+- The dip of a load step came within 5 % on all three boards that have one: 48 / 50, 54 / 56 and
+  122 / 119 mV. Only the TPS54478's was blind.
+- The TPS54478's ripple isn't counted: its picture shows the switch node swinging 5 V, and the
+  text says 3.3 V in.
+- Whether the TPS54821's capacitor is fitted is still open. The dip fits with it and the crossover fits
+  without it.
+- Looked at afterwards, and nothing in the engine took it: part of the missing phase is a pole the block puts at
+  half the switching frequency when nobody states the error amplifier's own capacitance. TI's
+  average models state it. With the TPS54678's 1.3 pF, 52 deg becomes 64.
+
 ## Checking a change
 
 `python -m eng.sim.measured table` reruns every case and prints the tables
@@ -1884,7 +1916,7 @@ change `blind` or widen `allowed.yaml`. The plots were read by eye; each
 number's reading error is in its case file, with the link to the source.
 
 <!-- table -->
-190 of 379 numbers are inside their allowed error now; 157 of the 364 predicted blind were then.
+195 of 386 numbers are inside their allowed error now; 162 of the 371 predicted blind were then.
 
 | case | number | measured | blind | error | now | error | allowed | |
 |---|---|---|---|---|---|---|---|---|
@@ -2099,12 +2131,17 @@ number's reading error is in its case file, with the link to the source.
 | tps54424-evm | ovs | 0.066 | 0.07539 | +14 % | 0.08808 | +33 % | ±30 % | MISS |
 | tps54424-evm | t_ss | 0.001 | 0.0008856 | -11 % | 0.0008864 | -11 % | ±25 % | ok |
 | tps54424-evm | ripple | 0.0056 | 0.0052 | -7 % | 0.004281 | -24 % | ±30 % | ok |
-| tps54519-evm | fc | 7.29e+04 | 1.778e+05 | +144 % | 1.778e+05 | +144 % | ±25 % | MISS |
-| tps54519-evm | pm | 54.1 | 54.04 | -0.1 | 54.04 | -0.1 | ±10.0 | ok |
-| tps54519-evm | gm | 20.3 | 10.42 | -9.9 | 10.42 | -9.9 | ±4.0 | MISS |
-| tps54519-evm | dip | 0.056 | 0.04562 | -19 % | 0.04562 | -19 % | ±30 % | ok |
-| tps54519-evm | ovs | 0.054 | 0.04562 | -16 % | 0.04562 | -16 % | ±30 % | ok |
-| tps54519-evm | t_ss | 0.0026 | 0.002253 | -13 % | 0.002253 | -13 % | ±25 % | ok |
+| tps54478-evm | fc | 7.95e+04 | 7.689e+04 | -3 % | 7.689e+04 | -3 % | ±25 % | ok |
+| tps54478-evm | pm | 64.4 | 53.04 | -11.4 | 53.04 | -11.4 | ±10.0 | MISS |
+| tps54478-evm | gm | 19.6 | 19.16 | -0.4 | 19.16 | -0.4 | ±4.0 | ok |
+| tps54478-evm | dip | 0.05 | 0.04772 | -5 % | 0.04772 | -5 % | ±30 % | ok |
+| tps54478-evm | ovs | 0.0495 | 0.04772 | -4 % | 0.04772 | -4 % | ±30 % | ok |
+| tps54519-evm | fc | 7.29e+04 | 1.778e+05 | +144 % | 1.032e+05 | +42 % | ±25 % | MISS |
+| tps54519-evm | pm | 54.1 | 54.04 | -0.1 | 49.8 | -4.3 | ±10.0 | ok |
+| tps54519-evm | gm | 20.3 | 10.42 | -9.9 | 16.26 | -4.0 | ±4.0 | MISS |
+| tps54519-evm | dip | 0.056 | 0.04562 | -19 % | 0.05389 | -4 % | ±30 % | ok |
+| tps54519-evm | ovs | 0.054 | 0.04562 | -16 % | 0.05389 | -0 % | ±30 % | ok |
+| tps54519-evm | t_ss | 0.0026 | 0.002253 | -13 % | 0.002254 | -13 % | ±25 % | ok |
 | tps54519-evm | ripple | 0.0019 | 0.002235 | +18 % | 0.002235 | +18 % | ±30 % | ok |
 | tps54561-evm | fc | 1.99e+04 | 2.871e+04 | +44 % | 2.221e+04 | +12 % | ±25 % | ok |
 | tps54561-evm | pm | 67.4 | 63.3 | -4.1 | 63.01 | -4.4 | ±10.0 | ok |
@@ -2121,12 +2158,14 @@ number's reading error is in its case file, with the link to the source.
 | tps54622-evm | fc | 4.5e+04 | 5.386e+04 | +20 % | 3.817e+04 | -15 % | ±25 % | ok |
 | tps54622-evm | pm | 53.9 | 55.14 | +1.2 | 49.34 | -4.6 | ±10.0 | ok |
 | tps54622-evm | gm | 19.3 | 16 | -3.3 | 21.69 | +2.4 | ±4.0 | ok |
-| tps54821-evm | fc | 5.89e+04 | 5.845e+04 | -1 % | 5.845e+04 | -1 % | ±25 % | ok |
-| tps54821-evm | pm | 73.6 | 49.62 | -24.0 | 49.62 | -24.0 | ±10.0 | MISS |
-| tps54821-evm | gm | 17.4 | 14.76 | -2.6 | 14.76 | -2.6 | ±4.0 | ok |
-| tps54821-evm | dip | 0.119 | 0.1799 | +51 % | 0.1799 | +51 % | ±30 % | MISS |
-| tps54821-evm | ovs | 0.115 | 0.1806 | +57 % | 0.1806 | +57 % | ±30 % | MISS |
-| tps54821-evm | t_ss | 0.0058 | 0.005166 | -11 % | 0.005166 | -11 % | ±25 % | ok |
+| tps54678-evm | fc | 5.27e+04 | 5.656e+04 | +7 % | 5.656e+04 | +7 % | ±25 % | ok |
+| tps54678-evm | pm | 74.8 | 52.04 | -22.8 | 52.04 | -22.8 | ±10.0 | MISS |
+| tps54821-evm | fc | 5.89e+04 | 5.845e+04 | -1 % | 5.051e+04 | -14 % | ±25 % | ok |
+| tps54821-evm | pm | 73.6 | 49.62 | -24.0 | 37.91 | -35.7 | ±10.0 | MISS |
+| tps54821-evm | gm | 17.4 | 14.76 | -2.6 | 17.18 | -0.2 | ±4.0 | ok |
+| tps54821-evm | dip | 0.119 | 0.1799 | +51 % | 0.2112 | +77 % | ±30 % | MISS |
+| tps54821-evm | ovs | 0.115 | 0.1806 | +57 % | 0.2121 | +84 % | ±30 % | MISS |
+| tps54821-evm | t_ss | 0.0058 | 0.005166 | -11 % | 0.005167 | -11 % | ±25 % | ok |
 | tps54821-evm | ripple | 0.0115 | 0.007326 | -36 % | 0.007326 | -36 % | ±30 % | MISS |
 | tps55340-evm | fc_12v | 1.164e+04 | 1.832e+04 | +57 % | 1.829e+04 | +57 % | ±25 % | MISS |
 | tps55340-evm | pm_12v | 74.5 | 27.36 | -47.1 | 25.34 | -49.2 | ±10.0 | MISS |
@@ -2273,13 +2312,13 @@ number's reading error is in its case file, with the link to the source.
 | corner | 4 | 6 % | -9 % | 6 % | -9 % |
 | gain | 5 | 0.1 dB | +0.1 dB | 0.1 dB | +0.1 dB |
 | i_inrush | 10 | 9 % | +85 % | 9 % | +85 % |
-| loop_fc | 28 | 43 % | +683 % | 25 % | +683 % |
-| loop_gm | 24 | 2.9 dB | -9.9 dB | 3.2 dB | +11.8 dB |
-| loop_pm | 28 | 13.8 deg | -47.4 deg | 5.3 deg | -49.2 deg |
+| loop_fc | 30 | 41 % | +683 % | 19 % | +683 % |
+| loop_gm | 25 | 2.8 dB | -9.9 dB | 2.6 dB | +11.8 dB |
+| loop_pm | 30 | 13.8 deg | -47.4 deg | 6.1 deg | -49.2 deg |
 | noise | 1 | 69 % | -69 % | 8 % | -8 % |
 | peaking | 1 | 0.1 dB | -0.1 dB | 0.1 dB | -0.1 dB |
 | ripple | 26 | 34 % | -83 % | 31 % | -79 % |
-| step_dv | 159 | 70 % | +1430 % | 57 % | +1419 % |
+| step_dv | 161 | 70 % | +1430 % | 57 % | +1419 % |
 | t_gap | 3 | 14 % | -60 % | 14 % | -60 % |
 | t_start | 30 | 11 % | -77 % | 11 % | -77 % |
 | v_clamp | 20 | 10 % | +105 % | 8 % | +58 % |
@@ -2369,7 +2408,9 @@ number's reading error is in its case file, with the link to the source.
 - **tps54424-evm** pm: The original sampling Q was 1.0. With Q 0.45 the error was +16.5 deg. TI's ESR removes 2.4 deg. The remaining error includes reading phase at too low a crossover. The separate load-step estimate puts the margin within 7 deg. The schematic-only score uses no trace.
 - **tps54424-evm** gm: TI's ESR cuts the miss from +7 to +4.4 dB. Using the gain from the load step as well brings it within 2 dB in the averaged model. The chip's slope ramp is still unknown.
 - **tps54424-evm** ovs: The lower ESR raises this from 30 to 33 % too deep. The dip is also too deep, consistent with low loop gain (see fc).
-- **tps54519-evm** fc, gm: Not found. The board reads like one without C11, the 220 pF feed-forward capacitor its schematic and parts list both fit: left out, the block gives 80 kHz, 61 deg, 16.9 dB and a dip of 63 mV, all inside.
+- **tps54478-evm** pm: Not found. With four times the ESR, 8 mOhm in place of 2, the block gives 78 kHz and 65 deg. That was tried after the reading and is a guess: no document states it.
+- **tps54519-evm** fc: In part the slope ramp: the block assumed 2.3 A a cycle and had 178 kHz. With the 9 A in TI's average model, which it takes now, 103. The measured curve fits 16 to 23 A (MEASURED.md, "A buck with a feed-forward capacitor"). Where the rest comes from is not found.
+- **tps54519-evm** gm: The slope ramp: the block assumed 2.3 A a cycle and had 10.4 dB. With the 9 A in TI's average model it is 4.04 dB low, where 4 is allowed.
 - **tps54561-evm** fc: the 0.77 assumed for the capacitors' small-ripple loss, since taken out: with the DC-bias loss alone the block gives 22.5 kHz.
 - **tps54561-evm** gm: Inside since two inputs its documents give went in: the output ceramics' own ESR, 1.3 mOhm in place of the default 5 (3.3 dB), and the error amplifier's own capacitance, 22 pF (1.6 dB). It was 5 dB too high.
 - **tps54618-evm** fc: not found. The real loop is faster than the block makes it with either capacitance; it would take about half the fitted capacitance.
@@ -2383,8 +2424,9 @@ number's reading error is in its case file, with the link to the source.
 - **tps54620-evm** ripple: Not known. The ripple fits 11 mOhm in series with 21 uF; two 100 uF ceramics are fitted, the maker's curves leave 100 uF of them, and the loop crossover on the same board asks for about 80. The plot is the clearest of the six, so it is not the reading. The guide's revision list says C8 and C9 were changed, so the board measured may not have carried the parts now listed.
 - **tps54622-evm** fc: the block takes the slope ramp of TI's average model of the TPS54623 now; with the assumed one it was 42.9 kHz, 5 % low (MEASURED.md, the slope ramp).
 - **tps54622-evm** gm: the slope ramp, as for fc: with the assumed one it was 19.2 dB (MEASURED.md, the gain margin).
-- **tps54821-evm** pm: Not found. The board's margin is 24 deg higher. With 8 mOhm of ESR in place of 2 the block gives 57 deg, still 17 short.
-- **tps54821-evm** dip, ovs: Not found. The dip is set by the loop's gain below the crossover: 1.5 times the sheet's would give 123 mV, but then the crossover only fits with 84 uF in place of 57.
+- **tps54678-evm** pm: In part the error amplifier's own pole. The block puts one at half the switching frequency when nothing states it, and TI's average model has 1.3 pF there, which moves it out of the way: 58 kHz and 64 deg. With four times the ESR as well, 3.2 mOhm in place of 0.8, 59 kHz and 72 deg. Both were tried after the reading.
+- **tps54821-evm** pm: Not found. With the 8 A a cycle of TI's average model, which the block takes now, it is 38 deg, further off than the 50 of the assumed ramp. With C11, the capacitor the schematic draws and the parts list doesn't count, it is 62.
+- **tps54821-evm** dip, ovs: Perhaps C11, which the schematic draws and the parts list doesn't count: with it the block gives a dip of 122 and a rise of 123 mV. But then the crossover is 93 kHz, and the board reads 59. Without it the chip's own ramp made the dip deeper, 180 to 211 mV.
 - **tps54821-evm** ripple: Not found. Output ripple reads higher than the block says on most of these boards (MEASURED.md, Output ripple). Here 8 mOhm of ESR in place of 2 would give 12.9 mV.
 - **tps55340-evm** fc_12v, pm_12v, gm_12v, fc_5v, pm_5v, gm_5v: Not the averaging: the same circuit stepped cycle by cycle misses the same way (19.8 kHz, 25.7 deg, 5.0 dB at 12 V; 8.8 kHz, 30.7 deg, 5.5 dB at 5 V). The plot fits a loop with about half the gain, but this board's own load steps fit the full gain: at half they come out about 40 to 80 % too deep. The two measurements disagree with each other about the gain, and the guide's text (15.6 kHz, 59.6 deg; 5.3 kHz, 66.5 deg) disagrees with its own plot. A second board with this chip (tps55340-pmp10486) misses its loop plot the same way, and there the load steps agree with the plot. So the chip's real loop has less gain; why this board's steps say otherwise is not known.
 - **tps55340-pmp10486** fc_4v5, pm_4v5, gm_4v5, fc_5v, pm_5v, gm_5v, fc_5v5, pm_5v5, dip_0a75: The chip. The first TPS55340 board (tps55340-evm) misses its loop plot the same way, and here the load steps agree with the loop plot: the real loop has less gain than the data sheet's numbers give. The parts' resistances, which the block leaves out, explain about 2 of the 5 dB. A current sense gain of 27.5 mOhm in place of the sheet's 15 brings all 15 loop and step numbers here inside. It was picked after the plots were read and nobody knows why it would be so, so nothing was changed.

@@ -783,6 +783,22 @@ def test_a_feed_forward_capacitor_speeds_the_loop_up():
     assert some["step_dip"] < 0.9 * none["step_dip"]
 
 
+def test_a_loop_with_a_feed_forward_capacitor_is_no_pass():
+    """The board's own network gets a verdict, and with the capacitor none:
+    no measured buck loop with one came inside (eng/sim/MEASURED.md)."""
+    p = {"topology": "buck", "vin": 24, "vout": 5.077, "iout": 3,
+         "vref": 0.596, "rtop": 100e3, "rbot": 13.3e3, "l": 10e-6,
+         "cout": 40e-6, "fsw": 400e3, "gm": 240e-6, "rc": 44.8e3,
+         "cc": 1.22e-9, "temps": [25]}
+
+    def pm(where, **more):
+        return [c for c in run("regulator", {**p, **more}).get(where, [])
+                if c["measure"] == "loop_pm_deg"]
+    assert pm("checks")[0]["ok"] is True
+    (c,) = pm("reported_checks", cff=75e-12)
+    assert c["ok"] is None and "not to be relied on" in c["note"]
+
+
 def test_a_whole_feedback_network_goes_into_the_loop():
     """The resistor in series with cff, the capacitor across rbot and the
     resistor above them change the loop by what the network passes at the

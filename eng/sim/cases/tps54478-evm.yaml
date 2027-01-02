@@ -76,43 +76,69 @@ notes:
     capacitor".
   - >-
     keys not given here are the block's own defaults: what a designer gets.
+  - >-
+    The trace of the load current takes 12.1 us from 10 to 90 %, +-1, where
+    the stated 0.167 A/us would take 9.6.
+  - >-
+    The plots were read by a second agent that was not told the predictions or
+    the rule, off the guide's own vector curves and scope pictures. The author
+    checked crossover and phase margin on the pictures.
 rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
+    err: -0.032781
     blind: 76894
     defn: >-
       0 dB crossover frequency of the measured loop gain at 3.3 V in, 4 A, Hz
+    meas: 79500
+    read: 1000
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
+    err: -11.358
     blind: 53.042
     defn: >-
       phase margin at that crossover, degrees
+    meas: 64.4
+    read: 1.5
+    cause: >-
+      Not found. With four times the ESR, 8 mOhm in place of 2, the block gives 78
+      kHz and 65 deg. That was tried after the reading and is a guess: no
+      document states it.
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
+    err: -0.43925
     blind: 19.161
     defn: >-
       gain margin where the phase margin reaches zero, dB
+    meas: 19.6
+    read: 0.8
   - key: dip
     kind: step_dv
     with: {iout: 3, i_lo: 1, slew: 167.0e3}
     metric: step_dip
+    err: -0.04556
     blind: 0.047722
     scale: 1.8
     defn: >-
       load rises: how far the ripple-averaged output falls below its full-load
       level, V
+    meas: 0.05
+    read: 0.002
   - key: ovs
     kind: step_dv
     with: {iout: 3, i_lo: 1, slew: 167.0e3}
     metric: step_ovs
+    err: -0.035919
     blind: 0.047722
     scale: 1.8
     defn: >-
       load falls: how far the ripple-averaged output rises above its
       light-load level, V
+    meas: 0.0495
+    read: 0.002
   - key: ripple
     kind: ripple
     metric: ripple
@@ -121,3 +147,9 @@ rows:
     defn: >-
       steady output ripple, peak to peak, without the switching spikes (p8 Fig
       7, 4 A, 3.3 V in), V
+    meas: null
+    read: null
+    cause: >-
+      not counted: the text says 3.3 V in, but the switch node in the picture
+      swings 5 V at 41 % duty, so it isn't the circuit predicted. It reads 1.5
+      mV, +-0.5.
