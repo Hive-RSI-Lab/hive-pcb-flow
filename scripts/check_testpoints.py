@@ -63,6 +63,9 @@ Findings (warnings):
                     access point: bring-up probes it by hand
   tp_coverage_low   either-side flying coverage under constraints
                     testpoints.min_coverage_pct (only when set)
+  tp_too_close      two test points of different nets on one side whose
+                    probe spots are under pitch_mm apart: a tip that slips
+                    touches both, and no standard probe pair fits
   tp_fixture        a test point that misses a fixture rule, only when
                     constraints testpoints.fixture is true
   tc_keepout_via    a via inside a Tag-Connect keep-out
@@ -84,6 +87,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import math
 import re
 import sys
 from pathlib import Path
@@ -497,6 +501,42 @@ def classify(pts: list[dict], fps: list[dict], outline, cfg: dict) -> dict:
     return {"height_unknown": sorted(unknown_h)}
 
 
+def too_close(tps: list[dict], pitch: float) -> list[dict]:
+    """One finding per group of test points that stand closer than `pitch` to
+    one of another net. Two pads of one footprint are left alone: whoever drew
+    that footprint chose the distance."""
+    use = sorted((p for p in tps if p["flying_ok"]),
+                 key=lambda p: (p["ref"], p["pad"]))
+    pairs = [(math.dist(p["spot"], q["spot"]), i, k)
+             for i, p in enumerate(use) for k, q in enumerate(use[:i])
+             if q["side"] == p["side"] and q["net"] != p["net"]
+             and q["ref"] != p["ref"]
+             and math.dist(p["spot"], q["spot"]) < pitch - EPS]
+    groups: list[tuple[set, list]] = []      # (points, pairs), joined up
+    for pair in sorted(pairs):
+        mine = [g for g in groups if g[0] & {pair[1], pair[2]}]
+        groups = [g for g in groups if g not in mine]
+        groups.append(({pair[1], pair[2]}.union(*(g[0] for g in mine)),
+                       sorted([pair] + [x for g in mine for x in g[1]])))
+    out = []
+    for points, close in groups:
+        d, i, k = close[0]
+        q, p = use[i], use[k]                # p is the earlier name
+        n = len(close) - 1
+        more = f" (and {n} more pair{'s' * (n > 1)} beside them)" if n else ""
+        out.append(checklib.violation(
+            SCRIPT, "warning", p["spot"], f"{p['side']}.Cu", p["net"],
+            sorted({use[n]["ref"] for n in points}),
+            f"test points {p['ref']} ({p['net']}) and {q['ref']} ({q['net']}) "
+            f"are too close together: {d:.2f} mm between their middles on the "
+            f"{SIDE_NAME[p['side']]}{more}. Common spring probes need {pitch:g} "
+            f"mm, and a meter tip that slips joins {p['net']} to {q['net']} on "
+            f"a live board. Move one away, to 2.54 mm if there is room", SOURCE,
+            kind="tp_too_close", pitch_mm=checklib.rnd(d, 3),
+            nets=sorted({use[n]["net"] for n in points})))
+    return out
+
+
 # ------------------------------------------------------------ coverage
 
 def board_nets(fps: list[dict]) -> dict[str, int]:
@@ -686,6 +726,7 @@ def check(pcb: Path, constraints: dict | None = None,
             f"use it", SOURCE, kind="tp_unusable", pad=p["pad"],
             side=SIDE_NAME[p["side"]], size_mm=checklib.rnd(p["size"], 3),
             reason=p["blocked"] or "small"))
+    vios += too_close(tps, cfg["pitch_mm"])
     for n in rails_blind:
         vios.append(checklib.violation(
             SCRIPT, "warning", None, None, n, [],

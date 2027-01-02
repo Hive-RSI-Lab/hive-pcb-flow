@@ -194,6 +194,10 @@ FIXER_HINTS = {
     # words on a drawing layer or in the print
     "note_stack_differs": "silk", "note_holes_differ": "silk",
     "note_lines_differ": "silk", "printed_revision_differs": "silk",
+    # milled corners instead of a V-cut, or other words for the fab
+    "vcut_round_corner": "placement",
+    # two bare test pads a probe can't tell apart
+    "tp_too_close": "placement",
     "supply_through_pad": "router", "screw_ring_masked": "library",
     "pin_row_off_line": "library", "key_gap_wrong_side": "library",
     "iron_pad_hidden": "library",

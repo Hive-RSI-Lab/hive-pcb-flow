@@ -1366,12 +1366,24 @@ every layer. KiCad never compares them with the file.
 - `printed_revision_differs`: the revision printed on the board isn't the one
   in the title block (the schematic's, when the board has none), or isn't the
   letter in a `PCB-0008-B` file name. A printed letter isn't held to a figure.
+- `vcut_round_corner` (`scripts/lib/vcut_lines.py`): the notes, or the lines drawn
+  for them, ask for V-cuts along two sides that meet in a rounded corner. The cut
+  is straight, so the corner stays square and sticks out. A note that has the
+  corners milled or drilled keeps it quiet, and so do cuts on two opposite sides.
 
 Either side may be the right one, so correct the note or the file. It doesn't
 see a note inside a footprint, a dimension whose number was typed over, or a
 drawing outside the board file. Planted faults `note-other-thickness`,
-`note-other-hole-distance`, `note-other-line-width` and `old-revision-printed`,
-all on blinky2.
+`note-other-hole-distance`, `note-other-line-width`, `old-revision-printed` and
+`vcut-round-corners`, all on blinky2.
+
+## Two test points too close together
+
+`tp_too_close`, a warning of `check_testpoints`: two test points of different nets
+on one side have less than 1.27 mm between their middles (`testpoints.pitch_mm`).
+Common spring probes don't fit side by side there, and a meter tip that slips joins
+the two nets. A row of them gives one warning. Two pads of one footprint are left
+alone. Planted fault `tp-too-close`, on blinky2.
 
 ## A supply through one small pad
 

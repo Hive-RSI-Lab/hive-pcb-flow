@@ -11,3 +11,14 @@ mutants:
     expect:
       kind: tp_unusable
       pos: [140, 124]
+  tp-too-close:
+    board: blinky2
+    script: mutations/tp_too_close.py
+    check: check_testpoints
+    defect: >-
+      TEST fault: bare test pads on +3V3 and GND stand 1.25 mm apart, so a
+      meter tip that slips shorts the supply, and common spring probes don't
+      fit side by side (KiCad's DRC passes it)
+    expect:
+      kind: tp_too_close
+      pos: [140, 124]

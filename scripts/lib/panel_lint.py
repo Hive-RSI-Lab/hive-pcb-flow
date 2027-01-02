@@ -16,7 +16,8 @@ All warnings of kind `dfm_panel`, with `what` saying which:
   the smaller, PLAIN_TAB_MM.
 - `vscore`: a V-scored side of the board that isn't one straight run. A
   score is a straight line over the whole panel. Rounded or cut corners
-  are fine: the score passes them.
+  pass here, because the panel's own file may mill them; vcut_lines.py reads
+  the notes on the board for that.
 
 What it reads (boards/*/kicad/gen/panel.py writes all but `vscore`):
 
