@@ -1362,6 +1362,22 @@ that go from pad to pad are only listed in the facts (`supply_through_pad_thin`)
 Copper that meets under the pad counts as joined. Planted fault
 `supply-through-a-pad`, on blinky2.
 
+## Parts that don't go on by hand, or go on wrong
+
+`dfm_check`'s `pin_rows` family (`scripts/lib/pin_rows.py`) reads the board's
+2.54 mm pin headers, and warns about two things. `pin_row_off_line`: the holes of
+a row stand more than 0.1 mm further from their line than a 0.64 mm square pin has
+room for, so a straight header can't go in. A zigzag of 0.005 inch, which holds a
+header for soldering, passes. `key_gap_wrong_side`: the print or the Fab drawing of
+a two-row box header opens for the cable's key on the side away from pin 1. Other
+connector families aren't judged.
+
+`iron_pad_hidden`, a warning of `check_iron_room`: on a board or a part soldered by
+hand, a two-pad part's pad shows under 0.2 mm past the body on the Fab layer. An
+iron can't heat the pad and the part's end together then. Parts with no body drawn
+are listed in the facts (`no_body_drawn`). Planted faults `header-off-its-line`,
+`key-gap-away-from-pin-1` and `pads-hidden-under-a-coil`, all on blinky2.
+
 ## A chip's own capacitors
 
 `check_pin_caps` (verify suite) finds, by pin name in the board's netlist, the

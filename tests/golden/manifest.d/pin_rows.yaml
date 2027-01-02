@@ -1,0 +1,41 @@
+# Seeded faults for dfm_check's pin_rows family (scripts/lib/pin_rows.py) and for
+# the pads check_iron_room finds hidden under their own part.
+mutants:
+  header-off-its-line:
+    board: blinky2
+    script: mutations/header_off_its_line.py
+    check: dfm_check
+    defect: >-
+      LIBRARY fault: the holes of a 2.54 mm header stand 0.254 mm to each side of
+      their line, so a straight header can't go in (KiCad's DRC passes it)
+    expect:
+      kind: pin_row_off_line
+      ref: J90
+      pos: [118.0, 137.5]
+    notes: scored in tests/test_dfm_pin_rows.py, as dfm_check runs outside the verify suite
+  key-gap-away-from-pin-1:
+    board: blinky2
+    script: mutations/key_gap_away_from_pin_1.py
+    check: dfm_check
+    defect: >-
+      LIBRARY fault: a box header is drawn with its key's opening on the side away
+      from pin 1, so it is soldered on half a turn round and its cable reversed
+      (KiCad's DRC passes it)
+    expect:
+      kind: key_gap_wrong_side
+      ref: J90
+      pos: [145.2, 122.8]
+    notes: scored in tests/test_dfm_pin_rows.py, as dfm_check runs outside the verify suite
+  pads-hidden-under-a-coil:
+    board: blinky2
+    script: mutations/pads_hidden_under_a_coil.py
+    check: dfm_check
+    defect: >-
+      LIBRARY fault: a coil's pads show 0.1 mm past its body on a board soldered
+      by hand, so an iron can't heat the pad and the part's end together (KiCad's
+      DRC passes it)
+    expect:
+      kind: iron_pad_hidden
+      ref: L90
+      pos: [125.0, 137.5]
+    notes: scored in tests/test_iron_room.py, as dfm_check runs outside the verify suite
