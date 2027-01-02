@@ -43,6 +43,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -207,6 +208,29 @@ def count_vias(rows: list[dict]) -> int:
 
 
 VIA_NOTE_HEAD = "# Via process for "
+# TI SLUA271C 3.4.1: 0.3 mm holes are the starting point for the vias under an
+# exposed pad; a smaller one loses less solder.
+EP_VIA_DRILL_MM = 0.3
+
+
+def vias_fine_open(pcb: Path, rows: list[dict]) -> list[dict]:
+    """The via_fill_facts rows that need no filling: the hole is in an exposed
+    pad that has paste, no paste opening lies over it (check_ep_paste), and it
+    is EP_VIA_DRILL_MM or less. A via that also enters another pad isn't."""
+    if not rows:
+        return []
+    import check_ep_paste
+    viols, facts = check_ep_paste.check(pcb)
+    big = [v["at"] for v in check_ep_paste.load(pcb)[1]
+           if v["drill"] > EP_VIA_DRILL_MM + 1e-6]
+    eps = {(e["ref"], e["pad"]) for e in facts["exposed_pads"]
+           if e["apertures"]}
+    drains = big + [v["pos"] for v in viols if v["kind"] == "paste_on_via"] \
+        + [v["at"] for v in facts["vias_in_paste"]]
+    bad = {tuple(r["at"]) for r in rows
+           if (r["ref"], r["pad"]) not in eps
+           or any(math.dist(r["at"], at) < 0.01 for at in drains)}
+    return [r for r in rows if tuple(r["at"]) not in bad]
 
 
 def write_via_fill_note(pcb: Path, out_dir: Path) -> tuple[Path, dict] | None:
@@ -225,14 +249,26 @@ def write_via_fill_note(pcb: Path, out_dir: Path) -> tuple[Path, dict] | None:
     lines = [f"{VIA_NOTE_HEAD}{pcb.stem}", "",
              f"- Vias with filling/capping requested: {f['filled_vias']}",
              f"- Vias inside SMD pads (via-in-pad): {count_vias(f['in_pad'])}", ""]
-    import order_quote  # noqa: PLC0415 - only a board with such vias needs it
-    stopped = order_quote.board_via_fill_stopped(pcb)
-    if stopped:
-        lines += [f"**Read this first.** {stopped}", ""]
-    lines += [f"Order option{' at JLC, once it sells it again' if stopped else ''}: "
-              "select **via fill, epoxy filled and capped** on the quote page. "
-              "A plugged via has no cap, so don't pick that. Standard tented "
-              "vias drain paste from these joints.", ""]
+    fine = vias_fine_open(pcb, [e for e in f["in_pad"] if not e["filled"]])
+    if fine:
+        refs = ", ".join(sorted({e["ref"] for e in fine}))
+        every = not f["filled_vias"] and len(fine) == len(f["in_pad"])
+        lines += [f"**{'No filling needed' if every else 'These need no filling'}"
+                  f": the {count_vias(fine)} via(s) in the exposed pad of {refs}.** "
+                  "No paste opening lies over their holes, and the holes are "
+                  f"{EP_VIA_DRILL_MM:g} mm or less, the size TI starts from for "
+                  "such a pad (SLUA271C, 3.4.1). A little solder can still run into them."
+                  + (" Order the standard tented vias." if every else ""), ""]
+    if not fine or not every:
+        import order_quote  # noqa: PLC0415 - only a board with such vias needs it
+        stopped = order_quote.board_via_fill_stopped(pcb)
+        if stopped:
+            lines += [f"**Read this first.** {stopped}", ""]
+        lines += [f"Order option{' at JLC, once it sells it again' if stopped else ''}"
+                  f"{' for the others' if fine else ''}: "
+                  "select **via fill, epoxy filled and capped** on the quote page. "
+                  "A plugged via has no cap, so don't pick that. Standard tented "
+                  "vias drain paste from these joints.", ""]
     if f["in_pad"]:
         lines += ["| Ref | Pad | x (mm) | y (mm) | Filled in board |", "|---|---|---|---|---|"]
         lines += [f"| {e['ref']} | {e['pad']} | {e['at'][0]} | {e['at'][1]} | "

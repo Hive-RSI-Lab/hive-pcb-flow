@@ -1924,8 +1924,8 @@ def run(pcb: Path, fab_dir: Path, quote: Path | None = None,
     elif vias and vias["via_in_pad_unfilled"]:
         manifest["human_steps"].insert(-1, (
             f"VIA-IN-PAD: {_via_remark(vias)} The API remark carries this line; "
-            "paste drains down those barrels, so check_wicking has the detail "
-            "and fab/VIA-FILL.md the note."))
+            "fab/VIA-FILL.md says which of them drain paste from a joint, and "
+            "check_wicking has the detail."))
     for step in (orderchecks.impedance_step(impedance), inventory_step):
         # an unread stackup on the API leg is already a problem line
         if step and not (use_api and impedance["unread"]
