@@ -845,7 +845,8 @@ modes:
   target_level: L1
   gap: 'rated L1 from a code read of the named rules (#1560); no seeded mutant holds
     the sim_inrush ones yet (hotplug_overvoltage: tests/test_power_paths.py, and it runs on our boards); vbus_bulk_cap (over 10 uF on a USB device port''s
-    VBUS, #2236) has one in tests/golden/manifest.d/netlist_audit_prelayout.yaml'
+    VBUS, #2236) has one in tests/golden/manifest.d/netlist_audit_prelayout.yaml.
+    A supply that is no USB VBUS has its current judged only against a stated pd_source.contract_a'
   hit_on: []
   sources:
   - '[17]'
