@@ -45,6 +45,10 @@ check_bom_sync:
     - bom_ref_missing
     - bom_ref_unknown
 
+check_brief:
+  reads:
+    "m['kind']": [brief_ac_label, brief_current_label]
+
 check_calcs:
   modules: [eng/ledger.py]
   no_fault:
@@ -366,7 +370,7 @@ check_si:
     - si_skew
 
 check_silk:
-  modules: [scripts/lib/silk_labels.py, scripts/lib/print_shift.py]
+  modules: [scripts/lib/silk_labels.py, scripts/lib/print_shift.py, scripts/lib/print_values.py]
   no_fault:
     - silk_illegible
     - silk_thin

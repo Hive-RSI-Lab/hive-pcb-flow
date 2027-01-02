@@ -154,6 +154,32 @@ mutants:
       ref: C14
       pos: [124.6, 116.6]   # where the reference went
 
+  print-centre-turned:
+    board: blinky2
+    script: mutations/print_centre_turned.py
+    check: check_silk
+    defect: '"CENTRE -" is printed by a barrel jack whose centre pin is on +5V'
+    expect:
+      kind: print_centre_sign
+      ref: J1
+
+  print-fuse-too-big:
+    board: blinky2
+    script: mutations/print_fuse_too_big.py
+    check: check_silk
+    defect: '"FUSE 2A" is printed on a board whose one fuse is 500 mA'
+    expect:
+      kind: print_fuse_size
+      ref: F1
+
+  print-input-too-few-amps:
+    board: blinky2
+    script: mutations/print_input_too_few_amps.py
+    check: check_silk
+    defect: '"IN 5V 0.2A" is printed on a board that also prints "OUT 3.3V 1A"'
+    expect:
+      kind: print_input_current
+
   power-plus-unmarked:
     board: blinky2
     script: mutations/power_plus_unmarked.py

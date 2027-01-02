@@ -94,6 +94,10 @@ FIXER_HINTS = {
     "silk_layer_shifted": "silk", "vias_all_open": "fab",
     "route_style": "router",
     "power_polarity_unmarked": "silk",
+    # a printed rating the part, the nets or the brief contradicts
+    "print_centre_sign": "silk", "print_fuse_size": "silk",
+    "print_input_current": "silk", "brief_ac_label": "silk",
+    "brief_current_label": "silk",
     # check_inductor_polarity: the mark of a coil that works one way round
     "inductor_reversed": "silk", "inductor_unmarked": "silk",
     "trace_detour": "router", "detour_entry_stale": "router",

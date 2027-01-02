@@ -65,6 +65,11 @@ Findings:
                      past the input range in the brief: "15-30V IN" on a board
                      for 15 to 20 V (scripts/lib/brief_volts.py). Read in every
                      section.
+  brief_ac_label     (error, one per label) the silk prints AC at an input that
+                     a plain sentence gives as DC, in a brief that nowhere
+                     speaks of AC (scripts/lib/print_values.py).
+  brief_current_label (error, one per label) the silk prints more amps for an
+                     output than any the brief gives for those volts.
   notes_count_off    (error) the notes say, as the board's present state, how
                      many parts are on the bottom side, or that connections
                      are still open, and the board says otherwise. Connections
@@ -107,6 +112,7 @@ import checklib  # noqa: E402
 import doctext  # noqa: E402
 import fabmaterial  # noqa: E402
 import geom  # noqa: E402
+import print_values  # noqa: E402
 import reqtrace  # noqa: E402
 
 SCRIPT = "check_brief"
@@ -1328,9 +1334,8 @@ def unread(said: str, table: list[dict], facts: dict, parts: dict) -> list[str]:
 
 def judge_volts(bg, pcb: Path, text: str) -> tuple[list[dict], list[dict], list[str]]:
     """The input volts on the silk against the brief's."""
-    want = brief_volts.asked(_ABBREV.sub(r"\1 ", text), _DOUBT)
-    if not (want["firm"] or want["loose"] or want["ones"]):
-        return [], [], []
+    plain = _ABBREV.sub(r"\1 ", text)
+    want = brief_volts.asked(plain, _DOUBT)
     raw = pcb.read_text(encoding="utf-8")
     # reading a board's ink takes as long as loading it: only for a print
     # with volts in it
@@ -1338,15 +1343,23 @@ def judge_volts(bg, pcb: Path, text: str) -> tuple[list[dict], list[dict], list[
             r'\((?:gr_text|fp_text\s+\w+|property\s+"[^"]*")\s+"((?:[^"\\]|\\.)*)"', raw)):
         return [], [], []
     import check_silk
-    bad, seen, left = brief_volts.judge(
-        bg, want, check_silk.parse_silk(sexpdata.loads(raw)))
+    silks = check_silk.parse_silk(sexpdata.loads(raw))
+    bad, seen, left = (brief_volts.judge(bg, want, silks)
+                       if want["firm"] or want["loose"] or want["ones"] else ([], [], []))
+    more, open_ = print_values.against_brief(
+        plain, _DOUBT, silks, want, lambda s: brief_volts._nearest(bg, s))
     return [checklib.violation(
         SCRIPT, "error", b["pos"], None, None, [],
         f"\"{b['text']}\" is printed on the {b['side']}, and requirements.md (line "
         f"{b['line']}) gives the input as {b['brief'][0]:g} to {b['brief'][1]:g} V. Whoever "
         "wires the board goes by the print", SOURCE, kind="brief_volts_label",
         text=b["text"], printed=b["volts"], brief=b["brief"], line=b["line"])
-        for b in bad], seen, left
+        for b in bad] + [checklib.violation(
+            SCRIPT, "error", m["pos"], None, None, [],
+            f"\"{m['text']}\" is printed on the {m['side']}, and requirements.md (line "
+            f"{m['line']}) {m['msg']}", SOURCE, kind=m["kind"], line=m["line"],
+            text=m["text"], **{k: m[k] for k in ("printed", "brief") if k in m})
+            for m in more], seen, left + open_
 
 
 # ------------------------------------------------------------------ notes
