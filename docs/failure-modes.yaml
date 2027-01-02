@@ -234,7 +234,7 @@ modes:
   coverage:
     script: fp_verify
     rule: drill_mismatch; hole_turned; check_fp_geometry:fp_slot_turned_vs_stock; check_fp_geometry:fp_slot_turned_vs_model;
-      check_fp_geometry:fp_hole_turned_vs_record; dfm_check:dfm_hole_size; check_mounting:screw_hole_tight; check_mounting:pin_hole_not_plated
+      check_fp_geometry:fp_hole_turned_vs_record; dfm_check:dfm_hole_size; check_mounting:screw_hole_tight; check_mounting:screw_ring_masked; check_mounting:pin_hole_not_plated
     level: L1
   target_level: L2
   gap: fp_verify has no drill handling for imports (T#8); a slot's direction is
@@ -3146,6 +3146,21 @@ modes:
   hit_on: []
   sources:
   - tests/golden/mutations/old_revision_printed.py
+- id: FAB-39
+  category: FAB
+  mode: A supply that goes on only through a small part's pad
+  shows: a connector loses its supply when a capacitor cracks or is taken off
+  catch: the supply's copper without that pad, in one piece or two
+  coverage:
+    script: dfm_check
+    rule: supply_through_pad
+    level: L2
+  target_level: L2
+  gap: tracks under 0.5 mm are only listed; copper that meets under the pad counts
+    as joined
+  hit_on: []
+  sources:
+  - tests/golden/mutations/supply_through_a_pad.py
 - id: DFA-01
   category: DFA
   mode: Polarized part rotated or marker on wrong pad

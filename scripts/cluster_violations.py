@@ -185,6 +185,7 @@ FIXER_HINTS = {
     # words on a drawing layer or in the print
     "note_stack_differs": "silk", "note_holes_differ": "silk",
     "note_lines_differ": "silk", "printed_revision_differs": "silk",
+    "supply_through_pad": "router", "screw_ring_masked": "library",
     "dfm_silk_width": "silk", "dfm_silk_over_pad": "silk",
     "dfm_mask_dam": "silk",
     "dfm_missing_layer": "fab", "dfm_no_drill": "fab",

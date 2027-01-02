@@ -1059,7 +1059,10 @@ connector's metal shell pin, is on no net (`plated_hole_no_net`, #1775), unless
 when a mounting hole is smaller than ISO 273's fine clearance for its screw
 (`screw_hole_tight`: an M3 hole under 3.2 mm). The screw is the one
 `mechanical.screws` or the brief gives the hole, or the M size in the footprint's
-name or value. A hole nobody names a screw for isn't judged. State the case in constraints and it is compared
+name or value. A hole nobody names a screw for isn't judged. And it warns when
+solder mask covers the ground ring of a screw hole on both sides
+(`screw_ring_masked`): the screw head then sits on mask, and the case isn't
+joined to ground. State the case in constraints and it is compared
 too: `mechanical.outline_max_mm` (`outline_over_cap`, a warning) and
 `mechanical.mounting_holes` (`mounting_pattern_mismatch`, an error). Neither is
 judged when it isn't declared. On a board of any size it also warns about each
@@ -1346,6 +1349,18 @@ see a note inside a footprint, a dimension whose number was typed over, or a
 drawing outside the board file. Planted faults `note-other-thickness`,
 `note-other-hole-distance`, `note-other-line-width` and `old-revision-printed`,
 all on blinky2.
+
+## A supply through one small pad
+
+`supply_through_pad`, a warning of `dfm_check` in its `pad_chain` family
+(`scripts/lib/pad_chain.py`). A pour or a track of 0.5 mm or more ends on the pad
+of a small capacitor or resistor, and another one starts there and goes on to a
+connector. That pad is the only copper between them, so the connector loses its
+supply when the part cracks, lifts or is taken off. A chip behind its own
+capacitor is left alone, and so is a pad over 3 mm². Tracks thinner than 0.5 mm
+that go from pad to pad are only listed in the facts (`supply_through_pad_thin`).
+Copper that meets under the pad counts as joined. Planted fault
+`supply-through-a-pad`, on blinky2.
 
 ## A chip's own capacitors
 

@@ -56,6 +56,12 @@ Findings:
                      screw for isn't judged: 4.0 mm may be a button's pivot.
                      The brief is requirements.md beside the board or above
                      kicad/, or --requirements.
+  screw_ring_masked  (warning, one for all such holes) a mounting hole's plated
+                     ring is on a ground or case net and the solder mask
+                     covers it on both sides: the screw head touches mask, so
+                     the ring doesn't join that net to the case. A mask
+                     opening of any pad, via or drawing over the ring counts
+                     as open, and a ring under RING_MIN_MM wide isn't judged.
   mlcc_flex_zone     (warning, one per part) a ceramic capacitor of 0805 or
                      longer, or a BGA, with a pad under 5 mm from the board's
                      outer edge or from a mounting hole's wall: the board
@@ -128,6 +134,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "lib"))
 import bom_cpl  # noqa: E402
 import castellation  # noqa: E402
+import check_wicking  # noqa: E402
 import checklib  # noqa: E402
 import flex_zone  # noqa: E402
 import geom  # noqa: E402
@@ -170,6 +177,8 @@ ISO273_FINE_MM = {"M2": 2.2, "M2.5": 2.7, "M3": 3.2, "M3.5": 3.7, "M4": 4.3,
 # ISO 7089 (plain washer, normal series): its outer diameter for each screw, mm
 ISO7089_OD_MM = {"M2": 5.0, "M2.5": 6.0, "M3": 7.0, "M3.5": 8.0, "M4": 9.0,
                  "M5": 10.0}
+RING_MIN_MM = 0.5       # a narrower ring is a plated wall, not a screw's seat
+RING_OPEN_MM2 = 0.5     # this much bare copper of a ring touches a screw head
 PIN_RING_MM = 0.1       # copper round an unplated hole: a pin's pad, not a peg
 SCREW_TOL_MM = 0.05     # a drill this much under the table still passes
 _SCREW = re.compile(r"(?<![A-Za-z0-9])M(2\.5|3\.5|[2-5])(?:\.0)?"
@@ -571,6 +580,92 @@ def under_washers(bg, holes: list[dict], constraints: dict | None,
     return out
 
 
+def _mask_drawn(root) -> dict[str, list]:
+    """{side: [shape]} of what is drawn on the mask layers. A zone counts by
+    its outline."""
+    from shapely.geometry import Polygon
+    out: dict[str, list] = {"F": [], "B": []}
+    names = {"F.Mask": ("F",), "B.Mask": ("B",), "*.Mask": ("F", "B"),
+             "F&B.Mask": ("F", "B")}
+    for n in root:
+        head = geom._head(n)
+        if head == "footprint":
+            at = geom._nums(geom._kid(n, "at") or []) or [0.0, 0.0]
+            for layer, g in geom.BoardGeom._fp_graphics(
+                    None, n, at[0], at[1], at[2] if len(at) > 2 else 0.0,
+                    set(names)):
+                for s in names[layer]:
+                    out[s].append(g)
+        elif head in ("gr_poly", "gr_rect", "gr_circle", "gr_line", "gr_arc",
+                      "zone"):
+            on = [q for k in ("layer", "layers") if geom._kid(n, k) is not None
+                  for q in geom._strs(geom._kid(n, k))]
+            sides = {s for q in on for s in names.get(q, ())}
+            if not sides:
+                continue
+            if head == "zone":
+                poly = geom._kid(n, "polygon")
+                pts = geom._pts(geom._kid(poly, "pts")) if poly is not None \
+                    else []
+                g = Polygon(pts).buffer(0) if len(pts) >= 3 else None
+            else:
+                g = geom._copper_prim(n)
+            if g is not None and not g.is_empty:
+                for s in sides:
+                    out[s].append(g)
+    return out
+
+
+def masked_rings(bg, holes: list[dict], pcb: Path) -> tuple[list[dict], list]:
+    """screw_ring_masked -> (violations, the holes judged)."""
+    import sexpdata
+    from shapely.geometry import Point
+    from shapely.ops import unary_union
+    judged = []
+    for hole in holes:
+        for p in bg.pads_of(ref=hole["ref"]) if hole["ref"] else ():
+            if (p.drill is None or not p.net
+                    or math.dist(p.center, hole["at"]) > 0.01
+                    or not _GROUND.search(p.net.rsplit("/", 1)[-1])
+                    or min(p.size) - max(p.drill) < 2 * RING_MIN_MM):
+                continue
+            judged.append((hole, p, p.poly.difference(p.drill_poly)))
+    if not judged:
+        return [], []
+    root = sexpdata.loads(pcb.read_text(encoding="utf-8"))
+    dflt = check_wicking.board_defaults(root)
+    opened = _mask_drawn(root)
+    for pads in check_wicking.read_pads(root, dflt).values():
+        for q in pads:
+            for s, g in q["mask"].items():
+                opened[s].append(g)
+    for v in check_wicking.read_vias(root, dflt, list(bg.copper_layers)):
+        for s in v["sides"]:
+            if not v["tent"].get(s, True):
+                opened[s].append(Point(v["at"]).buffer(v["diameter"] / 2.0))
+    shut = []
+    for hole, p, ring in judged:
+        bare = max(unary_union([g for g in opened[s] if g.intersects(ring)])
+                   .intersection(ring).area for s in ("F", "B"))
+        if bare < RING_OPEN_MM2:
+            shut.append((hole, p))
+    out = []
+    if shut:
+        refs = sorted({h["ref"] for h, _p in shut})
+        nets = sorted({p.net for _h, p in shut})
+        one = len(shut) == 1
+        out.append(checklib.violation(
+            SCRIPT, "warning", shut[0][0]["at"], "F.Mask",
+            nets[0] if len(nets) == 1 else None, refs,
+            f"solder mask covers the {'/'.join(nets)} ring"
+            f"{'' if one else 's'} of {', '.join(refs)} on both sides: the "
+            "screw head sits on mask, so the ring doesn't join that net to the "
+            "case. Put F.Mask and B.Mask back on the pad's layers, or take the "
+            "ring off if the case isn't meant to be joined",
+            SOURCE, kind="screw_ring_masked", holes=len(shut)))
+    return out, [h["ref"] for h, _p, _r in judged]
+
+
 def edge_hull(pcb: Path):
     """Convex hull of every point drawn on Edge.Cuts (board and footprint
     graphics), or None when there are fewer than three."""
@@ -848,6 +943,8 @@ def check(pcb: Path, constraints: dict | None = None,
         out += pattern_mismatch(bg, pattern)
     out += under_washers(bg, holes, constraints, brief)
     out += tight_holes(bg, holes, constraints, brief)
+    shut, seen["ground_rings"] = masked_rings(bg, holes, pcb)
+    out += shut
     loose, plated = plated_no_net(bg, constraints)
     seen.update(plated)
     out += loose
