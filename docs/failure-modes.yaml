@@ -3087,6 +3087,65 @@ modes:
   sources:
   - tests/golden/mutations/countersink_too_deep.py
   - tests/golden/mutations/counterbore.py
+- id: FAB-35
+  category: FAB
+  mode: A note on the board asks for another stack than the file
+  shows: the fab stops the order to ask, or builds the wrong thickness or finish
+  catch: words on the drawing layers read against the board's stackup
+  coverage:
+    script: dfm_check
+    rule: note_stack_differs
+    level: L2
+  target_level: L2
+  gap: a phrase with an unknown word, or a drawing outside the board file, isn't
+    read
+  hit_on: []
+  sources:
+  - tests/golden/mutations/note_other_thickness.py
+- id: FAB-36
+  category: FAB
+  mode: A hole drawing that isn't the board's
+  shows: a case drilled from the note doesn't fit the board
+  catch: distances and hole sizes in a note against the holes on the board
+  coverage:
+    script: dfm_check
+    rule: note_holes_differ
+    level: L2
+  target_level: L2
+  gap: a dimension whose number was typed over isn't read
+  hit_on: []
+  sources:
+  - tests/golden/mutations/note_other_hole_distance.py
+- id: FAB-37
+  category: FAB
+  mode: An impedance note the board can't meet
+  shows: the fab changes the track widths, or sends the order back
+  catch: the note's width against the tracks, its ohms against what the stack
+    allows
+  coverage:
+    script: dfm_check
+    rule: note_lines_differ
+    level: L2
+  target_level: L2
+  gap: notes on pairs, and ohms over 75, are held to their width only
+  hit_on: []
+  sources:
+  - tests/golden/mutations/note_other_line_width.py
+- id: FAB-38
+  category: FAB
+  mode: An old revision printed on the board
+  shows: whoever repairs the board takes the wrong drawing
+  catch: the printed revision against the title block and the part number
+  coverage:
+    script: dfm_check
+    rule: printed_revision_differs
+    level: L2
+  target_level: L2
+  gap: a printed letter isn't held to a figure in the title block; dates and tags
+    aren't compared
+  hit_on: []
+  sources:
+  - tests/golden/mutations/old_revision_printed.py
 - id: DFA-01
   category: DFA
   mode: Polarized part rotated or marker on wrong pad

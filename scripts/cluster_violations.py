@@ -182,6 +182,9 @@ FIXER_HINTS = {
     "dfm_solid_rail": "placement",
     # the recess belongs to the screw hole's footprint
     "dfm_countersink_depth": "library", "dfm_counterbore": "library",
+    # words on a drawing layer or in the print
+    "note_stack_differs": "silk", "note_holes_differ": "silk",
+    "note_lines_differ": "silk", "printed_revision_differs": "silk",
     "dfm_silk_width": "silk", "dfm_silk_over_pad": "silk",
     "dfm_mask_dam": "silk",
     "dfm_missing_layer": "fab", "dfm_no_drill": "fab",
