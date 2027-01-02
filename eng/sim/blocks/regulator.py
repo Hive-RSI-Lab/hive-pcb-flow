@@ -124,10 +124,14 @@ RAMP_A = {
     "TPS54319": (11, "TPS54319"),
     "TPS54388": (8.56, "TPS54388-Q1"),
     "TPS54418": (5, "TPS54418"),
+    "TPS54478": (9, "TPS54478"),
+    "TPS54519": (9, "TPS54519"),
     "TPS54618": (8.56, "TPS54618"),
     "TPS54620": (9, "TPS54623"),
     "TPS54622": (9, "TPS54623"),
     "TPS54623": (9, "TPS54623"),
+    "TPS54678": (8.56, "TPS54618"),
+    "TPS54821": (8, "TPS54821"),
     "TPS57114": (8.56, "TPS54388-Q1"),
 }
 # An error amp whose data sheet prints its unity gain bandwidth: (gm in S, the

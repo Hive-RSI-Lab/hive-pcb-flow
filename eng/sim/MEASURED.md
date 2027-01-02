@@ -338,7 +338,7 @@ lower. The other sheets describe the ramp too, and none says how steep it is. A
 steeper one lags like one more pole, and costs phase margin.
 
 TI's SPICE models do hold a ramp. The block takes the one in TI's average model, by
-part name, for the ten chips in `RAMP_A` (`blocks/regulator.py`). For any other chip
+part name, for the fourteen chips in `RAMP_A` (`blocks/regulator.py`). For any other chip
 it assumes one (`q_sample` 0.45), and the report says so.
 
 `python -m eng.sim.switched ramp` tries each ramp and changes nothing else. Phase
@@ -1835,6 +1835,35 @@ What the misses say:
 - A slow, rounded load edge can be entered as the straight one of the same 10 to 90 % time. On the
   TPS54240 and TPS54060 that gave 47 and 21 mV, and the boards read 48 and 21. Entering the
   steeper start of the edge would have given 64 and 43.
+
+## A buck with a feed-forward capacitor
+
+The TPS54519 read as if the capacitor across its upper divider resistor (`cff`) were not there.
+Fitting its measured curve says it is. With the capacitor at its full 220 pF the block's loop
+lies within 1 dB and 5 deg of the plot, if the chip's slope ramp is 16 to 23 A of switch current per cycle.
+Without the capacitor the best fit is 1.4 dB and 8 deg. The block had assumed 2.3 A, as it does for
+any chip it has no ramp for. TI's average model of this chip states 9, and nobody had put it in
+`RAMP_A`. So the block was missing the ramp, or most of it. 9 A is only part of what the
+fit asks for, and the crossover stays about 40 % too high with it.
+
+**The rule, committed before two more boards were predicted or any plot of theirs was opened:**
+
+- Four chips go into `RAMP_A`, each with the ramp its TI average model states, in A of switch current
+  per cycle: 9 for the [TPS54519](https://www.ti.com/lit/zip/slvm377) and the
+  [TPS54478](https://www.ti.com/lit/zip/slvm279), 8 for the [TPS54821](https://www.ti.com/lit/zip/slvm427).
+  The [TPS54678](https://www.ti.com/lit/zip/slvm610)'s model has its ramp at 0, though the data sheet
+  (7.3.2) says the chip adds one. That counts as no source, and it gets 8.56, the ramp of the TPS54618,
+  its 6 A relative. They stay whatever the two boards say.
+- The boards are the TPS54478EVM-037 (SLVU470) and the TPS54678EVM-155 (SLVU747). Both fit the capacitor
+  by schematic and by parts list. Each is predicted with it and without it, and the prediction with
+  it is the one that counts. No other number in the engine is touched.
+- Another agent reads the plots. It isn't told the predictions or this rule.
+- A loop is inside when crossover, phase margin and gain margin all are (`allowed.yaml`). The count is out
+  of four: these two blind, the TPS54519 and the TPS54821 with its capacitor looked at again
+  with their own ramps.
+- A report judges a loop by its phase margin. So a pass on a board with such a capacitor may be relied on
+  if both blind boards are inside and the real phase margin is nowhere more than 10 deg under the predicted one on
+  all four. Otherwise `sim_blocks.py` says that the loop is not to be relied on, and the count.
 
 ## Checking a change
 
