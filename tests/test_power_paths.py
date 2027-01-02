@@ -2027,6 +2027,55 @@ def test_hotplug_refuses_a_supply_it_cannot_use(rows, words):
         sim_inrush.state_supplies(plugs, {"hotplug": {"supplies": rows}})
 
 
+def test_hotplug_starts_from_a_dead_board(tmp_path):
+    """Nothing but the plug feeds the ring. A 12 V rail held behind a diode
+    charged the entry first and hid part of its ring (PCB-0022-A's +3V3); a
+    bridge with its gate and switch nets held fed it 14 A (PCB-0018-A)."""
+    bare = [LEAD_ENTRY[0], ("C1", "10uF 100V X7R", "C_2220_5750Metric",
+                            {"1": ("+24V", "1"), "2": ("GND", "2")})]
+    diode = ("D1", "SS34", "D_SMA", {"1": ("+24V", "K"), "2": ("+12V", "A")})
+    bridge = [("Q2", "NMOS 60V", "SOIC-8", {"1": ("/SW", "S"), "2": ("/GH", "G"),
+                                         "3": ("+24V", "D")}),
+              ("Q3", "NMOS 60V", "SOIC-8", {"1": ("GND", "S"), "2": ("/GL", "G"),
+                                         "3": ("/SW", "D")})]
+    volts = {"voltages": [{"net": n, "voltage": v} for n, v in (
+        ("+24V", 24), ("+12V", 12), ("/SW", 24), ("/GH", 34), ("/GL", 10))]}
+    got = []
+    for k, more in enumerate(([], [diode], bridge)):
+        d = tmp_path / str(k)
+        d.mkdir()
+        got.append(_lead(d, bare + more, cons=volts)["hotplug"])
+    alone = [r["peak_v"]["+24V"] for r in got[0]["runs"]]
+    assert alone[-1] > 36
+    for hp in got[1:]:
+        assert [r["quit_at_us"] for r in hp["runs"]] == [None] * 3
+        assert [r["peak_v"]["+24V"] for r in hp["runs"]] == \
+            pytest.approx(alone, rel=0.02)
+    assert [hp["gates_off"] for hp in got] == [[], [], ["Q2", "Q3"]]
+
+
+def test_idle_gates_are_those_only_a_chip_drives():
+    def fet(ref, g, d, s, typ="nmos"):
+        return {"ref": ref, "kind": "Q", "type": typ, "nets": [g, d, s],
+                "roles": {"G": g, "D": d, "S": s}}
+
+    def res(ref, a, b):
+        return {"ref": ref, "kind": "R", "nets": [a, b]}
+
+    elems = [fet("Q1", "GH", "VM", "SW"), res("R1", "GH", "DRV"),  # a driver
+             fet("Q2", "G2", "VM", "OUT"), res("R2", "G2", "GND"),  # pulled
+             fet("Q3", "G3", "VM", "OUT"), res("R3", "G3", "VIN"),  # entry
+             fet("Q4", "G4", "VM", "OUT"), fet("Q5", "G5", "G4", "GND"),
+             {"ref": "Q6", "kind": "Q", "type": "npn",
+              "nets": ["B6", "VM", "OUT"],
+              "roles": {"B": "B6", "C": "VM", "E": "OUT"}}]
+    nets = {n for e in elems for n in e["nets"]}
+    model = {"elems": elems, "grounds": ["GND"],
+             "node": {n: n.lower() for n in nets}}
+    # Q4's gate is Q5's drain: that FET decides it, not a chip
+    assert sim_inrush.idle_gates(model, {"VIN"}) == ["Q1", "Q5"]
+
+
 def test_hotplug_runs_through_a_net_fed_by_a_rectifier(tmp_path):
     """Two ceramics behind a Schottky with no junction capacitance made the
     engine quit at 11 us. Every run reaches its end, and the net peaks a

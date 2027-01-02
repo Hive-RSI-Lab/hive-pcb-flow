@@ -16,7 +16,10 @@ round). The entry: the net on a connector's VBUS pin, else the first
 switch's input; the nets it reaches through resistors of 100 ohm or less
 and inductors are the source side and are not held by ideal sources.
 Every other rail is an ideal source from t = 0 (the board's logic rails up
-before anything else - the worst case for a switch's gate). IC I/O nets
+before anything else - the worst case for a switch's gate), except in the
+plug-in run: nothing powers the board before the plug does, so no rail is
+held there, and a FET only a chip drives is held off (hotplug.gates_off).
+IC I/O nets
 are driven through 25 ohm low with firmware off and to their IC's supply
 with it on; open-drain status nets (PG, FAULT...) are pulled low through
 25 ohm while the contract is good. A FET found in reference/fet_power.yaml
@@ -181,6 +184,8 @@ HOTPLUG_L = (0.5e-6, 1e-6, 2e-6)
 RING_TRUST = ("; against sixteen published plots this ring read from 24 % "
               "low to 76 % high, so near the limit measure the real plug-in")
 HOTPLUG_R = 0.08
+GATE_OFF_OHMS = 10.0  # gate to source, a FET only an unpowered chip drives: our guess of its
+#                     output stage and gate resistor; it must only hold the FET off
 FUSE_OHMS = 0.02      # a cold fuse or a closed contact in the plug-in's path
 SAME_RAIL = 1.25      # a contact joins two rails only this close in volts
 CHIP_PIN_RE = re.compile(
@@ -205,6 +210,8 @@ HELD_BY = 0.9       # of the source's current that such parts must account for
 # has nothing to give the engine a finite step where it turns off: its runs
 # quit early (PCB-0022-A's +5V). 20 pF to 1 nF gives the same peaks to 0.02 V.
 # (.options cshunt, the usual cure, rang these decks up to megavolts.)
+# A FET on the generic model gets it too, drain to bulk, unless its current is
+# judged (PCB-0018-A's bridge: its runs quit at 4 us).
 DIODE_CJO = 100e-12
 # a FET extraction's abs-max rows
 IDM_RE = re.compile(r"\bI_?DM\b|\bpulsed? drain|drain current.*puls", re.I)
@@ -246,6 +253,25 @@ def _clusters(model: dict, ohms: float) -> dict[str, str]:
                 continue
             parent[find(a)] = find(b)
     return {n: find(n) for n in parent}
+
+
+def idle_gates(model: dict, live: set[str]) -> list[str]:
+    """FETs whose gate only a chip can move: through resistors it reaches no
+    ground, no net in `live` and no other FET's drain or source. On a dead
+    board that chip's output stage holds them off; left open, a fast edge at
+    the drain turns them on through their own capacitance."""
+    near = {n: {n} for n in model["node"]}
+    for e in model["elems"]:
+        if e["kind"] in ("R", "L"):
+            a, b = (near[n] for n in e["nets"])
+            if a is not b:
+                a |= b
+                near.update({n: a for n in b})
+    qs = [e for e in model["elems"] if e["kind"] == "Q"]
+    fixed = set(model["grounds"]) | live | {
+        n for e in qs for k, n in e["roles"].items() if k != "G"}
+    return [e["ref"] for e in qs if e["type"] in ("nmos", "pmos")
+            and not near[e["roles"]["G"]] & fixed]
 
 
 def ground_caps(model: dict) -> dict[str, float]:
@@ -345,13 +371,14 @@ def tvs_card(e: dict, board: dict, parts: dict) -> str | None:
 
 def build(board, parts, rails, model, switches, entry, vc, table, loads,
           free: set[str] = frozenset(), meter: set[str] = frozenset(),
-          swing: bool = False):
+          swing: bool = False, dead: bool = False):
     """Everything but the scenario: element lines, models, which rails get
     ideal sources, the io/open-drain nets, and the per-net DC the caps are
     derated at. `free` nets get no ideal source either; `meter` names FETs
     to give a drain ammeter besides the switches. `swing`: a ceramic on a net
     no ideal source holds follows its DC-bias curve as the net moves, not
-    its value at the net's DC."""
+    its value at the net's DC. `dead`: nothing powers the board yet, so a
+    FET whose gate only a chip drives is off (idle_gates)."""
     node = model["node"]
     src_side = _clusters(model, SOURCE_SIDE_OHMS)
     down = _clusters(model, DOWNSTREAM_OHMS)
@@ -393,7 +420,11 @@ def build(board, parts, rails, model, switches, entry, vc, table, loads,
                 models.append(f".model {name} {row['spice']}")
             else:
                 lines.append(f"M{e['ref']} {d} {g} {s} {s} {name}")
-                models.append(e["model"])
+                m = e["model"]
+                # not on a judged FET: its ring would be this guess's
+                if swing and e["ref"] not in meter and "CBD" not in m:
+                    m = f"{m.rstrip()[:-1]} CBD={DIODE_CJO:g})"
+                models.append(m)
                 if e["ref"] in sw:
                     unknowns.append({"ref": e["ref"], "what": "FET model",
                                      "why": "not in reference/fet_power.yaml:"
@@ -416,6 +447,11 @@ def build(board, parts, rails, model, switches, entry, vc, table, loads,
                     "schottky", "diode") and "CJO" not in m:
                 m = f"{m.rstrip()[:-1]} CJO={DIODE_CJO:g})"
             models.append(m)
+    off = idle_gates(model, side | outs | free) if dead else []
+    for e in model["elems"]:
+        if e["ref"] in off:
+            g, s = (node[e["roles"][k]] for k in "GS")
+            lines.append(f"ROFF_{e['ref']} {g} {s} {GATE_OFF_OHMS:g}")
     for net, ohms in loads.items():
         lines.append(f"RLOAD_{node[net]} {node[net]} 0 {ohms:g}")
     io, od = sim_board.io_nets(board, rails, model)
@@ -435,7 +471,7 @@ def build(board, parts, rails, model, switches, entry, vc, table, loads,
           if n not in side and n not in outs and n not in free}
     return {"lines": lines, "models": models, "held": held, "side": side,
             "outs": outs, "io": io, "od": od, "unknowns": unknowns,
-            "cards": cards, "volts": volts}
+            "cards": cards, "volts": volts, "gates_off": off}
 
 
 def deck(model, b, entry, sc, corner: tuple[str, float] | None = None,
@@ -1320,18 +1356,20 @@ def plug_in(plug, a, ctx, vios, unknowns) -> dict:
               "nets": nets, "fets": fets}
     meter = {e["ref"] for e in fets}
 
-    def sim(rails, v, prefix):
-        b = build(board, parts, rails, model, ctx["switches"], entry, vc,
+    def sim(v, prefix):
+        # nothing powers the board before the plug does, so no rail is held:
+        # a rail held at its running voltage feeds the ring or takes it up
+        # (+3V3 held through a regulator's diode hid 1.8 V on PCB-0022-A)
+        b = build(board, parts, {}, model, ctx["switches"], entry, vc,
                   table, ctx["loads"], free=nets, meter=meter,
-                  swing=True)
+                  swing=True, dead=True)
         setups.append((model, b, nets))
         return b, hotplug(model, b, entry, v, ctx["dll"], a.timeout,
                           prefix=prefix + tag, **common)
 
     setups: list[tuple] = []
-    b, fwd = sim(ctx["rails"], vc, "hotplug")
-    # reversed, nothing powers the board yet: no rail is held
-    rev = sim({}, -vc, "hotplug_reversed")[1] if plug["reversible"] else []
+    b, fwd = sim(vc, "hotplug")
+    rev = sim(-vc, "hotplug_reversed")[1] if plug["reversible"] else []
     contacts = [r for r in sorted(model["contacts"], key=sim_board._natural)
                 if set(model["contacts"][r]) <= nets]
     for run in fwd + rev:
@@ -1385,7 +1423,7 @@ def plug_in(plug, a, ctx, vios, unknowns) -> dict:
     return {"runs": fwd, "reversed": rev, "rated": rated, "damper": damper,
             "thin": thin_plug(fwd, rev, rated + allowed, fets, rating, board,
                               parts),
-            "allowed": allowed, "contacts": contacts,
+            "allowed": allowed, "contacts": contacts, "gates_off": b["gates_off"],
             "fets": [
         {"ref": e["ref"], "entry": entry, **rating[e["ref"]],
          "id_peak_a": max((r["fets"][e["ref"]]["id_peak_a"] or 0.0
@@ -1819,6 +1857,8 @@ def run(a) -> dict:
         "contacts_closed": sorted({r for h in hps for r in h["contacts"]},
                                   key=sim_board._natural),
         "fets": [f for h in hps for f in h["fets"]],
+        "gates_off": sorted({r for h in hps for r in h["gates_off"]},
+                            key=sim_board._natural),
         "inputs": [{"connector": c, "rail": p["entry"], "source_v": p["v"],
                     "reversible": p["reversible"]}
                    for p in plugs for c in p["connectors"]],
