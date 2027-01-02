@@ -58,7 +58,8 @@ FINGERS = 3
 GOOD = {
     "plot": {
         "plotframeref": NO, "psnegative": NO, "outputformat": ("1",),
-        "gerberprecision": ("6",), "disableapertmacros": NO,
+        # 4.6 or 4.5: the last digit is 1 or 10 nm, both far under what a fab holds
+        "gerberprecision": ("5", "6"), "disableapertmacros": NO,
         **dict.fromkeys((
             # judged by plot_settings or check_wicking
             "layerselection", "plot_on_all_layers_selection", "useauxorigin",

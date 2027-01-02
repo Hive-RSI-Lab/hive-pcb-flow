@@ -175,6 +175,26 @@ def test_the_sheet_gives_what_a_record_holds(tmp_path):
     assert datasheets(pcb, str(tmp_path / "parts")) == datasheets(pcb)
 
 
+def test_the_sheet_gives_what_a_converter_starts_into(tmp_path):
+    import jsonschema
+    doc = {"mpn": "K-12", "max_load_capacitance": [
+        {"output_v": 12, "max_uf": 680, "source": "page 1"},
+        {"output_v": -12, "max_uf": 330, "source": "page 1"}]}
+    form = datasheet_extract.DATASHEET_SCHEMA
+    jsonschema.validate(doc | {"pinout": [{"pin": "1", "name": "Vo", "type": "power_out"}]}, form)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(doc | {
+            "pinout": [{"pin": "1", "name": "Vo", "type": "power_out"}],
+            "max_load_capacitance": [{"output_v": 12}]}, form)
+    pcb = in_a_workspace(tmp_path, part(), text("UP TO 10000uF"), ABC_1=doc)
+    assert ("- J1 (K-12): starts into at most 680 uF where it makes +12 V, 330 uF where it "
+            "makes -12 V on its output, with the capacitors of all it feeds counted in"
+            ) in datasheets(pcb)
+    in_a_workspace(tmp_path, part(), ABC_1={"mpn": "K-5", "max_load_capacitance": [
+        {"max_uf": 47}]})
+    assert any("at most 47 uF on its output" in x for x in datasheets(pcb))
+
+
 def test_the_sheet_says_which_figure_is_not_held(tmp_path):
     block = part().replace("x:J", "TerminalBlock:Screw_2")
     pcb = in_a_workspace(tmp_path, block, text("STRIP 12 MM"))

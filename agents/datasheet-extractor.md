@@ -141,6 +141,11 @@ venv python; JSON out, exit 0/1/2. Keep output ASCII.
   ground, name it in supply_pins with its table minimum in supply_min_v; leave
   both out when it is measured from VIN. No such threshold: write an empty
   list. check_ratings holds the board's resistors against it.
+- max_load_capacitance (DC-DC modules and regulators with a "max. capacitive
+  load" row): one entry for each output voltage, {output_v, max_uf, source}.
+  output_v is signed: many modules start into less when they are wired to make
+  a negative voltage, and that row gets its own entry (-12). check_words gives
+  it to the reader of the board's words.
 - lane_rating (connectors that carry a serial link: SFP, QSFP, OSFP, PCIe,
   USB-C, board-to-board, backplane): {rated_gbps_per_lane, rated_gbd,
   modulation nrz|pam4, source page}. One lane's rate, never the port's total

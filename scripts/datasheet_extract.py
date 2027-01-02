@@ -267,6 +267,22 @@ DATASHEET_SCHEMA: dict = {
                 "source": _SRC,
             },
         },
+        # the most capacitance a converter starts into ("max. capacitive
+        # load"), one entry for each output it is given for: many modules
+        # start into less when they are wired to make a negative voltage
+        "max_load_capacitance": {
+            "type": "array", "minItems": 1, "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["max_uf"],
+                "properties": {
+                    "output_v": {"type": "number", "description": "signed: "
+                                 "-12 for the inverting use of a 12 V module"},
+                    "max_uf": _POS,
+                    "source": _SRC,
+                },
+            },
+        },
         # a fixed regulator's output, in volts: check_ratings judges its rail
         # against it. Leave it out for an adjustable part.
         "output_voltage": {"type": "number", "exclusiveMinimum": 0},
@@ -886,7 +902,9 @@ def do_pdf(args) -> tuple[dict, int]:
                  "the board (mechanical.height.max_mm), also for "
                  "check_mating. Give a wire terminal its strip length, wire "
                  "sizes and torque (mechanical.wire), and a part that gives "
-                 "less in warm air its curve (derating): check_words sets "
+                 "less in warm air its curve (derating), and a converter "
+                 "the most capacitance it starts into, for each output "
+                 "voltage (max_load_capacitance): check_words sets "
                  "the words on the board against them."),
     }
     if rendered is not None:

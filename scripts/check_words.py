@@ -9,8 +9,9 @@ Three steps, one script:
 
   --sheet FILE   writes the sheet: the brief, the parts with each pin's net, what
                  the parts' datasheet records hold (how high a part stands, the
-                 air it works in, what it gives up in warm air, the wire a
-                 terminal takes) and for which parts nothing is held, the holes,
+                 air it works in, what it gives up in warm air, the most
+                 capacitance a converter starts into, the wire a terminal
+                 takes) and for which parts nothing is held, the holes,
                  the stack, and every text with its layer, its place and the
                  pins nearest to it. No judgement in it.
   --read         has a fresh model read the sheet (READER_MODEL through
@@ -349,6 +350,13 @@ def _wire(w: dict) -> str:
     return ", ".join(said)
 
 
+def _start(limits: list[dict]) -> str:
+    """The most capacitance a converter starts into, for each output."""
+    return ", ".join(f"{x['max_uf']:g} uF" + (
+        f" where it makes {x['output_v']:+g} V" if x.get("output_v") is not None else "")
+        for x in limits)
+
+
 def records_of(root, parts: Path | None) -> list[str]:
     """One line for each part number with a record, and one for what no record
     gives. [] without a parts folder: then the sheet is silent about it."""
@@ -372,11 +380,14 @@ def records_of(root, parts: Path | None) -> list[str]:
         high = matinglib.height_said(fpid, mech, row)
         air, wire = _range(rec, row), _wire(mech.get("wire") or {})
         fall = rec.get("derating") or {}
+        start = _start(rec.get("max_load_capacitance") or [])
         said = [x for x in (
             str(rec.get("description") or "").strip(),
             f"stands at most {high:g} mm above the board" if high else "", air,
             f"{fall['what']} by the air around it: " + ", ".join(
                 f"{p:g} % at {c:g} C" for c, p in fall["points"]) if fall else "",
+            f"starts into at most {start} on its output, with the capacitors of all "
+            "it feeds counted in" if start else "",
             wire) if x]
         if not high:
             lack["how high it stands"].append(ref)
