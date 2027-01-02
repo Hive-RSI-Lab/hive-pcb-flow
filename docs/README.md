@@ -1044,6 +1044,15 @@ two connectors, a `+` and a `-` belong to the one whose two poles they line up
 with. A
 mounting leg tied to ground isn't a pole: a pad under half the size of the
 connector's biggest is left out. USB connectors and `mating_pairs` are left out.
+`check_silk` holds three printed ratings to the board itself
+(`scripts/lib/print_values.py`). A sign after CENTRE, TIP or SLEEVE goes against the
+nets on the barrel jack's pins (`print_centre_sign`, an error). Amps printed for a
+fuse go against its Value or its part data (`print_fuse_size`: an error when the print
+is bigger, else a warning). Amps printed for an input go against the outputs printed on
+the same board, with no loss counted (`print_input_current`: an error when one output
+alone takes more at the input's highest volts, a warning when all together take more
+at its lowest). What was read, and what couldn't be held to anything, is in the
+`printed_ratings` fact. Drawn polarity symbols aren't read.
 
 `check_mounting` (verify suite, #1088, #1593, #1644) asks how the board is held and
 whether it fits its case. It warns when a board big enough to need screws has no
@@ -1086,7 +1095,9 @@ is the board's, also without the word board), when the copper weight, finish or
 laminate in the board file's stackup isn't the one section 5 asks for (`brief_fact_off`
 too; a plain HASL counts as not chosen yet, as in `order_submit`, and is listed), when
 the silk by an input promises volts outside the input range the
-brief gives (`brief_volts_label`: "15-30V IN" on a 15 to 20 V input), and when the notes give a count of bottom
+brief gives (`brief_volts_label`: "15-30V IN" on a 15 to 20 V input), when it prints AC at an input the
+brief gives as DC and never speaks of AC (`brief_ac_label`) or more amps for an output than the brief gives
+for those volts (`brief_current_label`), and when the notes give a count of bottom
 parts or of open connections that the board doesn't have (`notes_count_off`). Two
 temperatures for one trip point are a warning (`notes_two_values`). Only a
 plain demand can fail a board, a sentence made of words the check knows ("four MAX31856

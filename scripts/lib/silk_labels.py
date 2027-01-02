@@ -54,6 +54,9 @@ whether the words are there at all, and where a hand can see them:
  hazard_marking_missing a bare test point, or a part in constraints.json
                         `silk.hazard_refs`, at 48 V or more with no warning
                         text within HAZARD_MM on its side.
+ print_centre_sign, print_fuse_size, print_input_current
+                        a printed rating that the part, the net or the rest of
+                        the print contradicts: see lib/print_values.py.
 
 `h` is check_silk itself: its parse, its name comparing and its text boxes
 are the ones used here, so a label is measured one way only.
@@ -69,6 +72,7 @@ from shapely.geometry import LineString, Point
 from shapely.ops import unary_union
 
 import matinglib
+import print_values
 from checklib import rnd, violation
 
 SCRIPT = "check_silk"
@@ -1497,6 +1501,10 @@ def findings(h, cv, pcb: Path, bg, root, silks, cons, rows, parts_dir,
     out += check_names(b, cv, h.refdes_off_silk(root))
     out += check_marking(b, pcb)
     out += check_hazard(b, pcb)
+    bad, printed = print_values.findings(b)
+    out += bad
+    if printed:
+        fact["printed_ratings"] = printed
     gone = unknown_refs(b)
     if gone:
         fact["hazard_refs_not_on_board"] = gone

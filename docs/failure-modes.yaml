@@ -3726,6 +3726,23 @@ modes:
   hit_on: []
   sources:
   - tests/golden/manifest.d/pin_rows.yaml
+- id: DFA-34
+  category: DFA
+  mode: A printed rating that the board itself contradicts
+  shows: a plug wired with the centre as ground, a fuse replaced by a bigger one, a
+    supply too small for the outputs
+  catch: the printed centre sign, fuse size and input amps against the jack's nets,
+    the fuse's part and the printed outputs
+  coverage:
+    script: check_silk
+    rule: print_centre_sign, print_fuse_size, print_input_current
+    level: L2
+  target_level: L2
+  gap: drawn polarity symbols are not read; a jack is judged only where its
+    centre pin is known; the input's amps only where the outputs' amps are printed
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/check_silk.yaml
 - id: TEST-01
   category: TEST
   mode: No test points on rails
@@ -4363,10 +4380,10 @@ modes:
   catch: brief fields mapped to board facts
   coverage:
     script: check_brief
-    rule: brief_fact_off, brief_part_count, brief_volts_label
+    rule: brief_fact_off, brief_part_count, brief_volts_label, brief_ac_label, brief_current_label
     level: L2
   target_level: L2
-  gap: outline, layers, thickness, corner radius, copper weight, finish, laminate, part counts and the printed input volts only; a coil goes to the reviewer in not_judged
+  gap: outline, layers, thickness, corner radius, copper weight, finish, laminate, part counts and the printed input volts, AC and output amps only; a coil goes to the reviewer in not_judged
   hit_on:
   - PCB-0022-A
   sources:

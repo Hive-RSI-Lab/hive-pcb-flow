@@ -89,6 +89,26 @@ mutants:
     expect:
       kind: brief_volts_label
       pos: [125.0, 136.5]
+  brief-ac-label:
+    board: blinky2
+    script: mutations/brief_ac_label.py
+    check: check_brief
+    defect: >-
+      SILK fault: "IN 5V AC/DC" is printed on the front and the brief gives the
+      input as DC; whoever wires AC to it does what the print says
+    expect:
+      kind: brief_ac_label
+      pos: [125.0, 136.5]
+  brief-current-label:
+    board: blinky2
+    script: mutations/brief_current_label.py
+    check: check_brief
+    defect: >-
+      SILK fault: "3.3V 2A OUT" is printed on the front and the brief asks for
+      0.5 A there
+    expect:
+      kind: brief_current_label
+      pos: [125.0, 136.5]
   notes-open-wrong:
     board: blinky2
     script: mutations/notes_open_wrong.py
