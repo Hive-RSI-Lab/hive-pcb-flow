@@ -310,7 +310,12 @@ weighed like any other report:
   the net's `voltages` value; where that is the peak the net rings or clamps
   to, give the real supply in `hotplug.supplies`. The board is dead when the
   plug goes in: no other rail is held, and the FETs in `hotplug.gates_off`,
-  which only a chip drives, are held off.
+  which only a chip drives, are held off. A header behind a fuse or a bead
+  from a USB socket's net is an output too. An input nobody plugs into a live
+  supply (a rail another board switches on, a terminal the guide says to wire
+  with the supply off) goes in `hotplug.not_live` with the reason and the name
+  of someone other than the author who agreed: its findings move to
+  `hotplug.accepted`, numbers and all.
   When a plug-in rings a pin or capacitor over its limit, it tries the parts
   of `reference/dampers.yaml` across the entry (an electrolytic with its ESR,
   ceramics with a resistor, a TVS) and names the smallest that keeps every

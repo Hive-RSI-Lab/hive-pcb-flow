@@ -1150,11 +1150,16 @@ Consumers per key (script -> phase):
   // the supply, and it rings once more on top. cable_r_ohm and cable_l_uh are
   // that input's own lead (a battery's 10 cm). "why" must say where the value
   // comes from; a net nothing is plugged into stops the check.
+  // "not_live": an input nobody plugs into a live supply, with the reason and
+  // the name of someone other than its author who agreed. It is still
+  // simulated, and its findings go to hotplug.accepted with their numbers.
   "hotplug": {"cable_r_ohm": [0.03, 0.1], "cable_l_uh": [0.5, 1, 2],
               "inputs": ["J2"],
               "supplies": [{"net": "+40V", "source_v": 36, "cable_r_ohm": 0.1,
                             "cable_l_uh": [0.5, 1],
-                            "why": "requirements 11: bench supply, 36 V max"}]},
+                            "why": "requirements 11: bench supply, 36 V max"}],
+              "not_live": [{"net": "+3V3", "signed_by": "a2",
+                            "why": "the guide wires J1 before the supply is on"}]},
   // check_creepage: working voltages per net, read after "voltages", so an
   // entry here wins; an entry with no voltage is skipped.
   "nets": [{"net": "+12V", "voltage": 12}],

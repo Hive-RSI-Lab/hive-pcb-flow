@@ -5852,10 +5852,11 @@ def input_connectors(board: list[dict], volts: dict,
     """(connector, rail net) for each 2-net power input: a J/P/CN/X/BT part
     whose pads sit on one ground net and one positive rail and nothing else -
     a header, jack or battery that can be plugged in the wrong way round. One
-    on the net a USB socket feeds is where the power leaves the board
+    on a net a USB socket feeds, a fuse between or not, is where the power leaves the board
     (lib/usb_entry.py): it goes to `outputs` as {connector, rail, why}."""
     out = []
-    feeds = usb_entry.sockets(board, volts, is_ground)
+    feeds = usb_entry.past_fuses(
+        usb_entry.sockets(board, volts, is_ground), board)
     declared = usb_entry.declared_inputs(constraints)
     for b in board:
         nets = set(b["pads"].values())
