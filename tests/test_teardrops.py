@@ -769,3 +769,18 @@ def test_live_teardrops_bb_adc_count(tmp_path):
     assert r["enabled_items"] == {"via": 12, "pth": 5, "smd": 0}
     assert r["drops_after"] == 19 == r["drops_wanted"]
     assert r["drc_after"] == r["drc_before"]
+
+
+def test_is_drop_is_asked_once_per_zone_and_layer(monkeypatch):
+    """A board with thousands of drops: asking again for every item on the
+    net made dfm run past two hours."""
+    asked = []
+    real = tdl._is_drop
+
+    def spy(zone, layer, grown):
+        asked.append((id(zone), layer))
+        return real(zone, layer, grown)
+
+    monkeypatch.setattr(tdl, "_is_drop", spy)
+    tdl.read(DROPPED)
+    assert asked and len(asked) == len(set(asked))
