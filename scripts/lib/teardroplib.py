@@ -106,6 +106,7 @@ from pathlib import Path
 import sexpdata
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
+from shapely.prepared import prep
 
 DEFAULTS = {
     "enabled": False, "required": None,
@@ -710,6 +711,13 @@ def read(pcb, cfg: dict | None = None, area=None) -> Board:
                   if near is not None and d[2].intersects(near)]
 
     lim_cfg = _limits(cfg)
+    # _is_drop runs per item and zone: grow each outline once, and judge
+    # each zone once per layer (a board with thousands of drops never ends
+    # otherwise)
+    grown: dict = {}            # (net, layer) -> outlines grown 0.01
+    for net, layer, poly in drop_zones:
+        grown.setdefault((net, layer), []).append(prep(poly.buffer(0.01)))
+    is_drop: dict = {}          # (id(zone), layer) -> bool
     by_net_layer: dict = {}     # (net, layer) -> (tracks, _end_index)
     for it in items:
         if not it.net:
@@ -747,7 +755,10 @@ def read(pcb, cfg: dict | None = None, area=None) -> Board:
             # same-net pour on the item (a teardrop zone is a zone too, but
             # never a pour: it must not mark its own item held)
             for z in bg.zones_of(net=it.net, layer=layer):
-                if _is_drop(z, layer, drop_zones):
+                drop = is_drop.get((id(z), layer))
+                if drop is None:
+                    drop = is_drop[id(z), layer] = _is_drop(z, layer, grown)
+                if drop:
                     continue
                 if any(f.intersects(it.poly) for f in z.fills.get(layer, [])):
                     it.held.add(layer)
@@ -852,17 +863,14 @@ def _bands(tracks) -> list:
     return [(t.shape, t.width / 2.0 + BAND_MM) for t in tracks]
 
 
-def _is_drop(zone, layer, drop_zones) -> bool:
+def _is_drop(zone, layer, grown) -> bool:
     """geom.Zone carries no attr: a zone is a teardrop when its fill sits
     inside one of the teardrop outlines on that layer."""
     fills = zone.fills.get(layer, [])
     if not fills:
         return False
-    for net, l, poly in drop_zones:
-        if net == zone.net and l == layer and \
-                all(poly.buffer(0.01).contains(f) for f in fills):
-            return True
-    return False
+    return any(all(outline.contains(f) for f in fills)
+               for outline in grown.get((zone.net, layer), ()))
 
 
 def select(board: Board, cfg: dict) -> tuple[list[Item], list[Item]]:
