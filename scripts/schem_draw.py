@@ -46,6 +46,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import traceback
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -55,6 +56,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 
 import schem_blocks as sb  # noqa: E402
+import schem_bus as sbus  # noqa: E402
 import schem_layout as sl  # noqa: E402
 import schem_refdes as sr  # noqa: E402
 
@@ -494,6 +496,7 @@ class Shape:
     def __init__(self, graphics, pins, numbers=True, names=True, offset=0.508):
         self.graphics, self.pins = graphics, pins      # pins: (sl.Pin, x, y, angle, length)
         self.numbers, self.names, self.offset = numbers, names, offset
+        self.groups: dict[str, list[str]] = {}         # a sheet box's pins that stand for several wires
 
     def key(self):
         return (tuple(map(str, self.graphics)), self.numbers, self.names, self.offset,
@@ -552,7 +555,12 @@ class SheetBox(sl.Sym):
 
 class Page(sl.Sheet):
     """A sheet whose sheet boxes are on its nets too, and whose chips are whole:
-    a unit an earlier drawing split off is put back, so a plan can split it anew."""
+    a unit an earlier drawing split off is put back, so a plan can split it anew.
+    A group of wires that runs as one line is read as its single wires (schem_bus)."""
+
+    def _read(self):
+        text, self.bundles = sbus.unbundle(super()._read())    # group -> (its wires, its name's shape), to the sheet above
+        return text
 
     def _connect(self):
         texts = [self.text[a:b] for h, a, b in self.top_forms if h == "sheet"]
@@ -1495,15 +1503,23 @@ class Section:
     def sheet(self, name, at, title=None, says="", left="", right="", w=None) -> Placed:
         """The box for another sheet: its title, what is on it, and its pins on
         the sides given (left= and right= as for ic()). Pages are numbered in
-        the order their boxes are placed."""
+        the order their boxes are placed. DATA[0..7] on a side is the eight wires
+        DATA0 to DATA7 as one line, {NAME} the wires p.bus() put in that group."""
         sym = self._sym(f"sheet {name}")
-        rows = {}
+        rows, groups = {}, {}
         by = {p.name: p for p in sym.pins}
         for side, toks in (("left", left), ("right", right)):
             row = rows[side] = []
             for tok in toks.split() if isinstance(toks, str) else toks:
                 if set(tok) == {"-"}:
                     row += [None] * len(tok)
+                elif tok not in by and (wires := self.plan.group(tok)):
+                    lost = [w for w in wires if w not in by]
+                    if lost:
+                        raise PlanError(f"sheet {name}: {tok} holds {', '.join(lost)}, which "
+                                        "the sheet has no pin for or which is placed already")
+                    groups[tok] = wires
+                    row.append(self.plan.group_pin(sym, tok, [by.pop(w) for w in wires]))
                 elif tok not in by:
                     raise PlanError(f"sheet {name} has no pin {tok!r}; it has {', '.join(p.name for p in sym.pins)}")
                 else:
@@ -1521,6 +1537,7 @@ class Section:
         pins = [(p, 0 if side == "left" else W, -(head + 0.5 + i) * U, 0 if side == "left" else 180, 0.0)
                 for side, row in rows.items() for i, p in enumerate(row) if p]
         sh = Shape([("rect", ((0, 0), (W, -H)), 0.2, "none")], pins)
+        sh.groups = groups
         ox, oy = pt(at).x * U, (pt(at).y - 0.5) * U
         pl = self._place(sym, 1, sh, (ox, oy), 0, None, "sheet")
         pl.start = pl.end = pl.pins[0][1] if pl.pins else pt(at)
@@ -1997,6 +2014,9 @@ class Section:
                 k = sl.PORT_TEXT[lb["kind"]]
                 b = sl.text_box(lb["name"], (x + (k if lb["ang"] == 0 else -k), y), lb["just"])
                 b = (min(b[0], x), b[1] - 0.3, max(b[2], x), b[3] + 0.3)
+                if self.plan.grouped(lb):
+                    far = _stub_end(lb)
+                    b = sl.label_text_box(lb["name"], (far[0] * C, y), "left" if lb["ang"] else "right", False)
             out.append(("name", lb["name"], b))
             if lb.get("pages"):
                 out.append(("name", f"{lb['name']} page numbers", _pages_box(lb)))
@@ -2025,7 +2045,7 @@ class Section:
                 continue
             rest = [(b[0] - 0.05, b[1] - 0.05, b[2] + 0.05, b[3] + 0.05) if k == "wire" else b   # a wire's box is flat
                     for k, _w, b in self.boxes() if k != "art"]
-            for spot in ("beside", "under", "over"):
+            for spot in ("beside", "under", "over")[:2 if self.plan.grouped(lb) else 3]:     # its name is over the wire
                 x0, y0, x1, y1 = _pages_box(lb | {"pages": spot})
                 if self.plan.ports == "snug" and (x0 < left - PORT_OVER or x1 > right + PORT_OVER):
                     continue
@@ -2065,6 +2085,13 @@ class Section:
         self.content_w = x1 - x0
         self.h = y1 - y0 + 2 * PAD + head
         self.natural = (self.w, self.h)
+
+
+def _stub_end(lb) -> tuple:
+    """Where the wire ends under a name that crosses pages in a group. The name is a plain
+    one then, so it runs back over the wire, in the place its flag would have had."""
+    n = int((sl.PORT_TEXT[lb["kind"]] + text_w(lb["name"])) / C)
+    return lb["c"][0] + (-n if lb["ang"] else n), lb["c"][1]
 
 
 def _port_words(lb) -> str:
@@ -2326,6 +2353,9 @@ class Plan:
         self.over = ""                           # what would put it on the next smaller paper
         self.aux: Section | None = None
         self.anode_pins: dict[str, str] = {}
+        self.aliases: dict[str, list[str]] = {}  # group -> its wires, as p.bus() says
+        self.group_nets: dict[str, sl.Net] = {}  # the line each group is drawn as
+        self.in_group = {w: g for g, (wires, _way) in sheet.bundles.items() for w in wires}   # wires the sheet above groups
         self._join_hidden()
         dup = len([s for s in sheet.syms if not s.is_power]) - len(self.syms)
         if dup:
@@ -2385,7 +2415,37 @@ class Plan:
         only number them, wherever they are drawn (put, bank or chain)."""
         self.anode_pins.update({k: str(v) for k, v in pins.items()})
 
+    def bus(self, name, wires):
+        """Wires that run between sheet boxes as one line: put {NAME} on the boxes'
+        sides instead of the wires. DATA[0..7] needs no p.bus(): its wires are
+        DATA0 to DATA7. Each wire keeps its own name on the other sheets."""
+        wires = wires.split() if isinstance(wires, str) else list(wires)
+        if not re.fullmatch(r"[^\s{}\"\\]+", name) or len(wires) < 2 or len(set(wires)) < len(wires):
+            raise PlanError(f"bus({name!r}): a group has a name without spaces or braces, and two wires or more, each once")
+        self.aliases[name] = wires
+
     # ---- used by sections
+
+    def group(self, name) -> list[str] | None:
+        """The wires of a group, or None when nothing says what is in it."""
+        return sbus.members(name, self.aliases)
+
+    def group_pin(self, sym, name, pins) -> sl.Pin:
+        """The one pin that stands for these, on the line of their group."""
+        for p in pins:
+            n = self.net_of(sym, p)
+            if n is None or self.tag(n)[:2] != ("label", p.name):
+                raise PlanError(f"{sym.ref}: {p.name} can't go in the group {name}: on this sheet its wire "
+                                f"{'joins nothing' if n is None else 'is called ' + n.name()}")
+        if name not in self.group_nets:
+            net = self.group_nets[name] = sl.Net(0)
+            net.locals = [name]
+        self.sheet.pin_net[(sym.key(), name)] = self.group_nets[name]
+        return sl.Pin(name, name, "passive", 0.0, 0.0, 0.0, 1, False, 0.0)
+
+    def grouped(self, lb) -> bool:
+        """Does this name's wire go to the sheet above in a group? KiCad then wants a plain name."""
+        return lb["kind"] == "hierarchical_label" and lb["name"] in self.in_group
 
     def net_of(self, sym, pin):
         for u in {sym.unit, 1}:
@@ -2492,7 +2552,8 @@ class Plan:
             if ref in missing:
                 continue
             pins = {p.num for k, s in self.syms.items() if k[0] == ref for p in s.pins}
-            left = sorted(pins - {p.num for _s, sh in units.values() for p, *_ in sh.pins})
+            left = sorted(pins - {p.num for _s, sh in units.values() for p, *_ in sh.pins}
+                          - {w for _s, sh in units.values() for wires in sh.groups.values() for w in wires})
             if left:
                 names = {p.num: plain(p.name) for k, s in self.syms.items() if k[0] == ref for p in s.pins}
                 bad.append(f"{ref}: pins not placed: " + ", ".join(f"{n}:{names[n]}" for n in left))
@@ -2634,9 +2695,14 @@ class Plan:
                     [("label", v, "") for v in n.locals]
             if len(kinds) > 1 or n.flags or (kinds and not n.pins):
                 todo.append((n, kinds if len(kinds) > 1 else kinds[:1]))
-        if not todo:
+        groups = self.sheet.bundles
+        if not todo and not groups:
             return
-        s = self.aux = Section(self, "power flags" if "flags" in self.sections else "flags", "Power flags", "Not parts. They tell the rule check that these nets have power")
+        flags = "Not parts. They tell the rule check that these nets have power"
+        lines = "One line to the other pages for all the wires named beside it"
+        s = self.aux = Section(self, "power flags" if "flags" in self.sections else "flags",
+                               "Power flags and wire groups" if todo and groups else "Wire groups" if groups else "Power flags",
+                               lines if groups else flags)
         x, y = 0.0, 0.0
         for count, (n, kinds) in enumerate(todo):
             if count and (count % self.flags_across == 0 if self.flags_across else x > FLAG_ROW):
@@ -2676,6 +2742,22 @@ class Plan:
                 s.ends.add(cell(end))
                 here = end
             x = here.x + math.ceil(wide) + 1
+        y += 2 if todo else 0
+        for name, (wires, way) in groups.items():
+            ports = [n for n in self.sheet.nets if any(h[0] in wires for h in n.hiers)]
+            lost = set(wires) - {h[0] for n in ports for h in n.hiers}
+            if lost:
+                raise PlanError(f"the sheet above has {', '.join(sorted(lost))} in the group {name}, and this sheet doesn't")
+            net = self.group_nets[name] = sl.Net(0)
+            net.hiers = [(name, way)]
+            net.goes = sorted({g for n in ports for g in getattr(n, "goes", ())})
+            net.digits = max((n.digits for n in ports if hasattr(n, "goes")), default=1)
+            at = Pt(0.0, y, net)
+            s.labels.append(dict(net=net, kind="hierarchical_label", name=name, shape=way, c=cell(at), just="right", ang=180, room=None))
+            s.wire(at, at.right(4))
+            says = "\n".join(textwrap.wrap(sbus.told(wires), 48))
+            s._text(4.4 * U, y * U - 0.64, says)
+            y += max(1, math.ceil((text_h(says) + 0.6) / U))
 
     # ---- page
 
@@ -2906,8 +2988,9 @@ def _rgb(c, a=1):
     return f"(color {c[0]} {c[1]} {c[2]} {a})"
 
 
-def _runs(sec) -> tuple[list, list]:
+def _runs(sec, segs=None) -> tuple[list, list]:
     """Wires split where something joins them, and the junction dots."""
+    segs = sec.segs if segs is None else segs
     nodes = set(sec.ends)
     pins = defaultdict(int)
     for pl in sec.parts:
@@ -2916,10 +2999,10 @@ def _runs(sec) -> tuple[list, list]:
     for pw in sec.powers:
         pins[pw["c"]] += 1
     nodes |= set(pins) | {lb["c"] for lb in sec.labels}
-    for a, b in sec.segs:
+    for a, b in segs:
         nodes |= {a, b}
     steps = set()
-    for a, b in sec.segs:
+    for a, b in segs:
         if a[0] != b[0] and a[1] != b[1]:       # stepping along it would never reach the end
             raise PlanError(f"{sec.key}: a wire runs slanted from ({a[0] / 2:g}, {a[1] / 2:g}) to "
                             f"({b[0] / 2:g}, {b[1] / 2:g}); draw it with s.wire(), which turns a corner")
@@ -3008,6 +3091,7 @@ def emit(plan: Plan, drawn: Drawn) -> str:
     if "title_block" in keep:
         out.append(re.sub(r'\(title "(?:[^"\\]|\\.)*"\)', lambda m: f"(title {q(plan.heading)})" if plan.heading else m[0],
                           keep["title_block"], count=1))
+    out += filter(None, (sbus.alias_form(g, sh.bundles[g][0] if g in sh.bundles else plan.group(g)) for g in sorted(plan.group_nets)))
     out.append("(lib_symbols")
     out += [_lib_symbol(f"{LIB}:{n}", r, u) for n, r, u in drawn.libs if n in mine]
     used = {pw["proto"].lib_id for s in plan.all_sections() for pw in s.powers}
@@ -3033,9 +3117,13 @@ def emit(plan: Plan, drawn: Drawn) -> str:
         for i, t in enumerate(s.texts):
             out.append(_text(t["x"] + ox, t["y"] + oy, t["s"], t["size"], t["bold"], t["color"], t["just"],
                              t["italic"], uid("text", i)))
-        runs, joints = _runs(s)
-        for a, b in runs:
-            out.append(f"(wire (pts (xy {f(a[0] * C + ox)} {f(a[1] * C + oy)}) (xy {f(b[0] * C + ox)} {f(b[1] * C + oy)})) "
+        thick = {seg for g in plan._groups(s) for seg in g["segs"]
+                 if any(n in plan.group_nets.values() for n in [x[-1] for x in g["pins"] + g["tags"]])} if plan.group_nets else set()
+        thin, joints = _runs(s, [seg for seg in s.segs if seg not in thick])
+        lines, more = _runs(s, list(thick)) if thick else ([], [])
+        joints = sorted({*joints, *more})
+        for a, b in thin + lines:
+            out.append(f"({'bus' if (a, b) in lines else 'wire'} (pts (xy {f(a[0] * C + ox)} {f(a[1] * C + oy)}) (xy {f(b[0] * C + ox)} {f(b[1] * C + oy)})) "
                        f'(stroke (width 0) (type default)) (uuid "{uid("w", a, b)}"))')
         for c in joints:
             out.append(f"(junction (at {f(c[0] * C + ox)} {f(c[1] * C + oy)}) (diameter 0) (color 0 0 0 0) "
@@ -3044,10 +3132,17 @@ def emit(plan: Plan, drawn: Drawn) -> str:
             out.append(f'(no_connect (at {f(c[0] * C + ox)} {f(c[1] * C + oy)}) (uuid "{uid("nc", c)}"))')
         for lb in s.labels:
             x, y = lb["c"][0] * C + ox, lb["c"][1] * C + oy
+            if plan.grouped(lb):
+                end, _y = _stub_end(lb)
+                out.append(f"(wire (pts (xy {f(x)} {f(y)}) (xy {f(end * C + ox)} {f(y)})) (stroke (width 0) (type default)) "
+                           f'(uuid "{uid("stub", lb["name"], lb["c"])}"))')
+                out.append(f'(label {q(lb["name"])} (at {f(end * C + ox)} {f(y)} {180 - lb["ang"]}) {sbus.PORT} (effects (font (size 1.27 1.27)) '
+                           f'(justify {"left" if lb["ang"] else "right"} bottom)) (uuid "{uid("l", lb["name"], lb["c"])}"))')
             shape = f'(shape {lb["shape"] or "passive"}) ' if lb["kind"] != "label" else ""
             just = lb["just"] + (" bottom" if lb["kind"] == "label" else "")
-            out.append(f'({lb["kind"]} {q(lb["name"])} {shape}(at {f(x)} {f(y)} {lb["ang"]}) '
-                       f'(effects (font (size 1.27 1.27)) (justify {just})) (uuid "{uid("l", lb["name"], lb["c"])}"))')
+            if not plan.grouped(lb):
+                out.append(f'({lb["kind"]} {q(lb["name"])} {shape}(at {f(x)} {f(y)} {lb["ang"]}) '
+                           f'(effects (font (size 1.27 1.27)) (justify {just})) (uuid "{uid("l", lb["name"], lb["c"])}"))')
             if lb.get("pages"):
                 x0, y0, x1, _y1 = _pages_box(lb)
                 out.append(_text((x1 if lb["ang"] else x0) + ox, y0 + oy, _port_words(lb), PORT_SIZE, False, MUTED,
@@ -3134,11 +3229,39 @@ def _instance(plan, pl, ox, oy, stem) -> str:
     return t
 
 
+def group_ways(pl) -> dict[str, tuple[list[str], str]]:
+    """A sheet box's groups, with the direction their wires share; passive when they don't."""
+    have = {p.name: pl.sym.ways.get(p.name, p.type) for p in pl.sym.pins}
+    return {g: (wires, have[wires[0]] if len({have[w] for w in wires}) == 1 else "passive") for g, wires in pl.shape.groups.items()}
+
+
+def hand_down(plan: Plan, sheets: dict[Path, Page], done) -> None:
+    """Tell each sheet under this one which of its wires go in a group, before it is drawn."""
+    said = {}
+    for pl in [pl for s in plan.sections.values() for pl in s.parts if pl.kind == "sheet"]:
+        child = plan.sheet.path.parent / pl.sym.file
+        if child not in sheets:
+            continue
+        groups = group_ways(pl)
+        if said.setdefault(child, groups) != groups:
+            raise PlanError(f"{child.stem} has two boxes, and they group its wires differently")
+        if child in done and groups != sheets[child].bundles:
+            raise PlanError(f"{child.stem} is used on two sheets, and they group its wires differently")
+        sheets[child].bundles = groups
+
+
 def _sheet_box(pl, ox, oy, ways) -> str:
     """A sheet box at its new place: its id, file and page stay."""
     x0, y0, x1, y1 = (v + o for v, o in zip(pl.box(), (ox, oy, ox, oy)))
     at = {p.name: a for p, a in pl.pins}
     out = []
+    ways = ways | {g: way for g, (_wires, way) in group_ways(pl).items()}
+
+    def pin(name, way, uid):
+        p = at[name]
+        ang, just = (180, "left") if p.dir == "left" else (0, "right")
+        return (f'(pin {q(name)} {ways.get(name, way)} (at {f(p.x * U + ox)} {f(p.y * U + oy)} {ang}) {uid} '
+                f"(effects (font (size 1.27 1.27)) (justify {just})))")
     for h, a, b in sl.forms(pl.sym.text, 1, len(pl.sym.text) - 1):
         form = pl.sym.text[a:b]
         if h == "at":
@@ -3158,13 +3281,13 @@ def _sheet_box(pl, ox, oy, ways) -> str:
                     f"(justify left top){'' if show else ' (hide yes)'}))")
         elif h == "pin":
             m = re.match(r'\(pin\s+"((?:[^"\\]|\\.)*)"\s+(\S+)', form)
+            if any(m[1] in wires for wires in pl.shape.groups.values()):
+                continue
             uid = re.search(r'\(uuid "[^"]*"\)', form)[0]
-            name = m[1].replace('\\"', '"').replace("\\\\", "\\")
-            p = at[name]
-            ang, just = (180, "left") if p.dir == "left" else (0, "right")
-            form = (f'(pin "{m[1]}" {ways.get(name, m[2])} (at {f(p.x * U + ox)} {f(p.y * U + oy)} {ang}) {uid} '
-                    f"(effects (font (size 1.27 1.27)) (justify {just})))")
+            form = pin(m[1].replace('\\"', '"').replace("\\\\", "\\"), m[2], uid)
         out.append(form)
+    for g in pl.shape.groups:
+        out.append(pin(g, "passive", f'(uuid "{sl._uuid("group", pl.sym.uuid, g)}")'))
     return "(sheet " + "\n".join(out) + ")"
 
 
@@ -3393,7 +3516,10 @@ def _run(top: Path, plan_file: Path, out_dir: Path | None, png: bool, only: str 
     drawn = Drawn()
     sheets = {p: Page(p) for p in files}
     link_pages(files[0], sheets)
-    plans = {p: load(p, v, draft, sheets[p]) for p, v in todo.items()}
+    plans = {}
+    for p in sorted(todo, key=files.index):          # the sheet above first: it says which wires run as one line
+        plans[p] = load(p, todo[p], draft, sheets[p])
+        hand_down(plans[p], sheets, plans)
     texts = {p: p.read_text(encoding="utf-8") for p in files if p not in todo}
     texts.update({p: emit(plan, drawn) for p, plan in plans.items()})
     pages = number_pages(texts, top)
