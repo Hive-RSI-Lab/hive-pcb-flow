@@ -1012,7 +1012,7 @@ def test_verify_all_strict_with_declared_na_passes(tmp_path, monkeypatch,
                   "check_thermal", "check_net_tie", "check_tie_path", "check_pin_caps", "check_pinouts",
                   "check_mounting", "mlcc_dcbias", "check_rail_budget", "check_backfeed",
                   "check_calcs", "check_fw", "check_dru_probe", "check_brief",
-                  "check_crystal", "netlist_audit", "fp_verify"]
+                  "check_crystal", "check_words", "netlist_audit", "fp_verify"]
     assert sorted(cov["required"]) == sorted(board_only)
     assert sorted(cov["ran"]) == sorted(board_only)
     assert cov["skipped_error"] == {}
