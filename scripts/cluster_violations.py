@@ -188,7 +188,8 @@ FIXER_HINTS = {
     # the edge is drawn at placement (or sits in a footprint, like a slot)
     "dfm_cutout_width": "placement",
     "dfm_thin_strip": "placement", "dfm_square_corner": "placement",
-    "dfm_solid_rail": "placement",
+    "dfm_solid_rail": "placement", "dfm_narrow_board": "placement",
+    "dfm_second_outline": "placement", "dfm_outline_width": "placement",
     # the recess belongs to the screw hole's footprint
     "dfm_countersink_depth": "library", "dfm_counterbore": "library",
     # words on a drawing layer or in the print

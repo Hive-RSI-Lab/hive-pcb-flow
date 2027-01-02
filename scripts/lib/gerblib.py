@@ -429,6 +429,7 @@ class FabStack:
         self._holes: list[Hole] | None = None
         self._slots: list[Slot] | None = None
         self._outline = None
+        self._outline_pieces: list | None = None
         self._scan()
 
     def _scan(self) -> None:
@@ -593,20 +594,33 @@ class FabStack:
         return self._slots
 
     @property
+    def outline_lines(self) -> list:
+        """[(line, width)] the outline Gerber is drawn with."""
+        if self.edge_file is None:
+            return []
+        return self._get(self.edge_file, "Edge.Cuts").trace_lines
+
+    @property
+    def outline_pieces(self) -> list:
+        """Every closed shape the lines of the outline Gerber make: the board,
+        its cutouts, and anything else drawn beside it."""
+        if self._outline_pieces is None:
+            lines = [ls for ls, _ in self.outline_lines]
+            self._outline_pieces = list(polygonize(set_precision(
+                unary_union(_join_ends(lines)), OUTLINE_SNAP_MM))) \
+                if lines else []
+        return self._outline_pieces
+
+    @property
     def outline(self):
         """Board outline polygon from Edge.Cuts centerlines (board space)."""
         if self._outline is None:
             self._outline = Polygon()
             if self.edge_file is not None:
                 lg = self._get(self.edge_file, "Edge.Cuts")
-                lines = [ls for ls, _ in lg.trace_lines]
-                polys = []
-                if lines:
-                    snapped = set_precision(unary_union(_join_ends(lines)),
-                                            OUTLINE_SNAP_MM)
-                    polys = list(polygonize(snapped))
-                if polys:
-                    self._outline = max(polys, key=lambda p: p.area)
+                if self.outline_pieces:
+                    self._outline = max(self.outline_pieces,
+                                        key=lambda p: p.area)
                 elif lg.pours:
                     self._outline = unary_union(lg.pours)
         return self._outline

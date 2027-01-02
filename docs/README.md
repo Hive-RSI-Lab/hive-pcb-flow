@@ -1319,7 +1319,7 @@ Planted faults `slot-too-narrow` and `via-into-slot`, both on blinky2.
 
 ## The shape of the board
 
-Five findings of `dfm_check` in its `board_shape` family
+Eight findings of `dfm_check` in its `board_shape` family
 (`scripts/lib/board_shape.py`); KiCad's DRC passes all of them. The limits and
 the JLC pages they come from are in the `board_shape` block of
 `reference/jlc_capabilities.yaml`. A fab whose file has no such block isn't
@@ -1341,11 +1341,26 @@ judged.
   less. An error. Use a smaller one, a thicker board or a pan-head screw.
 - `dfm_counterbore`: a flat-bottomed recess. An error, since JLC makes cones
   only.
+- `dfm_narrow_board`: a finger or neck of the outline under 2 mm wide, JLC's
+  least after milling. A finger counts when it is at least as long as it is
+  wide. A tab with break holes is left out. One warning per board. Make it
+  wider, or take it away. JLC asks for more on very large boards, without a
+  number, so the limit stays 2 mm there.
+- `dfm_second_outline`: a closed shape on Edge.Cuts outside the board. An error
+  when it lies apart: JLC charges extra for a second design, Sierra Circuits
+  takes one per order, and every check looks at the largest outline only. A
+  warning when it overlaps the board or shares a side with it, and quiet there
+  when a note says V-score.
+- `dfm_outline_width`: the outline is drawn with a line over 0.4 mm wide. JLC
+  cuts along its middle, to within 0.2 mm, and asks for a line of 0.15 to
+  0.2 mm. A warning, with the three sizes the board could be read as.
 
-It doesn't see a thin tongue of the outline itself, a panel whose pieces all
-carry parts, or a countersink that is only asked for in a note. Planted faults
-`slot-by-the-edge`, `square-notch`, `rail-without-break-holes`,
-`countersink-too-deep` and `counterbore`, all on blinky2.
+It doesn't see a strip of 0.7 to 2 mm between a cutout and the edge, a panel
+whose pieces all carry parts, or a countersink that is only asked for in a
+note. Planted faults `slot-by-the-edge`, `square-notch`,
+`rail-without-break-holes`, `countersink-too-deep`, `counterbore`,
+`board-finger`, `second-board-outline` and `outline-line-too-wide`, all on
+blinky2.
 
 ## Notes on the board
 
