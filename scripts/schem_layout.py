@@ -385,7 +385,7 @@ class Net:
 class Sheet:
     def __init__(self, path: Path):
         self.path = Path(path)
-        self.text = self.path.read_text(encoding="utf-8")
+        self.text = self._read()
         self.root = sexpdata.loads(self.text)
         block = sr._kid(self.root, "lib_symbols")
         libs_pins, styles = {}, {}
@@ -410,6 +410,9 @@ class Sheet:
         self.pin_net: dict[tuple, Net] = {}
         self.nc_pins: list[tuple[Sym, Pin]] = []
         self._connect()
+
+    def _read(self) -> str:
+        return self.path.read_text(encoding="utf-8")
 
     def _connect(self):
         parent: dict = {}

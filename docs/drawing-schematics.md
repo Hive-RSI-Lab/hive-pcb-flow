@@ -135,7 +135,8 @@ pin's net.
 | `s.chain(at, refs, dir, gap=)` | parts in series. Give a gap of 2 where the point between them needs its name |
 | `s.bank(at, refs)` | parts side by side between the same two nets |
 | `s.mark(ref, at)` | a mounting hole or fiducial. A hole that joins a net gets a pin at the bottom: `s.power(s.mark("H1", (0, 0)).start)` |
-| `s.sheet(name, at, title=, says=, left=, right=)` | the box of another sheet |
+| `s.sheet(name, at, title=, says=, left=, right=)` | the box of another sheet. `DATA[0..7]` on a side is the wires DATA0 to DATA7 as one line |
+| `p.bus("FLASH", "CLK CMD RST_N")` | wires with other names that run as one line: then `{FLASH}` goes on the boxes' sides. Call it before the boxes |
 | `s.wire(a, b, ...)` | level first, then upright; `route="vh"` the other way. Returns the last point |
 | `s.label(at, side)`, `s.power(at)`, `s.name(at)` | a net's name on a stub, its power symbol, its name on the wire. A name above or below its point runs to the right; `turn="left"` runs it the other way |
 | field `Variant` = `DNP` on a part | drawn with a red cross; say in a note why the place is there |
@@ -162,6 +163,14 @@ it, like "p 5", and an arrow for the way the signal goes. You don't write either
 - The arrow comes from the pin types in the symbols, on every sheet the net reaches.
   When they don't say (a chip whose pins are all "passive"), the name gets a plain
   box with no arrow. Give the symbol its real pin types to get the arrow.
+
+**Many wires between two boxes** run as a few thick lines. Group the wires that do one
+job, give each group the same name on every box it joins, and write above the line what
+it is for. Nothing else changes: on the other sheets each wire keeps its own name and its
+page number, and a box there called "Wire groups" holds the line's name and lists its
+wires. The netlist stays the same, and taking the group out of the plan gives the single
+wires back. On the other sheet a grouped wire's name stands over its wire, so leave a
+gap between it and a name with a flag above it.
 
 Three things that catch people out:
 
