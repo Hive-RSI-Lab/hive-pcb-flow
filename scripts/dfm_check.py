@@ -79,6 +79,9 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
            a hole distance or size (note_holes_differ), a track width or ohms
            (note_lines_differ), and the printed revision
            (printed_revision_differs). All warnings
+  pad_chain  lib/pad_chain.py over the BOARD file: a supply whose pours or wide
+           tracks reach a connector only through a small capacitor's or
+           resistor's pad (supply_through_pad, warning)
   wide_track  lib/wide_track.py: a track over 1.2 times the narrow side of
            the pad it runs into, on a part of 0.5 mm pitch or finer
            (dfm_track_over_pad, warning, one per part) (#1659)
@@ -262,6 +265,7 @@ import class_fit  # noqa: E402
 import dead_island  # noqa: E402
 import export_parity  # noqa: E402
 import hatched_plane  # noqa: E402
+import pad_chain  # noqa: E402
 import panel_lint  # noqa: E402
 import pour_edge  # noqa: E402
 import print_shift  # noqa: E402
@@ -2785,6 +2789,7 @@ DFM_FAMILIES = {
     "acid_trap": (acid_trap.KIND,),
     "board_shape": board_shape.KINDS,
     "board_notes": board_notes.KINDS,
+    "pad_chain": pad_chain.KINDS,
     "wide_track": (wide_track.KIND,),
     "hatched_plane": (hatched_plane.KIND,),
     "panel": (panel_lint.KIND,),
@@ -2968,6 +2973,10 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
                 fab_name))
         if "board_notes" not in skip:
             _add(vios, facts, board_notes.check(bg, pcb))
+        if "pad_chain" not in skip:
+            more, seen = pad_chain.check(bg)
+            _add(vios, facts, (more, {"not_judged": seen["not_judged"],
+                                      "supply_through_pad_thin": seen["thin"]}))
         if "wide_track" not in skip:
             _add(vios, facts, wide_track.check(bg))
         if "hatched_plane" not in skip:
@@ -3110,8 +3119,8 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
         for fam in ("copper", "drill", "silk", "castellation", "zone_fill",
                     "teardrop", "tombstone", "iron_room", "dead_island",
                     "tht_solder", "pour_edge", "class_fit", "parity", "acid_trap",
-                    "board_shape", "board_notes", "wide_track", "hatched_plane",
-                    "panel"):
+                    "board_shape", "board_notes", "pad_chain", "wide_track",
+                    "hatched_plane", "panel"):
             if fam in skip:
                 skipped_cov[fam] = "skipped via --skip"
         if zone_fill_skipped:
@@ -3244,7 +3253,7 @@ def main(argv: list[str] | None = None) -> int:
                          "copper,drill,silk,castellation,zone_fill,"
                          "netlist,placement,teardrop,tombstone,"
                          "iron_room,dead_island,tht_solder,pour_edge,class_fit,"
-                         "parity,acid_trap,board_shape,board_notes,"
+                         "parity,acid_trap,board_shape,board_notes,pad_chain,"
                          "wide_track,hatched_plane,panel")
     ap.add_argument("--strict", action="store_true",
                     help="release mode (codex C7): any sub-check family that "

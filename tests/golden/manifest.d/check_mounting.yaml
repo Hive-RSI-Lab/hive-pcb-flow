@@ -71,6 +71,18 @@ mutants:
       kind: screw_hole_tight
       ref: H1
       pos: [105.0, 136.0]
+  screw-ring-under-mask:
+    board: blinky2
+    script: mutations/screw_ring_under_mask.py
+    check: check_mounting
+    defect: >-
+      MECHANICAL fault: the ground ring of a plated M3 hole has no opening in the
+      solder mask on either side, so the screw doesn't join the case to ground
+      (KiCad's DRC passes it)
+    expect:
+      kind: screw_ring_masked
+      ref: H1
+      pos: [105.0, 136.0]
   plated-hole-floating:
     board: blinky2
     script: mutations/plated_hole_floating.py

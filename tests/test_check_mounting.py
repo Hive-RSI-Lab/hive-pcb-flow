@@ -687,3 +687,63 @@ def test_the_cli_reads_requirements_md_above_kicad(tmp_path):
     check_mounting.main(args)
     assert [v["kind"] for v in json.loads(out.read_text())["violations"]] \
         == ["screw_hole_tight"]
+
+
+# ---- screw_ring_masked: a ground ring that no screw head touches
+
+def _ring(x=5, y=5, ref="H1", size=6.4, net="GND", layers='"*.Cu"', extra=""):
+    return (f'(footprint "MountingHole:MountingHole_3.2mm_M3_Pad" (layer "F.Cu")'
+            f' (at {x} {y})\n'
+            f' (property "Reference" "{ref}" (at 0 -4 0) (layer "F.SilkS"))\n'
+            f' (pad "1" thru_hole circle (at 0 0) (size {size} {size}) '
+            f'(drill 3.2) (layers {layers}) (net "{net}")){extra})\n')
+
+
+def _masked(tmp_path, *items):
+    vios, seen = check_mounting.check(_board(tmp_path, 40, 30, *items))
+    return [v for v in vios if v["kind"] == "screw_ring_masked"], seen
+
+
+def test_ground_rings_under_mask_are_one_warning(tmp_path):
+    (v,), seen = _masked(tmp_path, _ring(), _ring(35, 5, "H2"),
+                         _ring(5, 25, "H3", layers='"*.Cu" "*.Mask"'))
+    assert v["severity"] == "warning" and v["refs"] == ["H1", "H2"]
+    assert v["net"] == "GND" and "mask" in v["msg"]
+    assert sorted(seen["ground_rings"]) == ["H1", "H2", "H3"]
+
+
+OPEN = {
+    "one side": _ring(layers='"*.Cu" "F.Mask"'),
+    "a second pad": _ring(extra='\n (pad "1" smd circle (at 0 0) (size 5 5) '
+                          '(layers "B.Cu" "B.Mask") (net "GND"))'),
+    "drawn in the footprint": _ring(
+        extra='\n (fp_circle (center 0 0) (end 3 0) (stroke (width 0) '
+        '(type solid)) (fill yes) (layer "B.Mask"))'),
+    "drawn on the board": _ring() + '(gr_poly (pts (xy 2 2) (xy 8 2) (xy 8 8) '
+    '(xy 2 8)) (stroke (width 0) (type solid)) (fill yes) (layer "F.Mask"))\n',
+    "a mask zone": _ring() + '(zone (net 0) (net_name "") (layer "F.Mask") '
+    '(hatch edge 0.5) (fill yes) (polygon (pts (xy 2 2) (xy 8 2) (xy 8 8) '
+    '(xy 2 8))))\n',
+    "a signal's ring": _ring(net="N1"),
+    "no ring to speak of": _ring(size=3.8),
+}
+
+
+@pytest.mark.parametrize("item", OPEN.values(), ids=OPEN)
+def test_a_ring_the_screw_can_touch_stays_quiet(tmp_path, item):
+    assert _masked(tmp_path, item)[0] == []
+
+
+def test_a_drawing_beside_the_ring_opens_nothing(tmp_path):
+    away = ('(gr_rect (start 20 20) (end 25 25) (stroke (width 0) (type solid))'
+            ' (fill yes) (layer "F.Mask"))\n')
+    assert len(_masked(tmp_path, _ring(), away)[0]) == 1
+
+
+@pytest.mark.parametrize("tented, hits", [("yes", 1), ("no", 0)])
+def test_open_vias_in_the_ring_count(tmp_path, tented, hits):
+    vias = "".join(
+        f'(via (at {5 + dx} {5 + dy}) (size 0.8) (drill 0.4) (layers "F.Cu" '
+        f'"B.Cu") (tenting (front {tented}) (back {tented})) (net "GND"))\n'
+        for dx, dy in ((2.4, 0), (-2.4, 0), (0, 2.4), (0, -2.4)))
+    assert len(_masked(tmp_path, _ring(), vias)[0]) == hits

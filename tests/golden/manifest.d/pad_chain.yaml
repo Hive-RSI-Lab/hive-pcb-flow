@@ -1,0 +1,15 @@
+# Seeded fault for dfm_check's pad_chain family (scripts/lib/pad_chain.py).
+mutants:
+  supply-through-a-pad:
+    board: blinky2
+    script: mutations/supply_through_a_pad.py
+    check: dfm_check
+    defect: >-
+      LAYOUT fault: the two halves of a wide supply track end on opposite sides
+      of one capacitor's pad and don't touch each other, so a connector hangs on
+      that pad (KiCad's DRC passes it)
+    expect:
+      kind: supply_through_pad
+      ref: C90
+      pos: [125.0, 137.5]
+    notes: scored in tests/test_dfm_pad_chain.py, as dfm_check runs outside the verify suite
