@@ -15,11 +15,15 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
-sys.path[:0] = [str(SCRIPTS), str(SCRIPTS / "lib"), str(REPO / "tests")]
+sys.path[:0] = [str(SCRIPTS), str(SCRIPTS / "lib"), str(REPO / "tests"),
+                str(REPO / "tests/golden/mutations")]
 import check_iron_room as ir  # noqa: E402
 import checklib  # noqa: E402
 import dfm_check  # noqa: E402
 import geom  # noqa: E402
+import mutlib  # noqa: E402
+import pads_hidden_under_a_coil  # noqa: E402
+from pads_hidden_under_a_coil import coil  # noqa: E402
 from test_tombstone import _chip, _pcb  # noqa: E402
 
 HAND = {"requirements.md": "- Hand-soldered: keep room for an iron.\n"}
@@ -160,7 +164,7 @@ def test_dfm_check_runs_and_skips_it(tmp_path):
         kc.resolve_cli()
     except Exception:
         pytest.skip("no kicad-cli")
-    assert dfm_check.DFM_FAMILIES["iron_room"] == (ir.KIND,)
+    assert dfm_check.DFM_FAMILIES["iron_room"] == ir.KINDS
     pcb = _pcb(tmp_path, _row(0.5))
     (tmp_path / "requirements.md").write_text(HAND["requirements.md"])
     skip = ("netlist", "zone_fill")
@@ -174,3 +178,62 @@ def test_dfm_check_runs_and_skips_it(tmp_path):
         assert off not in rep["coverage"]["ran"]
         assert (ir.KIND in {v["kind"] for v in rep["violations"]}) \
             == (off == "tht_solder")
+
+
+def _coil(tmp_path, docs=HAND, cls="smt_placed", **how):
+    return [v for v in _check(tmp_path, coil(at=(10, 10), **how), docs,
+                              L90=cls)[0] if v["kind"] == ir.HIDDEN]
+
+
+@pytest.mark.parametrize("show, found", [
+    (-0.2, 1), (0, 1), (0.1, 1), (0.19, 1), (0.2, 0), (0.6, 0)])
+def test_pads_that_end_under_the_part(tmp_path, show, found):
+    vs = _coil(tmp_path, show=show)
+    assert len(vs) == found
+    if found:
+        v = vs[0]
+        assert (v["severity"], v["refs"], v["shows_mm"]) == (
+            "warning", ["L90"], max(show, 0))
+        assert ("shows nothing" in v["msg"]) == (show <= 0)
+        assert "keep room for an iron" in v["msg"]
+
+
+def test_a_pad_wider_than_the_part_can_be_heated(tmp_path):
+    assert _coil(tmp_path, wide=2.9) == []
+    assert len(_coil(tmp_path, wide=2.8)) == 1
+
+
+def test_an_oven_pad_is_fine_for_an_oven(tmp_path):
+    assert _coil(tmp_path, {}) == []
+    (v,) = _coil(tmp_path, {}, "hand_install", layer="B.Cu")
+    assert "L90 is soldered by hand" in v["msg"] and v["layer"] == "B.Cu"
+
+
+def test_a_part_with_no_body_drawn_is_listed(tmp_path):
+    vs, facts = _check(tmp_path, _chip("C1", 10, 10))
+    assert vs == [] and facts["iron_room"]["no_body_drawn"] == ["C1"]
+
+
+def test_an_open_frame_round_the_pads_is_no_body(tmp_path):
+    """As a shop's own footprints have it on the Fab layer: four corners."""
+    body = coil(at=(10, 10), show=-0.1)
+    lines = "".join(
+        f'(fp_line (start {x} -1.5) (end {x} -1) (layer "F.Fab")) '
+        f'(fp_line (start {x} 1) (end {x} 1.5) (layer "F.Fab")) '
+        for x in (-2, 2))
+    i = body.index("(fp_rect")
+    body = body[:i] + lines + body[body.index("\n", i):]
+    vs, facts = _check(tmp_path, body)
+    assert vs == [] and facts["iron_room"]["no_body_drawn"] == ["L90"]
+
+
+def test_the_planted_coil_is_found(tmp_path):
+    text, how = pads_hidden_under_a_coil.surgery(mutlib.load_golden("blinky2"))
+    pcb = tmp_path / "blinky2.kicad_pcb"
+    pcb.write_text(text, encoding="utf-8")
+    (tmp_path / "requirements.md").write_text(
+        how["sidecars"]["requirements.md"], encoding="utf-8")
+    skip = [f for f in dfm_check.DFM_FAMILIES if f != "iron_room"]
+    got = [v for v in dfm_check.run(pcb, skip=skip)["violations"]
+           if v.get("kind") == ir.HIDDEN]
+    assert [v["refs"] for v in got] == [["L90"]]

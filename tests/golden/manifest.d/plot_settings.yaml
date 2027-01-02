@@ -1,0 +1,47 @@
+# Seeded faults for dfm_check's plot_settings family (scripts/lib/plot_settings.py).
+mutants:
+  plot-without-back-mask:
+    board: blinky2
+    script: mutations/plot_without_back_mask.py
+    check: dfm_check
+    defect: >-
+      FAB fault: the saved plot settings don't tick B.Mask, so Gerbers plotted by
+      hand come without the back solder mask (KiCad's DRC passes it)
+    expect:
+      kind: plot_layer_left_out
+      layer: B.Mask
+    notes: scored in tests/test_dfm_plot_settings.py, as dfm_check runs outside the verify suite
+  drawing-on-every-layer:
+    board: blinky2
+    script: mutations/drawing_on_every_layer.py
+    check: dfm_check
+    defect: >-
+      FAB fault: the saved plot settings add F.Fab to every layer's file, so the
+      parts' outlines become copper (KiCad's DRC passes it)
+    expect:
+      kind: plot_layer_on_all
+      layer: F.Fab
+    notes: scored in tests/test_dfm_plot_settings.py, as dfm_check runs outside the verify suite
+  gerbers-from-another-origin:
+    board: blinky2
+    script: mutations/gerbers_from_another_origin.py
+    check: dfm_check
+    defect: >-
+      FAB fault: the saved plot settings count the Gerbers from the drill/place
+      origin on the board's corner, and the drill file counts from the page's
+      (KiCad's DRC passes it)
+    expect:
+      kind: plot_origin_moved
+      pos: [100.0, 150.0]
+    notes: scored in tests/test_dfm_plot_settings.py, as dfm_check runs outside the verify suite
+  white-print-on-white:
+    board: blinky2
+    script: mutations/white_print_on_white.py
+    check: dfm_check
+    defect: >-
+      FAB fault: the stack gives both prints and both solder masks the colour White,
+      so nothing printed can be read (KiCad's DRC passes it)
+    expect:
+      kind: print_same_colour_as_mask
+      layer: F.SilkS
+    notes: scored in tests/test_dfm_plot_settings.py, as dfm_check runs outside the verify suite

@@ -1,5 +1,5 @@
 """check_iron_room.py - pads of neighbouring parts too close for a soldering
-iron (dfm family `iron_room`).
+iron (dfm family `iron_room`), and pads an iron can't reach under their own part.
 
 A machine places parts 0.3 mm apart without trouble. A person with an iron
 can't: the tip and the solder reach the next part's pad. So this looks only
@@ -31,9 +31,19 @@ do solder closer than this, so it is a warning and the gap is in the message.
 Two pads on one net count too: a bridge there does no harm, but the tip still
 melts the neighbour's joint.
 
+  iron_pad_hidden warning: a two-pad part on the surface, soldered by hand, has
+                  a pad that shows less than SHOW_MM past the part's body at
+                  its end and at its sides. One finding per footprint.
+
+An iron has to touch the pad and the part's end at once. Footprints drawn for an
+oven can end under the part, and the iron then reaches only the part: the joint
+looks wetted and is cold. SHOW_MM is ours: the lands people solder by hand show
+0.25 mm or more on the finished boards it was tried on. The body is the
+footprint's Fab drawing; a part without one is listed in the facts.
+
 A tall part standing in the iron's way is check_body_clash's body_blocks_iron.
 
-Not judged: room for tweezers, and
+Not judged: room for tweezers, pads under a part with more than two pads, and
 two through-hole parts against each other (the pins of one 2.54 mm header sit
 0.84 mm apart and are soldered by hand every day).
 
@@ -53,15 +63,20 @@ from shapely.strtree import STRtree
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "lib"))
+import check_fp_geometry as fpg  # noqa: E402
 import checklib  # noqa: E402
 import geom  # noqa: E402
 import ledgerlib  # noqa: E402
+import placelib  # noqa: E402
 import tht_solder  # noqa: E402
 
 SCRIPT = "check_iron_room"
 SOURCE = SCRIPT
 KIND = "dfm_iron_room"
+HIDDEN = "iron_pad_hidden"
+KINDS = (KIND, HIDDEN)
 ROOM_MM = 1.27
+SHOW_MM = 0.2
 ROOM_FROM = "https://www.protoexpress.com/kb/manual-soldering/"
 
 _DONE = r"(?:hand|bench)[- ]?(?:soldered|assembled|built)|" \
@@ -181,6 +196,63 @@ def by_hand(bg, classes: dict[str, str], docs: dict[str, str],
     return hand, fitted, whole, said
 
 
+def pad_shows(fp) -> tuple[float, str] | None:
+    """(mm, pad) of the pad of a two-pad surface part that shows least past the
+    body: the most it shows at its end or at either side. None for any other
+    part, or with no closed body on the Fab layer."""
+    if len(fp.pads) != 2 or any(p.drill for p in fp.pads):
+        return None
+    body, closed, _ = placelib._courtyard_read(
+        fp.node, "B.Fab" if fp.side == "bottom" else "F.Fab")
+    # lines that close nowhere are a frame round the pads, not the body
+    if body is None or closed is None:
+        return None
+    x0, y0, x1, y1 = body.bounds
+    a, b = fp.pads
+    along = abs(a.x - b.x) >= abs(a.y - b.y)
+    out = []
+    for p, q in ((a, b), (b, a)):
+        past = {"left": x0 - (p.x - p.w / 2), "right": p.x + p.w / 2 - x1,
+                "up": y0 - (p.y - p.h / 2), "down": p.y + p.h / 2 - y1}
+        # the end towards the other pad is under the part
+        past.pop(("left" if p.x > q.x else "right") if along
+                 else ("up" if p.y > q.y else "down"))
+        out.append((max(past.values()), str(p.number)))
+    return min(out)
+
+
+def hidden_pads(bg, hand: set, why) -> tuple[list[dict], list[str]]:
+    """(findings, the parts with no body drawn) over the two-pad surface parts
+    soldered by hand. `why`: ref -> what says it is soldered by hand."""
+    found: dict[str, list] = {}
+    bare = []
+    for fp in fpg.board_footprints(bg.path) if hand else ():
+        if fp.ref not in hand or len(fp.pads) != 2 \
+                or any(p.drill for p in fp.pads):
+            continue
+        got = pad_shows(fp)
+        if got is None:
+            bare.append(fp.ref)
+        elif got[0] < SHOW_MM - 1e-3:
+            found.setdefault(fp.fpid, []).append((*got, fp))
+    vios = []
+    for fpid, hits in sorted(found.items()):
+        hits.sort(key=lambda h: (h[0], h[2].ref))
+        mm, pad, fp = hits[0]
+        refs = [h[2].ref for h in hits]
+        shows = f"{mm:.2f} mm" if mm > 0.005 else "nothing"
+        vios.append(checklib.violation(
+            SCRIPT, "warning", list(fp.at), fp.layer, None, refs,
+            f"{', '.join(refs[:6])}{' and more' if len(refs) > 6 else ''}: a pad "
+            f"shows {shows} past the part's body (pad {pad} of {fp.ref}, "
+            f"{fp.name}); {why(fp.ref)}. An iron has to touch the pad and the "
+            f"part's end at once. Leave {SHOW_MM:g} mm or more, or take the "
+            "footprint made for hand soldering",
+            SOURCE, kind=HIDDEN, shows_mm=checklib.rnd(mm, 2),
+            limit_mm=SHOW_MM, footprint=fpid))
+    return vios, sorted(bare)
+
+
 def check(bg, classes: dict[str, str], docs: dict[str, str],
           hand_built: bool = False, check: str = SCRIPT, source: str = SOURCE
           ) -> tuple[list[dict], dict]:
@@ -224,7 +296,15 @@ def check(bg, classes: dict[str, str], docs: dict[str, str],
                       for g, o, h in hits]
         vios.append(v)
     vios.sort(key=lambda v: (v["gap_mm"], v["refs"]))
-    return vios, facts
+    more, bare = hidden_pads(bg, hand, lambda ref: (
+        "the board is soldered by hand"
+        + (f" ({said[0]}: \"{said[1]}\")" if said else "") if whole
+        else f"{ref} is soldered by hand"))
+    for v in more:
+        v["check"], v["source"] = check, source
+    if bare:
+        facts["iron_room"]["no_body_drawn"] = bare
+    return vios + more, facts
 
 
 def run(argv=None):

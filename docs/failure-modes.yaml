@@ -3161,6 +3161,62 @@ modes:
   hit_on: []
   sources:
   - tests/golden/mutations/supply_through_a_pad.py
+- id: FAB-40
+  category: FAB
+  mode: A layer missing from the saved plot settings
+  shows: the Gerbers come without a copper, mask or outline file
+  catch: the layers ticked in the board file
+  coverage:
+    script: dfm_check
+    rule: plot_layer_left_out
+    level: L2
+  target_level: L2
+  gap: settings kept outside the board file
+  hit_on: []
+  sources:
+  - tests/golden/mutations/plot_without_back_mask.py
+- id: FAB-41
+  category: FAB
+  mode: A part drawing plotted onto every layer
+  shows: 'the parts'' outlines become copper and short what they cross'
+  catch: 'the layers ticked under "Plot on all layers"'
+  coverage:
+    script: dfm_check
+    rule: plot_layer_on_all
+    level: L2
+  target_level: L2
+  gap: settings kept outside the board file
+  hit_on: []
+  sources:
+  - tests/golden/mutations/drawing_on_every_layer.py
+- id: FAB-42
+  category: FAB
+  mode: Gerbers counted from another origin than the drill file
+  shows: every hole lies off its pad
+  catch: the plot origin setting against the page corner
+  coverage:
+    script: dfm_check
+    rule: plot_origin_moved
+    level: L2
+  target_level: L2
+  gap: 'the origin KiCad''s placement window uses isn''t in the board file'
+  hit_on: []
+  sources:
+  - tests/golden/mutations/gerbers_from_another_origin.py
+- id: FAB-43
+  category: FAB
+  mode: Print in the colour of the solder mask
+  shows: no label, polarity or pin 1 mark can be read
+  catch: the colours of print and mask in the stack
+  coverage:
+    script: dfm_check
+    rule: print_same_colour_as_mask
+    level: L2
+  target_level: L2
+  gap: a colour given only on the order
+  hit_on: []
+  sources:
+  - tests/golden/mutations/white_print_on_white.py
 - id: DFA-01
   category: DFA
   mode: Polarized part rotated or marker on wrong pad
@@ -3627,6 +3683,49 @@ modes:
   sources:
   - RP2350 datasheet 6.3.8.2, 6.3.8.3
   - tests/golden/manifest.d/check_inductor_polarity.yaml
+- id: DFA-31
+  category: DFA
+  mode: A header that doesn't go into its holes
+  shows: the header is forced in, or its pins are bent
+  catch: each hole's distance from the row's line against a square pin's room
+  coverage:
+    script: dfm_check
+    rule: pin_row_off_line
+    level: L2
+  target_level: L2
+  gap: only 2.54 mm headers with 0.64 mm square pins
+  hit_on: []
+  sources:
+  - https://www.sparkfun.com/tutorials/114
+  - tests/golden/manifest.d/pin_rows.yaml
+- id: DFA-32
+  category: DFA
+  mode: A box header's key drawn on the wrong side
+  shows: the header is soldered on half a turn round, and its cable goes in reversed
+  catch: the side of the opening in the drawn wall against pin 1's row
+  coverage:
+    script: dfm_check
+    rule: key_gap_wrong_side
+    level: L2
+  target_level: L2
+  gap: only 2.54 mm headers with two rows; a wall with no opening drawn isn't judged
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/pin_rows.yaml
+- id: DFA-33
+  category: DFA
+  mode: Pads that end under their part on a hand-soldered board
+  shows: cold joints, as the iron can't heat the pad and the part's end together
+  catch: how far each pad shows past the body on the Fab layer
+  coverage:
+    script: check_iron_room (dfm family iron_room)
+    rule: iron_pad_hidden
+    level: L2
+  target_level: L2
+  gap: only parts with two pads; the 0.2 mm limit is our own
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/pin_rows.yaml
 - id: TEST-01
   category: TEST
   mode: No test points on rails
