@@ -1577,10 +1577,11 @@ OUT_J2 = ("J2", "OUT", "TerminalBlock_1x02", {"1": ("VBUS", ""),
                                               "2": ("GND", "")})
 
 
-def _plugs(tmp_path, board, cons=None):
+def _plugs(tmp_path, board, cons=None, volts=None):
     import sim_board
     b = sim_board.load_board(write_net(tmp_path / "b.net", board))
-    rails = {"VBUS": (20.0, "test")}
+    rails = {n: (v, "test") for n, v in
+             {"VBUS": 20.0, **(volts or {})}.items()}
     model = sim_board.build_model(b, {}, rails)
     plugs, skipped = sim_inrush.plug_inputs(b, model, rails, cons)
     return ({c: (p["v"], p["reversible"]) for p in plugs
@@ -1611,6 +1612,73 @@ def test_a_2_pin_input_beside_a_usb_socket_stays_one(tmp_path):
     with pytest.raises(sim_inrush.checklib.CheckError, match="J9"):
         _plugs(tmp_path, [USB_C_J1, OUT_J2],
                {"hotplug": {"inputs": ["J9"]}})
+
+
+# one supply, a data line and ground on a terminal (LED strip, sensor lead)
+def _terminal(ref, *nets):
+    return (ref, "terminal", "TerminalBlock_1x%02d" % len(nets),
+            {str(i): (n, "") for i, n in enumerate(nets, 1)})
+
+
+def test_a_connector_that_brings_power_beside_a_signal_is_plugged_in(
+        tmp_path):
+    """PCB-0023-A and PCB-0024-A take 24 V at a 3-way terminal with the data
+    line between, PCB-0014-A 3.3 V at a 6-pin header. Only 2-net connectors
+    were plugged, so their supply never was. Never reversed: only the data
+    line's pin would say what that does."""
+    plugs, skipped = _plugs(tmp_path, [
+        _terminal("J1", "VBUS", "/DATA", "GND"), CERAMIC_ENTRY[1]])
+    assert plugs == {"J1": (20.0, False)} and skipped == []
+    # no ground, or no rail with a known voltage: nothing to plug
+    for nets in (("VBUS", "/DATA", "/CLK"), ("/EN", "/DATA", "GND")):
+        assert _plugs(tmp_path, [_terminal("J1", *nets),
+                                 CERAMIC_ENTRY[1]]) == ({}, []), nets
+
+
+def test_a_signal_header_on_a_fed_rail_is_an_output(tmp_path):
+    """A header with the board's supply on one pin: the USB socket, the jack
+    or the rail through a diode feeds it. Plugged in itself it put the
+    contract's 20 V on the 5 V socket (PCB-0020-A)."""
+    head = _terminal("J5", "VBUS", "/DATA", "GND")
+    plugs, skipped = _plugs(tmp_path, [USB_C_J1, head, CERAMIC_ENTRY[1]])
+    assert plugs == {"J1": (5.0, False)}
+    assert [s["connector"] for s in skipped] == ["J5"]
+    assert "an output: USB socket J1" in skipped[0]["why"]
+    jack = ("J1", "DC jack", "BarrelJack", OUT_J2[3])
+    plugs, skipped = _plugs(tmp_path, [jack, head, CERAMIC_ENTRY[1]])
+    assert plugs == {"J1": (20.0, True)}
+    assert skipped[0]["why"] == "an output: J1 feeds it"
+    pack = ("BT1", "1S pack with NTC", *head[2:])
+    assert "BT1" in _plugs(tmp_path, [jack, pack, CERAMIC_ENTRY[1]])[0]
+    behind = [jack, _terminal("J5", "VSYS", "/DATA", "GND"),
+              ("D1", "SS34", "D_SMA", {"1": ("VSYS", "K"),
+                                       "2": ("VBUS", "A")})]
+    plugs, skipped = _plugs(tmp_path, behind, volts={"VSYS": 19.5})
+    assert plugs == {"J1": (20.0, True)}
+    assert skipped[0]["why"] == "an output: VBUS feeds it"
+    plugs, skipped = _plugs(tmp_path, behind, volts={"VSYS": 19.5}, cons={
+        "hotplug": {"inputs": ["J5"]}})
+    assert plugs == {"J1": (20.0, True), "J5": (19.5, False)}
+    assert skipped == []
+
+
+def test_a_connector_with_several_supplies_is_named_not_plugged(tmp_path):
+    plugs, skipped = _plugs(tmp_path, [
+        _terminal("J3", "VBUS", "+3V3", "/DATA", "GND"), CERAMIC_ENTRY[1]],
+        volts={"+3V3": 3.3})
+    assert plugs == {}
+    assert (skipped[0]["connector"], skipped[0]["rail"]) == \
+        ("J3", "+3V3, VBUS")
+    assert "2 supplies" in skipped[0]["why"]
+
+
+def test_a_fuse_holder_with_two_pins_a_side_is_a_fuse(tmp_path):
+    """PCB-0022-A's blade holder has four pins on two nets. Read as an open
+    part, the plug-in stopped at the fuse."""
+    reach = _reach(tmp_path, ("SW1", "fuse", "x", {"1": ("GND", "")}), (
+        "F1", "15A", "Fuseholder_Blade", {"1": ("+VDC", ""), "2": ("+VDC", ""),
+                                          "3": ("VIN", ""), "4": ("VIN", "")}))
+    assert "VIN" in reach[0]
 
 
 # A bench supply's way in: a jack, a hand switch, then the board.

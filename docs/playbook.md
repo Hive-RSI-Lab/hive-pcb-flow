@@ -293,7 +293,10 @@ weighed like any other report:
   `reference/fet_power.yaml`). Declare the contract in constraints.json
   (`"pd_source": {"contract_v": 28, "contract_a": 5}`) or pass
   `--contract-v/--contract-a`; `--load NET=ohms` adds a regulator's input.
-  A USB-C entry is plugged in at 5 V, whatever the contract, and a 2-pin
+  A connector that brings power beside a signal (V+, data, ground) is plugged
+  in too, the right way round alone; one that carries several supplies is
+  listed in `inputs_skipped`.
+  A USB-C entry is plugged in at 5 V, whatever the contract, and another
   connector on its net is an output unless constraints `hotplug.inputs` names
   it. A hand switch or a jumper on the way in counts as on; a push button, a
   solder jumper drawn open and a selector do not. An input on a net with no

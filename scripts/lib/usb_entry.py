@@ -88,12 +88,18 @@ def declared_inputs(cons: dict | None, refs=None) -> set[str]:
     return set(v)
 
 
+def is_supply(b: dict, declared: set[str]) -> bool:
+    """A connector a supply is plugged into, whatever else feeds its net: one
+    hotplug.inputs names, a battery or a jack."""
+    return b["ref"] in declared or b["ref"].startswith("BT") \
+        or bool(SUPPLY_RE.search(_text(b)))
+
+
 def output_of(b: dict, net: str, feeds: dict[str, list[dict]],
               declared: set[str]) -> str | None:
-    """Why the 2-net connector `b` on `net` is an output, else None."""
+    """Why the connector `b` on `net` is an output, else None."""
     usb = [s["ref"] for s in feeds.get(net) or []]
-    if not usb or b["ref"] in usb or b["ref"] in declared \
-            or b["ref"].startswith("BT") or SUPPLY_RE.search(_text(b)):
+    if not usb or b["ref"] in usb or is_supply(b, declared):
         return None
     return (f"USB socket {', '.join(usb)} feeds {net} (name it in "
             "constraints hotplug.inputs if a supply is plugged in here)")
