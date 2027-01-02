@@ -1316,6 +1316,14 @@ def test_a_name_that_leaves_the_page_says_which_page_and_which_way(tmp_path):
     assert "@page" not in "".join(out.values())
 
 
+def test_an_input_nobody_sends_to_gets_no_arrow():
+    """A controller whose pins are all drawn passive once got an input arrow on its own clock."""
+    ends = {"mcu": {"types": {"passive"}, "shapes": {"input"}}, "power": {"types": {"input", "passive"}, "shapes": {"passive"}}}
+    assert sd._way("mcu", ends) == "passive"
+    ends["power"]["shapes"] = {"output"}
+    assert sd._way("mcu", ends) == "input" and sd._way("power", ends) == "output"
+
+
 def test_page_numbers_move_or_stay_off_when_something_is_in_the_way(tmp_path):
     word = "    s.text((MORE, u['4'].y - 0.3), 'in the way')\n"
     top, plans = _family(tmp_path, word.replace("MORE", "u['4'].x + 4"))

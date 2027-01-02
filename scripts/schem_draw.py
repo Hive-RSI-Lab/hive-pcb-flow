@@ -2225,7 +2225,8 @@ def _way(here: str, ends: dict[str, dict]) -> str:
     """Which way a net goes at the edge of the sheet `here`: a label's shape.
     ends: sheet -> {"types": its pin types there, "shapes": its labels' shapes}.
     What the pins can't settle keeps a direction somebody gave it, when the
-    sheets' labels differ; the same "input" on every sheet says nothing."""
+    sheets' labels differ and one of them sends: an "input" that no sheet sends to
+    says nothing, and neither does the same "input" on every sheet."""
     mine = ends[here]
     from_ = {k for k, e in ends.items() if e["types"] & set(_DRIVES)}
     talk = {k for k, e in ends.items() if e["types"] - set(_LISTENS)}
@@ -2236,7 +2237,7 @@ def _way(here: str, ends: dict[str, dict]) -> str:
     if len(talk) > 1 and all("bidirectional" in ends[k]["types"] for k in talk):
         return "bidirectional"
     given = set().union(*(e["shapes"] for e in ends.values()))
-    if len(given) > 1 and len(mine["shapes"]) == 1:
+    if len(given) > 1 and given - {"input", "passive"} and len(mine["shapes"]) == 1:
         return next(iter(mine["shapes"]))
     return "passive"
 
@@ -2625,7 +2626,7 @@ class Plan:
                 todo.append((n, kinds if len(kinds) > 1 else kinds[:1]))
         if not todo:
             return
-        s = self.aux = Section(self, "power flags" if "flags" in self.sections else "flags", "Power flags", "Tell the rule check that these nets have power")
+        s = self.aux = Section(self, "power flags" if "flags" in self.sections else "flags", "Power flags", "Not parts. They tell the rule check that these nets have power")
         x, y = 0.0, 0.0
         for count, (n, kinds) in enumerate(todo):
             if count and (count % self.flags_across == 0 if self.flags_across else x > FLAG_ROW):
