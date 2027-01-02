@@ -2035,9 +2035,9 @@ def test_hotplug_starts_from_a_dead_board(tmp_path):
                             {"1": ("+24V", "1"), "2": ("GND", "2")})]
     diode = ("D1", "SS34", "D_SMA", {"1": ("+24V", "K"), "2": ("+12V", "A")})
     bridge = [("Q2", "NMOS 60V", "SOIC-8", {"1": ("/SW", "S"), "2": ("/GH", "G"),
-                                         "3": ("+24V", "D")}),
+                                            "3": ("+24V", "D")}),
               ("Q3", "NMOS 60V", "SOIC-8", {"1": ("GND", "S"), "2": ("/GL", "G"),
-                                         "3": ("/SW", "D")})]
+                                            "3": ("/SW", "D")})]
     volts = {"voltages": [{"net": n, "voltage": v} for n, v in (
         ("+24V", 24), ("+12V", 12), ("/SW", 24), ("/GH", 34), ("/GL", 10))]}
     got = []

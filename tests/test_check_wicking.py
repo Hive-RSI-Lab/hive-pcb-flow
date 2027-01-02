@@ -345,6 +345,40 @@ def test_via_fill_note_lists_every_pad_wicking_flags(tmp_path):
     assert facts["in_pad"] == 2 and "(via-in-pad): 2" in out.read_text()
 
 
+def _window_pane_qfn() -> str:
+    """_qfn with its exposed pad's paste in one window between the vias."""
+    return _qfn().replace(
+        f'(size 2.6 2.6) {SMD}', '(size 2.6 2.6) (layers "F.Cu" "F.Mask")'
+    ).replace('(pad "17"', '(pad "" smd rect (at 0 0) (size 0.8 0.8) '
+              '(layers "F.Paste"))\n (pad "17"')
+
+
+@pytest.mark.parametrize("qfn, drill, more, says", [
+    (_window_pane_qfn(), 0.3, "", "**No filling needed: the 4 via(s)"),
+    (_window_pane_qfn(), 0.4, "", None),       # a hole that takes more solder
+    (_qfn(), 0.3, "", None),                   # paste right over the holes
+    (_window_pane_qfn(), 0.3, _r0603() + _via(10.775, 10.0),
+     "**These need no filling: the 4 via(s)")])
+def test_the_note_asks_no_filling_where_the_paste_keeps_clear(
+        tmp_path, monkeypatch, qfn, drill, more, says):
+    """PCB-0008-B: the note asked to fill 12 vias under U1 (JLC had stopped
+    selling that) or move them out of the pad they cool. Their 0.3 mm holes
+    lie between the paste windows, as check_ep_paste asks."""
+    import fab_export
+    _stopped_fill.plant(monkeypatch, tmp_path, (2, 4))
+    pcb = _board(tmp_path, _setup(), qfn,
+                 _ep_vias().replace("(drill 0.3)", f"(drill {drill})"), more)
+    out, facts = fab_export.write_via_fill_note(pcb, tmp_path)
+    note = out.read_text()
+    assert facts["in_pad"] == (5 if more else 4)
+    assert ("no filling" in note.lower()) is bool(says)
+    assert not says or says in note
+    every = bool(says) and not more
+    assert ("Order the standard tented vias." in note) is every
+    assert ("epoxy filled and capped" in note) is not every
+    assert ("Read this first" in note) is not every
+
+
 def test_the_via_note_goes_when_the_vias_do(tmp_path):
     """PCB-0002-A: its vias had left the pads, but the earlier export's note
     stayed in fab/ and still asked the fab to fill nine of them."""
