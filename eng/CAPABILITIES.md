@@ -64,7 +64,7 @@ fixes or generalises the tools the run used.
 | `eng/sim/esd_loop` | safety | validation of a numerical model against measured plots | **none** | Does the diode's package set the first peak of an ESD strike? |
 | `eng/sim/esd_tlp` | safety | validation of a numerical model against measured plots | **none** | Does the diode's own pulse curve set its voltage 30 ns into an ESD strike? |
 | `eng/sim/lag` | power | validation of a numerical model against measured plots | **none** | What a measured buck's loop lags by, beyond the simulated one. |
-| `eng/sim/ldo_gate` | power (inferred) | undeclared | **none** | Can two load-step plots in a small linear regulator's sheet give its others? |
+| `eng/sim/ldo_gate` | power (inferred) | validation of a numerical model against measured plots | **none** | Can two load-step plots in a small linear regulator's sheet give its others? |
 | `eng/sim/measured` | - (inferred) | validation of a numerical model against published measurements | test_sim_measured.py | The simulator against circuits somebody really measured. |
 | `eng/sim/models` | analog, power, safety | resolving a named artefact via a pinned index to a verified copy | test_sim_models.py | Vendor simulation models: an index, a fetch, a cache, a safety check. |
 | `eng/sim/needle_l` | power | validation of a numerical model against measured plots | **none** | Does the output capacitors' inductance explain the needle on a fast load step, which the regulator block misses? |
@@ -223,8 +223,8 @@ fixes or generalises the tools the run used.
 Families of two or more are where a narrow tool may fold into a
 shared engine; a family of one is a parent with a single case.
 
+- **validation of a numerical model against measured plots** (6): `eng/sim/esd_loop`, `eng/sim/esd_tlp`, `eng/sim/lag`, `eng/sim/ldo_gate`, `eng/sim/needle_l`, `eng/sim/ripple_l`
 - **full-wave field solution (FDTD / FEM)** (5): `lib/emantenna`, `lib/emboard`, `lib/empalace`, `lib/emsolve`, `lib/emvia`
-- **validation of a numerical model against measured plots** (5): `eng/sim/esd_loop`, `eng/sim/esd_tlp`, `eng/sim/lag`, `eng/sim/needle_l`, `eng/sim/ripple_l`
 - **requirement completeness lint** (4): `check_requirements`, `constraints_lint`, `netlist_audit`, `sim_due`
 - **transmission line stub resonance (quarter wave)** (4): `check_via_stubs`, `lib/pairvia`, `lib/singlevia`, `lib/viastub`
 - **3D solid intersection** (3): `check_body_clash`, `check_mating`, `check_model_fit`
@@ -347,7 +347,7 @@ shared engine; a family of one is a parent with a single case.
 
 ## No declared parent
 
-`eng/sim/ldo_gate`
+None.
 
 ## No test names them
 

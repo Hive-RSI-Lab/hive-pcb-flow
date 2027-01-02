@@ -1,5 +1,7 @@
 """Can two load-step plots in a small linear regulator's sheet give its others?
 
+Parent: validation of a numerical model against measured plots
+
 The regulator block drives the pass transistor as a current source with a linear
 loop. A real gate has to be moved first, and at no load it is parked well off, so
 a small regulator dips 2 to 4 times deeper from no load than from 1 mA
