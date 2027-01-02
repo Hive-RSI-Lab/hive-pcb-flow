@@ -1,0 +1,103 @@
+id: lt3073-ds
+block: regulator
+title: "LT3073 LDO, 1.3 V to 1 V, 0.3 to 3 A in 100 ns"
+doc: "Analog Devices LT3073 data sheet, Rev A"
+url: https://www.analog.com/media/en/technical-documentation/data-sheets/lt3073.pdf
+schematic: "conditions in the plots, p23"
+plot: "p23 Fig 67 and 68 (load steps)"
+qualifies: >-
+  Plots of the load step in the maker's data sheet, with the volts, the output
+  capacitors, both loads and the edge stated. The reader confirms they are
+  scope captures or the case is dropped.
+group: hold
+# Here to test one thing: the inductance of the output capacitors on a load
+# edge over 5 A/us. The rule, the parts and the bar were committed first:
+# eng/sim/needle_l.py and needle_caps.yaml. `blind` is the block as a report
+# runs it, without inductance; `needle` is the same row with the rule.
+spec:
+  topology: ldo
+  vin: 1.3
+  vout: 1.0
+  iout: 3
+  i_lo: 0.3
+  slew: 27e6
+  cout: 20.9e-6
+  vdo: 0.045
+  ilim: 4.5
+notes:
+  - >-
+    ugf: the sheet gives no figure, so the block's 300 kHz.
+  - >-
+    cout: 22 uF and 10 uF, size not stated, taken as 6.3 V X5R 0805: 95 and
+    97.7 % left at 1 V. ESR is the block's default.
+  - >-
+    vdo and ilim are the sheet's typical values. The edge is 2.7 A over the
+    caption's 100 ns.
+  - >-
+    Read by a second agent who had not seen the rule, the predictions or this
+    repository. Scope captures redrawn as vectors. The load's edge is drawn at
+    about 0.3 us both ways, not the caption's 100 ns; predicted with the
+    caption's.
+rows:
+  - key: dip_22u
+    kind: step_dv
+    bank: c22
+    metric: step_dip
+    err: 0.80152
+    cause: >-
+      Input, most likely the loop speed: the block assumes 300 kHz, and the real
+      regulator answers several times faster. The sheet gives no figure. The
+      load is also drawn with a 0.3 us edge where the caption says 100 ns.
+    blind: 0.061252
+    meas: 0.034
+    read: 0.002
+    scale: 1.0
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (p23 Fig 67)
+  - key: ovs_22u
+    kind: step_dv
+    bank: c22
+    metric: step_ovs
+    err: 1.9879
+    cause: >-
+      Input, most likely the loop speed: the block assumes 300 kHz, and the real
+      regulator answers several times faster. The sheet gives no figure. The
+      load is also drawn with a 0.3 us edge where the caption says 100 ns.
+    blind: 0.061252
+    meas: 0.0205
+    read: 0.002
+    scale: 1.0
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (p23 Fig 67)
+  - key: dip_10u
+    kind: step_dv
+    bank: c10
+    with: {cout: 9.77e-6}
+    metric: step_dip
+    err: 1.6785
+    cause: >-
+      Input, most likely the loop speed: the block assumes 300 kHz, and the real
+      regulator answers several times faster. The sheet gives no figure. The
+      load is also drawn with a 0.3 us edge where the caption says 100 ns.
+    blind: 0.13527
+    meas: 0.0505
+    read: 0.002
+    scale: 1.0
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (p23 Fig 68)
+  - key: ovs_10u
+    kind: step_dv
+    bank: c10
+    with: {cout: 9.77e-6}
+    metric: step_ovs
+    err: 4.1044
+    cause: >-
+      Input, most likely the loop speed: the block assumes 300 kHz, and the real
+      regulator answers several times faster. The sheet gives no figure. The
+      load is also drawn with a 0.3 us edge where the caption says 100 ns.
+    blind: 0.13527
+    meas: 0.0265
+    read: 0.002
+    scale: 1.0
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (p23 Fig 68)

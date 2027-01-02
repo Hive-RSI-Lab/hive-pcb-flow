@@ -1,0 +1,68 @@
+id: ltc3308a-ds
+block: regulator
+title: "LTC3308A buck, 3.3 V to 1.2 V, 2 MHz, 0.05 to 3 A at 10 A/us"
+doc: "Analog Devices LTC3308A data sheet, Rev A"
+url: https://www.analog.com/media/en/technical-documentation/data-sheets/LTC3308A.pdf
+schematic: "conditions under the plot; typical application, last page"
+plot: "G34 (load step, forced continuous)"
+qualifies: >-
+  Plots of the load step in the maker's data sheet, with the volts, the output
+  capacitors, both loads and the edge stated. The reader confirms they are
+  scope captures or the case is dropped.
+group: hold
+# Here to test one thing: the inductance of the output capacitors on a load
+# edge over 5 A/us. The rule, the parts and the bar were committed first:
+# eng/sim/needle_l.py and needle_caps.yaml. `blind` is the block as a report
+# runs it, without inductance; `needle` is the same row with the rule.
+spec:
+  topology: buck
+  vin: 3.3
+  vout: 1.2
+  vref: 0.5
+  rtop: 140.0e3
+  rbot: 100.0e3
+  cff: 10.0e-12
+  iout: 3
+  i_lo: 0.05
+  slew: 10e6
+  l: 330.0e-9
+  cout: 40.9e-6
+  fsw: 2.0e6
+  ilim: 6.4
+notes:
+  - >-
+    The loop is inside the chip and no figure is given, so the block designs
+    one (fsw/10). The divider, cff and two 22 uF are the typical
+    application's.
+  - >-
+    cout: 2 x 22 uF, taken as 6.3 V X5R 0805: 93 % left at 1.2 V. ESR and DCR
+    are the block's defaults.
+  - >-
+    Read by a second agent who had not seen the rule, the predictions or this
+    repository. A scope capture redrawn as vectors. Load drawn 0 to 2.90 A,
+    edges about 0.25 us. The output is still 1.7 mV from its light-load level
+    at the picture's end; the overshoot is taken from the level before the
+    step.
+rows:
+  - key: dip
+    kind: step_dv
+    bank: c44
+    metric: step_dip
+    err: -0.21543
+    blind: 0.040484
+    meas: 0.0516
+    read: 0.002
+    scale: 1.2
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (G34)
+  - key: ovs
+    kind: step_dv
+    bank: c44
+    metric: step_ovs
+    err: -0.27049
+    blind: 0.040561
+    meas: 0.0556
+    read: 0.002
+    scale: 1.2
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (G34)

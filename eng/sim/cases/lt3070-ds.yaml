@@ -1,0 +1,108 @@
+id: lt3070-ds
+block: regulator
+title: "LT3070 LDO, 1 V, 0.5 to 5 A in 100 ns"
+doc: "Analog Devices LT3070 data sheet, Rev C"
+url: https://www.analog.com/media/en/technical-documentation/data-sheets/3070fc.pdf
+schematic: "conditions under the plots, p12"
+plot: "p12 G55 and G56 (load steps)"
+qualifies: >-
+  Plots of the load step in the maker's data sheet, with the volts, the output
+  capacitors, both loads and the edge stated. The reader confirms they are
+  scope captures or the case is dropped.
+group: hold
+# Here to test one thing: the inductance of the output capacitors on a load
+# edge over 5 A/us. The rule, the parts and the bar were committed first:
+# eng/sim/needle_l.py and needle_caps.yaml. `blind` is the block as a report
+# runs it, without inductance; `needle` is the same row with the rule.
+spec:
+  topology: ldo
+  vin: 1.3
+  vout: 1.0
+  iout: 5
+  i_lo: 0.5
+  slew: 45e6
+  cout: 16.59e-6
+  vdo: 0.085
+  ilim: 6.4
+  ugf: 1.0e+06
+notes:
+  - >-
+    ugf: the sheet's own words, unity gain at about 1 MHz with 15 uF (p19 in
+    the text on output capacitors). Used for both banks.
+  - >-
+    cout: 10 + 4.7 + 2.2 uF after about 2 % of DC bias loss at 1 V. G56 says
+    117 uF alone: taken as 100 uF (96.4 after bias) beside the same three.
+  - >-
+    vin is not under the plots: VOUT + 0.3 V, the sheet's test condition. vdo
+    and ilim are its typical values. ESR is the block's default, 5 mohm for
+    each bank; the sheet says under 5.
+  - >-
+    The edge is 4.5 A over the caption's 100 ns.
+  - >-
+    Read by a second agent who had not seen the rule, the predictions or this
+    repository. Scope pictures as bitmaps, 1.1 mV a pixel; the 17 uF spikes
+    are 2 or 3 pixels wide, so the real peak may be higher. The load's edge
+    cannot be read at 20 us a division.
+rows:
+  - key: dip_17u
+    kind: step_dv
+    bank: c17
+    metric: step_dip
+    err: -0.38658
+    cause: >-
+      Not known. The plot is a ringing spike about 1 us wide, deeper than the
+      sheet's 1 MHz loop, 5 mohm and the capacitors' own inductance
+      (needle_l.py) give together.
+    blind: 0.038032
+    meas: 0.062
+    read: 0.0025
+    scale: 1.0
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (p12 G55)
+  - key: ovs_17u
+    kind: step_dv
+    bank: c17
+    metric: step_ovs
+    err: -0.42405
+    cause: >-
+      Not known. The plot is a ringing spike about 1 us wide, deeper than the
+      sheet's 1 MHz loop, 5 mohm and the capacitors' own inductance
+      (needle_l.py) give together.
+    blind: 0.038013
+    meas: 0.066
+    read: 0.0025
+    scale: 1.0
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (p12 G55)
+  - key: dip_117u
+    kind: step_dv
+    bank: c117
+    with: {cout: 96.4e-6, cfast: 16.59e-6}
+    metric: step_dip
+    err: -0.58432
+    cause: >-
+      Not known. The plot is a ringing spike about 1 us wide, deeper than the
+      sheet's 1 MHz loop, 5 mohm and the capacitors' own inductance
+      (needle_l.py) give together.
+    blind: 0.011847
+    meas: 0.0285
+    read: 0.002
+    scale: 1.0
+    defn: >-
+      load rises: how far the output falls below its full-load level, V (p12 G56)
+  - key: ovs_117u
+    kind: step_dv
+    bank: c117
+    with: {cout: 96.4e-6, cfast: 16.59e-6}
+    metric: step_ovs
+    err: -0.51682
+    cause: >-
+      Not known. The plot is a ringing spike about 1 us wide, deeper than the
+      sheet's 1 MHz loop, 5 mohm and the capacitors' own inductance
+      (needle_l.py) give together.
+    blind: 0.011838
+    meas: 0.0245
+    read: 0.002
+    scale: 1.0
+    defn: >-
+      load falls: how far the output rises above its light-load level, V (p12 G56)

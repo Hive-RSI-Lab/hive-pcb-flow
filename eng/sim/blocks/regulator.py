@@ -41,6 +41,8 @@ p keys (SI units; * = required):
     cout*, esr, cout_tol   output cap after DC-bias derating
     cfast, esr_fast, cfast_tol   ceramics beside a bulk output capacitor,
                 as a branch of their own (cout and esr are then the bulk's)
+    esl, esl_fast   henries in series with cout and with cfast (0: none). A
+                trial, so no report sets it: needle_l.py has the rule
     esr_unknown which capacitors' ESR nothing states: esr is then a stand-in,
                 and the load step and phase margin are reported, not judged
     fsw         switching frequency (switchers)*
@@ -150,8 +152,8 @@ _SHEET_LOOP = ("the loop is the one the chip's data sheet draws, and no "
                "measured loop has checked that it can be read this way: "
                "measure the loop")
 _OWN_STEP = ("the bench designed this compensation (rc and cc not given): on "
-             "five measured bucks run this way the real step was worse than "
-             "the model's on 6 of 12 numbers, up to 2.6 times it. Measure "
+             "seven measured bucks run this way the real step was worse than "
+             "the model's on 10 of 16 numbers, up to 2.6 times it. Measure "
              "the step")
 # the control mode the switcher model has
 PEAK = "peak current"
@@ -430,6 +432,12 @@ Cfast out cf {cfast}
 Rfast cf 0 {esr_fast}
 """
 
+# an inductance in series with an output capacitor: (the capacitor's line, the
+# two that take its place)
+_ESL = ("Cout out ce {cout}", "Lesl out cl {esl}\nCout cl ce {cout}")
+_ESL_FAST = ("Cfast out cf {cfast}",
+             "Leslf out clf {esl_fast}\nCfast clf cf {cfast}")
+
 _FF = """
 Cff fbt fb {cff}
 """
@@ -641,6 +649,10 @@ def bench(p: dict) -> dict:
         raise ValueError("rff, cbot and rser go with cff: give cff")
     if cfast:
         body_dut += _FAST
+    for key, swap in (("esl", _ESL), ("esl_fast", _ESL_FAST)):
+        if p.get(key):
+            params[key] = float(p[key])
+            body_dut = body_dut.replace(*swap)
     ten = params["vin_ramp"] * min(1, params["uvlo"] / vin) + \
         params["en_delay"]
     missing = []
