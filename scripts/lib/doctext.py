@@ -43,7 +43,8 @@ def plain(text: str, tex: bool) -> str:
         text = re.sub(r"(?<!\\)[{}]", "", text)
     else:
         text = re.sub(r"(?m)^(\s*)>", r"\1 ", text)
-    return re.sub(r"\*+|`", "", text)
+    # a lone star inside a word is a times sign: 3*20n*500k isn't 320n500k
+    return re.sub(r"\*{2,}|(?<![\w).])\*|\*(?![\w(.])|`", "", text)
 
 
 def expand(refs: str) -> list[str]:

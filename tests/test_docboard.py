@@ -235,6 +235,7 @@ def test_part_number_forms(tmp_path, text, ref):
     "U1 replaces the TPA3116D2.",
     "U1 was a TPA3116D2 before.",
     "U1 meets IEC 62368-1 and runs at 400kHz from 3V3.",
+    "| 5 | U1 switching | `0.5*12*3*20n*500k` | 0.180 |",   # a sum, not a part
 ])
 def test_part_numbers_left_alone(tmp_path, text):
     assert findings(tmp_path, blocks=text) == []
