@@ -299,7 +299,9 @@ weighed like any other report:
   solder jumper drawn open and a selector do not. An input on a net with no
   known voltage is named in `nothing_to_judge` or `not_judged`: declare the net
   under `voltages`. A pin whose data sheet gives only an allowed range is held
-  to its top, as a warning (`hotplug_over_allowed`).
+  to its top, as a warning (`hotplug_over_allowed`). The source plugged in is
+  the net's `voltages` value; where that is the peak the net rings or clamps
+  to, give the real supply in `hotplug.supplies`.
   When a plug-in rings a pin or capacitor over its limit, it tries the parts
   of `reference/dampers.yaml` across the entry (an electrolytic with its ESR,
   ceramics with a resistor, a TVS) and names the smallest that keeps every

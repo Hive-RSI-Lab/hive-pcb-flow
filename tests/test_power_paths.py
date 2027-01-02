@@ -25,6 +25,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS / "lib"))
 
 import check_power_path  # noqa: E402
+import checklib  # noqa: E402
 import geom  # noqa: E402
 import mlcc  # noqa: E402
 import pdsource  # noqa: E402
@@ -1828,8 +1829,13 @@ def _of(rep, kind):
     return [v for v in rep["violations"] if v["kind"] == kind]
 
 
+DAMPED = (("C1", "1uF 100V X7R", "C_1210_3225Metric"),
+          ("R1", "2", "R_2512"))
+
+
 def _entry_runs(tmp_path, *parts, rail=24, inside=False):
     """The forward runs of a 2-pin header on +24V with `parts` across it."""
+    tmp_path.mkdir(exist_ok=True)
     board = [LEAD_ENTRY[0]] + [
         (ref, val, fp, {"1": ("+24V", "K"), "2": ("GND", "A")})
         for ref, val, fp in parts]
@@ -1912,11 +1918,113 @@ def test_hotplug_says_when_the_engine_quit_early(tmp_path, monkeypatch):
         assert 0 < r["quit_at_us"] < 10
         assert r["run_us"] == r["quit_at_us"]
         assert r["still_climbing"] == []
-    # three cables, each way round, and none run again
-    assert len(asked) == 6
+    # three cables, each way round, each tried once more with Gear
+    assert len(asked) == 12
     quits = [k for k in rep["known_unknowns"] if k["what"] == "plug-in run"]
     assert len(quits) == 6
     assert all("gave up at" in k["why"] for k in quits)
+
+
+def test_hotplug_tries_a_run_that_quit_again_with_gear(tmp_path, monkeypatch):
+    """PCB-0021-A, 4.2 V through 0.1 uH: the engine gave up, and the 14.3 V
+    it stopped at became an error where 0.09 and 0.11 uH read 4.5 and 4.6 V.
+    The Gear run stands in for the one that quit, and reads the same peak."""
+    gear = ".options method=gear"
+    monkeypatch.setattr(sim_inrush, "HOTPLUG_TMAX", sim_inrush.HOTPLUG_TSTOP)
+    whole, cut_ = {}, {}
+    engine = sim_inrush.sim_board.run_engine
+
+    def cut(decks, dll, timeout):
+        plots, v = engine(decks, dll, timeout)
+        plug = [d.startswith("* sim_inrush hotplug") and gear not in d
+                for d in decks]
+        bad = [{k: [9e3 if k.startswith("v(") else y for y in x[:9]]
+                if k != "time" else x[:9] for k, x in p.items()}
+               for p in plots]
+        return [b if h else p for p, b, h in zip(plots, bad, plug)], v
+
+    for d, got, run in ((tmp_path / "a", whole, engine),
+                        (tmp_path / "b", cut_, cut)):
+        d.mkdir()
+        monkeypatch.setattr(sim_inrush.sim_board, "run_engine", run)
+        rep, runs = _entry_runs(d, ("C1", "10uF 50V X7R", "C_1210_3225Metric"),
+                                inside=True)
+        assert not [k for k in rep["known_unknowns"]
+                    if k["what"] == "plug-in run"]
+        got.update({r["scenario"]: r["peak_v"]["+24V"] for r in runs})
+    assert whole and cut_ == pytest.approx(whole, rel=0.01)
+
+
+def test_hotplug_drops_the_steps_the_engine_diverged_on(tmp_path,
+                                                        monkeypatch):
+    """PCB-0021-A at 0.2 uH: 4.2 V, at rest for 70 us, then 6.58 V in the last
+    picoseconds before the engine gave up, with Gear too. The board never saw
+    that. A run whose nets were at rest by then has shown its peak."""
+    engine = sim_inrush.sim_board.run_engine
+    monkeypatch.setattr(sim_inrush, "HOTPLUG_TMAX", sim_inrush.HOTPLUG_TSTOP)
+    rep, whole = _entry_runs(tmp_path / "a", *DAMPED, inside=True)
+
+    def blown(decks, dll, timeout):
+        plots, v = engine(decks, dll, timeout)
+        out = []
+        for p in plots:
+            n = int(len(p["time"]) * 0.9)
+            end = p["time"][n - 1]
+            out.append({k: x[:n] + ([end + 1e-12, end + 2e-12] if k == "time"
+                                    else [x[n - 1], 9e3])
+                        for k, x in p.items()})
+        return out, v
+
+    monkeypatch.setattr(sim_inrush.sim_board, "run_engine", blown)
+    rep, runs = _entry_runs(tmp_path / "b", *DAMPED, inside=True)
+    for r, w in zip(runs, whole):
+        assert r["quit_at_us"] < 95
+        assert r["peak_v"]["+24V"] == pytest.approx(w["peak_v"]["+24V"])
+    assert not [k for k in rep["known_unknowns"]
+                if k["what"] == "plug-in run"]
+
+
+def _bench(**s):
+    return {"voltages": [{"net": "+24V", "voltage": 51}],
+            "hotplug": {"supplies": [dict({"net": "+24V"}, **s)]}}
+
+
+def test_hotplug_stated_supply_replaces_the_nets_peak(tmp_path):
+    """PCB-0007-A: +40V is held to 51 V, the peak it rings to, and the
+    plug-in rang a 51 V supply up once more. The supply is 36 V."""
+    board = [LEAD_ENTRY[0], ("C1", "10uF 100V X7R", "C_2220_5750Metric",
+                             {"1": ("+24V", "1"), "2": ("GND", "2")})]
+    got = []
+    for k, cons in enumerate((
+            {"voltages": [{"net": "+24V", "voltage": 51}]},
+            _bench(source_v=36, why="bench supply, 36 V max"),
+            _bench(cable_l_uh=0.2, cable_r_ohm=[0.3, 0.2], why="10 cm"))):
+        d = tmp_path / str(k)
+        d.mkdir()
+        got.append(_lead(d, board, cons=cons)["hotplug"])
+    rail, bench, lead = got
+    assert rail["source_v"] == 51 and rail["supplies"] == []
+    assert bench["source_v"] == bench["inputs"][0]["source_v"] == 36
+    assert {r["source_v"] for r in bench["runs"]} == {36}
+    assert {r["source_v"] for r in bench["reversed"]} == {-36}
+    assert bench["supplies"] == [{
+        "net": "+24V", "source_v": 36, "instead_of_v": 51,
+        "cable_r_ohm": 0.08, "cable_l_uh": [0.5, 1, 2],
+        "why": "bench supply, 36 V max"}]
+    assert lead["source_v"] == 51 and lead["cable_r_ohm"] == 0.2
+    assert [r["cable_l_h"] for r in lead["runs"]] == pytest.approx([0.2e-6])
+
+
+@pytest.mark.parametrize("rows, words", [
+    ([{"net": "+5V", "source_v": 5, "why": "x"}], "nothing is plugged in"),
+    ([{"net": "+24V", "source_v": 5}], "why is missing"),
+    ([{"net": "+24V", "source_v": 0, "why": "x"}], "above 0 V"),
+    ([{"net": "+24V", "cable_l_uh": -1, "why": "x"}], "positive numbers"),
+    ([{"net": "+24V", "why": "x"}] * 2, "given twice")])
+def test_hotplug_refuses_a_supply_it_cannot_use(rows, words):
+    plugs = [{"entry": "+24V", "v": 24.0}]
+    with pytest.raises(checklib.CheckError, match=words):
+        sim_inrush.state_supplies(plugs, {"hotplug": {"supplies": rows}})
 
 
 def test_hotplug_runs_through_a_net_fed_by_a_rectifier(tmp_path):
