@@ -17,6 +17,9 @@ A neck is the longest side of the patch two pieces share. What looks thin that
 way is then checked on all of the net's copper there: shrunk by half the limit,
 it must fall apart between the two.
 
+Copper drawn on the board by hand (a patch at a pad) counts there too, as far as
+it is wide enough to hold.
+
 Left alone: how a pour meets a pad or a via (dead_island, check_current's necks
 and KiCad's own thermal rules), and a net with an unfilled zone, which is named
 in `not_judged` where it has a thin joint.
@@ -69,7 +72,8 @@ class _Joined:
 
 
 def _pieces(bg) -> dict[str, list[dict]]:
-    """{net: its copper, one entry per track, pad, via and filled patch}."""
+    """{net: its copper, one entry per track, pad, via, filled patch and
+    shape drawn on the board}."""
     out: dict[str, list[dict]] = defaultdict(list)
     for t in bg.tracks_of():
         if t.net:
@@ -87,6 +91,9 @@ def _pieces(bg) -> dict[str, list[dict]]:
         for layer, polys in z.fills.items() if z.net else ():
             out[z.net] += [{"kind": "pour", "of": z, "poly": p, "width": None,
                             "layers": (layer,)} for p in polys if not p.is_empty]
+    for d in bg.drawn_copper:
+        out[d["net"]].append({"kind": "drawn", "of": None, "poly": d["shape"],
+                              "width": None, "layers": (d["layer"],)})
     return out
 
 
@@ -144,6 +151,8 @@ def joints(pieces: list[dict], least_mm: float) -> list[dict]:
                 continue
             seen.add((i, j))
             a, b = pieces[i], pieces[j]
+            if "drawn" in (a["kind"], b["kind"]):
+                continue    # a sliver holds nothing: _holds measures it
             if "track" not in (a["kind"], b["kind"]) or "pour" in (a["kind"], b["kind"]):
                 dsu.union(i, j)
                 continue
