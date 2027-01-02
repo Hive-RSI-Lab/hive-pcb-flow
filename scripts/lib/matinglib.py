@@ -744,29 +744,36 @@ def stated_height(row: dict) -> tuple[float, str] | None:
     return None
 
 
-def height_above_board(f, meta: dict | None, row: dict | None,
-                       parts: Path | None, pcb: Path) -> float | None:
-    """How tall (mm) the part on footprint `f` stands, or None when nothing
-    says. Best source first: its extraction's mechanical.height.max_mm (the
-    datasheet's figure with its tolerance), its LCSC height attribute in
-    parts.json, a "-H<mm>" in the model or footprint name, KiCad's
-    CP_Elec_<dia>x<height>, then the top of its 3D model."""
-    props = (meta or {}).get("props") or {}
-    mech = mechanical_of(parts, _lcsc(props, row), part_mpn(props, row))
+def height_said(fpid: str, mech: dict, row: dict | None,
+                model: str | None = None) -> float | None:
+    """How tall (mm) a part stands by what is written about it, or None. Best
+    source first: its record's mechanical.height.max_mm (the datasheet's
+    figure with its tolerance), its LCSC height attribute in parts.json, a
+    "-H<mm>" in the model or footprint name, KiCad's CP_Elec_<dia>x<height>."""
     said = (mech.get("height") or {}).get("max_mm")
     if said:
         return float(said)
     attr = stated_height(row or {})
     if attr:
         return attr[0]
-    model = (meta or {}).get("model")
-    name = _name(f.fpid)
-    for text in ([Path(model[0]).stem] if model else []) + [name]:
+    name = _name(fpid)
+    for text in ([Path(model).stem] if model else []) + [name]:
         m = _H_RE.search(text)
         if m:
             return float(m.group(1))
     can = _CAN_RE.match(name)
-    return float(can.group(1)) if can else _model_top(meta, pcb)
+    return float(can.group(1)) if can else None
+
+
+def height_above_board(f, meta: dict | None, row: dict | None,
+                       parts: Path | None, pcb: Path) -> float | None:
+    """How tall (mm) the part on footprint `f` stands: what is written about
+    it (height_said), then the top of its 3D model, else None."""
+    props = (meta or {}).get("props") or {}
+    mech = mechanical_of(parts, _lcsc(props, row), part_mpn(props, row))
+    model = (meta or {}).get("model")
+    said = height_said(f.fpid, mech, row, model[0] if model else None)
+    return _model_top(meta, pcb) if said is None else said
 
 
 def cannot_be_tall(fpid: str, tall_mm: float) -> bool:
