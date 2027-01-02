@@ -42,3 +42,28 @@ mutants:
       kind: net_tie_gap
       ref: L1
       layer: F.Cu
+  link-bar-past-pads:
+    board: blinky2
+    script: mutations/link_bar_past_pads.py
+    check: check_net_tie
+    defect: >-
+      FOOTPRINT fault: JP1, a solder link that ships closed (/BOOT0 to GND),
+      has a copper bar 4.2 mm long across the gap between 1.5 mm pads, so a cut
+      from pad end to pad end leaves 1.35 mm of bar at each side and the nets
+      stay joined; KiCad's DRC passes it (the bar is a declared net tie)
+    expect:
+      kind: link_bar_past_pads
+      ref: JP1
+      layer: F.Cu
+  cut-line-off-bar:
+    board: blinky2
+    script: mutations/cut_line_off_bar.py
+    check: check_net_tie
+    defect: >-
+      FOOTPRINT fault: JP1, a solder link that ships closed (/BOOT0 to GND),
+      prints its dashed cut line 1.9 mm to the right of the gap, so whoever
+      cuts on the line leaves the link closed; KiCad's DRC passes it
+    expect:
+      kind: cut_line_off_bar
+      ref: JP1
+      layer: F.SilkS

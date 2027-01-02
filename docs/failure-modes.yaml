@@ -3338,6 +3338,22 @@ modes:
   sources:
   - tests/golden/mutations/outline_line_too_wide.py
   - https://jlcpcb.com/blog/pcb-board-outline
+- id: FAB-52
+  category: FAB
+  mode: A track that touches its pad, via or next track by the tip only
+  shows: a net that is open, or opens later, on some boards of a batch
+  catch: the width of the copper the two share, against half the slimmer one and the
+    fab's least track, where nothing else of the net holds them together
+  coverage:
+    script: dfm_check
+    rule: track_barely_joins
+    level: L2
+  target_level: L2
+  gap: how a pour meets a pad or a via is left to dead_island, check_current and the
+    thermal rules; a net with an unfilled zone is named, not judged
+  hit_on: []
+  sources:
+  - tests/golden/mutations/track_barely_joins.py
 - id: DFA-01
   category: DFA
   mode: Polarized part rotated or marker on wrong pad
@@ -3899,6 +3915,37 @@ modes:
   hit_on: []
   sources:
   - tests/golden/manifest.d/check_brief.yaml
+- id: DFA-37
+  category: DFA
+  mode: A pin soldered into a plated hole with no copper ring
+  shows: a jack or a header that tears out with the first pull
+  catch: copper in the gerbers at the edge of each part's plated hole, on both outer
+    sides
+  coverage:
+    script: dfm_check
+    rule: dfm_ring_missing
+    level: L2
+  target_level: L2
+  gap: vias and castellated pads are not judged
+  hit_on: []
+  sources:
+  - tests/golden/mutations/pin_without_ring.py
+- id: DFA-38
+  category: DFA
+  mode: A closed solder link that one cut where it says does not open
+  shows: a link that is cut and still joins its two nets
+  catch: the copper bar between the pads against the pads' ends, and the printed cut
+    line against the gap
+  coverage:
+    script: check_net_tie
+    rule: link_bar_past_pads, cut_line_off_bar
+    level: L2
+  target_level: L2
+  gap: a cut line drawn in one stroke, or on the board and not in the footprint, is not
+    read; a link is known by its name
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/check_net_tie.yaml
 - id: TEST-01
   category: TEST
   mode: No test points on rails

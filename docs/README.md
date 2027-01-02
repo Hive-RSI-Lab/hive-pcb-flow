@@ -1285,6 +1285,14 @@ with that copper or without it.
   clearance check compare separate pieces, so neither measures it. Edges
   count as a slot when the way between them along the outline is over 3
   times that clearance. The fault is in the footprint: widen the slot there.
+- A solder link that ships closed is there to be cut, and one stroke of a knife
+  between its pads has to part them. `link_bar_past_pads` (the same check, a
+  warning) is a copper bar that runs past the ends of its pads, so the cut
+  leaves the rest of it under the mask; a printed cut line over all of the bar
+  clears it. `cut_line_off_bar` (a warning) is a dashed cut line none of which
+  stands over the gap. Judged by the footprint's name (a SolderJumper, a JP),
+  never a NetTie. A cut line drawn in one stroke, or on the board and not in
+  the footprint, isn't read.
 - `net_tie_crossed` (`check_tie_path`, on the routed board) is a tied net's track, via or pour that
   lands on the tie's drawn copper more than 1 mm from the net's own pad. DRC
   lets every net of a tie touch that copper anywhere, so it passes. It is an

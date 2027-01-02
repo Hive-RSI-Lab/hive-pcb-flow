@@ -44,6 +44,13 @@ beside a jumper's bridge, which the fab can close (#1645):
                  over 3 times that clearance. One finding per slot, at its
                  narrowest
 
+A solder link that leaves the fab closed is there to be cut, in one stroke
+between its pads (lib/cut_link.py, which says what isn't read):
+  link_bar_past_pads  warning: its copper bar runs past the pads' ends along
+                 the gap, so a cut between the pads leaves part of it
+  cut_line_off_bar    warning: its printed cut line stands beside the gap, so
+                 a cut along it leaves the bar whole
+
 The repair puts the bridge back on copper: update the footprint from its
 library, or move the drawing back to its copper layer. A jumper meant to be
 open takes a footprint without net_tie_pad_groups (an Open variant). Copper
@@ -63,6 +70,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "lib"))
 import checklib  # noqa: E402
+import cut_link  # noqa: E402
 import fabfloors  # noqa: E402
 import geom  # noqa: E402
 import jlcstack  # noqa: E402
@@ -372,7 +380,8 @@ def check(pcb: Path) -> tuple[list[dict], dict, list[str]]:
     open_ties = {(v["refs"][0], v["footprint"]) for v in viols}
     bare, seen["drawn"] = no_net(bg, open_ties)
     tight, unread = gaps(bg)
-    return viols + bare + tight, seen, not_judged + unread
+    links, seen["links"] = cut_link.check(bg)
+    return viols + bare + tight + links, seen, not_judged + unread
 
 
 def run(argv=None):

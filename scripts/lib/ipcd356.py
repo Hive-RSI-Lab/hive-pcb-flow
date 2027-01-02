@@ -85,6 +85,7 @@ _UNITS = re.compile(r"^P\s+UNITS\s+(.+?)\s*$")
 # format resolves 2.54 um); a point further out falls back to the nearest
 # island within half the pad's smaller side.
 _HIT_MM = 0.001
+_SLEEVE = "plated hole"     # the layer name compare() gives a hole's own copper
 
 
 @dataclass
@@ -446,6 +447,7 @@ def compare(fab, d: D356, ties: dict[str, int] | None = None,
 
     # Plated holes join every layer of their span they touch copper on.
     n_holes = 0
+    sleeves: list = []
     for path in fab.drill_files:
         lo, hi = drill_span(path, n)
         try:
@@ -457,10 +459,17 @@ def compare(fab, d: D356, ties: dict[str, int] | None = None,
             continue
         for disc in shapes:
             n_holes += 1
+            # The sleeve in the hole is copper of its own: a pin whose pads
+            # have no ring on any layer is still a conductor, not the pour next
+            # to it.
+            sleeve = (_SLEEVE, len(sleeves))
+            sleeves.append(disc)
+            dsu.find(sleeve)
             found = [(layers[k], i) for k in range(lo - 1, hi)
                      for i in hits(layers[k], disc)]
-            for node in found[1:]:
+            for node in [*found[1:], sleeve] if found else ():
                 dsu.union(found[0], node)
+    sleeve_tree = STRtree(sleeves) if sleeves else None
 
     def locate(tp: TestPoint):
         if tp.access == 0:
@@ -474,6 +483,10 @@ def compare(fab, d: D356, ties: dict[str, int] | None = None,
             got = hits(layer, pt.buffer(_HIT_MM))
             if got:
                 return (layer, got[0])
+        if sleeve_tree is not None and tp.code == "317":
+            got = sleeve_tree.query(pt, predicate="intersects")
+            if len(got):
+                return (_SLEEVE, int(got[0]))
         reach = min((s for s in tp.size if s > 0), default=0.0) / 2.0
         for layer in order:
             tree = trees.get(layer)
@@ -502,7 +515,7 @@ def compare(fab, d: D356, ties: dict[str, int] | None = None,
 
     def where(root) -> dict:
         layer, i = root
-        x0, y0, x1, y1 = islands[layer][i].bounds
+        x0, y0, x1, y1 = (sleeves if layer == _SLEEVE else islands[layer])[i].bounds
         return {"layer": layer, "bbox": [round(v, 3) for v in (x0, y0, x1, y1)]}
 
     def short(root, by_net, **extra) -> dict:
