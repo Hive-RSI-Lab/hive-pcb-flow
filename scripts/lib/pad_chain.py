@@ -31,11 +31,18 @@ dfm_check.py runs it as the `pad_chain` family. Millimetres, board frame.
 from __future__ import annotations
 
 import re
+import sys
+from pathlib import Path
 
-import check_current
-import check_testpoints
-import checklib
-import geom
+_SCRIPTS = Path(__file__).resolve().parents[1]
+for _p in (_SCRIPTS, _SCRIPTS / "lib"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import check_current  # noqa: E402
+import check_testpoints  # noqa: E402
+import checklib  # noqa: E402
+import geom  # noqa: E402
 
 CHECK = "dfm"
 SOURCE = "check.dfm"
