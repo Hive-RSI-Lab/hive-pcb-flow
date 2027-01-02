@@ -181,10 +181,17 @@ castellated:
 #   [sink] https://jlcpcb.com/help/article/countersink-hole-process: "The
 #          remaining thickness (total board thickness - countersink depth) must
 #          be greater than 0.2 mm"; the cylindrical type isn't supported
+#   [narrow] https://jlcpcb.com/help/article/prevent-breakage-in-narrow-board-areas
+#          (read 2027-01-02): "there should be no areas on a PCB narrower than
+#          2 mm after milling", more on very large boards
+#   The outline's line: [out] asks for 0.15 to 0.20 mm and says the cutter
+#   follows its middle. A line is too wide when half of it is more than
+#   rout_tolerance_mm.
 board_shape:
   abs_min_slot_to_edge_mm: 0.3      # [edge]
   min_slot_to_edge_mm: 0.7          # ours: [edge] plus rout_tolerance on both cuts
   rout_tolerance_mm: 0.2            # [caps]
+  min_board_width_mm: 2.0           # [narrow] a finger or neck of the outline
   min_inside_radius_mm: 0.4         # [out] half the 0.8 mm bit
   panel_gap_mm: 2.0                 # [shape] spacing between the boards of a panel
   break_hole_mm: [0.5, 0.8]         # [caps]

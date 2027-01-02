@@ -1,6 +1,7 @@
 """dfm_check's board_shape family (scripts/lib/board_shape.py): a strip of
 board too thin to last, square corners a round cutter can't make, a rail that
-can't be broken off, and machined screw holes the fab can't make."""
+can't be broken off, machined screw holes the fab can't make, and the outline
+itself: a finger or neck of it, a second one, a line too wide."""
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,12 +15,15 @@ ROOT = Path(__file__).resolve().parents[1]
 for p in ("scripts", "scripts/lib", "tests/golden/mutations"):
     sys.path.insert(0, str(ROOT / p))
 
+import board_finger  # noqa: E402
 import board_shape  # noqa: E402
 import counterbore  # noqa: E402
 import countersink_too_deep  # noqa: E402
 import dfm_check  # noqa: E402
 import mutlib  # noqa: E402
+import outline_line_too_wide  # noqa: E402
 import rail_without_break_holes  # noqa: E402
+import second_board_outline  # noqa: E402
 import slot_by_the_edge  # noqa: E402
 import square_notch  # noqa: E402
 from geom import load_board  # noqa: E402
@@ -222,6 +226,106 @@ def test_a_fab_without_these_limits_is_not_judged():
     assert board_shape.check(_bg(_pad(_sink())), RAILED, [], None) == ([], {})
 
 
+# ------------------------------------------- a finger or neck of the outline
+
+def _notched(finger, deep=3.0):
+    """Two round-cornered notches in the left edge, `finger` mm apart."""
+    return BOARD.difference(unary_union([
+        box(-5, y, deep, y + 5).buffer(-1).buffer(1)
+        for y in (10, 15 + finger)]))
+
+
+@pytest.mark.parametrize("finger, width", [
+    (0.5, 0.5), (1.2, 1.2), (2.0, None), (3.0, None)])
+def test_finger_between_two_notches(finger, width):
+    found = _find(_notched(finger))
+    if width is None:
+        assert found == []
+    else:
+        (v,) = found
+        assert (v["kind"], v["severity"]) == ("dfm_narrow_board", "warning")
+        assert v["width_mm"] == pytest.approx(width, abs=0.02)
+        assert v["pos"][1] == pytest.approx(15 + finger / 2, abs=0.5)
+        assert f"finger {width:.1f}" in v["msg"]
+
+
+def test_a_bump_shorter_than_it_is_wide_is_quiet():
+    assert _find(_notched(1.2, deep=1.0)) == []
+
+
+@pytest.mark.parametrize("neck, width", [(1.0, 1.0), (1.9, 1.9), (2.1, None)])
+@pytest.mark.parametrize("shape", ["round", "long"])
+def test_neck_between_two_halves(neck, width, shape):
+    cut = ([Point(25, y).buffer(20 - neck / 2) for y in (0, 40)]
+           if shape == "round" else
+           [box(20, -1, 32, 20 - neck / 2).buffer(-1).buffer(1),
+            box(20, 20 + neck / 2, 32, 41).buffer(-1).buffer(1)])
+    found = _find(BOARD.difference(unary_union(cut)))
+    if width is None:
+        assert found == []
+    else:
+        (v,) = found
+        assert "a neck" in v["msg"]
+        assert v["width_mm"] == pytest.approx(width, abs=0.03)
+
+
+@pytest.mark.parametrize("shape", [
+    BOARD, Point(0, 0).buffer(20), BOARD.buffer(-3).buffer(3),
+    Polygon([(0, 0), (40, 0), (30, 15)]),            # a pointed corner
+    BOARD.difference(unary_union([Point(5 + 1.27 * i, 0).buffer(0.3)
+                                  for i in range(20)])),    # half-holes
+], ids=["square", "round", "rounded", "pointed", "half-holes"])
+def test_usual_outlines_have_no_narrow_place(shape):
+    assert board_shape.narrow_places(shape, 2.0) == []
+
+
+def test_a_tab_with_break_holes_is_meant_to_be_narrow():
+    board = unary_union([BOARD, box(49, 18, 54, 19.5), box(53, 0, 60, 40)])
+    holes = [SimpleNamespace(x=50.5, y=18.3 + 0.8 * i, diameter=0.5,
+                             plated=False) for i in range(2)]
+    assert "dfm_narrow_board" in [k for k, _s in _said(board)]
+    assert "dfm_narrow_board" not in [k for k, _s in _said(board, holes)]
+
+
+# ----------------------------------------------------------- other outlines
+
+def _others(*more, notes=""):
+    found = board_shape.check(_bg(), BOARD, [], LIM, notes=notes,
+                              pieces=[BOARD, *more])[0]
+    return [(v["kind"], v["severity"]) for v in found]
+
+
+def test_second_outline_beside_the_board_is_an_error():
+    assert _others(box(0, 50, 20, 60)) == [("dfm_second_outline", "error")]
+    (v,) = board_shape.check(_bg(), BOARD, [], LIM, notes="",
+                             pieces=[BOARD, box(0, 50, 20, 60)])[0]
+    assert "50 x 40 mm, the whole file 50 x 60 mm" in v["msg"]
+
+
+def test_a_cutout_is_no_second_outline():
+    assert _others(box(10, 10, 20, 20)) == []
+
+
+def test_outlines_that_touch_warn_unless_they_are_scored():
+    half = box(50, 0, 90, 40)
+    assert _others(half) == [("dfm_second_outline", "warning")]
+    assert _others(half, notes="V-SCORE HERE") == []
+
+
+# ------------------------------------------------------ the outline's line
+
+@pytest.mark.parametrize("width, said", [
+    (0.05, 0), (0.1, 0), (0.4, 0), (0.45, 1), (1.0, 1)])
+def test_width_of_the_outline_line(width, said):
+    edge = BOARD.exterior
+    found = board_shape.check(_bg(), BOARD, [], LIM, notes="",
+                              pieces=[BOARD], lines=[(edge, width)])[0]
+    assert [v["kind"] for v in found] == ["dfm_outline_width"] * said
+    if width == 1.0:
+        assert "51 x 41 mm over its outer" in found[0]["msg"]
+        assert "49 x 39 mm over its inner" in found[0]["msg"]
+
+
 # --------------------------------------------- whole boards, through run()
 
 CASES = {
@@ -235,6 +339,13 @@ CASES = {
     "sink-small": (countersink_too_deep,
                    {"sink": "countersink (size 5.6) (angle 90)"}, None),
     "bore": (counterbore, {}, "dfm_counterbore"),
+    "finger": (board_finger, {}, "dfm_narrow_board"),
+    "finger-wide": (board_finger, {"finger": 3.0}, None),
+    "second": (second_board_outline, {}, "dfm_second_outline"),
+    "second-inside": (second_board_outline, {"at": (134, 120, 140, 121.5)},
+                      None),
+    "line": (outline_line_too_wide, {}, "dfm_outline_width"),
+    "line-thin": (outline_line_too_wide, {"width": 0.2}, None),
 }
 
 

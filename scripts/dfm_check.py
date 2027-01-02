@@ -74,7 +74,10 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
            square opening a round cutter can't make (dfm_square_corner), a
            break-off strip on tabs without break holes (dfm_solid_rail), a
            countersink with no straight wall left (dfm_countersink_depth,
-           error) and a counterbore (dfm_counterbore, error)
+           error), a counterbore (dfm_counterbore, error), a finger or neck of
+           board under 2 mm (dfm_narrow_board), a second board in the file
+           (dfm_second_outline, error) and an outline line over 0.4 mm wide
+           (dfm_outline_width)
   board_notes  lib/board_notes.py, the words drawn on the BOARD file against the
            file: a thickness, copper, finish or layer count (note_stack_differs),
            a hole distance or size (note_holes_differ), a track width or ohms
@@ -2990,7 +2993,7 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
         if "board_shape" not in skip:
             _add(vios, facts, board_shape.check(
                 bg, fab.outline, fab.holes, caps.get("board_shape"), pcb,
-                fab_name))
+                fab_name, pieces=fab.outline_pieces, lines=fab.outline_lines))
         if "board_notes" not in skip:
             _add(vios, facts, board_notes.check(bg, pcb))
         if "pad_chain" not in skip:

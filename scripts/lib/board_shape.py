@@ -2,7 +2,7 @@
 
 KiCad asks that the outline is closed and the copper stays off it. It doesn't
 ask whether the board that is left is strong enough, or whether the fab's
-round cutter can make the shape. Five findings, from the outline Gerber, the
+round cutter can make the shape. Eight findings, from the outline Gerber, the
 drill files and the BOARD file, held to the `board_shape` block of
 reference/jlc_capabilities.yaml (a fab whose file has no such block isn't
 judged):
@@ -25,9 +25,20 @@ judged):
   wall or less. The screw head then pulls through, and the hole's size is no
   longer set by the drill.
 - `dfm_counterbore`: a flat-bottomed recess, which the fab doesn't make.
+- `dfm_narrow_board`: a finger or neck of the outline itself under 2 mm wide.
+  A disc of 2 mm is rolled round inside the outline and what it can't reach is
+  measured. A finger counts when it is at least as long as it is wide, a neck
+  always. A corner isn't a finger, and a tab with break holes is meant to be
+  narrow. One warning per board.
+- `dfm_second_outline`: another closed shape outside the board's outline (an
+  error), or one that overlaps it or shares a side with it (a warning, and
+  quiet when a note says V-score). Every check here judges the largest only.
+- `dfm_outline_width`: the outline drawn with a line so wide that its inner and
+  outer side differ from its middle by more than the fab's milling tolerance.
 
-Not seen: a thin tongue of the outline itself, a panel whose pieces all carry
-parts, a countersink that is only asked for in a note, and one in a via.
+Not seen: a strip of 0.7 to 2 mm between a cutout and the edge, a panel whose
+pieces all carry parts, a countersink that is only asked for in a note, and one
+in a via.
 
 dfm_check.py runs it as the `board_shape` family. Millimetres, board frame.
 """
@@ -46,7 +57,8 @@ import checklib
 CHECK = "dfm"
 SOURCE = "check.dfm"
 KINDS = ("dfm_thin_strip", "dfm_square_corner", "dfm_solid_rail",
-         "dfm_countersink_depth", "dfm_counterbore")
+         "dfm_countersink_depth", "dfm_counterbore", "dfm_narrow_board",
+         "dfm_second_outline", "dfm_outline_width")
 TOL_MM = 0.0005
 MAX_BITE_MM = 1.05      # the largest hole taken for a break hole (JLC 0.5-0.8)
 RAIL_GAP_MM = 3.2       # the widest gap between a board and its rail
@@ -187,6 +199,66 @@ def solid_rails(outline, parts, bites) -> list:
     return out
 
 
+def _least(passes, hi: float) -> float:
+    """The widest disc, up to `hi`, for which `passes` holds."""
+    lo = 0.0
+    for _ in range(8):
+        m = (lo + hi) / 2
+        lo, hi = (m, hi) if passes(m) else (lo, m)
+    return hi
+
+
+def _fingers(solid, w: float, near=None) -> list:
+    """The parts of `solid` a disc of diameter `w` can't reach. Corners and
+    small bumps are left out, and so is a neck between two parts it does."""
+    opened = solid.buffer(-w / 2 + TOL_MM).buffer(w / 2 - TOL_MM, quad_segs=32)
+    reached = _polys(opened)
+    return [p for p in _polys(solid.difference(opened))
+            if p.area > 0.25 * w * w and (near is None or p.intersects(near))
+            and (near is not None
+                 or sum(q.distance(p) < 0.01 for q in reached) < 2)]
+
+
+def narrow_places(outline, lo: float, bites=()) -> list:
+    """[(width, (x, y), "neck" | "finger")] of every part of the outline under
+    `lo` wide, the narrowest first."""
+    solid = Polygon(outline.exterior)
+    out = []
+
+    def add(w, place, what):
+        # two break holes beside it: a tab that is meant to break
+        if sum(b.distance(place) < 1.0 for b in bites) < 2:
+            at = place.representative_point()
+            out.append((w, (at.x, at.y), what))
+
+    # shrunk by lo / 2 on every side, a board falls apart at each neck
+    parts = sorted(_polys(solid.buffer(-lo / 2 + TOL_MM)), key=lambda p: -p.area)
+    for i, p in enumerate(parts[1:], 1):
+        q = min(parts[:i], key=p.distance)
+        a, b = p.representative_point(), q.representative_point()
+        w = _least(lambda m, a=a, b=b: any(
+            s.contains(a) and s.contains(b)
+            for s in _polys(solid.buffer(-m / 2))), lo)
+        add(w, LineString(nearest_points(p, q)), "neck")
+    for p in _fingers(solid, lo):
+        w = _least(lambda m, p=p: not _fingers(solid, m, p), lo)
+        # a point tapers to nothing, so no disc gets in: not a finger. Nor is
+        # a bump shorter than it is wide
+        if w > 0.05 and p.area > w * w:
+            add(w, p, "finger")
+    return sorted(out)
+
+
+def other_outlines(outline, pieces) -> tuple[list, list]:
+    """(apart, touching): the closed shapes of the outline file that aren't
+    inside the board, by whether they touch it."""
+    solid = Polygon(outline.exterior)
+    more = [p for p in pieces if p.area > 0.05
+            and p.difference(solid.buffer(0.01)).area > 0.05]
+    return ([p for p in more if p.distance(solid) > 0.01],
+            [p for p in more if p.distance(solid) <= 0.01])
+
+
 def sink_depth(drill: float, size: float, depth: float, angle: float):
     """How deep a countersink goes: its cone, or the depth the pad gives when
     that is more. None when the pad gives neither."""
@@ -241,10 +313,82 @@ def _check_sinks(bg, lim: dict, fab: str, vios: list) -> list:
     return notes
 
 
+def _size(bounds, grow: float = 0.0) -> str:
+    x0, y0, x1, y1 = bounds
+    return f"{x1 - x0 + grow:.4g} x {y1 - y0 + grow:.4g} mm"
+
+
+def _check_outline_itself(outline, pieces, lines, lim, fab, bites, scored,
+                          vios: list) -> None:
+    """The narrow places, the other outlines and the line's width."""
+    lo = lim["min_board_width_mm"]
+    found = narrow_places(outline, lo, bites)
+    if found:
+        items = [{"msg": f"a {what} {w:.2f} mm wide",
+                  "pos": [checklib.rnd(c) for c in at]}
+                 for w, at, what in found]
+        where = ", ".join(f"{i['msg']} at ({i['pos'][0]:g}, {i['pos'][1]:g})"
+                          for i in items[:SHOWN])
+        v = checklib.violation(
+            CHECK, "warning", items[0]["pos"], "Edge.Cuts", None, [],
+            f"the board itself is under {lo:g} mm wide: {where}"
+            + (f" and {len(items) - SHOWN} more" if len(items) > SHOWN else "")
+            + f". It can snap off in milling or in use. {fab} wants no part of "
+            f"a board narrower than {lo:g} mm after milling, and more on a "
+            "large one. Make it wider, or take it away", SOURCE,
+            kind="dfm_narrow_board", width_mm=checklib.rnd(found[0][0]),
+            min_mm=lo)
+        v["items"] = items
+        vios.append(v)
+
+    apart, touching = other_outlines(outline, pieces)
+    for more, error in ((apart, True), (touching, False)):
+        if not more or not error and scored:
+            continue
+        more = sorted(more, key=lambda p: -p.area)
+        at = more[0].representative_point()
+        every = shapely.union_all([outline, *more]).bounds
+        n = f"{len(more)} more closed shape{'s' * (len(more) != 1)}"
+        vios.append(checklib.violation(
+            CHECK, "error" if error else "warning", (at.x, at.y), "Edge.Cuts",
+            None, [],
+            f"{n} on Edge.Cuts outside the board: " + ", ".join(
+                f"{_size(p.bounds)} at ({p.centroid.x:.1f}, "
+                f"{p.centroid.y:.1f})" for p in more[:SHOWN])
+            + f". The board is {_size(outline.bounds)}, the whole file "
+            f"{_size(every)}. "
+            + ("The fab reads a second board in the order and stops it or "
+               "charges for two, and no check here looks at it. Give it a "
+               "file of its own, or move a drawing to another layer" if error
+               else "It overlaps the outline or shares a side with it, so the "
+               "fab can't tell where to cut. Draw one closed outline, or add "
+               "a V-score note if the board is to be snapped apart there"),
+            SOURCE, kind="dfm_second_outline", count=len(more)))
+
+    tol = lim["rout_tolerance_mm"]
+    wide = [(w, ls) for ls, w in lines if w / 2 > tol + TOL_MM]
+    if wide:
+        w, ls = max(wide, key=lambda t: (t[0], t[1].length))
+        at = ls.interpolate(0.5, normalized=True)
+        b = outline.bounds
+        vios.append(checklib.violation(
+            CHECK, "warning", (at.x, at.y), "Edge.Cuts", None, [],
+            f"the outline is drawn with a line {w:g} mm wide, so the board's "
+            f"size is unclear: {_size(b)} along the middle of the line, "
+            f"{_size(b, w)} over its outer side, {_size(b, -w)} over its inner "
+            f"side. {fab} cuts along the middle and is off by up to {tol:g} "
+            "mm. Draw Edge.Cuts with a line of 0.1 to 0.2 mm", SOURCE,
+            kind="dfm_outline_width", width_mm=checklib.rnd(w),
+            max_mm=checklib.rnd(2 * tol), count=len(wide)))
+
+
 def check(bg, outline, holes, lim: dict | None, pcb=None,
-          fab: str = "JLC", notes: str | None = None) -> tuple[list, dict]:
+          fab: str = "JLC", notes: str | None = None, pieces=(),
+          lines=()) -> tuple[list, dict]:
     """(violations, facts). `outline` is the outline Gerber's polygon, `holes`
-    the drill files' round holes, `lim` the fab's `board_shape` limits."""
+    the drill files' round holes, `lim` the fab's `board_shape` limits,
+    `pieces` every closed shape of the outline Gerber and `lines` its
+    [(line, width)]."""
     vios: list = []
     if not lim:
         return vios, {}
@@ -255,6 +399,9 @@ def check(bg, outline, holes, lim: dict | None, pcb=None,
     bites = [Point(h.x, h.y).buffer(h.diameter / 2) for h in holes
              if h.diameter <= MAX_BITE_MM and not h.plated]
     bites += [v for v in map(Polygon, outline.interiors) if _bite(v)]
+
+    _check_outline_itself(outline, pieces, lines, lim, fab, bites,
+                          bool(_SCORE.search(text)), vios)
 
     lo, hard = lim["min_slot_to_edge_mm"], lim["abs_min_slot_to_edge_mm"]
     for d, at, what in thin_strips(outline, lo):

@@ -60,3 +60,39 @@ mutants:
       kind: dfm_counterbore
       ref: H1
     notes: scored in tests/test_dfm_board_shape.py, as dfm_check runs outside the verify suite
+  board-finger:
+    board: blinky2
+    script: mutations/board_finger.py
+    check: dfm_check
+    defect: >-
+      FAB fault: two notches in the left edge leave a finger of board 1.2 mm
+      wide and 3 mm long, which snaps off
+      (KiCad's DRC passes it)
+    expect:
+      kind: dfm_narrow_board
+      pos: [101.3, 117.0]
+    notes: scored in tests/test_dfm_board_shape.py, as dfm_check runs outside the verify suite
+  second-board-outline:
+    board: blinky2
+    script: mutations/second_board_outline.py
+    check: dfm_check
+    defect: >-
+      FAB fault: the outline of a second board lies under the first in the same
+      file, so the fab stops the order or charges for two
+      (KiCad's DRC passes it)
+    expect:
+      kind: dfm_second_outline
+      pos: [114.0, 151.0]
+    notes: scored in tests/test_dfm_board_shape.py, as dfm_check runs outside the verify suite
+  outline-line-too-wide:
+    board: blinky2
+    script: mutations/outline_line_too_wide.py
+    check: dfm_check
+    defect: >-
+      FAB fault: the outline is drawn with a line 1 mm wide, so the board's size
+      can be read as 51 x 41 or 49 x 39 mm
+      (KiCad's DRC passes it)
+    expect:
+      kind: dfm_outline_width
+      pos: [125.0, 100.0]
+    notes: scored in tests/test_dfm_board_shape.py, as dfm_check runs outside the verify suite

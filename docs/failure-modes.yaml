@@ -3040,7 +3040,7 @@ modes:
     rule: dfm_thin_strip
     level: L2
   target_level: L2
-  gap: a thin tongue of the outline itself isn't measured; 0.7 mm is ours
+  gap: a strip of 0.7 to 2 mm beside a cutout is quiet; 0.7 mm is ours
   hit_on: []
   sources:
   - tests/golden/mutations/slot_by_the_edge.py
@@ -3289,6 +3289,55 @@ modes:
   hit_on: []
   sources:
   - tests/golden/mutations/mask_webs_left_out.py
+- id: FAB-49
+  category: FAB
+  mode: A finger or neck of board too narrow to last
+  shows: it snaps off in milling, in packing or when the board goes in its case
+  catch: a disc of the fab's least width rolled round inside the outline
+  coverage:
+    script: dfm_check
+    rule: dfm_narrow_board
+    level: L2
+  target_level: L2
+  gap: one limit for every board size; JLC asks for more on very large ones
+  hit_on: []
+  sources:
+  - tests/golden/mutations/board_finger.py
+  - https://jlcpcb.com/help/article/prevent-breakage-in-narrow-board-areas
+- id: FAB-50
+  category: FAB
+  mode: A second board's outline left in the file
+  shows: JLC charges for a second design, and a fab that takes one per order
+    (Sierra Circuits) stops it
+  catch: every closed shape of the outline file that isn't inside the largest
+  coverage:
+    script: dfm_check
+    rule: dfm_second_outline
+    level: L2
+  target_level: L2
+  gap: lines that don't close are KiCad's DRC's; a V-score note quiets shapes
+    that share a side
+  hit_on: []
+  sources:
+  - https://jlcpcb.com/help/article/different-design-in-your-pcb-files
+  - https://www.protoexpress.com/faq/no-touch-pcbs/
+  - tests/golden/mutations/second_board_outline.py
+- id: FAB-51
+  category: FAB
+  mode: The outline drawn with a line too wide to read a size from
+  shows: the board comes out half a line too large or too small for its case
+  catch: the width of each line in the outline file against twice the fab's
+    milling tolerance
+  coverage:
+    script: dfm_check
+    rule: dfm_outline_width
+    level: L2
+  target_level: L2
+  gap: a line under 0.05 mm isn't called
+  hit_on: []
+  sources:
+  - tests/golden/mutations/outline_line_too_wide.py
+  - https://jlcpcb.com/blog/pcb-board-outline
 - id: DFA-01
   category: DFA
   mode: Polarized part rotated or marker on wrong pad
