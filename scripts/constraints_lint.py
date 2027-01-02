@@ -362,6 +362,11 @@ ENTRIES = {"tabs", "leads"}                   # cablelib: where a cable enters
 MICROSTRIP = {"h_mm": "num", "h": "num", "er": "num", "epsilon_r": "num"}
 
 NESTED: dict[str, tuple[str, dict]] = {
+    # sim_inrush: what is really plugged into one input
+    "plug_supplies": ("list", {
+        "required": {"net": "str", "why": "str"},
+        "optional": {"source_v": "num", "cable_r_ohm": "num_or_list",
+                     "cable_l_uh": "num_or_list"}}),
     "microstrip": ("object", {"required": {}, "optional": MICROSTRIP}),
     "overrides": ("list", OVERRIDE),
     # check_current: refused without a source, or with rms above the peak
@@ -428,7 +433,8 @@ TOP_OBJECTS: dict[str, dict] = {
     # the 2-pin connectors on a USB socket's net that are inputs
     "hotplug": {"required": {}, "optional": {"cable_r_ohm": "num_or_list",
                                              "cable_l_uh": "num_or_list",
-                                             "inputs": "str_list"}},
+                                             "inputs": "str_list",
+                                             "supplies": "plug_supplies"}},
     # teardroplib DEFAULTS: every key it takes, and no other
     "teardrops": {"required": {}, "optional": {
         "enabled": "bool", "required": "opt_bool", "vias": "bool",

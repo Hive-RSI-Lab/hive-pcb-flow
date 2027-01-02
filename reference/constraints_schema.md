@@ -1143,8 +1143,17 @@ Consumers per key (script -> phase):
   // "inputs" (check_ratings too): the 2-pin connectors on a USB socket's
   // VBUS net that a supply is plugged into. Without it such a connector is
   // the board's output, unless it is a jack or a battery.
+  // "supplies": what is really plugged into one input, for the plug-in runs
+  // alone. Give source_v when the net's "voltages" row is the peak it rings or
+  // clamps to (a 36 V bench supply on a net held to 51 V); else that peak is
+  // the supply, and it rings once more on top. cable_r_ohm and cable_l_uh are
+  // that input's own lead (a battery's 10 cm). "why" must say where the value
+  // comes from; a net nothing is plugged into stops the check.
   "hotplug": {"cable_r_ohm": [0.03, 0.1], "cable_l_uh": [0.5, 1, 2],
-              "inputs": ["J2"]},
+              "inputs": ["J2"],
+              "supplies": [{"net": "+40V", "source_v": 36, "cable_r_ohm": 0.1,
+                            "cable_l_uh": [0.5, 1],
+                            "why": "requirements 11: bench supply, 36 V max"}]},
   // check_creepage: working voltages per net, read after "voltages", so an
   // entry here wins; an entry with no voltage is skipped.
   "nets": [{"net": "+12V", "voltage": 12}],
