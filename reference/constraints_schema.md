@@ -1140,9 +1140,10 @@ Consumers per key (script -> phase):
   // sim_inrush: the supply lead a source is plugged in through, each a number
   // or a list (default 0.08 ohm; 0.5, 1 and 2 uH). It runs every inductance
   // at the lowest resistance given, which rings and surges the most.
-  // "inputs" (check_ratings too): the 2-pin connectors on a USB socket's
-  // VBUS net that a supply is plugged into. Without it such a connector is
-  // the board's output, unless it is a jack or a battery.
+  // "inputs" (check_ratings too): the connectors on a USB socket's VBUS net
+  // that a supply is plugged into, and those with signals beside their rail
+  // on a net another input feeds. Without it such a connector is the board's
+  // output, unless it is a jack or a battery.
   // "supplies": what is really plugged into one input, for the plug-in runs
   // alone. Give source_v when the net's "voltages" row is the peak it rings or
   // clamps to (a 36 V bench supply on a net held to 51 V); else that peak is

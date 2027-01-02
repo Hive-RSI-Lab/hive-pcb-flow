@@ -84,10 +84,13 @@ Findings (kind; severity):
 
 Hot-plug entries: the entry above, and every connector whose pads sit on
 one ground and one positive rail (check_ratings.input_connectors), at the
-rail's constraints voltages[].max (else its voltage). A rail one of the
-board's own regulators makes is an output, not an entry, and so is a 2-pin
-connector on the net a USB socket feeds, unless it is a jack or battery or
-constraints hotplug.inputs names it (lib/usb_entry.py). A net only USB-C
+rail's constraints voltages[].max (else its voltage). So is a connector that
+brings one rail beside signals (V+, data, ground), plugged in the right way
+round alone; one that carries several supplies is in `inputs_skipped`. A rail
+one of the board's own regulators makes is an output, not an entry, and so is
+a connector on the net a USB socket feeds or, beside a signal, on one another
+input feeds, unless it is a jack or battery or constraints hotplug.inputs
+names it (lib/usb_entry.py). A net only USB-C
 sockets feed is plugged in at 5 V, also with --contract-v: a charger raises
 VBUS to the contract after the plug-in, on a ramp the scenarios above run.
 The entry path is
@@ -669,7 +672,8 @@ def contact_nets(board: dict, model: dict, rails: dict, ref: str
 
 
 def with_fuses(board: dict, model: dict, rails: dict | None = None) -> dict:
-    """The model with each 2-pin fuse, hand switch and jumper closed
+    """The model with each fuse (a holder may have several pins a side), hand
+    switch and jumper closed
     (sim_board leaves them open): a plug-in's surge is over long before a
     fuse or PTC opens, and a supply can be plugged in with the switch on -
     or be live when the switch goes on, the same edge. `contacts` lists the
@@ -677,7 +681,7 @@ def with_fuses(board: dict, model: dict, rails: dict | None = None) -> dict:
     fuses, contacts, left = [], {}, {}
     for ref, c in board["comps"].items():
         nets = sorted({p["net"] for p in c["pins"].values()})
-        fuse = c["kind"] == "F" and len(c["pins"]) == 2 and len(nets) == 2
+        fuse = c["kind"] == "F" and len(nets) == 2
         if not fuse:
             on = {p["net"] for p in c["pins"].values()}
             nets, why = contact_nets(board, model, rails or {}, ref)
@@ -768,22 +772,98 @@ def board_items(board: dict) -> list[dict]:
                                  key=lambda kv: sim_board._natural(kv[0]))]
 
 
+def _fed_from(model: dict, net: str) -> set[str]:
+    """Every net a supply on `net` can reach, a FET an IC drives included: a
+    connector behind a load switch is an output."""
+    group = _clusters(model, SOURCE_SIDE_OHMS)
+    seen, grew = {n for n in group if group[n] == group[net]}, True
+    while grew:
+        grew = False
+        for e in model["elems"]:
+            if e["kind"] == "D" and e.get("type") != "tvs":
+                hop = [(e["a"], e["k"])]
+            elif e["kind"] == "Q" and e["type"] in ("pmos", "nmos"):
+                hop = [(e["roles"]["D"], e["roles"]["S"]),
+                       (e["roles"]["S"], e["roles"]["D"])]
+            else:
+                continue
+            for x, y in hop:
+                if x in seen and y not in seen and \
+                        y not in model["grounds"]:
+                    seen |= {n for n in group if group[n] == group[y]}
+                    grew = True
+    return seen
+
+
+def mixed_inputs(board: dict, model: dict, rails: dict,
+                 found: dict[str, list[str]], usb: dict[str, list[dict]],
+                 declared: set[str]) -> tuple[list[tuple], list[dict]]:
+    """(inputs [(connector, rail)], skipped) of the connectors that bring
+    power beside a signal (V+, data, ground). found: {net: connectors} of the
+    2-net inputs, usb: the nets USB sockets feed. One that carries several
+    rails is only listed: which is the supply is not in the netlist."""
+    import check_ratings
+    feeds = set(found) | set(usb)
+    group = _clusters(model, SOURCE_SIDE_OHMS)
+    out, skipped = [], []
+    for conn in board_items(board):
+        ref, nets = conn["ref"], set(conn["pads"].values())
+        if not check_ratings.INPUT_CONN_RE.match(ref) or len(nets) < 3 \
+                or not nets & model["grounds"] \
+                or any(f.startswith("VBUS") for p in conn["fns"].values()
+                       for f in p):
+            continue
+        # a rail this board makes, or another input feeds, goes out here
+        live: dict[str, str | None] = {}
+        for n in sorted(nets - model["grounds"]):
+            if (rails.get(n) or (0,))[0] <= 0:
+                continue
+            whys = [made_here(board, model, rails, m)
+                    for m in sorted(group) if group[m] == group[n]]
+            if not usb_entry.is_supply(conn, declared):
+                whys.append(usb_entry.output_of(conn, n, usb, declared))
+                if n in found:
+                    whys.append(f"{', '.join(found[n])} feeds it")
+                whys += [f"{f} feeds it" for f in sorted(feeds - {n})
+                         if f in group and n in _fed_from(model, f)]
+            live[n] = next(filter(None, whys), None)
+        ins = sorted(n for n, why in live.items() if why is None)
+        if len(ins) == 1:
+            out.append((conn, ins[0]))
+        elif ins:
+            skipped.append({"connector": ref, "rail": ", ".join(ins), "why":
+                            f"it carries {len(ins)} supplies and the netlist "
+                            "does not say which is plugged in first"})
+        skipped += [{"connector": ref, "rail": n, "why": f"an output: {w}"}
+                    for n, w in sorted(live.items()) if w]
+    return out, skipped
+
+
 def plug_inputs(board: dict, model: dict, rails: dict, cons: dict | None
                 ) -> tuple[list[dict], list[dict]]:
-    """The 2-net power inputs: (plugs [{entry, connectors, v, reversible}],
+    """The power inputs: (plugs [{entry, connectors, v, reversible}],
     skipped [{connector, rail, why}]). A connector with a VBUS pin is keyed
-    and never reversed; a net only a USB-C socket feeds is plugged at 5 V."""
+    and never reversed, nor is one that carries a signal too (mixed_inputs);
+    a net only a USB-C socket feeds is plugged at 5 V."""
     import check_ratings
     vmax = {e.get("net"): e.get("max") for e in
             (cons or {}).get("voltages") or [] if e.get("max") is not None}
     items = board_items(board)
-    usb_entry.declared_inputs(cons, board["comps"])
+    declared = usb_entry.declared_inputs(cons, board["comps"])
     volts = {n: v for n, (v, _s) in rails.items()}
     plugs: dict[str, dict] = {}
     skipped: list[dict] = []
     outputs: list[dict] = []
-    for conn, net in check_ratings.input_connectors(items, volts, cons,
-                                                    outputs):
+    found = check_ratings.input_connectors(items, volts, cons, outputs)
+    feeds: dict[str, list[str]] = {}
+    for c, n in found:
+        if not made_here(board, model, rails, n):
+            feeds.setdefault(n, []).append(c["ref"])
+    mixed, out_there = mixed_inputs(
+        board, model, rails, feeds,
+        usb_entry.sockets(items, volts, check_ratings.is_ground), declared)
+    keyed = {c["ref"] for c, _n in mixed}
+    for conn, net in found + mixed:
         ref = conn["ref"]
         why = made_here(board, model, rails, net)
         if why:
@@ -794,12 +874,13 @@ def plug_inputs(board: dict, model: dict, rails: dict, cons: dict | None
             "entry": net, "connectors": [], "reversible": False,
             "v": max(rails[net][0], float(vmax.get(net) or 0.0))})
         p["connectors"].append(ref)
-        p["reversible"] |= not any(
+        p["reversible"] |= ref not in keyed and not any(
             f.startswith("VBUS") for q in board["comps"][ref]["pins"].values()
             for f in q["fn"])
     for p in plugs.values():
         p["v"] = at_attach(board, rails, p["entry"], p["v"], p["connectors"])
     skipped += [dict(o, why=f"an output: {o['why']}") for o in outputs]
+    skipped += out_there
     return list(plugs.values()), skipped
 
 
@@ -1779,7 +1860,7 @@ def run(a) -> dict:
                                inputs_skipped=skipped,
                                nothing_to_judge="; ".join(left),
                                note="no load switch with bulk, no "
-                                    "connector VBUS entry and no 2-net "
+                                    "connector VBUS entry and no "
                                     "power input found")
     pd = (cons or {}).get("pd_source") or {}
     vc = a.contract_v or pd.get("contract_v") or \
