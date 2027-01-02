@@ -1589,6 +1589,97 @@ def test_an_entry_is_plugged_at_its_own_voltage(tmp_path):
     assert volts["VBUS"] == 5.0
 
 
+# a 1-cell pack whose minus reaches ground through an N-FET the pack turns on
+GUARDED = [
+    ("J2", "JST PH", "JST_PH_B2B", {"1": ("VBAT", ""), "2": ("/CELL_N", "")}),
+    ("Q2", "AO3400A", "SOT-23", {"1": ("/G", "G"), "2": ("GND", "S"),
+                                 "3": ("/CELL_N", "D")}),
+    ("R1", "100", "R_0402", {"1": ("VBAT", ""), "2": ("/G", "")}),
+    ("C1", "10uF 25V X5R", "C_0805_2012Metric", {"1": ("VBAT", ""),
+                                                 "2": ("GND", "")})]
+
+
+def test_a_battery_behind_a_guard_in_its_ground_lead_is_plugged_in(tmp_path):
+    """PCB-0020-B's battery connector has no ground pad, so it was never
+    plugged in and its ring never seen."""
+    if env.find_ngspice_dll() is None:
+        pytest.skip("no ngspice shared library")
+    plugs, _ = _plugs(tmp_path, GUARDED, volts={"VBAT": 4.2})
+    assert plugs == {"J2": (4.2, True)}
+    out = tmp_path / "r.json"
+    subprocess.run([sys.executable, str(SCRIPTS / "sim_inrush.py"), "--net",
+                    str(tmp_path / "b.net"), "--rail", "VBAT=4.2", "--out",
+                    str(out)], capture_output=True, text=True, timeout=900)
+    rep = json.loads(out.read_text(encoding="utf-8"))["hotplug"]
+    fwd, back = rep["runs"], rep["reversed"]
+    # the guard lets the pack in, and keeps a reversed one off the board
+    assert fwd and all(r["peak_v"]["VBAT"] > 4.1 for r in fwd), fwd
+    assert back and all(abs(r["peak_v"]["VBAT"]) < 0.5 for r in back), back
+
+
+@pytest.mark.parametrize("gate", ["/EN", "+3V3"])
+def test_a_load_a_low_side_fet_switches_is_not_plugged_in(tmp_path, gate):
+    """The same FET with a chip's pin or another rail on its gate: the
+    connector is a lamp's or a motor's, and gives volts out."""
+    board = [GUARDED[0], ("Q2", "AO3400A", "SOT-23", {
+        "1": (gate, "G"), "2": ("GND", "S"), "3": ("/CELL_N", "D")}),
+        GUARDED[3]]
+    plugs, _ = _plugs(tmp_path, board, volts={"VBAT": 4.2, "+3V3": 3.3})
+    assert "J2" not in plugs
+
+
+# USB feeds the 5 V rail through a diode; the load switch hangs on a jack
+TWO_INPUTS = [
+    USB_C_J1,
+    ("J2", "DC jack", "BarrelJack", {"1": ("VIN", ""), "2": ("GND", "")}),
+    ("C4", "100uF 50V", "CP_Elec_8x10", {"1": ("VIN", ""), "2": ("GND", "")}),
+    ("C1", "10uF 25V X5R", "C_0805_2012Metric", {"1": ("VBUS", ""),
+                                                 "2": ("GND", "")}),
+    ("D1", "SS34", "D_SMA", {"1": ("+5V", "K"), "2": ("VBUS", "A")}),
+    ("C2", "10uF 25V X5R", "C_0805_2012Metric", {"1": ("+5V", ""),
+                                                 "2": ("GND", "")}),
+    ("Q1", "AO4407A", "SOIC-8", {"1": ("VIN", "S"), "4": ("/G", "G"),
+                                 "5": ("VOUT", "D")}),
+    ("R1", "100k", "R_0603", {"1": ("VIN", ""), "2": ("/G", "")}),
+    ("C3", "22uF 50V X5R", "C_1210_3225Metric", {"1": ("VOUT", ""),
+                                                 "2": ("GND", "")})]
+
+
+def test_a_rail_only_the_entry_feeds_is_not_held_up(tmp_path):
+    """PCB-0022-A: the 5 V rail was an ideal source behind the USB diode while
+    the USB pin stepped to the jack's 26 V, and read as 17.8 A out of a 3 A
+    charger. PCB-0020-A: held up with no USB, it fed the battery."""
+    if env.find_ngspice_dll() is None:
+        pytest.skip("no ngspice shared library")
+    out = tmp_path / "r.json"
+    net = write_net(tmp_path / "b.net", TWO_INPUTS)
+    subprocess.run([sys.executable, str(SCRIPTS / "sim_inrush.py"), "--net",
+                    str(net), "--entry", "VBUS", *(x for r in (
+                        "VBUS=5", "+5V=5", "VIN=26", "VOUT=26")
+                        for x in ("--rail", r)), "--out", str(out)],
+                   capture_output=True, text=True, timeout=900)
+    rep = json.loads(out.read_text(encoding="utf-8"))
+    assert rep["contract"]["v"] == 5.0, rep
+    assert not [v for v in rep["violations"] if "contract" in v["msg"]]
+
+
+def test_what_the_entry_feeds(tmp_path):
+    import sim_board
+    rails = {n: (v, "test") for n, v in
+             {"VBUS": 5.0, "+5V": 5.0, "VIN": 26.0, "VOUT": 26.0}.items()}
+
+    def fed(*more):
+        b = sim_board.load_board(write_net(
+            tmp_path / "b.net", [*TWO_INPUTS, *more]))
+        model = sim_board.build_model(b, {}, rails)
+        return sim_inrush.fed_by_entry(b, model, rails, "VBUS",
+                                       [{"ref": "Q1"}], {"VBUS", "VIN"})
+    assert fed() == {"+5V"}
+    # the jack feeds it too: it can be up with no USB
+    assert fed(("D2", "SS34", "D_SMA", {"1": ("+5V", "K"),
+                                        "2": ("VIN", "A")})) == set()
+
+
 @pytest.mark.parametrize("argv", [(), ("--contract-v", "20")])
 def test_a_usb_c_socket_is_plugged_in_at_5_v(tmp_path, argv):
     """A charger gives a USB-C socket 5 V at the plug-in and raises it to the

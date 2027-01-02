@@ -16,7 +16,8 @@ round). The entry: the net on a connector's VBUS pin, else the first
 switch's input; the nets it reaches through resistors of 100 ohm or less
 and inductors are the source side and are not held by ideal sources.
 Every other rail is an ideal source from t = 0 (the board's logic rails up
-before anything else - the worst case for a switch's gate), except in the
+before anything else - the worst case for a switch's gate), except a rail
+only the entry can feed, which rises and falls with it, and except in the
 plug-in run: nothing powers the board before the plug does, so no rail is
 held there, and a FET only a chip drives is held off (hotplug.gates_off).
 IC I/O nets
@@ -103,8 +104,10 @@ nets or between two rails of different volts (`known_unknowns`). A
 connector that feeds a rail or an IC's supply from a net with no known
 voltage is not plugged in: it is in `inputs_skipped` and `not_judged`, or,
 with nothing else to run, `nothing_to_judge`. FET ratings: the part's extraction, else hwde's own; BVdss else
-fet_power.yaml's vds_max. Not covered: a reverse-protection FET in the
-ground lead (the connector then has no ground pad and is not found).
+fet_power.yaml's vds_max. A reverse-protection N-FET in the ground lead is
+followed where the input itself turns it on: the source's minus then goes to
+the connector's own return net. A return that a chip or a button switches is
+an output's, and that connector is not plugged in.
 
 Facts: per scenario the peak source current, time above contract, and per
 switch peak power, energy, Tj peak, output peak/final, Vgs peak, the
@@ -374,14 +377,15 @@ def tvs_card(e: dict, board: dict, parts: dict) -> str | None:
 
 def build(board, parts, rails, model, switches, entry, vc, table, loads,
           free: set[str] = frozenset(), meter: set[str] = frozenset(),
-          swing: bool = False, dead: bool = False):
+          swing: bool = False, dead: bool = False, va: float | None = None):
     """Everything but the scenario: element lines, models, which rails get
     ideal sources, the io/open-drain nets, and the per-net DC the caps are
     derated at. `free` nets get no ideal source either; `meter` names FETs
     to give a drain ammeter besides the switches. `swing`: a ceramic on a net
     no ideal source holds follows its DC-bias curve as the net moves, not
     its value at the net's DC. `dead`: nothing powers the board yet, so a
-    FET whose gate only a chip drives is off (idle_gates)."""
+    FET whose gate only a chip drives is off (idle_gates). `va`: the entry's
+    own voltage, where the switches hang on another input's `vc`."""
     node = model["node"]
     src_side = _clusters(model, SOURCE_SIDE_OHMS)
     down = _clusters(model, DOWNSTREAM_OHMS)
@@ -392,7 +396,8 @@ def build(board, parts, rails, model, switches, entry, vc, table, loads,
             and node.get(n) != "0"}
     volts = {n: 0.0 for n in model["grounds"]}
     volts.update({n: v for n, v in held.items()})
-    volts.update({n: vc for n in side | outs | free})
+    volts.update({n: vc for n in outs})
+    volts.update({n: vc if va is None else va for n in side | free})
     sw = {s["ref"] for s in switches} | set(meter)
     lines, models, unknowns, cards = [], [], [], {}
     for e in model["elems"]:
@@ -911,11 +916,67 @@ def plug_inputs(board: dict, model: dict, rails: dict, cons: dict | None
         p["reversible"] |= ref not in keyed and not any(
             f.startswith("VBUS") for q in board["comps"][ref]["pins"].values()
             for f in q["fn"])
+    for ref, net, ret, fets in switched_returns(board, model, rails):
+        if net not in plugs:
+            plugs[net] = {"entry": net, "connectors": [ref],
+                          "reversible": True, "return": ret, "guards": fets,
+                          "v": max(rails[net][0], float(vmax.get(net) or 0.0))}
     for p in plugs.values():
         p["v"] = at_attach(board, rails, p["entry"], p["v"], p["connectors"])
     skipped += [dict(o, why=f"an output: {o['why']}") for o in outputs]
     skipped += out_there
     return list(plugs.values()), skipped
+
+
+def switched_returns(board: dict, model: dict, rails: dict
+                     ) -> list[tuple[str, str, str, list[dict]]]:
+    """(connector, rail, return net, FETs) of each 2-net power input whose
+    return reaches ground only through FETs the input itself turns on: a
+    battery behind a guard against a reversed one. A FET an IC or a button
+    drives switches a load, and its connector is an output."""
+    import check_ratings
+    group = _clusters(model, SOURCE_SIDE_OHMS)
+    ics = {group[p["net"]] for c in board["comps"].values()
+           if c["kind"] in ("U", "IC") for p in c["pins"].values()
+           if p["net"] in group}
+    out = []
+    for conn in board_items(board):
+        nets = set(conn["pads"].values())
+        if not check_ratings.INPUT_CONN_RE.match(conn["ref"]) \
+                or len(nets) != 2 or not nets <= set(group) \
+                or nets & model["grounds"]:
+            continue
+        # either net may have a row in "voltages": the return's is what it
+        # stands off with the battery in backwards
+        for ret in sorted(nets):
+            net = next(iter(nets - {ret}))
+            fets = [e for e in model["elems"]
+                    if e["kind"] == "Q" and e["type"] == "nmos"
+                    and any(e["roles"][x] in model["grounds"]
+                            and group[e["roles"][y]] == group[ret]
+                            for x, y in ("DS", "SD"))
+                    and group[e["roles"]["G"]] == group[net]]
+            if fets and group[ret] not in ics and \
+                    (rails.get(net) or (0,))[0] > 0 and \
+                    not made_here(board, model, rails, net):
+                out.append((conn["ref"], net, ret, fets))
+    return out
+
+
+def fed_by_entry(board: dict, model: dict, rails: dict, entry: str,
+                 switches: list[dict], others: set[str]) -> set[str]:
+    """The rails that are up only while the entry is: a series diode from it
+    feeds them, no part of the board makes them and no other input (`others`)
+    reaches them but through a judged switch. Held at their voltage with the
+    entry at 0 V they would feed the switch from nowhere."""
+    judged = {s["ref"] for s in switches}
+    past = dict(model, elems=[e for e in model["elems"]
+                              if e["ref"] not in judged])
+    mine, theirs = _fed_from(past, entry), set()
+    for net in others - {entry}:
+        theirs |= _fed_from(past, net)
+    return {n for n in rails if n in mine - theirs - {entry}
+            and not made_here(board, model, rails, n)}
 
 
 def unknown_inputs(board: dict, model: dict, rails: dict
@@ -1031,9 +1092,10 @@ def state_supplies(plugs: list[dict], cons: dict | None) -> list[dict]:
 
 
 def hotplug_src(node: str, vc: float, ind: float,
-                ohms: float = HOTPLUG_R) -> list[str]:
+                ohms: float = HOTPLUG_R, back: str = "0") -> list[str]:
+    """`back`: the node the source's return is plugged into."""
     t1 = HOTPLUG_T0 + HOTPLUG_RISE
-    return [f"VHP hp_src 0 PWL(0 0 {HOTPLUG_T0:g} 0 {t1:g} {vc:.6g})",
+    return [f"VHP hp_src {back} PWL(0 0 {HOTPLUG_T0:g} 0 {t1:g} {vc:.6g})",
             f"RHP hp_src hp_r {ohms:g}",
             f"LHP hp_r {node} {ind:g}"]
 
@@ -1195,7 +1257,8 @@ def _plug_job(model, b, entry, vc, ohms, ind, nets, fets, name, tstop,
     want += ["vhp#branch", *vecs] + [f"vsw_{e['ref']}#branch" for e in fets]
     tran = f".save {' '.join(want)}\n{tran}"
     text = deck(model, b, entry, dict(sc, name=name),
-                src=hotplug_src(node[entry], vc, ind, ohms), tran=tran)
+                src=hotplug_src(node[entry], vc, ind, ohms, b.get("back", "0")),
+                tran=tran)
 
     def read(plot: dict) -> dict:
         end = plot["time"][-1]
@@ -1465,6 +1528,12 @@ def plug_in(plug, a, ctx, vios, unknowns) -> dict:
         "board", "parts", "model", "table"))
     entry, vc = plug["entry"], plug["v"]
     nets, fets, undriven = plug_path(board, model, entry)
+    back = "0"
+    if plug.get("return"):     # the source's minus lead is not on ground
+        group = _clusters(model, SOURCE_SIDE_OHMS)
+        back = model["node"][plug["return"]]
+        nets |= {n for n in group if group[n] == group[plug["return"]]}
+        fets = fets + plug["guards"]
     one = len(ctx["plugs"]) == 1
     tag = "" if one else "_" + re.sub(r"\W+", "", entry)
     common = {"ohms": plug["cable"][0], "inds": plug["cable"][1],
@@ -1477,7 +1546,7 @@ def plug_in(plug, a, ctx, vios, unknowns) -> dict:
         # (+3V3 held through a regulator's diode hid 1.8 V on PCB-0022-A)
         b = build(board, parts, {}, model, ctx["switches"], entry, vc,
                   table, ctx["loads"], free=nets, meter=meter,
-                  swing=True, dead=True)
+                  swing=True, dead=True) | {"back": back}
         setups.append((model, b, nets))
         return b, hotplug(model, b, entry, v, ctx["dll"], a.timeout,
                           prefix=prefix + tag, **common)
@@ -1929,6 +1998,7 @@ def run(a) -> dict:
         if not any(s["in"] in path or side[s["in"]] == side[entry]
                    for s in switches):
             vp = rails[entry][0]
+    va = vp                       # ... and in the switches' runs
     same = next((p for p in plugs if p["entry"] == entry), None)
     vp = at_attach(board, rails, entry, vp,
                    same["connectors"] if same else ())
@@ -1998,9 +2068,13 @@ def run(a) -> dict:
             "--rail): the switches are not simulated, hot-plug only",
             not_judged=left, known_unknowns=hp_unknowns,
             **({"thin": thin} if thin else {}))
-    b = build(board, parts, rails, model, switches, entry, vc, table, loads)
+    others = {p["entry"] for p in inputs or
+              plug_inputs(board, plug_model, rails, cons)[0]}
+    idle = fed_by_entry(board, model, rails, entry, switches, others)
+    b = build(board, parts, rails, model, switches, entry, vc, table, loads,
+              free=idle, va=va)
     slews = tuple(float(x) for x in a.slews.split(","))
-    scs = pdsource.scenarios(vc, slews, a.window_ms * 1e-3)
+    scs = pdsource.scenarios(va, slews, a.window_ms * 1e-3)
     runs = [(sc, None) for sc in scs]
     fast = next((sc for sc in scs if sc["name"] == f"step_{max(slews):g}"),
                 None)
@@ -2054,7 +2128,7 @@ def run(a) -> dict:
         SCRIPT, inp["net"], vios,
         engine={"dll": str(dll), "ngspice_version": version},
         entry=entry, source_side=sorted(b["side"]), hotplug=hp_facts,
-        contract={"v": vc, "a": ia, "source": "--contract" if a.contract_v
+        contract={"v": va, "a": ia, "source": "--contract" if a.contract_v
                   or a.contract_a else "constraints pd_source" if pd else
                   "entry rail voltage, 3 A default"},
         source_side_c_eff_f=rnd(side_c, 9),
