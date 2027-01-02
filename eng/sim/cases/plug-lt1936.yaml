@@ -22,6 +22,8 @@ notes:
     Fig 8b (22 uF electrolytic) is left out: its ESR is not given.
   - >-
     Each measurement has two rows: the capacitor held at c, and (`_c_nom`) shrinking from its nominal value as the voltage rises. Both were predicted before the plots were opened.
+  - >-
+    The current rows were added on 2027-01-02, predicted before the current traces were read, with the circuit left as it was when the voltage was predicted, although the voltage rows have since shown where it is off.
 rows:
   - key: v_ceramic
     kind: v_plug
@@ -72,3 +74,19 @@ rows:
     read: "+-1.5, off the plot at 600 dpi, scaled to its own 24 V"
     cause: >-
       The inductance is a guess: with the 2 uH that the ring in Fig 8a says, both ways of counting the capacitor give about 26.8 V.
+  - key: i_ceramic
+    kind: i_plug
+    with: {c_nom: 4.7e-6}
+    metric: i_peak_a
+    meas: null
+    read: null
+    defn: >-
+      Fig 8a, 4.7 uF alone: the first and highest peak of the input current, A
+  - key: i_series_r
+    kind: i_plug
+    with: {r: 1.008, c_nom: 4.7e-6}
+    metric: i_peak_a
+    meas: null
+    read: null
+    defn: >-
+      Fig 8c, 0.7 ohm in series with the input: the highest input current, A

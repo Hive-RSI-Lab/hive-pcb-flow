@@ -14,6 +14,11 @@
 # The margins were set after the plots were read, so "0 beyond" partly says
 # that the margin was drawn round these boards. A kind that goes over 1 in 10
 # gets a larger margin or `rely: false`; never drop a case to get it back.
+#
+# Written on 2027-01-02, before their plots were read, for plug-in current,
+# surge current and the gap between rails: the margin is the smallest multiple
+# of 0.05 with at most 1 in 10 blind numbers beyond it. A kind that needs more
+# than 0.6, or has fewer than 5 measured values, gets `rely: false`.
 buck_step:
   what: "buck load step, with the board's own `rc`, `cc` and `gm`"
   worse: high

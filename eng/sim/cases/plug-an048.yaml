@@ -20,6 +20,8 @@ notes:
     c is the note's own 9 uF at 12 V for two GRM31CR61E106KA12, 10 uF 25 V X5R in 1206.
   - >-
     Each measurement has two rows: the capacitor held at c, and (`_c_nom`) shrinking from its nominal value as the voltage rises. Both were predicted before the plots were opened.
+  - >-
+    The current rows were added on 2027-01-02, predicted before the current traces were read, with the circuit left as it was when the voltage was predicted, although the voltage rows have since shown where it is off. Fig 20: cables of 0.75 m. Each wire's own inductance is 0.15 uH (ln(4 x 0.75 / d) - 0.75), the loop twice that times one less the coupling the note gives (0 for the two loose lab cables, 0.3 for the twin, 0.8 for the coax); the resistances are the note's. The capacitors of Fig 10 are assumed for Figs 20 and 22, and its leads for Fig 22.
 rows:
   - key: v_peak
     kind: v_plug
@@ -44,3 +46,43 @@ rows:
     read: "+-0.5, the scope's own Max"
     cause: >-
       Too little loss. The ring in the plot dies at a tenth of critical damping, 0.08 ohm at 1.5 uH; the note's 0.0125 ohm is a seventh of that. With 0.08 ohm the peak is 31.3 V.
+  - key: i_peak
+    kind: i_plug
+    with: {c_nom: 20e-6}
+    metric: i_peak_a
+    meas: null
+    read: null
+    defn: >-
+      Fig 11: the highest current into the capacitors, A
+  - key: i_lab_cable
+    kind: i_plug
+    with: {l: 1.96e-6, r: 0.0105, c_nom: 20e-6}
+    metric: i_peak_a
+    meas: null
+    read: null
+    defn: >-
+      Fig 20, 12 AWG lab cable: the highest current, A
+  - key: i_twin
+    kind: i_plug
+    with: {l: 1.52e-6, r: 0.0375, c_nom: 20e-6}
+    metric: i_peak_a
+    meas: null
+    read: null
+    defn: >-
+      Fig 20, 18 AWG twin cable: the highest current, A
+  - key: i_coax
+    kind: i_plug
+    with: {l: 0.434e-6, r: 0.0375, c_nom: 20e-6}
+    metric: i_peak_a
+    meas: null
+    read: null
+    defn: >-
+      Fig 20, 18 AWG coax cable: the highest current, A
+  - key: i_bulk
+    kind: i_plug
+    with: {c_nom: 20e-6, c_bulk: 100e-6, esr_bulk: 0.2}
+    metric: i_peak_a
+    meas: null
+    read: null
+    defn: >-
+      Fig 22, 100 uF electrolytic beside the ceramics: the highest current in the cable, A

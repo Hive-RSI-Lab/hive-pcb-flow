@@ -17,6 +17,8 @@ ripple:       {how: rel, max: 0.30, why: "same output capacitors as step_dv, sam
 t_start:      {how: rel, max: 0.25, why: "soft-start current sources are +-20 to 30 % parts"}
 t_gap:        {how: rel, max: 0.25, why: "a rail order is set with RC or timer parts of the same spread"}
 i_inrush:     {how: rel, max: 0.30, why: "fuses and supplies are picked with at least this in hand"}
+# i_plug was added on 2027-01-02, before any was predicted or read
+i_plug:       {how: rel, max: 0.30, why: "same fuses, switches and supplies as i_inrush, same 30 % in hand"}
 gain:         {how: abs, max: 0.3, unit: dB, why: "1 % resistors give under 0.2 dB"}
 corner:       {how: rel, max: 0.10, why: "5 % capacitors and 1 % resistors"}
 peaking:      {how: abs, max: 1.0, unit: dB, why: "1 dB is about 5 to 8 deg of phase margin"}
