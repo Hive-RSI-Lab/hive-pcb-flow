@@ -301,7 +301,9 @@ weighed like any other report:
   under `voltages`. A pin whose data sheet gives only an allowed range is held
   to its top, as a warning (`hotplug_over_allowed`). The source plugged in is
   the net's `voltages` value; where that is the peak the net rings or clamps
-  to, give the real supply in `hotplug.supplies`.
+  to, give the real supply in `hotplug.supplies`. The board is dead when the
+  plug goes in: no other rail is held, and the FETs in `hotplug.gates_off`,
+  which only a chip drives, are held off.
   When a plug-in rings a pin or capacitor over its limit, it tries the parts
   of `reference/dampers.yaml` across the entry (an electrolytic with its ESR,
   ceramics with a resistor, a TVS) and names the smallest that keeps every
