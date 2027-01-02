@@ -1316,6 +1316,14 @@ def test_a_name_that_leaves_the_page_says_which_page_and_which_way(tmp_path):
     assert "@page" not in "".join(out.values())
 
 
+def test_an_input_nobody_sends_to_gets_no_arrow():
+    """A controller whose pins are all drawn passive once got an input arrow on its own clock."""
+    ends = {"mcu": {"types": {"passive"}, "shapes": {"input"}}, "power": {"types": {"input", "passive"}, "shapes": {"passive"}}}
+    assert sd._way("mcu", ends) == "passive"
+    ends["power"]["shapes"] = {"output"}
+    assert sd._way("mcu", ends) == "input" and sd._way("power", ends) == "output"
+
+
 def test_page_numbers_move_or_stay_off_when_something_is_in_the_way(tmp_path):
     word = "    s.text((MORE, u['4'].y - 0.3), 'in the way')\n"
     top, plans = _family(tmp_path, word.replace("MORE", "u['4'].x + 4"))
@@ -1443,3 +1451,18 @@ def test_a_box_with_a_gates_supplies_and_a_spare_pin_is_right(tmp_path):
     s.ic('U9', (4, 14), left='1', top='5', bottom='3')
 """))
     assert not any("plain box" in m for m in plan.lint())
+
+
+def test_blocks_give_the_page_numbers_and_the_key(tmp_path):
+    top, plans = _family(tmp_path)
+    plan = plans / "cover.py"
+    plan.write_text(plan.read_text(encoding="utf-8") + '''
+    s = p.section("how", "How it works")
+    s.blocks(["v a b"], ["a > b: out", "v => a"], a=("U1", "sends", "drive"), b=("U2", "listens", "listen"), v="+3V3")
+''', encoding="utf-8")
+    out = _drawn(top, plans)["cover"]
+    assert "sends\\npage 2" in out and "listens\\npage 3" in out
+    assert '"signal"' in out and '"supply"' in out
+    plan.write_text(plan.read_text(encoding="utf-8").replace("a > b: out", "a > z"), encoding="utf-8")
+    with pytest.raises(sd.PlanError, match="names 'z'"):
+        _drawn(top, plans)
