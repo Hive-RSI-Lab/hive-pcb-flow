@@ -29,6 +29,7 @@ rows:
   - key: gap_1n
     kind: t_gap
     metric: gap_v1v8_v1v2
+    blind: 0.0011336
     meas: null
     read: null
     defn: >-
@@ -37,6 +38,7 @@ rows:
   - key: gap_2n
     kind: t_gap
     metric: gap_v1v8_v1v2
+    blind: 0.00226
     with:
       rails:
         - {name: v1v8, vout: 1.8, input: vin2v5, linear: true, cout: 4.7e-6, tss: 25e-6, pg_delay: 2.2e-3, en: {node: vin2v5, th: 1.0, delay: 0}}

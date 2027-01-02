@@ -78,6 +78,7 @@ rows:
     kind: i_plug
     with: {c_nom: 4.7e-6}
     metric: i_peak_a
+    blind: 32.114
     meas: null
     read: null
     defn: >-
@@ -86,6 +87,7 @@ rows:
     kind: i_plug
     with: {r: 1.008, c_nom: 4.7e-6}
     metric: i_peak_a
+    blind: 17.723
     meas: null
     read: null
     defn: >-

@@ -111,3 +111,21 @@ boost_inrush:
   margin: null
   rely: false
   why: "use the start-up plot in the data sheet and measure"
+plug_current:
+  what: "highest current in the cable at plug-in, the capacitor given `c_nom`"
+  worse: high
+  margin: null
+  rely: false
+  why: "not read yet"
+surge_current:
+  what: "a clamp's highest current in a surge"
+  worse: high
+  margin: null
+  rely: false
+  why: "not read yet"
+rail_gap:
+  what: "gap between two rails at start-up"
+  worse: low
+  margin: null
+  rely: false
+  why: "not read yet"

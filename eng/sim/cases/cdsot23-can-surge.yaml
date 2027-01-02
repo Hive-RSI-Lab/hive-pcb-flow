@@ -36,6 +36,7 @@ rows:
     kind: i_surge
     with: {surge: {kv: 0.5, z: 84}}
     metric: surge_d1_ipk
+    blind: 11.07
     scale: 2
     meas: null
     read: null
@@ -45,6 +46,7 @@ rows:
     kind: i_surge
     with: {surge: {kv: 0.5, z: 84}}
     metric: surge_d1_ipk
+    blind: 11.07
     scale: 2
     meas: null
     read: null

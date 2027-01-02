@@ -37,6 +37,7 @@ rows:
   - key: gap_5_3v3
     kind: t_gap
     metric: gap_v5_v3v3
+    blind: 0.012534
     meas: null
     read: null
     defn: >-
@@ -44,6 +45,7 @@ rows:
   - key: gap_3v3_2v5
     kind: t_gap
     metric: gap_v3v3_v2v5
+    blind: 0.014947
     meas: null
     read: null
     defn: >-
@@ -51,6 +53,7 @@ rows:
   - key: gap_2v5_1v5
     kind: t_gap
     metric: gap_v2v5_v1v5
+    blind: 0.057797
     meas: null
     read: null
     defn: >-

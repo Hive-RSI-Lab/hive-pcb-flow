@@ -260,7 +260,9 @@ def margin_kind(case: dict, row: dict) -> str | None:
             return f"{top}_inrush"
         boost = any(r.get("boost") for r in spec.get("rails") or [])
         return "boost_inrush" if boost else "switch_inrush"
-    return {"ripple": "ripple", "v_esd_peak": "esd_peak"}.get(kind)
+    return {"ripple": "ripple", "v_esd_peak": "esd_peak",
+            "i_plug": "plug_current", "i_surge": "surge_current",
+            "t_gap": "rail_gap"}.get(kind)
 
 
 def _today(row: dict, rules: dict):
