@@ -1903,6 +1903,40 @@ opened a plot. What it says:
   half the switching frequency when nobody states the error amplifier's own capacitance. TI's
   average models state it. With the TPS54678's 1.3 pF, 51 deg becomes 63.
 
+## The error amplifier's own capacitance, from TI's average models
+
+Without `chf` the block puts a pole at half the switching frequency, for whatever sits from COMP to
+ground. For the chips in `RAMP_A` that is a guess: TI's average model of each states a
+capacitor there. On the four loops with a feed-forward capacitor the real phase margin was 4 to 23 deg
+above the block's, and this pole is one suspect.
+
+**The rule, committed before any loop was run with it, and before two new boards were picked:**
+
+- `c_ea` is the capacitor from COMP to ground in the average model that the chip's ramp in `RAMP_A`
+  came from. It takes the place of the pole at half the switching frequency. A capacitor fitted on the
+  board is added to it. The model's output resistance stays out.
+
+| Chip | Model | `c_ea`, pF |
+|---|---|---|
+| TPS54218, TPS54418 | TPS54418 | 0.18 |
+| TPS54318 | TPS54318 | 1 |
+| TPS54678 | TPS54678 | 1.3 |
+| TPS54319 | TPS54319 | 5 |
+| TPS54388, TPS57114, TPS54618 | TPS54388-Q1, TPS54618 | 8 |
+| TPS54478, TPS54519 | each its own | 10 |
+| TPS54620, TPS54622, TPS54623, TPS54821 | TPS54623, TPS54821 | 20.7 |
+
+- The TPS54620, TPS54622 and TPS54623 cases have their 20.7 pF in `chf` already, so nothing changes there.
+- The table under this has the phase margin error of every measured board with such a chip, before and
+  after. Those plots have all been read, so it decides nothing.
+- Two boards decide, whose loop plots neither the author nor any helper of theirs has opened. Each has a chip from
+  the table with a `c_ea` that changes the block's pole, and a full parts list. No
+  feed-forward capacitor: such a loop isn't relied on. They may be evaluation boards or TI reference designs.
+- Both are predicted with the block as it is and with the rule, and that is committed and pushed. Then another
+  agent, who isn't told the predictions or this rule, reads the plots.
+- It goes into the engine if both phase margins come within 10 deg with the rule, and if their two errors
+  added up, signs dropped, are smaller than with the block as it is. Otherwise nothing changes.
+
 ## Checking a change
 
 `python -m eng.sim.measured table` reruns every case and prints the tables
