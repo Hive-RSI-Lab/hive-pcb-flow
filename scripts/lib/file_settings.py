@@ -217,8 +217,9 @@ def check(pcb: Path, bg=None) -> tuple[list[dict], dict]:
             "plotframeref": ("draw the drawing sheet into every file, so its frame and "
                              "title block land in the copper, the mask and the print",
                              'Untick "Plot drawing sheet"'),
-            "psnegative": ("plot in negative, so every file shows copper, mask or "
-                           "print where there is none, and none where there is some",
+            "psnegative": ("plot in negative. In a Gerber KiCad then lays one filled "
+                           "rectangle over the whole board, and nothing else is left "
+                           "to see in any file",
                            'Untick "Negative plot"'),
             "outputformat": (f"are for {FORMATS.get(value, 'format ' + value)} files, "
                              "which a board house can't make the board from",

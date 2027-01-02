@@ -3236,7 +3236,7 @@ modes:
 - id: FAB-45
   category: FAB
   mode: A saved plot setting that spoils every file
-  shows: 'frame lines in the copper, a negative picture, or files that aren''t Gerbers'
+  shows: 'frame lines in the copper, a board of solid copper, or files that aren''t Gerbers'
   catch: the drawing sheet, negative and format settings in the board file
   coverage:
     script: dfm_check
