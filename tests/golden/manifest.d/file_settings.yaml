@@ -1,0 +1,46 @@
+# Seeded faults for dfm_check's plot_settings family (scripts/lib/file_settings.py).
+mutants:
+  gerbers-with-drawing-sheet:
+    board: blinky2
+    script: mutations/gerbers_with_drawing_sheet.py
+    check: dfm_check
+    defect: >-
+      FAB fault: the saved plot settings draw the drawing sheet, with its frame and
+      title block, into every file
+      (KiCad's DRC passes it)
+    expect:
+      kind: plot_setting_spoils_files
+    notes: scored in tests/test_dfm_file_settings.py, as dfm_check runs outside the verify suite
+  mask-over-every-pad:
+    board: blinky2
+    script: mutations/mask_over_every_pad.py
+    check: dfm_check
+    defect: >-
+      FAB fault: the solder mask expansion is under zero, so mask lies on the edges of
+      every pad
+      (KiCad's DRC passes it)
+    expect:
+      kind: mask_covers_pads
+      layer: F.Mask
+    notes: scored in tests/test_dfm_file_settings.py, as dfm_check runs outside the verify suite
+  plated-edges-without-copper:
+    board: blinky2
+    script: mutations/plated_edges_without_copper.py
+    check: dfm_check
+    defect: >-
+      FAB fault: the stack orders plated board edges and no copper reaches the outline
+      (KiCad's DRC passes it)
+    expect:
+      kind: stack_option_without_use
+    notes: scored in tests/test_dfm_file_settings.py, as dfm_check runs outside the verify suite
+  mask-webs-left-out:
+    board: blinky2
+    script: mutations/mask_webs_left_out.py
+    check: dfm_check
+    defect: >-
+      FAB fault: the thinnest mask web is set to 0.4 mm, so the strips between close pads
+      are left out
+      (KiCad's DRC passes it)
+    expect:
+      kind: setting_not_usual
+    notes: scored in tests/test_dfm_file_settings.py, as dfm_check runs outside the verify suite

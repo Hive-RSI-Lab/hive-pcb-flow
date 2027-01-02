@@ -3233,6 +3233,62 @@ modes:
   hit_on: []
   sources:
   - tests/golden/mutations/vcut_round_corners.py
+- id: FAB-45
+  category: FAB
+  mode: A saved plot setting that spoils every file
+  shows: 'frame lines in the copper, a board of solid copper, or files that aren''t Gerbers'
+  catch: the drawing sheet, negative and format settings in the board file
+  coverage:
+    script: dfm_check
+    rule: plot_setting_spoils_files
+    level: L2
+  target_level: L2
+  gap: settings kept outside the board file
+  hit_on: []
+  sources:
+  - tests/golden/mutations/gerbers_with_drawing_sheet.py
+- id: FAB-46
+  category: FAB
+  mode: Solder mask on the edges of every pad
+  shows: pads smaller than the part needs, and weak joints
+  catch: 'the sign of the board''s mask expansion'
+  coverage:
+    script: dfm_check
+    rule: mask_covers_pads
+    level: L2
+  target_level: L2
+  gap: an expansion set on one footprint or pad
+  hit_on: []
+  sources:
+  - tests/golden/mutations/mask_over_every_pad.py
+- id: FAB-47
+  category: FAB
+  mode: 'An edge option ordered that the board doesn''t have'
+  shows: the fab stops to ask, or charges for plated edges nobody needs
+  catch: edge plating, castellated pads and edge connector in the stack against the copper at the outline
+  coverage:
+    script: dfm_check
+    rule: stack_option_without_use
+    level: L2
+  target_level: L2
+  gap: an option asked for only on the order
+  hit_on: []
+  sources:
+  - tests/golden/mutations/plated_edges_without_copper.py
+- id: FAB-48
+  category: FAB
+  mode: A saved setting with an odd value
+  shows: 'depends on the setting: lost mask webs, shrunken paste, coarse Gerbers'
+  catch: every plot, mask, paste and stack setting against a list of usual values
+  coverage:
+    script: dfm_check
+    rule: setting_not_usual
+    level: L2
+  target_level: L2
+  gap: a wrong value that is a usual one
+  hit_on: []
+  sources:
+  - tests/golden/mutations/mask_webs_left_out.py
 - id: DFA-01
   category: DFA
   mode: Polarized part rotated or marker on wrong pad

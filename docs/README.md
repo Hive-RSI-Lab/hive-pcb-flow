@@ -1428,6 +1428,23 @@ print layers are only listed (`plot_leaves_out`).
 colour. Planted faults `plot-without-back-mask`, `drawing-on-every-layer`,
 `gerbers-from-another-origin` and `white-print-on-white`, all on blinky2.
 
+The same family holds every other saved setting to a list of good values
+(`scripts/lib/file_settings.py`, `GOOD`): plot window, mask and paste expansion,
+stack-up options and the numbers of the stack's layers.
+
+- `plot_setting_spoils_files`: the drawing sheet in every file, a negative plot, or
+  another format than Gerber. For plotting by hand, like the first three.
+- `mask_covers_pads`, an error: a mask expansion under zero.
+- `stack_option_without_use`: the stack asks for plated edges, castellated pads or an
+  edge connector, and the board has no copper there. `fab_export` passes the first and
+  the last on, in the job file.
+- `setting_not_usual`: every other value off the list, in one warning.
+
+A setting KiCad adds later is the fact `settings_not_known`, until it gets a row in
+`GOOD`. Margins set on one footprint or pad aren't read. Planted faults
+`gerbers-with-drawing-sheet`, `mask-over-every-pad`, `plated-edges-without-copper` and
+`mask-webs-left-out`, all on blinky2.
+
 ## A chip's own capacitors
 
 `check_pin_caps` (verify suite) finds, by pin name in the board's netlist, the
