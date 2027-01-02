@@ -34,6 +34,11 @@ def _to(x, w=0.5, y=10, start=5):
     return _seg(start, y, x, y, "S", w, "F.Cu")
 
 
+def _patch(net, pts=((9, 9.8), (9.7, 9.5), (10, 9.8), (9.7, 10.3), (9, 10.2)), layer="F.Cu"):
+    return (f'  (gr_poly (pts {" ".join(f"(xy {x} {y})" for x, y in pts)})\n'
+            f'    (stroke (width 0) (type solid)) (fill yes) (layer "{layer}") (net "{net}"))\n')
+
+
 def _check(tmp_path, body, least=0.1):
     return tj.check(geom.load_board(_pcb(tmp_path, body)), least)
 
@@ -59,11 +64,21 @@ def test_two_tracks_whose_tips_kiss_are_found(tmp_path):
     _pad() + _to(9.2),                          # never touches: an open, KiCad's own
     _pad() + _to(9.265) + _to(9.9, w=0.4),      # a second track holds the pad
     _pad() + _to(9.265) + _fill([(8, 8), (12, 8), (12, 12), (8, 12)], net="S"),
+    _pad() + _to(9.265) + _patch("S"),          # copper drawn over the joint
     _pad(size=0.2) + _to(10, w=0.5),            # the pad is the slimmer one, and covered
 ], ids=["four-fifths", "half-round-in", "to-the-middle", "apart", "held-by-a-track",
-        "held-by-a-pour", "small-pad"])
+        "held-by-a-pour", "held-by-a-drawing", "small-pad"])
 def test_quiet_twins(tmp_path, body):
     assert _check(tmp_path, body)[0] == []
+
+
+@pytest.mark.parametrize("patch", [
+    _patch("S", layer="B.Cu"),
+    _patch("S", pts=((9, 9.99), (10, 9.99), (10, 10.01), (9, 10.01))),
+    _patch("S", layer="F.SilkS"),
+], ids=["other-side", "a-sliver", "ink"])
+def test_a_drawing_that_does_not_hold_the_joint_hides_nothing(tmp_path, patch):
+    assert len(_check(tmp_path, _pad() + _to(9.265) + patch)[0]) == 1
 
 
 def test_a_thin_track_that_keeps_four_fifths_of_its_width_is_joined(tmp_path):
