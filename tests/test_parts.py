@@ -2313,7 +2313,7 @@ def _skip_if_offline():
 @pytest.mark.net
 @pytest.mark.parametrize("query", [
     "STM32F103C8T6",      # MCU
-    "AP63203",            # buck regulator
+    "TPS54331",           # buck regulator
     "USB Micro B connector",  # USB connector
     "8MHz crystal SMD",   # crystal
     "10k 0603 1%",        # 0603 resistor
