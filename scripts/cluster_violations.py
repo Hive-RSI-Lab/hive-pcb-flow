@@ -102,6 +102,8 @@ FIXER_HINTS = {
     "brief_header_unkeyed": "parts",
     # words that tell the builder what to do, gone or wrong
     "link_words_missing": "silk", "side_word_wrong": "silk",
+    "words_wrong": "silk", "words_harmful": "silk",
+    "words_unclear": "silk", "words_missing": "silk",
     "coat_over_part": "silk",
     # check_inductor_polarity: the mark of a coil that works one way round
     "inductor_reversed": "silk", "inductor_unmarked": "silk",

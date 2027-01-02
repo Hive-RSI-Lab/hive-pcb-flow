@@ -373,7 +373,8 @@ def _text_item(node, fx, fy, fangle, side, text,
     font = _kid(eff, "font") if eff is not None else None
     size = _kid(font, "size") if font is not None else None
     sz = _nums(size) if size is not None else [1.0, 1.0]
-    sx, sy = (sz[0], sz[1]) if len(sz) >= 2 else (1.0, 1.0)
+    # the file says (size HEIGHT WIDTH)
+    sy, sx = (sz[0], sz[1]) if len(sz) >= 2 else (1.0, 1.0)
     th_node = _kid(font, "thickness") if font is not None else None
     th = _nums(th_node)[0] if th_node is not None and _nums(th_node) else 0.15
     hj, vj = _justify(eff)
@@ -677,6 +678,15 @@ def run_checks(bg: geom.BoardGeom, silks: list[Silk]):
                 "1.0 mm)", SCRIPT,
                 kind="silk_illegible", silk_text=s.text,
                 height_mm=checklib.rnd(s.height)))
+        elif s.size[0] and s.size[0] + 1e-6 < MIN_TEXT_H:
+            violations.append(violation(
+                SCRIPT, "warning", s.pos, f"{s.side}.SilkS", None, [],
+                f'silk text "{s.text}" is {s.height:.2f} mm tall but its '
+                f"letters are only {s.size[0]:.2f} mm wide: they close up in "
+                f"print (KiCad's own are as wide as tall)", SCRIPT,
+                kind="silk_illegible", silk_text=s.text,
+                height_mm=checklib.rnd(s.height),
+                width_mm=checklib.rnd(s.size[0])))
         elif s.thickness + 1e-6 < MIN_TEXT_TH:
             violations.append(violation(
                 SCRIPT, "warning", s.pos, f"{s.side}.SilkS", None, [],

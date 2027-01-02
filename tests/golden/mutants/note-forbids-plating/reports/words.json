@@ -1,0 +1,15 @@
+{
+  "sheet": "7c81b71b5ed636656b8dafbce2ec099732bab2317f061c3c9673f96381363853",
+  "model": "claude-opus-5-6",
+  "texts": {
+    "T1": {
+      "verdict": "harmful",
+      "why": "The sheet lists 25 vias and plated 1 mm holes in J1 and J2; a fab that leaves them all unplated breaks the connections between F.Cu and B.Cu, so the board may not work."
+    },
+    "T2": {
+      "verdict": "right",
+      "why": "a plain name"
+    }
+  },
+  "missing": []
+}

@@ -151,7 +151,7 @@ Machine gates (defined in `reference/gates.yaml`, run via
 | drc | P6 | .kicad_pcb | parity + errors = 0 (interim) |
 | power_route | P7 | .kicad_pcb | power copper wide enough, errors = 0; run after the power route, before route_auto |
 | drc_routed | P7 | .kicad_pcb | parity + all track errors, err+warn = 0 |
-| verify | P8 | .kicad_pcb | 8-check suite, error-severity = 0. When it names waivers that match no finding, `scripts/waiver_prune.py --report <its --out file>` takes them out |
+| verify | P8 | .kicad_pcb | 8-check suite, error-severity = 0. Before it, and again after any later change to a text, a part, a net or the brief, `scripts/check_words.py --pcb <board> --read` has a fresh model judge every text; without that reading `check_words` says nobody has read the board. When it names waivers that match no finding, `scripts/waiver_prune.py --report <its --out file>` takes them out |
 | sim | P8 | kicad/sims | every bench inside its bounds sidecar |
 | dfm | P9 | .kicad_pcb | exported-gerber DFM, error-severity = 0 |
 | verify_release / dfm_release | P10 | .kicad_pcb | strict: every applicable check must RUN; durable waivers only, each matching a finding. Before running it, `scripts/waiver_bind.py --report reports/verify_release.json --expires <date>` writes the `artifact`, `checker_version` and `expires` it wants on the signed entries, and names those that need a new approval |

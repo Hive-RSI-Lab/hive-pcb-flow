@@ -5696,3 +5696,20 @@ baseline:
   hit_on: []
   sources:
   - tests/golden/manifest.d/netlist_audit_prelayout.yaml
+- id: CONC-18
+  category: CONC
+  mode: Words on the board or its drawing layers that the board itself contradicts
+  shows: the fab, the builder or the user does what the text says and ruins the
+    board, or wires it wrong
+  catch: lay every text beside the brief, the parts, the nets, the holes and the
+    stack, and have a fresh reader judge each one; the reading counts only for
+    the board it was made from
+  coverage:
+    script: check_words
+    rule: words_wrong,words_harmful,words_unclear,words_missing
+    level: L2
+  target_level: L2
+  gap: all warnings, because a reader can be wrong; a board nobody has read says so and isn't judged; words in a picture aren't read
+  hit_on: []
+  sources:
+  - tests/golden/manifest.d/check_words.yaml

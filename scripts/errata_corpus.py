@@ -1015,9 +1015,12 @@ REGISTRY_RUNNERS = (
 # check_keepout reads the keep-outs a constraints.json declares, and the
 # sweep's is empty;
 # check_brief reads the workspace's requirements.md and design notes, and a
-# foreign board has neither
+# foreign board has neither;
+# check_words needs a model's reading of the board's texts, and nobody has read
+# these boards
 SWEEP_LEFT_OUT = {"check_testpoints": "#1727", "check_dru_probe": "#2003",
-                  "check_keepout": "#1608", "check_brief": "#1706"}
+                  "check_keepout": "#1608", "check_brief": "#1706",
+                  "check_words": "#2603"}
 
 
 # checks that open 3D models: the board they read is a copy in the run dir,

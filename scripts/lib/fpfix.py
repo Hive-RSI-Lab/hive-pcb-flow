@@ -381,8 +381,8 @@ def _text_box(node):
     eff = _kid(node, "effects")
     font = _kid(eff, "font") if eff is not None else None
     size = _nums(_kid(font, "size")) if font is not None and _kid(font, "size") else []
-    h = size[1] if len(size) >= 2 else 1.0
-    wch = size[0] if size else 1.0
+    h = size[0] if size else 1.0        # the file says (size HEIGHT WIDTH)
+    wch = size[1] if len(size) >= 2 else 1.0
     th = _nums(_kid(font, "thickness")) if font is not None and _kid(font, "thickness") else []
     t = th[0] if th else 0.15
     hw = (len(txt) * wch * TEXT_ADVANCE + t) / 2.0

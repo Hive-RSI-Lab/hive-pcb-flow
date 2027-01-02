@@ -672,6 +672,9 @@ def test_screw_terminals_with_different_rails_want_a_label(tmp_path):
     labelled = body + _text("12V IN", 7.5, 2.5) + _text("5V", 7.5, 22.5)
     assert _run(_board(tmp_path / "b" / "b.kicad_pcb", labelled),
                 plug=True) == []
+    passed_on = body + _text("DC THRU", 7.5, 2.5) + _text("5V", 7.5, 22.5)
+    assert _run(_board(tmp_path / "t" / "b.kicad_pcb", passed_on),
+                plug=True) == []
     # a label too far away does not count
     far = body + _text("12V IN", 7.5, -5) + _text("5V", 7.5, 22.5)
     assert [v["connector"] for v in _run(

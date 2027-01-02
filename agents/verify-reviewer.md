@@ -10,6 +10,10 @@ with the repo venv python. Keep output ASCII.
 ## Inputs
 - `reports/checks/summary.json` (verify_all - which checks ran, warnings,
   what was SKIPPED for missing inputs: a skipped check is a hole, not a pass).
+- `reports/words.json`, one verdict for every text on the board. When
+  check_words says nobody has read them, or that the board changed since, run
+  `scripts/check_words.py --pcb <board> --read` first. Rule on each finding:
+  is the fact it names really so?
 - Renders you make yourself, always the fixed review set so every review
   sees the same pictures: `scripts/render.py kicad/<board>.kicad_pcb
   --views review,edge --w 2400 --out-dir reports/renders` (top, bottom, iso,

@@ -1,0 +1,44 @@
+# Seeded faults for check_words: texts that say what the board isn't.
+mutants:
+  crystal-word-false:
+    board: blinky2
+    script: mutations/crystal_word_false.py
+    check: check_words
+    defect: >-
+      FAB fault: the print says 16 MHz beside Y1, an 8 MHz crystal
+      (KiCad's DRC passes it)
+    expect:
+      kind: words_wrong
+      pos: [114.0, 124.5]
+  note-forbids-plating:
+    board: blinky2
+    script: mutations/note_forbids_plating.py
+    check: check_words
+    defect: >-
+      FAB fault: a note on the drawing layer tells the fab to plate no hole, on a board
+      with 25 plated vias
+      (KiCad's DRC passes it)
+    expect:
+      kind: words_harmful
+      pos: [125.0, 145.0]
+  note-that-is-not-there:
+    board: blinky2
+    script: mutations/note_that_is_not_there.py
+    check: check_words
+    defect: >-
+      FAB fault: the print sends its reader to a note 4, and the board has no notes
+      (KiCad's DRC passes it)
+    expect:
+      kind: words_unclear
+      pos: [130.0, 136.5]
+  input-without-a-word:
+    board: blinky2
+    script: mutations/input_without_a_word.py
+    check: check_words
+    defect: >-
+      FAB fault: people wire J1 by hand, only 5 V may go there, and nothing printed
+      at J1 says so
+      (KiCad's DRC passes it)
+    expect:
+      kind: words_missing
+      ref: J1

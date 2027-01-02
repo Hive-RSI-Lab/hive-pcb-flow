@@ -53,7 +53,7 @@ MECH-06, on this board alone:
    rail, so a plug made for one, put in the other, meets the wrong rail.
  - terminal_rail_unlabelled (warning): the same for screw terminals (a
    "wired" family): any wire fits any terminal, so it is a warning on each,
-   and only when no IN/OUT/SWITCH or rail-name silk text sits within 3 mm of
+   and only when no IN/OUT/THRU/SWITCH or rail-name silk text sits within 3 mm of
    its body (#1590).
  - mate_shift_hazard / mate_reverse_hazard (warnings): a single-row unkeyed
    connector (ref J/P/CN/CON/X, not in a declared stack or flip pair) whose
@@ -185,7 +185,8 @@ MARK_R_MM = 0.5       # a silk dot: circle radius at most this
 MARK_SPAN_MM = 1.0    # a silk triangle or blob: poly span at most this
 MARK_L_MM = 2.0       # each arm of a free silk L-corner at most this long
 LABEL_MM = 3.0        # silk text this near a terminal labels it
-LABEL_WORDS = {"IN", "OUT", "INPUT", "OUTPUT", "VIN", "VOUT", "SWITCH"}
+LABEL_WORDS = {"IN", "OUT", "INPUT", "OUTPUT", "VIN", "VOUT", "SWITCH",
+               "THRU", "THROUGH"}
 
 
 def _hidden(node) -> bool:
@@ -901,7 +902,7 @@ def plug_hazards(model, table: dict, skip: set, notes: dict, outputs: set
 
 def _labelled(fp, texts: list, rails: set, others: list) -> bool:
     """Silk text within LABEL_MM of the terminal's pads or its body saying
-    IN/OUT/SWITCH or naming one of its rails ("12V" for +12V). The body
+    IN/OUT/THRU/SWITCH or naming one of its rails ("12V" for +12V). The body
     reaches well past the pins on the side the wires go in, and that is where
     a label goes. By the body it counts only when none of `others` (the same
     terminal elsewhere on the board) is nearer to it."""
@@ -953,7 +954,7 @@ def terminal_warnings(groups: dict, texts: list) -> list[dict]:
                 [fp.ref] + others,
                 f"{fp.ref} ({fp.fpid.split(':')[-1]}) is the same screw "
                 f"terminal as {', '.join(others)} but carries "
-                f"{', '.join(sorted(rails)) or 'no rail'}, and no IN/OUT/SWITCH "
+                f"{', '.join(sorted(rails)) or 'no rail'}, and no IN/OUT/THRU/SWITCH "
                 f"or rail-name silk text sits within {LABEL_MM:g} mm of its "
                 f"body: a wire meant for one goes into the other. Label it "
                 f"on silk",
