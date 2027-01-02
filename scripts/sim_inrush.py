@@ -132,6 +132,10 @@ constraints.json may carry {"pd_source": {"contract_v": 28,
 the plug-in's cable; the lowest resistance is the one simulated.
 {"hotplug": {"inputs": ["J2"]}} names a 2-pin connector on a USB socket's
 net that a supply is plugged into.
+{"hotplug": {"supplies": [{"net": "+VIN", "source_v": 18, "why": "..."}]}}
+says what is really plugged into one input: its voltage, where the net's
+"voltages" row is the peak it rings or clamps to, and its own cable_r_ohm
+and cable_l_uh. `hotplug.supplies` repeats it beside the voltage it replaced.
 Exit 0 pass / 1 violations / 2 error.
 """
 from __future__ import annotations
@@ -189,6 +193,9 @@ HOTPLUG_RISE = 10e-9
 HOTPLUG_TSTOP = 100e-6
 HOTPLUG_GROW = 4
 HOTPLUG_TMAX = 25.6e-3
+# The last steps before the engine gives a run up are where it diverged, not
+# the board: PCB-0021-A's 4.2 V input sat still for 70 us, then read 6.6 V.
+QUIT_TAIL = 20e-9
 STILL = 0.002       # of the source: a net that moves less has settled
 REACHED = 0.999     # of the source: an entry that got here was not held under
 HOLD_SHARE = 0.2    # of the source's current: a part that holds the entry down
@@ -818,10 +825,15 @@ def cable(cons: dict | None) -> tuple[float, tuple[float, ...]]:
     """(ohms, henries): constraints "hotplug", else the defaults. Several
     resistances declared: the lowest, which rings and surges the most."""
     c = (cons or {}).get("hotplug") or {}
+    return _lead(c.get("cable_r_ohm"), c.get("cable_l_uh"),
+                 (HOTPLUG_R, HOTPLUG_L))
+
+
+def _lead(r_ohm, l_uh, base) -> tuple[float, tuple[float, ...]]:
+    """One declared lead as (ohms, henries); `base` fills what it leaves out."""
     out = []
-    for key, default in (("cable_r_ohm", [HOTPLUG_R]),
-                         ("cable_l_uh", [x * 1e6 for x in HOTPLUG_L])):
-        v = c.get(key)
+    for key, v, default in (("cable_r_ohm", r_ohm, [base[0]]),
+                            ("cable_l_uh", l_uh, [x * 1e6 for x in base[1]])):
         v = default if v is None else v if isinstance(v, list) else [v]
         if not v or not all(isinstance(x, (int, float)) and x > 0
                             for x in v):
@@ -829,6 +841,42 @@ def cable(cons: dict | None) -> tuple[float, tuple[float, ...]]:
                 f"constraints hotplug.{key}: positive numbers wanted")
         out.append(v)
     return min(out[0]), tuple(x * 1e-6 for x in sorted(out[1]))
+
+
+def state_supplies(plugs: list[dict], cons: dict | None) -> list[dict]:
+    """Give each plug its lead, and the voltage constraints
+    hotplug.supplies[] says is really plugged in. -> what was stated, for the
+    report. A net's "voltages" row may be the peak it rings or clamps to,
+    which insulation and capacitors are held to; no supply gives that."""
+    base = cable(cons)
+    for p in plugs:
+        p["cable"] = base
+    at = {p["entry"]: p for p in plugs}
+    out, seen = [], set()
+    for s in ((cons or {}).get("hotplug") or {}).get("supplies") or []:
+        net, v, why = s.get("net"), s.get("source_v"), s.get("why")
+        where = f"constraints hotplug.supplies {net}"
+        if net in seen or net not in at:
+            raise checklib.CheckError(
+                f"{where}: " + ("given twice" if net in seen else
+                                "nothing is plugged in there; the inputs are "
+                                f"{', '.join(sorted(at)) or 'none'}"))
+        seen.add(net)
+        if not str(why or "").strip():
+            raise checklib.CheckError(f"{where}: why is missing (where the "
+                                      "supply's voltage or lead comes from)")
+        if v is not None and not (isinstance(v, (int, float))
+                                  and not isinstance(v, bool) and v > 0):
+            raise checklib.CheckError(
+                f"{where}: source_v must be above 0 V")
+        p = at[net]
+        p["cable"] = _lead(s.get("cable_r_ohm"), s.get("cable_l_uh"), base)
+        out.append({"net": net, "source_v": p["v"] if v is None else v,
+                    "instead_of_v": p["v"], "cable_r_ohm": p["cable"][0],
+                    "cable_l_uh": [x * 1e6 for x in p["cable"][1]],
+                    "why": why})
+        p["v"] = out[-1]["source_v"]
+    return out
 
 
 def hotplug_src(node: str, vc: float, ind: float,
@@ -917,6 +965,13 @@ def _under(run: dict) -> bool:
     return run["peak_abs_v"].get(run["entry"], vc) < REACHED * vc
 
 
+def _cut_short(run: dict) -> bool:
+    """The engine gave up before the peak was surely past: a run whose nets
+    were at rest by then, the entry at its source, has shown it."""
+    return run["quit_s"] is not None and (
+        not run["at_rest"] or _under(run))
+
+
 def _again(run: dict) -> bool:
     return run["quit_s"] is None and (
         bool(run["climbing"]) or (_under(run) and run["held"] is None))
@@ -940,11 +995,22 @@ def _longer(old: dict | None, new: dict) -> dict:
 
 def _plug_runs(model, b, entry, vc, dll, timeout, ohms, inds, nets, fets,
                prefix, tstop, since) -> list[dict]:
-    """hotplug's runs at one length."""
-    jobs = [_plug_job(model, b, entry, vc, ohms, ind, nets, fets,
-                      f"{prefix}_{ind * 1e6:g}uH", tstop, since)
-            for ind in inds]
-    return _run_jobs(jobs, dll, timeout)
+    """hotplug's runs at one length. A first run the engine gave up on is
+    done once more with Gear; it stands when that one reaches its end."""
+    def go(inds, gear):
+        return _run_jobs([
+            _plug_job(model, b, entry, vc, ohms, ind, nets, fets,
+                      f"{prefix}_{ind * 1e6:g}uH", tstop, since, gear)
+            for ind in inds], dll, timeout)
+
+    runs = go(inds, bool(since))
+    quit_ = [] if since else [
+        k for k, r in enumerate(runs) if r["quit_s"] is not None]
+    if quit_:
+        for k, r in zip(quit_, go([inds[k] for k in quit_], True)):
+            if r["quit_s"] is None:
+                runs[k] = r
+    return runs
 
 
 def _run_jobs(jobs: list[tuple], dll, timeout) -> list[dict]:
@@ -954,7 +1020,7 @@ def _run_jobs(jobs: list[tuple], dll, timeout) -> list[dict]:
 
 
 def _plug_job(model, b, entry, vc, ohms, ind, nets, fets, name, tstop,
-              since) -> tuple:
+              since, gear=False) -> tuple:
     """(deck, what reads its plot into a run's facts) of one plug-in. Peaks
     count from `since` on: a longer run takes longer steps, so what came
     before is the shorter run's to say."""
@@ -964,10 +1030,11 @@ def _plug_job(model, b, entry, vc, ohms, ind, nets, fets, name, tstop,
     tran = f".tran {5e-9 * x:g} {tstop:g} 0 {10e-9 * x:g}"
     path = b["side"] | set(nets)
     vecs = off_path(b, node, path) if since else {}
-    if since:
-        # Gear: on trapezoidal steps this long the engine can give up at a
-        # diode's turn-off (PCB-0018-A). It damps a fast ring, which the
-        # first run has already measured.
+    if gear:
+        # Gear: on trapezoidal steps the engine can give up at a diode's
+        # turn-off (PCB-0018-A, PCB-0021-A). It damps a ring of a few steps a
+        # period, so it is for the longer runs, whose ring the first one has
+        # measured, and for a first run that gave up.
         tran = f".options method=gear\n{tran}"
     seen = set(path) | {n for e in fets for n in e["roles"].values()}
     seen |= {n for e in model["elems"] if e["kind"] == "C"
@@ -980,8 +1047,12 @@ def _plug_job(model, b, entry, vc, ohms, ind, nets, fets, name, tstop,
                 src=hotplug_src(node[entry], vc, ind, ohms), tran=tran)
 
     def read(plot: dict) -> dict:
+        end = plot["time"][-1]
+        ended = end >= 0.99 * tstop
+        if not ended:
+            n = sum(x < end - QUIT_TAIL for x in plot["time"]) or 1
+            plot = {k: x[:n] for k, x in plot.items()}
         t = plot["time"]
-        ended = t[-1] >= 0.99 * tstop
         first = next((i for i, y in enumerate(t) if y >= since), 0) \
             if ended else 0
 
@@ -999,7 +1070,7 @@ def _plug_job(model, b, entry, vc, ohms, ind, nets, fets, name, tstop,
                 return max(abs(p) for v in vs if v for p in v)
             return max(abs(p - q) for p, q in zip(*vs))
 
-        peaks, mags, rising, settled = {}, {}, [], False
+        peaks, mags, rising, settled, rest = {}, {}, [], False, True
         for net in sorted(path):
             v = late(net)
             if v:
@@ -1007,6 +1078,7 @@ def _plug_job(model, b, entry, vc, ohms, ind, nets, fets, name, tstop,
                 mags[net] = max(abs(x) for x in v)
                 still, up = climbing(t, _series(plot, node[net]), vc)
                 rising += [net] if up and ended else []
+                rest = rest and still
                 if net == entry:
                     settled = still and ended
         isrc = (plot.get("vhp#branch") or [0.0])[first:]
@@ -1014,10 +1086,10 @@ def _plug_job(model, b, entry, vc, ohms, ind, nets, fets, name, tstop,
         return {
             "scenario": name, "cable_l_h": ind, "entry": entry,
             "source_v": vc, "peak_v": peaks, "peak_abs_v": mags,
-            "run_s": min(t[-1], tstop), "climbing": rising,
+            "run_s": min(end, tstop), "climbing": rising, "at_rest": rest,
             "held": {"v": abs(_series(plot, node[entry])[-1]), "by": by}
             if by else None,
-            "quit_s": None if ended else t[-1], "asked_s": tstop,
+            "quit_s": None if ended else end, "asked_s": tstop,
             "src_peak_a": max(abs(x) for x in isrc),
             "caps": {e["ref"]: v for e in model["elems"]
                      if e["kind"] == "C" and set(e["nets"]) & set(nets)
@@ -1078,9 +1150,12 @@ def _how(run: dict) -> str:
 
 
 def _with(run: dict) -> str:
-    """The hand switches and jumpers the plug-in went through."""
+    """The hand switches and jumpers the plug-in went through, and a run
+    that never reached its end."""
     on = run.get("contacts")
-    return f" with {', '.join(on)} closed" if on else ""
+    return (f" with {', '.join(on)} closed" if on else "") + (
+        "" if not _cut_short(run) else
+        " (the simulator gave up part-way, so this peak is a guess)")
 
 
 def judge_caps(runs, board, parts, vios, unknowns, cure):
@@ -1192,7 +1267,7 @@ def note_holds(runs, unknowns):
                          "long as the source stays connected; a clamp is "
                          "rated for a pulse, and this is not judged"})
     for run in runs:
-        if run["quit_s"] is not None:
+        if _cut_short(run):
             unknowns.append({"ref": None, "what": "plug-in run", "why":
                              f"{_how(run)}: the simulator gave up at "
                              f"{run['quit_s'] * 1e6:.3g} us of "
@@ -1241,7 +1316,7 @@ def plug_in(plug, a, ctx, vios, unknowns) -> dict:
     nets, fets, undriven = plug_path(board, model, entry)
     one = len(ctx["plugs"]) == 1
     tag = "" if one else "_" + re.sub(r"\W+", "", entry)
-    common = {"ohms": ctx["cable"][0], "inds": ctx["cable"][1],
+    common = {"ohms": plug["cable"][0], "inds": plug["cable"][1],
               "nets": nets, "fets": fets}
     meter = {e["ref"] for e in fets}
 
@@ -1268,7 +1343,7 @@ def plug_in(plug, a, ctx, vios, unknowns) -> dict:
     allowed = [dict(u, max_v=u["rec_max_v"], level="rec")
                for u in unrated if "rec_max_v" in u]
     unrated = [u for u in unrated if "rec_max_v" not in u]
-    setup = (fwd, rev, entry, vc, setups, ctx["cable"], fets, ctx["dll"],
+    setup = (fwd, rev, entry, vc, setups, plug["cable"], fets, ctx["dll"],
              a.timeout)
     damper = try_dampers(limits(rated, fwd + rev, board, parts), *setup)
     cure = cure_text(damper)
@@ -1398,7 +1473,7 @@ def try_dampers(lims, fwd, rev, entry, vc, setups, cable, fets, dll,
                                  inds=inds, nets=nets, fets=fets,
                                  prefix="damper")]
         tried[k] = row(c, runs) | {"all_cables": True}
-        if tried[k]["passes"] and not any(r["quit_s"] for r in runs):
+        if tried[k]["passes"] and not any(map(_cut_short, runs)):
             named = tried[k]
             break
     low = min(lims, key=lambda x: x["limit_v"])
@@ -1706,7 +1781,8 @@ def run(a) -> dict:
                          "reversible": False})
     ctx = {"board": board, "parts": parts, "model": plug_model,
            "table": table, "rails": rails, "switches": switches, "loads": loads, "dll": dll,
-           "parts_dir": inp["parts"], "plugs": plugs, "cable": cable(cons)}
+           "parts_dir": inp["parts"], "plugs": plugs}
+    stated = [] if a.no_hotplug else state_supplies(plugs, cons)
     hp_unknowns: list[dict] = []
     hps = [plug_in(p, a, ctx, vios, hp_unknowns) for p in plugs]
     thin = [t for h in hps for t in h["thin"]]
@@ -1735,7 +1811,7 @@ def run(a) -> dict:
         return checklib.rnd(d, 4) if isinstance(d, float) else d
 
     hp_facts = {
-        "source_v": plugs[0]["v"], "cable_r_ohm": ctx["cable"][0],
+        "source_v": plugs[0]["v"], "cable_r_ohm": plugs[0]["cable"][0],
         "runs": shown(r for h in hps for r in h["runs"]),
         "reversed": shown(r for h in hps for r in h["reversed"]),
         "pins_judged": [p for h in hps for p in h["rated"]],
@@ -1745,7 +1821,8 @@ def run(a) -> dict:
         "fets": [f for h in hps for f in h["fets"]],
         "inputs": [{"connector": c, "rail": p["entry"], "source_v": p["v"],
                     "reversible": p["reversible"]}
-                   for p in inputs for c in p["connectors"]],
+                   for p in plugs for c in p["connectors"]],
+        "supplies": [rounded(s) for s in stated],
         "dampers": [rounded(h["damper"]) for h in hps if h["damper"]],
         "inputs_skipped": skipped} if hps else None
     if not switches or vc is None:
