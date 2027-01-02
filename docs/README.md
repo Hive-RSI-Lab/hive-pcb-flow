@@ -1378,6 +1378,21 @@ iron can't heat the pad and the part's end together then. Parts with no body dra
 are listed in the facts (`no_body_drawn`). Planted faults `header-off-its-line`,
 `key-gap-away-from-pin-1` and `pads-hidden-under-a-coil`, all on blinky2.
 
+## Saved plot settings, and a print nobody can read
+
+KiCad keeps the choices of its Plot window in the board file. `dfm_check`'s
+`plot_settings` family (`scripts/lib/plot_settings.py`) warns about three of them:
+`plot_layer_left_out` (a copper, mask or outline file is missing from the set),
+`plot_layer_on_all` (a drawing layer is added to every file, the copper ones too)
+and `plot_origin_moved` (the Gerbers count from the drill/place origin, and the
+drill and placement files of `fab_export` don't). `fab_export` ignores all three, so
+they count for whoever plots by hand, and the findings say so. Left out paste and
+print layers are only listed (`plot_leaves_out`).
+
+`print_same_colour_as_mask`: the stack gives a side's print and its mask the same
+colour. Planted faults `plot-without-back-mask`, `drawing-on-every-layer`,
+`gerbers-from-another-origin` and `white-print-on-white`, all on blinky2.
+
 ## A chip's own capacitors
 
 `check_pin_caps` (verify suite) finds, by pin name in the board's netlist, the

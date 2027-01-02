@@ -188,6 +188,8 @@ FIXER_HINTS = {
     "supply_through_pad": "router", "screw_ring_masked": "library",
     "pin_row_off_line": "library", "key_gap_wrong_side": "library",
     "iron_pad_hidden": "library",
+    "plot_layer_left_out": "fab", "plot_layer_on_all": "fab",
+    "plot_origin_moved": "fab", "print_same_colour_as_mask": "fab",
     "dfm_silk_width": "silk", "dfm_silk_over_pad": "silk",
     "dfm_mask_dam": "silk",
     "dfm_missing_layer": "fab", "dfm_no_drill": "fab",

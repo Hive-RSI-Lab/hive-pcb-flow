@@ -87,6 +87,11 @@ Checks (all thresholds from reference/jlc_capabilities.yaml, keyed
            are too far off their line for a straight pin (pin_row_off_line), or
            whose key gap is drawn away from pin 1 (key_gap_wrong_side).
            Warnings
+  plot_settings  lib/plot_settings.py over the BOARD file: saved plot settings
+           that leave out a copper, mask or outline file (plot_layer_left_out),
+           add a drawing to every file (plot_layer_on_all) or count from another
+           origin (plot_origin_moved), and a print in its mask's colour
+           (print_same_colour_as_mask). Warnings
   wide_track  lib/wide_track.py: a track over 1.2 times the narrow side of
            the pad it runs into, on a part of 0.5 mm pitch or finer
            (dfm_track_over_pad, warning, one per part) (#1659)
@@ -273,6 +278,7 @@ import hatched_plane  # noqa: E402
 import pad_chain  # noqa: E402
 import panel_lint  # noqa: E402
 import pin_rows  # noqa: E402
+import plot_settings  # noqa: E402
 import pour_edge  # noqa: E402
 import print_shift  # noqa: E402
 import tht_solder  # noqa: E402
@@ -2797,6 +2803,7 @@ DFM_FAMILIES = {
     "board_notes": board_notes.KINDS,
     "pad_chain": pad_chain.KINDS,
     "pin_rows": pin_rows.KINDS,
+    "plot_settings": plot_settings.KINDS,
     "wide_track": (wide_track.KIND,),
     "hatched_plane": (hatched_plane.KIND,),
     "panel": (panel_lint.KIND,),
@@ -2986,6 +2993,8 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
                                       "supply_through_pad_thin": seen["thin"]}))
         if "pin_rows" not in skip:
             _add(vios, facts, pin_rows.check(pcb))
+        if "plot_settings" not in skip:
+            _add(vios, facts, plot_settings.check(pcb))
         if "wide_track" not in skip:
             _add(vios, facts, wide_track.check(bg))
         if "hatched_plane" not in skip:
@@ -3129,7 +3138,7 @@ def run(pcb: Path, fab_dir: Path | None = None, copper_oz: float | None = None,
                     "teardrop", "tombstone", "iron_room", "dead_island",
                     "tht_solder", "pour_edge", "class_fit", "parity", "acid_trap",
                     "board_shape", "board_notes", "pad_chain", "pin_rows",
-                    "wide_track", "hatched_plane", "panel"):
+                    "plot_settings", "wide_track", "hatched_plane", "panel"):
             if fam in skip:
                 skipped_cov[fam] = "skipped via --skip"
         if zone_fill_skipped:
@@ -3263,7 +3272,7 @@ def main(argv: list[str] | None = None) -> int:
                          "netlist,placement,teardrop,tombstone,"
                          "iron_room,dead_island,tht_solder,pour_edge,class_fit,"
                          "parity,acid_trap,board_shape,board_notes,pad_chain,"
-                         "pin_rows,wide_track,hatched_plane,panel")
+                         "pin_rows,plot_settings,wide_track,hatched_plane,panel")
     ap.add_argument("--strict", action="store_true",
                     help="release mode (codex C7): any sub-check family that "
                          "could not run (open outline, no netlist, no "
