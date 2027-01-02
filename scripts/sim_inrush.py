@@ -1492,29 +1492,33 @@ def _thin(kind, rule, refs, net, scenario, value, limit, what) -> list[dict]:
 
 def thin_plug(fwd, rev, rated, fets, rating, board, parts) -> list[dict]:
     """The plug-in peaks that pass with too little room: per IC and net its
-    lowest-rated pin, each capacitor, and a FET's |Vds| reversed."""
+    lowest-rated pin, the capacitors (those with one peak and one limit in one
+    entry), and a FET's |Vds| reversed."""
     low: dict[tuple, dict] = {}
     for lim in limits(rated, fwd + rev, board, parts):
         k = (lim["ref"], lim["net"])
         if k not in low or lim["limit_v"] < low[k]["limit_v"]:
             low[k] = lim
-    out = []
+    alike: dict[tuple, list[str]] = {}     # a bank of capacitors is one entry
     for (ref, net), lim in low.items():
         v = peak_at(lim, fwd + rev)
-        if v is None:
-            continue
-        run = next(r for r in fwd + rev if peak_at(lim, [r]) == v)
-        out += _thin("hotplug_pin" if net else "hotplug_cap", "plug", [ref],
-                     net, run["scenario"], v, lim["limit_v"],
-                     f"{net} at {ref} peaks at {{}} V" if net else
-                     f"{ref} takes {{}} V")
+        if v is not None:
+            run = next(r for r in fwd + rev if peak_at(lim, [r]) == v)
+            alike.setdefault((net, run["scenario"], v, lim["limit_v"]),
+                             []).append(ref)
+    out = []
+    for (net, scenario, v, limit), refs in alike.items():
+        on = ", ".join(refs)
+        out += _thin("hotplug_pin" if net else "hotplug_cap", "plug", refs,
+                     net, scenario, v, limit, f"{on} on {net} see {{}} V"
+                     if net else f"{on} see {{}} V")
     for e in fets:
         ref, bv = e["ref"], rating[e["ref"]]["bvdss"]
         hit = _worst(rev, lambda r, k=ref: r["fets"][k]["vds_peak_v"])
         if hit and bv is not None:
             out += _thin("hotplug_fet_vds", "plug", [ref], None,
                          hit[0]["scenario"], hit[1], bv,
-                         f"{ref} takes {{}} V from drain to source")
+                         f"{ref} sees {{}} V from drain to source")
     return out
 
 

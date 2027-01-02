@@ -2614,26 +2614,27 @@ def test_mlcc_floor_on_a_rail_of_unknown_dc_is_not_judged():
 
 
 def test_a_plug_in_peak_with_too_little_room_is_thin(tmp_path):
-    """The 1 uF part rings to about 52 V: 63 V holds it with 20 % of room,
-    under the 35 % the simulation needs; 100 V has it. Same for the FET's
-    |Vds| and for a pin."""
+    """Two 470 nF parts ring to twice 24 V: 63 V holds them with 20 % of
+    room, under the 35 % the simulation needs; 100 V has it. Both parts are in
+    one entry."""
     def board(volts):
-        return [LEAD_ENTRY[0], ("C1", f"1uF {volts}V X7R", "C_1206_3216Metric",
-                                {"1": ("+24V", ""), "2": ("GND", "")}),
-                *LEAD_ENTRY[2:]]
+        return [LEAD_ENTRY[0], *LEAD_ENTRY[2:], *(
+            (c, f"470nF {volts}V X7R", "C_1206_3216Metric",
+             {"1": ("+24V", ""), "2": ("GND", "")}) for c in ("C1", "C4"))]
     got = {}
-    for volts in (50, 63, 100):
+    for volts in (35, 63, 100):
         d = tmp_path / str(volts)
         d.mkdir()
         rep = _lead(d, board(volts))
         got[volts] = [t for t in rep.get("thin", [])
-                      if t["kind"] == "hotplug_cap" and t["refs"] == ["C1"]]
-        assert bool(_of(rep, "hotplug_cap_overvoltage")) is (volts == 50)
-    assert got[50] == got[100] == []
+                      if t["kind"] == "hotplug_cap" and "C1" in t["refs"]]
+        assert bool(_of(rep, "hotplug_cap_overvoltage")) is (volts == 35)
+    assert got[35] == got[100] == []
     [t] = got[63]
     assert t["want"] == pytest.approx(63 / 1.35, rel=1e-3)
     assert t["want"] < t["value"] <= t["limit"] == 63
-    assert "35%" in t["msg"] and "C1" in t["msg"]
+    assert t["refs"] == ["C1", "C4"]
+    assert "35%" in t["msg"] and "C1, C4 see" in t["msg"]
 
 
 def test_the_kinds_of_thin_pass_sim_inrush_lists():
@@ -2651,6 +2652,6 @@ def test_the_kinds_of_thin_pass_sim_inrush_lists():
     for rule, kind in (("plug", "hotplug_pin"), ("plug", "hotplug_fet_vds")):
         def one(v):
             return sim_inrush._thin(kind, rule, ["U1"], "+24V", "s", v, 40.0,
-                                    "U1 takes {} V")
+                                    "U1 sees {} V")
         assert one(29.0) == [] == one(41.0)
         assert [x["kind"] for x in one(31.0)] == [kind]

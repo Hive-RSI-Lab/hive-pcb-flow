@@ -1067,6 +1067,15 @@ def test_a_small_ldo_is_measured_after_its_output_cap_has_charged():
     assert n["step_dip"] < 0.05
 
 
+def test_a_ripple_on_an_unknown_esr_is_reported_and_never_passes():
+    p = {**BUCK, "slew": 1e6, "ripple_max": 1.0}
+    for given, ok in (({}, True), ({"esr_unknown": "C3 (tantalum)"}, None)):
+        r = run("regulator", {**p, **given})
+        [c] = [c for c in r["checks"] + r.get("reported_checks", [])
+               if c["measure"] == "ripple"]
+        assert c["ok"] is ok
+
+
 def _thin(out):
     return {c["measure"]: c["thin"] for c in out["checks"]
             if c.get("thin") is not None}

@@ -693,7 +693,8 @@ def bench(p: dict) -> dict:
             "say": f"nothing states the ESR of {p['esr_unknown']}; a load "
                    "step dips by up to ESR times the step before the loop "
                    "answers, so give the data sheet's",
-            "effects": dict.fromkeys(_ESR_SETS, "either")})
+            "effects": {m: "either" for m in _ESR_SETS
+                        if m != "ripple" or top != "ldo"}})
     if top == "ldo" and p.get("ugf") is None:
         missing.append({
             "input": "ugf", "taken": "300 kHz", "inverse": 300e3,

@@ -1,6 +1,6 @@
 """The room a limit needs over a predicted number, out of margins.yaml.
 
-Parent: one reading of margins.yaml for every report that lists thin passes
+Parent: a safety factor on a model's output, set from its error on measurements
 
     room(kind)          1 + the kind's margin: a limit stands at least this
                         many times over the prediction
