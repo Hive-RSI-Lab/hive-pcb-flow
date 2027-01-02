@@ -564,7 +564,8 @@ modes:
     rule: rating_over_voltage,rating_over_current,rating_regulator_output
     level: L2
   target_level: L2
-  gap: only parts with extraction, or a regulator or known power IC's filled row
+  gap: only parts with extraction, a regulator or known power IC's filled row, or a
+    fuse's or surge clamp's rating field on the board
   hit_on:
   - rf-de-20m
   sources:
