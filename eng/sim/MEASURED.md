@@ -1879,6 +1879,11 @@ fit asks for, and the crossover stays about 40 % too high with it.
 | TPS54519 | 103.2 / 72.9, outside | 49.8 / 54.1 | 16.3 / 20.3, outside by 0.04 | 63.6 |
 | TPS54821, with its capacitor | 92.8 / 58.9, outside | 62.3 / 73.6, outside | none / 17.4 | 50.5 |
 
+**One line of the rule is wrong.** TI's average model of the TPS54678 does state a ramp: 9.08 A a cycle,
+written into the block itself. The author had read `SE=0` where the block is called, and the block
+never uses `SE`. It was found after the readings. `RAMP_A` has 9.08 now, and the blind numbers stay as they were
+predicted. With 9.08 the board gives 55.5 kHz, 51.4 deg and 13.4 dB, so the count is the same.
+
 The rule is in commit 2f917e7a and the predictions in 46b05111, both pushed before the reader
 opened a plot. What it says:
 
@@ -1896,7 +1901,7 @@ opened a plot. What it says:
   without it.
 - Looked at afterwards, and nothing in the engine took it: part of the missing phase is a pole the block puts at
   half the switching frequency when nobody states the error amplifier's own capacitance. TI's
-  average models state it. With the TPS54678's 1.3 pF, 52 deg becomes 64.
+  average models state it. With the TPS54678's 1.3 pF, 51 deg becomes 63.
 
 ## Checking a change
 
@@ -2158,8 +2163,8 @@ number's reading error is in its case file, with the link to the source.
 | tps54622-evm | fc | 4.5e+04 | 5.386e+04 | +20 % | 3.817e+04 | -15 % | ±25 % | ok |
 | tps54622-evm | pm | 53.9 | 55.14 | +1.2 | 49.34 | -4.6 | ±10.0 | ok |
 | tps54622-evm | gm | 19.3 | 16 | -3.3 | 21.69 | +2.4 | ±4.0 | ok |
-| tps54678-evm | fc | 5.27e+04 | 5.656e+04 | +7 % | 5.656e+04 | +7 % | ±25 % | ok |
-| tps54678-evm | pm | 74.8 | 52.04 | -22.8 | 52.04 | -22.8 | ±10.0 | MISS |
+| tps54678-evm | fc | 5.27e+04 | 5.656e+04 | +7 % | 5.551e+04 | +5 % | ±25 % | ok |
+| tps54678-evm | pm | 74.8 | 52.04 | -22.8 | 51.43 | -23.4 | ±10.0 | MISS |
 | tps54821-evm | fc | 5.89e+04 | 5.845e+04 | -1 % | 5.051e+04 | -14 % | ±25 % | ok |
 | tps54821-evm | pm | 73.6 | 49.62 | -24.0 | 37.91 | -35.7 | ±10.0 | MISS |
 | tps54821-evm | gm | 17.4 | 14.76 | -2.6 | 17.18 | -0.2 | ±4.0 | ok |
@@ -2424,7 +2429,7 @@ number's reading error is in its case file, with the link to the source.
 - **tps54620-evm** ripple: Not known. The ripple fits 11 mOhm in series with 21 uF; two 100 uF ceramics are fitted, the maker's curves leave 100 uF of them, and the loop crossover on the same board asks for about 80. The plot is the clearest of the six, so it is not the reading. The guide's revision list says C8 and C9 were changed, so the board measured may not have carried the parts now listed.
 - **tps54622-evm** fc: the block takes the slope ramp of TI's average model of the TPS54623 now; with the assumed one it was 42.9 kHz, 5 % low (MEASURED.md, the slope ramp).
 - **tps54622-evm** gm: the slope ramp, as for fc: with the assumed one it was 19.2 dB (MEASURED.md, the gain margin).
-- **tps54678-evm** pm: In part the error amplifier's own pole. The block puts one at half the switching frequency when nothing states it, and TI's average model has 1.3 pF there, which moves it out of the way: 58 kHz and 64 deg. With four times the ESR as well, 3.2 mOhm in place of 0.8, 59 kHz and 72 deg. Both were tried after the reading.
+- **tps54678-evm** pm: In part the error amplifier's own pole. The block puts one at half the switching frequency when nothing states it, and TI's average model has 1.3 pF there, which moves it out of the way: 57 kHz and 63 deg. With four times the ESR as well, 3.2 mOhm in place of 0.8, 58 kHz and 71 deg. Both were tried after the reading. The blind number took the TPS54618's slope ramp, 8.56 A a cycle, by a misreading. The chip's own, 9.08, costs 0.6 deg more.
 - **tps54821-evm** pm: Not found. With the 8 A a cycle of TI's average model, which the block takes now, it is 38 deg, further off than the 50 of the assumed ramp. With C11, the capacitor the schematic draws and the parts list doesn't count, it is 62.
 - **tps54821-evm** dip, ovs: Perhaps C11, which the schematic draws and the parts list doesn't count: with it the block gives a dip of 122 and a rise of 123 mV. But then the crossover is 93 kHz, and the board reads 59. Without it the chip's own ramp made the dip deeper, 180 to 211 mV.
 - **tps54821-evm** ripple: Not found. Output ripple reads higher than the block says on most of these boards (MEASURED.md, Output ripple). Here 8 mOhm of ESR in place of 2 would give 12.9 mV.

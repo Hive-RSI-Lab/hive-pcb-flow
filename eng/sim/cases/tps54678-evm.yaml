@@ -81,7 +81,7 @@ rows:
   - key: fc
     kind: loop_fc
     metric: loop_fc_hz
-    err: 0.073183
+    err: 0.053229
     blind: 56557
     defn: >-
       0 dB crossover frequency of the measured loop gain at 5 V in, 6 A, Hz
@@ -90,7 +90,7 @@ rows:
   - key: pm
     kind: loop_pm
     metric: loop_pm_deg
-    err: -22.757
+    err: -23.374
     blind: 52.043
     defn: >-
       phase margin at that crossover, degrees
@@ -99,9 +99,10 @@ rows:
     cause: >-
       In part the error amplifier's own pole. The block puts one at half the
       switching frequency when nothing states it, and TI's average model has 1.3
-      pF there, which moves it out of the way: 58 kHz and 64 deg. With four times
-      the ESR as well, 3.2 mOhm in place of 0.8, 59 kHz and 72 deg. Both were
-      tried after the reading.
+      pF there, which moves it out of the way: 57 kHz and 63 deg. With four times
+      the ESR as well, 3.2 mOhm in place of 0.8, 58 kHz and 71 deg. Both were
+      tried after the reading. The blind number took the TPS54618's slope ramp,
+      8.56 A a cycle, by a misreading. The chip's own, 9.08, costs 0.6 deg more.
   - key: gm
     kind: loop_gm
     metric: loop_gm_db
