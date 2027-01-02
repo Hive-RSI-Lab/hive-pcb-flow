@@ -1,0 +1,93 @@
+id: pmp10231
+block: regulator
+title: "TPS57114-Q1 buck, 5 V to 1.2 V, 2 A"
+doc: "TI PMP10231 (PMP8750.5 rev B), test report TIDUAM3"
+url: https://www.ti.com/tool/PMP10231
+schematic: "TIDRGY6 p1, parts TIDRGY7"
+plot: "TIDUAM3 p3, the loop response figure"
+qualifies: >-
+  Vendor reference design with a test report that shows this board on the
+  bench (a loop-analyzer plot); schematic and parts list are published
+  beside it.
+group: hold
+own_cea:
+  c_ea: 8.0e-12
+  fc: 22967
+  pm: 66.978
+  gm: 50.471
+with_c510:
+  cout: 205.2e-6
+  esr: 0.8e-3
+  fc: 20770
+  pm: 68.519
+  gm: null
+spec:
+  topology: buck
+  mpn: TPS57114-Q1
+  vin: 5
+  vout: 1.2
+  iout: 2
+  vref: 0.8
+  rtop: 20.05e3
+  rbot: 40.2e3
+  l: 1.5e-6
+  dcr: 16.2e-3
+  cout: 183.4e-6
+  esr: 1.0e-3
+  fsw: 1.8246e+06
+  gm: 245e-6
+  rc: 6.98e3
+  cc: 10.0e-9
+  chf: 15e-12
+  ri: 0.04
+  ilim: 6.5
+  tss: 4e-3
+  cin: 10.1e-6
+notes:
+  - >-
+    cout is what sim_blocks.py gives a board whose capacitors have no curve in
+    reference/mlcc_dcbias.yaml: 4 x 47 uF 6.3 V X5R 1210 (TDK C3225X5R0J476M),
+    0.975 left at 1.2 V by the repo's generic curve. The schematic has a fifth
+    position, C510, marked "do not populate", and the parts list counts one
+    22 uF there. The schematic is taken; `with_c510` has it fitted.
+  - >-
+    esr: no document states it. Four ceramics at 4 mOhm each, in parallel, the
+    repo's value for a ceramic over 10 uF (scripts/lib/pdnlib.py ESR_CERAMIC).
+  - >-
+    Error amplifier, COMP to switch current (25 A/V) and soft start are the
+    data sheet's typical values, from the successor's sheet (TPS54388C-Q1,
+    SLVSDQ8B), as in tps57114-evm; fsw from RT 90.9k by its equation, and the
+    schematic says 1.8 MHz. It gives no output resistance for the amplifier,
+    so ro_ea is the block's default.
+  - >-
+    rtop is the 20k resistor and the 49.9 ohm in series with it. Its
+    feed-forward capacitor C512 is not fitted. The snubber on the switch node
+    is left out.
+  - >-
+    `own_cea` is the same board predicted at the same time with the error
+    amplifier's own 8 pF beside chf, the rule in MEASURED.md, "The error
+    amplifier's own capacitance". The rows below are the block as it is.
+  - >-
+    Written and predicted before anybody here had seen the plot or a number
+    off it.
+  - >-
+    keys not given here are the block's own defaults: what a designer gets.
+rows:
+  - key: fc
+    kind: loop_fc
+    metric: loop_fc_hz
+    blind: 22986
+    defn: >-
+      0 dB crossover frequency of the measured loop gain at 5 V in, 2 A, Hz
+  - key: pm
+    kind: loop_pm
+    metric: loop_pm_deg
+    blind: 67.423
+    defn: >-
+      phase margin at that crossover, degrees
+  - key: gm
+    kind: loop_gm
+    metric: loop_gm_db
+    blind: null
+    defn: >-
+      gain margin where the phase margin reaches zero, dB
